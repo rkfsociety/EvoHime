@@ -427,7 +427,8 @@ export class ProviderStore {
             liteRouterKeys: document.liteRouterKeys.map((key) => ({
               id: key.id,
               name: key.name,
-              selected: key.id === document.selectedLiteRouterKeyId
+              selected: key.id === document.selectedLiteRouterKeyId,
+              ...(key.credentialBinding ? { credentialBinding: key.credentialBinding } : {})
             }))
           }
         : {}),
@@ -948,7 +949,7 @@ export class ProviderStore {
       if (!apiKey) continue
       const routeKey = `literouter-key-${key.id}`
       if (routes[routeKey]) continue
-      addProfileRoute(routeKey, 'literouter', liteRouterProfile, apiKey)
+      addProfileRoute(routeKey, 'literouter', { ...liteRouterProfile, credentialBinding: key.credentialBinding }, apiKey)
     }
 
     for (const profileId of PROVIDER_PROFILE_IDS) {

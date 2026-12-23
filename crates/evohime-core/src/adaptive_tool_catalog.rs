@@ -418,6 +418,202 @@ where
     }
 }
 
+
+/// Bounded, turn-local loadout for already authorized portable ToolSpecs.
+/// Uses the same lexical selector as desktop Core; the host retains authority.
+pub(crate) struct PortableLoadout {
+    compact: bool,
+    primary: BTreeSet<String>,
+    discovered: BTreeSet<String>,
+    next_discovered: Option<BTreeSet<String>>,
+}
+
+impl PortableLoadout {
+    pub(crate) fn new(
+        specs: &[evohime_model_gateway::tools::ToolSpec],
+        objective: &str,
+        preferred: &[&str],
+    ) -> Self {
+        // Small catalogues do not need an additional model step. A host that
+        // already owns tool_search keeps its existing protocol instead.
+        let compact = specs.len() > DEFAULT_MAX_TOOLS
+            && !specs.iter().any(|spec| spec.function.name == "tool_search");
+        let mut primary = BTreeSet::new();
+        if compact {
+            for id in preferred.iter().copied().filter(|id| {
+                specs.iter().any(|spec| spec.function.name == *id)
+            }).take(DEFAULT_MAX_TOOLS) {
+                primary.insert(id.to_owned());
+            }
+            if let Ok(selection) =
+                select_deterministic(&portable_projection(specs), objective, DEFAULT_MAX_TOOLS)
+            {
+                for id in selection.selected_ids {
+                    if primary.len() == DEFAULT_MAX_TOOLS {
+                        break;
+                    }
+                    primary.insert(id);
+                }
+            }
+            for spec in specs {
+                if primary.len() == DEFAULT_MAX_TOOLS {
+                    break;
+                }
+                primary.insert(spec.function.name.clone());
+            }
+        }
+        Self {
+            compact,
+            primary,
+            discovered: BTreeSet::new(),
+            next_discovered: None,
+        }
+    }
+
+    /// The caller supplies the currently authorized and strategy-filtered
+    /// snapshot, not an earlier cached catalogue.
+    pub(crate) fn advertise(
+        &self,
+        allowed: &[evohime_model_gateway::tools::ToolSpec],
+    ) -> (Vec<evohime_model_gateway::tools::ToolSpec>, Option<String>) {
+        use evohime_model_gateway::tools::ToolSpec;
+        if !self.compact || allowed.len() <= DEFAULT_MAX_TOOLS {
+            return (allowed.to_vec(), None);
+        }
+        let mut active: Vec<_> = allowed
+            .iter()
+            .filter(|spec| {
+                self.primary.contains(&spec.function.name)
+                    || self.discovered.contains(&spec.function.name)
+            })
+            .cloned()
+            .collect();
+        let hidden: Vec<_> = allowed
+            .iter()
+            .filter(|spec| !active.iter().any(|shown| shown.function.name == spec.function.name))
+            .map(|spec| spec.function.name.as_str())
+            .collect();
+        if hidden.is_empty() {
+            return (active, None);
+        }
+        let hint = format!(
+            "Portable tool catalogue: full schemas currently advertised are the callable tools of this request. Other authorized tool IDs (not callable until advertised): {}. For a needed hidden tool, call tool_search once with its exact ID as query, then use its schema only in a subsequent request when advertised. Catalogue listing and discovery are not execution or evidence; distinguish advertised tools, discoverable tools and actually tested tools. Tools may be temporarily withheld by current recovery or permissions; do not bypass them.",
+            hidden.join(", ")
+        );
+        active.push(ToolSpec::function(
+            "tool_search",
+            "Find currently authorized hidden tools by exact ID or lexical query. Returned tool schemas become available in a subsequent request; does not execute them.",
+            evohime_tool_runtime::builtin_input_schema("tool_search"),
+        ));
+        (active, Some(hint))
+    }
+
+    pub(crate) fn owns_search(&self) -> bool {
+        self.compact
+    }
+
+    /// Discovery only changes the next round's loadout. Never execute a
+    /// newly discovered tool in the same model response that found it.
+    pub(crate) fn discover(
+        &mut self,
+        allowed: &[evohime_model_gateway::tools::ToolSpec],
+        advertised: &[evohime_model_gateway::tools::ToolSpec],
+        arguments: &str,
+    ) -> Result<String, &'static str> {
+        if arguments.len() > 4096 {
+            return Err("tool_input_too_large");
+        }
+        let input = serde_json::from_str(arguments).map_err(|_| "tool_invalid_json")?;
+        let query = evohime_tool_runtime::parse_tool_search(input)
+            .map_err(|_| "tool_invalid_json")?;
+        let is_advertised = |id: &str| advertised.iter().any(|spec| spec.function.name == id);
+        let exact = allowed.iter().find(|spec| spec.function.name == query);
+        if exact.is_some() && is_advertised(&query) {
+            return Ok(serde_json::json!({"ok":true,"output":{"results":[],"message":"This tool is already advertised in the current request."}}).to_string());
+        }
+        let candidates: Vec<_> = allowed.iter().filter(|spec| {
+            spec.function.name != "tool_search" && !is_advertised(&spec.function.name)
+        }).cloned().collect();
+        let projection = portable_projection(&candidates);
+        // Unknown/denied exact identifiers fail closed rather than returning
+        // a vaguely related tool. Ordinary text queries use shared ranking.
+        let exact_like = query.contains('_')
+            && query.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+        let ids = if query == "tool_search" {
+            Vec::new()
+        } else if exact.is_some() {
+            vec![query.clone()]
+        } else if exact_like {
+            Vec::new()
+        } else {
+            select_deterministic(&projection, &query, DEFAULT_MAX_TOOLS)
+                .map_err(|_| "tool_search_failed")?
+                .selected_ids
+        };
+        let mut results = Vec::new();
+        for id in ids {
+            let Some(tool) = projection.tools.iter().find(|tool| tool.tool_id == id) else {
+                continue;
+            };
+            let next = self.next_discovered.get_or_insert_with(BTreeSet::new);
+            if next.len() == DEFAULT_MAX_TOOLS && !next.contains(&id) {
+                continue;
+            }
+            next.insert(id);
+            results.push(serde_json::json!({
+                "id": tool.tool_id,
+                "description": tool.description
+            }));
+        }
+        Ok(serde_json::json!({
+            "ok": true,
+            "output": {
+                "results": results,
+                "message": if results.is_empty() {
+                    "No currently available hidden match or the next-catalogue limit was reached. Do not retry unchanged."
+                } else {
+                    "Matched schemas are reserved for the next request, subject to current permissions and recovery. No listed tool has been executed."
+                }
+            }
+        }).to_string())
+    }
+
+    pub(crate) fn finish_batch(&mut self) {
+        if let Some(mut next) = self.next_discovered.take() {
+            // New discoveries have priority, but keep previous schemas while
+            // room remains. Evict old entries deterministically only at cap.
+            for id in &self.discovered {
+                if next.len() == DEFAULT_MAX_TOOLS {
+                    break;
+                }
+                next.insert(id.clone());
+            }
+            self.discovered = next;
+        }
+    }
+}
+
+fn portable_projection(
+    specs: &[evohime_model_gateway::tools::ToolSpec],
+) -> ToolCatalogProjection {
+    let mut tools: Vec<_> = specs.iter().map(|spec| CompactTool {
+        tool_id: spec.function.name.clone(),
+        display_name: spec.function.name.clone(),
+        description: spec.function.description.chars().take(MAX_COMPACT_DESCRIPTION_CHARS).collect(),
+        manifest_hash: spec.function.manifest_hash.clone().unwrap_or_else(|| hash_json(&spec.function.parameters)),
+    }).collect();
+    tools.sort_by(|a, b| a.tool_id.cmp(&b.tool_id));
+    ToolCatalogProjection {
+        revision: CATALOG_REVISION.into(),
+        registry_hash: hash_json(&tools),
+        // No cache is shared: this view contains only the host-authorized
+        // turn-local snapshot and never represents a process-wide grant.
+        policy_hash: "portable-turn".into(),
+        grant_hash: "portable-turn".into(),
+        tools,
+    }
+}
+
 fn cache_key(
     projection: &ToolCatalogProjection,
     query: &str,
@@ -1158,4 +1354,86 @@ mod tests {
                 .unwrap();
         assert!(!hit_after_grant_change);
     }
+    fn portable_spec(id: &str) -> evohime_model_gateway::tools::ToolSpec {
+        evohime_model_gateway::tools::ToolSpec::function(
+            id,
+            format!("Operation {id}"),
+            serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
+        )
+    }
+
+    #[test]
+    fn portable_loadout_preserves_exact_discovery_without_same_batch_authority() {
+        let authorized: Vec<_> = (0..20)
+            .map(|index| portable_spec(&format!("read_{index:02}")))
+            .collect();
+        let mut loadout = PortableLoadout::new(&authorized, "read", &[]);
+        let (initial, hint) = loadout.advertise(&authorized);
+        assert_eq!(initial.len(), DEFAULT_MAX_TOOLS + 1);
+        assert!(initial.iter().any(|spec| spec.function.name == "tool_search"));
+        let hint = hint.unwrap();
+        assert!(hint.contains("read_19"));
+        assert!(!hint.contains("github_propose_commit"));
+
+        let denied = loadout
+            .discover(&authorized, &initial, r#"{"query":"github_propose_commit"}"#)
+            .unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&denied).unwrap()["output"]["results"]
+            .as_array().unwrap().is_empty());
+        let search_itself = loadout
+            .discover(&authorized, &initial, r#"{"query":"tool_search"}"#)
+            .unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&search_itself).unwrap()["output"]["results"]
+            .as_array().unwrap().is_empty());
+
+        let result = loadout
+            .discover(&authorized, &initial, r#"{"query":"read_19"}"#)
+            .unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["output"]["results"][0]["id"], "read_19");
+        assert!(!loadout.advertise(&authorized).0.iter().any(|spec| spec.function.name == "read_19"));
+        loadout.finish_batch();
+        let (next, _) = loadout.advertise(&authorized);
+        assert_eq!(next.len(), DEFAULT_MAX_TOOLS + 2);
+        assert!(next.iter().any(|spec| spec.function.name == "read_19"));
+
+        loadout.discover(&authorized, &next, r#"{"query":"read_18"}"#).unwrap();
+        loadout.finish_batch();
+        let (next, _) = loadout.advertise(&authorized);
+        assert!(next.iter().any(|spec| spec.function.name == "read_19"));
+        assert!(next.iter().any(|spec| spec.function.name == "read_18"));
+
+        // The current policy/recovery snapshot can withhold an already
+        // discovered tool. A later allowed snapshot restores it unchanged.
+        let filtered: Vec<_> = authorized.iter().filter(|spec| spec.function.name != "read_19").cloned().collect();
+        let (restricted, hint) = loadout.advertise(&filtered);
+        assert!(!restricted.iter().any(|spec| spec.function.name == "read_19"));
+        assert!(!hint.unwrap().contains("read_19"));
+        let result = loadout.discover(&filtered, &restricted, r#"{"query":"read_19"}"#).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["output"]["results"].as_array().unwrap().is_empty());
+        loadout.finish_batch();
+        assert!(loadout.advertise(&authorized).0.iter().any(|spec| spec.function.name == "read_19"));
+    }
+
+    #[test]
+    fn portable_loadout_keeps_small_catalogues_and_bounds_pending_selection() {
+        let mut authorized: Vec<_> = (0..24)
+            .map(|index| portable_spec(&format!("read_{index:02}")))
+            .collect();
+        let small = PortableLoadout::new(&authorized[..8], "read", &["denied"]);
+        assert_eq!(small.advertise(&authorized[..8]).0.len(), 8);
+        assert!(small.advertise(&authorized[..8]).1.is_none());
+        let mut loadout = PortableLoadout::new(&authorized, "read", &["read_00", "denied"]);
+        let (initial, _) = loadout.advertise(&authorized);
+        for index in 12..24 {
+            loadout.discover(&authorized, &initial, &format!(r#"{{"query":"read_{index:02}"}}"#)).unwrap();
+        }
+        loadout.finish_batch();
+        assert_eq!(loadout.advertise(&authorized).0.len(), 2 * DEFAULT_MAX_TOOLS + 1);
+        authorized.truncate(8);
+        let (visible, hint) = loadout.advertise(&authorized);
+        assert_eq!(visible.len(), 8);
+        assert!(hint.is_none());
+        assert!(!visible.iter().any(|spec| spec.function.name == "tool_search"));
+    }
+
 }

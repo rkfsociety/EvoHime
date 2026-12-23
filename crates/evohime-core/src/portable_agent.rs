@@ -19,6 +19,10 @@ use read_coverage::Coverage;
 
 const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 32 * 1024;
+/// Maximum Unicode characters requested in a portable GitHub remote file read.
+pub const MAX_REMOTE_RANGE_CHARS: usize = 12_000;
+/// Bound for JSON-encoded remote file text, leaving space for the result envelope.
+pub const MAX_REMOTE_RANGE_TEXT_BYTES: usize = 24 * 1024;
 const ERROR_RESERVE: usize = 4096;
 fn read_window(prompt_tokens: u32) -> usize {
     match prompt_tokens {
@@ -91,6 +95,16 @@ impl TaskBudget {
 /// their own scopes and may prepare remote write proposals, not publish them.
 #[allow(async_fn_in_trait)]
 pub trait PortableToolHost {
+    /// Narrows the host-authorized snapshot for the current turn.
+    fn current_tool_allowed(&self, _name: &str) -> bool {
+        true
+    }
+
+    /// Preferred initial schemas, intersected with the authorized snapshot.
+    fn preferred_tool_ids(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Whether a successful identical read may be suppressed in this turn.
     fn repeatable_read(&self, name: &str) -> bool;
 
@@ -162,6 +176,12 @@ pub trait PortableToolHost {
         call: &NativeToolCall,
         call_number: u64,
     ) -> Result<String, &'static str>;
+
+    /// Whether this host needs a human-readable metrics footer in its result.
+    /// Chat hosts with structured activity telemetry can keep the answer clean.
+    fn include_text_metrics(&self) -> bool {
+        true
+    }
 
     /// Records a static diagnostic code and numeric metadata only.
     fn diagnostic(&self, event: &'static str, number: u64);
@@ -602,7 +622,7 @@ fn permanent_read_error(code: &str) -> bool {
 fn tool_error_hint(code: &str) -> Option<&'static str> {
     match code {
         "github_non_advancing_cursor" => Some("Stop paging. The returned cursor did not advance; use the evidence already collected or choose another file."),
-        "github_invalid_range" => Some("Use a nonnegative Unicode character offset and length 1-4000. Continue with the returned next_offset and base_sha; stop when next_offset is null."),
+        "github_invalid_range" => Some("Use a nonnegative Unicode character offset; remote read length 1-12000, staged length 1-4000. Continue with the returned next_offset and base_sha; stop when next_offset is null."),
         "github_invalid_path" => Some("Use a repository-relative path returned by github_find_files. Do not use absolute paths or .. segments."),
         "github_base_required" => Some("Read the repository or file first. Reuse its base_sha for subsequent pages and changes."),
         "github_head_changed" => Some("The branch changed. Read the new HEAD and re-evaluate the proposed edits before staging."),
@@ -664,6 +684,9 @@ struct TaskState {
 
 impl TaskState {
     fn observe(&mut self, call: &NativeToolCall, output: &str, round: usize) {
+        if call.name == "tool_search" || call.name == "tool_describe" {
+            return;
+        }
         let Ok(value) = serde_json::from_str::<Value>(output) else {
             return;
         };
@@ -1101,10 +1124,12 @@ pub async fn run_with_timeout(
     host.diagnostic("task_metric_usage_reports", metrics.reported_usage);
     host.diagnostic("task_metric_cache_reports", metrics.cache_reported);
     host.diagnostic("task_metric_elapsed_ms", metrics.elapsed_ms);
-    if let Ok(response) = result.as_mut() {
-        if !response.content.trim().is_empty() {
-            response.content.push_str("\n\n");
-            response.content.push_str(&metrics.report());
+    if host.include_text_metrics() {
+        if let Ok(response) = result.as_mut() {
+            if !response.content.trim().is_empty() {
+                response.content.push_str("\n\n");
+                response.content.push_str(&metrics.report());
+            }
         }
     }
     result
@@ -1128,6 +1153,11 @@ async fn run_inner(
         .find(|m| m.role == ChatRole::User)
         .map(|m| m.content.clone())
         .unwrap_or_default();
+    let mut catalogue = crate::adaptive_tool_catalog::PortableLoadout::new(
+        specs,
+        &objective,
+        host.preferred_tool_ids(),
+    );
     let mut state = TaskState {
         requires_effect: host.expects_changes(),
         ..Default::default()
@@ -1228,14 +1258,21 @@ async fn run_inner(
         let available: Vec<ToolSpec> = specs
             .iter()
             .filter(|spec| {
-                !state.strategy_changed || !crate::agent_evidence::is_search(&spec.function.name)
+                host.current_tool_allowed(&spec.function.name)
+                    && (!state.strategy_changed
+                        || !crate::agent_evidence::is_search(&spec.function.name))
             })
             .cloned()
             .collect();
-        let specs = available.as_slice();
+        let (round_specs, catalogue_hint) = catalogue.advertise(&available);
+        let specs = round_specs.as_slice();
         progress("model", "");
         host.diagnostic("provider_request", round as u64);
         let mut request_messages = messages.clone();
+        if let Some(hint) = catalogue_hint {
+            let prefix = request_messages.iter().take_while(|message| message.role == ChatRole::System).count();
+            request_messages.insert(prefix, ChatMessage::text(ChatRole::System, hint));
+        }
         if state.strategy_changed {
             request_messages.push(ChatMessage::text(
                 ChatRole::User,
@@ -1360,6 +1397,7 @@ async fn run_inner(
             // Only dispatch consecutive independent, unique, advertised reads.
             // Reserve worst-case result space before starting concurrent I/O.
             if prefetched.is_empty()
+                && call.name != "tool_search"
                 && host.parallel_read(&call.name)
                 && limits.remaining_output(&state) >= MAX_PARALLEL_READS * MAX_RESULT_BYTES
             {
@@ -1367,6 +1405,8 @@ async fn run_inner(
                     specs
                         .iter()
                         .any(|spec| spec.function.name == candidate.name)
+                        && candidate.name != "tool_search"
+                        && host.current_tool_allowed(&candidate.name)
                         && host.parallel_read(&candidate.name)
                         && host.repeatable_read(&candidate.name)
                         && (candidate.name != "github_read_file_range" || {
@@ -1432,7 +1472,8 @@ async fn run_inner(
                 None
             };
             state.attempts += 1;
-            let advertised = specs.iter().any(|spec| spec.function.name == call.name);
+            let advertised = specs.iter().any(|spec| spec.function.name == call.name)
+                && host.current_tool_allowed(&call.name);
             let name = if advertised {
                 call.name.as_str()
             } else {
@@ -1485,7 +1526,7 @@ async fn run_inner(
                 last_batch_failed = true;
                 progress("tool_error", &detail);
                 host.diagnostic("tool_not_allowed", state.calls as u64);
-                json!({"ok": false, "error": "tool_not_allowed"}).to_string()
+                json!({"ok":false,"error":"tool_not_allowed","hint": if catalogue.owns_search() && specs.iter().any(|spec|spec.function.name=="tool_search") { "If an authorized tool schema is hidden, use tool_search with the exact ID; call it only when subsequently advertised." } else { "The tool is not available in this request." }}).to_string()
             } else if let Some(value) = covered.filter(|_| advertised) {
                 state.skipped += 1;
                 progress("tool_restored", &detail);
@@ -1542,6 +1583,14 @@ async fn run_inner(
                 state.calls += 1;
                 let result = match precomputed {
                     Some(result) => result,
+                    None if call.name == "tool_search" && catalogue.owns_search() => {
+                        progress("tool_start", &detail);
+                        let eligible: Vec<_> = available.iter()
+                            .filter(|spec| host.current_tool_allowed(&spec.function.name))
+                            .cloned()
+                            .collect();
+                        catalogue.discover(&eligible, specs, &call.arguments)
+                    }
                     None => {
                         progress("tool_start", &detail);
                         let mut request = call.clone();
@@ -1694,6 +1743,7 @@ async fn run_inner(
             state.add_output(&output, limits.active);
             messages.push(ChatMessage::tool_observation(call.id, output));
         }
+        catalogue.finish_batch();
     }
     Err("Достигнут лимит вызовов инструментов".into())
 }
@@ -1920,6 +1970,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compact_catalogue_discovery_advertises_only_on_next_round() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: VecDeque::from([
+                ChatResult {
+                    tool_calls: vec![
+                        call("1", "tool_search", r#"{"query":"read_19"}"#),
+                        call("2", "read_19", "{}"),
+                        call("3", "github_propose_commit", "{}"),
+                    ],
+                    usage: Some(LlmUsage::from_parts(100, 10)),
+                    ..Default::default()
+                },
+                ChatResult {
+                    tool_calls: vec![call("4", "read_19", "{}")],
+                    usage: Some(LlmUsage::from_parts(110, 10)),
+                    ..Default::default()
+                },
+                ChatResult {
+                    content: "done".into(),
+                    usage: Some(LlmUsage::from_parts(120, 10)),
+                    ..Default::default()
+                },
+            ]),
+            tool_counts: Vec::new(),
+        };
+        let specs: Vec<_> = (0..20)
+            .map(|i| ToolSpec::function(format!("read_{i:02}"), "Read", json!({"type":"object"})))
+            .collect();
+        let (mut errors, mut starts, mut usage_total) = (0, 0, 0u32);
+        let result = run(
+            &mut provider,
+            "test",
+            vec![ChatMessage::text(ChatRole::User, "read")],
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::from_profile(0),
+            &mut |kind, detail| {
+                errors += usize::from(kind == "tool_error");
+                starts += usize::from(kind == "tool_start");
+                if kind == "usage" {
+                    if let Ok(Some(value)) = serde_json::from_str::<Option<LlmUsage>>(detail) {
+                        usage_total += value.total_tokens;
+                    }
+                }
+            },
+        )
+        .await
+        .expect("answer");
+        assert!(result.content.starts_with("done"));
+        assert_eq!(host.executed, ["read_19"]);
+        assert_eq!(provider.tool_counts, [9, 10, 10]);
+        assert_eq!(errors, 2);
+        assert_eq!(starts, 2);
+        assert_eq!(usage_total, 360);
+        let mut state = TaskState::default();
+        state.observe(
+            &call("5", "tool_search", r#"{"query":"read_18"}"#),
+            r#"{"ok":true,"output":{"results":[{"id":"read_18"}]}}"#,
+            3,
+        );
+        assert_eq!(state.progress_units, 0);
+        assert_eq!(state.last_progress_round, 0);
+    }
+
+    #[tokio::test]
     async fn finalized_tool_hands_off_without_more_calls_or_model_requests() {
         let registry = ModuleRegistry::linked_portable().expect("modules");
         let mut host = Host::default();
@@ -2073,9 +2192,52 @@ mod tests {
         async fn execute(&mut self, _: &NativeToolCall, _: u64) -> Result<String, &'static str> {
             Err("unexpected")
         }
+        fn include_text_metrics(&self) -> bool {
+            false
+        }
         fn diagnostic(&self, name: &'static str, value: u64) {
             self.0.borrow_mut().insert(name, value);
         }
+    }
+
+    #[tokio::test]
+    async fn clean_chat_answer_retains_structured_metrics() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = MetricsHost::default();
+        let mut provider = Model {
+            responses: VecDeque::from([ChatResult {
+                content: "Verified answer".into(),
+                usage: Some(LlmUsage::from_parts(100, 10)),
+                ..Default::default()
+            }]),
+            tool_counts: Vec::new(),
+        };
+        let mut usage_events = 0;
+        let result = run(
+            &mut provider,
+            "test",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &[],
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, _| {
+                if kind == "usage" {
+                    usage_events += 1;
+                }
+            },
+        )
+        .await
+        .expect("answer");
+        assert_eq!(result.content, "Verified answer");
+        assert_eq!(usage_events, 1);
+        let metrics = host.0.borrow();
+        assert_eq!(metrics.get("task_metric_model_requests"), Some(&1));
+        assert_eq!(metrics.get("task_metric_input_tokens"), Some(&100));
+        assert_eq!(metrics.get("task_metric_output_tokens"), Some(&10));
+        assert_eq!(metrics.get("task_metric_usage_reports"), Some(&1));
+        assert_eq!(metrics.get("task_metric_cache_reports"), Some(&0));
     }
 
     #[tokio::test]

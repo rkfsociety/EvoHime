@@ -20,7 +20,8 @@ use evohime_tools_workspace::remote_publish::{self,previous_file,PublicationBack
 #[cfg(test)]
 use evohime_tools_workspace::remote_edit::{normalize_plan,exact_edits,diff_lines,MAX_REVIEW_LINES};
 const MAX_CONTENT: usize = 256*1024;
-const MAX_RANGE_CHARS: usize = 4000;
+use evohime_core::portable_agent::{MAX_REMOTE_RANGE_CHARS,MAX_REMOTE_RANGE_TEXT_BYTES};
+const MAX_STAGED_RANGE_CHARS:usize=4000;
 const READ_CACHE_BYTES:usize=8*1024*1024;
 type FileKey=(String,String,String);
 #[derive(Default)]
@@ -314,7 +315,7 @@ pub(super) fn specs()->Vec<ToolSpec>{
         ToolSpec::function("github_account_read","Read an accessible repository. Specify owner/repo, or omit to use the project default. Omit branch to use its default. Use repo to obtain base_sha.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
         ToolSpec::function("github_find_files","Find paths in the complete Git tree at the current branch HEAD. Filter by directory prefix, case-insensitive path substring and kind (file/directory/all). Returns up to 20 sorted entries with modes, SHA and size when available. Not a content search. Continue with next_offset, identical filters and base_sha. Fails if the tree is incomplete.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"prefix":{"type":"string"},"query":{"type":"string"},"kind":{"type":"string","enum":["all","file","directory"]},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0}},"additionalProperties":false})),
         ToolSpec::function("github_search_file","Find literal text within one existing UTF-8 file (up to 4 MiB). Returns numbered matching lines, up to 10 per page, with bounded snippets. Use next_offset (zero-based line index), same query and base_sha to continue. Case-sensitive by default; not a regex or repository-wide content search.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string"},"query":{"type":"string","minLength":1,"maxLength":256},"case_sensitive":{"type":"boolean"},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["path","query"],"additionalProperties":false})),
-        ToolSpec::function("github_read_file_range","Read an exact UTF-8 character range from a file at the current branch HEAD. Offset is zero-based Unicode character index, not bytes. Continue at next_offset, passing returned base_sha to detect changes. A nonzero offset requires base_sha. Max 4000 characters per call. Files up to 4 MiB are supported; larger responses are rejected safely.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string"},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":4000}},"required":["path"],"additionalProperties":false})),
+        ToolSpec::function("github_read_file_range","Read an exact UTF-8 character range from a file at the current branch HEAD. Offset is zero-based Unicode character index, not bytes. Continue at next_offset, passing returned base_sha to detect changes. A nonzero offset requires base_sha. Default and max 12000 characters; exact output is also byte-bounded, so follow returned next_offset. Omit length for a complete small file; specify a shorter length for an excerpt. Files up to 4 MiB are supported.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string"},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":MAX_REMOTE_RANGE_CHARS}},"required":["path"],"additionalProperties":false})),
         ToolSpec::function("github_propose_patch","Required format: {\"base_sha\":\"...\",\"message\":\"...\",\"files\":[{\"path\":\"...\",\"edits\":[{\"old\":\"...\",\"new\":\"...\"}]}]}. Stage exact unique replacements in existing or already staged UTF-8 files, preserving other text. Read github_staged or the original first and use its base_sha. Every old fragment must be nonempty, occur exactly once in the original, and not overlap another edit. Empty new text deletes the fragment. All edits in a batch refer to the file as staged before that batch, not earlier replacements in the same batch. Never publishes.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_propose_commit","Stage up to 16 complete UTF-8 files per batch, up to 100 total files and 384 KiB text across the turn. Multiple batches merge at the same base_sha. Never publishes. For deletion set delete=true instead of content. Use a message describing the entire staged change.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_staged","Inspect the accumulated unpublished plan. Omit path to list staged paths (20 per page, offset); supply path to read staged text (4000 Unicode characters per page). This is not remote HEAD.",json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":4000}},"additionalProperties":false})),
@@ -546,7 +547,8 @@ fn staged_projection(plan:Option<&Value>,input:&Value)->Result<Value,&'static st
     let mut result=if let Some(path)=input["path"].as_str(){
         let file=files.iter().find(|f|f["path"]==path).ok_or("github_file_missing")?;
         if file["delete"]==true{return Err("github_file_missing");}
-        let length=usize::try_from(optional_uint(input,"length",MAX_RANGE_CHARS as u64)?).map_err(|_|"github_invalid_range")?;
+        let length=usize::try_from(optional_uint(input,"length",MAX_STAGED_RANGE_CHARS as u64)?).map_err(|_|"github_invalid_range")?;
+        if !(1..=MAX_STAGED_RANGE_CHARS).contains(&length){return Err("github_invalid_range");}
         let mut out=text_range(string(file,"content")?,offset,length)?;out["path"]=json!(path);out
     }else{
         if offset>files.len(){return Err("github_invalid_range");}
@@ -789,11 +791,19 @@ async fn search_file(account:&Account,input:&Value)->Result<Value,&'static str>{
     Ok(output)
 }
 fn text_range(text:&str,offset:usize,length:usize)->Result<Value,&'static str>{
-    if !(1..=MAX_RANGE_CHARS).contains(&length){return Err("github_invalid_range");}
+    if !(1..=MAX_REMOTE_RANGE_CHARS).contains(&length){return Err("github_invalid_range");}
     let total=text.chars().count();
     if offset>total{return Err("github_invalid_range");}
     let start_line=text.chars().take(offset).filter(|c|*c=='\n').count()+1;
-    let chunk:String=text.chars().skip(offset).take(length).collect();
+    // Count JSON escaping as well as UTF-8 bytes; the observation must fit the
+    // existing 32 KiB Core bound even for dense Unicode or quoted source.
+    let mut encoded_bytes=0usize;
+    let chunk:String=text.chars().skip(offset).take(length).take_while(|ch|{
+        let bytes=match *ch{'\"'|'\\'|'\n'|'\r'|'\t'|'\u{8}'|'\u{c}'=>2,
+            c if c<='\u{1f}'=>6,c=>c.len_utf8()};
+        if encoded_bytes+bytes>MAX_REMOTE_RANGE_TEXT_BYTES{return false;}
+        encoded_bytes+=bytes;true
+    }).collect();
     let end=offset+chunk.chars().count();
     Ok(json!({"text":chunk,"offset":offset,"end_offset":end,"total_chars":total,
         "start_line":start_line,"next_offset":if end<total{Some(end)}else{None},
@@ -803,8 +813,8 @@ async fn read_range(account:&Account,input:&Value)->Result<Value,&'static str>{
     let path=string(input,"path")?;
     if !valid_path(path){return Err("github_invalid_path");}
     let offset=usize::try_from(optional_uint(input,"offset",0)?).map_err(|_|"github_invalid_range")?;
-    let length=usize::try_from(optional_uint(input,"length",MAX_RANGE_CHARS as u64)?).map_err(|_|"github_invalid_range")?;
-    if !(1..=MAX_RANGE_CHARS).contains(&length)||offset>LIMIT{return Err("github_invalid_range");}
+    let length=usize::try_from(optional_uint(input,"length",MAX_REMOTE_RANGE_CHARS as u64)?).map_err(|_|"github_invalid_range")?;
+    if !(1..=MAX_REMOTE_RANGE_CHARS).contains(&length)||offset>LIMIT{return Err("github_invalid_range");}
     let base=head(account).await?;
     validate_pinned_base(input,&base,offset)?;
     let content=readable_text(account,&base,path).await?;
@@ -1142,7 +1152,28 @@ mod tests{
         assert_eq!(b["text"],"猫🦊z");assert_eq!(b["start_line"],2);
         assert!(b["next_offset"].is_null());
         assert_eq!(text_range(text,6,1).unwrap()["text"],"");
-        assert!(text_range(text,7,1).is_err());assert!(text_range(text,0,4001).is_err());
+        assert!(text_range(text,7,1).is_err());assert!(text_range(text,0,MAX_REMOTE_RANGE_CHARS+1).is_err());
+    }
+    #[test]fn small_documents_fit_and_large_utf8_reads_keep_exact_continuation(){
+        let rules="я".repeat(8877);
+        let whole=text_range(&rules,0,MAX_REMOTE_RANGE_CHARS).unwrap();
+        assert_eq!(whole["text"],rules);assert!(whole["next_offset"].is_null());
+        let dense="🦊\n\"\\".repeat(12000);
+        let mut cursor=0usize;let mut rebuilt=String::new();
+        loop{
+            let page=text_range(&dense,cursor,MAX_REMOTE_RANGE_CHARS).unwrap();
+            let text=page["text"].as_str().unwrap();
+            assert!(serde_json::to_string(text).unwrap().len()<=MAX_REMOTE_RANGE_TEXT_BYTES+2);
+            rebuilt.push_str(text);
+            let Some(next)=page["next_offset"].as_u64()else{break;};
+            assert!(next as usize>cursor);cursor=next as usize;
+        }
+        assert_eq!(rebuilt,dense);
+        let catalogue=specs();
+        let remote=catalogue.iter().find(|spec|spec.function.name=="github_read_file_range").unwrap();
+        let staged=catalogue.iter().find(|spec|spec.function.name=="github_staged").unwrap();
+        assert_eq!(remote.function.parameters["properties"]["length"]["maximum"],MAX_REMOTE_RANGE_CHARS);
+        assert_eq!(staged.function.parameters["properties"]["length"]["maximum"],MAX_STAGED_RANGE_CHARS);
     }
     #[test]fn patches_use_original_offsets_and_preserve_unedited_text(){
         let original="α\r\nfirst\r\nsecond\r\n";

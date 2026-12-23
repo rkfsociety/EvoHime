@@ -720,6 +720,8 @@ describe('renderer command surface', () => {
   it('forwards provider reference requests without accepting secret fields', () => {
     expect(invoke('core.getModelConfig', {})).toEqual({ ok: true, value: { accepted: true } })
     expect(invoke('core.listModelCatalog', { mode: 'free' })).toEqual({ ok: true, value: { accepted: true } })
+    expect(invoke('core.listModelCatalog', { mode: 'literouter_account_cached', profile: 'literouter' })).toEqual({ ok: true, value: { accepted: true } })
+    expect(sent).toContainEqual({ modelCatalog: { mode: 'literouter_account_cached', modelId: 'literouter' } })
     expect(invoke('core.listModelCatalog', { mode: 'paid', apiKey: 'secret' })).toEqual({ ok: true, value: { accepted: true } })
     expect(sent).toContainEqual({ modelConfig: {} })
     expect(sent).toContainEqual({ modelCatalog: { mode: 'free' } })

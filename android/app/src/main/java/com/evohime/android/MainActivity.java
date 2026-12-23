@@ -136,7 +136,14 @@ public final class MainActivity extends Activity {
     private final HashSet<String> routFreeModels=new HashSet<>();
     private TextView providerKeyState;
     private LinearLayout liteRouterAccountPanel, otherProviderLimits;
-    private Runnable liteRouterReload;
+    private Runnable liteRouterReload,liteRouterFetch;
+    private JSONObject liteRouterSnapshot;
+    private String liteRouterScopeSlot="",liteRouterScopeRevision="";
+    private boolean liteRouterFetching,liteRouterRefreshFailed;
+    private long liteRouterFetchStarted=-60_000L;
+    private TextView chatLiteRouterQuota;
+    private static final long CHAT_QUOTA_REFRESH_MS=60_000L;
+    private final Runnable chatQuotaTick=this::syncChatLiteRouterQuota;
     private final java.util.concurrent.atomic.AtomicInteger liteRouterAccountRequest=new java.util.concurrent.atomic.AtomicInteger();
     private LinearLayout providerSettingsBody;
     private Runnable providerSettingsSummary,assistantSettingsSummary,githubSettingsSummary;
@@ -675,7 +682,6 @@ public final class MainActivity extends Activity {
         getPreferences(0).edit().putString("settings_provider",next.id).apply();
         if(providerPicker.getSelectedItemPosition()!=next.ordinal())providerPicker.setSelection(next.ordinal());
         providerKeySaved=ProviderSecret.isSaved(this,next);editingKey=false;apiKeyInput.setText("");
-        liteRouterAccountRequest.incrementAndGet();
         if(liteRouterAccountPanel!=null)liteRouterAccountPanel.setVisibility(next==RouterProvider.LITEROUTER?View.VISIBLE:View.GONE);
         if(otherProviderLimits!=null)otherProviderLimits.setVisibility(next==RouterProvider.LITEROUTER?View.GONE:View.VISIBLE);
         renderProviderKeyState();
@@ -684,6 +690,93 @@ public final class MainActivity extends Activity {
 
     private String lr(String ru,String en){
         return LiteRouterAccountPresentation.compactLabel("en".equals(java.util.Locale.getDefault().getLanguage()),ru,en);
+    }
+
+    private void clearLiteRouterSnapshot(){
+        liteRouterAccountRequest.incrementAndGet();
+        liteRouterSnapshot=null;liteRouterFetching=false;liteRouterRefreshFailed=false;
+        liteRouterScopeSlot="";liteRouterScopeRevision="";
+        liteRouterFetchStarted=-CHAT_QUOTA_REFRESH_MS;
+        renderChatLiteRouterQuota();
+    }
+
+    private boolean chatLiteRouterVisible(){
+        return currentPage==0&&chatPane!=null&&chatPane.getVisibility()==View.VISIBLE&&providerSelection.chat()==RouterProvider.LITEROUTER;
+    }
+
+    private void syncChatLiteRouterQuota(){
+        if(!liteRouterScopeSlot.isEmpty()&&!liteRouterScopeMatches())clearLiteRouterSnapshot();
+        renderChatLiteRouterQuota();
+        coreHandler.removeCallbacks(chatQuotaTick);
+        if(!updateForeground||!chatLiteRouterVisible()||!LiteRouterKeys.saved(this)||liteRouterFetch==null)return;
+        long elapsed=android.os.SystemClock.elapsedRealtime()-liteRouterFetchStarted;
+        if(!chatBusy&&!liteRouterFetching&&elapsed>=CHAT_QUOTA_REFRESH_MS){
+            liteRouterFetch.run();
+            elapsed=android.os.SystemClock.elapsedRealtime()-liteRouterFetchStarted;
+        }
+        coreHandler.postDelayed(chatQuotaTick,Math.max(chatBusy?CHAT_QUOTA_REFRESH_MS:liteRouterFetching?10_000L:1_000L,CHAT_QUOTA_REFRESH_MS-elapsed));
+    }
+
+    private boolean liteRouterScopeMatches(){
+        String slot=LiteRouterKeys.selected(this);
+        return slot.equals(liteRouterScopeSlot)&&!liteRouterScopeRevision.isEmpty()&&liteRouterScopeRevision.equals(LiteRouterKeys.revision(this,slot));
+    }
+
+    private void renderChatLiteRouterQuota(){
+        if(chatLiteRouterQuota==null)return;
+        boolean visible=chatLiteRouterVisible()&&LiteRouterKeys.saved(this)&&!imeVisible;
+        chatLiteRouterQuota.setVisibility(visible?View.VISIBLE:View.GONE);
+        if(!visible)return;
+        boolean english="en".equals(java.util.Locale.getDefault().getLanguage());
+        String model=getPreferences(0).getString(RouterProvider.LITEROUTER.modelPref(),"");
+        String text;
+        if(!liteRouterScopeMatches()){
+            text=chatBusy?lr("Лимиты LiteRouter · обновление после работы","LiteRouter limits · refresh after work"):lr("Лимиты LiteRouter · нет данных","LiteRouter limits · no data");
+        }else if(LiteRouterAccountPresentation.chatSnapshotStale(liteRouterSnapshot,liteRouterRefreshFailed,System.currentTimeMillis())){
+            text=lr("Лимиты LiteRouter · данные устарели","LiteRouter limits · stale data");
+        }else if(liteRouterSnapshot==null){
+            text=liteRouterFetching?lr("Лимиты LiteRouter · загрузка…","LiteRouter limits · loading…"):lr("Лимиты LiteRouter · нет данных","LiteRouter limits · no data");
+        }else{
+            java.util.List<LiteRouterAccountPresentation.Quota> rows=LiteRouterAccountPresentation.chatPreviewQuotas(liteRouterSnapshot,
+                model.isEmpty()||RouterProvider.LITEROUTER.isFree(model,routFreeModels),english);
+            StringBuilder lines=new StringBuilder();
+            for(LiteRouterAccountPresentation.Quota row:rows){
+                if(lines.length()>0)lines.append('\n');
+                lines.append(LiteRouterAccountPresentation.chatQuotaLine(row,english));
+            }
+            text=lines.length()==0?lr("Лимиты LiteRouter · нет данных","LiteRouter limits · no data"):(chatBusy?lr("Снимок · ","Snapshot · "):"")+lines.toString();
+        }
+        chatLiteRouterQuota.setText(text);
+        chatLiteRouterQuota.setContentDescription(text+" · "+lr("Подробнее о лимитах и восстановлении","Limit and recovery details"));
+    }
+
+    private void showChatLiteRouterQuotas(){
+        if(!chatLiteRouterVisible()||!LiteRouterKeys.saved(this))return;
+        boolean english="en".equals(java.util.Locale.getDefault().getLanguage());
+        String model=getPreferences(0).getString(RouterProvider.LITEROUTER.modelPref(),"");
+        ArrayList<String> slots=LiteRouterKeys.list(this);
+        String slot=LiteRouterKeys.selected(this);
+        StringBuilder details=new StringBuilder(LiteRouterKeys.displayName(LiteRouterKeys.name(this,slot),slot,slots.indexOf(slot),english));
+        if(liteRouterSnapshot==null||!liteRouterScopeMatches())details.append("\n").append(lr("Нет данных","No data"));
+        else{
+            if(LiteRouterAccountPresentation.chatSnapshotStale(liteRouterSnapshot,liteRouterRefreshFailed,System.currentTimeMillis()))
+                details.append("\n").append(lr("Данные устарели","Data is stale"));
+            if(chatBusy)details.append("\n").append(lr("Последний снимок до завершения работы","Last observed snapshot until work finishes"));
+            long fetched=liteRouterSnapshot.optLong("fetched_at_ms",0);
+            if(fetched>0)details.append("\n").append(lr("Обновлено: ","Updated: ")).append(java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(fetched)));
+            java.util.List<LiteRouterAccountPresentation.Quota> rows=LiteRouterAccountPresentation.compactQuotas(liteRouterSnapshot,model,english);
+            if(rows.isEmpty())details.append("\n").append(lr("Нет данных о лимитах","No quota data"));
+            for(LiteRouterAccountPresentation.Quota row:rows){
+                details.append("\n\n").append(row.label).append("\n")
+                    .append(lr("Использовано: ","Used: ")).append(row.used).append(" / ").append(row.limit)
+                    .append(" · ").append(lr("Осталось: ","Remaining: ")).append(row.remaining)
+                    .append("\n").append(lr("Восстановление: ","Recovery: ")).append(row.reset);
+            }
+        }
+        android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this).setTitle(lr("Лимиты LiteRouter","LiteRouter limits"))
+            .setMessage(details.toString()).setNegativeButton(lr("Закрыть","Close"),null);
+        if(!chatBusy)dialog.setPositiveButton(lr("Обновить","Refresh"),(d,w)->{if(!chatBusy&&liteRouterFetch!=null)liteRouterFetch.run();});
+        dialog.show();
     }
 
     private void renderLiteRouterQuotas(LinearLayout parent,org.json.JSONObject snapshot){
@@ -719,11 +812,10 @@ public final class MainActivity extends Activity {
         Button add=action(lr("Подключить LiteRouter","Connect LiteRouter"));panel.addView(add);
         stylePrimaryButton(add);
         final boolean[] filling={false};
-        final org.json.JSONObject[] lastSnapshot={null};
         TextView summary=label("",15,0xffdbeafe);panel.addView(summary);
         LinearLayout quotas=vertical();panel.addView(quotas);
         Runnable render=()->{
-            org.json.JSONObject snapshot=lastSnapshot[0];
+            org.json.JSONObject snapshot=liteRouterSnapshot;
             if(snapshot==null){summary.setText("");quotas.removeAllViews();return;}
             summary.setText(LiteRouterAccountPresentation.compactSummary(snapshot,"en".equals(java.util.Locale.getDefault().getLanguage())));
             renderLiteRouterQuotas(quotas,snapshot);
@@ -746,14 +838,20 @@ public final class MainActivity extends Activity {
         Button dashboard=action(lr("Личный кабинет","Account dashboard"));actions.addView(dashboard,new LinearLayout.LayoutParams(0,-2,1f));
         dashboard.setOnClickListener(v->{try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://literouter.com/api_dashboard.php")));}catch(Exception error){Toast.makeText(this,lr("Браузер недоступен","Browser unavailable"),Toast.LENGTH_SHORT).show();}});
         Runnable fetch=()->{
+            if(!liteRouterScopeSlot.isEmpty()&&!liteRouterScopeMatches())clearLiteRouterSnapshot();
+            if(liteRouterFetching)return;
             final int request=liteRouterAccountRequest.incrementAndGet();
-            if(!LiteRouterKeys.saved(this)){lastSnapshot[0]=null;render.run();refresh.setEnabled(true);status.setText(lr("Сначала сохраните ключ LiteRouter.","Save a LiteRouter key first."));return;}
-            render.run();
+            if(!LiteRouterKeys.saved(this)){clearLiteRouterSnapshot();render.run();refresh.setEnabled(true);status.setText(lr("Сначала сохраните ключ LiteRouter.","Save a LiteRouter key first."));return;}
+            final String slot=LiteRouterKeys.selected(this);
+            final String revision=LiteRouterKeys.revision(this,slot);
+            liteRouterScopeSlot=slot;liteRouterScopeRevision=revision;
+            liteRouterFetching=true;liteRouterFetchStarted=android.os.SystemClock.elapsedRealtime();
+            render.run();renderChatLiteRouterQuota();
             status.setText(lr("Загрузка…","Loading…"));refresh.setEnabled(false);
             new Thread(()->{
                 org.json.JSONObject snapshot=null;
                 try{
-                    String raw=NativeBridge.liteRouterAccount(LiteRouterKeys.load(this));
+                    String raw=NativeBridge.liteRouterAccount(LiteRouterKeys.load(this,slot));
                     if(raw!=null&&raw.startsWith("OK\n")){
                         snapshot=new org.json.JSONObject(raw.substring(3));
                         if(snapshot.optJSONObject("balance")==null)snapshot=null;
@@ -765,14 +863,22 @@ public final class MainActivity extends Activity {
                 final org.json.JSONObject captured=snapshot;
                 runOnUiThread(()->{
                     if(isFinishing()||isDestroyed()||request!=liteRouterAccountRequest.get())return;
+                    if(!LiteRouterKeys.currentRequest(request,liteRouterAccountRequest.get(),slot,revision,
+                        LiteRouterKeys.selected(this),LiteRouterKeys.revision(this,slot))){
+                        clearLiteRouterSnapshot();render.run();refresh.setEnabled(true);
+                        status.setText(lr("Нет данных","No data"));return;
+                    }
+                    liteRouterFetching=false;liteRouterRefreshFailed=captured==null;
                     refresh.setEnabled(true);
-                    if(captured!=null)lastSnapshot[0]=captured;
+                    if(captured!=null)liteRouterSnapshot=captured;
                     render.run();
-                    status.setText(captured==null?(lastSnapshot[0]==null?lr("Не удалось получить данные","Unable to fetch data"):lr("Данные устарели","Data is stale")):
-                        (captured.optBoolean("stale",false)||!captured.optString("balance_error","").isEmpty())?lr("Данные устарели","Data is stale"):lr("Подключено","Connected"));
+                    renderChatLiteRouterQuota();
+                    status.setText(captured==null?(liteRouterSnapshot==null?lr("Не удалось получить данные","Unable to fetch data"):lr("Данные устарели","Data is stale")):
+                        (captured.optBoolean("stale",false)||LiteRouterAccountPresentation.hasBalanceError(captured))?lr("Данные устарели","Data is stale"):lr("Подключено","Connected"));
                 });
             }).start();
         };
+        liteRouterFetch=fetch;
         refresh.setOnClickListener(v->fetch.run());
         LinearLayout management=section(panel,lr("Управление ключами","Manage keys"),3);
         keys.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
@@ -782,7 +888,7 @@ public final class MainActivity extends Activity {
                 if(position>=0&&position<slots.size()&&!slots.get(position).equals(LiteRouterKeys.selected(MainActivity.this))){
                     LiteRouterKeys.select(MainActivity.this,slots.get(position));
                     providerKeySaved=ProviderSecret.isSaved(MainActivity.this,RouterProvider.LITEROUTER);
-                    renderProviderKeyState();invalidateChatCatalog();lastSnapshot[0]=null;fetch.run();
+                    renderProviderKeyState();clearLiteRouterSnapshot();invalidateChatCatalog();fetch.run();
                 }
             }
             @Override public void onNothingSelected(AdapterView<?> p){}
@@ -806,7 +912,7 @@ public final class MainActivity extends Activity {
                 if(name==null){input.setError(lr("Некорректное название ключа","Invalid key name"));return;}
                 try{
                     if(!LiteRouterKeys.update(this,slot,name,replacement.getText().toString().trim()))throw new IllegalStateException();
-                    fill.run();providerKeySaved=LiteRouterKeys.saved(this);renderProviderKeyState();invalidateChatCatalog();lastSnapshot[0]=null;fetch.run();dialog.dismiss();
+                    fill.run();providerKeySaved=LiteRouterKeys.saved(this);renderProviderKeyState();clearLiteRouterSnapshot();invalidateChatCatalog();fetch.run();dialog.dismiss();
                 }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
             }));
             dialog.show();
@@ -823,7 +929,7 @@ public final class MainActivity extends Activity {
                         if(LiteRouterKeys.remove(this,slot)){
                             LiteRouterKeys.select(this,LiteRouterKeys.selected(this));
                             providerKeySaved=ProviderSecret.isSaved(this,RouterProvider.LITEROUTER);
-                            lastSnapshot[0]=null;summary.setText("");quotas.removeAllViews();status.setText(lr("Сначала сохраните ключ LiteRouter.","Save a LiteRouter key first."));
+                            clearLiteRouterSnapshot();summary.setText("");quotas.removeAllViews();status.setText(lr("Сначала сохраните ключ LiteRouter.","Save a LiteRouter key first."));
                             fill.run();renderProviderKeyState();invalidateChatCatalog();
                             fetch.run();
                         }
@@ -847,14 +953,14 @@ public final class MainActivity extends Activity {
                 if(value.isEmpty()){keyInput.setError(lr("Введите API-ключ","Enter API key"));return;}
                 try{
                     LiteRouterKeys.add(this,name,value);
-                    fill.run();providerKeySaved=true;renderProviderKeyState();invalidateChatCatalog();lastSnapshot[0]=null;fetch.run();dialog.dismiss();
+                    fill.run();providerKeySaved=true;renderProviderKeyState();clearLiteRouterSnapshot();invalidateChatCatalog();fetch.run();dialog.dismiss();
                 }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
             }));
             dialog.show();
         });
         styleSection(management);foldSection(management,false);
         styleSection(panel);
-        liteRouterReload=()->{lastSnapshot[0]=null;fill.run();render.run();refresh.setEnabled(true);fetch.run();};
+        liteRouterReload=()->{clearLiteRouterSnapshot();fill.run();render.run();refresh.setEnabled(true);fetch.run();};
         if(providerSelection.settings()==RouterProvider.LITEROUTER)fetch.run();
     }
     private void invalidateChatCatalog(){
@@ -1179,6 +1285,12 @@ public final class MainActivity extends Activity {
         optionGroup.addView(options,new LinearLayout.LayoutParams(-1,-2));
         optionGroup.addView(optionsSecond,new LinearLayout.LayoutParams(-1,-2));
         composerPanel.addView(optionGroup,new LinearLayout.LayoutParams(-1,-2));
+        chatLiteRouterQuota=label("",11,MUTED);chatLiteRouterQuota.setMaxLines(2);
+        chatLiteRouterQuota.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        chatLiteRouterQuota.setPadding(dp(8),dp(2),dp(8),dp(2));
+        chatLiteRouterQuota.setFocusable(true);chatLiteRouterQuota.setVisibility(View.GONE);
+        composerPanel.addView(chatLiteRouterQuota,new LinearLayout.LayoutParams(-1,-2));
+        chatLiteRouterQuota.setOnClickListener(v->showChatLiteRouterQuotas());
         optionGroup.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(r<=l)return;
             int widthDp=Math.round((r-l)/getResources().getDisplayMetrics().density);
@@ -1228,6 +1340,7 @@ public final class MainActivity extends Activity {
         if(appSubtitle!=null)appSubtitle.setVisibility(View.GONE);
         if(mainNavigation!=null)mainNavigation.setVisibility(currentPage==0&&imeVisible?View.GONE:View.VISIBLE);
         applyCompanionSettings();
+        syncChatLiteRouterQuota();
     }
     private Button composerOption(LinearLayout parent,float weight){
         Button button=action("");button.setTextSize(12);button.setSingleLine(true);
@@ -1321,6 +1434,7 @@ public final class MainActivity extends Activity {
         styleComposerChip(composerEffort,openMenu==ComposerMenu.EFFORT);
         refreshComposerAccess();
         if(openMenu==ComposerMenu.MODEL)refreshModelMenu();
+        syncChatLiteRouterQuota();
     }
     private void styleComposerChip(Button button,boolean selected){
         button.setSelected(selected);
@@ -1942,7 +2056,7 @@ public final class MainActivity extends Activity {
         chatTitle.setText(catalog.chatName());
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
     }
-    private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();renderUpdate();refreshEvaNavigation();}
+    private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();renderUpdate();refreshEvaNavigation();syncChatLiteRouterQuota();}
     private boolean showStop(){
         return ChatSendQueue.showStop(activeTurn,catalog.chatId(),composer.getText());
     }
@@ -3271,6 +3385,7 @@ public final class MainActivity extends Activity {
                     &&!chatBusy&&sendQueue.isEmpty()&&!githubReview&&!AssistantConversation.state().busy())refreshChat();
         }
         coreMonitoring=true;ensureCore();updateForeground=true;
+        syncChatLiteRouterQuota();
         if(updatePermissionPending){
             updatePermissionPending=false;
             if(getPackageManager().canRequestPackageInstalls())installVerifiedUpdate();
@@ -3281,7 +3396,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause(){
         rememberDraft();
         if(currentPage==0)deactivateChatInput();
-        updateForeground=false;updateHandler.removeCallbacks(updateTick);coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
+        updateForeground=false;coreHandler.removeCallbacks(chatQuotaTick);updateHandler.removeCallbacks(updateTick);coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
     }
     private void ensureCore(){
         if(!coreMonitoring||coreChanging||isDestroyed()||isFinishing())return;
@@ -3698,6 +3813,7 @@ public final class MainActivity extends Activity {
         }).start();
     }
     @Override protected void onDestroy(){
+        coreHandler.removeCallbacks(chatQuotaTick);
         if(githubLogin!=null){githubLogin.cancel();githubLogin=null;}
         dismissGithubLoginDialog();
         super.onDestroy();

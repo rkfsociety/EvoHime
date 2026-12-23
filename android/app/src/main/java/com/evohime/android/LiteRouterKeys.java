@@ -133,7 +133,27 @@ final class LiteRouterKeys {
     }
 
     static String load(Context c)throws Exception{
-        return ProviderSecret.loadValue(c,ALIAS,selected(c));
+        return load(c,selected(c));
+    }
+
+    /** Capture the selected slot before asynchronous work; never silently follow a changed selection. */
+    static String load(Context c,String slot)throws Exception{
+        if(!validSlot(slot))throw new IllegalArgumentException("Invalid key slot");
+        return ProviderSecret.loadValue(c,ALIAS,slot);
+    }
+
+    /** AES-GCM uses a fresh public IV on every save. Keep only the IV as the revision,
+     * never the encrypted payload or decrypted secret in UI state. */
+    static String revision(Context c,String slot){
+        if(!validSlot(slot))return "";
+        String encoded=secrets(c).getString(slot,"");
+        if(encoded==null)return "";
+        int separator=encoded.indexOf(':');
+        return separator>0?encoded.substring(0,separator):"";
+    }
+
+    static boolean currentRequest(int request,int current,String slot,String revision,String selected,String savedRevision){
+        return request==current&&slot.equals(selected)&&!revision.isEmpty()&&revision.equals(savedRevision);
     }
 
     static void saveSelected(Context c,String value)throws Exception{

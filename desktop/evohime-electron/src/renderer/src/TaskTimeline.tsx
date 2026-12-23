@@ -19,6 +19,7 @@ import { IsolationModePicker } from './IsolationModePicker'
 import { RoutingStatus } from './RoutingStatus'
 import { ChatProviderPicker, chatProviderOptionKey, parseChatProviderOptionKey } from './ChatProviderPicker'
 import { useProviderState } from './provider-state'
+import { LiteRouterChatQuota } from './LiteRouterAccount'
 import { PinnedGoalBar } from './PinnedGoalBar'
 import { HumanChatQuestions } from './HumanWorkItemsPanel'
 import { UiIcon } from './UiIcon'
@@ -1472,6 +1473,8 @@ export function TaskTimeline({
             </div>
             {!connected ? <p className="shell__reason">{translate("Core недоступен: запуск и управление задачей приостановлены.")}</p> : null}
             </div>
+            {providerMode === 'literouter' ? <LiteRouterChatQuota connection={connection}
+              events={events} summary={providerSummary} model={chatModel} running={running} /> : null}
           </div>
 
           {commandError ? <p role="alert" className="shell__reason">{translate(commandError)}</p> : null}

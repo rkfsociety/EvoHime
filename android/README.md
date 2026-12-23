@@ -334,3 +334,9 @@ Background tasks and Hive lifecycle are unchanged.
 0.0.155 restores release metadata fallbacks and bounded APK download retries.
 System diagnostics report source, HTTP status, redirects, exception category
 and verification outcomes without response bodies or signed URLs.
+
+### Core 889 / Android 180
+
+Foreground chat keeps generated performance counters in the existing activity journal, context inspector and trace rather than appending them to the assistant answer. Previously saved messages are not rewritten. Remote GitHub document reads default to 12,000 Unicode characters and cap encoded text to 24 KiB within the existing result budget; exact continuation and base SHA remain mandatory. Staged reads retain their previous 4,000-character limit. Auth, repository metadata and independent known-path reads can use the existing bounded parallel batch. Device retest is required to quantify the impact.
+
+The portable coordinator offers up to eight primary authorized schemas plus bounded tool discovery when necessary; up to eight discovered schemas remain accessible while space remains. The current authorized snapshot is checked at discovery and actual dispatch, and newly discovered tools cannot execute in the discovery batch. Discovery never earns progress or budget expansion. Small catalogues remain unchanged.

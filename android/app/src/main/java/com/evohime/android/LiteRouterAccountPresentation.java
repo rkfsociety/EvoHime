@@ -141,8 +141,10 @@ final class LiteRouterAccountPresentation {
             if(used==null&&remaining!=null&&remaining<=limit)used=limit-remaining;
             if(remaining==null&&used!=null&&used<=limit)remaining=limit-used;
         }
-        boolean consistent=limit==null||used==null||remaining==null||Math.abs(used+remaining-limit)<0.000001*Math.max(1,limit);
-        int percent=consistent&&limit!=null&&limit>0&&used!=null&&used<=limit?(int)Math.round(100*used/limit):-1;
+        boolean consistent=limit==null||((used==null||used<=limit)&&(remaining==null||remaining<=limit)&&
+            (used==null||remaining==null||Math.abs(used+remaining-limit)<0.000001*Math.max(1,limit)));
+        if(!consistent){used=null;remaining=null;}
+        int percent=consistent&&limit!=null&&limit>0&&used!=null?(int)Math.round(100*used/limit):-1;
         Object reset=value.opt("frees_at");
         if(!(reset instanceof String))reset=value.opt("resets_at");
         return new Quota(label,number(used),number(remaining),number(limit),compactReset(reset),percent);
@@ -197,6 +199,41 @@ final class LiteRouterAccountPresentation {
             break;
         }
         return rows;
+    }
+
+    /** A chat preview uses account request windows for free models, never other models' caps. */
+    static java.util.List<Quota> chatPreviewQuotas(JSONObject snapshot,boolean freeModel,boolean english){
+        java.util.List<Quota> rows=new java.util.ArrayList<>();
+        if(snapshot==null)return rows;
+        JSONObject balance=snapshot.optJSONObject("balance");
+        if(balance==null)return rows;
+        JSONObject free=balance.optJSONObject("free");
+        if(freeModel&&free!=null){
+            addQuota(rows,compactLabel(english,"Free 1ч","Free 1h"),free.optJSONObject("hourly"));
+            addQuota(rows,compactLabel(english,"Free 4ч","Free 4h"),free.optJSONObject("four_hour"));
+        }
+        if(!freeModel){
+            addQuota(rows,compactLabel(english,"Кредиты/день","Credits/day"),balance.optJSONObject("daily"));
+        }
+        return rows;
+    }
+
+    static boolean hasBalanceError(JSONObject snapshot){
+        Object error=snapshot.opt("balance_error");
+        return error instanceof String&&!((String)error).isEmpty();
+    }
+
+    /** Old responses remain visible in details only, explicitly identified as stale. */
+    static boolean chatSnapshotStale(JSONObject snapshot,boolean refreshFailed,long nowMs){
+        if(snapshot==null)return false;
+        long fetched=snapshot.optLong("fetched_at_ms",0);
+        return refreshFailed||snapshot.optBoolean("stale",false)||hasBalanceError(snapshot)
+            ||fetched<=0||fetched>nowMs||nowMs-fetched>120_000L;
+    }
+
+    static String chatQuotaLine(Quota row,boolean english){
+        return row.label+" · "+row.used+compactLabel(english," исп. / "," used / ")+row.remaining+
+            compactLabel(english," ост. · до "," left · reset ")+row.reset;
     }
 
     /** Formats the account snapshot for the chosen usage window in days. */

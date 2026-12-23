@@ -135,7 +135,10 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
   const previousKey = useRef<string | null>(null)
   const previousAccountEvent = useRef<CoreEvent | undefined>(undefined)
   const previousRevision = useRef(revision)
-  const accountEvent = events.find((item) => item.eventType === 'literouter.account')
+  const accountEvent = events.find((item) => {
+    if (item.eventType !== 'literouter.account') return false
+    try { return record(JSON.parse(item.payload))['cached_only'] !== true } catch { return true }
+  })
 
   useEffect(() => {
     if ((previousKey.current && previousKey.current !== keyId) || previousRevision.current !== revision || (previousKey.current === null && revision > 0)) {
@@ -151,6 +154,9 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
     previousAccountEvent.current = accountEvent
     try {
       const parsed = record(JSON.parse(accountEvent.payload))
+      if (typeof parsed['requested_route'] === 'string' && parsed['requested_route'] !== routeId) return
+      if (selectedKey?.credentialBinding && parsed['credential_binding'] !== undefined
+        && parsed['credential_binding'] !== selectedKey.credentialBinding) return
       // A late snapshot for another selected key lists a different collection of named routes.
       if (Array.isArray(parsed['keys']) && selectedKey && namedKeys.some((key) =>
         !key.selected && !(parsed['keys'] as unknown[]).includes(`literouter-key-${key.id}`))) return
@@ -159,7 +165,7 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
       setData({ error: 'invalid_response' })
     }
     setLoading(false)
-  }, [accountEvent, namedKeys, selectedKey])
+  }, [accountEvent, namedKeys, selectedKey, routeId])
 
   useEffect(() => {
     if (!api || connection !== 'connected' || !summaryReady || !keyId) return
@@ -228,4 +234,120 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
       </div>
     </section>
   )
+}
+
+
+const CHAT_QUOTA_REFRESH_MS = 60_000
+const CHAT_QUOTA_CACHE_POLL_MS = 15_000
+const CHAT_QUOTA_STALE_MS = 120_000
+
+/** Account snapshots are accepted only for the chosen route and the current named-key set. */
+export function chatQuotaSnapshot(events: readonly CoreEvent[], summary: ProviderSummary | null): RecordValue {
+  const keys = summary?.liteRouterKeys ?? EMPTY_KEYS
+  const selected = keys.find(key => key.selected)
+  if (!selected?.credentialBinding || summary?.profiles?.literouter?.configured !== true) return {}
+  const requestedRoute = accountRouteFor(summary, selected)
+  const expectedAliases = keys.filter(key => !key.selected).map(key => `literouter-key-${key.id}`).sort().join('\n')
+  for (const event of events) {
+    if (event.eventType !== 'literouter.account') continue
+    try {
+      const parsed = record(JSON.parse(event.payload))
+      if (parsed['requested_route'] !== requestedRoute || parsed['credential_binding'] !== selected.credentialBinding || !Array.isArray(parsed['keys'])) continue
+      const aliases = (parsed['keys'] as unknown[])
+        .filter((key): key is string => typeof key === 'string' && key.startsWith('literouter-key-'))
+        .sort().join('\n')
+      if (aliases !== expectedAliases) continue
+      if (typeof parsed['error'] === 'string') return { error: parsed['error'] }
+      const route = parsed['route']
+      if (typeof route !== 'string' || route.length === 0 || !parsed['keys'].includes(route)) continue
+      if (requestedRoute !== '' ? route !== requestedRoute : route.startsWith('literouter-key-') || route === 'hive' || route === 'hive_fallback') continue
+      return record(parsed['snapshot'])
+    } catch { /* malformed or legacy snapshots never supply current quota facts */ }
+  }
+  return {}
+}
+
+function chatQuotaWindow(raw: unknown) {
+  const quota = quotaValues(raw)
+  if (quota.limit !== null && (quota.remaining !== null && quota.remaining > quota.limit
+    || quota.used !== null && quota.used > quota.limit
+    || quota.used !== null && quota.remaining !== null
+      && Math.abs(quota.used + quota.remaining - quota.limit) >= 0.000001 * Math.max(1, quota.limit))) {
+    return { ...quota, remaining: null, ratio: null }
+  }
+  return quota
+}
+
+/** Read-only, compact quota strip using the same account observer as settings.
+ * It never generates model requests, guesses quotas, or presents model windows as account windows.
+ */
+export function LiteRouterChatQuota({ connection, events, summary, model, running }: {
+  readonly connection: ConnectionState
+  readonly events: readonly CoreEvent[]
+  readonly summary: ProviderSummary | null
+  readonly model: string
+  readonly running: boolean
+}): React.JSX.Element {
+  const api = useShellApi()
+  const selectedKey = summary?.liteRouterKeys?.find(key => key.selected)
+  const keyId = selectedKey?.id ?? ''
+  const routeId = selectedKey ? accountRouteFor(summary, selectedKey) : ''
+  const configured = summary?.profiles?.literouter?.configured === true
+  const credentialBinding = selectedKey?.credentialBinding ?? ''
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    // Active tasks only read the cache already populated by Core. No HTTP
+    // refresh or model calls participate in the executing agent cycle.
+    if (!api || connection !== 'connected' || !configured || !keyId || !credentialBinding) return
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return
+      void api.invoke('core.listModelCatalog', {
+        mode: running ? 'literouter_account_cached' : 'literouter_account',
+        ...(routeId ? { profile: routeId } : {})
+      }).catch(() => undefined)
+    }
+    refresh()
+    const timer = window.setInterval(refresh, running ? CHAT_QUOTA_CACHE_POLL_MS : CHAT_QUOTA_REFRESH_MS)
+    return () => window.clearInterval(timer)
+  }, [api, connection, configured, keyId, routeId, credentialBinding, running])
+
+  const snapshot = chatQuotaSnapshot(events, summary)
+  const fetchedAt = snapshot['fetched_at_ms']
+  const fresh = typeof fetchedAt === 'number' && Number.isFinite(fetchedAt)
+    && fetchedAt <= now + 30_000 && now - fetchedAt <= CHAT_QUOTA_STALE_MS
+    && snapshot['stale'] !== true && typeof snapshot['balance_error'] !== 'string'
+    && connection === 'connected'
+  const balance = record(snapshot['balance'])
+  const free = record(balance['free'])
+  const selectedModel = Array.isArray(free['per_model'])
+    ? free['per_model'].map(record).find(row => (row['model'] ?? row['id']) === model)
+    : undefined
+  const rows: { label: string; raw: unknown }[] = []
+  if (model.endsWith(':free')) {
+    rows.push({ label: 'Бесплатные · час', raw: free['hourly'] }, { label: 'Бесплатные · 4 часа', raw: free['four_hour'] })
+    if (selectedModel) {
+      rows.push({ label: 'Модель · час', raw: selectedModel['hourly'] }, { label: 'Модель · 4 часа', raw: selectedModel['four_hour'] })
+    }
+  } else if (model.length > 0) {
+    rows.push({ label: 'Дневные кредиты', raw: balance['daily'] })
+  }
+  const hasData = Object.keys(balance).length > 0
+  return <section className="composer__literouter-quotas" aria-label={translate('Лимиты LiteRouter')}>
+    <span className="composer__quota-title">{translate('Лимиты LiteRouter')}</span>
+    {hasData && !fresh ? <span className="composer__quota-stale">{translate('Данные устарели')}</span> : null}
+    {!hasData || rows.length === 0 ? <span>{translate('Нет данных')}</span> : rows.map(({label,raw}) => {
+      const quota = chatQuotaWindow(raw)
+      const remaining = `${number(quota.remaining)} / ${number(quota.limit)}`
+      const restore = `${translate('Восстановление')}: ${quota.reset}`
+      return <span className="composer__quota-chip" key={label} title={restore}>
+        <span>{translate(label)}</span>
+        <strong>{remaining}</strong>
+        <small>{restore}</small>
+      </span>
+    })}
+  </section>
 }

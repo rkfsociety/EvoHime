@@ -672,7 +672,20 @@ describe('provider store', () => {
     }), 'utf8')
     const store = new ProviderStore(path, reversibleCipher())
     expect(store.environment()['LITEROUTER_API_KEY']).toBe('sk-legacy-named')
-    expect(store.summary().liteRouterKeys).toEqual([{ id: 'default', name: '', selected: true }])
+    expect(store.summary().liteRouterKeys).toEqual([{ id: 'default', name: '', selected: true, credentialBinding: expect.stringMatching(/^credential:[0-9a-f-]{36}$/) }])
+  })
+
+
+  it('exposes an opaque named-key revision and rotates it on same-ID replacement, never exposing the key', () => {
+    const store = new ProviderStore(storePath(), reversibleCipher())
+    const first = store.saveLiteRouterKey('Работа', 'sk-fixture-first')?.liteRouterKeys?.find(key => key.selected)
+    expect(first?.credentialBinding).toMatch(/^credential:[0-9a-f-]{36}$/)
+    const renamed = store.saveLiteRouterKey('Новое имя', '', first!.id)?.liteRouterKeys?.find(key => key.selected)
+    expect(renamed?.credentialBinding).toBe(first?.credentialBinding)
+    const replacement = store.saveLiteRouterKey('Новое имя', 'sk-fixture-replacement', first!.id)?.liteRouterKeys?.find(key => key.selected)
+    expect(replacement?.id).toBe(first?.id)
+    expect(replacement?.credentialBinding).not.toBe(first?.credentialBinding)
+    expect(JSON.stringify(store.summary())).not.toContain('sk-fixture-replacement')
   })
 
   it('keeps one stable binding for a key and rotates it only when the key changes', () => {

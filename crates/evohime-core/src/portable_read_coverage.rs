@@ -1,5 +1,6 @@
 //! Turn-local coverage of immutable GitHub file ranges.
 
+use super::{MAX_REMOTE_RANGE_CHARS, MAX_REMOTE_RANGE_TEXT_BYTES};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -75,8 +76,8 @@ impl Coverage {
                     }
                 }
                 if let Some(length) = fields.get("length").and_then(Value::as_u64) {
-                    if length > 4000 {
-                        fields.insert("length".into(), json!(4000));
+                    if length > MAX_REMOTE_RANGE_CHARS as u64 {
+                        fields.insert("length".into(), json!(MAX_REMOTE_RANGE_CHARS));
                     }
                 }
             }
@@ -119,7 +120,7 @@ impl Coverage {
         ) else {
             return changed;
         };
-        if start > 4 * 1024 * 1024 || text.chars().count() > 4000 {
+        if start > 4 * 1024 * 1024 || text.chars().count() > MAX_REMOTE_RANGE_CHARS {
             return false;
         }
         let key = (
@@ -188,8 +189,8 @@ impl Coverage {
             field(&v, "path")?,
         );
         let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
-        let length = usize::try_from(v["length"].as_u64().unwrap_or(4000)).ok()?;
-        if !(1..=4000).contains(&length) {
+        let length =\n            usize::try_from(v["length"].as_u64().unwrap_or(MAX_REMOTE_RANGE_CHARS as u64)).ok()?;
+        if !(1..=MAX_REMOTE_RANGE_CHARS).contains(&length) {
             return None;
         }
         let range = self.ranges.get(&(
@@ -205,6 +206,10 @@ impl Coverage {
         let text: String = (start..end)
             .map(|i| range.chars.get(&i).copied())
             .collect::<Option<String>>()?;
+        // A reconstruction spanning multiple pages must obey the same byte bound.
+        if serde_json::to_string(&text).ok()?.len() > MAX_REMOTE_RANGE_TEXT_BYTES + 2 {
+            return None;
+        }
         let (&anchor, &line) = range.lines.range(..=start).next_back()?;
         let preceding: String = (anchor..start)
             .map(|i| range.chars.get(&i).copied())
@@ -226,8 +231,8 @@ impl Coverage {
         );
         let range = self.ranges.get(&key)?;
         let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
-        let length = usize::try_from(v["length"].as_u64().unwrap_or(4000)).ok()?;
-        if !(1..=4000).contains(&length) || start >= range.total {
+        let length =\n            usize::try_from(v["length"].as_u64().unwrap_or(MAX_REMOTE_RANGE_CHARS as u64)).ok()?;
+        if !(1..=MAX_REMOTE_RANGE_CHARS).contains(&length) || start >= range.total {
             return None;
         }
         let end = start.checked_add(length)?.min(range.total);
@@ -258,8 +263,8 @@ impl Coverage {
             field(&v, "path")?,
         );
         let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
-        let length = usize::try_from(v["length"].as_u64().unwrap_or(4000)).ok()?;
-        if !(1..=4000).contains(&length) {
+        let length =\n            usize::try_from(v["length"].as_u64().unwrap_or(MAX_REMOTE_RANGE_CHARS as u64)).ok()?;
+        if !(1..=MAX_REMOTE_RANGE_CHARS).contains(&length) {
             return None;
         }
         let mut spans = Vec::new();
@@ -316,12 +321,26 @@ mod tests {
     #[test]
     fn range_defaults_and_oversized_lengths_are_normalized() {
         let coverage = Coverage::default();
-        let raw = r#"{"repository":"o/r","branch":"main","path":"x","base_sha":null,"offset":null,"length":9000}"#;
+        let raw = r#"{"repository":"o/r","branch":"main","path":"x","base_sha":null,"offset":null,"length":13000}"#;
         let prepared: Value =
             serde_json::from_str(&coverage.prepare("github_read_file_range", raw, raw)).unwrap();
-        assert_eq!(prepared["length"], 4000);
+        assert_eq!(prepared["length"], MAX_REMOTE_RANGE_CHARS);
         assert!(prepared.get("offset").is_none());
         assert!(prepared.get("base_sha").is_none());
+    }
+
+    #[test]
+    fn larger_range_is_reused_without_losing_revision_or_unicode_offsets() {
+        let mut coverage = Coverage::default();
+        let base = "a".repeat(40);
+        let text = "я".repeat(8877);
+        assert!(coverage.record(&json!({"repository":"o/r","branch":"main","base_sha":base,
+            "path":"AGENTS.md","offset":0,"start_line":1,"total_chars":8877,"text":text})));
+        let args = json!({"repository":"o/r","branch":"main","base_sha":base,"path":"AGENTS.md"}).to_string();
+        let result: Value = serde_json::from_str(&coverage.lookup(&args).unwrap()).unwrap();
+        assert_eq!(result["output"]["text"], text);
+        assert_eq!(result["output"]["end_offset"], 8877);
+        assert!(result["output"]["next_offset"].is_null());
     }
 
     #[test]

@@ -28,4 +28,11 @@ public class LiteRouterKeysTest {
         assertFalse(LiteRouterKeys.validSlot("../secret"));
         assertFalse(LiteRouterKeys.validSlot(""));
     }
+    @Test public void accountResponseIsBoundToRequestSlotAndCredentialRevision(){
+        assertTrue(LiteRouterKeys.currentRequest(2,2,"key","iv2","key","iv2"));
+        assertFalse(LiteRouterKeys.currentRequest(1,2,"key","iv2","key","iv2"));
+        assertFalse(LiteRouterKeys.currentRequest(2,2,"key","iv2","lr_other","iv2"));
+        assertFalse(LiteRouterKeys.currentRequest(2,2,"key","iv1","key","iv2"));
+        assertFalse(LiteRouterKeys.currentRequest(2,2,"key","","key",""));
+    }
 }

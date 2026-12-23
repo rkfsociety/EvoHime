@@ -84,4 +84,41 @@ public class LiteRouterAccountPresentationTest {
         assertEquals("188",row.remaining);
         assertEquals(6,row.percent);
     }
+    @Test public void chatPreviewUsesConfirmedAccountWindowsAndKeepsMissingUnknown() throws Exception{
+        JSONObject data=snapshot();
+        java.util.List<LiteRouterAccountPresentation.Quota> rows=LiteRouterAccountPresentation.chatPreviewQuotas(data,true,false);
+        assertEquals(2,rows.size());
+        assertEquals("12",rows.get(0).used);
+        assertEquals("188",rows.get(0).remaining);
+        assertEquals("—",rows.get(0).reset);
+        assertTrue(LiteRouterAccountPresentation.chatQuotaLine(rows.get(0),false).contains("12 исп. / 188 ост."));
+        assertEquals("560",rows.get(1).remaining);
+        assertEquals(1,LiteRouterAccountPresentation.chatPreviewQuotas(data,false,true).size());
+        assertEquals("687.5",LiteRouterAccountPresentation.chatPreviewQuotas(data,false,true).get(0).remaining);
+        assertTrue(LiteRouterAccountPresentation.chatPreviewQuotas(new JSONObject(),true,true).isEmpty());
+        JSONObject partial=new JSONObject("{\"balance\":{\"free\":{\"hourly\":{\"limit\":200,\"used\":null,\"remaining\":null}}}}");
+        assertEquals("—",LiteRouterAccountPresentation.chatPreviewQuotas(partial,true,true).get(0).remaining);
+        assertFalse(LiteRouterAccountPresentation.chatQuotaLine(rows.get(0),false).contains("deepseek"));
+        JSONObject paidOnly=new JSONObject("{\"balance\":{\"daily\":{\"limit\":1000,\"remaining\":900}}}");
+        assertTrue(LiteRouterAccountPresentation.chatPreviewQuotas(paidOnly,true,true).isEmpty());
+        LiteRouterAccountPresentation.Quota inconsistent=LiteRouterAccountPresentation.quota("test",new JSONObject("{\"limit\":10,\"used\":8,\"remaining\":9}"));
+        assertEquals("—",inconsistent.used);assertEquals("—",inconsistent.remaining);assertEquals(-1,inconsistent.percent);
+    }
+
+    @Test public void chatSnapshotDistinguishesRealFreshStaleAndNullError() throws Exception{
+        long now=1766400000000L;
+        JSONObject data=snapshot();
+        assertTrue(LiteRouterAccountPresentation.chatSnapshotStale(data,false,now));
+        data.put("stale",false).put("balance_error",JSONObject.NULL);
+        assertFalse(LiteRouterAccountPresentation.hasBalanceError(data));
+        assertFalse(LiteRouterAccountPresentation.chatSnapshotStale(data,false,now));
+        assertTrue(LiteRouterAccountPresentation.chatSnapshotStale(data,true,now));
+        assertTrue(LiteRouterAccountPresentation.chatSnapshotStale(data,false,now+120_001L));
+        assertTrue(LiteRouterAccountPresentation.chatSnapshotStale(data,false,now-1));
+        assertTrue(LiteRouterAccountPresentation.chatSnapshotStale(new JSONObject(),false,now));
+        assertFalse(LiteRouterAccountPresentation.chatSnapshotStale(null,false,now));
+        data.put("balance_error","http_503");
+        assertTrue(LiteRouterAccountPresentation.chatSnapshotStale(data,false,now));
+    }
+
 }

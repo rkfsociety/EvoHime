@@ -2,6 +2,52 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android179-glm-readonly-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android",
+      "version": "0.0.179",
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 28029,
+        "inputTokens": 23906,
+        "outputTokens": 4123,
+        "cachedTokens": 4864,
+        "durationSeconds": 104.707,
+        "modelRequests": 4,
+        "toolCalls": 7,
+        "errors": 0,
+        "completedTasks": 1
+      },
+      "source": "docs/audit-android-179-2026-12-23.md",
+      "note": {
+        "ru": "Тот же сценарий: 4 запроса, 7/7 инструментов, AGENTS.md полностью, встроенная версия отдельно от GitHub. 1/4 отчётов кеша, время модели 94.703 с. Сырые тела инструментов отсутствуют; один повтор, экономия не гарантирована.",
+        "en": "Same scenario: 4 requests, 7/7 tools, full AGENTS.md, embedded version distinguished from GitHub. 1/4 cache reports, 94.703 s model latency. Raw tool bodies unavailable; one replay, no guaranteed savings."
+      }
+    },
+    {
+      "id": "android179-inline-journal-live-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android",
+      "version": "0.0.179",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-android-179-2026-12-23.md",
+      "note": {
+        "ru": "Живой снимок: журнал раскрывается над Евой, модального окна нет. Лишние технические метрики в ответе; исправлены в исходниках Core 889 / Android 180, требуется повтор.",
+        "en": "Live screenshot confirms inline journal above Eva without modal. Unwanted metrics in final answer; source fix Core 889 / Android 180, device replay pending."
+      }
+    },
+    {
       "id": "android178-home-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Android CI",
@@ -1262,6 +1308,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "android179-answer-metrics-footer",
+      "area": "ui",
+      "status": "partial",
+      "title": {
+        "ru": "Техническая строка метрик в ответе Android",
+        "en": "Technical metrics footer in Android answer"
+      },
+      "note": {
+        "ru": "Живой Android 179: после ответа показана строка метрик Core. Core 889 / Android 180 отключают только её добавление в foreground-чате; структурированные метрики остаются. Повтор установленной версии необходим.",
+        "en": "Live Android 179: Core metrics footer appended to answer. Core 889 / Android 180 suppress it in foreground chat only, retaining structured telemetry. Installed-version replay required."
+      },
+      "source": "docs/audit-android-179-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "android-runtime-identity-repository-version",
       "area": "core",

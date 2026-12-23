@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { CoreEvent, EvoHimeApiV1, ProviderSummary, RendererCommand } from '../src/shared/api'
-import { LiteRouterAccount, accountRouteFor, accountUsageTotals, quotaValues } from '../src/renderer/src/LiteRouterAccount'
+import { LiteRouterAccount, LiteRouterChatQuota, chatQuotaSnapshot, accountRouteFor, accountUsageTotals, quotaValues } from '../src/renderer/src/LiteRouterAccount'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 
 const calls: { command: string; payload: unknown }[] = []
@@ -23,8 +23,8 @@ const summary: ProviderSummary = {
     ollama: { model: '', baseUrl: 'http://127.0.0.1:11434/v1', tier: 'free', configured: true }
   },
   liteRouterKeys: [
-    { id: 'first', name: 'Личный', selected: false },
-    { id: 'second', name: 'Работа', selected: true }
+    { id: 'first', name: 'Личный', selected: false, credentialBinding: 'credential:first' },
+    { id: 'second', name: 'Работа', selected: true, credentialBinding: 'credential:second' }
   ]
 }
 
@@ -140,4 +140,71 @@ describe('LiteRouter account', () => {
     expect(screen.queryByText(/http_503/)).toBeNull()
     expect(screen.getByText(/25[\s\u00a0]?577[.,]91/)).toBeTruthy()
   })
+
+  it('chat quota scope rejects another key, old Core events and another requested route', () => {
+    const valid = event(JSON.stringify({
+      requested_route: '', route: 'default', credential_binding: 'credential:second', keys: ['default', 'literouter-key-first'],
+      snapshot: { fetched_at_ms: Date.now(), balance: { free: {} } }
+    }))
+    const other = event(JSON.stringify({
+      requested_route: 'literouter-key-first', route: 'literouter-key-first', credential_binding: 'credential:first',
+      keys: ['default', 'literouter-key-first'], snapshot: { balance: { free: { hourly: { remaining: 999 } } } }
+    }))
+    expect(chatQuotaSnapshot([other, valid], summary)).toHaveProperty('balance.free')
+    expect(chatQuotaSnapshot([other], summary)).toEqual({})
+    expect(chatQuotaSnapshot([event(snapshot())], summary)).toEqual({})
+    const switched = { ...summary, liteRouterKeys: [
+      { id: 'first', name: 'Личный', selected: true, credentialBinding: 'credential:first' },
+      { id: 'second', name: 'Работа', selected: false, credentialBinding: 'credential:second' }
+    ] }
+    expect(chatQuotaSnapshot([valid], switched)).toEqual({})
+    const replaced = { ...summary, liteRouterKeys: summary.liteRouterKeys!.map(key => key.selected
+      ? { ...key, credentialBinding: 'credential:replacement' } : key) }
+    expect(chatQuotaSnapshot([valid], replaced)).toEqual({})
+  })
+
+  it('renders actual account and selected-model limits separately without generation requests', async () => {
+    installApi()
+    const balance = {
+      free: {
+        hourly: { limit: 200, remaining: 188, frees_at: '2027-01-05T14:00:00+02:00' },
+        four_hour: { limit: 600, remaining: 560 },
+        per_model: [
+          { model: 'deepseek:free', hourly: { limit: 10, remaining: 3 } },
+          { model: 'other:free', hourly: { limit: 1000, remaining: 999 } }
+        ]
+      }
+    }
+    const scoped = event(JSON.stringify({
+      requested_route: '', route: 'default', credential_binding: 'credential:second', keys: ['default', 'literouter-key-first'],
+      snapshot: { fetched_at_ms: Date.now(), stale: false, balance }
+    }))
+    const props = { connection: 'connected' as const, events: [scoped], summary, model: 'deepseek:free', running: false }
+    const view = render(<LiteRouterChatQuota {...props} />)
+    expect(screen.getByText('188 / 200')).toBeTruthy()
+    expect(screen.getByText('560 / 600')).toBeTruthy()
+    expect(screen.getByText('3 / 10')).toBeTruthy()
+    expect(screen.queryByText('999 / 1 000')).toBeNull()
+    expect(screen.getAllByText('Восстановление: —').length).toBeGreaterThan(0)
+    await waitFor(() => expect(calls).toContainEqual({ command: 'core.listModelCatalog', payload: { mode: 'literouter_account' } }))
+    expect(calls.every(call => call.command === 'core.listModelCatalog')).toBe(true)
+    view.rerender(<LiteRouterChatQuota {...props} running model="other:free" />)
+    expect(screen.queryByText('3 / 10')).toBeNull()
+    expect(screen.getByText('Модель · час')).toBeTruthy()
+    await waitFor(() => expect(calls).toContainEqual({ command: 'core.listModelCatalog', payload: { mode: 'literouter_account_cached' } }))
+  })
+
+  it('labels old snapshots stale and leaves incompatible counters unknown', async () => {
+    installApi()
+    const scoped = event(JSON.stringify({
+      requested_route: '', route: 'default', credential_binding: 'credential:second', keys: ['default', 'literouter-key-first'],
+      snapshot: { fetched_at_ms: Date.now() - 150_000, balance: { free: { hourly: { limit: 200, remaining: 300 } } } }
+    }))
+    render(<LiteRouterChatQuota connection="connected" events={[scoped]} summary={summary} model="deepseek:free" running />)
+    expect(screen.getByText('Данные устарели')).toBeTruthy()
+    expect(screen.getByText('— / 200')).toBeTruthy()
+    expect(screen.queryByText('300 / 200')).toBeNull()
+    await waitFor(() => expect(calls).toEqual([{ command: 'core.listModelCatalog', payload: { mode: 'literouter_account_cached' } }]))
+  })
+
 })

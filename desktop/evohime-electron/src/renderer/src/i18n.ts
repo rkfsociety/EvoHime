@@ -3,6 +3,9 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
+  'Лимиты LiteRouter': 'LiteRouter limits',
+  'Модель · час': 'Model · hourly',
+  'Модель · 4 часа': 'Model · 4 hours',
   'Журнал действий': 'Activity journal',
   'К текущей задаче': 'Back to current task',
   'Уровни рассуждения': 'Reasoning levels',

@@ -3915,8 +3915,8 @@ function asModelTier(value: unknown): 'free' | 'paid' | null {
   return value === 'free' || value === 'paid' ? value : null
 }
 
-function asModelCatalogMode(value: unknown): 'free' | 'paid' | 'hive_catalog' | 'hive_fallback_catalog' | 'literouter_account' | null {
-  return value === 'free' || value === 'paid' || value === 'hive_catalog' || value === 'hive_fallback_catalog' || value === 'literouter_account' ? value : null
+function asModelCatalogMode(value: unknown): 'free' | 'paid' | 'hive_catalog' | 'hive_fallback_catalog' | 'literouter_account' | 'literouter_account_cached' | null {
+  return value === 'free' || value === 'paid' || value === 'hive_catalog' || value === 'hive_fallback_catalog' || value === 'literouter_account' || value === 'literouter_account_cached' ? value : null
 }
 
 function asFreeAccessProbePolicy(value: unknown): FreeAccessProbePolicy | null {
