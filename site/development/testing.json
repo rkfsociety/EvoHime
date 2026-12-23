@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core879-concurrent-sqlite-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "CI",
+      "version": "Core 0.0.000879",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/plans/208-1-core-adaptive-model-request-limits.md",
+      "note": {
+        "ru": "В CI 51284969008 существующий тест параллельного открытия SQLite завершился SQLITE_BUSY; остальные 507 storage-тестов прошли. Исправление миграции и новые регрессии ожидают CI Core 880.",
+        "en": "CI 51284969008 exposed SQLITE_BUSY in the existing concurrent SQLite test; the other 507 storage tests passed. Migration repair and regression tests await Core 880 CI."
+      }
+    },
+    {
       "id": "model-request-rate-core878-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android",

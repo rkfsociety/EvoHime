@@ -5,7 +5,7 @@ use evohime_model_provenance::{
     RequestStatus, MAX_PROVENANCE_DEPTH, MAX_REQUEST_ENVELOPE_BYTES, PROVENANCE_RETENTION_DAYS,
 };
 use evohime_receipts::canonicalize_json_with_limits;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -504,9 +504,39 @@ pub fn install_schema(connection: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_model_requests_route_dispatch
            ON model_requests(provider, model, dispatch_at);",
     )?;
-    // Additive metadata only. Older requests remain unscoped rather than
-    // being guessed from their prompt, planned model or conversation id.
-    let tx = connection.unchecked_transaction()?;
+    install_scoped_dispatch_schema(connection)?;
+    Ok(())
+}
+
+fn scoped_dispatch_schema_is_current(connection: &Connection) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT
+           (SELECT schema_version FROM model_provenance_meta WHERE id=1) >= ?1
+           AND (SELECT COUNT(*) FROM pragma_table_info('model_requests')
+                WHERE name IN ('dispatch_scope','dispatch_provider','dispatch_route','dispatch_profile','dispatch_model')) = 5
+           AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index'
+                      AND name='idx_model_requests_scoped_dispatch' AND tbl_name='model_requests')",
+        [MODEL_PROVENANCE_SCHEMA_VERSION],
+        |row| row.get(0),
+    )?)
+}
+
+fn install_scoped_dispatch_schema(connection: &Connection) -> Result<()> {
+    // Reopening a prepared database must not acquire a new write transaction
+    // for the additive provenance metadata. A deferred read-to-write upgrade
+    // can fail immediately with SQLITE_BUSY while another connection writes.
+    if scoped_dispatch_schema_is_current(connection)? {
+        return Ok(());
+    }
+
+    // Acquire the writer slot before taking a schema snapshot, then recheck:
+    // another opener may already have completed this migration. Old requests
+    // remain unscoped rather than being guessed from their planned identity.
+    let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    if scoped_dispatch_schema_is_current(&tx)? {
+        tx.commit()?;
+        return Ok(());
+    }
     let columns: Vec<String> = {
         let mut statement = tx.prepare("PRAGMA table_info(model_requests)")?;
         let rows = statement.query_map([], |row| row.get(1))?;

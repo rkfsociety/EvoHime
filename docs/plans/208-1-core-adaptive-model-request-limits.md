@@ -84,6 +84,19 @@ identity в gateway. Physical provider/token quota и существующие m
 Добавлены migration/reopen, scope-isolation, immutable marker, scope ownership/IPC
 spoofing и Core chat dispatch fixtures; CI/приёмка ещё не подтверждены.
 
+### Исправление конкурентного открытия SQLite (Core 880)
+
+CI Core 879 (run 51284969008, support libraries) выявил `SQLITE_BUSY`
+в существующем тесте `concurrent_appends_stay_atomic_and_hash_stable`:
+507 остальных storage-тестов прошли. Новая миграция v4 запрашивала deferred
+write transaction при каждом открытии, поэтому переход от чтения схемы к
+записи мог конфликтовать с параллельным соединением. Готовая схема теперь
+проверяется только чтением; отсутствующие элементы добавляются атомарно
+после получения writer slot через `BEGIN IMMEDIATE` и повторной проверки.
+Добавлены регрессии чтения готовой схемы при занятом writer slot без retry
+и одновременной миграции четырьмя соединениями. Старый marker и неизвестный
+scope сохраняются. Результат исправления должен подтвердить CI Core 880.
+
 ## Verification
 
 - Storage round-trip для Auto estimate всех четырёх окон, scope, source,

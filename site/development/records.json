@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "core879-concurrent-sqlite-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Конкурентное открытие базы Core",
+        "en": "Concurrent Core database opening"
+      },
+      "summary": {
+        "ru": "CI Core 879 выявил блокировку SQLite; исправлен переход миграции к записи, готовая схема проверяется чтением. Проверка исправления в CI Core 880 ещё не завершена.",
+        "en": "Core 879 CI exposed an SQLite lock; migration now obtains the writer slot first, and a current schema is checked read-only. Core 880 CI verification is pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
+    },
+    {
       "id": "github-edit-size-2026-12-23",
       "kind": "analysis",
       "status": "partial",

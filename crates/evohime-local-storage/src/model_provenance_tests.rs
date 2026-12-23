@@ -639,3 +639,71 @@ fn dispatch_windows_with_empty_model_aggregates_all_models_of_provider() {
         .unwrap();
     assert_eq!(single_model_counts.last_minute, 1);
 }
+
+#[test]
+fn current_dispatch_schema_needs_no_write_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("current-dispatch.sqlite");
+    let writer = Connection::open(&path).unwrap();
+    writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE context_ledger(id TEXT PRIMARY KEY, context_ledger_hash TEXT NOT NULL)",
+        )
+        .unwrap();
+    install_schema(&writer).unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+    // Hold the real writer slot. A schema check on a current database must
+    // succeed without any read-to-write upgrade or lock retry.
+    let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate).unwrap();
+    install_scoped_dispatch_schema(&reader).unwrap();
+    assert!(scoped_dispatch_schema_is_current(&reader).unwrap());
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn concurrent_scoped_dispatch_migration_is_serialized_and_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy-dispatch.sqlite");
+    let legacy = Connection::open(&path).unwrap();
+    legacy.pragma_update(None, "journal_mode", "WAL").unwrap();
+    legacy
+        .execute_batch(
+            "CREATE TABLE model_provenance_meta (id INTEGER PRIMARY KEY, schema_version INTEGER NOT NULL);
+             INSERT INTO model_provenance_meta VALUES (1, 3);
+             CREATE TABLE model_requests (request_id TEXT PRIMARY KEY, dispatch_at INTEGER);
+             INSERT INTO model_requests VALUES ('legacy', 123);",
+        )
+        .unwrap();
+    drop(legacy);
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let db = Connection::open(&path).unwrap();
+                barrier.wait();
+                install_scoped_dispatch_schema(&db).unwrap();
+                assert!(scoped_dispatch_schema_is_current(&db).unwrap());
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let db = Connection::open(&path).unwrap();
+    let (at, scope): (i64, Option<String>) = db
+        .query_row(
+            "SELECT dispatch_at, dispatch_scope FROM model_requests WHERE request_id='legacy'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((at, scope), (123, None));
+    assert!(scoped_dispatch_schema_is_current(&db).unwrap());
+    install_scoped_dispatch_schema(&db).unwrap();
+}
