@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "literouter-recovery-unknown-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Точное восстановление лимитов LiteRouter",
+        "en": "Accurate LiteRouter quota recovery"
+      },
+      "summary": {
+        "ru": "Если хотя бы одно исчерпанное окно не имеет времени восстановления, общая дата остаётся неизвестной. Старый баланс не подтверждает восстановление после нового 429. Известные окна по-прежнему учитываются в допуске; CI ожидается.",
+        "en": "If any exhausted window has unknown recovery, the overall deadline stays unknown. A stale balance does not confirm recovery after a new 429. Known windows still constrain admission; CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-2-core-adaptive-model-request-limits.md"
+    },
+    {
       "id": "learned-limit-storage-atomicity-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Reliable learned limit storage"
       },
       "summary": {
-        "ru": "Перед подключением автооценок к gateway устранён аналогичный риск конкурентного обновления SQLite. Устаревшие и некорректные наблюдения не заменяют свежие; проверка CI впереди. Фактические лимиты провайдера не изменены.",
-        "en": "Before wiring learned estimates into the gateway, the analogous concurrent SQLite update risk was removed. Stale and invalid observations cannot replace newer valid ones; CI verification pending. Provider admission limits are unchanged."
+        "ru": "Core 881 и Android 169 опубликованы; 513 тестов хранилища, включая конкурентную запись, некорректные наблюдения и чтение старых строк, прошли. Gateway ещё не использует auto estimate.",
+        "en": "Core 881 and Android 169 published; all 513 storage tests passed, including concurrent writes, invalid observations and legacy rows. Gateway does not yet use the auto estimate."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
     },

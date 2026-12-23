@@ -342,13 +342,19 @@ fn window_exhausted(window: &AccountWindow) -> bool {
 }
 
 fn recovery_from_window(window: &AccountWindow, now_ms: i64) -> Option<i64> {
+    let future = |value: &str| {
+        DateTime::parse_from_rfc3339(value)
+            .ok()
+            .map(|time| time.timestamp_millis())
+            .filter(|time| *time > now_ms)
+    };
+    // A missing, malformed or elapsed fixed-reset timestamp must not hide a
+    // valid rolling recovery timestamp advertised by the same window.
     window
         .resets_at
         .as_deref()
-        .or(window.frees_at.as_deref())
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|time| time.timestamp_millis())
-        .filter(|time| *time > now_ms)
+        .and_then(future)
+        .or_else(|| window.frees_at.as_deref().and_then(future))
 }
 
 fn exhausted_until(window: &AccountWindow, now_ms: i64) -> Option<i64> {
@@ -358,26 +364,35 @@ fn exhausted_until(window: &AccountWindow, now_ms: i64) -> Option<i64> {
     recovery_from_window(window, now_ms)
 }
 
-fn free_deadline(balance: &AccountBalance, model: &str, now_ms: i64) -> Option<i64> {
-    let free = balance.free.as_ref()?;
-    let mut deadlines: Vec<_> = [free.hourly.as_ref(), free.four_hour.as_ref()]
+fn relevant_free_windows<'a>(balance: &'a AccountBalance, model: &str) -> Vec<&'a AccountWindow> {
+    let Some(free) = balance.free.as_ref() else {
+        return Vec::new();
+    };
+    let mut windows: Vec<_> = [free.hourly.as_ref(), free.four_hour.as_ref()]
         .into_iter()
         .flatten()
-        .filter_map(|window| exhausted_until(window, now_ms))
         .collect();
     for entry in &free.per_model {
         let id = entry.model.as_deref().or(entry.id.as_deref());
-        if id != Some(model) {
-            continue;
-        }
-        for window in [entry.hourly.as_ref(), entry.four_hour.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            deadlines.extend(exhausted_until(window, now_ms));
+        if id == Some(model) {
+            windows.extend(
+                [entry.hourly.as_ref(), entry.four_hour.as_ref()]
+                    .into_iter()
+                    .flatten(),
+            );
         }
     }
-    deadlines.into_iter().max()
+    windows
+}
+
+fn free_deadline(balance: &AccountBalance, model: &str, now_ms: i64) -> Option<i64> {
+    // Pre-dispatch still waits for every known blocking window. Unknown
+    // recovery is not a fabricated deadline and is handled by the provider
+    // response path rather than permitting an early retry after a 429.
+    relevant_free_windows(balance, model)
+        .into_iter()
+        .filter_map(|window| exhausted_until(window, now_ms))
+        .max()
 }
 
 fn credit_deadline(balance: &AccountBalance, now_ms: i64) -> Option<i64> {
@@ -413,36 +428,25 @@ pub fn quota_state(balance: &AccountBalance, model: &str, now_ms: i64) -> QuotaS
     let free_tier = model.trim().is_empty() || crate::config::is_free_tier_model(model);
     if free_tier {
         let mut exhausted = false;
-        let mut deadlines = Vec::new();
-        if let Some(free) = balance.free.as_ref() {
-            for window in [free.hourly.as_ref(), free.four_hour.as_ref()]
-                .into_iter()
-                .flatten()
-            {
-                if window_exhausted(window) {
-                    exhausted = true;
-                    deadlines.extend(recovery_from_window(window, now_ms));
-                }
-            }
-            for entry in &free.per_model {
-                let id = entry.model.as_deref().or(entry.id.as_deref());
-                if id != Some(model) {
-                    continue;
-                }
-                for window in [entry.hourly.as_ref(), entry.four_hour.as_ref()]
-                    .into_iter()
-                    .flatten()
-                {
-                    if window_exhausted(window) {
-                        exhausted = true;
-                        deadlines.extend(recovery_from_window(window, now_ms));
+        let mut unknown_recovery = false;
+        let mut latest = None;
+        for window in relevant_free_windows(balance, model) {
+            if window_exhausted(window) {
+                exhausted = true;
+                match recovery_from_window(window, now_ms) {
+                    Some(deadline) => {
+                        latest =
+                            Some(latest.map_or(deadline, |previous: i64| previous.max(deadline)))
                     }
+                    None => unknown_recovery = true,
                 }
             }
         }
+        // A known account window cannot prove that a different exhausted
+        // per-model window (or the other account window) has recovered.
         return QuotaState {
             exhausted,
-            recovery_at_ms: deadlines.into_iter().max(),
+            recovery_at_ms: if unknown_recovery { None } else { latest },
             free_tier,
         };
     }
@@ -478,8 +482,16 @@ pub(crate) async fn known_recovery_deadline(config: &LiteRouterConfig, model: &s
         return None;
     }
     let snapshot = account_snapshot(config).await.ok()?;
-    let now = chrono::Utc::now().timestamp_millis();
-    let state = quota_state(&snapshot.balance, model, now);
+    fresh_snapshot_recovery(&snapshot, model, chrono::Utc::now().timestamp_millis())
+}
+
+fn fresh_snapshot_recovery(snapshot: &AccountSnapshot, model: &str, now_ms: i64) -> Option<i64> {
+    // Cached stale balances still act as conservative pre-dispatch waits,
+    // but cannot establish a server-confirmed recovery after a fresh 429.
+    if snapshot.stale || snapshot.balance_error.is_some() {
+        return None;
+    }
+    let state = quota_state(&snapshot.balance, model, now_ms);
     if state.exhausted {
         state.recovery_at_ms
     } else {
@@ -694,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn quota_state_uses_latest_known_free_recovery() {
+    fn quota_state_requires_all_exhausted_free_windows_to_have_recovery() {
         let balance: AccountBalance = serde_json::from_str(
             r#"{"free":{
                 "hourly":{"remaining":0,"frees_at":"2026-12-23T01:00:00Z"},
@@ -708,6 +720,57 @@ mod tests {
             .timestamp_millis();
         let state = quota_state(&balance, "a:free", 0);
         assert!(state.exhausted);
-        assert_eq!(state.recovery_at_ms, Some(latest));
+        assert_eq!(state.recovery_at_ms, None);
+        // The known account windows still govern admission and another
+        // model is not blocked by the unknown per-model window of a:free.
+        assert_eq!(free_deadline(&balance, "a:free", 0), Some(latest));
+        assert_eq!(
+            quota_state(&balance, "b:free", 0).recovery_at_ms,
+            Some(latest)
+        );
+    }
+
+    #[test]
+    fn elapsed_or_invalid_fixed_reset_does_not_hide_rolling_recovery() {
+        let now = DateTime::parse_from_rfc3339("2026-12-23T01:00:00Z")
+            .expect("now")
+            .timestamp_millis();
+        let latest = DateTime::parse_from_rfc3339("2026-12-23T03:00:00Z")
+            .expect("future")
+            .timestamp_millis();
+        for reset in ["not-a-timestamp", "2026-12-23T00:00:00Z"] {
+            let window = AccountWindow {
+                remaining: Some(0.0),
+                resets_at: Some(reset.into()),
+                frees_at: Some("2026-12-23T03:00:00Z".into()),
+                ..Default::default()
+            };
+            assert_eq!(exhausted_until(&window, now), Some(latest));
+        }
+    }
+
+    #[test]
+    fn stale_snapshot_does_not_prove_recovery() {
+        let balance: AccountBalance = serde_json::from_str(
+            r#"{"free":{"hourly":{"remaining":0,"frees_at":"2026-12-23T01:00:00Z"}}}"#,
+        )
+        .expect("fixture");
+        let known = free_deadline(&balance, "test:free", 0);
+        assert!(known.is_some());
+        let mut snapshot = AccountSnapshot {
+            fetched_at_ms: 0,
+            stale: false,
+            balance_error: None,
+            balance,
+            usage: None,
+            usage_start: None,
+            usage_end: None,
+            usage_error: None,
+        };
+        assert_eq!(fresh_snapshot_recovery(&snapshot, "test:free", 0), known);
+        snapshot.stale = true;
+        snapshot.balance_error = Some("network_error".into());
+        assert_eq!(fresh_snapshot_recovery(&snapshot, "test:free", 0), None);
+        assert_eq!(free_deadline(&snapshot.balance, "test:free", 0), known);
     }
 }

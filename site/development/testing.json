@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core881-learned-store-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android CI",
+      "version": "Core 0.0.000881 / Android 0.0.169",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/plans/208-1-core-adaptive-model-request-limits.md",
+      "note": {
+        "ru": "Core 881 support job 158469271360: 513 storage-тестов прошли, включая три новые регрессии атомарной записи и некорректных оценок. Core 881 и Android 169 опубликованы, все CI зелёные. Auto admission не включён.",
+        "en": "Core 881 support job 158469271360: all 513 storage tests passed, including three new atomic-write and invalid-estimate regressions. Core 881 and Android 169 published; all CI passed. Auto admission is not enabled."
+      }
+    },
+    {
       "id": "eva-ui481-android168-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android CI",
