@@ -615,6 +615,15 @@ pub trait ModelProvider: Send + Sync {
         Box::pin(async {})
     }
 
+    /// Returns exact, cached per-model request caps when the adapter can prove them.
+    /// No network request or admission change is performed by this projection.
+    fn reported_request_limits(
+        &self,
+        _model: &str,
+    ) -> Vec<crate::limit_windows::ReportedRequestLimit> {
+        Vec::new()
+    }
+
     /// Returns bounded image-output support; existing adapters remain unsupported by default.
     fn image_output_capability(&self) -> Option<ImageOutputCapability> {
         None

@@ -95,7 +95,7 @@ pub struct ScopedDispatchBinding<'a> {
 }
 
 impl ScopedDispatchBinding<'_> {
-    fn validate(self) -> Result<()> {
+    pub(crate) fn validate(self) -> Result<()> {
         fn safe_id(value: &str) -> bool {
             !value.is_empty()
                 && value.len() <= 256

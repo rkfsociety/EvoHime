@@ -707,6 +707,73 @@ fn validate_decomposition_plan(plan: &DecompositionPlan, maximum: u8) -> bool {
         .all(|task| unique.insert(task.trim().to_owned()))
 }
 
+fn persist_reported_route_limits(
+    connection: &rusqlite::Connection,
+    binding: evohime_local_storage::domains::receipts::ScopedDispatchBinding<'_>,
+    evidence: &[evohime_model_gateway::limit_windows::ReportedRequestLimit],
+) -> Result<(), rusqlite::Error> {
+    for observation in evidence {
+        let Ok(limit) = i64::try_from(observation.limit) else {
+            continue;
+        };
+        evohime_local_storage::model_rate_limit_estimates_store::save_reported_route_estimate(
+            connection,
+            binding,
+            observation.window.as_str(),
+            limit,
+            observation.observed_at_ms,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod reported_limit_evidence_tests {
+    use super::*;
+    use evohime_local_storage::domains::receipts::{DispatchTrafficScope, ScopedDispatchBinding};
+    use evohime_model_gateway::limit_windows::{ReportedRequestLimit, ReportedRequestWindow};
+
+    #[test]
+    fn core_persists_numeric_evidence_for_the_authoritative_binding() {
+        let connection = rusqlite::Connection::open_in_memory().expect("db opens");
+        let store = evohime_local_storage::model_rate_limit_estimates_store::install_schema;
+        store(&connection).expect("schema");
+        let binding = ScopedDispatchBinding {
+            scope: DispatchTrafficScope::Hive,
+            provider: "literouter",
+            route: "hive",
+            profile: Some("literouter"),
+            model: "kimi:free",
+        };
+        let observed = [ReportedRequestLimit {
+            window: ReportedRequestWindow::Rp4h,
+            limit: 600,
+            observed_at_ms: 123,
+        }];
+        persist_reported_route_limits(&connection, binding, &observed).expect("evidence stored");
+        let rows = evohime_local_storage::model_rate_limit_estimates_store::load_route_estimates(
+            &connection,
+            binding,
+        )
+        .expect("read evidence");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].window_kind, "rp4h");
+        assert_eq!(rows[0].limit_value, 600);
+        assert_eq!(rows[0].updated_at_ms, 123);
+        assert!(
+            evohime_local_storage::model_rate_limit_estimates_store::load_route_estimates(
+                &connection,
+                ScopedDispatchBinding {
+                    scope: DispatchTrafficScope::Chat,
+                    ..binding
+                },
+            )
+            .expect("isolated")
+            .is_empty()
+        );
+    }
+}
+
 struct CorePromptStrategyRouteHook<'a> {
     gateway: &'a ModelGateway,
     traffic_scope: evohime_local_storage::domains::receipts::DispatchTrafficScope,
@@ -743,8 +810,24 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
             let call_id = format!("{}-{attempt}", self.call_id_prefix);
             let baseline = crate::prompt_strategy::declared_baseline(&self.task_kind, "agent")
                 .map_err(|error| ProviderError::Config(error.to_string()))?;
+            let binding = evohime_local_storage::domains::receipts::ScopedDispatchBinding {
+                scope: self.traffic_scope,
+                provider: &capabilities.provider_kind,
+                route: &capabilities.route_id,
+                profile: self
+                    .gateway
+                    .route_profile_id(&capabilities.route_id)
+                    .map(|id| id.as_str()),
+                model: &capabilities.model_id,
+            };
+            let reported_limits = self
+                .gateway
+                .route_reported_request_limits(&capabilities.route_id, &capabilities.model_id);
             let database = self.journal.database().lock().await;
             let connection = database.connection();
+            if persist_reported_route_limits(connection, binding, &reported_limits).is_err() {
+                tracing::warn!(target: "model.limits", "reported request limit evidence was not persisted");
+            }
             crate::prompt_strategy::register_profile(
                 connection,
                 &baseline,
@@ -886,16 +969,6 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 let at = task_memory::now_millis() as i64;
-                let binding = evohime_local_storage::domains::receipts::ScopedDispatchBinding {
-                    scope: self.traffic_scope,
-                    provider: &capabilities.provider_kind,
-                    route: &capabilities.route_id,
-                    profile: self
-                        .gateway
-                        .route_profile_id(&capabilities.route_id)
-                        .map(|id| id.as_str()),
-                    model: &capabilities.model_id,
-                };
                 if let Err(error) = self
                     .journal
                     .mark_scoped_model_dispatch(&self.request_id, at, binding)

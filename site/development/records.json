@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "provider-limit-evidence-core883-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Сохранение наблюдаемых лимитов моделей",
+        "en": "Persisting observed model limits"
+      },
+      "summary": {
+        "ru": "Windows Core получает только фактические RPH/RP4H выбранной бесплатной модели из свежего кеша официального LiteRouter и сохраняет их по реальному маршруту и scope. Account caps и ручные настройки не меняются, автоматический admission не включён, CI ожидается.",
+        "en": "The Windows Core records only explicit RPH/RP4H of the actual free model from the fresh official LiteRouter cache, keyed to route and traffic scope. Account and manual caps are unchanged; auto admission is not enabled. CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
+    },
+    {
       "id": "literouter-recovery-unknown-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Accurate LiteRouter quota recovery"
       },
       "summary": {
-        "ru": "Если хотя бы одно исчерпанное окно не имеет времени восстановления, общая дата остаётся неизвестной. Старый баланс не подтверждает восстановление после нового 429. Известные окна по-прежнему учитываются в допуске; CI ожидается.",
-        "en": "If any exhausted window has unknown recovery, the overall deadline stays unknown. A stale balance does not confirm recovery after a new 429. Known windows still constrain admission; CI pending."
+        "ru": "Core 882 и Android 170 опубликованы. 191 тест шлюза прошёл, включая неизвестное recovery, истёкший reset и stale snapshot. Реальный ответ 429 не провоцировался.",
+        "en": "Core 882 and Android 170 published. All 191 gateway tests passed, including unknown recovery, expired reset and stale snapshots. No live 429 was provoked."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-2-core-adaptive-model-request-limits.md"
     },

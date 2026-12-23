@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core882-literouter-recovery-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android CI",
+      "version": "Core 0.0.000882 / Android 0.0.170",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/plans/208-2-core-adaptive-model-request-limits.md",
+      "note": {
+        "ru": "Core 882 support job 158487860846: 191 gateway-тест и 513 storage-тестов прошли, включая неизвестное recovery, истёкший reset и stale snapshot. Core 882 и Android 170 опубликованы, все CI зелёные; без реального 429.",
+        "en": "Core 882 support job 158487860846: all 191 gateway tests and 513 storage tests passed, including unknown recovery, expired reset and stale snapshots. Core 882 and Android 170 published; all CI passed. No live 429."
+      }
+    },
+    {
       "id": "core881-learned-store-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android CI",

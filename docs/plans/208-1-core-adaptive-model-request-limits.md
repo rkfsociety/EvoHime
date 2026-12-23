@@ -112,6 +112,30 @@ scope сохраняются. Core 880: CI 51287679738, support job 158430702625
 автоматического admission; физические ограничения провайдера и ручные
 настройки не изменены. Core 881 CI 51299094273, support job 158469271360 подтвердил 513 тестов storage без ошибок, включая все три новые регрессии. Core 881 и Android 169 опубликованы, router/Pages/manifest/CI зелёные. Gateway ещё не загружает learned estimates.
 
+### Связь реального маршрута Core с provider-reported estimate (Core 883)
+
+Добавлен узкий путь наблюдения в существующем gateway: адаптер LiteRouter
+возвращает только точные положительные целые RPH/RP4H для совпадающего
+free-model из свежего кеша официального `balance`. Общие account caps,
+кредитные/токеновые окна, неизвестные, противоречивые и дробные значения
+не превращаются в модельные оценки. Кеш из другого credential, stale либо
+отсутствующий вообще не принимается; отдельный сетевой вызов отсутствует.
+Время наблюдения — время фактического получения snapshot, а не время чтения.
+Core hook выбранного маршрута использует уже имеющийся authoritative
+`ScopedDispatchBinding`: provider, route, optional profile, точная модель,
+Chat/Hive. Existing estimate store сохраняет provider_reported observation
+с confidence 1.0; составная версия ключа `route-v1` длино-префиксная, без
+сырых credential/digest/endpoint; legacy profile-only rows не угадываются.
+Повтор чтения того же snapshot не меняет строку, старый snapshot не затирает
+новый, storage error не блокирует запрос. Добавлены тесты кеша/изоляции
+credential, model/route/profile/scope, повторной записи и реального Core
+helper. Это факт наблюдения, а не автоматическое разрешение на запрос;
+никаких изменений manual или физических caps и отдельного журнала.
+Текущий desktop Core hook подключён; portable Android agent и применение
+learned caps ещё открыты. Ротация credential того же alias не создаёт
+идентичность в хранилище; нельзя использовать старое наблюдение для admission
+без подтверждения свежего текущего маршрута. CI Core 883 ожидается.
+
 ## Verification
 
 - Storage round-trip для Auto estimate всех четырёх окон, scope, source,

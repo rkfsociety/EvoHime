@@ -4,6 +4,7 @@
 //! provider route, model and traffic scope survive process restarts. Manual
 //! configuration stays authoritative and is never weakened here.
 
+use crate::model_provenance::{DispatchTrafficScope, ScopedDispatchBinding};
 use rusqlite::{params, Connection};
 
 const MAX_ROWS_PER_SCOPE: usize = 256;
@@ -81,7 +82,11 @@ pub fn save_estimate(
             confidence = excluded.confidence,
             source = excluded.source,
             updated_at_ms = excluded.updated_at_ms
-        WHERE model_rate_limit_estimates.updated_at_ms <= excluded.updated_at_ms",
+        WHERE model_rate_limit_estimates.updated_at_ms <= excluded.updated_at_ms
+          AND (model_rate_limit_estimates.updated_at_ms < excluded.updated_at_ms
+            OR model_rate_limit_estimates.limit_value != excluded.limit_value
+            OR model_rate_limit_estimates.confidence != excluded.confidence
+            OR model_rate_limit_estimates.source != excluded.source)",
         params![
             estimate.provider_profile_id,
             estimate.model,
@@ -94,6 +99,83 @@ pub fn save_estimate(
         ],
     )?;
     Ok(changed != 0)
+}
+
+fn route_estimate_key(binding: ScopedDispatchBinding<'_>) -> Option<String> {
+    binding.validate().ok()?;
+    // The existing column owns a versioned, length-prefixed identity. Legacy
+    // unscoped profile-only rows never get silently assigned to an exact route.
+    // No endpoint, API key, credential digest or prompt contributes to the key.
+    let profile = binding.profile.unwrap_or_default();
+    Some(format!(
+        "route-v1:{}:{}:{}:{}:{}:{}",
+        binding.provider.len(),
+        binding.provider,
+        binding.route.len(),
+        binding.route,
+        profile.len(),
+        profile,
+    ))
+}
+
+fn scope_name(scope: DispatchTrafficScope) -> &'static str {
+    match scope {
+        DispatchTrafficScope::Chat => "chat",
+        DispatchTrafficScope::Hive => "hive",
+    }
+}
+
+/// Records a freshly observed exact per-model provider cap under the
+/// authoritative Core route and traffic binding. This is diagnostic evidence,
+/// not an applied local or physical admission limit.
+///
+/// # Errors
+/// Returns underlying SQLite errors.
+pub fn save_reported_route_estimate(
+    connection: &Connection,
+    binding: ScopedDispatchBinding<'_>,
+    window_kind: &str,
+    limit_value: i64,
+    observed_at_ms: i64,
+) -> Result<bool, rusqlite::Error> {
+    let Some(route_key) = route_estimate_key(binding) else {
+        return Ok(false);
+    };
+    if !matches!(window_kind, "rpm" | "rph" | "rp4h" | "rpd") {
+        return Ok(false);
+    }
+    save_estimate(
+        connection,
+        &LimitEstimate {
+            provider_profile_id: route_key,
+            model: binding.model.to_owned(),
+            traffic_scope: scope_name(binding.scope).to_owned(),
+            window_kind: window_kind.to_owned(),
+            limit_value,
+            confidence: 1.0,
+            source: "provider_reported".into(),
+            updated_at_ms: observed_at_ms,
+        },
+    )
+}
+
+/// Loads exact route/model/scope estimates without guessing legacy ownership.
+///
+/// # Errors
+/// Returns the underlying SQLite query error.
+pub fn load_route_estimates(
+    connection: &Connection,
+    binding: ScopedDispatchBinding<'_>,
+) -> Result<Vec<LimitEstimate>, rusqlite::Error> {
+    let Some(route_key) = route_estimate_key(binding) else {
+        return Ok(Vec::new());
+    };
+    load_estimates(
+        connection,
+        &route_key,
+        binding.model,
+        scope_name(binding.scope),
+    )
 }
 
 /// Loads all learned estimates for one provider route, model and scope.
@@ -280,5 +362,65 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].limit_value, 40);
         assert_eq!(rows[0].updated_at_ms, 400);
+    }
+
+    #[test]
+    fn exact_route_evidence_does_not_cross_scope_profile_model_or_legacy_rows() {
+        let connection = Connection::open_in_memory().expect("sqlite opens");
+        install_schema(&connection).expect("schema installs");
+        let binding = ScopedDispatchBinding {
+            scope: DispatchTrafficScope::Chat,
+            provider: "literouter",
+            route: "cloud:a",
+            profile: Some("lr"),
+            model: "glm-5.3-flash:free",
+        };
+        assert!(save_estimate(&connection, &estimate("rph", 999, 100)).expect("legacy"));
+        assert!(save_reported_route_estimate(&connection, binding, "rph", 30, 200).expect("new"));
+        assert!(
+            !save_reported_route_estimate(&connection, binding, "rph", 30, 200)
+                .expect("same evidence")
+        );
+        assert!(
+            !save_reported_route_estimate(&connection, binding, "rph", 40, 100)
+                .expect("old evidence")
+        );
+        let loaded = load_route_estimates(&connection, binding).expect("exact");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].limit_value, 30);
+        assert_eq!(loaded[0].source, "provider_reported");
+        for other in [
+            ScopedDispatchBinding {
+                scope: DispatchTrafficScope::Hive,
+                ..binding
+            },
+            ScopedDispatchBinding {
+                route: "cloud:b",
+                ..binding
+            },
+            ScopedDispatchBinding {
+                provider: "other",
+                ..binding
+            },
+            ScopedDispatchBinding {
+                profile: None,
+                ..binding
+            },
+            ScopedDispatchBinding {
+                model: "other:free",
+                ..binding
+            },
+        ] {
+            assert!(load_route_estimates(&connection, other)
+                .expect("isolated")
+                .is_empty());
+        }
+        let invalid = ScopedDispatchBinding {
+            route: "https://example.org",
+            ..binding
+        };
+        assert!(
+            !save_reported_route_estimate(&connection, invalid, "rph", 20, 200).expect("invalid")
+        );
     }
 }

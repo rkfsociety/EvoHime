@@ -917,6 +917,13 @@ impl ModelProvider for LiteRouterProvider {
         ))
     }
 
+    fn reported_request_limits(
+        &self,
+        model: &str,
+    ) -> Vec<crate::limit_windows::ReportedRequestLimit> {
+        crate::literouter_account::cached_model_request_limits(&self.config, model)
+    }
+
     fn image_output_capability(&self) -> Option<crate::provider_contract::ImageOutputCapability> {
         crate::providers::image_output::is_openrouter_endpoint(&self.config.base_url).then(|| {
             crate::providers::image_output::shared_image_capability("openrouter-image-api/v1")

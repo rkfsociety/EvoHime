@@ -333,6 +333,78 @@ pub async fn account_snapshot(config: &LiteRouterConfig) -> Result<AccountSnapsh
     Ok(snapshot)
 }
 
+/// Read only already observed, fresh official per-model free request windows.
+/// Account-wide caps remain physical shared gates and are never copied to a
+/// model or to a Chat/Hive local cap.
+pub(crate) fn cached_model_request_limits(
+    config: &LiteRouterConfig,
+    model: &str,
+) -> Vec<crate::limit_windows::ReportedRequestLimit> {
+    let Ok(id) = identity(config) else {
+        return Vec::new();
+    };
+    let Ok(map) = entries().lock() else {
+        return Vec::new();
+    };
+    let Some(entry) = map
+        .get(&id)
+        .filter(|entry| entry.fetched.elapsed() < CACHE_AGE)
+    else {
+        return Vec::new();
+    };
+    model_request_limits(&entry.snapshot, model)
+}
+
+fn model_request_limits(
+    snapshot: &AccountSnapshot,
+    model: &str,
+) -> Vec<crate::limit_windows::ReportedRequestLimit> {
+    use crate::limit_windows::{ReportedRequestLimit, ReportedRequestWindow};
+    if snapshot.stale
+        || snapshot.balance_error.is_some()
+        || snapshot.fetched_at_ms < 0
+        || !crate::config::is_free_tier_model(model)
+    {
+        return Vec::new();
+    }
+    let Some(free) = snapshot.balance.free.as_ref() else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for window in [ReportedRequestWindow::Rph, ReportedRequestWindow::Rp4h] {
+        let limits: Vec<_> = free
+            .per_model
+            .iter()
+            .filter(|entry| entry.model.as_deref().or(entry.id.as_deref()) == Some(model))
+            .filter_map(|entry| match window {
+                ReportedRequestWindow::Rph => entry.hourly.as_ref(),
+                ReportedRequestWindow::Rp4h => entry.four_hour.as_ref(),
+                _ => None,
+            })
+            .filter_map(|window| window.limit)
+            .collect();
+        let Some(first) = limits.first().copied() else {
+            continue;
+        };
+        // Fractional credits, invalid values and conflicting duplicate rows
+        // are not evidence of an exact request-count cap.
+        if !(first.is_finite()
+            && first > 0.0
+            && first.fract() == 0.0
+            && first <= f64::from(u32::MAX))
+            || limits.iter().any(|limit| *limit != first)
+        {
+            continue;
+        }
+        result.push(ReportedRequestLimit {
+            window,
+            limit: first as u64,
+            observed_at_ms: snapshot.fetched_at_ms,
+        });
+    }
+    result
+}
+
 fn window_exhausted(window: &AccountWindow) -> bool {
     window.remaining.is_some_and(|remaining| remaining <= 0.0)
         || matches!(
@@ -772,5 +844,94 @@ mod tests {
         snapshot.balance_error = Some("network_error".into());
         assert_eq!(fresh_snapshot_recovery(&snapshot, "test:free", 0), None);
         assert_eq!(free_deadline(&snapshot.balance, "test:free", 0), known);
+    }
+
+    #[test]
+    fn cached_projection_uses_only_exact_per_model_request_caps() {
+        let balance: AccountBalance = serde_json::from_str(
+            r#"{"free":{
+              "hourly":{"limit":200},"four_hour":{"limit":600},
+              "per_model":[
+                {"model":"a:free","hourly":{"limit":30},"four_hour":{"limit":80}},
+                {"id":"b:free","hourly":{"limit":10.5},"four_hour":{"limit":40}},
+                {"model":"b:free","four_hour":{"limit":50}}
+              ]
+            }}"#,
+        )
+        .expect("fixture");
+        let mut snapshot = AccountSnapshot {
+            fetched_at_ms: 123,
+            stale: false,
+            balance_error: None,
+            balance,
+            usage: None,
+            usage_start: None,
+            usage_end: None,
+            usage_error: None,
+        };
+        use crate::limit_windows::{ReportedRequestLimit, ReportedRequestWindow};
+        assert_eq!(
+            model_request_limits(&snapshot, "a:free"),
+            vec![
+                ReportedRequestLimit {
+                    window: ReportedRequestWindow::Rph,
+                    limit: 30,
+                    observed_at_ms: 123
+                },
+                ReportedRequestLimit {
+                    window: ReportedRequestWindow::Rp4h,
+                    limit: 80,
+                    observed_at_ms: 123
+                }
+            ]
+        );
+        assert!(model_request_limits(&snapshot, "b:free").is_empty());
+        assert!(model_request_limits(&snapshot, "c:free").is_empty());
+        assert!(model_request_limits(&snapshot, "paid").is_empty());
+        snapshot.stale = true;
+        assert!(model_request_limits(&snapshot, "a:free").is_empty());
+    }
+
+    #[test]
+    fn cached_caps_are_isolated_by_credential_and_never_fetch_on_miss() {
+        let config = LiteRouterConfig {
+            base_url: BASE.into(),
+            api_key: "fixture-limit-evidence-only".into(),
+            model: "test:free".into(),
+        };
+        let other = LiteRouterConfig {
+            api_key: "fixture-other-evidence-only".into(),
+            ..config.clone()
+        };
+        let balance: AccountBalance = serde_json::from_str(
+            r#"{"free":{"per_model":[{"model":"test:free","hourly":{"limit":42}}]}}"#,
+        )
+        .expect("fixture");
+        let id = identity(&config).expect("official fixture");
+        let snapshot = AccountSnapshot {
+            fetched_at_ms: 123,
+            stale: false,
+            balance_error: None,
+            balance,
+            usage: None,
+            usage_start: None,
+            usage_end: None,
+            usage_error: None,
+        };
+        entries().lock().expect("cache").insert(
+            id.clone(),
+            Entry {
+                fetched: Instant::now(),
+                snapshot,
+            },
+        );
+        assert_eq!(
+            cached_model_request_limits(&config, "test:free")[0].limit,
+            42
+        );
+        assert!(cached_model_request_limits(&other, "test:free").is_empty());
+        assert!(cached_model_request_limits(&config, "other:free").is_empty());
+        entries().lock().expect("cache").remove(&id);
+        assert!(cached_model_request_limits(&config, "test:free").is_empty());
     }
 }

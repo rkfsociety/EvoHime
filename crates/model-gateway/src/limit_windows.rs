@@ -10,6 +10,42 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+/// A request-count window explicitly identified by the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportedRequestWindow {
+    /// Requests per minute.
+    Rpm,
+    /// Requests per hour.
+    Rph,
+    /// Requests per four hours.
+    Rp4h,
+    /// Requests per day.
+    Rpd,
+}
+
+impl ReportedRequestWindow {
+    /// Stable storage identifier; never a token or credit window.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rpm => "rpm",
+            Self::Rph => "rph",
+            Self::Rp4h => "rp4h",
+            Self::Rpd => "rpd",
+        }
+    }
+}
+
+/// Numeric per-model cap from a fresh provider observation, not an admission decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportedRequestLimit {
+    /// Exact provider-identified request window.
+    pub window: ReportedRequestWindow,
+    /// Positive integer request limit.
+    pub limit: u64,
+    /// Local time at which the provider response was fetched.
+    pub observed_at_ms: i64,
+}
+
 /// One configured or provider-reported rate-limit window.
 #[derive(Clone, Serialize)]
 pub struct LimitWindow {

@@ -1106,6 +1106,21 @@ impl ModelGateway {
         self.route_profiles.get(route).copied().flatten()
     }
 
+    /// Returns already observed exact per-model provider request caps for this route.
+    /// No provider call is made; unavailable evidence remains empty.
+    pub fn route_reported_request_limits(
+        &self,
+        route: &str,
+        model: &str,
+    ) -> Vec<crate::limit_windows::ReportedRequestLimit> {
+        if model.trim().is_empty() {
+            return Vec::new();
+        }
+        self.provider_for_route(route)
+            .map(|provider| provider.reported_request_limits(model))
+            .unwrap_or_default()
+    }
+
     /// Returns adapter-declared capabilities for an exact route/model pair.
     pub fn route_capability_snapshot(
         &self,
@@ -2875,6 +2890,12 @@ mod tests {
         );
         assert_eq!(gateway.route_profile_id("default"), None);
         assert_eq!(gateway.route_profile_id("missing"), None);
+        assert!(gateway
+            .route_reported_request_limits("missing", "test:free")
+            .is_empty());
+        assert!(gateway
+            .route_reported_request_limits("alt", "test:free")
+            .is_empty());
 
         assert_eq!(gateway.resolve_route(None, None).expect("empty"), None);
         assert_eq!(
