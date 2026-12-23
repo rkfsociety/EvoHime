@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ui487-model-menu-live-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "UI 0.0.0487",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": "desktop-model-menu",
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "Четыре живых снимка: прозрачный список, полоса прокрутки и сдвиг стартового экрана, подсказка перекрывает правую часть каталога. UI 488 содержит целевое исправление; повторная визуальная проверка после публикации.",
+        "en": "Four live screenshots: translucent list, scrollbar and new-chat layout shift, tooltip overlaps the right side of the list. UI 488 contains a targeted fix; visual replay after publication."
+      }
+    },
+    {
       "id": "android175-source-report-prompt-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Android CI",
@@ -1080,6 +1098,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "desktop-model-menu-overlay",
+      "area": "ui",
+      "status": "partial",
+      "title": {
+        "ru": "Каталог моделей просвечивает и сдвигает чат",
+        "en": "Model menu bleeds through and shifts the chat"
+      },
+      "note": {
+        "ru": "Подтверждено живыми снимками UI 487. UI 488: фиксированное непрозрачное меню, управляемый фокус, прокрутка внутри списка и позиция подсказки за границей меню; новые регрессии. Живая приёмка после выпуска.",
+        "en": "Confirmed in live UI 487 screenshots. UI 488: fixed opaque menu, controlled focus, internal scrolling and tooltip outside menu bounds; new regressions. Live acceptance after release."
+      },
+      "source": "docs/ui-design.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "core-readonly-remote-report-false-success",
       "area": "core",

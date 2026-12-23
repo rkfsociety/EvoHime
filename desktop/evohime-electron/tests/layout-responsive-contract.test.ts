@@ -64,6 +64,15 @@ describe('responsive shell layout contract', () => {
     expect(interfaceFinish).toContain('.composer__control-group--effort .thinking-effort-picker__button > span:first-child { display:none; }')
   })
 
+  it('gives the model catalogue an opaque fixed surface and confines scrolling to the list', () => {
+    const menu = stylesheet.match(/^\.model-picker__menu \{([^}]*)\}/m)?.[1]
+    expect(menu).toContain('position: fixed;')
+    expect(menu).toContain('background: var(--paper, light-dark(#fff, #251e30));')
+    expect(menu).not.toContain('transparent')
+    expect(menu).not.toContain('backdrop-filter')
+    expect(stylesheet).toMatch(/\.model-picker__menu ul \{[^}]*overflow-y: auto;[^}]*overscroll-behavior: contain;/)
+  })
+
   it('leaves the companion outside decorative composer paint', () => {
     expect(interfaceFinish).toMatch(/^\.composer \{[^}]*background: transparent;[^}]*\}/m)
     expect(interfaceFinish).toMatch(/\.composer__content \{[^}]*background: none;[^}]*box-shadow: none;/)

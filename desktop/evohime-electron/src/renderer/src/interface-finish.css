@@ -711,7 +711,7 @@
   .composer__control-group { min-width:0; flex:0 1 auto; padding:0 5px; gap:3px; }
   .composer__control-group--model { flex:1 1 0; min-width:64px; }
   .composer__control-group--model .model-picker,
-  .composer__control-group--model .model-picker__button { width:100%; min-width:0; }
+  .composer__control-group--model .model-picker__button { width:100%; min-width:0; max-width:100%; }
   .composer__control-group--provider .composer__provider select { min-width:54px; max-width:110px; padding-right:15px; }
   .composer__control-group--effort .thinking-effort-picker__button > span:first-child { display:none; }
   .composer__control-group--effort .thinking-effort-picker__value { max-width:74px; overflow:hidden; text-overflow:ellipsis; }

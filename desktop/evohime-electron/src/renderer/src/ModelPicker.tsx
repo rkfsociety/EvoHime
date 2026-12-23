@@ -1,5 +1,5 @@
 import { formatNumber, translate } from './i18n'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import type { ChatProviderMode, ConnectionState, CoreEvent, CodexModel, CodexRateLimit, ModelTier, ProviderProfileId } from '@shared/api'
@@ -568,13 +568,41 @@ export function modelCapabilityFacts(descriptor?: CoreModelDescriptor, reasoning
 }
 
 interface ModelHintAnchor { readonly value: string; readonly rect: DOMRect }
-export function modelHintPosition(rect: Pick<DOMRect,'left'|'right'|'top'|'bottom'>, viewportWidth: number, viewportHeight: number) {
-  const gap = 8, width = Math.min(284,Math.max(1,viewportWidth-2*gap))
-  const left = rect.right + gap + width <= viewportWidth-gap
-    ? rect.right + gap : rect.left-gap-width >= gap ? rect.left-gap-width : Math.max(gap,viewportWidth-gap-width)
-  const maxHeight = Math.min(420,Math.max(1,viewportHeight-2*gap))
-  const top = Math.max(gap,Math.min(rect.top,viewportHeight-gap-maxHeight))
-  return { left,top,width,maxHeight }
+
+type OverlayRect = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>
+
+/** Place the catalogue outside the workspace scroll hierarchy. */
+export function modelMenuPosition(rect: OverlayRect, viewportWidth: number, viewportHeight: number, preferBelow = false, preferredWidth = 380) {
+  const edge = 8, gap = 6
+  const width = Math.min(preferredWidth, Math.max(1, viewportWidth - 2 * edge))
+  const left = Math.max(edge, Math.min(rect.left, viewportWidth - edge - width))
+  const above = Math.max(0, rect.top - gap - edge)
+  const below = Math.max(0, viewportHeight - rect.bottom - gap - edge)
+  const opensBelow = preferBelow ? (below >= 320 || below >= above) : (above < 320 && below > above)
+  const maxHeight = Math.max(1, Math.min(320, opensBelow ? below : above))
+  return opensBelow
+    ? { left, width, maxHeight, top: Math.max(edge, rect.bottom + gap) }
+    : { left, width, maxHeight, bottom: Math.max(edge, viewportHeight - rect.top + gap) }
+}
+export function modelHintPosition(rect: OverlayRect, viewportWidth: number, viewportHeight: number, menuRect: OverlayRect = rect) {
+  const gap = 8
+  const width = Math.min(284, Math.max(1, viewportWidth - 2 * gap))
+  const rightSpace = viewportWidth - menuRect.right - 2 * gap
+  const leftSpace = menuRect.left - 2 * gap
+  const maxHeight = Math.min(420, Math.max(1, viewportHeight - 2 * gap))
+  const top = Math.max(gap, Math.min(rect.top, viewportHeight - gap - maxHeight))
+  if (rightSpace >= width) return { left: menuRect.right + gap, top, width, maxHeight }
+  if (leftSpace >= width) return { left: menuRect.left - gap - width, top, width, maxHeight }
+  // Prefer a narrower non-overlapping side when the window is constrained.
+  const side = Math.max(leftSpace, rightSpace)
+  if (side >= 180) return { left: rightSpace >= leftSpace ? menuRect.right + gap : gap, top, width: side, maxHeight }
+  // On narrow screens use the available vertical space rather than cover the list.
+  const above = menuRect.top - 2 * gap
+  const below = viewportHeight - menuRect.bottom - 2 * gap
+  const left = Math.max(gap, Math.min(menuRect.left, viewportWidth - gap - width))
+  if (below >= above) return { left, top: Math.max(gap, menuRect.bottom + gap), width, maxHeight: Math.max(1, Math.min(420, below)) }
+  const height = Math.max(1, Math.min(420, above))
+  return { left, top: Math.max(gap, menuRect.top - gap - height), width, maxHeight: height }
 }
 
 export interface ModelDropdownProps {
@@ -659,23 +687,42 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
   const [focusHint,setFocusHint]=useState<ModelHintAnchor|null>(null)
   const hintId=useId()
   const root = useRef<HTMLDivElement | null>(null)
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  const menu = useRef<HTMLDivElement | null>(null)
+  const search = useRef<HTMLInputElement | null>(null)
+  const [menuPosition, setMenuPosition] = useState<ReturnType<typeof modelMenuPosition> | null>(null)
+
+  useLayoutEffect(() => {
+    if (open) search.current?.focus({ preventScroll: true })
+  }, [open])
 
   useEffect(() => {
     if (!open) { setHoverHint(null);setFocusHint(null);return }
-    const clearHints=()=>{setHoverHint(null);setFocusHint(null)}
-    window.addEventListener('resize',clearHints)
+    const close = () => setOpen(false)
+    const onScroll = (event: Event): void => {
+      if (!(event.target instanceof Node) || !menu.current?.contains(event.target)) close()
+    }
     const onPointerDown = (event: MouseEvent): void => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false)
+      const target = event.target as Node
+      if (!root.current?.contains(target) && !menu.current?.contains(target)) close()
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+        trigger.current?.focus({ preventScroll: true })
+      }
     }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('resize',clearHints)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [open])
 
@@ -693,25 +740,32 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
       <button
         type="button"
         className="model-picker__button"
+        ref={trigger}
         aria-label={label ?? translate("Модель")}
         aria-expanded={open}
         title={current || undefined}
         disabled={disabled || models.length === 0}
-        onClick={() => {
+        onClick={(event) => {
+          if (open) { setOpen(false); return }
+          const button = event.currentTarget
+          const rect = button.getBoundingClientRect()
+          const inHive = Boolean(button.closest('.hive-model-picker'))
+          const preferBelow = inHive || Boolean(button.closest('.repair-selection__controls'))
+          setMenuPosition(modelMenuPosition(rect, window.innerWidth, window.innerHeight, preferBelow, inHive ? Math.max(240, rect.width) : 380))
           setQuery('')
-          setOpen((value) => !value)
+          setOpen(true)
         }}
       >
         <span className="model-picker__value">{translate(current || models.find((model) => model.value === current)?.label || translate("загрузка моделей…"))}</span>
         <span className="model-picker__chevron" aria-hidden="true"><UiIcon name="chevron-down" size={12} /></span>
       </button>
 
-      {open ? (
-        <div className="model-picker__menu" role="listbox" aria-label={translate("Список моделей")}>
+      {open && menuPosition ? createPortal(
+        <div className="model-picker__menu" ref={menu} style={menuPosition} role="listbox" aria-label={translate("Список моделей")}>
           <input
             className="model-picker__search"
+            ref={search}
             value={query}
-            autoFocus
             placeholder={translate("Поиск модели…")}
             aria-label={translate("Поиск модели")}
             onChange={(event) => setQuery(event.target.value)}
@@ -770,10 +824,10 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
               ))
             )}
           </ul>
-        </div>
+        </div>, document.body
       ) : null}
       {anchor&&hintModel ? createPortal(
-        <div className="model-picker__facts" role="tooltip" style={modelHintPosition(anchor.rect,window.innerWidth,window.innerHeight)}>
+        <div className="model-picker__facts" role="tooltip" style={modelHintPosition(anchor.rect,window.innerWidth,window.innerHeight,menu.current?.getBoundingClientRect())}>
           <strong>{translate('Возможности модели')}</strong>
           <dl>{modelCapabilityFacts(hintModel.descriptor,hintModel.reasoningEfforts).map(fact=><div key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}</dl>
           <small>{translate('Только сведения каталога Core; прочерк означает отсутствие данных.')}</small>

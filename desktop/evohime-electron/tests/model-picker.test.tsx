@@ -10,7 +10,7 @@ import type {
   ModelTier,
   RendererCommand
 } from '../src/shared/api'
-import { ModelPicker, modelHintPosition } from '../src/renderer/src/ModelPicker'
+import { ModelDropdown, ModelPicker, modelHintPosition, modelMenuPosition } from '../src/renderer/src/ModelPicker'
 import { ThinkingEffortPicker } from '../src/renderer/src/ThinkingEffortPicker'
 
 /**
@@ -343,6 +343,56 @@ describe('model picker', () => {
     expect(narrow.width).toBe(224)
     expect(narrow.left).toBe(8)
   })
+  it('portals the catalogue outside the workspace without moving or closing it during list scroll', async () => {
+    const onSelect = vi.fn()
+    const { container } = render(<div data-testid="workspace">
+      <ModelDropdown models={[{value:'a',label:'a',favorite:false},{value:'b',label:'b',favorite:false}]} current="a" onSelect={onSelect} />
+    </div>)
+    const button = screen.getByRole('button', {name:'Модель'})
+    await userEvent.click(button)
+    const menu = screen.getByRole('listbox')
+    expect(menu.parentElement).toBe(document.body)
+    expect(container.contains(menu)).toBe(false)
+    expect(document.activeElement).toBe(screen.getByLabelText('Поиск модели'))
+    act(() => menu.querySelector('ul')!.dispatchEvent(new Event('scroll', {bubbles:false})))
+    expect(screen.getByRole('listbox')).toBe(menu)
+    await userEvent.type(screen.getByLabelText('Поиск модели'), 'b')
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+    await userEvent.click(screen.getByRole('option', {name:'b'}))
+    expect(onSelect).toHaveBeenCalledWith('b')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.click(button)
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(document.activeElement).toBe(button)
+    await userEvent.click(button)
+    act(() => screen.getByTestId('workspace').dispatchEvent(new Event('scroll')))
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('keeps the fixed dropdown within the viewport and selects the available direction', () => {
+    const desktop = modelMenuPosition({left:852,right:1291,top:686,bottom:724},1920,1032)
+    expect(desktop).toEqual({left:852,width:380,maxHeight:320,bottom:352})
+    const nearTop = modelMenuPosition({left:900,right:1000,top:30,bottom:68},1024,760)
+    expect(nearTop).toEqual({left:636,width:380,maxHeight:320,top:74})
+    const narrow = modelMenuPosition({left:40,right:190,top:120,bottom:150},240,260)
+    expect(narrow.width).toBe(224)
+    expect(narrow.left).toBe(8)
+    expect(narrow.maxHeight).toBe(106)
+    expect(modelMenuPosition({left:40,right:190,top:350,bottom:380},1000,1000,true)).toHaveProperty('top',386)
+  })
+
+  it('anchors facts past the entire menu including favorites, not the hovered row', () => {
+    const row = {left:884,right:1212,top:430,bottom:459}
+    const menu = {left:877,right:1257,top:360,bottom:680}
+    const hint = modelHintPosition(row,1920,1032,menu)
+    expect(hint.left).toBe(1265)
+    expect(hint.top).toBe(430)
+    const narrow = modelHintPosition({left:8,right:224,top:130,bottom:158},240,600,{left:8,right:232,top:100,bottom:420})
+    expect(narrow.top).toBe(428)
+    expect(narrow.top+narrow.maxHeight).toBeLessThanOrEqual(592)
+  })
+
   it('filters only explicitly unsupported capabilities and keeps unknown models visible', async () => {
     render(
       <ModelPicker

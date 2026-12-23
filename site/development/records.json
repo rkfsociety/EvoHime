@@ -10,8 +10,8 @@
         "en": "Public site and roadmap audit"
       },
       "summary": {
-        "ru": "Живой сайт RU/EN загрузился, данные GLM 885/886 и фильтры доступны. В снимке отсутствовал план 212; уточнены фактические версии и границы приёмки, инструкция обновления Android, Улей и сравнение частичных прогонов. Повтор после публикации ожидается.",
-        "en": "Live RU/EN site loaded, GLM 885/886 data and filters were available. Plan 212 was missing from the snapshot; release and acceptance boundaries, Android update instructions, Hive and partial-run comparisons are clarified. Post-deployment replay pending."
+        "ru": "Живой сайт RU/EN загрузился, данные GLM 885/886 и фильтры доступны. В снимке отсутствовал план 212; уточнены фактические версии и границы приёмки, инструкция обновления Android, Улей и сравнение частичных прогонов. После публикации RU/EN, версия Android 175, 18 направлений и поиск плана 212 проверены; все CI зелёные.",
+        "en": "Live RU/EN site loaded, GLM 885/886 data and filters were available. Plan 212 was missing from the snapshot; release and acceptance boundaries, Android update instructions, Hive and partial-run comparisons are clarified. After publication, RU/EN, Android 175, 18 directions and plan 212 search were verified; CI green."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-public-site-2026-12-23.md"
     },
@@ -24,8 +24,8 @@
         "en": "Model capabilities and compact composer"
       },
       "summary": {
-        "ru": "Подсказка модели показывает известные возможности и лимиты; компактная строка композера и прочерки неизвестных итогов. UI 487 опубликован, CI модуля 51345388961: 1160 тестов прошли, 10 пропущено. Все блокирующие CI текущего выпуска зелёные; живой повтор ещё не проведён.",
-        "en": "Model hint shows known capabilities and limits; compact composer settings and dashes for unknown totals. UI 487 published, module CI 51345388961: 1,160 tests passed, 10 skipped. Overall blocking CI green; live replay pending."
+        "ru": "Подсказка модели показывает известные возможности и лимиты; компактная строка композера и прочерки неизвестных итогов. UI 487 опубликован, CI модуля 51345388961: 1160 тестов прошли, 10 пропущено. Все блокирующие CI текущего выпуска зелёные; живой повтор ещё не проведён. Живые снимки выявили просвечивание, сдвиг экрана и перекрытие списка; UI 488 исправляет размещение меню и подсказки, повтор ожидается.",
+        "en": "Model hint shows known capabilities and limits; compact composer settings and dashes for unknown totals. UI 487 published, module CI 51345388961: 1,160 tests passed, 10 skipped. Overall blocking CI green; live replay pending. Live screenshots revealed bleed-through, layout shift and overlapping tooltip; UI 488 fixes menu and tooltip placement, replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
