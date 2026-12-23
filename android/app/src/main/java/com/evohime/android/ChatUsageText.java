@@ -32,7 +32,10 @@ final class ChatUsageText {
                 String.format(Locale.US,"≈ $%.6f",minNanos/1e9):
                 String.format(Locale.US,"≈ $%.6f–$%.6f",minNanos/1e9,maxNanos/1e9));
         if(missing>0||unknownPrice>0)price+=" · неполные данные";
-        String result="Запросов модели: "+count(requests)+"\n"+tokens+"\n"+cache+"\n"+price;
+        String result="Запросов модели: "+count(requests)+"\n"+tokens+"\n"+cache;
+        // Unknown/zero price adds noise to the activity bubble. The raw inspector
+        // and exported trace retain the original structured cost statistics.
+        if(priced>0&&(minNanos>0||maxNanos>0))result+="\n"+price;
         if(expanded){
             String uncached=reported>0&&missing==0&&cacheUnknown==0?
                     count(Math.max(0,input-cached)):"нет полных данных";

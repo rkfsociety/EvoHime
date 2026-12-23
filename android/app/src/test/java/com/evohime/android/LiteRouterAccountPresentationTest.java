@@ -91,7 +91,8 @@ public class LiteRouterAccountPresentationTest {
         assertEquals("12",rows.get(0).used);
         assertEquals("188",rows.get(0).remaining);
         assertEquals("—",rows.get(0).reset);
-        assertTrue(LiteRouterAccountPresentation.chatQuotaLine(rows.get(0),false).contains("12 исп. / 188 ост."));
+        assertEquals("Free 1ч · 12 исп. / 188 ост.",LiteRouterAccountPresentation.chatQuotaLine(rows.get(0),false));
+        assertFalse(LiteRouterAccountPresentation.chatQuotaLine(rows.get(0),true).contains("reset"));
         assertEquals("560",rows.get(1).remaining);
         assertEquals(1,LiteRouterAccountPresentation.chatPreviewQuotas(data,false,true).size());
         assertEquals("687.5",LiteRouterAccountPresentation.chatPreviewQuotas(data,false,true).get(0).remaining);

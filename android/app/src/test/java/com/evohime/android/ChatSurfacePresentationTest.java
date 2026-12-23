@@ -40,7 +40,7 @@ public class ChatSurfacePresentationTest {
         assertEquals(1,ChatSurfacePresentation.visibleActivityRows(false));
         assertEquals(3,ChatSurfacePresentation.visibleActivityRows(true));
         assertEquals("",ChatSurfacePresentation.compactUsage(""));
-        assertEquals("Запросов модели: 2 · Токены: 42 (неполные данные)\nСтоимость неизвестна · неполные данные",
+        assertEquals("Запросов модели: 2 · Токены: 42 (неполные данные)",
             ChatSurfacePresentation.compactUsage("Запросов модели: 2\nТокены: 42 (неполные данные)\nВход: 30 · выход: 12\nКеш: нет данных\nСтоимость неизвестна · неполные данные"));
     }
     @Test public void jumpAppearsOnlyWhenFarFromLatestAndMenuClosed(){

@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android181-glm-self-edit-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android",
+      "version": "0.0.181",
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 132693,
+        "inputTokens": 129658,
+        "outputTokens": 3035,
+        "cachedTokens": 23104,
+        "durationSeconds": 327,
+        "modelRequests": 15,
+        "toolCalls": 22,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-android-181-2026-12-23.md",
+      "note": {
+        "ru": "Тест локальной подписи композера: 8 повторов, два целевых файла полностью прочитаны по метаданным, ни одной попытки записи. Восстановление Ульем заняло около 121 с. Метрики относятся к основному циклу, не ко всем расходам провайдера; точное тело запроса модели не экспортировано.",
+        "en": "Small composer label edit: 8 repeats, two target files fully read according to metadata, no write attempt. Hive recovery took about 121 s. Metrics refer to the primary loop, not total provider billing; the exact model request body was not exported."
+      }
+    },
+    {
       "id": "core889-ci-parse-error-2026-12-23",
       "date": "2026-12-23",
       "platform": "Core CI",
@@ -1326,6 +1353,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "android181-cached-range-implementation-stall",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "После чтения исходника агент не переходит к изменению",
+        "en": "Agent stalls after reading the source"
+      },
+      "note": {
+        "ru": "Core 891: однократное восстановление точного кешированного диапазона при смене стратегии, без запуска Улья только из-за отсутствия записи при свежих фактах. Новая регрессия имитирует чтение, повтор, патч и передачу готового плана. Живой повтор GLM ещё не проверен.",
+        "en": "Core 891: one exact cached-range replay on strategy change, no Hive launch merely because a write has not occurred while new evidence arrives. New regression simulates reading, repeating, patching and plan handoff. Live GLM replay is still pending."
+      },
+      "source": "docs/audit-android-181-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "android179-answer-metrics-footer",
       "area": "ui",

@@ -675,6 +675,7 @@ struct TaskState {
     strategy_changed: bool,
     last_effect_round: usize,
     recovery_attempted: bool,
+    recovery_replays: HashSet<u64>,
     effects: HashSet<String>,
     requires_effect: bool,
     action_strategy_sent: bool,
@@ -1181,13 +1182,11 @@ async fn run_inner(
             state.strategy_changed = true;
             host.diagnostic("task_action_strategy_changed", round as u64);
             messages.push(ChatMessage::text(ChatRole::System,
-                "No change has been confirmed during the recent investigation. Stop broad searching. Use the task memory to stage one concrete change, or identify the specific missing fact. Repeated reads do not justify a larger budget."));
+                "No change has been confirmed during the recent investigation. Stop broad searching. Use the already observed exact source and an advertised write tool to stage one concrete change, or identify the specific missing fact. If exact source is missing, request that single file range once. Repeated reads do not justify a larger budget."));
         }
         if (round >= 4 || state.premature_finals > 0)
             && !state.recovery_attempted
-            && (round.saturating_sub(state.last_progress_round) >= 4
-                || (state.requires_effect && action_idle >= 8)
-                || state.premature_finals > 0)
+            && (round.saturating_sub(state.last_progress_round) >= 4 || state.premature_finals > 0)
         {
             state.recovery_attempted = true;
             let memory = state.memory(&objective, round);
@@ -1517,6 +1516,7 @@ async fn run_inner(
                 if code == "github_head_changed" {
                     state.coverage = Coverage::default();
                     state.guard.completed.clear();
+                    state.recovery_replays.clear();
                     state.findings.clear();
                 }
                 last_batch_failed = true;
@@ -1532,12 +1532,31 @@ async fn run_inner(
                 json!({"ok":false,"error":"tool_not_allowed","hint": if catalogue.owns_search() && specs.iter().any(|spec|spec.function.name=="tool_search") { "If an authorized tool schema is hidden, use tool_search with the exact ID; call it only when subsequently advertised." } else { "The tool is not available in this request." }}).to_string()
             } else if let Some(value) = covered.filter(|_| advertised) {
                 state.skipped += 1;
-                progress("tool_restored", &detail);
                 host.diagnostic("tool_range_cache_hit", state.skipped as u64);
-                // The cache can reconstruct the range, but the model may already
-                // have it. Only restore full text after it has left the prompt.
                 let args = host.read_arguments(&call);
-                Coverage::reference(&args, &messages).unwrap_or(value)
+                let reference = Coverage::reference(&args, &messages);
+                // During recovery, a model explicitly requesting an already read
+                // range may not be able to use a pointer to a previous result.
+                // Replay the exact bytes once, within the existing result budget.
+                let hash = observation_hash(&value);
+                let replay = state.strategy_changed
+                    && reference.is_some()
+                    && value.len() <= limits.remaining_output(&state)
+                    && state.recovery_replays.insert(hash);
+                if replay || reference.is_none() {
+                    if value.len() <= limits.remaining_output(&state) {
+                        compactable.insert((call.id.clone(), hash));
+                        progress("tool_restored", &detail);
+                        value
+                    } else {
+                        state.output_full = true;
+                        progress("tool_limited", &detail);
+                        json!({"ok":false,"error":"tool_result_budget_exhausted"}).to_string()
+                    }
+                } else {
+                    progress("tool_skipped", &detail);
+                    reference.unwrap_or(value)
+                }
             } else if state.guard.repeated(&signature) {
                 state.skipped += 1;
                 let cached = signature
@@ -1815,6 +1834,15 @@ mod tests {
             _call_number: u64,
         ) -> Result<String, &'static str> {
             self.executed.push(call.name.clone());
+            if call.name == "github_read_file_range" {
+                let args: Value = serde_json::from_str(&call.arguments).expect("range args");
+                let text = "class Example {\n    String label = \"Maximum\";\n}\n";
+                return Ok(json!({"ok":true,"output":{"repository":args["repository"],
+                    "branch":args["branch"],"base_sha":args["base_sha"],"path":args["path"],
+                    "text":text,"offset":0,"end_offset":text.chars().count(),
+                    "total_chars":text.chars().count(),"start_line":1,"next_offset":null}})
+                .to_string());
+            }
             if call.name == "github_search_file" {
                 return Ok(
                     json!({"ok":true,"output":{"repository":"o/r","branch":"main",
@@ -2649,6 +2677,105 @@ mod tests {
         assert!(!result.content.contains("DSML"));
     }
 
+    // Reproduce a small UI change whose exact source is requested again after
+    // investigation. The model receives the full cached content, then stages
+    // the edit without a remote re-read or a premature Hive recovery.
+    #[tokio::test]
+    async fn implementation_recovery_replays_exact_cached_source_once() {
+        struct EditScenario {
+            round: usize,
+        }
+        impl PortableModelRound for EditScenario {
+            async fn chat(
+                &mut self,
+                messages: &[ChatMessage],
+                _tools: &[ToolSpec],
+                _options: ChatRequestOptions,
+            ) -> Result<(ChatResult, bool), ProviderError> {
+                let round = self.round;
+                self.round += 1;
+                let range = json!({"repository":"o/r","branch":"main",
+                    "base_sha":"a".repeat(40),"path":"Example.java","offset":0,"length":1000});
+                let (name, args) = match round {
+                    0..=4 => ("read", json!({"path":format!("rule{round}")})),
+                    5..=6 => ("github_read_file_range", range),
+                    7 => {
+                        let last = messages
+                            .iter()
+                            .rev()
+                            .find(|m| m.role == ChatRole::Tool)
+                            .expect("cached tool observation");
+                        let result: Value = serde_json::from_str(&last.content).expect("result");
+                        assert_eq!(
+                            result["output"]["text"],
+                            "class Example {\n    String label = \"Maximum\";\n}\n"
+                        );
+                        ("github_read_file_range", range)
+                    }
+                    8 => {
+                        let last = messages
+                            .iter()
+                            .rev()
+                            .find(|m| m.role == ChatRole::Tool)
+                            .expect("cached reference");
+                        let result: Value = serde_json::from_str(&last.content).expect("result");
+                        assert_eq!(result["reused"], true);
+                        ("github_propose_patch", json!({"path":"Example.java"}))
+                    }
+                    _ => ("finalize", json!({})),
+                };
+                Ok((
+                    ChatResult {
+                        tool_calls: vec![call(&round.to_string(), name, &args.to_string())],
+                        ..Default::default()
+                    },
+                    true,
+                ))
+            }
+        }
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host {
+            changes: true,
+            ..Default::default()
+        };
+        let mut provider = EditScenario { round: 0 };
+        let specs: Vec<_> = [
+            "read",
+            "github_read_file_range",
+            "github_propose_patch",
+            "finalize",
+        ]
+        .iter()
+        .map(|name| ToolSpec::function(*name, "test", json!({"type":"object"})))
+        .collect();
+        let result = run(
+            &mut provider,
+            "test",
+            vec![ChatMessage::text(ChatRole::User, "Implement change")],
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |_, _| {},
+        )
+        .await
+        .expect("prepared");
+        assert_eq!(
+            host.executed
+                .iter()
+                .filter(|name| name.as_str() == "github_read_file_range")
+                .count(),
+            1
+        );
+        assert!(host
+            .executed
+            .iter()
+            .any(|name| name == "github_propose_patch"));
+        assert_eq!(host.recoveries, 0);
+        assert!(result.content.starts_with("Prepared, not published"));
+    }
+
     #[tokio::test]
     async fn adaptive_task_continues_past_initial_budget() {
         let registry = ModuleRegistry::linked_portable().expect("modules");
@@ -2877,7 +3004,8 @@ mod tests {
         .expect("partial report");
         assert_eq!(stop, "stalled");
         assert_eq!(expansions, 0);
-        assert_eq!(host.recoveries, 1);
+        // Fresh evidence justifies a local implementation attempt, not a Hive detour.
+        assert_eq!(host.recoveries, 0);
         assert!(provider.tool_counts.len() <= 16);
     }
 

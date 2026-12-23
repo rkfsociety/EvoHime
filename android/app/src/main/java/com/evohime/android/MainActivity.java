@@ -710,11 +710,12 @@ public final class MainActivity extends Activity {
         coreHandler.removeCallbacks(chatQuotaTick);
         if(!updateForeground||!chatLiteRouterVisible()||!LiteRouterKeys.saved(this)||liteRouterFetch==null)return;
         long elapsed=android.os.SystemClock.elapsedRealtime()-liteRouterFetchStarted;
-        if(!chatBusy&&!liteRouterFetching&&elapsed>=CHAT_QUOTA_REFRESH_MS){
+        // Use the shared, rate-limited Core account snapshot even during a model turn.
+        if(!liteRouterFetching&&elapsed>=CHAT_QUOTA_REFRESH_MS){
             liteRouterFetch.run();
             elapsed=android.os.SystemClock.elapsedRealtime()-liteRouterFetchStarted;
         }
-        coreHandler.postDelayed(chatQuotaTick,Math.max(chatBusy?CHAT_QUOTA_REFRESH_MS:liteRouterFetching?10_000L:1_000L,CHAT_QUOTA_REFRESH_MS-elapsed));
+        coreHandler.postDelayed(chatQuotaTick,Math.max(liteRouterFetching?10_000L:1_000L,CHAT_QUOTA_REFRESH_MS-elapsed));
     }
 
     private boolean liteRouterScopeMatches(){
@@ -731,9 +732,9 @@ public final class MainActivity extends Activity {
         String model=getPreferences(0).getString(RouterProvider.LITEROUTER.modelPref(),"");
         String text;
         if(!liteRouterScopeMatches()){
-            text=chatBusy?lr("Лимиты LiteRouter · обновление после работы","LiteRouter limits · refresh after work"):lr("Лимиты LiteRouter · нет данных","LiteRouter limits · no data");
+            text=liteRouterFetching?lr("Лимиты LiteRouter · загрузка…","LiteRouter limits · loading…"):lr("Лимиты LiteRouter · нет данных","LiteRouter limits · no data");
         }else if(LiteRouterAccountPresentation.chatSnapshotStale(liteRouterSnapshot,liteRouterRefreshFailed,System.currentTimeMillis())){
-            text=lr("Лимиты LiteRouter · данные устарели","LiteRouter limits · stale data");
+            text=lr("Лимиты LiteRouter · нет свежих данных","LiteRouter limits · no fresh data");
         }else if(liteRouterSnapshot==null){
             text=liteRouterFetching?lr("Лимиты LiteRouter · загрузка…","LiteRouter limits · loading…"):lr("Лимиты LiteRouter · нет данных","LiteRouter limits · no data");
         }else{
@@ -744,7 +745,7 @@ public final class MainActivity extends Activity {
                 if(lines.length()>0)lines.append('\n');
                 lines.append(LiteRouterAccountPresentation.chatQuotaLine(row,english));
             }
-            text=lines.length()==0?lr("Лимиты LiteRouter · нет данных","LiteRouter limits · no data"):(chatBusy?lr("Снимок · ","Snapshot · "):"")+lines.toString();
+            text=lines.length()==0?lr("Лимиты LiteRouter · нет данных","LiteRouter limits · no data"):lines.toString();
         }
         chatLiteRouterQuota.setText(text);
         chatLiteRouterQuota.setContentDescription(text+" · "+lr("Подробнее о лимитах и восстановлении","Limit and recovery details"));
@@ -2064,7 +2065,11 @@ public final class MainActivity extends Activity {
         if(send==null||composer==null)return;
         updateExportAvailability();
         boolean stop=showStop();
-        send.setText(stop?"■":"↑");
+        if(!android.text.TextUtils.equals(send.getText(),stop?"■":"↑")){
+            if(stop)styleDangerButton(send);else stylePrimaryButton(send);
+            send.setPadding(0,0,0,0);send.setTextSize(stop?28:24);
+            send.setText(stop?"■":"↑");
+        }
         send.setContentDescription(stop?(stopRequested?"Останавливаю задачу":"Остановить задачу"):"Отправить сообщение");
         if(stop){send.setEnabled(!stopRequested);return;}
         send.setEnabled(historyReady&&tlsVerifierReady&&!githubReview&&!githubAccountBusy&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());

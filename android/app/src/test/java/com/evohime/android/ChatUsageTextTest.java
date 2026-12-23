@@ -10,11 +10,12 @@ public class ChatUsageTextTest {
         assertTrue(s.contains("Токены: 134 591"));
         assertTrue(s.contains("Вход: 132 591 · выход: 2 000"));
         assertTrue(s.contains("Из кеша: 107 532 (81.1%)"));
-        assertTrue(s.contains("Стоимость неизвестна"));
+        assertFalse(s.contains("Стоимость неизвестна"));
         assertFalse(s.contains("Вход без кеша:"));
     }
     @Test public void expandedShowsUncachedAndCoverage(){
         String s=ChatUsageText.format(2,0,100,20,80,0,2,0,1000,1000,true);
+        assertTrue(s.contains("≈ $0.000001"));
         assertTrue(s.contains("Вход без кеша: 20"));
         assertTrue(s.contains("Ответы со статистикой: 2 / 2"));
         assertTrue(s.contains("Ответы с данными кеша: 2 / 2"));

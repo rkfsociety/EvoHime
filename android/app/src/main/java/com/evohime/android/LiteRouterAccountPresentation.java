@@ -233,7 +233,7 @@ final class LiteRouterAccountPresentation {
 
     static String chatQuotaLine(Quota row,boolean english){
         return row.label+" · "+row.used+compactLabel(english," исп. / "," used / ")+row.remaining+
-            compactLabel(english," ост. · до "," left · reset ")+row.reset;
+            compactLabel(english," ост."," left");
     }
 
     /** Formats the account snapshot for the chosen usage window in days. */
