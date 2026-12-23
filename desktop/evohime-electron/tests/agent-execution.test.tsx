@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CoreEvent } from '../src/shared/api'
-import { executionDuration, projectExecution } from '../src/renderer/src/agent-execution'
+import { executionDuration, executionStepsWithoutTranscriptDuplicates, projectExecution } from '../src/renderer/src/agent-execution'
 
 function event(sequenceId: number, eventType: string, data: Record<string, unknown>, timestampMs?: number): CoreEvent {
   return {
@@ -23,6 +23,24 @@ describe('execution projection', () => {
     expect(result.steps).toHaveLength(3)
     expect(result.steps[1]?.detail).toBe('contents')
     expect(executionDuration(result.started, result.ended)).toBe('0:08')
+  })
+
+  it('keeps one terminal transition across replayed sequence IDs and no duplicated transcript output', () => {
+    const result = projectExecution([
+      event(1, 'task.started', {}, 1000),
+      event(2, 'tool.started', { tool_name: 'read' }, 2000),
+      event(3, 'tool.output', { tool_name: 'read', output: 'contents' }, 3000),
+      event(4, 'tool.started', { tool_name: 'grep' }, 4000),
+      event(5, 'tool.output', { tool_name: 'grep', output: 'matches' }, 4500),
+      event(6, 'task.completed', {}, 5000),
+      event(7, 'task.completed', {}, 5500)
+    ])
+    expect(result.steps.filter(step => step.label === 'Задача завершена')).toHaveLength(1)
+    expect(result.ended).toBe(5000)
+    const visible = executionStepsWithoutTranscriptDuplicates(result.steps, ['read'])
+    expect(visible.some(step => step.detail === 'contents')).toBe(false)
+    expect(visible.some(step => step.detail === 'matches')).toBe(true)
+    expect(visible.filter(step => step.kind === 'lifecycle')).toHaveLength(2)
   })
 
   it('does not invent duration or completion for missing events', () => {

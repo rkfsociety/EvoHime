@@ -66,7 +66,7 @@ interface ComposerAttachment {
 }
 
 type TimelineItemDescriptor =
-  | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null }
+  | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null; readonly transcriptTools: readonly string[] }
   | {
       readonly key: string
       readonly kind: 'transcript'
@@ -803,7 +803,7 @@ export function TaskTimeline({
         const messageId = `user-${message.taskId}-${message.atMs}`
         const isLastConversationTurn = messageIndex === conversation.length - 1
         return [
-          { key: messageId, kind: 'user', message, delivery },
+          { key: messageId, kind: 'user', message, delivery, transcriptTools: transcript.entries.flatMap(entry => entry.kind === 'activity' ? entry.calls.map(call => call.tool) : []) },
           ...transcript.entries.map((entry, index) => {
             const keySuffix = `${message.taskId}-${index}`
             const activeActivity =
@@ -880,7 +880,7 @@ export function TaskTimeline({
             </small>
           ) : null}
           {(taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 ? (
-            <AgentExecutionDetails events={taskEventsByTask.get(message.taskId) ?? []} />
+            <AgentExecutionDetails events={taskEventsByTask.get(message.taskId) ?? []} transcriptTools={item.transcriptTools} />
           ) : null}
           <MessageActions
             id={messageId}
@@ -1476,10 +1476,10 @@ export function TaskTimeline({
           </div>
         </div>
         {empty && workspace !== null ? <HomeSuggestions onPickSuggestion={setPrompt} /> : null}
-        <div className={`composer__status composer__status--${running ? 'working' : connected ? 'idle' : 'offline'}`} role="status" aria-live="polite">
+        {!connected ? <div className="composer__status composer__status--offline" role="status" aria-live="polite">
           <span className="composer__status-dot" aria-hidden="true" />
-          <span>{translate(running ? 'Ева работает' : connected ? 'Ева ожидает' : 'Core недоступен')}</span>
-        </div>
+          <span>{translate('Core недоступен')}</span>
+        </div> : null}
     </section>
   )
 }

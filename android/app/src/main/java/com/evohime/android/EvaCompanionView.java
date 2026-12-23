@@ -5,10 +5,8 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Matrix;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
-import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Color;
@@ -29,6 +27,7 @@ final class EvaCompanionView extends View {
     private final Path path=new Path();
     private final Paint portraitPaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final Paint portraitMask=new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path portraitSilhouette=new Path();
     private final Rect portraitSource=new Rect(250,90,824,760);
     private final RectF portraitDestination=new RectF(0,0,120,140);
     private Bitmap portrait;
@@ -42,9 +41,28 @@ final class EvaCompanionView extends View {
             Bitmap candidate=BitmapFactory.decodeResource(getResources(),R.drawable.eva_companion_portrait,options);
             if(candidate==null||candidate.getWidth()!=1040||candidate.getHeight()!=760)return;
             portrait=candidate;
-            RadialGradient fade=new RadialGradient(0,0,1,new int[]{Color.BLACK,Color.BLACK,Color.TRANSPARENT},new float[]{0f,.65f,1f},Shader.TileMode.CLAMP);
-            Matrix shape=new Matrix();shape.setScale(73.2f,89.6f);shape.postTranslate(60f,67.2f);fade.setLocalMatrix(shape);
-            portraitMask.setShader(fade);portraitMask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+            // The same presentation-only silhouette as the desktop crop (120×140).
+            float[] outline={
+                52.89f,10.66f, 57.28f,11.07f, 60.84f,13.16f, 65.02f,11.49f, 70.24f,11.70f, 76.52f,14.00f,
+                83.00f,17.76f, 89.69f,22.78f, 94.91f,29.25f, 99.72f,36.57f, 103.48f,44.72f, 105.99f,52.45f,
+                109.34f,61.01f, 113.10f,68.33f, 115.40f,74.39f, 115.40f,78.99f, 113.10f,82.75f, 111.01f,84.21f,
+                109.76f,88.18f, 107.25f,91.73f, 103.07f,95.70f, 98.89f,99.67f, 95.96f,102.81f, 93.45f,106.36f,
+                95.33f,108.87f, 91.99f,108.66f, 88.85f,109.91f, 83.41f,110.12f, 79.44f,110.96f, 80.07f,115.76f,
+                83.62f,119.10f, 89.06f,122.03f, 96.17f,123.70f, 104.11f,125.37f, 110.38f,128.51f, 114.77f,133.31f,
+                118.12f,140.00f, 8.36f,140.00f, 9.83f,133.94f, 13.80f,128.72f, 19.02f,125.16f, 25.51f,123.49f,
+                33.66f,122.03f, 42.65f,118.90f, 47.46f,114.93f, 48.71f,110.33f, 45.57f,112.63f, 41.81f,114.09f,
+                35.96f,114.93f, 31.36f,115.34f, 26.13f,113.88f, 21.32f,110.96f, 16.93f,108.24f, 15.26f,111.16f,
+                12.54f,110.96f, 9.20f,108.66f, 7.11f,104.90f, 6.48f,100.72f, 3.97f,97.16f, 2.93f,93.19f,
+                3.76f,88.81f, 5.85f,84.00f, 6.69f,79.40f, 5.64f,74.60f, 6.69f,70.00f, 9.41f,65.40f,
+                11.92f,60.81f, 14.43f,53.91f, 17.56f,45.76f, 21.32f,38.24f, 25.71f,31.76f, 30.94f,25.70f,
+                37.21f,19.43f, 44.53f,14.63f, 48.92f,12.33f
+            };
+            portraitSilhouette.moveTo(outline[0],outline[1]);
+            for(int i=2;i<outline.length;i+=2)portraitSilhouette.lineTo(outline[i],outline[i+1]);
+            portraitSilhouette.close();
+            portraitMask.setShader(new LinearGradient(0,0,0,140,
+                new int[]{Color.BLACK,Color.BLACK,Color.TRANSPARENT},new float[]{0f,.84f,1f},Shader.TileMode.CLAMP));
+            portraitMask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
         }catch(RuntimeException ignored){portrait=null;}
     }
     private void drawPortrait(Canvas c,boolean motion,float seconds){
@@ -55,6 +73,7 @@ final class EvaCompanionView extends View {
             float breath=1f+.018f*intensity*(.5f+.5f*(float)Math.sin(seconds*1.53));
             c.scale(breath,breath,60,129);
         }
+        c.clipPath(portraitSilhouette);
         int layer=c.saveLayer(0,0,120,140,null);
         portraitPaint.setAlpha(resting()?217:mood==EvaCompanionState.OFFLINE?184:255);
         c.drawBitmap(portrait,portraitSource,portraitDestination,portraitPaint);

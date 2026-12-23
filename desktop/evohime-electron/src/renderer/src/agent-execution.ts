@@ -2,6 +2,7 @@ import type { CoreEvent } from '@shared/api'
 
 export interface ExecutionStep {
   readonly id: number
+  readonly kind: 'lifecycle' | 'tool' | 'approval'
   readonly label: string
   readonly detail: string
   readonly pending?: boolean
@@ -48,10 +49,10 @@ export function projectExecution(events: readonly CoreEvent[]): ExecutionDetails
     if (event.eventType === 'task.started') {
       started = time
       state = 'running'
-      steps.push({ id: event.sequenceId, label: 'Начало задачи', detail: '', started: time, ended: time })
+      steps.push({ id: event.sequenceId, kind: 'lifecycle', label: 'Начало задачи', detail: '', started: time, ended: time })
     } else if (event.eventType === 'tool.started') {
       state = 'running'
-      steps.push({ id: event.sequenceId, label: stringField(data, 'tool_name') || 'Инструмент', detail: '', pending: true, started: time, ended: undefined })
+      steps.push({ id: event.sequenceId, kind: 'tool', label: stringField(data, 'tool_name') || 'Инструмент', detail: '', pending: true, started: time, ended: undefined })
     } else if (event.eventType === 'tool.output') {
       if (state === 'waiting') state = 'running'
       const tool = stringField(data, 'tool_name') || 'Инструмент'
@@ -60,18 +61,22 @@ export function projectExecution(events: readonly CoreEvent[]): ExecutionDetails
         const step = steps[index]
         if (step) steps[index] = { ...step, pending: false, detail: stringField(data, 'output'), ended: time }
       } else {
-        steps.push({ id: event.sequenceId, label: tool, detail: stringField(data, 'output'), started: undefined, ended: time })
+        steps.push({ id: event.sequenceId, kind: 'tool', label: tool, detail: stringField(data, 'output'), started: undefined, ended: time })
       }
     } else if (event.eventType === 'approval.required') {
       state = 'waiting'
-      steps.push({ id: event.sequenceId, label: 'Запрос разрешения', detail: stringField(data, 'tool_name'), started: time, ended: time })
+      steps.push({ id: event.sequenceId, kind: 'approval', label: 'Запрос разрешения', detail: stringField(data, 'tool_name'), started: time, ended: time })
     } else if (event.eventType === 'agent.message.delta' && state === 'unknown') {
       state = 'running'
     } else if (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.stopped') {
-      state = event.eventType === 'task.completed' ? 'completed' : event.eventType === 'task.failed' ? 'failed' : 'stopped'
+      const outcome = event.eventType === 'task.completed' ? 'completed' : event.eventType === 'task.failed' ? 'failed' : 'stopped'
+      // The durable and live streams can replay the same terminal transition
+      // under different sequence IDs. Do not list it twice or inflate elapsed time.
+      if (state === outcome && steps.at(-1)?.kind === 'lifecycle') continue
+      state = outcome
       ended = time
       const label = state === 'completed' ? 'Задача завершена' : state === 'failed' ? 'Ошибка задачи' : 'Задача остановлена'
-      steps.push({ id: event.sequenceId, label, detail: state === 'failed' ? stringField(data, 'error_code') : '', started: time, ended: time })
+      steps.push({ id: event.sequenceId, kind: 'lifecycle', label, detail: state === 'failed' ? stringField(data, 'error_code') : '', started: time, ended: time })
     }
   }
   return { state, started, ended, steps }
@@ -81,4 +86,17 @@ export function executionDuration(start: number | undefined, end: number | undef
   if (start === undefined || end === undefined || end < start) return ''
   const seconds = Math.floor((end - start) / 1000)
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+/** Tool details already present in the chronological transcript need no second copy. */
+export function executionStepsWithoutTranscriptDuplicates(steps: readonly ExecutionStep[], transcriptTools: readonly string[]): readonly ExecutionStep[] {
+  const remaining = new Map<string, number>()
+  for (const name of transcriptTools) remaining.set(name, (remaining.get(name) ?? 0) + 1)
+  return steps.filter(step => {
+    if (step.kind !== 'tool') return true
+    const count = remaining.get(step.label) ?? 0
+    if (count === 0) return true
+    remaining.set(step.label, count - 1)
+    return false
+  })
 }

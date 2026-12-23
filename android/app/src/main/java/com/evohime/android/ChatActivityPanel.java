@@ -245,17 +245,18 @@ final class ChatActivityPanel extends LinearLayout {
     private void refresh(){
         updateHeader();timeline.removeAllViews();
         int limit=ChatSurfacePresentation.visibleActivityRows(expanded);
-        for(String event:trace.recentRows(limit))addEvent(event);
-        int hidden=Math.max(0,trace.rows().size()-limit);
-        boolean hasDetails=trace.rows().size()>ChatSurfacePresentation.visibleActivityRows(false)||trace.omittedRows()>0;
+        java.util.List<String> history=trace.historyRows();
+        int hidden=Math.max(0,history.size()-limit);
+        for(String event:history.subList(hidden,history.size()))addEvent(event);
+        boolean hasDetails=history.size()>ChatSurfacePresentation.visibleActivityRows(false)||trace.omittedRows()>0;
         toggle.setVisibility(hasDetails?VISIBLE:GONE);
-        toggle.setText(expanded?"Свернуть историю  ▴":"История действий ("+trace.rows().size()+")  ▾");
+        toggle.setText(expanded?"Свернуть историю  ▴":"История действий ("+history.size()+")  ▾");
         toggle.setContentDescription(toggle.getText());
         details.setVisibility(expanded&&(hidden>0||trace.omittedRows()>0)?VISIBLE:GONE);
         if(expanded&&(hidden>0||trace.omittedRows()>0)){
             String prefix=trace.omittedRows()>0||restoredSeconds>=0?"Показаны последние сохранённые действия (до 160 событий).\n\n":"";
             // Avoid duplicating the visible recent tail in the expanded history.
-            details.setText(prefix+android.text.TextUtils.join("\n\n",trace.rows().subList(0,hidden)));
+            details.setText(prefix+android.text.TextUtils.join("\n\n",history.subList(0,hidden)));
         }
     }
     @Override protected void onAttachedToWindow(){super.onAttachedToWindow();removeCallbacks(tick);if(!trace.finished())post(tick);}

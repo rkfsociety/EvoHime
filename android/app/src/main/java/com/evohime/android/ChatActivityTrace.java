@@ -67,6 +67,15 @@ final class ChatActivityTrace {
         int from=Math.max(0,rows.size()-Math.max(0,limit));
         return Collections.unmodifiableList(rows.subList(from,rows.size()));
     }
+    /** The header already shows the active trailing row; keep it in the durable trace, not twice on screen. */
+    List<String> historyRows(){
+        int end=rows.size();
+        if(!finished&&end>0){
+            String tail=rows.get(end-1);
+            if(tail.equals(current)||tail.equals("Выполняется · "+current))end--;
+        }
+        return Collections.unmodifiableList(rows.subList(0,end));
+    }
     String current(){return current;}
     int calls(){return calls;}
     boolean finished(){return finished;}

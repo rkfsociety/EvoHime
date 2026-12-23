@@ -1133,5 +1133,10 @@ describe('task timeline', () => {
     const actionGroups = [...document.querySelectorAll('.message--activity .activity__summary')]
     expect(actionGroups).toHaveLength(2)
     expect(actionGroups.every((button) => button.getAttribute('aria-expanded') === 'false')).toBe(true)
+    const execution = document.querySelector('.execution-details')
+    expect(execution).toBeTruthy()
+    expect(execution?.textContent).not.toContain('содержимое файла')
+    expect(execution?.textContent).not.toContain('README.md')
+    expect(document.querySelector('.composer__status')).toBeNull()
   })
 })

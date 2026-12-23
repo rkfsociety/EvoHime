@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "eva-live-speech-ui480-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android CI",
+      "version": "UI 0.0.0480 / Android 0.0.167",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "CI UI 51290824562 и Android 51290680668 зелёные; скриншот Windows подтвердил короткую реплику при работе. На снимках замечены остаточный фон портрета и повторы прогресса; исправление требует повторной визуальной проверки.",
+        "en": "UI and Android CI passed; a Windows screenshot confirms speech during work. The screenshots also show residual portrait background and duplicate progress; visual retest is required after the correction."
+      }
+    },
+    {
       "id": "core880-concurrent-sqlite-2026-12-23",
       "date": "2026-12-23",
       "platform": "CI",

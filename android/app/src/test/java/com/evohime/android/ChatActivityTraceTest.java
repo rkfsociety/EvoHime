@@ -122,4 +122,18 @@ public class ChatActivityTraceTest {
         assertTrue(trace.rows().get(2).contains("пропущен"));
         assertFalse(trace.rows().get(1).contains("пропущен"));
     }
+
+    @Test public void activeHeaderRowIsNotRepeatedInVisibleHistory(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        trace.accept("model","");
+        assertEquals(1,trace.rows().size());
+        assertTrue(trace.historyRows().isEmpty());
+        trace.accept("tool_start","github_read|file|README.md");
+        assertEquals(2,trace.rows().size());
+        assertEquals(1,trace.historyRows().size());
+        trace.accept("tool_ok","github_read|file|README.md");
+        assertEquals(2,trace.historyRows().size());
+        trace.finish(true);
+        assertEquals(trace.rows(),trace.historyRows());
+    }
 }

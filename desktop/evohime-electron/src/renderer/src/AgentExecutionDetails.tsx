@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { CoreEvent } from '@shared/api'
-import { executionDuration, projectExecution } from './agent-execution'
+import { executionDuration, executionStepsWithoutTranscriptDuplicates, projectExecution } from './agent-execution'
 import { translate } from './i18n'
 import { toolLabel } from './tool-names'
 
@@ -13,7 +13,7 @@ const stateLabels = {
   unknown: 'Состояние неизвестно'
 } as const
 
-export function AgentExecutionDetails({ events }: { readonly events: readonly CoreEvent[] }): React.JSX.Element {
+export function AgentExecutionDetails({ events, transcriptTools = [] }: { readonly events: readonly CoreEvent[]; readonly transcriptTools?: readonly string[] }): React.JSX.Element {
   const execution = useMemo(() => projectExecution(events), [events])
   const [now, setNow] = useState(Date.now)
   const live = execution.state === 'running' || execution.state === 'waiting'
@@ -23,7 +23,9 @@ export function AgentExecutionDetails({ events }: { readonly events: readonly Co
     return () => window.clearInterval(timer)
   }, [live, execution.started])
   const elapsed = executionDuration(execution.started, live ? now : execution.ended)
+  const steps = executionStepsWithoutTranscriptDuplicates(execution.steps, transcriptTools)
   const last = execution.steps.at(-1)
+  const showCurrent = last?.kind === 'tool' && steps.includes(last)
 
   return (
     <details className="execution-details">
@@ -31,11 +33,11 @@ export function AgentExecutionDetails({ events }: { readonly events: readonly Co
         <span className={'execution-details__dot execution-details__dot--' + execution.state} aria-hidden="true" />
         <strong>{translate('Ход выполнения')}</strong>
         <span>{translate(stateLabels[execution.state])}</span>
-        {live && last ? <span className="execution-details__current">{translate(toolLabel(last.label))}</span> : null}
+        {live && last && showCurrent ? <span className="execution-details__current">{translate(toolLabel(last.label))}</span> : null}
         {elapsed ? <time className="execution-details__time">{elapsed}</time> : null}
       </summary>
-      <ol>
-        {execution.steps.map(step => {
+      {steps.length > 0 || transcriptTools.length === 0 ? <ol>
+        {steps.map(step => {
           const duration = executionDuration(step.started, step.ended)
           return (
             <li key={step.id}>
@@ -48,8 +50,8 @@ export function AgentExecutionDetails({ events }: { readonly events: readonly Co
             </li>
           )
         })}
-        {execution.steps.length === 0 ? <li>{translate('Подробные этапы пока не получены')}</li> : null}
-      </ol>
+        {steps.length === 0 && transcriptTools.length === 0 ? <li>{translate('Подробные этапы пока не получены')}</li> : null}
+      </ol> : null}
     </details>
   )
 }
