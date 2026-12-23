@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "scoped-provider-cooldown-core885-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Изоляция наблюдений об ограничениях провайдера",
+        "en": "Provider cooldown observation ownership"
+      },
+      "summary": {
+        "ru": "Успех запроса больше не снимает чужое или более новое ограничение; отдельные unknown/known и cooldown сохраняют точные сроки. Глобальное ожидание и физический admission пока не изменены. CI ожидается.",
+        "en": "A successful request no longer clears unrelated or newer limits; distinct unknown/known quotas and cooldown preserve their deadlines. Global waiting and physical admission are unchanged. CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-2-core-adaptive-model-request-limits.md"
+    },
+    {
       "id": "portable-limit-evidence-core884-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Shared provider limit evidence on Android and desktop"
       },
       "summary": {
-        "ru": "Portable Core и JNI используют тот же путь записи подтверждённых модельных лимитов с явным scope Chat/Hive. Потомки наследуют scope родителя; новых запросов к провайдеру и изменений admission нет. CI ожидается.",
-        "en": "Portable Core and JNI share the same reported model-limit evidence writer with explicit Chat/Hive scope inherited by delegates. No new provider requests or admission changes. CI pending."
+        "ru": "Portable Core и JNI используют тот же путь записи подтверждённых модельных лимитов с явным scope Chat/Hive. Потомки наследуют scope родителя; новых запросов к провайдеру и изменений admission нет. Core 884 и Android 172 опубликованы, CI зелёные; физические испытания не проводились.",
+        "en": "Portable Core and JNI share the same reported model-limit evidence writer with explicit Chat/Hive scope inherited by delegates. No new provider requests or admission changes. Core 884 and Android 172 published with green CI; physical device acceptance remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
     },

@@ -663,17 +663,11 @@ fn sync_rate_limits_from_payload(payload: &serde_json::Value) {
     else {
         return;
     };
-    let active = evohime_model_gateway::rate_limit_signal::active_rate_limits();
-    for model in active.keys() {
-        if !rate_limits.contains_key(model) {
-            evohime_model_gateway::clear_rate_limit(model);
-        }
-    }
-    for (model, until) in rate_limits {
-        if let Some(until_ms) = until.as_i64() {
-            evohime_model_gateway::record_rate_limit(model, until_ms);
-        }
-    }
+    evohime_model_gateway::rate_limit_signal::replace_rate_limit_hints(
+        rate_limits
+            .iter()
+            .filter_map(|(model, until)| until.as_i64().map(|value| (model.clone(), value))),
+    );
 }
 
 fn build_start_task(request: HiveTaskDispatchRequest) -> generated::StartTask {

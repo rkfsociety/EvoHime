@@ -151,7 +151,7 @@ storage lock, ошибка сохранения не меняет результ
 повторный запрос. Регрессия двух explicit portable sessions проверяет
 раздельные записи Chat/Hive. Native JNI call sites передают scope явно.
 Автоматический admission и реальные device/provider испытания всё ещё
-открыты; CI Core 884/Android 172 ожидается.
+открыты. Core 884 CI 51316334347: unit job 158528111709 подтвердил 1241 тест Core без ошибок, включая desktop/portable evidence regressions. Android 172 CI 51316200940: native job 158527624449 подтвердил 68 тестов, Gradle tests успешно завершились. Версии опубликованы, все блокирующие CI зелёные; физическая приёмка не проводилась.
 
 ## Verification
 

@@ -6,8 +6,10 @@ use crate::providers::{
     ChatFuture, ChatMessage, ChatRequestOptions, ModelProvider, ProviderError, ProviderKind,
     ThinkingConfig, TokenStream,
 };
+#[cfg(test)]
+use crate::rate_limit_signal::clear_rate_limit;
 use crate::rate_limit_signal::{
-    clear_rate_limit, record_known_quota_window_for, record_quota_window_for,
+    clear_provider_rate_limit, record_known_quota_window_for, record_quota_window_for,
     record_request_cooldown_for, request_cooldown_until,
 };
 use crate::retry::{
@@ -452,6 +454,7 @@ impl LiteRouterProvider {
             if !self.config.api_key.is_empty() {
                 request = request.bearer_auth(&self.config.api_key);
             }
+            let request_started = Instant::now();
             let send_result = request.json(&body).send().await;
 
             if let Ok(response) = &send_result {
@@ -470,10 +473,9 @@ impl LiteRouterProvider {
                         response.extensions_mut().insert(Arc::new(lease));
                     }
                     response.extensions_mut().insert(reservation);
-                    // A successful call clears any cooldown learned from an
-                    // earlier reply, so the next background cycle can run.
-                    clear_rate_limit(&current_model);
-                    clear_rate_limit("*");
+                    // Only this credential/model's earlier observations are
+                    // resolved; don't erase other or concurrent failures.
+                    clear_provider_rate_limit(&self.config, &current_model, request_started);
                     return Ok(response);
                 }
                 Ok(response) => {
@@ -584,7 +586,7 @@ impl LiteRouterProvider {
                                 // or token exhaustion has recovered. Do not query another
                                 // quota endpoint or schedule an automatic retry.
                                 cooldown = cooldown.max(Duration::from_secs(86_400));
-                                record_quota_window_for(&current_model, cooldown);
+                                record_quota_window_for(&self.config, &current_model, cooldown);
                             } else if let Some(deadline) =
                                 crate::literouter_account::known_recovery_deadline(
                                     &self.config,
@@ -595,9 +597,13 @@ impl LiteRouterProvider {
                                 let remaining =
                                     deadline.saturating_sub(super::current_unix_ms()).max(1) as u64;
                                 cooldown = cooldown.max(Duration::from_millis(remaining));
-                                record_known_quota_window_for(&current_model, deadline);
+                                record_known_quota_window_for(
+                                    &self.config,
+                                    &current_model,
+                                    deadline,
+                                );
                             } else {
-                                record_quota_window_for(&current_model, cooldown);
+                                record_quota_window_for(&self.config, &current_model, cooldown);
                             }
                         } else {
                             if matches!(class, RateLimitClass::Concurrency) {
@@ -607,7 +613,7 @@ impl LiteRouterProvider {
                                     cooldown,
                                 );
                             }
-                            record_request_cooldown_for(&current_model, cooldown);
+                            record_request_cooldown_for(&self.config, &current_model, cooldown);
                         }
                         model_cooldown = Some(cooldown);
                     }

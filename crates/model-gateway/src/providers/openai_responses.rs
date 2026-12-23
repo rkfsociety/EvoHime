@@ -10,7 +10,8 @@ use crate::providers::{
     ProviderKind, TokenStream,
 };
 use crate::rate_limit_signal::{
-    record_quota_window_for, record_request_cooldown_for, request_cooldown_until,
+    clear_provider_rate_limit, record_quota_window_for, record_request_cooldown_for,
+    request_cooldown_until,
 };
 use crate::retry::{
     classify_rate_limit, compute_backoff, compute_backoff_with_retry_after, is_retryable_status,
@@ -240,6 +241,7 @@ impl OpenAIResponsesProvider {
                 crate::limit_windows::estimate_tokens(messages, options.max_output_tokens),
             )
             .await;
+            let request_started = Instant::now();
             let response = self
                 .client
                 .post(self.responses_url())
@@ -253,6 +255,7 @@ impl OpenAIResponsesProvider {
             match response {
                 Ok(mut response) if response.status().is_success() => {
                     response.extensions_mut().insert(reservation);
+                    clear_provider_rate_limit(&self.config, model, request_started);
                     return Ok(response);
                 }
                 Ok(response) => {
@@ -298,6 +301,7 @@ impl OpenAIResponsesProvider {
                         );
                         if class == RateLimitClass::Exhausted {
                             record_quota_window_for(
+                                &self.config,
                                 model,
                                 if definitive_quota {
                                     cooldown.max(Duration::from_secs(86_400))
@@ -307,7 +311,7 @@ impl OpenAIResponsesProvider {
                             );
                             diagnostics.message = Some("provider quota exhausted".into());
                         } else {
-                            record_request_cooldown_for(model, cooldown);
+                            record_request_cooldown_for(&self.config, model, cooldown);
                             diagnostics.message = Some("rate limit exceeded".into());
                             return Err(ProviderError::api_with_diagnostics(
                                 status.as_u16(),

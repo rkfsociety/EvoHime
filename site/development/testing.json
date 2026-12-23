@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core884-portable-limit-evidence-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android CI",
+      "version": "Core 0.0.000884 / Android 0.0.172",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/plans/208-1-core-adaptive-model-request-limits.md",
+      "note": {
+        "ru": "Core 884 unit job 158528111709: 1241 тест без ошибок, обе регрессии записи evidence в точном scope прошли. Android native job 158527624449: 68 тестов, Gradle успешно; все CI зелёные. Физических device/provider тестов не было.",
+        "en": "Core 884 unit job 158528111709: 1,241 tests passed, including both exact-scope evidence regressions. Android native job 158527624449: 68 tests, Gradle passed; all CI green. No physical device/provider replay."
+      }
+    },
+    {
       "id": "core883-reported-limits-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android CI",
