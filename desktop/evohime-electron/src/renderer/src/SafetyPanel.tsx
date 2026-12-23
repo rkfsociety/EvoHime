@@ -142,12 +142,13 @@ export function SafetyPanel({ connection, events }: Props): React.JSX.Element {
             {translate(microphoneOn ? translate("Выключить") : translate("Включить"))}
           </button>
         </li>
+      </ul>
+      <h4>{translate("Единый режим доступа")}</h4>
+      <p>{translate("Эти разрешения зависят от режима доступа над полем ввода.")}</p>
+      <ul className="safety__capabilities safety__capabilities--shared">
         {SHARED_CAPABILITIES.map((capability) => (
           <li key={capability.id} className="safety__capability">
-            <span>
-              <strong>{translate(capability.label)}</strong>
-              <small>{translate("следует общему режиму доступа над полем ввода")}</small>
-            </span>
+            <strong>{translate(capability.label)}</strong>
           </li>
         ))}
       </ul>
@@ -163,9 +164,9 @@ export function SafetyPanel({ connection, events }: Props): React.JSX.Element {
         {translate(proposalsLastHour)}
       </p>
       <p>
-        {translate("Кандидаты памяти из услышанного появятся вместе с мостом ambient-памяти; пока такого источника нет, и показывать здесь ноль значило бы утверждать, что он работает и ничего не нашёл.")}</p>
+        {translate("Автоматическое сохранение услышанного в память пока не подключено.")}</p>
       <h4>{translate("Резервная копия данных")}</h4>
-      <p>{translate("Backup и restore выполняются Core: preview, checksum, approval, progress и rollback остаются обязательными.")}</p>
+      <p>{translate("Перед восстановлением Ева проверяет резервную копию и запрашивает подтверждение.")}</p>
       <div className="safety__actions">
         <button type="button" disabled={!api || !connected} onClick={() => void databaseAction('core.createDatabaseBackup')}>{translate("Создать backup")}</button>
         <button type="button" disabled={!api || !connected} onClick={() => void databaseAction('core.prepareDatabaseRestore')}>{translate("Проверить backup для restore")}</button>

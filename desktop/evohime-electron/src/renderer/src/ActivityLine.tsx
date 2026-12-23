@@ -72,8 +72,9 @@ export function ActivityLine({ calls, running, active = false, executionDetails,
 
       {open ? (
         <div className="activity__journal-content">
+          {executionDetails}
           <ol className="activity__calls" aria-label={translate("Шаги работы модели")}>
-            {calls.map((call, index) => {
+            {[...calls.entries()].sort((a, b) => Number(b[1].running) - Number(a[1].running)).map(([index, call]) => {
               const isExpanded = expandedCalls.has(index) || call.tool === 'image_generate'
               const detail = callDetail(call.output)
               return (
@@ -105,7 +106,6 @@ export function ActivityLine({ calls, running, active = false, executionDetails,
               )
             })}
           </ol>
-          {executionDetails}
         </div>
       ) : null}
     </div>

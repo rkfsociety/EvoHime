@@ -91,23 +91,23 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
   const health = Array.isArray(snapshot?.['health']) ? snapshot['health'] as readonly Record<string, unknown>[] : []
   const redaction = snapshot?.['redaction'] as Record<string, unknown> | undefined
   return (
-    <section className="settings-info" aria-label={translate("Диагностика и support bundle")}>
+    <section className="settings-info diagnostics-settings" aria-label={translate("Диагностика и support bundle")}>
       <h3>{translate("Диагностика и support bundle")}</h3>
-      <p>{translate("Core собирает bounded health snapshot. Main делает финальный redaction scan. После живого падения задачи Ева автоматически отправляет redacted report при наличии авторизации GitHub; кнопку можно использовать для повторной ручной отправки.")}</p>
+      <p>{translate("Проверяйте состояние приложения и сохраняйте безопасный диагностический отчёт. При ошибке задачи Ева может отправить отчёт в GitHub, если подключён аккаунт.")}</p>
       <h4>{translate('Совместимость модулей')}</h4>
       <p>{translate('Проверяет установленные версии и наличие совместимых обновлений.')}</p>
       <button type="button" disabled={!api || checking} onClick={() => void checkModules()}>
         {translate(checking ? 'Проверяю…' : 'Проверить совместимость')}
       </button>
       {update?.installedModules && Object.keys(update.installedModules).length > 0 ? (
-        <dl className="settings-info__details">
+        <dl className="settings-info__details diagnostics-settings__modules">
           {Object.entries(update.installedModules).map(([module, version]) => {
             const available = update?.availableModuleVersions?.[module]
             return <div key={module}><dt>{translate(module)}</dt><dd>{version}{available && available !== version ? ` → ${available}` : ''}</dd></div>
           })}
         </dl>
       ) : <p>{translate('Установленные версии модулей ещё не получены.')}</p>}
-      <div className="safety__actions">
+      <div className="safety__actions diagnostics-settings__actions">
         <input aria-label={translate("Идентификатор conversation")} placeholder={translate("conversation id (необязательно)")} value={conversationId} onChange={(event) => setConversationId(event.target.value)} />
         <input aria-label={translate("Идентификатор failed run")} placeholder={translate("failed run id (необязательно)")} value={runId} onChange={(event) => setRunId(event.target.value)} />
         <button type="button" disabled={!api || !connected} onClick={() => void refresh()}>{translate("Обновить preview")}</button>
@@ -115,12 +115,12 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
         <button type="button" disabled={!api || !connected || !snapshot || sending} onClick={() => void submit()}>{translate(sending ? translate("Отправка…") : translate("Отправить в GitHub issue"))}</button>
         <button type="button" disabled={!api || !snapshot} onClick={() => void copyDraft()}>{translate("Скопировать issue draft")}</button>
       </div>
-      {snapshot ? <>
-        <h4>Preview</h4>
+      {snapshot ? <details className="settings-advanced">
+        <summary>{translate("Сведения о диагностике")}</summary>
         <p role="status">schema v{translate(String(snapshot['schema_version'] ?? '?'))} · scope {translate(String(snapshot['scope'] ?? 'unknown'))} · duration {translate(health[0] ? String(health[0]['duration_ms'] ?? 0) : '0')} ms · run {translate(String((snapshot['selected_run'] as Record<string, unknown> | undefined)?.['run_status'] ?? translate("не выбран")))}</p>
         <ul>{health.map((item) => <li key={String(item['id'])}>{translate(String(item['id']))}: {translate(String(item['status']))} — {translate(String(item['reason_code']))}</li>)}</ul>
         <p>Redaction: raw payloads {translate(redaction?.['raw_payloads_included'] === false ? translate("исключены") : translate("не подтверждено"))} · blocked sections {translate(Array.isArray(redaction?.['blocked_sections']) ? redaction?.['blocked_sections'].length : 0)}</p>
-      </> : <p role="status">{translate("Snapshot ещё не получен от Core.")}</p>}
+      </details> : <p role="status">{translate("Snapshot ещё не получен от Core.")}</p>}
       {notice ? <p role="alert">{translate(notice)}</p> : null}
     </section>
   )

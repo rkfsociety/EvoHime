@@ -210,3 +210,154 @@ body { background: var(--wallpaper, none) center / cover; }
   .scheduled-panel { width: min(100%, 1440px); }
   .listening { width: min(100%, 1120px); max-width: none; margin-inline: auto; }
 }
+
+/* Settings use one content column, independent of each panel's old width.
+   Keep the shared theme tokens and all existing interactive controls. */
+.settings-modal .settings-modal__content {
+  padding: clamp(20px, 2.5vw, 36px);
+}
+.settings-modal .settings-directory {
+  flex-basis: clamp(210px, 17vw, 274px);
+}
+.settings-modal .settings-page {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  max-width: 1080px;
+  min-width: 0;
+  margin: 0 auto;
+}
+.settings-modal .settings-page > :is(.settings-info, .appearance-settings, .provider-hub, .panel, .shell__panel) {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+}
+.settings-modal .settings-page > :is(.settings-info, .panel, .shell__panel) {
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+.settings-modal .settings-page :is(.settings-info h3, .settings-page__title, .panel h2) {
+  font-size: 1.3rem;
+  font-weight: 650;
+  margin: 0 0 12px;
+}
+.settings-modal .settings-page .settings-info h4 {
+  font-size: 1rem;
+  margin: 22px 0 8px;
+}
+.settings-modal .settings-page .settings-info p {
+  margin: 8px 0 14px;
+  line-height: 1.5;
+}
+.settings-modal .settings-page .provider-hub {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.settings-modal .provider-hub__tabs {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.settings-modal .provider-hub > .provider-form {
+  margin-top: 12px;
+  padding: 16px 18px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.settings-modal .settings-page .provider-form__grid {
+  gap: 10px 14px;
+  margin: 14px 0;
+}
+.settings-modal .settings-page .provider-form__actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.settings-modal .settings-page .theme-preview { height: clamp(72px, 9vh, 100px); }
+.settings-modal .settings-page .theme-row { padding-block: 10px; min-height: 44px; }
+.settings-modal .settings-page .appearance-settings h4 { margin: 22px 0 12px; }
+.settings-modal .settings-advanced {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0 16px;
+  min-width: 0;
+}
+.settings-modal .settings-advanced > summary {
+  padding: 12px 0;
+  font-weight: 600;
+  color: var(--fg);
+  cursor: pointer;
+}
+.settings-modal .settings-advanced > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.settings-modal .settings-advanced[open] > summary { border-bottom: 1px solid var(--border); }
+.settings-modal .settings-advanced > :is(.panel, .settings-info) {
+  margin: 0;
+  max-width: none;
+  padding: 14px 0;
+  background: transparent;
+  border: 0;
+}
+.settings-modal .settings-advanced .panel > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-modal .settings-agent-overview__metrics,
+.settings-modal .diagnostics-settings__modules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
+  gap: 8px;
+  margin: 12px 0 16px;
+}
+.settings-modal :is(.settings-agent-overview__metrics, .diagnostics-settings__modules) > div {
+  padding: 10px 12px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+.settings-modal :is(.settings-agent-overview__metrics, .diagnostics-settings__modules) dt {
+  color: var(--fg-muted);
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+.settings-modal :is(.settings-agent-overview__metrics, .diagnostics-settings__modules) dd {
+  margin: 4px 0 0;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.settings-modal .diagnostics-settings__actions,
+.settings-modal .safety__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+.settings-modal .diagnostics-settings__actions input { flex: 1 1 180px; min-width: 0; }
+.settings-modal .diagnostics-settings__actions button { white-space: normal; }
+.settings-modal .safety__capabilities--shared {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+.settings-modal .safety__capabilities--shared .safety__capability {
+  min-height: 40px;
+  padding: 9px 12px;
+}
+@media (max-width: 760px) {
+  .settings-modal .settings-modal__content { padding: 12px; }
+  .settings-modal .settings-directory { flex-basis: min(36vw, 210px); padding-inline: 8px; }
+  .settings-modal .settings-page > :is(.settings-info, .panel, .shell__panel) { padding: 12px; }
+  .settings-modal .settings-page .provider-form__grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-modal .settings-page .provider-form__grid .provider-form__key { grid-column: auto; }
+}

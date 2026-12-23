@@ -185,13 +185,13 @@ describe('LiteRouter account', () => {
     expect(screen.getByText('560 / 600')).toBeTruthy()
     expect(screen.getByText('3 / 10')).toBeTruthy()
     expect(screen.queryByText('999 / 1 000')).toBeNull()
-    expect(screen.getAllByText('Восстановление: —').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Восстановление: —')).toBeNull()
     await waitFor(() => expect(calls).toContainEqual({ command: 'core.listModelCatalog', payload: { mode: 'literouter_account' } }))
     expect(calls.every(call => call.command === 'core.listModelCatalog')).toBe(true)
     view.rerender(<LiteRouterChatQuota {...props} running model="other:free" />)
     expect(screen.queryByText('3 / 10')).toBeNull()
     expect(screen.getByText('Модель · час')).toBeTruthy()
-    await waitFor(() => expect(calls).toContainEqual({ command: 'core.listModelCatalog', payload: { mode: 'literouter_account_cached' } }))
+    await waitFor(() => expect(calls.filter(call => call.command === 'core.listModelCatalog' && (call.payload as { mode?: string }).mode === 'literouter_account').length).toBeGreaterThanOrEqual(2))
   })
 
   it('labels old snapshots stale and leaves incompatible counters unknown', async () => {
@@ -201,10 +201,10 @@ describe('LiteRouter account', () => {
       snapshot: { fetched_at_ms: Date.now() - 150_000, balance: { free: { hourly: { limit: 200, remaining: 300 } } } }
     }))
     render(<LiteRouterChatQuota connection="connected" events={[scoped]} summary={summary} model="deepseek:free" running />)
-    expect(screen.getByText('Данные устарели')).toBeTruthy()
-    expect(screen.getByText('— / 200')).toBeTruthy()
+    expect(screen.getByText('Нет свежих данных')).toBeTruthy()
+    expect(screen.queryByText('— / 200')).toBeNull()
     expect(screen.queryByText('300 / 200')).toBeNull()
-    await waitFor(() => expect(calls).toEqual([{ command: 'core.listModelCatalog', payload: { mode: 'literouter_account_cached' } }]))
+    await waitFor(() => expect(calls).toEqual([{ command: 'core.listModelCatalog', payload: { mode: 'literouter_account' } }]))
   })
 
 })

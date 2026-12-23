@@ -41,12 +41,20 @@ export function projectExecution(events: readonly CoreEvent[]): ExecutionDetails
   let ended: number | undefined
   const steps: ExecutionStep[] = []
   const seen = new Set<number>()
+  let activeStartSeen = false
   for (const event of [...events].sort((a, b) => a.sequenceId - b.sequenceId)) {
     if (seen.has(event.sequenceId)) continue
     seen.add(event.sequenceId)
     const data = fields(event)
     const time = typeof event.timestampMs === 'number' && Number.isFinite(event.timestampMs) ? event.timestampMs : undefined
     if (event.eventType === 'task.started') {
+      // The durable and live streams can replay the same start event with
+      // distinct sequence IDs. Keep the first start for the active attempt.
+      if (activeStartSeen && (state === 'running' || state === 'waiting')) {
+        if (started === undefined) started = time
+        continue
+      }
+      activeStartSeen = true
       started = time
       state = 'running'
       steps.push({ id: event.sequenceId, kind: 'lifecycle', label: 'Начало задачи', detail: '', started: time, ended: time })
@@ -74,6 +82,7 @@ export function projectExecution(events: readonly CoreEvent[]): ExecutionDetails
       // under different sequence IDs. Do not list it twice or inflate elapsed time.
       if (state === outcome && steps.at(-1)?.kind === 'lifecycle') continue
       state = outcome
+      activeStartSeen = false
       ended = time
       const label = state === 'completed' ? 'Задача завершена' : state === 'failed' ? 'Ошибка задачи' : 'Задача остановлена'
       steps.push({ id: event.sequenceId, kind: 'lifecycle', label, detail: state === 'failed' ? stringField(data, 'error_code') : '', started: time, ended: time })

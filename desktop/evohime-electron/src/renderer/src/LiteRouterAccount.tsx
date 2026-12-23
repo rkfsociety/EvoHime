@@ -238,7 +238,6 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
 
 
 const CHAT_QUOTA_REFRESH_MS = 60_000
-const CHAT_QUOTA_CACHE_POLL_MS = 15_000
 const CHAT_QUOTA_STALE_MS = 120_000
 
 /** Account snapshots are accepted only for the chosen route and the current named-key set. */
@@ -300,18 +299,19 @@ export function LiteRouterChatQuota({ connection, events, summary, model, runnin
     return () => window.clearInterval(timer)
   }, [])
   useEffect(() => {
-    // Active tasks only read the cache already populated by Core. No HTTP
-    // refresh or model calls participate in the executing agent cycle.
+    // Official balance/usage endpoints are read-only and cached by Core for
+    // one minute. Refresh during execution as well; the executing router may
+    // use a different process cache, so cache-only polling can freeze quotas.
     if (!api || connection !== 'connected' || !configured || !keyId || !credentialBinding) return
     const refresh = () => {
       if (document.visibilityState === 'hidden') return
       void api.invoke('core.listModelCatalog', {
-        mode: running ? 'literouter_account_cached' : 'literouter_account',
+        mode: 'literouter_account',
         ...(routeId ? { profile: routeId } : {})
       }).catch(() => undefined)
     }
     refresh()
-    const timer = window.setInterval(refresh, running ? CHAT_QUOTA_CACHE_POLL_MS : CHAT_QUOTA_REFRESH_MS)
+    const timer = window.setInterval(refresh, CHAT_QUOTA_REFRESH_MS)
     return () => window.clearInterval(timer)
   }, [api, connection, configured, keyId, routeId, credentialBinding, running])
 
@@ -338,15 +338,14 @@ export function LiteRouterChatQuota({ connection, events, summary, model, runnin
   const hasData = Object.keys(balance).length > 0
   return <section className="composer__literouter-quotas" aria-label={translate('Лимиты LiteRouter')}>
     <span className="composer__quota-title">{translate('Лимиты LiteRouter')}</span>
-    {hasData && !fresh ? <span className="composer__quota-stale">{translate('Данные устарели')}</span> : null}
-    {!hasData || rows.length === 0 ? <span>{translate('Нет данных')}</span> : rows.map(({label,raw}) => {
+    {hasData && !fresh ? <span className="composer__quota-stale">{translate('Нет свежих данных')}</span>
+      : !hasData || rows.length === 0 ? <span>{translate('Нет данных')}</span> : rows.map(({label,raw}) => {
       const quota = chatQuotaWindow(raw)
       const remaining = `${number(quota.remaining)} / ${number(quota.limit)}`
       const restore = `${translate('Восстановление')}: ${quota.reset}`
-      return <span className="composer__quota-chip" key={label} title={restore}>
+      return <span className="composer__quota-chip" key={label} title={quota.reset === '—' ? undefined : restore}>
         <span>{translate(label)}</span>
         <strong>{remaining}</strong>
-        <small>{restore}</small>
       </span>
     })}
   </section>

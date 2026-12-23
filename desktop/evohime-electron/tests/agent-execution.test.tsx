@@ -43,6 +43,17 @@ describe('execution projection', () => {
     expect(visible.filter(step => step.kind === 'lifecycle')).toHaveLength(2)
   })
 
+  it('deduplicates replayed starts during a live task without moving the elapsed anchor', () => {
+    const result = projectExecution([
+      event(1, 'task.started', {}, 1000),
+      event(2, 'tool.started', { tool_name: 'read' }, 1500),
+      event(3, 'task.started', {}, 2000)
+    ])
+    expect(result.state).toBe('running')
+    expect(result.started).toBe(1000)
+    expect(result.steps.filter(step => step.label === 'Начало задачи')).toHaveLength(1)
+  })
+
   it('does not invent duration or completion for missing events', () => {
     const result = projectExecution([event(1, 'tool.started', { tool_name: 'read' })])
     expect(result.state).toBe('running')

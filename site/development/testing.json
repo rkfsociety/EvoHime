@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows891-kimi-self-edit-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000891 / UI 0.0.0491",
+      "model": "kimi-k2.7-code-cheap:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 506022,
+        "inputTokens": 494760,
+        "outputTokens": 11262,
+        "cachedTokens": 146472,
+        "durationSeconds": 658.307,
+        "modelRequests": 30,
+        "toolCalls": 61,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-windows-kimi-891-2026-12-23.md",
+      "note": {
+        "ru": "30 ответов основного цикла; кеш известен для 24 из 30. Два успешных edit, 16 ответов-указателей повторного чтения, 6 запретов команд. Нет коммита, отправки и проверки CI. Пиковая локальная оценка 101106, в том же ответе учтено 17134 входных токена; не доказана точная причина расхождения.",
+        "en": "30 main-loop responses; cache reported for 24 of 30. Two successful edits, 16 repeat-read pointer replies and six command denials. No commit, push or CI verification. Peak local estimate 101106, actual 17134 input tokens for that response; exact cause of the gap is not proven."
+      }
+    },
+    {
       "id": "android181-glm-self-edit-2026-12-23",
       "date": "2026-12-23",
       "platform": "Android",
@@ -1353,6 +1380,50 @@
     }
   ],
   "issues": [
+    {
+      "id": "windows491-live-quota-stale-and-journal-order",
+      "area": "ui",
+      "status": "partial",
+      "title": {
+        "ru": "Квоты Windows не обновляются во время работы; активный статус внизу журнала",
+        "en": "Windows quotas freeze during execution and active status appears beneath history"
+      },
+      "note": {
+        "ru": "UI 491: 200/200 и 580/600 при 169/200 и 535/600 в журнале провайдера; в развёрнутом журнале два начала задачи. UI 492 в исходниках запрашивает официальный снимок раз в минуту и выводит текущий статус выше истории. Живая приёмка пока не выполнена.",
+        "en": "UI 491 showed 200/200 and 580/600 while provider recorded 169/200 and 535/600; expanded journal had two starts. UI 492 source refreshes the official snapshot once per minute and puts live status before history. Device replay pending."
+      },
+      "source": "docs/audit-windows-kimi-891-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "windows891-kimi-self-edit-stall",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Кими изменил два файла, но зациклился перед публикацией",
+        "en": "Kimi edits two files but stalls before delivery"
+      },
+      "note": {
+        "ru": "61 вызов, 32 чтения, 16 указателей повторного чтения; git show HEAD:path и чтение удалённых тегов отклонены общим запретом локальных тестов. Перед повтором надо проверить восстановление точных данных и разрешённые read-only команды, не отменяя запрет локального тестирования.",
+        "en": "61 calls, 32 reads, 16 repeat-read pointers; git show HEAD:path and remote tag lookup were blocked by the broad local-test guard. Verify exact evidence recovery and read-only commands without weakening the local-test prohibition."
+      },
+      "source": "docs/audit-windows-kimi-891-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "android181-cached-range-implementation-stall",
       "area": "core",

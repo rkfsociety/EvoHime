@@ -141,29 +141,46 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
             key={tab}
             tabIndex={0}
           >
-            {saveFailed && <p role="alert">{t('Оформление не сохранено. Убери фон или освободи место в хранилище.')}</p>}
-            {tab === 'provider' ? (
-              <section className="provider-hub" aria-label={translate("Провайдер и модели")}>
-                <div className="provider-hub__tabs" role="tablist" aria-label={translate("Источник моделей")}>
-                  <button type="button" role="tab" aria-selected={providerSurface === 'api'} onClick={() => setProviderSurface('api')}>
-                    {translate("API-провайдеры")}</button>
-                  <button type="button" role="tab" aria-selected={providerSurface === 'codex'} onClick={() => setProviderSurface('codex')}>
-                    Codex CLI
-                  </button>
-                </div>
-                {translate(providerSurface === 'api' ? <ProviderForm connection={connection} events={events} /> : <CodexPanel />)}
-              </section>
-            ) : null}
-            {tab === 'image_generation' ? <ImageGenerationSettingsPanel connection={connection} /> : null}
-            {tab === 'agents' ? <><ExternalCodingAgentAdapterPanel /><MultiReviewerEnsemblePanel connection={connection} /><LanguageIntelligencePanel connection={connection} /><PromptStrategyPanel events={events} /></> : null}
-            {translate(tab === 'integrations' ? <IntegrationProviderPanel /> : null)}
-            {translate(tab === 'triggers' ? <EventTriggerRuntimePanel workspace={workspace} /> : null)}
-            {translate(tab === 'speech' ? <ListenerRuntimeSection /> : null)}
-            {translate(tab === 'skills' ? <SkillCatalogPanel workspace={workspace} connection={connection} events={events} /> : null)}
-            {translate(tab === 'tools' ? <AdaptiveToolCatalogPanel connection={connection} events={events} /> : null)}
-            {translate(tab === 'diagnostics' ? <DiagnosticsAndSupportBundlePanel connection={connection} events={events} update={update ?? null} onUpdate={onUpdate} /> : null)}
-            {translate(tab === 'appearance' ? <AppearanceSettingsPanel settings={appearance} onChange={onAppearanceChange} /> : null)}
-            {translate(tab === 'security' ? <SafetyPanel connection={connection} events={events} /> : null)}
+            <div className={`settings-page settings-page--${tab}`}>
+              {saveFailed && <p role="alert">{t('Оформление не сохранено. Убери фон или освободи место в хранилище.')}</p>}
+              {tab === 'provider' ? (
+                <section className="provider-hub" aria-label={translate("Провайдер и модели")}>
+                  <h3 className="settings-page__title">{t('Провайдер и модели')}</h3>
+                  <div className="provider-hub__tabs" role="tablist" aria-label={translate("Источник моделей")}>
+                    <button type="button" role="tab" aria-selected={providerSurface === 'api'} onClick={() => setProviderSurface('api')}>
+                      {translate("API-провайдеры")}</button>
+                    <button type="button" role="tab" aria-selected={providerSurface === 'codex'} onClick={() => setProviderSurface('codex')}>
+                      Codex CLI
+                    </button>
+                  </div>
+                  {translate(providerSurface === 'api' ? <ProviderForm connection={connection} events={events} /> : <CodexPanel />)}
+                </section>
+              ) : null}
+              {tab === 'image_generation' ? <ImageGenerationSettingsPanel connection={connection} /> : null}
+              {tab === 'agents' ? <>
+                <ExternalCodingAgentAdapterPanel />
+                <details className="settings-advanced">
+                  <summary>{t('Проверка несколькими агентами')}</summary>
+                  <MultiReviewerEnsemblePanel connection={connection} />
+                </details>
+                <details className="settings-advanced">
+                  <summary>{t('Языковые инструменты')}</summary>
+                  <LanguageIntelligencePanel connection={connection} />
+                </details>
+                <details className="settings-advanced">
+                  <summary>{t('Стратегии промптов')}</summary>
+                  <PromptStrategyPanel events={events} />
+                </details>
+              </> : null}
+              {translate(tab === 'integrations' ? <IntegrationProviderPanel /> : null)}
+              {translate(tab === 'triggers' ? <EventTriggerRuntimePanel workspace={workspace} /> : null)}
+              {translate(tab === 'speech' ? <ListenerRuntimeSection /> : null)}
+              {translate(tab === 'skills' ? <SkillCatalogPanel workspace={workspace} connection={connection} events={events} /> : null)}
+              {translate(tab === 'tools' ? <AdaptiveToolCatalogPanel connection={connection} events={events} /> : null)}
+              {translate(tab === 'diagnostics' ? <DiagnosticsAndSupportBundlePanel connection={connection} events={events} update={update ?? null} onUpdate={onUpdate} /> : null)}
+              {translate(tab === 'appearance' ? <AppearanceSettingsPanel settings={appearance} onChange={onAppearanceChange} /> : null)}
+              {translate(tab === 'security' ? <SafetyPanel connection={connection} events={events} /> : null)}
+            </div>
           </div>
         </div>
       </section>

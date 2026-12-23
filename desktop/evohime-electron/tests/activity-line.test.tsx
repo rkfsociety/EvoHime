@@ -101,6 +101,15 @@ describe('activity line', () => {
     expect(screen.queryByText('src-list-output')).toBeNull()
   })
 
+  it('keeps task state and pending work above completed activity in the open journal', () => {
+    const { container } = render(<ActivityLine running active journal open executionDetails={<div>В работе</div>}
+      calls={[{tool:'read',output:'готово',running:false},{tool:'grep',output:null,running:true}]} />)
+    const journal = container.querySelector('.activity__journal-content')
+    expect(journal?.firstElementChild?.textContent).toBe('В работе')
+    expect(journal?.querySelector('li')?.textContent).toContain('выполняется…')
+    expect(journal?.querySelectorAll('li')).toHaveLength(2)
+  })
+
   it('falls back to the identifier of a tool it does not know when expanded', async () => {
     render(<ActivityLine calls={[{ tool: 'custom.tool', output: null, running: true }]} running />)
 

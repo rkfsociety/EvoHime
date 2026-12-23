@@ -24,8 +24,8 @@ export function AgentExecutionDetails({ events, transcriptTools = [], embedded =
   }, [live, execution.started])
   const elapsed = executionDuration(execution.started, live ? now : execution.ended)
   const steps = executionStepsWithoutTranscriptDuplicates(execution.steps, transcriptTools)
-  const last = execution.steps.at(-1)
-  const showCurrent = last?.kind === 'tool' && steps.includes(last)
+  const last = execution.steps.findLast(step => step.kind === 'tool' && step.pending)
+  const showCurrent = last !== undefined && steps.includes(last)
 
   const heading = (
     <>

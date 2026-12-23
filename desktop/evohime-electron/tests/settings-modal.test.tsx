@@ -64,4 +64,26 @@ describe('settings modal', () => {
 
     expect(onAppearanceChange).toHaveBeenCalledWith({ ...DEFAULT_APPEARANCE, locale: 'en' })
   })
+  it('keeps technical agent controls in expandable groups on the shared settings page', async () => {
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()} initialTab="agents"
+      appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    const panel = screen.getByRole('tabpanel', { name: 'Внешние агенты' })
+    expect(panel.querySelector('.settings-page--agents')).toBeTruthy()
+    const summary = screen.getByText('Проверка несколькими агентами')
+    const details = summary.closest('details')
+    expect(details?.open).toBe(false)
+    await userEvent.click(summary)
+    expect(details?.open).toBe(true)
+    expect(screen.getByText('Multi-Reviewer Ensemble')).toBeTruthy()
+  })
+
+  it('localizes the new technical section headings', () => {
+    setAppLocale('en')
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()} initialTab="agents"
+      appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    expect(screen.getByText('Multi-agent review')).toBeTruthy()
+    expect(screen.getByText('Language tools')).toBeTruthy()
+    expect(screen.getByText('Technical details')).toBeTruthy()
+  })
+
 })
