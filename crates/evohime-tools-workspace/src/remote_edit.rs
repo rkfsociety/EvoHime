@@ -8,7 +8,7 @@ pub const MAX_FILES: usize = 100;
 /// Maximum UTF-8 bytes in one normalized plan.
 pub const MAX_PLAN_CONTENT: usize = 384 * 1024;
 /// Maximum text size of an individual file, including staged replacements.
-pub const MAX_FILE_CONTENT: usize = 96 * 1024;
+pub const MAX_FILE_CONTENT: usize = 192 * 1024;
 /// Bound encoded plans below the one-MiB service frame ceiling.
 pub const MAX_PLAN_JSON: usize = 768 * 1024;
 /// Maximum exact replacements in a proposal.
@@ -234,12 +234,18 @@ pub fn diff_lines(before: &str, after: &str) -> Result<Value, &'static str> {
             }
         }
     }
-    Ok(json!({
+    let diff = json!({
         "lines": rows,
         "additions": additions,
         "deletions": deletions,
         "coarse": coarse
-    }))
+    });
+    // The row metadata and JSON escaping can exceed the raw text budget.
+    // Leave room for the service envelope instead of truncating the review.
+    if diff.to_string().len() > MAX_PLAN_JSON {
+        return Err("github_review_too_large");
+    }
+    Ok(diff)
 }
 
 pub(crate) fn invoke(capability: &str, payload: &Value) -> Result<Value, &'static str> {
@@ -304,6 +310,91 @@ mod tests {
         plan["files"][0]["path"] = json!("../escape");
         let rejected = service.invoke("workspace.remote_plan", plan, None);
         assert!(rejected.is_err());
+    }
+
+    #[test]
+    fn large_existing_file_can_be_patched_staged_and_reviewed_without_rewriting() {
+        let service = ToolsWorkspaceService::new();
+        // Reproduce a roughly 104 KiB Rust source with a small unique edit,
+        // sufficiently many lines to exercise contextual diff trimming.
+        let source = format!(
+            "{}needle\r\n{}",
+            "unchanged line 012345678901234567890123456789\r\n".repeat(1_200),
+            "unchanged suffix 012345678901234567890123456\r\n".repeat(1_200)
+        );
+        assert!(source.len() > 96 * 1024 && source.len() <= MAX_FILE_CONTENT);
+        let patched = service
+            .invoke(
+                "workspace.remote_patch",
+                json!({"original": source, "edits": [{"old": "needle\r\n", "new": "replacement\r\n"}]}),
+                None,
+            )
+            .expect("exact patch");
+        let changed = patched["content"].as_str().expect("content");
+        assert_eq!(changed, source.replace("needle\r\n", "replacement\r\n"));
+        let plan = service
+            .invoke(
+                "workspace.remote_plan",
+                json!({"base_sha":"a".repeat(40),"message":"Tiny change","files":[{"path":"src/settings.rs","content":changed}]}),
+                None,
+            )
+            .expect("staged plan");
+        assert_eq!(plan["files"][0]["content"], changed);
+        let review = service
+            .invoke(
+                "workspace.remote_diff",
+                json!({"before":source,"after":changed}),
+                None,
+            )
+            .expect("exact review");
+        assert_eq!(review["deletions"], 1);
+        assert_eq!(review["additions"], 1);
+        assert_eq!(review["lines"][0]["text"], "needle\r\n");
+        assert_eq!(review["lines"][1]["text"], "replacement\r\n");
+        assert_eq!(
+            exact_edits(&source, &[json!({"old":"unchanged","new":"x"})]),
+            Err("github_patch_ambiguous")
+        );
+    }
+
+    #[test]
+    fn larger_edit_allowance_keeps_file_aggregate_and_encoded_limits() {
+        let oversized = "x".repeat(MAX_FILE_CONTENT + 1);
+        assert_eq!(
+            exact_edits(&oversized, &[json!({"old":"x","new":"y"})]),
+            Err("github_review_too_large")
+        );
+        let original = format!("needle{}", "x".repeat(MAX_FILE_CONTENT - 6));
+        assert_eq!(
+            exact_edits(&original, &[json!({"old":"needle","new":"longer needle"})]),
+            Err("github_plan_too_large")
+        );
+        let full = "x".repeat(MAX_FILE_CONTENT);
+        let plan = |files: Value| json!({"base_sha":"a".repeat(40),"message":"Edit","files":files});
+        assert!(normalize_plan(&plan(
+            json!([{"path":"a","content":full},{"path":"b","content":full}])
+        ))
+        .is_ok());
+        assert_eq!(
+            normalize_plan(&plan(
+                json!([{"path":"a","content":full},{"path":"b","content":full},{"path":"c","content":"x"}])
+            )),
+            Err("github_plan_too_large")
+        );
+        assert_eq!(
+            normalize_plan(&plan(json!([{"path":"a","content":oversized}]))),
+            Err("github_plan_too_large")
+        );
+        let escaped = "\\".repeat(MAX_FILE_CONTENT);
+        assert_eq!(
+            normalize_plan(&plan(
+                json!([{"path":"a","content":escaped},{"path":"b","content":escaped}])
+            )),
+            Err("github_plan_too_large")
+        );
+        let before = format!("{}\n", "\\".repeat(60)).repeat(3_000);
+        let after = format!("{}\n", "\"".repeat(60)).repeat(3_000);
+        assert_eq!(diff_lines(&before, &after), Err("github_review_too_large"));
     }
 
     #[test]

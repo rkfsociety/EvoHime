@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "github-edit-size-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Точное редактирование большого файла GitHub",
+        "en": "Exact edits to larger GitHub files"
+      },
+      "summary": {
+        "ru": "Ранее исходник 104 489 байт не помещался в лимит 96 KiB. Объединённый предел 192 KiB сохраняет совокупные ограничения, обязательные проверки и точность замены; CI и повтор на телефоне открыты.",
+        "en": "The 104,489-byte source exceeded the previous 96 KiB limit. One 192 KiB cap preserves aggregate restrictions, required validation and exact edits; CI and device replay remain open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
+    },
+    {
       "id": "issue174-tool-failure-audit-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -318,8 +332,8 @@
         "en": "Agent coordination and session recall"
       },
       "summary": {
-        "ru": "Core учитывает ревизии чтений и подтверждённые действия, ограничивает повторные попытки, различает частичный ответ и исчерпание бюджета, не объявляет их завершением. CI для новых изменений и живой повторный прогон ещё не подтверждены.",
-        "en": "Core tracks read revisions and verified actions, bounds retries, distinguishes partial delivery and budget exhaustion from completion. CI of the new changes and live replay remain to be verified."
+        "ru": "Core 876/877 опубликованы с зелёным CI: подтверждённые действия и ревизии чтения, ограниченная смена стратегии, частичные результаты без ложного завершения. Живой повтор длинной задачи ещё не проверен.",
+        "en": "Core 876/877 published with green CI: verified actions and read revisions, bounded strategy changes, and partial outcomes without false completion. Live long-task replay remains unverified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture.md"
     },

@@ -712,20 +712,24 @@
     {
       "id": "github-review-size",
       "area": "core",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Отклонение патчей больших файлов",
         "en": "Large-file patch rejection"
       },
       "note": {
-        "ru": "Четыре github_review_too_large и один github_invalid_plan; причина требует проверки.",
-        "en": "Four github_review_too_large and one github_invalid_plan; root cause unverified."
+        "ru": "Установлено, что исходник 104 489 байт больше прежних 96 KiB; общий лимит исходного и итогового файла поднят до 192 KiB с сохранением совокупных лимитов и проверок. CI и живой повтор ещё не подтверждены.",
+        "en": "The 104,489-byte source exceeded the old 96 KiB cap; the shared source and output limit is now 192 KiB while aggregate limits and validation remain. CI and live replay are pending."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
         {
           "date": "2026-12-22",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         }
       ]
     },

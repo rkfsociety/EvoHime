@@ -15,7 +15,7 @@ mod actions;
 pub(super) use actions::commit_status;
 const API: &str = "https://api.github.com/";
 const LIMIT: usize = 4*1024*1024;
-use evohime_tools_workspace::remote_edit::{valid_path,safe_text,merge_plans,MAX_FILES,MAX_PLAN_CONTENT,MAX_PLAN_JSON,MAX_PATCH_EDITS};
+use evohime_tools_workspace::remote_edit::{valid_path,safe_text,merge_plans,MAX_FILES,MAX_FILE_CONTENT,MAX_PLAN_CONTENT,MAX_PLAN_JSON,MAX_PATCH_EDITS};
 use evohime_tools_workspace::remote_publish::{self,previous_file,PublicationBackend};
 #[cfg(test)]
 use evohime_tools_workspace::remote_edit::{normalize_plan,exact_edits,diff_lines,MAX_REVIEW_LINES};
@@ -612,6 +612,10 @@ async fn workspace_edit(capability:&str,payload:Value)->Result<Value,&'static st
     let payload=if capability=="workspace.remote_plan"{
         json!({"base_sha":payload["base_sha"],"message":payload["message"],"files":payload["files"]})
     }else{payload};
+    // Bound serialized input as well as raw file lengths before the service frame.
+    if payload.to_string().len()>MAX_PLAN_JSON{
+        return Err(if capability=="workspace.remote_diff"{"github_review_too_large"}else{"github_plan_too_large"});
+    }
     let registry=super::linked_registry().map_err(|_|"workspace_unavailable")?;
     registry.invoke(
         uuid::Uuid::new_v4().to_string(),capability,payload,None,
@@ -656,11 +660,12 @@ async fn read_tree(account:&Account,base:&str)->Result<(String,Vec<Value>),&'sta
     cache.push_back((account.repository.clone(),base.to_owned(),tree.clone(),entries.clone()));
     Ok((tree,entries))
 }
-const MAX_REVIEW_OLD:usize=96*1024;
-async fn original_text(account:&Account,base:&str,path:&str)->Result<String,&'static str>{
-    let value=fetch_text(account,base,path).await?;
-    if value.len()>MAX_REVIEW_OLD{return Err("github_review_too_large".into());}
+fn review_original_text(value:String)->Result<String,&'static str>{
+    if value.len()>MAX_FILE_CONTENT{return Err("github_review_too_large");}
     Ok(value)
+}
+async fn original_text(account:&Account,base:&str,path:&str)->Result<String,&'static str>{
+    review_original_text(fetch_text(account,base,path).await?)
 }
 // Scoped to this account instance/turn. Callers validate HEAD on each read. File mode is
 // immutable for the validated repository, commit and path.
@@ -922,6 +927,16 @@ pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
 mod tests{
     use super::*;
 
+    #[test]
+    fn large_github_original_uses_the_shared_edit_limit(){
+        let source=format!("{}needle\n","x".repeat(104_482));
+        let original=review_original_text(source.clone()).expect("large review source");
+        let patched=exact_edits(&original,&[json!({"old":"needle\n","new":"updated\n"})]).expect("small unique edit");
+        let plan=normalize_plan(&json!({"base_sha":"a".repeat(40),"message":"Tiny change","files":[{"path":"src/settings.rs","content":patched}]})).expect("stage large file");
+        assert_eq!(plan["files"][0]["content"],source.replace("needle\n","updated\n"));
+        assert_eq!(diff_lines(&original,&patched).expect("review")["additions"],1);
+        assert_eq!(review_original_text("x".repeat(MAX_FILE_CONTENT+1)),Err("github_review_too_large"));
+    }
     #[test]fn safe_read_recovery_and_paths(){
         assert!(retryable_read_error("github_network_error"));
         assert!(retryable_read_error("network_dns_timeout"));
@@ -1113,11 +1128,11 @@ mod tests{
         assert!(cache.bytes<=READ_CACHE_BYTES);
     }
     #[test]fn large_read_offsets_are_not_limited_by_edit_review_size(){
-        let text="я".repeat(MAX_REVIEW_OLD+20);
-        let range=text_range(&text,MAX_REVIEW_OLD+5,10).unwrap();
+        let text="я".repeat(MAX_FILE_CONTENT+20);
+        let range=text_range(&text,MAX_FILE_CONTENT+5,10).unwrap();
         assert_eq!(range["text"],"я".repeat(10));
-        assert_eq!(range["end_offset"],MAX_REVIEW_OLD+15);
-        assert!(search_file_page(&format!("{}\nneedle","x".repeat(MAX_REVIEW_OLD)),"needle",true,0).unwrap()["items"].as_array().is_some_and(|items|items.len()==1));
+        assert_eq!(range["end_offset"],MAX_FILE_CONTENT+15);
+        assert!(search_file_page(&format!("{}\nneedle","x".repeat(MAX_FILE_CONTENT)),"needle",true,0).unwrap()["items"].as_array().is_some_and(|items|items.len()==1));
     }
     #[test]fn range_preserves_unicode_and_continues_exactly(){
         let text="aé\n猫🦊z";

@@ -132,10 +132,31 @@ Core сохраняет исходную цель при старте и пер�
 
 GLM 5.3 Flash Free, LiteRouter, 576 секунд, 34 запроса, 46 вызовов инструментов. Зарегистрировано 452 891 токенов (440 816 входящих, 12 075 исходящих, 162 432 кешированных); usage доступен для 31/34 запросов, кеш для 12/34. Стоимость неизвестна. Итог partial/stalled: ни одного подготовленного или опубликованного изменения, тесты не подтверждены.
 
-Три HTTP 403 классифицированы как provider_auth_rejected; причина не установлена без тела и заголовков ответа. Три события task_hive_recovery; после восстановления повторно читались планы и память. Три смены стратегии, два premature_final, ноль попаданий в кеш чтения. Один github_invalid_plan и четыре github_review_too_large при попытке изменить settings.rs (104 489 символов); размер последнего патча около девяти строк по отчёту модели, не независимо подтверждён. Причина ограничения требует проверки реализации. Контекст достиг 30 411 входящих токенов за запрос. Защита остановила цикл, но не предотвратила повторные ошибки. Индивидуальная результативность агентов не подтверждена.
+Три HTTP 403 классифицированы как provider_auth_rejected; причина не установлена без тела и заголовков ответа. Три события task_hive_recovery; после восстановления повторно читались планы и память. Три смены стратегии, два premature_final, ноль попаданий в кеш чтения. Один github_invalid_plan и четыре github_review_too_large при попытке изменить settings.rs (104 489 символов); размер последнего патча около девяти строк по отчёту модели, не независимо подтверждён. Причина ограничения установлена проверкой исходного кода (см. уточнение ниже). Контекст достиг 30 411 входящих токенов за запрос. Защита остановила цикл, но не предотвратила повторные ошибки. Индивидуальная результативность агентов не подтверждена.
 
 Приоритеты: проверить расчёт размера review и безопасные малые патчи, исключить повторы детерминированных ошибок, сохранять выбранный план и проверенные находки при восстановлении, классифицировать ограничения провайдера по фактическим ответам, добавить метрики агентов. Сопоставимость с прежними прогонами не подтверждена; вывод об экономии не делается.
 
+### Уточнение по размеру GitHub review, 2026-12-23
+
+Дерево `833e467` содержит `crates/evohime-hive-contract/src/settings.rs`
+размером 104 489 байт (blob `092bd14e`). Это больше прежнего лимита
+98 304 байта: Android `original_text` отклонял исходный файл ещё до
+применения уникальной замены, а общий `remote_edit` повторял тот же
+лимит для исходника, итогового файла и нормализованного плана.
+Поэтому даже небольшой патч не мог пройти; размер конкретных исторических
+замен и повторный живой прогон остаются неподтверждёнными.
+
+Общий лимит исходного и итогового файла теперь 192 KiB; Android использует
+тот же контракт, без дублирующей константы. Совокупный объём плана остаётся
+384 KiB, JSON — 768 KiB, не расширены лимиты количества замен и строк review,
+порог квадратичного сравнения и проверка уникальности/пересечения замен.
+До вызова сервиса проверяется размер сериализованного запроса; результат
+review при превышении JSON-бюджета отклоняется явно, а не обрезается.
+Проверки HEAD, привязки аккаунта, готовности плана, отдельного подтверждения
+и фактического изменения не менялись. Добавлены регрессии небольшого патча
+к файлу более 96 KiB и отказов на превышение отдельных, суммарных и
+сериализованных лимитов. CI и повтор на устройстве ещё не подтверждены.
+
 ### English summary
 
-Android 0.0.155, GLM 5.3 Flash Free via LiteRouter: 576 seconds, 34 model requests, 46 tool calls, 452,891 reported tokens. Usage and cache coverage are incomplete. Partial/stalled outcome, no staged or published changes, no verified tests. Three HTTP 403 responses, three Hive recovery events, one invalid commit plan and four review-size rejections. Repeated reads and strategy changes did not produce a successful edit. Investigate review sizing, deterministic error suppression, checkpoint continuity, provider response classification and per-agent metrics. Root causes and comparability with earlier runs remain unverified.
+Android 0.0.155, GLM 5.3 Flash Free via LiteRouter: 576 seconds, 34 model requests, 46 tool calls, 452,891 reported tokens. Usage and cache coverage are incomplete. Partial/stalled outcome, no staged or published changes, no verified tests. Three HTTP 403 responses, three Hive recovery events, one invalid commit plan and four review-size rejections. Repeated reads and strategy changes did not produce a successful edit. Investigate review sizing, deterministic error suppression, checkpoint continuity, provider response classification and per-agent metrics. The previous 96 KiB edit/review limit is confirmed in source as the size rejection cause; the exact historical patch, other root causes, and comparability with earlier runs remain unverified.
