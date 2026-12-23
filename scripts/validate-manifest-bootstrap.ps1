@@ -38,8 +38,15 @@ try {
     $manifestIds = @($manifest.components | ForEach-Object { [string]$_.id })
 
     try {
-        Invoke-GhWithRetry -FailureMessage "Не удалось скачать EvoHime-Setup.json из релиза installer ($Repository)." -Command {
-            gh release download installer --repo $Repository --pattern 'EvoHime-Setup.json' --dir $tempDir --clobber
+        $latestTag = @(Invoke-GhWithRetry -FailureMessage "Не удалось определить актуальный installer Latest ($Repository)." -Command {
+            gh api "repos/$Repository/releases/latest" --jq '.tag_name'
+        })
+        if ($latestTag.Count -ne 1 -or $latestTag[0] -notmatch '^installer-v\d+\.\d+\.\d+$') {
+            throw 'Latest не является опубликованным версионным установщиком.'
+        }
+        $installerTag = [string]$latestTag[0]
+        Invoke-GhWithRetry -FailureMessage "Не удалось скачать EvoHime-Setup.json из релиза $installerTag ($Repository)." -Command {
+            gh release download $installerTag --repo $Repository --pattern 'EvoHime-Setup.json' --dir $tempDir --clobber
         } | Out-Null
     }
     catch {
@@ -49,6 +56,10 @@ try {
 
     $setupMetaPath = Join-Path $tempDir 'EvoHime-Setup.json'
     $setupMeta = Get-Content -LiteralPath $setupMetaPath -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($setupMeta.installerVersion -ne $installerTag.Substring('installer-v'.Length) -or $setupMeta.product -ne 'EvoHime' -or $setupMeta.kind -ne 'web-installer' -or $setupMeta.branch -ne 'main') {
+        Write-Host "Некорректный манифест установщика для $installerTag."
+        exit 1
+    }
     $installerCommit = [string]$setupMeta.commit
     if ([string]::IsNullOrWhiteSpace($installerCommit) -or $installerCommit -notmatch '^[0-9a-f]{40}$') {
         Write-Host "Некорректный commit в EvoHime-Setup.json: '$installerCommit'."
@@ -75,7 +86,7 @@ try {
 
     $hasForwardCompat = $updaterSource -match '(?s)fn\s+validate_compatible_manifest\b.*?if\s+!MODULE_IDS\.contains\(&component\.id\.as_str\(\)\)\s*\{\s*continue;\s*\}'
     if ($hasForwardCompat) {
-        Write-Host "Bootstrap check passed: updater из релиза installer ($installerCommit) поддерживает forward-compatibility."
+        Write-Host "Bootstrap check passed: updater из релиза $installerTag ($installerCommit) поддерживает forward-compatibility."
         exit 0
     }
 
@@ -104,7 +115,7 @@ try {
         exit 1
     }
 
-    Write-Host "Bootstrap check passed: все $($manifestIds.Count) модулей приняты бы updater'ом из релиза installer ($installerCommit)."
+    Write-Host "Bootstrap check passed: все $($manifestIds.Count) модулей приняты бы updater'ом из релиза $installerTag ($installerCommit)."
 }
 finally {
     if (Test-Path -LiteralPath $tempDir) {

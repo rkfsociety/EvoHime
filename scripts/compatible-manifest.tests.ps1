@@ -24,4 +24,9 @@ if ($workflow -notmatch 'workflow_run:' -or $workflow -notmatch 'workflow_dispat
     throw 'Compatible manifest workflow must support automatic and manual publication.'
 }
 if ($workflow -notmatch 'cancel-in-progress: false') { throw 'Compatible manifest publication must be serialized.' }
+$bootstrap = Get-Content -LiteralPath (Join-Path $root 'scripts\validate-manifest-bootstrap.ps1') -Raw
+foreach ($marker in @('releases/latest', 'gh release download $installerTag', '$setupMeta.installerVersion -ne $installerTag.Substring')) {
+    if (-not $bootstrap.Contains($marker)) { throw "Bootstrap must use the verified canonical installer release: $marker" }
+}
+if ($bootstrap -match 'gh release download installer\s') { throw 'Bootstrap depends on retired installer alias.' }
 Write-Output 'compatible manifest smoke: PASS'
