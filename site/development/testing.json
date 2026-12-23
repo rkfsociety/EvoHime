@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "eva-ui481-android168-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android CI",
+      "version": "UI 0.0.0481 / Android 0.0.168",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "UI 1149 тестов прошли, 10 пропущено; Android 68 native bridge-тестов, Gradle unit tests, подписанный APK и публикация прошли. Все блокирующие CI зелёные. Визуальный тест физического устройства не проведён.",
+        "en": "UI 1,149 passed and 10 skipped; Android 68 native bridge tests, Gradle unit tests, signed APK and publication succeeded. All blocking CI passed. Physical-device visual testing not performed."
+      }
+    },
+    {
       "id": "eva-live-speech-ui480-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android CI",

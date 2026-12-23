@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "eva-ui481-android168-acceptance-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Приёмка интерфейса и прогресса Евы",
+        "en": "Eva interface and progress acceptance"
+      },
+      "summary": {
+        "ru": "UI 481 и Android 168 опубликованы. UI: 1149 тестов прошли, 10 пропущено; Android: 68 native bridge-тестов, Gradle unit tests и подписанный APK успешны. Реальная визуальная проверка и 8/24 ч Улья остаются открыты.",
+        "en": "UI 481 and Android 168 published. UI: 1,149 passed, 10 skipped; Android: 68 native bridge tests, Gradle unit tests and signed APK succeeded. Device visual acceptance and 8/24-hour Hive testing remain open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
       "id": "eva-full-body-companion-2026-12-23",
       "kind": "analysis",
       "status": "partial",
