@@ -8,7 +8,7 @@
       "version": "tools-workspace 0.0.10 / Android 0.0.163",
       "model": null,
       "provider": null,
-      "component": "tools-workspace",
+      "component": "core",
       "phase": "after",
       "series": null,
       "outcome": "success",
