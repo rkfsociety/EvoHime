@@ -370,6 +370,17 @@ describe('model picker', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
   })
 
+  it('keeps the list inside a modal accessibility scope for Hive and settings', async () => {
+    const onSelect = vi.fn()
+    render(<div role="dialog" aria-modal="true" aria-label="Settings">
+      <ModelDropdown models={[{value:'a',label:'a',favorite:false},{value:'b',label:'b',favorite:false}]} current="a" onSelect={onSelect} />
+    </div>)
+    await userEvent.click(screen.getByRole('button', {name:'Модель'}))
+    expect(screen.getByRole('dialog').contains(screen.getByRole('listbox'))).toBe(true)
+    await userEvent.click(screen.getByRole('option', {name:'b'}))
+    expect(onSelect).toHaveBeenCalledWith('b')
+  })
+
   it('keeps the fixed dropdown within the viewport and selects the available direction', () => {
     const desktop = modelMenuPosition({left:852,right:1291,top:686,bottom:724},1920,1032)
     expect(desktop).toEqual({left:852,width:380,maxHeight:320,bottom:352})

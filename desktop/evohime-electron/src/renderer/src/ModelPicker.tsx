@@ -690,7 +690,8 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
   const trigger = useRef<HTMLButtonElement | null>(null)
   const menu = useRef<HTMLDivElement | null>(null)
   const search = useRef<HTMLInputElement | null>(null)
-  const [menuPosition, setMenuPosition] = useState<ReturnType<typeof modelMenuPosition> | null>(null)
+  const [menuPosition, setMenuPosition] = useState<React.CSSProperties | null>(null)
+  const [inlineMenu, setInlineMenu] = useState(false)
 
   useLayoutEffect(() => {
     if (open) search.current?.focus({ preventScroll: true })
@@ -735,33 +736,8 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
 
   const anchor=hoverHint??focusHint
   const hintModel=open&&anchor?visible.find(model=>model.value===anchor.value):undefined
-  return (
-    <div className="model-picker" ref={root}>
-      <button
-        type="button"
-        className="model-picker__button"
-        ref={trigger}
-        aria-label={label ?? translate("Модель")}
-        aria-expanded={open}
-        title={current || undefined}
-        disabled={disabled || models.length === 0}
-        onClick={(event) => {
-          if (open) { setOpen(false); return }
-          const button = event.currentTarget
-          const rect = button.getBoundingClientRect()
-          const inHive = Boolean(button.closest('.hive-model-picker'))
-          const preferBelow = inHive || Boolean(button.closest('.repair-selection__controls'))
-          setMenuPosition(modelMenuPosition(rect, window.innerWidth, window.innerHeight, preferBelow, inHive ? Math.max(240, rect.width) : 380))
-          setQuery('')
-          setOpen(true)
-        }}
-      >
-        <span className="model-picker__value">{translate(current || models.find((model) => model.value === current)?.label || translate("загрузка моделей…"))}</span>
-        <span className="model-picker__chevron" aria-hidden="true"><UiIcon name="chevron-down" size={12} /></span>
-      </button>
-
-      {open && menuPosition ? createPortal(
-        <div className="model-picker__menu" ref={menu} style={menuPosition} role="listbox" aria-label={translate("Список моделей")}>
+  const catalogue = open && menuPosition ? (
+        <div className={`model-picker__menu${inlineMenu ? ' model-picker__menu--inline' : ''}`} ref={menu} style={menuPosition} role="listbox" aria-label={translate("Список моделей")}>
           <input
             className="model-picker__search"
             ref={search}
@@ -824,8 +800,42 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
               ))
             )}
           </ul>
-        </div>, document.body
-      ) : null}
+        </div>
+  ) : null
+  return (
+    <div className="model-picker" ref={root}>
+      <button
+        type="button"
+        className="model-picker__button"
+        ref={trigger}
+        aria-label={label ?? translate("Модель")}
+        aria-expanded={open}
+        title={current || undefined}
+        disabled={disabled || models.length === 0}
+        onClick={(event) => {
+          if (open) { setOpen(false); return }
+          const button = event.currentTarget
+          const rect = button.getBoundingClientRect()
+          const inHive = Boolean(button.closest('.hive-model-picker'))
+          const preferBelow = inHive || Boolean(button.closest('.repair-selection__controls'))
+          const position = modelMenuPosition(rect, window.innerWidth, window.innerHeight, preferBelow, inHive ? Math.max(240, rect.width) : 380)
+          // Modal descendants must remain in the dialog's accessibility scope.
+          // Its existing positioned control provides a local overlay anchor.
+          const local = Boolean(button.closest('[role="dialog"]'))
+          setInlineMenu(local)
+          setMenuPosition(local
+            ? { width: inHive ? '100%' : position.width, maxWidth: 'calc(100vw - 24px)', maxHeight: position.maxHeight, left: 0,
+                ...(position.top !== undefined ? { top: 'calc(100% + 6px)' } : { bottom: 'calc(100% + 6px)' }) }
+            : position)
+          setQuery('')
+          setOpen(true)
+        }}
+      >
+        <span className="model-picker__value">{translate(current || models.find((model) => model.value === current)?.label || translate("загрузка моделей…"))}</span>
+        <span className="model-picker__chevron" aria-hidden="true"><UiIcon name="chevron-down" size={12} /></span>
+      </button>
+
+      {catalogue ? (inlineMenu ? catalogue : createPortal(catalogue, document.body)) : null}
       {anchor&&hintModel ? createPortal(
         <div className="model-picker__facts" role="tooltip" style={modelHintPosition(anchor.rect,window.innerWidth,window.innerHeight,menu.current?.getBoundingClientRect())}>
           <strong>{translate('Возможности модели')}</strong>

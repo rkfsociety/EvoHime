@@ -10,13 +10,13 @@
       "provider": null,
       "component": "ui",
       "phase": "before",
-      "series": "desktop-model-menu",
+      "series": null,
       "outcome": "failed",
       "metrics": {},
       "source": "docs/ui-design.md",
       "note": {
-        "ru": "Четыре живых снимка: прозрачный список, полоса прокрутки и сдвиг стартового экрана, подсказка перекрывает правую часть каталога. UI 488 содержит целевое исправление; повторная визуальная проверка после публикации.",
-        "en": "Four live screenshots: translucent list, scrollbar and new-chat layout shift, tooltip overlaps the right side of the list. UI 488 contains a targeted fix; visual replay after publication."
+        "ru": "Четыре живых снимка: прозрачный список, полоса прокрутки и сдвиг стартового экрана, подсказка перекрывает правую часть каталога. UI 489 содержит целевое исправление; повторная визуальная проверка после публикации.",
+        "en": "Four live screenshots: translucent list, scrollbar and new-chat layout shift, tooltip overlaps the right side of the list. UI 489 contains a targeted fix; visual replay after publication."
       }
     },
     {
@@ -1107,8 +1107,8 @@
         "en": "Model menu bleeds through and shifts the chat"
       },
       "note": {
-        "ru": "Подтверждено живыми снимками UI 487. UI 488: фиксированное непрозрачное меню, управляемый фокус, прокрутка внутри списка и позиция подсказки за границей меню; новые регрессии. Живая приёмка после выпуска.",
-        "en": "Confirmed in live UI 487 screenshots. UI 488: fixed opaque menu, controlled focus, internal scrolling and tooltip outside menu bounds; new regressions. Live acceptance after release."
+        "ru": "Подтверждено живыми снимками UI 487. UI 489: фиксированное непрозрачное меню, управляемый фокус, прокрутка внутри списка и позиция подсказки за границей меню; новые регрессии. Живая приёмка после выпуска.",
+        "en": "Confirmed in live UI 487 screenshots. UI 489: fixed opaque menu, controlled focus, internal scrolling and tooltip outside menu bounds; new regressions. Live acceptance after release."
       },
       "source": "docs/ui-design.md",
       "history": [

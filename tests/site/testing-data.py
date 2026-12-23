@@ -25,7 +25,7 @@ for group in ("runs", "issues"):
             assert item["component"] in (None, "core", "agents", "hive", "installer", "updater", "ui")
             assert all(k in metrics and type(v) in (int, float) and math.isfinite(v) and v >= 0 for k, v in item["metrics"].items())
         else:
-            assert item["area"] in ("core", "agents", "hive")
+            assert item["area"] in ("core", "agents", "hive", "installer", "updater", "ui")
             assert item["status"] in ("open", "partial", "resolved")
             assert item["history"] and item["history"][-1]["status"] == item["status"]
             dates = [date.fromisoformat(entry["date"]) for entry in item["history"]]

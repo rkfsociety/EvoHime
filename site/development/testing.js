@@ -134,7 +134,7 @@
         ["unknown", "no_changes", "success", "failed", "partial"].includes(run.outcome) &&
         run.metrics && Object.entries(run.metrics).every(([key, n]) => metrics.includes(key) && Number.isFinite(n) && n >= 0) &&
         validText(run.note) && validSource(run.source)) &&
-      value.issues.every(issue => typeof issue.id === "string" && ["core", "agents", "hive"].includes(issue.area) &&
+      value.issues.every(issue => typeof issue.id === "string" && ["core", "agents", "hive", "installer", "updater", "ui"].includes(issue.area) &&
         ["open", "partial", "resolved"].includes(issue.status) && validText(issue.title) && validText(issue.note) && validSource(issue.source) &&
         Array.isArray(issue.history) && issue.history.every(entry => /^\d{4}-\d{2}-\d{2}$/.test(entry.date) && ["open", "partial", "resolved"].includes(entry.status)));
   }

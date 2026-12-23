@@ -24,8 +24,8 @@
         "en": "Model capabilities and compact composer"
       },
       "summary": {
-        "ru": "Подсказка модели показывает известные возможности и лимиты; компактная строка композера и прочерки неизвестных итогов. UI 487 опубликован, CI модуля 51345388961: 1160 тестов прошли, 10 пропущено. Все блокирующие CI текущего выпуска зелёные; живой повтор ещё не проведён. Живые снимки выявили просвечивание, сдвиг экрана и перекрытие списка; UI 488 исправляет размещение меню и подсказки, повтор ожидается.",
-        "en": "Model hint shows known capabilities and limits; compact composer settings and dashes for unknown totals. UI 487 published, module CI 51345388961: 1,160 tests passed, 10 skipped. Overall blocking CI green; live replay pending. Live screenshots revealed bleed-through, layout shift and overlapping tooltip; UI 488 fixes menu and tooltip placement, replay pending."
+        "ru": "Подсказка модели показывает известные возможности и лимиты; компактная строка композера и прочерки неизвестных итогов. UI 487 опубликован, CI модуля 51345388961: 1160 тестов прошли, 10 пропущено. Все блокирующие CI текущего выпуска зелёные; живой повтор ещё не проведён. Живые снимки выявили просвечивание, сдвиг экрана и перекрытие списка; UI 489 исправляет размещение меню и подсказки, повтор ожидается.",
+        "en": "Model hint shows known capabilities and limits; compact composer settings and dashes for unknown totals. UI 487 published, module CI 51345388961: 1,160 tests passed, 10 skipped. Overall blocking CI green; live replay pending. Live screenshots revealed bleed-through, layout shift and overlapping tooltip; UI 489 fixes menu and tooltip placement, replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },

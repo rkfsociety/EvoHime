@@ -2391,6 +2391,11 @@ body {
   box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
 }
 
+.model-picker__menu--inline {
+  position: absolute;
+  z-index: 20;
+}
+
 .model-picker__search {
   margin-bottom: 6px;
   padding: 6px 8px;
