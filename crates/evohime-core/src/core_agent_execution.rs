@@ -3783,6 +3783,7 @@ impl ToolAgent {
         let mut failed_file_paths =
             std::collections::HashMap::<String, std::collections::HashSet<String>>::new();
         let mut failures_without_success = 0u32;
+        let mut failed_batch_recovery_used = false;
         let mut goal_create_retry = GoalCreateRetry::default();
         let mut consecutive_hive_path_misses = 0u32;
         let mut mutation_done = false;
@@ -5339,8 +5340,9 @@ impl ToolAgent {
                 // Plan 193.2: a task that reaches the reserved tool-free step
                 // with unmet delivery requirements ends typed as
                 // `budget_exhausted`, never as an ordinary completion.
-                let unmet_delivery =
-                    !unmet_delivery_requirements.is_empty() || stalled_delivery_step.is_some();
+                let unmet_delivery = !unmet_delivery_requirements.is_empty()
+                    || stalled_delivery_step.is_some()
+                    || (failed_batch_recovery_used && failures_without_success >= 5);
                 let review_gap = goal_state_unavailable
                     || (hive_world && rag_report_degraded)
                     || delivery_review_unavailable
@@ -5574,6 +5576,9 @@ impl ToolAgent {
             // копятся здесь и добавляются одним блоком после всех наблюдений
             // текущего шага.
             let mut deferred_guidance: Vec<String> = Vec::new();
+            let failures_before_batch = failures_without_success;
+            let batch_len = tool_calls.len();
+            let mut failed_batch_recoverable = true;
             for (call_idx, call) in tool_calls.into_iter().enumerate() {
                 task_metrics.tool_calls = task_metrics.tool_calls.saturating_add(1);
                 // Parallel delegations have already executed; their child
@@ -5617,6 +5622,12 @@ impl ToolAgent {
                                 push_workspace,
                                 prompt_explicitly_requests_publication(&user_prompt),
                             ));
+                failed_batch_recoverable &= !git_push_attempt
+                    && !publication_blocked
+                    && matches!(
+                        call.name.as_str(),
+                        TOOL_BASH | TOOL_READ | TOOL_GREP | TOOL_GLOB | TOOL_LIST_DIR
+                    );
                 let auto_git_push_due = automatic_git_push_enabled
                     && hive_auto_push_due(
                         hive_git_push_policy,
@@ -7976,13 +7987,37 @@ impl ToolAgent {
                             | (Some(HivePushRecovery::Merge), "git_merge")
                     );
                 let recovery_exhausted = hive_push_recovery.is_some() && hive_recovery_steps >= 12;
-                if terminal_policy_denied
+                let independent_stop = terminal_policy_denied
                     || (push_history_diverged && !recovery_started)
                     || recovery_failed
                     || recovery_exhausted
-                    || failures_without_success >= 5
-                    || consecutive_hive_path_misses >= 3
-                {
+                    || consecutive_hive_path_misses >= 3;
+                // All five failures can arrive in one response, before the model
+                // has seen any of the observations or recovery guidance. Give
+                // exactly one bounded opportunity to change strategy, only at
+                // the end of that batch, with the original streak intact.
+                let recover_failed_batch = !independent_stop
+                    && !failed_batch_recovery_used
+                    && failures_before_batch == 0
+                    && failed_batch_recoverable
+                    && batch_len == 5
+                    && call_idx + 1 == batch_len
+                    && failures_without_success == 5
+                    && has_next_step
+                    && !force_final_answer_next
+                    && hive_push_recovery.is_none()
+                    && recovery_phase.is_none();
+                if recover_failed_batch {
+                    failed_batch_recovery_used = true;
+                    write_model_trace(
+                        "task.failed_batch_recovery",
+                        serde_json::json!({"task_id": task_id, "iteration": iteration}),
+                    );
+                    deferred_guidance.push(
+                        "Все пять вызовов одного пакета завершились ошибкой. Core даёт одну возможность сменить стратегию. Не повторяй прежние вызовы и не дублируй возможные побочные эффекты: проверь наблюдаемое состояние другим разрешённым инструментом. Если не удаётся подтвердить результат, сообщи о незавершённой работе.".into(),
+                    );
+                }
+                if independent_stop || (failures_without_success >= 5 && !recover_failed_batch) {
                     let message = if recovery_failed || recovery_exhausted {
                         "git_push_recovery_failed: Не удалось безопасно завершить интеграцию и проверку. Локальная работа сохранена в Hive worktree; проверь состояние Git перед продолжением.".to_owned()
                     } else if push_history_diverged {
@@ -10956,6 +10991,66 @@ mod tests {
                         while let Ok(event) = rx.try_recv() {
                             assert!(!matches!(event, crate::CoreEvent::TaskCompleted { .. }));
                         }
+                    });
+            })
+            .expect("test thread")
+            .join()
+            .expect("test completes");
+    }
+
+    #[test]
+    fn five_failed_calls_in_one_batch_allow_a_single_strategy_change() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime")
+                    .block_on(async {
+                        use evohime_model_gateway::{
+                            providers::mock::MockProvider, ChatResult, ModelGateway, NativeToolCall,
+                        };
+                        let workspace = tempfile::tempdir().expect("workspace");
+                        std::fs::write(workspace.path().join("README.md"), "persisted evidence")
+                            .expect("fixture");
+                        let missing = (0..5)
+                            .map(|index| NativeToolCall {
+                                id: format!("missing-{index}"),
+                                name: "read".into(),
+                                arguments: serde_json::json!({"path": format!("missing-{index}.txt")}).to_string(),
+                            })
+                            .collect();
+                        let calls = vec![
+                            ChatResult {
+                                tool_calls: missing,
+                                ..ChatResult::default()
+                            },
+                            ChatResult {
+                                tool_calls: vec![NativeToolCall {
+                                    id: "valid-read".into(),
+                                    name: "read".into(),
+                                    arguments: serde_json::json!({"path": "README.md"}).to_string(),
+                                }],
+                                ..ChatResult::default()
+                            },
+                            ChatResult {
+                                content: "persisted evidence".into(),
+                                ..ChatResult::default()
+                            },
+                        ];
+                        let provider = MockProvider::with_tool_call_sequence("mock", calls);
+                        let permissions = PermissionEngine::new();
+                        permissions.set_all_modes(PermissionMode::Allow).await;
+                        let agent = ToolAgent::new(
+                            Arc::new(ModelGateway::from_provider(Arc::new(provider))),
+                            Arc::new(ToolRegistry::bootstrap_with_permissions(permissions)),
+                        );
+                        let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+                        let events = crate::EventSink::new(tx);
+                        let result = agent.run_once("batch-recovery", "Прочитай README.md", workspace.path(), &events).await;
+                        assert!(matches!(result, Ok(ref answer) if answer.contains("persisted evidence")), "result={result:?}");
+                        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event, crate::CoreEvent::TaskCompleted { terminal_status: None, .. })));
                     });
             })
             .expect("test thread")

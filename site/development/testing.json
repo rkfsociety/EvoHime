@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "issue174-support-bundle-audit-2026-12-23",
+      "date": "2026-12-20",
+      "platform": "Windows",
+      "version": "Core 0.0.000838",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/audit-support-bundle-174-2026-12-23.md",
+      "note": {
+        "ru": "Усечённый архив подтверждает 23 наблюдения инструментов, пять отказов Bash в одном раунде перед tool_repeated_failures; исходные причины скрыты. Контекст не является полным замером задачи.",
+        "en": "Truncated bundle confirms 23 tool observations and five Bash failures in one round before tool_repeated_failures; original causes are redacted. This is not a full-task measurement."
+      }
+    },
+    {
       "id": "windows-installer-77-single-release-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows",
@@ -503,6 +521,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "issue-174-batched-tool-failures",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Остановка при пакетном отказе Bash (#174)",
+        "en": "Terminal batched Bash failure (#174)"
+      },
+      "note": {
+        "ru": "Пять ошибок в одном раунде прекращали работу до передачи модели наблюдений. Ограниченная единичная смена стратегии реализована в исходниках; ожидаются CI и повтор исходного сценария. Прочие предупреждения инструментов ещё проверяются.",
+        "en": "Five failures in one round stopped the task before delivering observations to the model. A single bounded strategy change is implemented in source; CI and replay remain pending. Other tool warnings are still being investigated."
+      },
+      "source": "docs/audit-support-bundle-174-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-20",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "listener-runtime-reinstall-recovery",
       "area": "core",

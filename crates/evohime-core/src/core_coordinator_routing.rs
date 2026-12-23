@@ -1317,9 +1317,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         crate::task_checkpoint::CheckpointStatus::Conflicted
                     } else if result.is_ok() && terminal_status.is_none() {
                         crate::task_checkpoint::CheckpointStatus::Completed
-                    } else if result.is_ok() {
-                        crate::task_checkpoint::CheckpointStatus::Paused
-                    } else if matches!(&result, Err(AgentRunError::Cancelled)) {
+                    } else if result.is_ok() || matches!(&result, Err(AgentRunError::Cancelled)) {
                         crate::task_checkpoint::CheckpointStatus::Paused
                     } else {
                         crate::task_checkpoint::CheckpointStatus::Failed

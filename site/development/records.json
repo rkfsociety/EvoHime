@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "issue174-tool-failure-audit-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Issue #174: восстановление после ошибок инструментов",
+        "en": "Issue #174: tool failure recovery"
+      },
+      "summary": {
+        "ru": "Архив подтверждает пакет из пяти неудачных Bash-вызовов на Core 838. Добавлена одна ограниченная попытка сменить стратегию, с сохранением защит; CI и остальные предупреждения инструментов требуют проверки.",
+        "en": "The archive confirms a batch of five failed Bash calls on Core 838. One bounded strategy-change attempt was added while retaining safeguards; CI and other tool warnings remain to be verified."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-support-bundle-174-2026-12-23.md"
+    },
+    {
       "id": "literouter-connection-ui-2026-12-22",
       "kind": "analysis",
       "status": "partial",
