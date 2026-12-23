@@ -2,6 +2,52 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-core885-glm-readonly-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000885",
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "before",
+      "series": "glm-desktop-readonly-core",
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 214933,
+        "inputTokens": 211903,
+        "outputTokens": 3030,
+        "cachedTokens": 89600,
+        "durationSeconds": 251,
+        "modelRequests": 9,
+        "toolCalls": 6,
+        "errors": 0,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "note": {
+        "ru": "Девять основных request/response, 6 инструментов без отказов, фактическое чтение 68 строк. Core ошибочно потребовал commit и признал evidence усечённым до 21 строки; typed partial, экспорт ошибочно success. Сумма основных response не полный биллинг; дополнительные review/memory токены неизвестны.",
+        "en": "Nine primary request/response pairs, 6 successful tools, all 68 lines read. Core demanded an unrequested commit and treated evidence as truncated to 21 lines; typed partial, export incorrectly success. Primary response sum is not total billing; review/memory usage unknown."
+      }
+    },
+    {
+      "id": "ui482-typecheck-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows UI CI",
+      "version": "UI 0.0.0482",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "CI 51326384401, job 158562243977: TS2339 в TaskTimeline из-за вывода разных типов веток useMemo. Vitest не прошёл стадию typecheck, релиз не опубликован. Явный тип TimelineItemDescriptor[] в следующем коммите.",
+        "en": "CI 51326384401, job 158562243977: TS2339 in TaskTimeline due to separate inferred useMemo branch types. Typecheck prevented Vitest and release. Explicit TimelineItemDescriptor[] in follow-up."
+      }
+    },
+    {
       "id": "windows-progress-portrait-live-screenshot-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows (1920×1032 screenshot)",
@@ -15,8 +61,8 @@
       "metrics": {},
       "source": "docs/ui-design.md",
       "note": {
-        "ru": "Скриншот активного read-only теста: видны двойное раскрытие действий и широкая тёмная область вокруг композера. Полный трейс и версия UI не подтверждены. Исправление UI 482 готовится; реальные метрики и ретест не заявлены.",
-        "en": "Active read-only test screenshot shows duplicate progress disclosures and a wide dark composer backdrop. Full trace and installed UI version are unconfirmed. UI 482 fix is pending; no invented metrics or retest."
+        "ru": "Скриншот активного read-only теста: видны двойное раскрытие действий и широкая тёмная область вокруг композера. Полный трейс и версия UI не подтверждены. Исправление UI 483 готовится; реальные метрики и ретест не заявлены.",
+        "en": "Active read-only test screenshot shows duplicate progress disclosures and a wide dark composer backdrop. Full trace and installed UI version are unconfirmed. UI 483 fix is pending; no invented metrics or retest."
       }
     },
     {
@@ -828,6 +874,26 @@
   ],
   "issues": [
     {
+      "id": "core-readonly-false-delivery-requirements",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Ложный commit и усечённое evidence при чтении",
+        "en": "False commit requirement and truncated read evidence"
+      },
+      "note": {
+        "ru": "Core 885 read-only тест: все инструменты успешны, но упоминание прошлых коммитов ошибочно требует создать новый, а reviewer получает ограниченный префикс evidence. Исход partial; 9 основных запросов, 214933 токена.",
+        "en": "Core 885 read-only test: tools succeed, but mention of previous commits incorrectly requires a new one and reviewer only sees a bounded evidence prefix. Partial outcome; 9 primary requests, 214,933 tokens."
+      },
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        }
+      ]
+    },
+    {
       "id": "issue-174-batched-tool-failures",
       "area": "core",
       "status": "partial",
@@ -1060,8 +1126,8 @@
         "en": "Trace analytics inconsistencies"
       },
       "note": {
-        "ru": "Сводка success при budget_exhausted; оценочный и фактический контекст требуют раздельного отображения.",
-        "en": "Summary success despite budget_exhausted; estimated and actual context need separate display."
+        "ru": "Сводка success при budget_exhausted; оценочный и фактический контекст требуют раздельного отображения. Core 885: typed partial, export summary success; в context categories разница с estimate точно 3542 (tool_schemas), фактический input ниже. См. аудит GLM 885.",
+        "en": "Summary success despite budget_exhausted; estimated and actual context need separate display. Core 885: typed partial exported as success; category total differs from estimate by 3542 (tool_schemas), actual input lower. See GLM 885 audit."
       },
       "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
       "history": [

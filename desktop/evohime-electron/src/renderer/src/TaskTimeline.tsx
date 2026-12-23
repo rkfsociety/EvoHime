@@ -798,7 +798,7 @@ export function TaskTimeline({
 
   const running = activeTaskId !== null && (startingTaskId === activeTaskId || !finished)
 
-  const timelineItems = useMemo(() => {
+  const timelineItems = useMemo<TimelineItemDescriptor[]>(() => {
     if (conversation.length > 0) {
       return conversation.flatMap(({ message, transcript, delivery }, messageIndex): TimelineItemDescriptor[] => {
         const messageId = `user-${message.taskId}-${message.atMs}`

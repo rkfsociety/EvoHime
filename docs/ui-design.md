@@ -240,7 +240,7 @@ LiteRouter `glm-5.3-flash:free`, максимальный уровень рас�
 поля ввода и клавиатурный focus-visible сохранены. Изображение и анимации
 Евы не изменены. Это исправление Windows; Android не менялся без наблюдаемого
 регрессионного случая на устройстве. Добавлены DOM и CSS контрактные тесты.
-UI 482: CI ожидается, повторный снимок после выпуска необходим.
+UI 482: [CI 51326384401](https://github.com/rkfsociety/EvoHime/actions/runs/51326384401) остановился до Vitest на TS2339: ветка старого transcript в `useMemo` выводила отдельный тип без optional `execution`. Явный тип массива `TimelineItemDescriptor[]` восстанавливает единый контракт обеих веток без изменения поведения. Повторный CI UI 483 ожидается, визуальный повтор после выпуска необходим.
 
 EN: the Windows screenshot showed the remaining outer composer gradient
 and two independent progress disclosures. The final composer dock is
