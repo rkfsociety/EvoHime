@@ -104,15 +104,23 @@
   background: var(--bg-input);
   color: var(--fg-muted);
 }
-.execution-details summary {
+.execution-details summary,
+.execution-details__header {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   padding: 10px 14px;
-  cursor: pointer;
   list-style: none;
 }
+.execution-details summary { cursor: pointer; }
+.execution-details--embedded {
+  margin-top: 6px;
+  border: 0;
+  background: transparent;
+}
+.execution-details--embedded .execution-details__header { padding: 4px 0; }
+.execution-details--embedded ol { padding: 0 0 0 18px; }
 .execution-details summary::after { content: '›'; margin-left: auto; font-size: 18px; }
 .execution-details[open] summary::after { transform: rotate(90deg); }
 .execution-details strong { color: var(--fg); font-weight: 600; }
@@ -352,7 +360,7 @@
   font-size: 12.5px;
 }
 
-.composer { padding: 8px var(--chat-gutter) 12px; background: linear-gradient(to top, var(--bg) 76%, transparent); }
+.composer { padding: 8px var(--chat-gutter) 12px; background: transparent; }
 .composer__inner {
   max-width: var(--chat-column-max);
   margin: 0 auto;
@@ -650,4 +658,27 @@
   .composer__tool,
   .composer__control-group,
   .composer__send-wrap .composer__tool.composer__tool--send { animation: none; transition: none; }
+}
+
+/* Paint only the editor, not the companion's surrounding chat canvas. */
+.composer__content {
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.composer__content:has(> .eva-companion) > .composer__inner {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+}
+.composer__content:has(> .eva-companion) > .composer__inner:focus-within {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%);
+}
+.eva-companion,
+.eva-companion:hover,
+.eva-companion:active {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }

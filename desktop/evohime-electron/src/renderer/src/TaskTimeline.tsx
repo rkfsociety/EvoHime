@@ -73,6 +73,7 @@ type TimelineItemDescriptor =
       readonly entry: ReturnType<typeof buildTranscript>['entries'][number]
       readonly keySuffix: string
       readonly activeActivity: boolean
+      readonly execution?: { readonly taskId: string; readonly transcriptTools: readonly string[] }
     }
 
 interface TaskEventIndexCache {
@@ -802,8 +803,10 @@ export function TaskTimeline({
       return conversation.flatMap(({ message, transcript, delivery }, messageIndex): TimelineItemDescriptor[] => {
         const messageId = `user-${message.taskId}-${message.atMs}`
         const isLastConversationTurn = messageIndex === conversation.length - 1
+        const transcriptTools = transcript.entries.flatMap(entry => entry.kind === 'activity' ? entry.calls.map(call => call.tool) : [])
+        const lastActivityIndex = transcript.entries.findLastIndex(entry => entry.kind === 'activity')
         return [
-          { key: messageId, kind: 'user', message, delivery, transcriptTools: transcript.entries.flatMap(entry => entry.kind === 'activity' ? entry.calls.map(call => call.tool) : []) },
+          { key: messageId, kind: 'user', message, delivery, transcriptTools },
           ...transcript.entries.map((entry, index) => {
             const keySuffix = `${message.taskId}-${index}`
             const activeActivity =
@@ -818,7 +821,8 @@ export function TaskTimeline({
               kind: 'transcript' as const,
               entry,
               keySuffix,
-              activeActivity
+              activeActivity,
+              ...(index === lastActivityIndex ? { execution: { taskId: message.taskId, transcriptTools } } : {})
             }
           })
         ]
@@ -852,13 +856,18 @@ export function TaskTimeline({
   const renderedTimelineItems = useMemo(
     () => renderedTimelineDescriptors.map((item) => {
       if (item.kind === 'transcript') {
+        const executionEvents = item.execution ? taskEventsByTask.get(item.execution.taskId) ?? [] : []
+        const executionDetails = item.execution && executionEvents.length > 0
+          ? <AgentExecutionDetails events={executionEvents} transcriptTools={item.execution.transcriptTools} embedded />
+          : undefined
         return renderTranscriptEntry(
           item.entry,
           item.keySuffix,
           entryTimes,
           copiedMessageId,
           setCopiedMessageId,
-          item.activeActivity
+          item.activeActivity,
+          executionDetails
         )
       }
       const messageId = item.key
@@ -879,7 +888,7 @@ export function TaskTimeline({
               ) : null}
             </small>
           ) : null}
-          {(taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 ? (
+          {item.transcriptTools.length === 0 && (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 ? (
             <AgentExecutionDetails events={taskEventsByTask.get(message.taskId) ?? []} transcriptTools={item.transcriptTools} />
           ) : null}
           <MessageActions
@@ -1589,7 +1598,8 @@ function renderTranscriptEntry(
   entryTimes: React.MutableRefObject<Map<string, number>>,
   copiedMessageId: string | null,
   onCopy: (id: string) => void,
-  activeActivity = false
+  activeActivity = false,
+  executionDetails?: React.ReactNode
 ): React.JSX.Element {
   if (entry.kind === 'approval') {
     return (
@@ -1602,7 +1612,7 @@ function renderTranscriptEntry(
   if (entry.kind === 'activity') {
     return (
       <li key={`${entry.kind}-${entry.id}-${keySuffix}`} className="message message--activity">
-        <ActivityLine calls={entry.calls} running={entry.running} active={activeActivity} />
+        <ActivityLine calls={entry.calls} running={entry.running} active={activeActivity} executionDetails={executionDetails} />
       </li>
     )
   }

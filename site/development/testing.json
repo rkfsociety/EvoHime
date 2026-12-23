@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-progress-portrait-live-screenshot-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows (1920×1032 screenshot)",
+      "version": null,
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "Скриншот активного read-only теста: видны двойное раскрытие действий и широкая тёмная область вокруг композера. Полный трейс и версия UI не подтверждены. Исправление UI 482 готовится; реальные метрики и ретест не заявлены.",
+        "en": "Active read-only test screenshot shows duplicate progress disclosures and a wide dark composer backdrop. Full trace and installed UI version are unconfirmed. UI 482 fix is pending; no invented metrics or retest."
+      }
+    },
+    {
+      "id": "core885-provider-signal-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android CI",
+      "version": "Core 0.0.000885 / Hive 0.0.000159 / Android 0.0.173",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/plans/208-2-core-adaptive-model-request-limits.md",
+      "note": {
+        "ru": "Core support 158549041412: 514 storage, 195 gateway, семь регрессий сигналов; Core unit 158549041547: 1241 тест. Android native 158548600840: 68 тестов. Все CI зелёные; реальные provider/device тесты не выполнялись.",
+        "en": "Core support 158549041412: 514 storage and 195 gateway tests, seven signal regressions. Core unit 158549041547: 1,241 tests. Android native 158548600840: 68 tests. All CI green; no real provider/device replay."
+      }
+    },
+    {
       "id": "core884-portable-limit-evidence-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android CI",
@@ -800,8 +836,8 @@
         "en": "Terminal batched Bash failure (#174)"
       },
       "note": {
-        "ru": "Core 876/877 и shell 226 опубликованы с зелёным CI и совместимостью. Подтверждённые исходные регрессии исправлены; точный текст старых ошибок скрыт и живой повтор не выполнен.",
-        "en": "Core 876/877 and shell 226 published with green CI and compatibility. Confirmed source regressions are fixed; original error text is redacted and live replay remains unverified."
+        "ru": "Core 876/877 и shell 226 опубликованы с зелёным CI и совместимостью. Подтверждённые исходные регрессии исправлены; точный текст старых ошибок скрыт и живой повтор не выполнен. GitHub закрыл issue как completed; итоговый комментарий опубликован, повтор остаётся отдельным тестом.",
+        "en": "Core 876/877 and shell 226 published with green CI and compatibility. Confirmed source regressions are fixed; original error text is redacted and live replay remains unverified. GitHub issue is closed as completed with a resolution comment; live replay remains separate."
       },
       "source": "docs/audit-support-bundle-174-2026-12-23.md",
       "history": [

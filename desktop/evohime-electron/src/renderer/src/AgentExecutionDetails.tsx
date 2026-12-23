@@ -13,7 +13,7 @@ const stateLabels = {
   unknown: 'Состояние неизвестно'
 } as const
 
-export function AgentExecutionDetails({ events, transcriptTools = [] }: { readonly events: readonly CoreEvent[]; readonly transcriptTools?: readonly string[] }): React.JSX.Element {
+export function AgentExecutionDetails({ events, transcriptTools = [], embedded = false }: { readonly events: readonly CoreEvent[]; readonly transcriptTools?: readonly string[]; readonly embedded?: boolean }): React.JSX.Element {
   const execution = useMemo(() => projectExecution(events), [events])
   const [now, setNow] = useState(Date.now)
   const live = execution.state === 'running' || execution.state === 'waiting'
@@ -27,31 +27,48 @@ export function AgentExecutionDetails({ events, transcriptTools = [] }: { readon
   const last = execution.steps.at(-1)
   const showCurrent = last?.kind === 'tool' && steps.includes(last)
 
+  const heading = (
+    <>
+      <span className={'execution-details__dot execution-details__dot--' + execution.state} aria-hidden="true" />
+      {!embedded ? <strong>{translate('Ход выполнения')}</strong> : null}
+      <span>{translate(stateLabels[execution.state])}</span>
+      {live && last && showCurrent ? <span className="execution-details__current">{translate(toolLabel(last.label))}</span> : null}
+      {elapsed ? <time className="execution-details__time">{elapsed}</time> : null}
+    </>
+  )
+  const stepList = steps.length > 0 || transcriptTools.length === 0 ? (
+    <ol>
+      {steps.map(step => {
+        const duration = executionDuration(step.started, step.ended)
+        return (
+          <li key={step.id}>
+            <div className="execution-details__step">
+              <span>{translate(toolLabel(step.label))}</span>
+              {duration ? <time>{duration}</time> : null}
+              {step.pending && live ? <small>{translate('Результат ещё не получен')}</small> : null}
+            </div>
+            {step.detail ? <pre>{step.detail}</pre> : null}
+          </li>
+        )
+      })}
+      {steps.length === 0 && transcriptTools.length === 0 ? <li>{translate('Подробные этапы пока не получены')}</li> : null}
+    </ol>
+  ) : null
+
+  // The chronological tool row owns its single disclosure. Its expanded
+  // content may include lifecycle details that are absent from tool output.
+  if (embedded) {
+    return (
+      <section className="execution-details execution-details--embedded" aria-label={translate('Ход выполнения')}>
+        <div className="execution-details__header">{heading}</div>
+        {stepList}
+      </section>
+    )
+  }
   return (
     <details className="execution-details">
-      <summary>
-        <span className={'execution-details__dot execution-details__dot--' + execution.state} aria-hidden="true" />
-        <strong>{translate('Ход выполнения')}</strong>
-        <span>{translate(stateLabels[execution.state])}</span>
-        {live && last && showCurrent ? <span className="execution-details__current">{translate(toolLabel(last.label))}</span> : null}
-        {elapsed ? <time className="execution-details__time">{elapsed}</time> : null}
-      </summary>
-      {steps.length > 0 || transcriptTools.length === 0 ? <ol>
-        {steps.map(step => {
-          const duration = executionDuration(step.started, step.ended)
-          return (
-            <li key={step.id}>
-              <div className="execution-details__step">
-                <span>{translate(toolLabel(step.label))}</span>
-                {duration ? <time>{duration}</time> : null}
-                {step.pending && live ? <small>{translate('Результат ещё не получен')}</small> : null}
-              </div>
-              {step.detail ? <pre>{step.detail}</pre> : null}
-            </li>
-          )
-        })}
-        {steps.length === 0 && transcriptTools.length === 0 ? <li>{translate('Подробные этапы пока не получены')}</li> : null}
-      </ol> : null}
+      <summary>{heading}</summary>
+      {stepList}
     </details>
   )
 }

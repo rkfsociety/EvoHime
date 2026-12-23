@@ -944,6 +944,7 @@ describe('task timeline', () => {
 
     expect(screen.queryByText('Модель работает')).toBeNull()
     expect(screen.getByRole('button', { name: /1 действие · читаю файл/ })).toBeTruthy()
+    expect(document.querySelector('.message--user .execution-details')).toBeNull()
     expect(screen.queryByText(/Выполняю:/)).toBeNull()
     expect(screen.queryByRole('status', { name: 'Агент формирует ответ' })).toBeNull()
 
@@ -1133,10 +1134,16 @@ describe('task timeline', () => {
     const actionGroups = [...document.querySelectorAll('.message--activity .activity__summary')]
     expect(actionGroups).toHaveLength(2)
     expect(actionGroups.every((button) => button.getAttribute('aria-expanded') === 'false')).toBe(true)
-    const execution = document.querySelector('.execution-details')
+    // The existing chronological action row is the only disclosure.
+    expect(document.querySelector('.message--user .execution-details')).toBeNull()
+    expect(document.querySelector('.execution-details')).toBeNull()
+    await userEvent.click(actionGroups[1]!)
+    const execution = document.querySelector('.message--activity .execution-details--embedded')
     expect(execution).toBeTruthy()
+    expect(document.querySelectorAll('.execution-details')).toHaveLength(1)
     expect(execution?.textContent).not.toContain('содержимое файла')
     expect(execution?.textContent).not.toContain('README.md')
+    expect(execution?.querySelector('summary')).toBeNull()
     expect(document.querySelector('.composer__status')).toBeNull()
   })
 })

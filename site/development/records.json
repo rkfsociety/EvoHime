@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "desktop-composer-single-progress-ui482-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Одна строка прогресса и прозрачная область композера",
+        "en": "Single progress disclosure and transparent composer dock"
+      },
+      "summary": {
+        "ru": "Снимок живого теста Windows подтвердил двойной блок прогресса и остаточную тёмную область. Хронологическая строка действий владеет раскрытием этапов; внешняя область композера прозрачная. UI 482: CI и визуальный повтор ожидаются.",
+        "en": "Live Windows test screenshot showed duplicate progress disclosures and the remaining dark dock. The chronological action row owns the execution detail; the outer composer dock is transparent. UI 482 CI and visual retest pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
       "id": "scoped-provider-cooldown-core885-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Provider cooldown observation ownership"
       },
       "summary": {
-        "ru": "Успех запроса больше не снимает чужое или более новое ограничение; отдельные unknown/known и cooldown сохраняют точные сроки. Глобальное ожидание и физический admission пока не изменены. CI ожидается.",
-        "en": "A successful request no longer clears unrelated or newer limits; distinct unknown/known quotas and cooldown preserve their deadlines. Global waiting and physical admission are unchanged. CI pending."
+        "ru": "Успех запроса больше не снимает чужое или более новое ограничение; отдельные unknown/known и cooldown сохраняют точные сроки. Глобальное ожидание и физический admission пока не изменены. Core 885, Hive 159, Android 173 опубликованы с зелёным CI; реального provider replay нет.",
+        "en": "A successful request no longer clears unrelated or newer limits; distinct unknown/known quotas and cooldown preserve their deadlines. Global waiting and physical admission are unchanged. Core 885, Hive 159, Android 173 published with green CI; no live provider replay."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-2-core-adaptive-model-request-limits.md"
     },

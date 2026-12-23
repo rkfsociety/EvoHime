@@ -52,6 +52,14 @@ describe('responsive shell layout contract', () => {
     expect(interfaceFinish).toContain('linear-gradient(135deg, #b08cff 0%, #8b5cf6 46%, #6f7cff 100%)')
   })
 
+  it('leaves the companion outside decorative composer paint', () => {
+    expect(interfaceFinish).toMatch(/^\.composer \{[^}]*background: transparent;[^}]*\}/m)
+    expect(interfaceFinish).toMatch(/\.composer__content \{[^}]*background: none;[^}]*box-shadow: none;/)
+    expect(interfaceFinish).toMatch(/\.composer__content:has\(> \.eva-companion\) > \.composer__inner \{[^}]*backdrop-filter: none;[^}]*box-shadow: inset/)
+    expect(interfaceFinish).toMatch(/\.eva-companion:active \{[^}]*background: transparent;[^}]*border: 0;[^}]*box-shadow: none;/)
+    expect(stylesheet).toContain('.eva-companion:focus-visible { outline:2px solid var(--accent)')
+  })
+
   it('provides functional new-chat and settings keyboard shortcuts', () => {
     expect(appSource).toContain("event.key.toLowerCase() === 'k'")
     expect(appSource).toContain("event.code === 'Comma'")

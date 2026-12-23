@@ -152,7 +152,7 @@ credential/endpoint/model или параллельный более новый 
 что разные ключи обязательно относятся к независимым аккаунтам. Точная
 route-aware изоляция ожидания и adaptive admission остаются открыты;
 нет новых сетевых запросов, изменения retry budget или manual caps.
-CI Core 885/Hive 159/Android 173 ожидается.
+Core 885 (CI 51322514998), Hive 159 (51322521069) и Android 173 (51322389614) опубликованы. Support job 158549041412: 514 storage и 195 gateway тестов прошли, включая все семь регрессий реестра; Core unit job 158549041547: 1241 тест без ошибок; Android native job 158548600840: 68 тестов. Router, Pages, Rust docs, compatible manifest 51324739893 и cache cleanup зелёные. Живой ответ провайдера не провоцировался.
 
 ## Verification
 

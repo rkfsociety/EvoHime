@@ -1,5 +1,5 @@
 import { translate } from './i18n'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import type { ToolCall } from './transcript'
 import { toolLabel } from './tool-names'
@@ -19,9 +19,11 @@ export interface ActivityLineProps {
   readonly running: boolean
   /** True while this activity stretch is still the active tail of a running task. */
   readonly active?: boolean
+  /** Task-wide lifecycle details, shown inside this row instead of a second disclosure. */
+  readonly executionDetails?: ReactNode
 }
 
-export function ActivityLine({ calls, running, active = false }: ActivityLineProps): React.JSX.Element {
+export function ActivityLine({ calls, running, active = false, executionDetails }: ActivityLineProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [expandedCalls, setExpandedCalls] = useState<ReadonlySet<number>>(() => new Set())
   const inProgress = running || active
@@ -63,39 +65,42 @@ export function ActivityLine({ calls, running, active = false }: ActivityLinePro
       </button>
 
       {open ? (
-        <ol className="activity__calls" aria-label={translate("Шаги работы модели")}>
-          {calls.map((call, index) => {
-            const isExpanded = expandedCalls.has(index) || call.tool === 'image_generate'
-            const detail = callDetail(call.output)
-            return (
-              <li key={`${call.tool}-${index}`} className="activity__call">
-                <button
-                  type="button"
-                  className="activity__call-toggle"
-                  onClick={() => toggleCall(index)}
-                  aria-expanded={isExpanded}
-                >
-                  <span className="activity__call-icon" aria-hidden="true">{call.running ? '◌' : '·'}</span>
-                  <span className="activity__call-copy">
-                    <span className="activity__tool">{translate(toolLabel(call.tool))}</span>
-                    {detail ? <span className="activity__detail">{translate(detail)}</span> : null}
-                  </span>
-                  {call.running ? (
-                    <span className="activity__pending">{translate("выполняется…")}</span>
+        <>
+          <ol className="activity__calls" aria-label={translate("Шаги работы модели")}>
+            {calls.map((call, index) => {
+              const isExpanded = expandedCalls.has(index) || call.tool === 'image_generate'
+              const detail = callDetail(call.output)
+              return (
+                <li key={`${call.tool}-${index}`} className="activity__call">
+                  <button
+                    type="button"
+                    className="activity__call-toggle"
+                    onClick={() => toggleCall(index)}
+                    aria-expanded={isExpanded}
+                  >
+                    <span className="activity__call-icon" aria-hidden="true">{call.running ? '◌' : '·'}</span>
+                    <span className="activity__call-copy">
+                      <span className="activity__tool">{translate(toolLabel(call.tool))}</span>
+                      {detail ? <span className="activity__detail">{translate(detail)}</span> : null}
+                    </span>
+                    {call.running ? (
+                      <span className="activity__pending">{translate("выполняется…")}</span>
+                    ) : null}
+                    <span className="activity__chevron" aria-hidden="true">
+                      <UiIcon name={isExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
+                    </span>
+                  </button>
+                  {isExpanded ? (
+                    call.tool === 'image_generate'
+                      ? <ImageGenerationToolOutput output={call.output} />
+                      : <pre className="activity__output">{call.output || translate("без вывода")}</pre>
                   ) : null}
-                  <span className="activity__chevron" aria-hidden="true">
-                    <UiIcon name={isExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
-                  </span>
-                </button>
-                {isExpanded ? (
-                  call.tool === 'image_generate'
-                    ? <ImageGenerationToolOutput output={call.output} />
-                    : <pre className="activity__output">{call.output || translate("без вывода")}</pre>
-                ) : null}
-              </li>
-            )
-          })}
-        </ol>
+                </li>
+              )
+            })}
+          </ol>
+          {executionDetails}
+        </>
       ) : null}
     </div>
   )
