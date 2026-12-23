@@ -59,6 +59,13 @@ beforeEach(() => {
         current = summary(true)
         return ok({ summary: current, restarted: true })
       }
+      if (command === 'provider.saveLiteRouterKey') {
+        current = {
+          ...summary(true),
+          liteRouterKeys: [{ id: 'key-1', name: 'Test account', selected: true }]
+        }
+        return ok({ summary: current, restarted: true })
+      }
       if (command === 'codex.getStatus') {
         return ok({ installed: codexInstalled, installing: false, loggingIn: false, available: false, loggedIn: false, selectedModel: '', models: [], rateLimits: [], lastUpdatedMs: 1, error: 'Проверка Codex временно не выполнена.' })
       }
@@ -88,9 +95,18 @@ describe('shared provider state', () => {
       </ProviderStateProvider>
     )
 
-    const key = await screen.findByLabelText('Ключ API')
-    await userEvent.type(key, 'lr-test-key')
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Подключить LiteRouter' }))
+    await userEvent.type(screen.getByLabelText('Название ключа'), 'Test account')
+    await userEvent.type(screen.getByLabelText('Ключ API'), 'lr-test-key')
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить', exact: true }))
+
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        command: 'provider.saveLiteRouterKey',
+        payload: { name: 'Test account', apiKey: 'lr-test-key' }
+      })
+    })
+    expect(await screen.findByRole('option', { name: 'Test account' })).toBeTruthy()
 
     const picker = screen.getByRole('combobox', { name: 'Провайдер задачи' })
     await waitFor(() => {

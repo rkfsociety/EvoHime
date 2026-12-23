@@ -22,7 +22,7 @@ for group in ("runs", "issues"):
             date.fromisoformat(item["date"])
             assert item["phase"] in ("before", "after", "unknown")
             assert item["outcome"] in ("success", "failed", "partial", "no_changes", "unknown")
-            assert item["component"] in (None, "core", "agents", "hive", "installer", "updater")
+            assert item["component"] in (None, "core", "agents", "hive", "installer", "updater", "ui")
             assert all(k in metrics and type(v) in (int, float) and math.isfinite(v) and v >= 0 for k, v in item["metrics"].items())
         else:
             assert item["area"] in ("core", "agents", "hive")
