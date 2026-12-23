@@ -2,6 +2,69 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ui486-shared-telemetry-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows UI CI",
+      "version": "UI 0.0.0486",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "CI 51339284826: 1156 тестов успешно, 10 пропущено, context-analytics 12, chat-summary 5. Все блокирующие CI зелёные; релиз UI 486 опубликован.",
+        "en": "CI 51339284826: 1,156 tests passed, 10 skipped, context-analytics 12, chat-summary 5. Blocking CI green, UI 486 published."
+      }
+    },
+    {
+      "id": "ui486-live-visual-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "UI 0.0.0486",
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "Снимки подтверждают одну строку прогресса при старте и в ходе работы, видимую карту, согласованный индикатор и ответ без рамки. Композер при открытии контекста переносит настройки; сводку отдельно не проверяли.",
+        "en": "Screenshots confirm one startup and active progress row, visible treemap, aligned indicator and frameless answer. Composer wraps settings when context opens; summary not independently tested."
+      }
+    },
+    {
+      "id": "windows-core886-glm-readonly-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000886",
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": "glm-desktop-readonly-core",
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 111469,
+        "inputTokens": 110596,
+        "outputTokens": 873,
+        "durationSeconds": 90.653,
+        "modelRequests": 5,
+        "toolCalls": 5,
+        "errors": 0,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "note": {
+        "ru": "Основные response, сравнение описательное: модель/усилие/поручение те же, состояние репозитория менялось. Кеш известен лишь для 2/5 ответов (32832). Core success, но актуальные удалённые коммиты и прямые ссылки пропущены; реальная приёмка partial.",
+        "en": "Primary responses, descriptive comparison: same model, effort and task; repository state changed. Cache reported for 2/5 responses (32,832). Core success but current remote commits and direct links omitted; actual acceptance partial."
+      }
+    },
+    {
       "id": "ui485-startup-dock-context-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows UI CI",
@@ -946,6 +1009,30 @@
   ],
   "issues": [
     {
+      "id": "core-readonly-remote-report-false-success",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Ложный успех отчёта об актуальной ветке и CI",
+        "en": "False success for current branch and CI report"
+      },
+      "note": {
+        "ru": "Core 886 прочитал устаревший tracking ref a162a03 при актуальном 72a754854, проигнорировал более свежие SHA в списке CI и не приложил прямые ссылки. Core 887 включает проверку отчёта без mutation gates и проверяет точный удалённый SHA/CI и ссылки; живой повтор открыт.",
+        "en": "Core 886 read stale tracking ref a162a03 while current head was 72a754854, ignored newer SHAs in CI list and omitted direct links. Core 887 enables report review without mutation gates and checks exact remote SHA/CI and links; live retest pending."
+      },
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
+    {
       "id": "core-readonly-false-delivery-requirements",
       "area": "core",
       "status": "partial",
@@ -954,14 +1041,18 @@
         "en": "False commit requirement and truncated read evidence"
       },
       "note": {
-        "ru": "Core 885 read-only тест: все инструменты успешны, но упоминание прошлых коммитов ошибочно требует создать новый, а reviewer получает ограниченный префикс evidence. Исход partial; 9 основных запросов, 214933 токена. Core 886 меняет семантику commit и перераспределяет прежний бюджет review evidence; CI и повтор ожидаются.",
-        "en": "Core 885 read-only test: tools succeed, but mention of previous commits incorrectly requires a new one and reviewer only sees a bounded evidence prefix. Partial outcome; 9 primary requests, 214,933 tokens. Core 886 changes commit intent and redistributes existing review evidence budget; CI and replay pending."
+        "ru": "Core 885 read-only тест: все инструменты успешны, но упоминание прошлых коммитов ошибочно требует создать новый, а reviewer получает ограниченный префикс evidence. Исход partial; 9 основных запросов, 214933 токена. Core 886 меняет семантику commit и перераспределяет прежний бюджет review evidence; CI и повтор ожидаются. Повтор Core 886: ложного требования commit нет, 5 запросов, но read-only отчёт не был принят по содержанию (новый дефект в отдельной записи).",
+        "en": "Core 885 read-only test: tools succeed, but mention of previous commits incorrectly requires a new one and reviewer only sees a bounded evidence prefix. Partial outcome; 9 primary requests, 214,933 tokens. Core 886 changes commit intent and redistributes existing review evidence budget; CI and replay pending. Core 886 replay: no false commit requirement, 5 requests, but report content failed acceptance (new separate issue)."
       },
       "source": "docs/audit-glm-desktop-885-2026-12-23.md",
       "history": [
         {
           "date": "2026-12-23",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         },
         {
           "date": "2026-12-23",
@@ -1202,14 +1293,18 @@
         "en": "Trace analytics inconsistencies"
       },
       "note": {
-        "ru": "Сводка success при budget_exhausted; оценочный и фактический контекст требуют раздельного отображения. Core 885: typed partial, export summary success; в context categories разница с estimate точно 3542 (tool_schemas), фактический input ниже. См. аудит GLM 885. Core 886 включает выбранные схемы в estimate, UI 484 согласует typed outcome. CI ожидается.",
-        "en": "Summary success despite budget_exhausted; estimated and actual context need separate display. Core 885: typed partial exported as success; category total differs from estimate by 3542 (tool_schemas), actual input lower. See GLM 885 audit. Core 886 includes selected schemas in estimate; UI 484 aligns typed outcome. CI pending."
+        "ru": "Сводка success при budget_exhausted; оценочный и фактический контекст требуют раздельного отображения. Core 885: typed partial, export summary success; в context categories разница с estimate точно 3542 (tool_schemas), фактический input ниже. См. аудит GLM 885. Core 886 включает выбранные схемы в estimate, UI 484 согласует typed outcome. CI ожидается. Core 886 повтор: все пять category sums равны estimate, export согласован с фактическим терминальным событием Core (но сама задача объявлена успехом ошибочно).",
+        "en": "Summary success despite budget_exhausted; estimated and actual context need separate display. Core 885: typed partial exported as success; category total differs from estimate by 3542 (tool_schemas), actual input lower. See GLM 885 audit. Core 886 includes selected schemas in estimate; UI 484 aligns typed outcome. CI pending. Core 886 retest: all five category sums match estimate, export agrees with Core terminal event (the task itself was incorrectly marked successful)."
       },
       "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
       "history": [
         {
           "date": "2026-12-22",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         },
         {
           "date": "2026-12-23",

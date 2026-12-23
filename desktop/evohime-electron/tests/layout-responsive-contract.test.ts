@@ -53,6 +53,17 @@ describe('responsive shell layout contract', () => {
     expect(interfaceFinish).toContain('linear-gradient(135deg, #b08cff 0%, #8b5cf6 46%, #6f7cff 100%)')
   })
 
+  it('compacts all composer settings using the measured editor width when context is open', () => {
+    expect(interfaceFinish).toContain('.composer__inner { container: composer-editor / inline-size; }')
+    expect(interfaceFinish).toContain('@container composer-editor (min-width:500px) and (max-width:980px)')
+    expect(interfaceFinish).toContain('.composer__footer { flex-direction:row; flex-wrap:nowrap;')
+    for (const group of ['provider','model','effort','access','isolation']) {
+      expect(taskTimeline).toContain(`composer__control-group--${group}`)
+    }
+    expect(interfaceFinish).toContain('.composer__control-group--model { flex:1 1 0; min-width:64px; }')
+    expect(interfaceFinish).toContain('.composer__control-group--effort .thinking-effort-picker__button > span:first-child { display:none; }')
+  })
+
   it('leaves the companion outside decorative composer paint', () => {
     expect(interfaceFinish).toMatch(/^\.composer \{[^}]*background: transparent;[^}]*\}/m)
     expect(interfaceFinish).toMatch(/\.composer__content \{[^}]*background: none;[^}]*box-shadow: none;/)

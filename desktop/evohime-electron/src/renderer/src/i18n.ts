@@ -3,6 +3,22 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
+  'Уровни рассуждения': 'Reasoning levels',
+  'Текст': 'Text',
+  'Изображения на входе': 'Image input',
+  'Вызов инструментов': 'Tool calls',
+  'Потоковый ответ': 'Streaming',
+  'Структурированный ответ': 'Structured output',
+  'Аудио на входе': 'Audio input',
+  'Аудио на выходе': 'Audio output',
+  'Эмбеддинги': 'Embeddings',
+  'Поддерживается': 'Supported',
+  'Не поддерживается': 'Unsupported',
+  'Нет сведений': 'Unknown',
+  'Контекст (токены)': 'Context (tokens)',
+  'Макс. вывод (токены)': 'Max output (tokens)',
+  'Возможности модели': 'Model capabilities',
+  'Только сведения каталога Core; прочерк означает отсутствие данных.': 'Core catalogue metadata only; a dash means no data.',
   'Аккаунт': 'Account',
   'Сохранённый ключ': 'Saved key',
   'Тариф': 'Plan',

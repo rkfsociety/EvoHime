@@ -2,6 +2,34 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "desktop-ui487-model-capabilities-composer-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Возможности модели и компактный композер",
+        "en": "Model capabilities and compact composer"
+      },
+      "summary": {
+        "ru": "По просьбе пользователя: подсказка модели при наведении и фокусе показывает подтверждённые возможности и лимиты каталога, неизвестные не придумываются. Композер в боковой панели сохраняет строку настроек, недоступные итоги контекста обозначены прочерком. UI 487: CI и визуальная проверка ожидаются.",
+        "en": "User-requested hover/focus model facts display supported catalogue capabilities and limits; unknowns are not inferred. The composer keeps its settings on one row with a side panel, unknown context section totals use dashes. UI 487: CI and visual retest pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
+      "id": "glm-desktop-core886-readonly-retest-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Повтор GLM 5.3 Flash на Core 886",
+        "en": "GLM 5.3 Flash retest on Core 886"
+      },
+      "summary": {
+        "ru": "5 основных запросов, 111469 токенов за 90.653 с; наблюдаемый расход −48%, время −64%. Сумма категорий равна оценке. Ложное завершение: устаревший локальный main и нет прямых ссылок. Core 887 проверяет обязательства отчёта независимо от действий и подтверждает удалённый SHA; CI и повтор открыты.",
+        "en": "5 primary requests, 111,469 tokens over 90.653 s; observed tokens −48%, time −64%. Estimated category total reconciled. False completion due to stale local main and missing direct links. Core 887 reviews report obligations independently of action gates and checks remote SHA; CI and replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
+    },
+    {
       "id": "desktop-ui486-unified-context-usage-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +38,8 @@
         "en": "Shared conversation telemetry"
       },
       "summary": {
-        "ru": "Сводка UI 484 показывала 9% оценки вместо 6% факта и нулевой расход. UI 486 переиспользует scoped-проекцию инспектора во всех панелях; неизвестные токены обозначаются прочерком, наблюдаемые суммы не выдаются за полный биллинг. CI и живой повтор ожидаются.",
-        "en": "UI 484 summary showed 9% estimate instead of 6% actual and zero usage. UI 486 reuses the inspector's scoped projection across panels; unknown tokens use dashes, observed sums are not billing totals. CI and live retest pending."
+        "ru": "Сводка UI 484 показывала 9% оценки вместо 6% факта и нулевой расход. UI 486 переиспользует scoped-проекцию инспектора во всех панелях; неизвестные токены обозначаются прочерком, наблюдаемые суммы не выдаются за полный биллинг. UI 486 опубликован, CI зелёный, 1156 тестов прошли; живой снимок подтвердил карту, один ход работы, фактическое заполнение и отсутствие рамки. Сравнение сводки ещё требуется.",
+        "en": "UI 484 summary showed 9% estimate instead of 6% actual and zero usage. UI 486 reuses the inspector's scoped projection across panels; unknown tokens use dashes, observed sums are not billing totals. UI 486 published, CI green, 1,156 tests passed; live screenshot confirms treemap, single progress row, actual context and frameless answer. Comparing summary remains."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -38,8 +66,8 @@
         "en": "Live GLM 5.3 Flash test on Core 885"
       },
       "summary": {
-        "ru": "6 инструментов успешно, 9 основных запросов, 214933 токена за 251 с. Ложное требование коммита и ограниченное evidence привели к partial; экспорт завысил успех. Core 886 уточняет commit и evidence с прежним бюджетом, оценку selected schemas; UI 484 согласует typed outcome. Core 886, UI 484 и Android 174 опубликованы, CI зелёный; сравнительный трейс ожидается.",
-        "en": "6 successful tools, 9 main requests, 214,933 tokens over 251 s. False commit requirement and truncated evidence caused partial; the export overstated success. Core 886 fixes commit and evidence within the prior budget, selected schema estimate; UI 484 aligns typed outcome. Core 886, UI 484 and Android 174 published with green CI; comparative trace pending."
+        "ru": "6 инструментов успешно, 9 основных запросов, 214933 токена за 251 с. Ложное требование коммита и ограниченное evidence привели к partial; экспорт завысил успех. Core 886 уточняет commit и evidence с прежним бюджетом, оценку selected schemas; UI 484 согласует typed outcome. Core 886, UI 484 и Android 174 опубликованы, CI зелёный; повтор выполнен: устранено расхождение оценки, но выявлен новый ложный успех отчёта по устаревшему main.",
+        "en": "6 successful tools, 9 main requests, 214,933 tokens over 251 s. False commit requirement and truncated evidence caused partial; the export overstated success. Core 886 fixes commit and evidence within the prior budget, selected schema estimate; UI 484 aligns typed outcome. Core 886, UI 484 and Android 174 published with green CI; retest completed: estimate discrepancy fixed, new false-success report on stale main identified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
     },

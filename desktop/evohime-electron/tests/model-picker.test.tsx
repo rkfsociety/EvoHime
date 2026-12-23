@@ -10,7 +10,7 @@ import type {
   ModelTier,
   RendererCommand
 } from '../src/shared/api'
-import { ModelPicker } from '../src/renderer/src/ModelPicker'
+import { ModelPicker, modelHintPosition } from '../src/renderer/src/ModelPicker'
 import { ThinkingEffortPicker } from '../src/renderer/src/ThinkingEffortPicker'
 
 /**
@@ -311,6 +311,38 @@ describe('model picker', () => {
     expect(await screen.findByText(/tool_calls подтверждён Core.*контекст 128k/i)).toBeTruthy()
   })
 
+  it('shows catalogue facts on hover and keyboard focus without calling the provider', async () => {
+    render(<ModelPicker connection="connected" events={[event('model.catalog', {
+      mode:'free', models:['hinted-model','unobserved-model'],
+      provider_catalog:{models:[{id:'hinted-model',limits:{context_tokens:128000},
+        capabilities:[{ capability:'tool_calls',state:'supported',provenance:'observed'},
+          {capability:'vision',state:'unsupported',provenance:'provider_declared'},
+          {capability:'reasoning',state:'unsupported',provenance:'unknown'}]}]}
+    })]} />)
+    await userEvent.click(await screen.findByRole('button',{name:'Модель'}))
+    const option=screen.getByRole('option',{name:'hinted-model'})
+    const before=calls.length
+    await userEvent.hover(option)
+    const tooltip=screen.getByRole('tooltip')
+    expect(tooltip.textContent).toContain('Вызов инструментовПоддерживается')
+    expect(tooltip.textContent).toContain('Изображения на входеНе поддерживается')
+    expect(tooltip.textContent).toContain('РассужденияНет сведений')
+    expect(tooltip.textContent).toContain('Макс. вывод (токены)—')
+    expect(option.getAttribute('aria-describedby')).toBeTruthy()
+    await userEvent.unhover(option)
+    act(()=>screen.getByRole('option',{name:'unobserved-model'}).focus())
+    expect(screen.getByRole('tooltip').textContent).toContain('Вызов инструментовНет сведений')
+    expect(screen.getByRole('tooltip').textContent).not.toContain('Не поддерживается')
+    expect(calls.length).toBe(before)
+  })
+  it('clamps a capability tooltip near narrow or right-aligned model lists',()=>{
+    const right=modelHintPosition({left:880,right:1010,top:720,bottom:750},1024,760)
+    expect(right.left+right.width).toBeLessThanOrEqual(1016)
+    expect(right.top).toBeGreaterThanOrEqual(8)
+    const narrow=modelHintPosition({left:80,right:180,top:20,bottom:48},240,260)
+    expect(narrow.width).toBe(224)
+    expect(narrow.left).toBe(8)
+  })
   it('filters only explicitly unsupported capabilities and keeps unknown models visible', async () => {
     render(
       <ModelPicker

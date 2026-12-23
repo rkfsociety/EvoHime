@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ConversationEventProjection, CoreEvent } from '../src/shared/api'
+import { TracePanel } from '../src/renderer/src/TracePanel'
 import { ContextIndicator } from '../src/renderer/src/ContextIndicator'
 import { buildContextAnalytics, formatCachePercent, reconcileCategories } from '../src/renderer/src/context-analytics'
 
@@ -338,5 +339,14 @@ describe('context indicator', () => {
     })
     view.rerender(<ContextIndicator chatId={null} events={[next, base]} open={false} onToggle={() => {}} />)
     expect(screen.getByRole('button', { name: 'Открыть контекст' }).textContent).not.toContain('50%')
+  })
+})
+
+
+describe('context category section headings', () => {
+  it('shows unavailable aggregate categories as a dash instead of measured zero', () => {
+    render(<TracePanel chatId={null} events={[]} state={null} workspace={null} onClose={()=>{}} />)
+    expect(screen.getByRole('heading',{name:'Сессия · —'})).toBeTruthy()
+    expect(screen.getByRole('heading',{name:'Настройки и правила · —'})).toBeTruthy()
   })
 })

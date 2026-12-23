@@ -1,5 +1,6 @@
-import { translate } from './i18n'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { formatNumber, translate } from './i18n'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import type { ChatProviderMode, ConnectionState, CoreEvent, CodexModel, CodexRateLimit, ModelTier, ProviderProfileId } from '@shared/api'
 
@@ -357,18 +358,20 @@ export function ModelPicker({ connection, events, provider = 'literouter', profi
       ? codexModels.map((model) => ({
         value: model.id,
         label: model.displayName || model.id,
-        favorite: favoriteModels.has(model.id)
+        favorite: favoriteModels.has(model.id),
+        reasoningEfforts: model.supportedReasoningEfforts
       }))
       : models.map((model) => ({
         value: model,
         label: model,
-        favorite: favoriteModels.has(model)
+        favorite: favoriteModels.has(model),
+        descriptor: modelDescriptors.find((item) => item.id === model)
       }))
     return [...raw].sort((left, right) => {
       if (left.favorite !== right.favorite) return left.favorite ? -1 : 1
       return left.label.localeCompare(right.label)
     })
-  }, [codexModels, favoriteModels, models, provider])
+  }, [codexModels, favoriteModels, modelDescriptors, models, provider])
   const visibleModels = useMemo(() => {
     if (provider === 'codex_cli' || !hideConfirmedUnsupported) return catalogModels
     return catalogModels.filter((model) => {
@@ -526,6 +529,54 @@ export function ModelPicker({ connection, events, provider = 'literouter', profi
   )
 }
 
+const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
+  chat: 'Текст',
+  vision: 'Изображения на входе',
+  image_input: 'Изображения на входе',
+  image_output: 'Генерация изображений',
+  tool_calls: 'Вызов инструментов',
+  reasoning: 'Рассуждения',
+  streaming: 'Потоковый ответ',
+  structured_output: 'Структурированный ответ',
+  audio_input: 'Аудио на входе',
+  audio_output: 'Аудио на выходе',
+  embeddings: 'Эмбеддинги'
+}
+
+interface ModelFact { readonly label: string; readonly value: string }
+
+/** Only authenticated catalogue metadata supplies facts. Missing or unknown
+ * provenance never becomes a negative capability or name-based assumption. */
+export function modelCapabilityFacts(descriptor?: CoreModelDescriptor, reasoningEfforts?: readonly string[]): readonly ModelFact[] {
+  const capabilities = descriptor?.capabilities ?? []
+  const labels = new Map<string,string[]>()
+  for (const capability of ['chat','vision','tool_calls','reasoning', ...capabilities.map(item => item.capability)]) {
+    const label = Object.prototype.hasOwnProperty.call(CAPABILITY_LABELS,capability) ? CAPABILITY_LABELS[capability]! : capability
+    const keys = labels.get(label) ?? []
+    if (!keys.includes(capability)) labels.set(label,[...keys,capability])
+  }
+  const rows = [...labels].slice(0,12).map(([label,keys]) => {
+    const confirmed = capabilities.filter(item => keys.includes(item.capability) && item.provenance !== 'unknown')
+    const supported = confirmed.some(item=>item.state==='supported')
+    const unsupported = confirmed.some(item=>item.state==='unsupported')
+    return { label: translate(label), value: translate(supported && !unsupported ? 'Поддерживается' : unsupported && !supported ? 'Не поддерживается' : 'Нет сведений') }
+  })
+  const reasoningLabels: Readonly<Record<string,string>> = {off:'Выкл',low:'Низкий',medium:'Средний',high:'Высокий',max:'Максимальный',auto:'Авто'}
+  const effortFacts = reasoningEfforts?.length ? [{label:translate('Уровни рассуждения'),value:reasoningEfforts.map(value=>translate(Object.prototype.hasOwnProperty.call(reasoningLabels,value)?reasoningLabels[value]!:value)).join(', ')}] : []
+  return [...rows, ...effortFacts, {label:translate('Контекст (токены)'),value:descriptor?.contextTokens === null || descriptor?.contextTokens === undefined ? '—' : formatNumber(descriptor.contextTokens)},
+    {label:translate('Макс. вывод (токены)'),value:descriptor?.maxOutputTokens === null || descriptor?.maxOutputTokens === undefined ? '—' : formatNumber(descriptor.maxOutputTokens)}]
+}
+
+interface ModelHintAnchor { readonly value: string; readonly rect: DOMRect }
+export function modelHintPosition(rect: Pick<DOMRect,'left'|'right'|'top'|'bottom'>, viewportWidth: number, viewportHeight: number) {
+  const gap = 8, width = Math.min(284,Math.max(1,viewportWidth-2*gap))
+  const left = rect.right + gap + width <= viewportWidth-gap
+    ? rect.right + gap : rect.left-gap-width >= gap ? rect.left-gap-width : Math.max(gap,viewportWidth-gap-width)
+  const maxHeight = Math.min(420,Math.max(1,viewportHeight-2*gap))
+  const top = Math.max(gap,Math.min(rect.top,viewportHeight-gap-maxHeight))
+  return { left,top,width,maxHeight }
+}
+
 export interface ModelDropdownProps {
   readonly models: readonly ModelOption[]
   readonly current: string
@@ -544,6 +595,8 @@ interface ModelOption {
   readonly value: string
   readonly label: string
   readonly favorite: boolean
+  readonly descriptor?: CoreModelDescriptor | undefined
+  readonly reasoningEfforts?: readonly string[] | undefined
 }
 
 interface CatalogStatus {
@@ -602,10 +655,15 @@ function emptyCatalogReason(status: CatalogStatus | null, profileId: ProviderPro
 export function ModelDropdown({ models, current, onSelect, onToggleFavorite, label, disabled = false, capabilityFilter }: ModelDropdownProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [hoverHint,setHoverHint]=useState<ModelHintAnchor|null>(null)
+  const [focusHint,setFocusHint]=useState<ModelHintAnchor|null>(null)
+  const hintId=useId()
   const root = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) { setHoverHint(null);setFocusHint(null);return }
+    const clearHints=()=>{setHoverHint(null);setFocusHint(null)}
+    window.addEventListener('resize',clearHints)
     const onPointerDown = (event: MouseEvent): void => {
       if (!root.current?.contains(event.target as Node)) setOpen(false)
     }
@@ -617,6 +675,7 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
     return () => {
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize',clearHints)
     }
   }, [open])
 
@@ -627,6 +686,8 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
       : models.filter((model) => `${model.label} ${model.value}`.toLowerCase().includes(needle))
   }, [models, query])
 
+  const anchor=hoverHint??focusHint
+  const hintModel=open&&anchor?visible.find(model=>model.value===anchor.value):undefined
   return (
     <div className="model-picker" ref={root}>
       <button
@@ -666,11 +727,11 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
               {translate(capabilityFilter.label)}
             </label>
           ) : null}
-          <ul>
+          <ul onScroll={()=>{setHoverHint(null);setFocusHint(null)}}>
             {visible.length === 0 ? (
               <li className="model-picker__none">{translate("Ничего не найдено")}</li>
             ) : (
-              visible.map((model) => (
+              visible.map((model,index) => (
                 <li
                   key={model.value}
                   className="model-picker__option-row"
@@ -679,6 +740,11 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
                     type="button"
                     role="option"
                     aria-selected={model.value === current}
+                    aria-describedby={`${hintId}-${index}`}
+                    onMouseEnter={event=>setHoverHint({value:model.value,rect:event.currentTarget.getBoundingClientRect()})}
+                    onMouseLeave={()=>setHoverHint(null)}
+                    onFocus={event=>setFocusHint({value:model.value,rect:event.currentTarget.getBoundingClientRect()})}
+                    onBlur={()=>setFocusHint(null)}
                     onClick={() => {
                       onSelect(model.value)
                       setOpen(false)
@@ -686,6 +752,7 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
                   >
                     <span className="model-picker__option-label" title={model.value}>{translate(model.label)}</span>
                   </button>
+                  <span className="visually-hidden" id={`${hintId}-${index}`}>{modelCapabilityFacts(model.descriptor,model.reasoningEfforts).map(fact=>`${fact.label}: ${fact.value}`).join('; ')}</span>
                   {onToggleFavorite && <button
                     type="button"
                     className={`model-picker__star${model.favorite ? ' model-picker__star--active' : ''}`}
@@ -705,6 +772,12 @@ export function ModelDropdown({ models, current, onSelect, onToggleFavorite, lab
           </ul>
         </div>
       ) : null}
+      {anchor&&hintModel ? createPortal(
+        <div className="model-picker__facts" role="tooltip" style={modelHintPosition(anchor.rect,window.innerWidth,window.innerHeight)}>
+          <strong>{translate('Возможности модели')}</strong>
+          <dl>{modelCapabilityFacts(hintModel.descriptor,hintModel.reasoningEfforts).map(fact=><div key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}</dl>
+          <small>{translate('Только сведения каталога Core; прочерк означает отсутствие данных.')}</small>
+        </div>,document.body) : null}
     </div>
   )
 }

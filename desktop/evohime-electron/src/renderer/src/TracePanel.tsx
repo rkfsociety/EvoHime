@@ -348,7 +348,7 @@ function ContextAnalyticsView({
       ].map(({title,keys}) => {
         const rows = keys.map(key => ({ key, category: categories.find(row => row.key === key) }))
         return <section className="context-categories" key={title}>
-          <h3>{translate(title)} · {formatCompactTokens(rows.reduce((sum,row) => sum + (row.category?.tokens ?? 0), 0), locale)}</h3>
+          <h3>{translate(title)} · {rows.some(row => row.category !== undefined) ? formatCompactTokens(rows.reduce((sum,row) => sum + (row.category?.tokens ?? 0), 0), locale) : '—'}</h3>
           <ul className="context-category-list">{rows.map(({key,category}) => {
             const expanded = expandedCategory === key
             const share = categoryTotal > 0 && category ? category.tokens/categoryTotal*100 : 0

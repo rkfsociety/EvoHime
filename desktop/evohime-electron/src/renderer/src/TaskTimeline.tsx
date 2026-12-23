@@ -1434,7 +1434,7 @@ export function TaskTimeline({
 
           <div className="composer__footer">
             <div className="composer__footer-start composer__settings-left" aria-label={translate("Маршрут модели")}>
-              <div className="composer__control-group" title={translate("Провайдер")}>
+              <div className="composer__control-group composer__control-group--provider" title={translate("Провайдер")}>
                 <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
                 <ChatProviderPicker
                   perChat
@@ -1457,13 +1457,13 @@ export function TaskTimeline({
                   use="agent"
                 />
               </div>
-              <div className="composer__control-group" title={translate("Рассуждения")}>
+              <div className="composer__control-group composer__control-group--effort" title={translate("Рассуждения")}>
                 <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
                 <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
               </div>
             </div>
             <div className="composer__footer-end" aria-label={translate("Безопасность задачи")}>
-              <div className="composer__control-group composer__control-group--security" title={translate("Доступ")}>
+              <div className="composer__control-group composer__control-group--security composer__control-group--access" title={translate("Доступ")}>
                 <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="lock" /></span>
                 <PermissionModePicker
                   connection={connection}
@@ -1473,7 +1473,7 @@ export function TaskTimeline({
                 />
               </div>
               {workspace !== null && chatId !== HIVE_SYSTEM_CHAT_ID ? (
-                <div className="composer__control-group composer__control-group--security" title={translate("Изоляция")}>
+                <div className="composer__control-group composer__control-group--security composer__control-group--isolation" title={translate("Изоляция")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="git-branch" /></span>
                   <IsolationModePicker
                     value={chatIsolationMode}

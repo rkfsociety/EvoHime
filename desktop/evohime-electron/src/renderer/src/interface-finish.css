@@ -699,3 +699,38 @@
 .workbench__header h3 { white-space: normal; }
 .workbench__tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
 .workbench__tab { min-height: 32px; text-align: center; padding: 5px; }
+
+/* Side panels change the editor's actual width, not the desktop viewport.
+   Keep route and permission controls on one stable compact row before the
+   narrow/mobile layout genuinely needs to wrap. */
+.composer__inner { container: composer-editor / inline-size; }
+@container composer-editor (min-width:500px) and (max-width:980px) {
+  .composer__footer { flex-direction:row; flex-wrap:nowrap; gap:5px; align-items:center; }
+  .composer__footer-start { flex:1 1 0; width:auto; min-width:0; flex-wrap:nowrap; gap:4px; }
+  .composer__footer-end { flex:0 1 auto; width:auto; min-width:0; flex-wrap:nowrap; gap:4px; margin-left:auto; }
+  .composer__control-group { min-width:0; flex:0 1 auto; padding:0 5px; gap:3px; }
+  .composer__control-group--model { flex:1 1 0; min-width:64px; }
+  .composer__control-group--model .model-picker,
+  .composer__control-group--model .model-picker__button { width:100%; min-width:0; }
+  .composer__control-group--provider .composer__provider select { min-width:54px; max-width:110px; padding-right:15px; }
+  .composer__control-group--effort .thinking-effort-picker__button > span:first-child { display:none; }
+  .composer__control-group--effort .thinking-effort-picker__value { max-width:74px; overflow:hidden; text-overflow:ellipsis; }
+  .composer__control-group--security .permission-picker__button > span:nth-child(2) { max-width:86px; overflow:hidden; text-overflow:ellipsis; }
+}
+@container composer-editor (min-width:500px) and (max-width:680px) {
+  .composer__control-group--security .permission-picker__button > span:nth-child(2) { max-width:40px; }
+  .composer__control-group--provider .composer__provider select { max-width:82px; }
+  .composer__control-group--effort .thinking-effort-picker__value { max-width:58px; }
+}
+
+.model-picker__facts {
+  position:fixed; z-index:1001; box-sizing:border-box; pointer-events:none; overflow:hidden;
+  padding:10px 12px; color:var(--fg); background:var(--paper,var(--bg-raised)); border:1px solid var(--border-strong);
+  border-radius:12px; box-shadow:0 12px 30px rgb(0 0 0 / 30%); font-size:12px;
+}
+.model-picker__facts strong { display:block; font-size:13px; margin-bottom:5px; }
+.model-picker__facts dl { margin:0; display:grid; gap:4px; }
+.model-picker__facts dl > div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; }
+.model-picker__facts dt { color:var(--fg-muted); overflow-wrap:anywhere; }
+.model-picker__facts dd { margin:0; text-align:right; overflow-wrap:anywhere; }
+.model-picker__facts small { display:block; margin-top:7px; color:var(--fg-muted); }

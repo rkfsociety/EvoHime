@@ -299,3 +299,12 @@ not establish the installed build or full trace; physical retest is pending.
 не называется числом агентов. Добавлены тесты оценки 9% против факта 6%,
 неизвестных значений и истинного нуля, изоляции и недублирования. CI и
 визуальный повтор UI 486 ожидаются.
+
+
+### Desktop model catalogue and context side-panel refinements
+
+Hover or keyboard focus on an existing model option opens a compact non-interactive tooltip using the Core catalogue descriptor already received for that route. Text, image input, tool calls, reasoning and any other returned capabilities are distinguished as supported, unsupported or unknown. Unknown provenance is treated as unknown; missing context/output limits are dashes. No model-name heuristics, separate provider lookup or paid test is performed. Accessible option descriptions expose the same facts. RU/EN labels are translated. Android touch layout is unchanged in this desktop hover pass.
+
+The composer uses the measured editor container, rather than the whole desktop viewport, to compact model/route/effort/security controls when a side panel occupies screen width. Existing buttons and native selections retain titles and accessible names; the settings row may wrap only at genuinely narrow widths. Context category table headings display a dash until any category in the section is known, instead of implying a measured zero. Real 1920×1032 side-panel sizing remains to be verified after CI and installation.
+
+**Фактическая приёмка UI 486:** [CI 51339284826](https://github.com/rkfsociety/EvoHime/actions/runs/51339284826): 1156 тестов прошли, 10 пропущено; context-analytics — 12, chat-summary — 5, все блокирующие проверки зелёные. В живом прогоне на ПК при старте и работе показан один блок хода выполнения; treemap видна; итоговое заполнение контекста 5% (25.9k из 480k), суммы таблиц сессии 19.6k и настроек 6.29k. Обычный ответ без рамки. Открытый контекст увеличил высоту композера на 46 px — основание текущего адаптивного исправления, ещё не принято на устройстве. Сводку отдельно не открывали.
