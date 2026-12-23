@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows892-qwen35b-desktop-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000892 / UI reported 0.0.0493",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "totalTokens": 80057,
+        "inputTokens": 76863,
+        "outputTokens": 3194,
+        "cachedTokens": 38585,
+        "durationSeconds": 31,
+        "modelRequests": 8,
+        "toolCalls": 7,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-windows-qwen35b-desktop-892-2026-12-23.md",
+      "note": {
+        "ru": "Issue #176: активировано окно, ввод не выполнен, снимок отклонён из-за устаревшего списка. Core принудительно завершил итерацию 7 из 32. Кеш известен для 4/8 ответов. Живой повтор нужен.",
+        "en": "Issue #176: window activation succeeded; no text input; snapshot rejected because the window list was stale. Core forced a final answer at iteration 7 of 32. Cache reported for 4/8 responses. Live replay pending."
+      }
+    },
+    {
       "id": "windows891-kimi31-self-edit-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows",
@@ -1407,6 +1434,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "windows892-desktop-evidence-stale-window",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Управление окном: устаревшая цель и ложная остановка без прогресса",
+        "en": "Desktop control: stale window and premature no-progress termination"
+      },
+      "note": {
+        "ru": "Issue #176: Core 892 отказал снимку после активации без нового списка окон и завершил задачу на 8-м запросе. Core 893 разделяет свежесть и область доступа, засчитывает уникальные подтверждённые действия и требует ввода и последующего снимка того же окна. Повторный живой тест не выполнен.",
+        "en": "Issue #176: Core 892 rejected a snapshot after activation without a new window list and terminated on request 8. Core 893 distinguishes freshness from scope, credits distinct desktop evidence, and requires text dispatch and a subsequent snapshot of that window. Live retest pending."
+      },
+      "source": "docs/audit-windows-qwen35b-desktop-892-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "windows492-echo-and-context-map-journal-scroll",
       "area": "ui",
