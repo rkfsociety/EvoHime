@@ -682,3 +682,20 @@
   border: 0;
   box-shadow: none;
 }
+
+/* Conversation chrome stays compact: one startup disclosure, one right dock. */
+.message--user .execution-details {
+  align-self: flex-end;
+  width: fit-content;
+  max-width: 100%;
+  border: 0;
+  background: transparent;
+}
+.message--user .execution-details summary { padding: 4px 0; font-size: 12px; }
+.context-map h3 { margin: 0 0 6px; font-size: 12px; color: var(--fg-muted); }
+.context-map .context-empty { margin: 6px 0 0; }
+.context-dynamics__chart { justify-content: flex-start; }
+.workbench__header { gap: 8px; padding: 12px; flex-wrap: wrap; }
+.workbench__header h3 { white-space: normal; }
+.workbench__tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.workbench__tab { min-height: 32px; text-align: center; padding: 5px; }

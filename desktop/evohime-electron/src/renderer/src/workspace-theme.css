@@ -46,21 +46,24 @@ body { background: var(--wallpaper, none) center / cover; }
 .home .hero-lotus { width: 80%; height: auto; }
 .home .home__greeting { font-size: clamp(1.65rem, 2.4vw, 2.6rem); letter-spacing: -.035em; }
 .home__cards { width: 100%; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr)); }
-.home__cards .home__section, .message--agent .message__bubble:not(:empty), .summary-widget {
+.home__cards .home__section, .message--agent.message--error .message__bubble:not(:empty), .summary-widget {
   padding: 1rem;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--glass);
+}
+.message--agent:not(.message--error) .message__bubble {
+  padding: 1px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .home__cards .home__section h3 { text-transform: none; font-size: 1.1rem; letter-spacing: normal; color: var(--fg); }
 .message--user .message__bubble { background: color-mix(in srgb, var(--tint) 25%, var(--paper)); padding: .85rem 1.1rem; }
 .composer__inner { background: var(--glass); border-radius: 20px; box-shadow: 0 8px 28px rgb(20 10 35 / 12%); }
 .composer__inner:focus-within { box-shadow: var(--focus-ring); }
 .composer__send:not(.composer__send--stop) { background: var(--accent); color: var(--accent-fg); }
-@media (min-width: 1250px) {
-  .conversation-layout--chat-only .conversation-chat-column:has(.conversation-summary-layer) { padding-right: 285px; }
-  .conversation-layout--chat-only .conversation-summary-layer .summary-widget { inset-inline: auto 14px; width: 260px; }
-}
 .shell .settings-modal {
   z-index: 50;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);

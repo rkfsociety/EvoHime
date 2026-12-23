@@ -471,6 +471,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Загрузить policy': 'Load policy',
   'Загрузить skill явно': 'Load skill explicitly',
   'Задача': 'Task',
+  'Задачи': 'Tasks',
+  'Изменения': 'Changes',
   'Задача остановлена': 'Task stopped',
   'Задача:': 'Task:',
   'Заменить': 'Replace',

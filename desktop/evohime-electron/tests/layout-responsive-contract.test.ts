@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 const testDirectory = dirname(fileURLToPath(import.meta.url))
 const stylesheet = readFileSync(resolve(testDirectory, '../src/renderer/src/styles.css'), 'utf8')
+const workspaceTheme = readFileSync(resolve(testDirectory, '../src/renderer/src/workspace-theme.css'), 'utf8')
 const interfaceFinish = readFileSync(resolve(testDirectory, '../src/renderer/src/interface-finish.css'), 'utf8')
 const projectSidebar = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSidebar.tsx'), 'utf8')
 const taskTimeline = readFileSync(resolve(testDirectory, '../src/renderer/src/TaskTimeline.tsx'), 'utf8')
@@ -131,13 +132,29 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('grid-template-columns: minmax(0, 1fr);')
   })
 
-  it('opens the summary outside the conversation flow and leaves the chat interactive', () => {
-    expect(appSource).toContain('const showSidePanels = workbenchVisible || browserVisible\n')
-    expect(appSource).toMatch(/<TaskTimeline[\s\S]*?className="conversation-summary-layer"[\s\S]*?<ChatSummaryPanel[\s\S]*?<aside className="conversation-side-panels"/)
-    expect(stylesheet).toMatch(/\.conversation-summary-layer \{[^}]*position: absolute;[^}]*pointer-events: none;/)
-    expect(stylesheet).toMatch(/\.summary-widget \{[^}]*inset-inline-end: calc\(100% - var\(--summary-chat-edge\)[^}]*pointer-events: auto;/)
-    expect(stylesheet).toMatch(/@container \(min-width: 1400px\) \{\s*\.conversation-summary-layer \.summary-widget \{\s*inset-inline: auto 16px;/)
-    expect(stylesheet).not.toContain('conversation-layout--summary-only')
+  it('uses one auxiliary pane at a time and keeps it inside the chat workspace', () => {
+    expect(appSource).toContain("useState<'summary' | 'workbench' | 'browser' | 'context' | null>(null)")
+    expect(appSource).toContain('const showSidePanels = summaryVisible || workbenchVisible || browserVisible')
+    expect(appSource).toMatch(/<TaskTimeline[\s\S]*?<aside className="conversation-side-panels"[\s\S]*?className="conversation-summary-dock"[\s\S]*?<ChatSummaryPanel/)
+    for (const panel of ['summary', 'workbench', 'browser', 'context']) {
+      expect(appSource).toContain(`current === '${panel}' ? null : '${panel}'`)
+    }
+    expect(stylesheet).toMatch(/\.conversation-summary-dock \{[^}]*width: 100%;/)
+    expect(stylesheet).not.toContain('inset-inline-end: calc(100% - var(--summary-chat-edge)')
+    expect(workspaceTheme).not.toContain('.conversation-summary-layer')
+  })
+
+  it('keeps plain assistant answers frameless while retaining user and error styling', () => {
+    expect(workspaceTheme).not.toContain('.message--agent .message__bubble:not(:empty)')
+    expect(workspaceTheme).toMatch(/\.message--agent:not\(\.message--error\) \.message__bubble \{[^}]*border: 0;[^}]*background: transparent;/)
+    expect(workspaceTheme).toContain('.message--agent.message--error .message__bubble:not(:empty)')
+    expect(workspaceTheme).toContain('.message--user .message__bubble')
+  })
+
+  it('keeps the context treemap visible when the category tables overflow', () => {
+    expect(stylesheet).toMatch(/\.context-panel \.trace-panel__content > \* \{ flex-shrink: 0; \}/)
+    expect(stylesheet).toMatch(/\.context-treemap \{[^}]*min-height: 152px;/)
+    expect(tracePanel).toContain("translate('Карта контекста')")
   })
 
   it('allows the top and status bars to wrap instead of overflowing', () => {

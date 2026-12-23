@@ -910,6 +910,37 @@ describe('task timeline', () => {
     }))
   })
 
+  it('renders only one startup disclosure when optimistic and legacy persisted prompts overlap', async () => {
+    let persistedTaskId = ''
+    const chat = () => ({
+      id: 'chat-1', workspacePath: 'C:\\work\\repo', title: 'Чат', createdMs: 1, updatedMs: 1,
+      taskIds: persistedTaskId ? [persistedTaskId] : [],
+      messages: persistedTaskId ? [{ taskId: persistedTaskId, prompt: 'Проверь запуск', atMs: 1 }] : []
+    })
+    respond = (command) => {
+      if (command === 'chat.appendPrompt') {
+        persistedTaskId = (calls.find(call => call.command === 'core.startTask')?.payload as { taskId: string }).taskId
+        return ok(chat())
+      }
+      return command === 'chat.open' ? ok(chat()) : ok([])
+    }
+    const props = { connection: 'connected' as const, workspace: 'C:\\work\\repo', chatId: 'chat-1', onChatTouched: () => {}, onChatOpened: () => {}, identityName: null, chatRevision: 0 }
+    const view = render(<TaskTimeline {...props} events={[]} />)
+    await userEvent.type(await screen.findByLabelText('Задача'), 'Проверь запуск')
+    await userEvent.click(screen.getByRole('button', { name: 'Запустить задачу' }))
+    await waitFor(() => expect(persistedTaskId).not.toBe(''))
+    const started = { ...event('task.started', {}, persistedTaskId), sequenceId: 1 }
+    view.rerender(<TaskTimeline {...props} events={[started]} />)
+    await waitFor(() => expect(document.querySelectorAll('.message--user')).toHaveLength(1))
+    expect(document.querySelectorAll('.execution-details')).toHaveLength(1)
+    expect(screen.queryByRole('status', { name: 'Агент формирует ответ' })).toBeNull()
+
+    view.rerender(<TaskTimeline {...props} events={[{ ...event('tool.started', { tool_name: 'read' }, persistedTaskId), sequenceId: 2 }, started]} />)
+    expect(document.querySelectorAll('.message--user')).toHaveLength(1)
+    expect(document.querySelectorAll('.activity__summary')).toHaveLength(1)
+    expect(document.querySelector('.message--user .execution-details')).toBeNull()
+  })
+
   it('shows the unfinished tool directly in the chat and turns the composer into stop', async () => {
     const view = render(
       <TaskTimeline

@@ -5,10 +5,10 @@ import type { ChatRecord, ConnectionState, CoreEvent, ConversationWorkbenchProje
 
 import { useShellApi } from './shell-api'
 import { buildChatSummary, parseBackgroundRunsEvent } from './chat-summary'
-import { ControlMetrics } from './ControlMetrics'
 import { formatNumber } from './i18n'
 
 const TAB_IDS = ['files', 'diff', 'tasks', 'terminal', 'browser', 'usage'] as const
+const TAB_LABELS: Readonly<Record<string, string>> = { files: 'Файлы', diff: 'Изменения', tasks: 'Задачи', terminal: 'Терминал', browser: 'Браузер', usage: 'Токены' } as const
 
 interface WorkbenchRefreshQueue {
   running: boolean
@@ -124,12 +124,11 @@ export function WorkbenchPanel({
         </div>
       </header>
       {!presentation.collapsed ? <>
-        <ControlMetrics summary={summary} />
         {notice && <p role="status" className="workbench__muted">{notice}</p>}
         <div className="workbench__tabs" role="tablist" aria-label={translate("Вкладки conversation")}>
           {(projection?.tabs ?? TAB_IDS.map((id) => ({ id, label: id, availability: 'unavailable', reason: 'projection_pending', badgeSource: 'core', persistence: 'presentation_only' }))).map((tab) => (
             <button key={tab.id} type="button" role="tab" aria-selected={tab.id === presentation.activeTab} disabled={tab.availability !== 'available'} className={tab.id === presentation.activeTab ? 'workbench__tab workbench__tab--active' : 'workbench__tab'} onClick={() => savePresentation({ ...presentation, activeTab: tab.id })} title={tab.reason || undefined}>
-              {translate(tab.label)}<small>{translate(tab.availability === 'available' ? translate("доступно") : translate("недоступно"))}</small>
+              {translate(TAB_LABELS[tab.id] ?? tab.label)}
             </button>
           ))}
         </div>
@@ -147,13 +146,13 @@ export function WorkbenchPanel({
               <h4>{translate('Задачи')}</h4>
               {summary.tasks.length === 0 ? <p className="workbench__muted">{translate('Нет данных о задачах')}</p> : (
                 <ul className="workbench__items">
-                  {summary.tasks.map(task => (
+                  {summary.tasks.map((task, index) => (
                     <li key={task.taskId}>
                       <span className={'workbench__status workbench__status--' + task.status}>{translate(
                         task.status === 'running' ? 'В работе' : task.status === 'completed' ? 'Завершено' :
                           task.status === 'failed' ? 'Ошибка' : 'Остановлено'
                       )}</span>
-                      <code title={task.taskId}>{task.taskId}</code>
+                      <span title={task.taskId}>{translate('Задача')} {index + 1}</span>
                       {task.status === 'running' && connection === 'connected' && (
                         <button type="button" onClick={() => void stopTask(task.taskId)}>{translate('Остановить')}</button>
                       )}

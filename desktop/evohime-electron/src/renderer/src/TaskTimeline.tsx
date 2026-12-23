@@ -66,7 +66,7 @@ interface ComposerAttachment {
 }
 
 type TimelineItemDescriptor =
-  | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null; readonly transcriptTools: readonly string[] }
+  | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null; readonly transcriptTools: readonly string[]; readonly hasTranscriptEntries: boolean }
   | {
       readonly key: string
       readonly kind: 'transcript'
@@ -714,7 +714,10 @@ export function TaskTimeline({
       .filter((message) => message.prompt.length > 0)
     const messages = [...(authoritativeMessages.length > 0 ? authoritativeMessages : chat?.messages ?? [])]
     for (const optimistic of conversationLog?.optimistic ?? []) {
-      if (!messages.some((message) => message.clientMessageId === optimistic.clientMessageId)) {
+      // Legacy persisted messages may not have a clientMessageId yet. The
+      // renderer allocated taskId before sending, so the same task is also
+      // an authoritative match; never render a second turn for it.
+      if (!messages.some((message) => message.clientMessageId === optimistic.clientMessageId || message.taskId === optimistic.taskId)) {
         messages.push({
           taskId: optimistic.taskId,
           clientMessageId: optimistic.clientMessageId,
@@ -797,6 +800,9 @@ export function TaskTimeline({
   }, [api, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace])
 
   const running = activeTaskId !== null && (startingTaskId === activeTaskId || !finished)
+  const latestTurn = conversation.at(-1)
+  const hasStartupDetails = latestTurn !== undefined && latestTurn.transcript.entries.length === 0
+    && (taskEventsByTask.get(latestTurn.message.taskId)?.length ?? 0) > 0
 
   const timelineItems = useMemo<TimelineItemDescriptor[]>(() => {
     if (conversation.length > 0) {
@@ -806,7 +812,7 @@ export function TaskTimeline({
         const transcriptTools = transcript.entries.flatMap(entry => entry.kind === 'activity' ? entry.calls.map(call => call.tool) : [])
         const lastActivityIndex = transcript.entries.findLastIndex(entry => entry.kind === 'activity')
         return [
-          { key: messageId, kind: 'user', message, delivery, transcriptTools },
+          { key: messageId, kind: 'user', message, delivery, transcriptTools, hasTranscriptEntries: transcript.entries.length > 0 },
           ...transcript.entries.map((entry, index) => {
             const keySuffix = `${message.taskId}-${index}`
             const activeActivity =
@@ -888,7 +894,7 @@ export function TaskTimeline({
               ) : null}
             </small>
           ) : null}
-          {item.transcriptTools.length === 0 && (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 ? (
+          {!item.hasTranscriptEntries && (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 ? (
             <AgentExecutionDetails events={taskEventsByTask.get(message.taskId) ?? []} transcriptTools={item.transcriptTools} />
           ) : null}
           <MessageActions
@@ -1251,7 +1257,7 @@ export function TaskTimeline({
                 <li className="chat__window-spacer" aria-hidden="true" style={{ height: `${(timelineItems.length - renderedTimelineStart - renderedTimelineItems.length) * TIMELINE_ITEM_HEIGHT_ESTIMATE_PX}px` }} />
               ) : null)}
 
-              {conversation.length > 0 && running && !visibleApproval && conversation.at(-1)?.transcript.entries.at(-1)?.kind !== 'activity' ? (
+              {conversation.length > 0 && running && !visibleApproval && !hasStartupDetails && latestTurn?.transcript.entries.at(-1)?.kind !== 'activity' ? (
                 <li className="message message--working" role="status" aria-label={translate("Агент формирует ответ")}>
                   <span className="working-indicator" aria-hidden="true">
                     <span />

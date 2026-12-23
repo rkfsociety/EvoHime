@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core886-readonly-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Core CI",
+      "version": "0.0.000886",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "note": {
+        "ru": "Core CI 51330319788, job 158575584882: 1244 теста прошли; регрессии commit/evidence зелёные. UI 484, Android 174 и все блокирующие CI прошли. Это проверка кода, не повторное измерение модели.",
+        "en": "Core CI 51330319788, job 158575584882: 1,244 tests passed including commit/evidence regressions. UI 484, Android 174 and blocking CI green. Code verification, not a repeat model measurement."
+      }
+    },
+    {
+      "id": "ui484-live-visual-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "UI 0.0.0484",
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "Снимки в ходе и после задачи подтвердили одну строку действий и прозрачную область композера; по сообщению пользователя стартовый дубль сохранялся. Рамка обычного ответа, отсутствующая карта и конфликт правых панелей видны на снимках. Сравнительный трейс Core ещё не получен.",
+        "en": "Screenshots during and after the task show one action row and a transparent composer dock; the user reported a remaining startup duplicate. Assistant frame, missing map and conflicting auxiliary panes visible. Comparative Core trace not yet received."
+      }
+    },
+    {
       "id": "ui483-single-progress-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows UI CI",

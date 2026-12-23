@@ -121,16 +121,17 @@ function AppContent(): React.JSX.Element {
   const [identityLoaded, setIdentityLoaded] = useState(false)
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
   const [repair, setRepair] = useState<RepairStatus | null>(null)
-  const [traceOpen, setTraceOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('provider')
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   // Дополнительные панели не должны конкурировать с чатом при первом запуске.
   // Пользователь открывает их явно из верхней панели.
-  const [workbenchVisible, setWorkbenchVisible] = useState(false)
-  const [browserVisible, setBrowserVisible] = useState(false)
-  const [summaryVisible, setSummaryVisible] = useState(false)
+  const [auxPanel, setAuxPanel] = useState<'summary' | 'workbench' | 'browser' | 'context' | null>(null)
+  const summaryVisible = auxPanel === 'summary'
+  const workbenchVisible = auxPanel === 'workbench'
+  const browserVisible = auxPanel === 'browser'
+  const traceOpen = auxPanel === 'context'
   const summaryToggleRef = useRef<HTMLButtonElement>(null)
   // Пока Core ни разу не подключился и не завершил синхронизацию + загрузку
   // стартовых данных, холодный запуск показывается одной спокойной фазой «Запуск».
@@ -296,7 +297,7 @@ function AppContent(): React.JSX.Element {
       ? 'starting'
       : connection
   const title = view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
-  const showSidePanels = workbenchVisible || browserVisible
+  const showSidePanels = summaryVisible || workbenchVisible || browserVisible
 
   const showBootSplash = !everConnected && !bootBypassed
 
@@ -449,7 +450,7 @@ function AppContent(): React.JSX.Element {
               type="button"
               ref={summaryToggleRef}
               className={`topbar__panel-toggle${summaryVisible ? ' topbar__panel-toggle--active' : ''}`}
-              onClick={() => setSummaryVisible((visible) => !visible)}
+              onClick={() => setAuxPanel(current => current === 'summary' ? null : 'summary')}
               title={t('Сводка')}
               aria-expanded={summaryVisible}
               aria-controls={summaryVisible ? 'chat-summary' : undefined}
@@ -457,23 +458,19 @@ function AppContent(): React.JSX.Element {
               <UiIcon name="list-checks" size={14} />{t('Сводка')}
             </button>
           ) : null}
-          {!workbenchVisible ? (
-            <button type="button" className="topbar__panel-toggle" onClick={() => setWorkbenchVisible(true)} title={t('Рабочая панель')}>
-              <UiIcon name="panel-right" size={14} />{t('Рабочая панель')}
-            </button>
-          ) : null}
-          {!browserVisible ? (
-            <button type="button" className="topbar__panel-toggle" onClick={() => setBrowserVisible(true)} title={t('Открыть браузер')}>
-              <UiIcon name="globe" size={14} />{t('Открыть браузер')}
-            </button>
-          ) : null}
+          <button type="button" className={`topbar__panel-toggle${workbenchVisible ? ' topbar__panel-toggle--active' : ''}`} aria-expanded={workbenchVisible} onClick={() => setAuxPanel(current => current === 'workbench' ? null : 'workbench')} title={t('Рабочая панель')}>
+            <UiIcon name="panel-right" size={14} />{t('Рабочая панель')}
+          </button>
+          <button type="button" className={`topbar__panel-toggle${browserVisible ? ' topbar__panel-toggle--active' : ''}`} aria-expanded={browserVisible} onClick={() => setAuxPanel(current => current === 'browser' ? null : 'browser')} title={t('Открыть браузер')}>
+            <UiIcon name="globe" size={14} />{t('Открыть браузер')}
+          </button>
           <ContextIndicator
             chatId={view === 'chat' ? chatId : null}
             selectedModel={view === 'chat' ? contextModel : null}
             chatRevision={chatRevision}
             events={events}
             open={traceOpen}
-            onToggle={() => setTraceOpen((value) => !value)}
+            onToggle={() => setAuxPanel(current => current === 'context' ? null : 'context')}
           />
           <span className="topbar__divider" aria-hidden="true" />
           <ListeningIndicator events={events} />
@@ -515,36 +512,36 @@ function AppContent(): React.JSX.Element {
                     resolvedApprovalIds={resolvedApprovalIds}
                     onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
                   />
-                  {summaryVisible ? (
-                    <div className="conversation-summary-layer" id="chat-summary">
-                      <Suspense fallback={null}>
-                        <ChatSummaryPanel
-                          connection={connection}
-                          chatId={chatId}
-                          chatRevision={chatRevision}
-                          events={events}
-                          workspace={workspace}
-                          onClose={() => {
-                            setSummaryVisible(false)
-                            summaryToggleRef.current?.focus({ preventScroll: true })
-                          }}
-                        />
-                      </Suspense>
-                    </div>
-                  ) : null}
                 </div>
                 {showSidePanels ? (
                   <aside className="conversation-side-panels" aria-label={t('Дополнительные панели')}>
+                    {summaryVisible ? (
+                      <div className="conversation-summary-dock" id="chat-summary">
+                        <Suspense fallback={null}>
+                          <ChatSummaryPanel
+                            connection={connection}
+                            chatId={chatId}
+                            chatRevision={chatRevision}
+                            events={events}
+                            workspace={workspace}
+                            onClose={() => {
+                              setAuxPanel(null)
+                              summaryToggleRef.current?.focus({ preventScroll: true })
+                            }}
+                          />
+                        </Suspense>
+                      </div>
+                    ) : null}
                     {translate(workbenchVisible ? (
                       <WorkbenchPanel
                         connection={connection}
                         chatId={chatId}
                         workspace={workspace}
                         events={events}
-                        onClose={() => setWorkbenchVisible(false)}
+                        onClose={() => setAuxPanel(null)}
                       />
                     ) : null)}
-                    {translate(browserVisible ? <AgenticBrowserSessionPanel onClose={() => setBrowserVisible(false)} /> : null)}
+                    {translate(browserVisible ? <AgenticBrowserSessionPanel onClose={() => setAuxPanel(null)} /> : null)}
                   </aside>
                 ) : null}
               </div>
@@ -583,7 +580,7 @@ function AppContent(): React.JSX.Element {
                 state={state}
                 update={update}
                 workspace={workspace}
-                onClose={() => setTraceOpen(false)}
+                onClose={() => setAuxPanel(null)}
               />
             ) : null)}
           </Suspense>

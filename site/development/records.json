@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "desktop-ui485-startup-dock-context-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Уточнение интерфейса по живому тесту UI 484",
+        "en": "Desktop refinements from live UI 484 feedback"
+      },
+      "summary": {
+        "ru": "После первого вызова действий дублирование исчезает, фон композера убран. Стартовый дубль, рамка ответа, исчезающая карта и конфликт дополнительных панелей устранены в исходниках UI 485. CI и визуальная приёмка открыты.",
+        "en": "After the first tool call the duplicate disappears and the composer dock is transparent. Startup duplication, assistant bubble frame, collapsing treemap and overlapping auxiliary panels addressed in UI 485 source. CI and visual acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
       "id": "glm-desktop-core885-readonly-audit-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Live GLM 5.3 Flash test on Core 885"
       },
       "summary": {
-        "ru": "6 инструментов успешно, 9 основных запросов, 214933 токена за 251 с. Ложное требование коммита и ограниченное evidence привели к partial; экспорт завысил успех. Core 886 уточняет commit и evidence с прежним бюджетом, оценку selected schemas; UI 484 согласует typed outcome. CI и живой повтор открыты.",
-        "en": "6 successful tools, 9 main requests, 214,933 tokens over 251 s. False commit requirement and truncated evidence caused partial; the export overstated success. Core 886 fixes commit and evidence within the prior budget, selected schema estimate; UI 484 aligns typed outcome. CI and live repeat pending."
+        "ru": "6 инструментов успешно, 9 основных запросов, 214933 токена за 251 с. Ложное требование коммита и ограниченное evidence привели к partial; экспорт завысил успех. Core 886 уточняет commit и evidence с прежним бюджетом, оценку selected schemas; UI 484 согласует typed outcome. Core 886, UI 484 и Android 174 опубликованы, CI зелёный; сравнительный трейс ожидается.",
+        "en": "6 successful tools, 9 main requests, 214,933 tokens over 251 s. False commit requirement and truncated evidence caused partial; the export overstated success. Core 886 fixes commit and evidence within the prior budget, selected schema estimate; UI 484 aligns typed outcome. Core 886, UI 484 and Android 174 published with green CI; comparative trace pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
     },

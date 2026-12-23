@@ -371,20 +371,23 @@ function ContextAnalyticsView({
         <p className="context-empty">{translate('Детализация появится после первого обращения к модели.')}</p>
       ) : (
         <>
-          <div className="context-treemap" aria-label={translate('Карта контекста')}>
-            {layoutContextTreemap(categories).map(({ row, x, y, width, height }) => {
-              const share = row.tokens / categoryTotal * 100
-              return <button key={row.key} type="button" className={`context-treemap__tile ${categoryClass(row.key)}`}
-                style={{ left: `${x}%`, top: `${y}%`, width: `${width}%`, height: `${height}%` }}
-                title={`${translate(categoryLabelKey(row.key))}: ${formatNumber(row.tokens)} · ${formatShare(share)} · ${translate('оценка')}`}
-                onClick={() => onToggleCategory(row.key)} aria-expanded={expandedCategory === row.key}
-              >
-                <span className="context-category-dot" aria-hidden="true" />
-                {width >= 12 && height >= 18 ? <><span>{translate(categoryLabelKey(row.key))}</span><strong>{formatShare(share)} · {formatCompactTokens(row.tokens, locale)}</strong></> : null}
-              </button>
-            })}
-          </div>
-          <p className="context-empty">{translate('Доли категорий рассчитаны по оценкам Core, а не измерены провайдером.')}</p>
+          <section className="context-map" aria-label={translate('Карта контекста')}>
+            <h3>{translate('Карта контекста')}</h3>
+            <div className="context-treemap" aria-label={translate('Карта контекста')}>
+              {layoutContextTreemap(categories).map(({ row, x, y, width, height }) => {
+                const share = row.tokens / categoryTotal * 100
+                return <button key={row.key} type="button" className={`context-treemap__tile ${categoryClass(row.key)}`}
+                  style={{ left: `${x}%`, top: `${y}%`, width: `${width}%`, height: `${height}%` }}
+                  title={`${translate(categoryLabelKey(row.key))}: ${formatNumber(row.tokens)} · ${formatShare(share)} · ${translate('оценка')}`}
+                  onClick={() => onToggleCategory(row.key)} aria-expanded={expandedCategory === row.key}
+                >
+                  <span className="context-category-dot" aria-hidden="true" />
+                  {width >= 12 && height >= 18 ? <><span>{translate(categoryLabelKey(row.key))}</span><strong>{formatShare(share)} · {formatCompactTokens(row.tokens, locale)}</strong></> : null}
+                </button>
+              })}
+            </div>
+            <p className="context-empty">{translate('Доли категорий рассчитаны по оценкам Core, а не измерены провайдером.')}</p>
+          </section>
         </>
       )}
 
