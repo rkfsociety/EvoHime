@@ -581,7 +581,17 @@ impl ContextPlanner {
             mandatory_tokens: final_mandatory,
             selected_optional_tokens: final_optional,
             reserves_tokens: final_reserves,
-            estimated_prompt_tokens: final_mandatory.saturating_add(final_optional),
+            // The reserves already protect the tool-schema allowance during
+            // selection. The provider input estimate nevertheless includes
+            // the actual selected schema estimate once, not the full reserve.
+            estimated_prompt_tokens: final_mandatory
+                .saturating_add(final_optional)
+                .saturating_add(
+                    request
+                        .loadout
+                        .as_ref()
+                        .map_or(0, |loadout| loadout.schema_tokens),
+                ),
             selected_items: ordered
                 .iter()
                 .map(|item| SelectedItemRecord {
@@ -863,6 +873,38 @@ mod tests {
         assert_eq!(plan.selected.len(), 2);
         assert_eq!(plan.ledger.context_ledger_hash.len(), 64);
         assert_eq!(plan.ledger.outcome, LedgerOutcome::Sent);
+    }
+
+    #[test]
+    fn input_estimate_includes_selected_tool_schemas_once_without_changing_reserves() {
+        let mut planner = planner();
+        let base = planner.plan(&request(minimal_inputs()));
+        let mut with_tools = request(minimal_inputs());
+        with_tools.loadout = Some(LoadoutRecord {
+            tool_ids: vec!["read".to_owned()],
+            schema_tokens: 100,
+            ..Default::default()
+        });
+        let plan = planner.plan(&with_tools);
+        assert!(base.is_ready() && plan.is_ready());
+        assert_eq!(plan.ledger.reserves_tokens, base.ledger.reserves_tokens);
+        assert_eq!(plan.ledger.mandatory_tokens, base.ledger.mandatory_tokens);
+        assert_eq!(
+            plan.ledger.selected_optional_tokens,
+            base.ledger.selected_optional_tokens
+        );
+        assert_eq!(
+            plan.ledger.estimated_prompt_tokens,
+            base.ledger.estimated_prompt_tokens + 100
+        );
+        assert_eq!(
+            plan.ledger.estimated_prompt_tokens,
+            plan.selected
+                .iter()
+                .map(|item| item.estimated_tokens)
+                .sum::<u32>()
+                + 100
+        );
     }
 
     #[test]

@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ui483-single-progress-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows UI CI",
+      "version": "UI 0.0.0483",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "CI 51328338931: 1150 тестов успешны, 10 пропущены; TaskTimeline 27 и layout 22 зелёные. UI 483 опубликован, все CI зелёные. Физический снимок после выпуска не получен.",
+        "en": "CI 51328338931: 1,150 tests passed, 10 skipped; TaskTimeline 27 and layout 22 passed. UI 483 published, all CI green. No post-release physical screenshot yet."
+      }
+    },
+    {
       "id": "windows-core885-glm-readonly-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows",
@@ -876,20 +894,24 @@
     {
       "id": "core-readonly-false-delivery-requirements",
       "area": "core",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Ложный commit и усечённое evidence при чтении",
         "en": "False commit requirement and truncated read evidence"
       },
       "note": {
-        "ru": "Core 885 read-only тест: все инструменты успешны, но упоминание прошлых коммитов ошибочно требует создать новый, а reviewer получает ограниченный префикс evidence. Исход partial; 9 основных запросов, 214933 токена.",
-        "en": "Core 885 read-only test: tools succeed, but mention of previous commits incorrectly requires a new one and reviewer only sees a bounded evidence prefix. Partial outcome; 9 primary requests, 214,933 tokens."
+        "ru": "Core 885 read-only тест: все инструменты успешны, но упоминание прошлых коммитов ошибочно требует создать новый, а reviewer получает ограниченный префикс evidence. Исход partial; 9 основных запросов, 214933 токена. Core 886 меняет семантику commit и перераспределяет прежний бюджет review evidence; CI и повтор ожидаются.",
+        "en": "Core 885 read-only test: tools succeed, but mention of previous commits incorrectly requires a new one and reviewer only sees a bounded evidence prefix. Partial outcome; 9 primary requests, 214,933 tokens. Core 886 changes commit intent and redistributes existing review evidence budget; CI and replay pending."
       },
       "source": "docs/audit-glm-desktop-885-2026-12-23.md",
       "history": [
         {
           "date": "2026-12-23",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         }
       ]
     },
@@ -1120,20 +1142,24 @@
     {
       "id": "trace-outcome-context",
       "area": "core",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Противоречия аналитики трейса",
         "en": "Trace analytics inconsistencies"
       },
       "note": {
-        "ru": "Сводка success при budget_exhausted; оценочный и фактический контекст требуют раздельного отображения. Core 885: typed partial, export summary success; в context categories разница с estimate точно 3542 (tool_schemas), фактический input ниже. См. аудит GLM 885.",
-        "en": "Summary success despite budget_exhausted; estimated and actual context need separate display. Core 885: typed partial exported as success; category total differs from estimate by 3542 (tool_schemas), actual input lower. See GLM 885 audit."
+        "ru": "Сводка success при budget_exhausted; оценочный и фактический контекст требуют раздельного отображения. Core 885: typed partial, export summary success; в context categories разница с estimate точно 3542 (tool_schemas), фактический input ниже. См. аудит GLM 885. Core 886 включает выбранные схемы в estimate, UI 484 согласует typed outcome. CI ожидается.",
+        "en": "Summary success despite budget_exhausted; estimated and actual context need separate display. Core 885: typed partial exported as success; category total differs from estimate by 3542 (tool_schemas), actual input lower. See GLM 885 audit. Core 886 includes selected schemas in estimate; UI 484 aligns typed outcome. CI pending."
       },
       "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
       "history": [
         {
           "date": "2026-12-22",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         }
       ]
     }

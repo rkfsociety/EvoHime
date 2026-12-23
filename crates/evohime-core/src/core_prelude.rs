@@ -1308,10 +1308,31 @@ pub(crate) struct DeliveryRequirements {
 
 impl DeliveryRequirements {
     pub(crate) fn from_prompt(prompt: &str) -> Self {
-        let prompt = prompt.to_lowercase();
+        let prompt = prompt
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let read_only_survey = prompt.contains("без внесения изменений")
             || prompt.contains("без изменений кода")
-            || prompt.contains("только чтение");
+            || prompt.contains("только чтение")
+            || prompt
+                .split(['.', '!', '?', ';'])
+                .map(str::trim)
+                .any(|sentence| {
+                    matches!(
+                        sentence,
+                        "ничего не изменяй"
+                            | "ничего не меняй"
+                            | "ничего не изменять"
+                            | "ничего не менять"
+                            | "do not change anything"
+                            | "don't change anything"
+                            | "do not modify anything"
+                            | "don't modify anything"
+                            | "make no changes"
+                    )
+                });
         let static_checks_only = contains_unnegated_marker(
             &prompt,
             &[
@@ -1366,7 +1387,9 @@ impl DeliveryRequirements {
                 ),
             verification_command: !read_only_survey && !static_checks_only && verification_command,
             diff_check: !read_only_survey && prompt.contains("git diff --check"),
-            commit: !read_only_survey && (prompt.contains("коммит") || prompt.contains("commit")),
+            // A mention of historical commits, e.g. "последние три коммита",
+            // is not a request to create one.
+            commit: !read_only_survey && requests_commit_action(&prompt),
         }
     }
 
@@ -1488,6 +1511,59 @@ pub(crate) fn reconcile_delivery_requirements(
         result.verification_skipped_inspection = true;
     }
     result
+}
+
+/// Recognize a requested commit operation rather than a mention of history.
+/// Explicit mutation requested elsewhere is not evidence that a commit was requested.
+fn requests_commit_action(prompt: &str) -> bool {
+    let stand_alone = prompt.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '.' | '!' | '\'' | '`')
+    });
+    matches!(
+        stand_alone,
+        "коммит" | "commit" | "git commit" | "коммит и пуш" | "commit and push"
+    ) || contains_unnegated_marker(
+        prompt,
+        &[
+            "закоммит",
+            "коммитни",
+            "создай коммит",
+            "надо создать коммит",
+            "нужно создать коммит",
+            "создай локальный коммит",
+            "надо создать локальный коммит",
+            "нужно создать локальный коммит",
+            "сделай коммит",
+            "надо сделать коммит",
+            "нужно сделать коммит",
+            "выполни коммит",
+            "нужно выполнить коммит",
+            "оформи коммит",
+            "сохрани изменения коммитом",
+            "создай commit",
+            "нужно создать commit",
+            "сделай commit",
+            "нужно сделать commit",
+            "выполни commit",
+            "нужно выполнить commit",
+            "сделай git commit",
+            "нужно сделать git commit",
+            "выполни git commit",
+            "нужно выполнить git commit",
+            "create a commit",
+            "create the commit",
+            "create commit",
+            "make a commit",
+            "make the commit",
+            "commit the changes",
+            "commit your changes",
+            "commit changes",
+            "then commit and push",
+            "then commit the changes",
+            "run git commit",
+            "execute git commit",
+        ],
+    )
 }
 
 fn contains_unnegated_marker(prompt: &str, markers: &[&str]) -> bool {

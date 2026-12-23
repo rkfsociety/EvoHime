@@ -480,6 +480,25 @@ describe('trace panel', () => {
     expect(trace).toContain('task_outcome=success:0 partial:1 budget_exhausted:1 failed:0 stopped:0')
   })
 
+  it('exports the typed durable outcome once, including projected partial status', () => {
+    const events: CoreEvent[] = [
+      { sequenceId: 1, taskId: 'partial', eventType: 'task.completed', payload: '{"conversation_projection":true,"status":"partial","terminal":true}' },
+      { sequenceId: 2, taskId: 'partial', eventType: 'task.completed', payload: '{"conversation_projection":true,"status":"partial","terminal":true}' },
+      { sequenceId: 3, taskId: 'success', eventType: 'task.completed', payload: '{"terminal_status":"success"}' }
+    ]
+    const conversation = [
+      conversationEvent(1, 'user_message_accepted', {}, 'partial'),
+      conversationEvent(2, 'assistant_message_finalized', { content: 'Частично' }, 'partial'),
+      conversationEvent(3, 'task_completed', { terminal_status: 'partial' }, 'partial'),
+      conversationEvent(4, 'assistant_message_finalized', { content: 'Ответ' }, 'unconfirmed'),
+      conversationEvent(5, 'task_completed', { terminal_status: 'budget_exhausted' }, 'budget')
+    ]
+    const trace = formatTrace(null, null, events, null, [], conversation)
+    expect(trace).toContain('task_outcome=success:1 partial:1 budget_exhausted:1 failed:0 stopped:0 unknown:1')
+    const header = JSON.parse(formatTraceJsonl('chat-1', events, conversation).split('\n')[0]!)
+    expect(header.taskStates).toEqual({ partial: 'partial', success: 'completed', unconfirmed: 'finalized', budget: 'budget_exhausted' })
+  })
+
   it('exports safe filesystem boundary diagnostics without the requested path', () => {
     const trace = formatTrace(null, 'D:/github/Bombox', [
       {

@@ -1354,6 +1354,44 @@ mod tests {
     }
 
     #[test]
+    fn checking_existing_commits_never_requires_creating_one() {
+        let prompt = "Прочитай AGENTS.md проекта EvoHime. Проверь последние три коммита main и результаты CI для последнего коммита. Кратко сообщи фактическое состояние проекта со ссылками на источники. Ничего не изменяй.";
+        let mut requirements = super::DeliveryRequirements::from_prompt(prompt);
+        super::reconcile_delivery_requirements(&mut requirements, true);
+        assert!(!requirements.mutation);
+        assert!(!requirements.verification);
+        assert!(!requirements.commit);
+        assert!(requirements.missing(true, false, false, false).is_empty());
+
+        for prompt in [
+            "Проверь последние три коммита и CI для последнего коммита.",
+            "Исправь баг из предыдущего коммита.",
+            "Read the last three commits and report the CI status.",
+            "Объясни, что делает git commit.",
+            "Не создавай коммит.",
+            "Не нужно делать коммит.",
+        ] {
+            assert!(
+                !super::DeliveryRequirements::from_prompt(prompt).commit,
+                "{prompt}"
+            );
+        }
+        for prompt in [
+            "Создай локальный коммит.",
+            "Исправь баг и закоммить.",
+            "Проверь дерево и сделай git commit.",
+            "Commit the changes.",
+            "Create a commit and push.",
+            "Коммит и пуш",
+        ] {
+            assert!(
+                super::DeliveryRequirements::from_prompt(prompt).commit,
+                "{prompt}"
+            );
+        }
+    }
+
+    #[test]
     fn unavailable_requirements_are_dropped_instead_of_failing_the_task() {
         let mut requirements = super::DeliveryRequirements {
             mutation: true,

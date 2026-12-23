@@ -10,8 +10,8 @@
         "en": "Live GLM 5.3 Flash test on Core 885"
       },
       "summary": {
-        "ru": "6 инструментов успешно, 9 основных запросов, 214933 токена за 251 с. Ложное требование коммита и ограниченное evidence привели к partial; экспорт завысил успех. Исправления Core и повтор теста открыты.",
-        "en": "6 successful tools, 9 main requests, 214,933 tokens over 251 s. False commit requirement and truncated evidence caused partial; the export overstated success. Core fixes and repeat test pending."
+        "ru": "6 инструментов успешно, 9 основных запросов, 214933 токена за 251 с. Ложное требование коммита и ограниченное evidence привели к partial; экспорт завысил успех. Core 886 уточняет commit и evidence с прежним бюджетом, оценку selected schemas; UI 484 согласует typed outcome. CI и живой повтор открыты.",
+        "en": "6 successful tools, 9 main requests, 214,933 tokens over 251 s. False commit requirement and truncated evidence caused partial; the export overstated success. Core 886 fixes commit and evidence within the prior budget, selected schema estimate; UI 484 aligns typed outcome. CI and live repeat pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
     },
@@ -24,8 +24,8 @@
         "en": "Single progress disclosure and transparent composer dock"
       },
       "summary": {
-        "ru": "Снимок живого теста Windows подтвердил двойной блок прогресса и остаточную тёмную область. Хронологическая строка действий владеет раскрытием этапов; внешняя область композера прозрачная. UI 482 не прошёл typecheck TS2339; устранён разный вывод типов двух веток ленты. CI UI 483 и визуальный повтор ожидаются.",
-        "en": "Live Windows test screenshot showed duplicate progress disclosures and the remaining dark dock. The chronological action row owns the execution detail; the outer composer dock is transparent. UI 482 typecheck failed with TS2339; unified the inferred timeline descriptor types. UI 483 CI and visual retest pending."
+        "ru": "Снимок живого теста Windows подтвердил двойной блок прогресса и остаточную тёмную область. Хронологическая строка действий владеет раскрытием этапов; внешняя область композера прозрачная. UI 482 не прошёл typecheck TS2339; устранён разный вывод типов двух веток ленты. UI 483 опубликован, CI зелёный, 1150 тестов прошли. Визуальный повтор открыт.",
+        "en": "Live Windows test screenshot showed duplicate progress disclosures and the remaining dark dock. The chronological action row owns the execution detail; the outer composer dock is transparent. UI 482 typecheck failed with TS2339; unified the inferred timeline descriptor types. UI 483 published with green CI, 1,150 tests passed. Visual retest pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },

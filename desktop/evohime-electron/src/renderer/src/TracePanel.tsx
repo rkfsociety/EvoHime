@@ -513,15 +513,71 @@ function formatShare(value: number): string {
   return `${Math.round(value)}%`
 }
 
+type TraceTaskState = 'accepted' | 'running' | 'finalized' | 'completed' | 'partial' | 'budget_exhausted' | 'failed' | 'stopped' | 'unknown'
+
+const terminalTraceStates: ReadonlySet<TraceTaskState> = new Set([
+  'completed', 'partial', 'budget_exhausted', 'failed', 'stopped', 'unknown'
+])
+
+function traceCompletedState(payload: Record<string, unknown> | null, previous?: TraceTaskState): TraceTaskState {
+  // Native completion uses terminal_status; the redacted runtime projection
+  // uses status. A legacy event without either field must not overwrite
+  // independently observed typed terminal information.
+  const value = payload?.terminal_status ?? payload?.status
+  if (value === 'partial' || value === 'budget_exhausted') return value
+  if (value === 'success' || value === 'completed') return 'completed'
+  if (value === undefined || value === null) {
+    return previous && terminalTraceStates.has(previous) ? previous : 'completed'
+  }
+  return 'unknown'
+}
+
+function collectTraceTaskStates(events: readonly CoreEvent[], conversation: readonly ConversationEventProjection[]): Map<string, TraceTaskState> {
+  const states = new Map<string, TraceTaskState>()
+  const terminal = (taskId: string, state: TraceTaskState): void => { states.set(taskId, state) }
+  const progressRank: Readonly<Record<'accepted' | 'running' | 'finalized', number>> = {
+    accepted: 0, running: 1, finalized: 2
+  }
+  const progress = (taskId: string, state: 'accepted' | 'running' | 'finalized'): void => {
+    const previous = states.get(taskId)
+    if (!previous || (previous === 'accepted' || previous === 'running' || previous === 'finalized') && progressRank[state] >= progressRank[previous]) {
+      states.set(taskId, state)
+    }
+  }
+
+  for (const event of [...events].sort((a, b) => a.sequenceId - b.sequenceId)) {
+    if (!event.taskId) continue
+    if (event.eventType === 'task.started') progress(event.taskId, 'running')
+    if (event.eventType === 'task.completed') {
+      const payload = parseTraceObject(formatTraceEventPayload(event.eventType, event.payload))
+      terminal(event.taskId, traceCompletedState(payload, states.get(event.taskId)))
+    }
+    if (event.eventType === 'task.failed') terminal(event.taskId, 'failed')
+    if (event.eventType === 'task.stopped') terminal(event.taskId, 'stopped')
+  }
+
+  // The conversation log contains the durable outcome. A finalized assistant
+  // message alone is not proof of success; the typed task event is authoritative.
+  for (const event of [...conversation].sort((a, b) => a.sequence - b.sequence)) {
+    if (!event.taskId) continue
+    if (event.kind === 'user_message_accepted') progress(event.taskId, 'accepted')
+    if (event.kind === 'task_started') progress(event.taskId, 'running')
+    if (event.kind === 'assistant_message_finalized') progress(event.taskId, 'finalized')
+    if (event.kind === 'task_completed') {
+      terminal(event.taskId, traceCompletedState(safeTracePayload(event.payload), states.get(event.taskId)))
+    }
+    if (event.kind === 'task_failed') terminal(event.taskId, 'failed')
+    if (event.kind === 'assistant_message_failed' && !terminalTraceStates.has(states.get(event.taskId) ?? 'accepted')) {
+      terminal(event.taskId, 'failed')
+    }
+    if (event.kind === 'task_stopped') terminal(event.taskId, 'stopped')
+  }
+  return states
+}
+
 /** Export the existing Core projections with a versioned header and redaction. */
 export function formatTraceJsonl(chatId: string | null, events: readonly CoreEvent[], conversation: readonly ConversationEventProjection[]): string {
-  const taskStates: Record<string, string> = {}
-  for (const event of conversation) {
-    if (!event.taskId) continue
-    if (event.kind === 'user_message_accepted') taskStates[event.taskId] = 'accepted'
-    if (event.kind === 'assistant_message_finalized') taskStates[event.taskId] = 'completed'
-    if (event.kind === 'assistant_message_failed') taskStates[event.taskId] = 'failed'
-  }
+  const taskStates = Object.fromEntries(collectTraceTaskStates(events, conversation))
   const lines: unknown[] = [{
     schema: 1, kind: 'export_summary', chatId,
     taskStates,
@@ -867,7 +923,7 @@ export function formatTrace(
     ''
   ]
 
-  appendTraceSummary(lines, events)
+  appendTraceSummary(lines, events, conversation)
 
   // The readable part of the trace: the Core-owned conversation log with the
   // prompt, assistant text, tool calls and tool output. Content is already
@@ -922,7 +978,7 @@ interface TraceToolSummary {
   readonly failed: number
 }
 
-function appendTraceSummary(lines: string[], events: readonly CoreEvent[]): void {
+function appendTraceSummary(lines: string[], events: readonly CoreEvent[], conversation: readonly ConversationEventProjection[]): void {
   const counts = new Map<string, number>()
   const tools = new Map<string, TraceToolSummary>()
   const routingStatuses = new Map<string, number>()
@@ -935,18 +991,18 @@ function appendTraceSummary(lines: string[], events: readonly CoreEvent[]): void
   let budgetExhausted = 0
   let failed = 0
   let stopped = 0
+  let unknown = 0
+  for (const state of collectTraceTaskStates(events, conversation).values()) {
+    if (state === 'completed') successful += 1
+    else if (state === 'partial') partial += 1
+    else if (state === 'budget_exhausted') budgetExhausted += 1
+    else if (state === 'failed') failed += 1
+    else if (state === 'stopped') stopped += 1
+    else if (state === 'finalized' || state === 'unknown') unknown += 1
+  }
 
   for (const event of events) {
     counts.set(event.eventType, (counts.get(event.eventType) ?? 0) + 1)
-    if (event.eventType === 'task.completed') {
-      const terminalStatus = safeTraceToken(parseTraceObject(formatTraceEventPayload(event.eventType, event.payload))?.terminal_status)
-      if (terminalStatus === 'partial') partial += 1
-      else if (terminalStatus === 'budget_exhausted') budgetExhausted += 1
-      else successful += 1
-    }
-    if (event.eventType === 'task.failed') failed += 1
-    if (event.eventType === 'task.stopped') stopped += 1
-
     const payload = parseTraceObject(formatTraceEventPayload(event.eventType, event.payload))
     const tool = safeTraceToken(payload?.tool_name) ?? 'unknown'
     if (event.eventType === 'tool.started' || event.eventType === 'tool.output' || event.eventType === 'tool.telemetry') {
@@ -1003,7 +1059,7 @@ function appendTraceSummary(lines: string[], events: readonly CoreEvent[]): void
 
   lines.push('summary:')
   lines.push(`- sequence_range=${firstSequence}..${lastSequence} unique=${uniqueSequences.size} contiguous=${contiguous ? 'yes' : 'no'}`)
-  lines.push(`- task_outcome=success:${successful} partial:${partial} budget_exhausted:${budgetExhausted} failed:${failed} stopped:${stopped}`)
+  lines.push(`- task_outcome=success:${successful} partial:${partial} budget_exhausted:${budgetExhausted} failed:${failed} stopped:${stopped} unknown:${unknown}`)
   lines.push('event_counts:')
   for (const [eventType, count] of [...counts.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     lines.push(`- ${eventType}=${count}`)
