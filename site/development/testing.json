@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows894-qwen35b-desktop-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000894 / UI 0.0.0494",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 407129,
+        "inputTokens": 398874,
+        "outputTokens": 8255,
+        "cachedTokens": 299517,
+        "durationSeconds": 361,
+        "modelRequests": 21,
+        "toolCalls": 16,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-windows-qwen35b-desktop-894-2026-12-23.md",
+      "note": {
+        "ru": "Issue #177: два ввода отправлены, четыре снимка подготовлены; два отказа наблюдения. Финальная проверка не видела кадр. Точное содержимое не подтверждено; кеш для 18/21 ответов.",
+        "en": "Issue #177: two text inputs dispatched, four screenshots prepared; two observation failures. Final reviewer lacked the image. Exact content unverified; cache reported for 18/21 responses."
+      }
+    },
+    {
       "id": "windows892-qwen35b-desktop-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows",
@@ -1443,10 +1470,10 @@
         "en": "Desktop control: stale window and premature no-progress termination"
       },
       "note": {
-        "ru": "Issue #176: Core 892 отказал снимку после активации без нового списка окон и завершил задачу на 8-м запросе. Core 893 разделяет свежесть и область доступа, засчитывает уникальные подтверждённые действия и требует ввода и последующего снимка того же окна. Повторный живой тест не выполнен.",
-        "en": "Issue #176: Core 892 rejected a snapshot after activation without a new window list and terminated on request 8. Core 893 distinguishes freshness from scope, credits distinct desktop evidence, and requires text dispatch and a subsequent snapshot of that window. Live retest pending."
+        "ru": "Issue #176: Core 892 отказал снимку после активации без нового списка окон и завершил задачу на 8-м запросе. Core 893 разделяет свежесть и область доступа, засчитывает уникальные подтверждённые действия и требует ввода и последующего снимка того же окна. Повторный живой тест не выполнен. Core 894: преждевременная остановка не воспроизвелась; #177 выявил отсутствие кадра у финальной проверки. Core 895 передаёт ограниченное визуальное доказательство, повтор требуется.",
+        "en": "Issue #176: Core 892 rejected a snapshot after activation without a new window list and terminated on request 8. Core 893 distinguishes freshness from scope, credits distinct desktop evidence, and requires text dispatch and a subsequent snapshot of that window. Live retest pending. Core 894 did not reproduce premature termination; #177 showed the delivery reviewer lacked the image. Core 895 passes bounded visual evidence; live replay required."
       },
-      "source": "docs/audit-windows-qwen35b-desktop-892-2026-12-23.md",
+      "source": "docs/audit-windows-qwen35b-desktop-894-2026-12-23.md",
       "history": [
         {
           "date": "2026-12-23",
