@@ -4,7 +4,7 @@
 //! provider route, model and traffic scope survive process restarts. Manual
 //! configuration stays authoritative and is never weakened here.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 
 const MAX_ROWS_PER_SCOPE: usize = 256;
 
@@ -54,6 +54,8 @@ pub struct LimitEstimate {
 
 /// Upserts one learned estimate. Older observations never overwrite newer
 /// values for the same key: writes are last-writer-wins by `updated_at_ms`.
+/// The freshness guard is part of the single SQLite write, not a read-to-write
+/// transaction upgrade. Invalid non-positive caps or confidence values are ignored.
 ///
 /// # Errors
 ///
@@ -62,27 +64,14 @@ pub fn save_estimate(
     connection: &Connection,
     estimate: &LimitEstimate,
 ) -> Result<bool, rusqlite::Error> {
-    if estimate.limit_value <= 0 {
+    if estimate.limit_value <= 0
+        || !estimate.confidence.is_finite()
+        || !(0.0..=1.0).contains(&estimate.confidence)
+        || estimate.updated_at_ms < 0
+    {
         return Ok(false);
     }
-    let tx = connection.unchecked_transaction()?;
-    let current: Option<i64> = tx
-        .query_row(
-            "SELECT updated_at_ms FROM model_rate_limit_estimates
-             WHERE provider_profile_id = ?1 AND model = ?2 AND traffic_scope = ?3 AND window_kind = ?4",
-            params![
-                estimate.provider_profile_id,
-                estimate.model,
-                estimate.traffic_scope,
-                estimate.window_kind
-            ],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?;
-    if current.is_some_and(|updated_at_ms| updated_at_ms > estimate.updated_at_ms) {
-        return Ok(false);
-    }
-    tx.execute(
+    let changed = connection.execute(
         "INSERT INTO model_rate_limit_estimates (
             provider_profile_id, model, traffic_scope, window_kind,
             limit_value, confidence, source, updated_at_ms
@@ -91,7 +80,8 @@ pub fn save_estimate(
             limit_value = excluded.limit_value,
             confidence = excluded.confidence,
             source = excluded.source,
-            updated_at_ms = excluded.updated_at_ms",
+            updated_at_ms = excluded.updated_at_ms
+        WHERE model_rate_limit_estimates.updated_at_ms <= excluded.updated_at_ms",
         params![
             estimate.provider_profile_id,
             estimate.model,
@@ -103,8 +93,7 @@ pub fn save_estimate(
             estimate.updated_at_ms
         ],
     )?;
-    tx.commit()?;
-    Ok(true)
+    Ok(changed != 0)
 }
 
 /// Loads all learned estimates for one provider route, model and scope.
@@ -123,6 +112,8 @@ pub fn load_estimates(
                 limit_value, confidence, source, updated_at_ms
          FROM model_rate_limit_estimates
          WHERE provider_profile_id = ?1 AND model = ?2 AND traffic_scope = ?3
+           AND limit_value > 0 AND confidence >= 0.0 AND confidence <= 1.0
+           AND updated_at_ms >= 0
          ORDER BY window_kind LIMIT ?4",
     )?;
     let rows = statement
@@ -210,5 +201,84 @@ mod tests {
         install_schema(&connection).expect("schema installs");
         assert!(!save_estimate(&connection, &estimate("rpm", 0, 100)).expect("zero handled"));
         assert!(!save_estimate(&connection, &estimate("rpm", -5, 100)).expect("negative handled"));
+    }
+
+    #[test]
+    fn confidence_and_observation_time_must_be_valid() {
+        let connection = Connection::open_in_memory().expect("sqlite opens");
+        install_schema(&connection).expect("schema installs");
+        for confidence in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
+            let mut row = estimate("rpm", 20, 100);
+            row.confidence = confidence;
+            assert!(!save_estimate(&connection, &row).expect("invalid confidence ignored"));
+        }
+        assert!(
+            !save_estimate(&connection, &estimate("rpm", 20, -1)).expect("invalid time ignored")
+        );
+        assert!(
+            load_estimates(&connection, "literouter", "glm-5.3-flash:free", "chat")
+                .expect("estimates load")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn legacy_invalid_rows_are_not_loaded_as_estimates() {
+        let connection = Connection::open_in_memory().expect("sqlite opens");
+        install_schema(&connection).expect("schema installs");
+        connection
+            .execute_batch(
+                "INSERT INTO model_rate_limit_estimates VALUES
+             ('literouter','glm-5.3-flash:free','chat','rpm',0,0.5,'observed',100),
+             ('literouter','glm-5.3-flash:free','chat','rph',20,2.0,'observed',100),
+             ('literouter','glm-5.3-flash:free','chat','rp4h',20,0.5,'observed',-1)",
+            )
+            .expect("legacy rows");
+        assert!(save_estimate(&connection, &estimate("rpd", 100, 100)).expect("valid observation"));
+        let loaded = load_estimates(&connection, "literouter", "glm-5.3-flash:free", "chat")
+            .expect("estimates load");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].window_kind, "rpd");
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM model_rate_limit_estimates",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .expect("retained rows"),
+            4
+        );
+    }
+
+    #[test]
+    fn concurrent_estimate_writers_keep_the_newest_observation() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("learned-limits.sqlite");
+        let db = Connection::open(&path).expect("open database");
+        db.pragma_update(None, "journal_mode", "WAL")
+            .expect("enable WAL");
+        install_schema(&db).expect("schema installs");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let workers: Vec<_> = (1..=4)
+            .map(|sequence| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let connection = Connection::open(path).expect("open worker");
+                    barrier.wait();
+                    save_estimate(&connection, &estimate("rpm", sequence * 10, sequence * 100))
+                        .expect("concurrent write");
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("worker finished");
+        }
+        let rows = load_estimates(&db, "literouter", "glm-5.3-flash:free", "chat")
+            .expect("load learned window");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].limit_value, 40);
+        assert_eq!(rows[0].updated_at_ms, 400);
     }
 }

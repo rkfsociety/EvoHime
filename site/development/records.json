@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "learned-limit-storage-atomicity-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Надёжное хранение оценки лимитов",
+        "en": "Reliable learned limit storage"
+      },
+      "summary": {
+        "ru": "Перед подключением автооценок к gateway устранён аналогичный риск конкурентного обновления SQLite. Устаревшие и некорректные наблюдения не заменяют свежие; проверка CI впереди. Фактические лимиты провайдера не изменены.",
+        "en": "Before wiring learned estimates into the gateway, the analogous concurrent SQLite update risk was removed. Stale and invalid observations cannot replace newer valid ones; CI verification pending. Provider admission limits are unchanged."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
+    },
+    {
       "id": "eva-ui481-android168-acceptance-2026-12-23",
       "kind": "analysis",
       "status": "partial",
