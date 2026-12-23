@@ -1018,7 +1018,7 @@ describe('task timeline', () => {
     await waitFor(() => expect(calls.at(-1)?.command).toBe('core.stopTask'))
   })
 
-  it('shows Eva's journal while retaining streamed reasoning in the chat', async () => {
+  it('shows the Eva journal while retaining streamed reasoning in the chat', async () => {
     const view = render(
       <TaskTimeline
         connection="connected"
