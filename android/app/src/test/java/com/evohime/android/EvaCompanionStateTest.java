@@ -4,6 +4,16 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class EvaCompanionStateTest {
+    @Test public void speechDistinguishesActiveAndImportantStateChanges(){
+        assertFalse(EvaCompanionState.IDLE.announces());
+        assertTrue(EvaCompanionState.THINKING.announces());
+        assertFalse(EvaCompanionState.THINKING.importantSpeech());
+        assertTrue(EvaCompanionState.HIVE.announces());
+        assertTrue(EvaCompanionState.WAITING.importantSpeech());
+        assertTrue(EvaCompanionState.SUCCESS.importantSpeech());
+        assertTrue(EvaCompanionState.ERROR.importantSpeech());
+        assertTrue(EvaCompanionState.OFFLINE.importantSpeech());
+    }
     @Test public void actualProgressSelectsPoseWithoutFakeSuccess(){
         assertEquals(EvaCompanionState.THINKING,EvaCompanionState.progress(EvaCompanionState.IDLE,"accepted",""));
         assertEquals(EvaCompanionState.HIVE,EvaCompanionState.progress(EvaCompanionState.THINKING,"tool_start","hive_delegate|read"));

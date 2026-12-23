@@ -16,6 +16,8 @@ enum EvaCompanionState {
             default:return current;
         }
     }
+    boolean announces(){return this!=IDLE;}
+    boolean importantSpeech(){return this==WAITING||this==SUCCESS||this==ERROR||this==OFFLINE;}
     String label(boolean en){
         switch(this){
             case THINKING:return en?"Thinking":"Обдумываю задачу";

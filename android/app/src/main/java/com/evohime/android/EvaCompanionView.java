@@ -74,6 +74,25 @@ final class EvaCompanionView extends View {
     private float intensity=.5f,lookX,lookY;
     private final long began=SystemClock.uptimeMillis();
     private PopupWindow bubble;
+    private TextView speechLabel;
+    private long lastSpeechAt=-1;
+    private final Runnable hideSpeech=()->{if(speechLabel!=null)speechLabel.setVisibility(GONE);};
+    private final Runnable showSpeech=()->{
+        if(speechLabel==null||!isAttachedToWindow()||!isShown()||getWindowVisibility()!=VISIBLE||!mood.announces())return;
+        long now=SystemClock.uptimeMillis();
+        if(!mood.importantSpeech()&&lastSpeechAt>=0&&now-lastSpeechAt<6000)return;
+        lastSpeechAt=now;
+        speechLabel.setText(getContentDescription());
+        speechLabel.setVisibility(VISIBLE);
+        postDelayed(hideSpeech,3200);
+    };
+    void setSpeechLabel(TextView label){cancelSpeech();speechLabel=label;if(label!=null)label.setVisibility(GONE);}
+    private void cancelSpeech(){if(showSpeech!=null)removeCallbacks(showSpeech);if(hideSpeech!=null)removeCallbacks(hideSpeech);if(speechLabel!=null)speechLabel.setVisibility(GONE);}
+    private void scheduleSpeech(){
+        cancelSpeech();
+        if(speechLabel!=null&&isAttachedToWindow()&&isShown()&&getWindowVisibility()==VISIBLE&&mood.announces())
+            postDelayed(showSpeech,mood.importantSpeech()?150:450);
+    }
     private boolean animationEnabled=true;
     private static final long IDLE_SLEEP_MS=45000;
     private long idleSince=SystemClock.uptimeMillis();
@@ -83,7 +102,7 @@ final class EvaCompanionView extends View {
     EvaCompanionView(Context context){super(context);setFocusable(true);setClickable(true);setCompanionState(EvaCompanionState.IDLE);}
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     void setCompanionState(EvaCompanionState state){
-        if(state==null)return;boolean changed=mood!=state;mood=state;if(changed)resetIdle();setContentDescription(state.label("en".equals(java.util.Locale.getDefault().getLanguage())));invalidate();
+        if(state==null)return;boolean changed=mood!=state;mood=state;if(changed)resetIdle();setContentDescription(state.label("en".equals(java.util.Locale.getDefault().getLanguage())));if(changed)scheduleSpeech();invalidate();
     }
     void configure(float strength,boolean enabled){
         intensity=Math.max(0,Math.min(1,strength));animationEnabled=enabled;if(!moves()){lookX=0;lookY=0;}invalidate();
@@ -157,8 +176,8 @@ final class EvaCompanionView extends View {
         final PopupWindow local=new PopupWindow(text,android.view.ViewGroup.LayoutParams.WRAP_CONTENT,android.view.ViewGroup.LayoutParams.WRAP_CONTENT,false);
         local.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);local.setOutsideTouchable(true);if(isAttachedToWindow()){bubble=local;local.showAsDropDown(this,0,-getHeight()-dp(36),Gravity.START);postDelayed(()->{if(bubble==local){local.dismiss();bubble=null;}},1800);}return true;
     }
-    @Override protected void onWindowVisibilityChanged(int visibility){super.onWindowVisibilityChanged(visibility);if(visibility==VISIBLE){resetIdle();invalidate();}else{removeCallbacks(idleRest);dismissBubble();}}
-    @Override protected void onVisibilityChanged(View changed,int visibility){super.onVisibilityChanged(changed,visibility);if(visibility==VISIBLE){resetIdle();invalidate();}else{removeCallbacks(idleRest);dismissBubble();}}
-    @Override protected void onDetachedFromWindow(){removeCallbacks(idleRest);dismissBubble();super.onDetachedFromWindow();}
+    @Override protected void onWindowVisibilityChanged(int visibility){super.onWindowVisibilityChanged(visibility);if(visibility==VISIBLE){resetIdle();invalidate();}else{removeCallbacks(idleRest);dismissBubble();cancelSpeech();}}
+    @Override protected void onVisibilityChanged(View changed,int visibility){super.onVisibilityChanged(changed,visibility);if(visibility==VISIBLE){resetIdle();invalidate();}else{removeCallbacks(idleRest);dismissBubble();cancelSpeech();}}
+    @Override protected void onDetachedFromWindow(){removeCallbacks(idleRest);dismissBubble();cancelSpeech();super.onDetachedFromWindow();}
     private void dismissBubble(){if(bubble!=null){bubble.dismiss();bubble=null;}}
 }

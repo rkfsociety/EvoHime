@@ -2,16 +2,30 @@
   "updated": "2026-12-23",
   "items": [
     {
-      "id": "core879-concurrent-sqlite-2026-12-23",
+      "id": "eva-full-body-companion-2026-12-23",
       "kind": "analysis",
       "status": "partial",
+      "title": {
+        "ru": "Живая Ева в полный рост",
+        "en": "Full-body live Eva companion"
+      },
+      "summary": {
+        "ru": "Оригинальный портрет подтверждён скриншотом. Следующий шаг — автоматические реплики, затем полнофигурная анимация с безопасными перемещениями внутри чата; отдельные художественные материалы ещё не готовы.",
+        "en": "The original portrait is confirmed by a screenshot. Next steps: automatic speech, then full-body animation with safe movement inside chat; dedicated character art is not yet available."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
+    },
+    {
+      "id": "core879-concurrent-sqlite-2026-12-23",
+      "kind": "analysis",
+      "status": "done",
       "title": {
         "ru": "Конкурентное открытие базы Core",
         "en": "Concurrent Core database opening"
       },
       "summary": {
-        "ru": "CI Core 879 выявил блокировку SQLite; исправлен переход миграции к записи, готовая схема проверяется чтением. Проверка исправления в CI Core 880 ещё не завершена.",
-        "en": "Core 879 CI exposed an SQLite lock; migration now obtains the writer slot first, and a current schema is checked read-only. Core 880 CI verification is pending."
+        "ru": "Core 880 и Android 166 опубликованы; 510 тестов storage, включая прежний сбой и две новые регрессии, прошли, CI зелёный.",
+        "en": "Core 880 and Android 166 published; all 510 storage tests passed, including the previous failure and two new regressions. CI is green."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
     },

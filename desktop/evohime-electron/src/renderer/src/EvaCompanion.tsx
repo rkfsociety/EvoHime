@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type CSSProperties } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import type { CoreEvent } from '@shared/api'
 import { useT } from './i18n'
 import evaPortrait from './assets/updater-eva-hero.jpg'
@@ -37,6 +37,15 @@ const moodLabel: Record<EvaMood,string> = {
   success:'Задача выполнена', error:'Произошла ошибка', offline:'Core недоступен'
 }
 
+/** Quiet, presentation-only speech from the current Core state. */
+export function evaSpeechPriority(mood: EvaMood): 'quiet' | 'activity' | 'important' {
+  switch (mood) {
+    case 'idle': case 'sleeping': return 'quiet'
+    case 'waiting': case 'success': case 'error': case 'offline': return 'important'
+    default: return 'activity'
+  }
+}
+
 interface Props {
   readonly mood: EvaMood
   /** Empty-chat portrait size; active conversations reserve a compact stage. */
@@ -51,6 +60,8 @@ export function EvaCompanion({mood:coreMood,appearance,prominent=false}: Props):
   const [portraitFailed,setPortraitFailed]=useState(false)
   const [pose,setPose]=useState({x:0,y:0})
   const [bubble,setBubble]=useState(false)
+  const [automaticBubble,setAutomaticBubble]=useState<EvaMood|null>(null)
+  const lastSpeech=useRef<number|null>(null)
   const [asleep,setAsleep]=useState(false)
   const [wakeRevision,setWakeRevision]=useState(0)
   const [visible,setVisible]=useState(()=>document.visibilityState!=='hidden')
@@ -66,16 +77,31 @@ export function EvaCompanion({mood:coreMood,appearance,prominent=false}: Props):
     const timeout=window.setTimeout(()=>setAsleep(true),45000)
     return ()=>window.clearTimeout(timeout)
   },[coreMood,visible,wakeRevision,appearance?.companionEnabled])
+  useEffect(()=>{
+    setAutomaticBubble(null)
+    const priority=evaSpeechPriority(coreMood)
+    if(!visible||appearance?.companionEnabled===false||priority==='quiet')return
+    let hide:number|undefined
+    const show=window.setTimeout(()=>{
+      const now=Date.now()
+      if(priority==='activity'&&lastSpeech.current!==null&&now-lastSpeech.current<6000)return
+      lastSpeech.current=now
+      setAutomaticBubble(coreMood)
+      hide=window.setTimeout(()=>setAutomaticBubble(null),3200)
+    },priority==='important'?150:450)
+    return ()=>{window.clearTimeout(show);if(hide!==undefined)window.clearTimeout(hide)}
+  },[coreMood,visible,appearance?.companionEnabled])
   const wake=()=>{if(coreMood==='idle'){setAsleep(false);setWakeRevision(value=>value+1)}}
   const enabled=appearance?.companionEnabled !== false
   const size=appearance?.companionSize ?? 72
   const intensity=Math.max(0,Math.min(1,(appearance?.companionIntensity ?? 50)/100))
   const motion=appearance?.reduceMotion !== true && intensity>0 && visible && mood!=='sleeping'
   if(!enabled)return null
+  const speechVisible=visible&&(bubble||automaticBubble===coreMood)
   const style={'--eva-size':`${size}px`,'--eva-motion':intensity,'--eva-look-x':`${motion?pose.x*intensity*3:0}px`,'--eva-look-y':`${motion?pose.y*intensity*2:0}px`} as CSSProperties
   const face=mood==='sleeping'?'M53 82 Q60 84 67 82':mood==='error'||mood==='offline'?'M51 85 Q60 81 69 85':mood==='speaking'?'M50 82 Q60 77 70 82 Q60 93 50 82Z':'M49 81 Q60 93 71 81'
   return <button type="button" className={`eva-companion eva-companion--${mood}${prominent?' eva-companion--prominent':''}${motion?'':' eva-companion--still'}`} style={style}
-    aria-label={t(moodLabel[mood])} title={t(moodLabel[mood])} aria-expanded={bubble}
+    aria-label={t(moodLabel[mood])} title={t(moodLabel[mood])} aria-expanded={speechVisible}
     onClick={()=>{wake();setBubble(value=>!value)}} onPointerEnter={wake} onFocus={wake}
     onPointerMove={event=>{if(!motion)return;const rect=event.currentTarget.getBoundingClientRect();setPose({x:Math.max(-1,Math.min(1,(event.clientX-rect.x)/Math.max(1,rect.width)*2-1)),y:Math.max(-1,Math.min(1,(event.clientY-rect.y)/Math.max(1,rect.height)*2-1))})}}
     onPointerLeave={()=>{setPose({x:0,y:0});setBubble(false)}} onBlur={()=>setBubble(false)}>
@@ -116,6 +142,6 @@ export function EvaCompanion({mood:coreMood,appearance,prominent=false}: Props):
       </g>
     </svg>}
     <span className="eva-companion__state-dot" aria-hidden="true"/>
-    {bubble?<span className="eva-companion__bubble">{t(moodLabel[mood])}</span>:null}
+    {speechVisible?<span className="eva-companion__bubble">{t(moodLabel[mood])}</span>:null}
   </button>
 }

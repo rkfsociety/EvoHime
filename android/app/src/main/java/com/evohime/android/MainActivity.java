@@ -1149,6 +1149,13 @@ public final class MainActivity extends Activity {
         companionStage=new LinearLayout(this);companionStage.setGravity(Gravity.START|Gravity.BOTTOM);
         companionStage.setVisibility(View.GONE);composerPanel.addView(companionStage,new LinearLayout.LayoutParams(-1,-2));
         evaCompanion=new EvaCompanionView(this);companionStage.addView(evaCompanion,new LinearLayout.LayoutParams(dp(48),dp(56)));
+        // A speech label in the existing reserved stage cannot occlude chat or input.
+        TextView companionSpeech=label("",12,MUTED);companionSpeech.setMaxLines(2);
+        companionSpeech.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        companionSpeech.setPadding(dp(8),dp(5),dp(8),dp(5));
+        LinearLayout.LayoutParams speechParams=new LinearLayout.LayoutParams(0,-2,1);
+        speechParams.gravity=Gravity.CENTER_VERTICAL;
+        companionStage.addView(companionSpeech,speechParams);evaCompanion.setSpeechLabel(companionSpeech);
         chatPane.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol||b-t!=ob-ot)applyCompanionSettings();});
         LinearLayout optionGroup=vertical();
         LinearLayout optionsSecond=new LinearLayout(this);optionsSecond.setGravity(Gravity.CENTER_VERTICAL);optionsSecond.setVisibility(View.GONE);

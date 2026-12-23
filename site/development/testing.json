@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core880-concurrent-sqlite-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "CI",
+      "version": "Core 0.0.000880 / Android 0.0.166",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/plans/208-1-core-adaptive-model-request-limits.md",
+      "note": {
+        "ru": "510 тестов storage прошли, включая исходный сбойный тест и обе новые регрессии. Core 880 и Android 166 опубликованы; CI и совместимость зелёные.",
+        "en": "510 storage tests passed, including the original failing test and both new regressions. Core 880 and Android 166 published; CI and compatibility passed."
+      }
+    },
+    {
       "id": "core879-concurrent-sqlite-2026-12-23",
       "date": "2026-12-23",
       "platform": "CI",
