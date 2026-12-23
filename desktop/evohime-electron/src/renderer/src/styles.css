@@ -13076,15 +13076,26 @@ body {
 .context-dynamics__segment { display:block; background:var(--cat-color,var(--accent)); width:100%; }
 /* Local portrait companion, deliberately separate from the lotus brand. */
 .composer { container: composer-stage / inline-size; }
-.composer__content { display:flex; align-items:flex-end; gap:14px; width:100%; max-width:calc(var(--chat-column-max) + 180px); margin:0 auto; }
-.composer__content > .composer__inner { flex:1 1 0; min-width:0; margin:0 auto; }
+.composer__content { display:flex; flex-direction:column; gap:6px; width:100%; max-width:var(--chat-column-max); margin:0 auto; }
+.composer__content > .composer__inner { width:100%; min-width:0; margin:0 auto; }
+.composer__eva-stage { display:grid; grid-template-columns:auto minmax(0, 1fr); align-items:end; column-gap:8px; width:100%; }
+.composer__eva-stage:empty { display:none; }
+.composer__eva-stage > .eva-companion { grid-column:1; grid-row:2; justify-self:start; }
+.activity:not(.activity--journal) > .activity__journal-content { display:contents; }
+.composer__eva-stage .activity--journal { display:contents; }
+.composer__eva-stage .activity--journal > .activity__summary { grid-column:2; grid-row:2; align-self:end; margin:0 0 6px; min-height:28px; padding:4px 9px; background:var(--bg-raised); border:1px solid var(--border); border-radius:12px; }
+.composer__eva-stage:not(:has(> .eva-companion)) .activity__summary { grid-column:1/-1; }
+.composer__eva-stage .activity__journal-content { grid-column:1/-1; grid-row:1; max-height:min(280px, 30vh); min-width:0; overflow:auto; background:var(--bg-raised); border:1px solid var(--border); border-radius:12px; padding:6px 8px; }
+.composer__eva-stage .activity__journal-content > .activity__calls { max-height:none; overflow:visible; }
+.composer__journal-current { grid-column:1/-1; grid-row:3; justify-self:start; }
+.message__journal-link, .composer__journal-current { color:var(--fg-muted); background:none; border:none; font-size:12px; cursor:pointer; padding:2px 6px; }
 .eva-companion { position:relative; flex:0 0 auto; align-self:flex-end; width:clamp(56px,calc(var(--eva-size,72px) * 1.15),94px); min-width:0; height:auto; aspect-ratio:6/7; padding:0; border:0; background:transparent; color:var(--fg); cursor:pointer; isolation:isolate; overflow:visible; margin:0; --eva-status:#8c9cae; }
 .eva-companion--prominent { width:clamp(112px,calc(var(--eva-size,72px) * 2.2),180px); }
 .eva-companion:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:12px; }
 /* A narrow chat column (including split panels) prioritizes editing over art. */
-@container composer-stage (max-width:620px) { .composer__content { display:block; } .composer__content > .eva-companion { display:none; } }
+@container composer-stage (max-width:620px) { .composer__eva-stage > .eva-companion { width:52px; } }
 @media(max-height:700px) { .eva-companion--prominent { width:min(var(--eva-size,72px),72px); } }
-@media(max-height:480px) { .composer__content > .eva-companion { display:none; } }
+@media(max-height:480px) { .composer__eva-stage > .eva-companion { width:40px; } .composer__eva-stage .activity__journal-content { max-height:22vh; } }
 /* Canonical 1040×760 JPEG, shown from x250..824/y90..760. Crop and
    feather are presentation-only: the packaged source image remains unchanged. */
 .eva-companion__portrait {

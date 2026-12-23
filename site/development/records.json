@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "companion-inline-journal-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Единый немодальный журнал у Евы",
+        "en": "Unified non-modal companion activity journal"
+      },
+      "summary": {
+        "ru": "Живой Android 177: облачко и чистый диалог приняты визуально, модальное окно отклонено. Android 179 раскрывает журнал над Евой; UI 490 переносит Еву над композером и показывает действия инструментов отдельно от рассуждений и ответов. Повтор на устройствах требуется.",
+        "en": "Live Android 177: speech bubble and clean transcript visually accepted, modal rejected. Android 179 expands journal above Eva; UI 490 moves Eva above the composer and separates tool actions from reasoning and answers. Device replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-175-2026-12-23.md"
+    },
+    {
       "id": "android175-glm-readonly-diagnostics-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Android 175: GitHub reads and runtime diagnostics"
       },
       "summary": {
-        "ru": "6 запросов, 84349 токенов за 68.98 с, 10/10 инструментов, AGENTS.md прочитан целиком. Runtime Core не доказан, версия прочитана из git. Android 177 отделяет маркер встроенной сборки от репозитория, сокращает явный read-only контекст и показывает действия в облачке Евы; повтор нужен. Android 178 дополнительно убирает дублирующие действия и техническую строку главного экрана.",
-        "en": "6 requests, 84,349 tokens in 68.98 s, 10/10 tools succeeded, complete AGENTS.md read. Runtime Core not proven; repository version read. Android 177 distinguishes embedded build marker, trims explicit read-only context and moves activity to Eva's speech bubble; live replay pending. Android 178 also removes duplicate actions and technical status from home."
+        "ru": "6 запросов, 84349 токенов за 68.98 с, 10/10 инструментов, AGENTS.md прочитан целиком. Runtime Core не доказан, версия прочитана из git. Android 177 отделяет маркер встроенной сборки от репозитория, сокращает явный read-only контекст и показывает действия в облачке Евы; повтор нужен. Android 178 дополнительно убирает дублирующие действия и техническую строку главного экрана. Android 178 опубликован, все CI зелёные.",
+        "en": "6 requests, 84,349 tokens in 68.98 s, 10/10 tools succeeded, complete AGENTS.md read. Runtime Core not proven; repository version read. Android 177 distinguishes embedded build marker, trims explicit read-only context and moves activity to Eva's speech bubble; live replay pending. Android 178 also removes duplicate actions and technical status from home. Android 178 published with green CI."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-175-2026-12-23.md"
     },

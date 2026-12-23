@@ -92,7 +92,9 @@ public final class MainActivity extends Activity {
     private LinearLayout companionStage;
     private TextView companionSpeech;
     private ChatActivityPanel activeJournal,lastJournal;
-    private EvaDialog journalDialog;
+    private ChatActivityPanel openJournal;
+    private LinearLayout journalBox;
+    private ScrollView journalScroll;
     private final java.util.HashMap<String,ChatActivityPanel> turnJournals=new java.util.HashMap<>();
     private final java.util.IdentityHashMap<TextView,ChatActivityPanel> messageJournals=new java.util.IdentityHashMap<>();
     private EvaCompanionState companionMood=EvaCompanionState.IDLE;
@@ -639,6 +641,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed(){
         if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}
         if(currentPage==0&&chatPane.getVisibility()!=View.VISIBLE&&homeSearch!=null&&homeSearch.getVisibility()==View.VISIBLE){closeHomeSearch();return;}
+        if(openJournal!=null){closeActivityJournal();return;}
         if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else if(EvaBackgroundService.hasWork())moveTaskToBack(true);else super.onBackPressed();
     }
     @Override protected void onSaveInstanceState(Bundle out){
@@ -1127,6 +1130,29 @@ public final class MainActivity extends Activity {
         cancelQueue=action("Отменить очередь");cancelQueue.setVisibility(View.GONE);
         queueActions.addView(cancelQueue,new LinearLayout.LayoutParams(0,-2,1));cancelQueue.setOnClickListener(v->confirmCancelQueue());chatPane.addView(queueStatusRow);
         LinearLayout composerPanel=vertical();
+        // Non-modal journal is a measured part of the composer, directly above Eva.
+        journalBox=vertical();journalBox.setPadding(dp(6),dp(2),dp(6),dp(4));
+        journalBox.setBackground(rounded(SURFACE,BORDER_SOFT,ROW_RADIUS));journalBox.setVisibility(View.GONE);
+        LinearLayout journalHeader=new LinearLayout(this);journalHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView journalTitle=label(companionText("Ход выполнения","Task activity"),13,TEXT);
+        journalTitle.setAccessibilityHeading(true);
+        journalHeader.addView(journalTitle,new LinearLayout.LayoutParams(0,-2,1));
+        Button closeJournal=iconAction("×",companionText("Свернуть журнал","Collapse activity"));
+        closeJournal.setOnClickListener(v->closeActivityJournal());
+        journalHeader.addView(closeJournal,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+        journalBox.addView(journalHeader,new LinearLayout.LayoutParams(-1,-2));
+        journalScroll=new ScrollView(this){
+            @Override protected void onMeasure(int widthSpec,int heightSpec){
+                float density=getResources().getDisplayMetrics().density;
+                int available=chatPane!=null&&chatPane.getHeight()>0?Math.round(chatPane.getHeight()/density):getResources().getConfiguration().screenHeightDp;
+                int cap=dp(ChatSurfacePresentation.journalMaxHeightDp(available));
+                int requested=View.MeasureSpec.getMode(heightSpec)==View.MeasureSpec.UNSPECIFIED?cap:Math.min(cap,View.MeasureSpec.getSize(heightSpec));
+                super.onMeasure(widthSpec,View.MeasureSpec.makeMeasureSpec(requested,View.MeasureSpec.AT_MOST));
+            }
+        };
+        journalScroll.setFillViewport(false);journalBox.addView(journalScroll,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout.LayoutParams journalParams=new LinearLayout.LayoutParams(-1,-2);journalParams.bottomMargin=dp(SMALL_SPACE);
+        composerPanel.addView(journalBox,journalParams);
         // Sibling above the input, never a competing child of the editable row.
         companionStage=new LinearLayout(this);companionStage.setGravity(Gravity.START|Gravity.BOTTOM);
         companionStage.setVisibility(View.GONE);composerPanel.addView(companionStage,new LinearLayout.LayoutParams(-1,-2));
@@ -1800,7 +1826,7 @@ public final class MainActivity extends Activity {
         if(githubDisconnect!=null)githubDisconnect.setEnabled(!value);
     }
     private void showHome(){
-        closeComposerMenu();
+        closeComposerMenu();closeActivityJournal();
         // The list is a separate surface; keep the current chat and FIFO alive.
         // Opening another chat remains blocked until its operations finish.
         if(chatPane.getVisibility()==View.VISIBLE){
@@ -1856,7 +1882,7 @@ public final class MainActivity extends Activity {
         if(working){
             boolean en="en".equals(java.util.Locale.getDefault().getLanguage());
             String action=en?companionMood.label(true):activeJournal.currentAction();
-            String text=action+"  ›";
+            String text=action+(openJournal==activeJournal?"  ▴":"  ›");
             if(!text.contentEquals(companionSpeech.getText()))companionSpeech.setText(text);
             companionSpeech.setContentDescription(companionText("Ход выполнения: ","Task activity: ")+action);
         }
@@ -1865,7 +1891,7 @@ public final class MainActivity extends Activity {
         if(companionStage.getVisibility()!=visibility)companionStage.setVisibility(visibility);
     }
     private void resetJournals(){
-        if(journalDialog!=null)journalDialog.dismiss();
+        closeActivityJournal();
         activeJournal=null;lastJournal=null;turnJournals.clear();messageJournals.clear();refreshJournalBubble();
     }
     private void rememberJournal(String turn,ChatActivityPanel panel){
@@ -1873,14 +1899,18 @@ public final class MainActivity extends Activity {
         lastJournal=panel;
     }
     private void showActivityJournal(ChatActivityPanel panel){
-        if(panel==null||journalDialog!=null||isFinishing()||isDestroyed()||panel.getParent()!=null)return;
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
-        scroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
-        EvaDialog dialog=new EvaDialogBuilder().setTitle(companionText("Ход выполнения","Task activity"))
-            .setView(scroll).setPickerBody().setPositiveButton(companionText("Закрыть","Close"),null).create();
-        journalDialog=dialog;
-        dialog.setOnDismissListener(d->{scroll.removeView(panel);if(journalDialog==dialog)journalDialog=null;});
-        dialog.show();
+        if(panel==null||journalBox==null||journalScroll==null||isFinishing()||isDestroyed()||currentPage!=0||chatPane.getVisibility()!=View.VISIBLE)return;
+        if(openJournal==panel){closeActivityJournal();return;}
+        closeActivityJournal();
+        if(panel.getParent()!=null)return;
+        openJournal=panel;journalScroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
+        journalBox.setVisibility(View.VISIBLE);journalScroll.scrollTo(0,0);refreshJournalBubble();
+    }
+    private void closeActivityJournal(){
+        openJournal=null;
+        if(journalScroll!=null)journalScroll.removeAllViews();
+        if(journalBox!=null)journalBox.setVisibility(View.GONE);
+        refreshJournalBubble();
     }
     private void buildCompanionSettings(LinearLayout parent){
         LinearLayout panel=section(parent,companionText("Живая Ева","Live Eva"),2);
@@ -2355,6 +2385,7 @@ public final class MainActivity extends Activity {
         if(githubReview)return;
         ChatSendQueue.Item item=sendQueue.begin();
         if(item==null){updateQueueUi();return;}
+        closeActivityJournal();
         companionPartial=false;setCompanionMood(item.chatId,EvaCompanionState.THINKING);
         if("/continue".equals(item.prompt)||item.persisted)EvaTaskNotice.clearChat(getApplicationContext(),item.chatId);
         failedActivity.remove(item);
@@ -3227,7 +3258,7 @@ public final class MainActivity extends Activity {
             homeScroll.scrollTo(0,0);
         }
     }
-    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==1||currentPage==2)ensureCore();
+    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){closeActivityJournal();rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==1||currentPage==2)ensureCore();
         if(currentPage==1)refreshHiveDashboard(true);
         if(currentPage==MobileNavigation.TASKS)refreshTasks();
     }

@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android178-home-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android CI",
+      "version": "0.0.178",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-android-175-2026-12-23.md",
+      "note": {
+        "ru": "Android APK 51359446294 native, сборка и выпуск прошли; Android 178 опубликован, блокирующие CI зелёные. Живой снимок главного экрана отдельно.",
+        "en": "Android APK 51359446294 native, build and publication passed; Android 178 published, blocking CI green. Live home screenshot separate."
+      }
+    },
+    {
+      "id": "android177-companion-journal-live-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android",
+      "version": "0.0.177",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-android-175-2026-12-23.md",
+      "note": {
+        "ru": "Четыре снимка подтверждают чистую переписку и работающее облачко. Пользователь принял внешний вид, но отверг отдельный затемняющий диалог. Android 179 переносит журнал в компактное раскрытие над Евой; визуальная проверка после выпуска.",
+        "en": "Four screenshots confirm clean transcript and functional speech bubble. User liked layout but rejected the separate dimming dialog. Android 179 moves journal to compact inline disclosure above Eva; visual replay after release."
+      }
+    },
+    {
       "id": "android175-home-visual-retest-2026-12-23",
       "date": "2026-12-23",
       "platform": "Android",

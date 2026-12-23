@@ -3,6 +3,8 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
+  'Журнал действий': 'Activity journal',
+  'К текущей задаче': 'Back to current task',
   'Уровни рассуждения': 'Reasoning levels',
   'Текст': 'Text',
   'Изображения на входе': 'Image input',

@@ -76,9 +76,16 @@ describe('responsive shell layout contract', () => {
   it('leaves the companion outside decorative composer paint', () => {
     expect(interfaceFinish).toMatch(/^\.composer \{[^}]*background: transparent;[^}]*\}/m)
     expect(interfaceFinish).toMatch(/\.composer__content \{[^}]*background: none;[^}]*box-shadow: none;/)
-    expect(interfaceFinish).toMatch(/\.composer__content:has\(> \.eva-companion\) > \.composer__inner \{[^}]*backdrop-filter: none;[^}]*box-shadow: inset/)
+    expect(interfaceFinish).toMatch(/\.composer__content:has\(\.eva-companion\) > \.composer__inner \{[^}]*backdrop-filter: none;[^}]*box-shadow: inset/)
     expect(interfaceFinish).toMatch(/\.eva-companion:active \{[^}]*background: transparent;[^}]*border: 0;[^}]*box-shadow: none;/)
     expect(stylesheet).toContain('.eva-companion:focus-visible { outline:2px solid var(--accent)')
+  })
+
+  it('stacks Eva above the entire composer and bounds the inline action journal', () => {
+    expect(stylesheet).toMatch(/\.composer__content \{[^}]*flex-direction:column;[^}]*max-width:var\(--chat-column-max\)/)
+    expect(stylesheet).toContain('.composer__content > .composer__inner { width:100%; min-width:0;')
+    expect(stylesheet).toMatch(/\.composer__eva-stage \.activity__journal-content \{[^}]*grid-row:1;[^}]*max-height:min\(280px, 30vh\);[^}]*overflow:auto;/)
+    expect(taskTimeline).toMatch(/className="composer__eva-stage"[\s\S]*?className="composer__inner"/)
   })
 
   it('provides functional new-chat and settings keyboard shortcuts', () => {

@@ -25,6 +25,9 @@ final class ChatSurfacePresentation {
     static boolean showCompanionStage(boolean inChat,boolean avatarVisible,boolean activityVisible){
         return inChat&&(avatarVisible||activityVisible);
     }
+    static int journalMaxHeightDp(int availableDp){
+        return Math.max(48,Math.min(240,availableDp/3));
+    }
     static int visibleActivityRows(boolean expanded){
         return expanded?3:1;
     }

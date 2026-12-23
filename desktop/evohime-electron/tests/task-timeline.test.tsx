@@ -932,7 +932,10 @@ describe('task timeline', () => {
     const started = { ...event('task.started', {}, persistedTaskId), sequenceId: 1 }
     view.rerender(<TaskTimeline {...props} events={[started]} />)
     await waitFor(() => expect(document.querySelectorAll('.message--user')).toHaveLength(1))
-    expect(document.querySelectorAll('.execution-details')).toHaveLength(1)
+    expect(document.querySelectorAll('.composer__eva-stage .activity__summary')).toHaveLength(1)
+    expect(document.querySelector('.chat__stream .execution-details')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Ход выполнения' }))
+    expect(document.querySelectorAll('.composer__eva-stage .execution-details')).toHaveLength(1)
     expect(screen.queryByRole('status', { name: 'Агент формирует ответ' })).toBeNull()
 
     view.rerender(<TaskTimeline {...props} events={[{ ...event('tool.started', { tool_name: 'read' }, persistedTaskId), sequenceId: 2 }, started]} />)
@@ -941,7 +944,7 @@ describe('task timeline', () => {
     expect(document.querySelector('.message--user .execution-details')).toBeNull()
   })
 
-  it('shows the unfinished tool directly in the chat and turns the composer into stop', async () => {
+  it('shows the unfinished tool beside Eva above the composer and preserves stop', async () => {
     const view = render(
       <TaskTimeline
         connection="connected"
@@ -974,7 +977,15 @@ describe('task timeline', () => {
     )
 
     expect(screen.queryByText('Модель работает')).toBeNull()
-    expect(screen.getByRole('button', { name: /1 действие · читаю файл/ })).toBeTruthy()
+    const summary = screen.getByRole('button', { name: /1 действие · читаю файл/ })
+    expect(summary.closest('.composer__eva-stage')).toBeTruthy()
+    const stage = document.querySelector('.composer__eva-stage')!
+    expect(stage.nextElementSibling?.classList.contains('composer__inner')).toBe(true)
+    expect(stage.querySelector('.eva-companion')).toBeTruthy()
+    expect(document.querySelector('.chat__stream .activity')).toBeNull()
+    await userEvent.click(summary)
+    expect(document.querySelector('.composer__eva-stage .activity__journal-content')).toBeTruthy()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(document.querySelector('.message--user .execution-details')).toBeNull()
     expect(screen.queryByText(/Выполняю:/)).toBeNull()
     expect(screen.queryByRole('status', { name: 'Агент формирует ответ' })).toBeNull()
@@ -1007,7 +1018,7 @@ describe('task timeline', () => {
     await waitFor(() => expect(calls.at(-1)?.command).toBe('core.stopTask'))
   })
 
-  it('shows an animated chat indicator while the agent is forming an answer', async () => {
+  it('shows Eva's journal while retaining streamed reasoning in the chat', async () => {
     const view = render(
       <TaskTimeline
         connection="connected"
@@ -1039,8 +1050,9 @@ describe('task timeline', () => {
       />
     )
 
-    expect(screen.getByRole('status', { name: 'Агент формирует ответ' })).toBeTruthy()
-    expect(screen.getByText('Проверяю результаты…')).toBeTruthy()
+    expect(screen.queryByRole('status', { name: 'Агент формирует ответ' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ход выполнения' }).closest('.composer__eva-stage')).toBeTruthy()
+    expect(screen.getByText('Проверяю результаты…').closest('.chat__stream')).toBeTruthy()
   })
 
   it('renders streamed output and terminal recovery state', async () => {
@@ -1161,15 +1173,15 @@ describe('task timeline', () => {
       if (entry.classList.contains('message--user')) return 'user'
       if (entry.classList.contains('message--activity')) return 'actions'
       return 'assistant'
-    })).toEqual(['user', 'assistant', 'actions', 'assistant', 'actions', 'assistant'])
-    const actionGroups = [...document.querySelectorAll('.message--activity .activity__summary')]
-    expect(actionGroups).toHaveLength(2)
-    expect(actionGroups.every((button) => button.getAttribute('aria-expanded') === 'false')).toBe(true)
-    // The existing chronological action row is the only disclosure.
-    expect(document.querySelector('.message--user .execution-details')).toBeNull()
+    })).toEqual(['user', 'assistant', 'assistant', 'assistant'])
+    const actionGroups = [...document.querySelectorAll('.composer__eva-stage .activity__summary')]
+    expect(actionGroups).toHaveLength(1)
+    expect(actionGroups[0]?.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('.chat__stream .activity')).toBeNull()
     expect(document.querySelector('.execution-details')).toBeNull()
-    await userEvent.click(actionGroups[1]!)
-    const execution = document.querySelector('.message--activity .execution-details--embedded')
+    await userEvent.click(actionGroups[0]!)
+    expect(document.querySelectorAll('.composer__eva-stage .activity__call')).toHaveLength(2)
+    const execution = document.querySelector('.composer__eva-stage .execution-details--embedded')
     expect(execution).toBeTruthy()
     expect(document.querySelectorAll('.execution-details')).toHaveLength(1)
     expect(execution?.textContent).not.toContain('содержимое файла')

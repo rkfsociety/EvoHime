@@ -50,11 +50,13 @@ interface Props {
   readonly mood: EvaMood
   /** Empty-chat portrait size; active conversations reserve a compact stage. */
   readonly prominent?: boolean
+  readonly journalOpen?: boolean
+  readonly onJournalToggle?: () => void
   readonly appearance?: Pick<ThemeStyle,'companionEnabled'|'companionSize'|'companionIntensity'|'reduceMotion'> | undefined
 }
 
 /** Local portrait using the canonical installer art; vector fallback keeps the original motion rig. */
-export function EvaCompanion({mood:coreMood,appearance,prominent=false}: Props): React.JSX.Element | null {
+export function EvaCompanion({mood:coreMood,appearance,prominent=false,journalOpen,onJournalToggle}: Props): React.JSX.Element | null {
   const t=useT()
   const id=useId()
   const [portraitFailed,setPortraitFailed]=useState(false)
@@ -97,12 +99,12 @@ export function EvaCompanion({mood:coreMood,appearance,prominent=false}: Props):
   const intensity=Math.max(0,Math.min(1,(appearance?.companionIntensity ?? 50)/100))
   const motion=appearance?.reduceMotion !== true && intensity>0 && visible && mood!=='sleeping'
   if(!enabled)return null
-  const speechVisible=visible&&(bubble||automaticBubble===coreMood)
+  const speechVisible=!onJournalToggle&&visible&&(bubble||automaticBubble===coreMood)
   const style={'--eva-size':`${size}px`,'--eva-motion':intensity,'--eva-look-x':`${motion?pose.x*intensity*3:0}px`,'--eva-look-y':`${motion?pose.y*intensity*2:0}px`} as CSSProperties
   const face=mood==='sleeping'?'M53 82 Q60 84 67 82':mood==='error'||mood==='offline'?'M51 85 Q60 81 69 85':mood==='speaking'?'M50 82 Q60 77 70 82 Q60 93 50 82Z':'M49 81 Q60 93 71 81'
   return <button type="button" className={`eva-companion eva-companion--${mood}${prominent?' eva-companion--prominent':''}${motion?'':' eva-companion--still'}`} style={style}
-    aria-label={t(moodLabel[mood])} title={t(moodLabel[mood])} aria-expanded={speechVisible}
-    onClick={()=>{wake();setBubble(value=>!value)}} onPointerEnter={wake} onFocus={wake}
+    aria-label={t(moodLabel[mood])} title={t(moodLabel[mood])} aria-expanded={journalOpen ?? speechVisible}
+    onClick={()=>{wake();if(onJournalToggle)onJournalToggle();else setBubble(value=>!value)}} onPointerEnter={wake} onFocus={wake}
     onPointerMove={event=>{if(!motion)return;const rect=event.currentTarget.getBoundingClientRect();setPose({x:Math.max(-1,Math.min(1,(event.clientX-rect.x)/Math.max(1,rect.width)*2-1)),y:Math.max(-1,Math.min(1,(event.clientY-rect.y)/Math.max(1,rect.height)*2-1))})}}
     onPointerLeave={()=>{setPose({x:0,y:0});setBubble(false)}} onBlur={()=>setBubble(false)}>
     {!portraitFailed ? <span className="eva-companion__portrait" aria-hidden="true"><img src={evaPortrait} alt="" draggable={false} onError={()=>setPortraitFailed(true)}/></span> : <svg viewBox="0 0 120 140" aria-hidden="true" focusable="false" className="eva-companion__art">

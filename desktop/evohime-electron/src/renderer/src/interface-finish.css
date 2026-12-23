@@ -666,12 +666,12 @@
   border: 0;
   box-shadow: none;
 }
-.composer__content:has(> .eva-companion) > .composer__inner {
+.composer__content:has(.eva-companion) > .composer__inner {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
 }
-.composer__content:has(> .eva-companion) > .composer__inner:focus-within {
+.composer__content:has(.eva-companion) > .composer__inner:focus-within {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%);
 }
 .eva-companion,

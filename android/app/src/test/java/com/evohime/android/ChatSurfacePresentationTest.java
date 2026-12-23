@@ -30,6 +30,12 @@ public class ChatSurfacePresentationTest {
         assertFalse(ChatSurfacePresentation.showCompanionStage(true,false,false));
         assertFalse(ChatSurfacePresentation.showCompanionStage(false,true,true));
     }
+    @Test public void inlineJournalKeepsSpaceForTranscriptAndComposer(){
+        assertEquals(240,ChatSurfacePresentation.journalMaxHeightDp(800));
+        assertEquals(120,ChatSurfacePresentation.journalMaxHeightDp(360));
+        assertEquals(60,ChatSurfacePresentation.journalMaxHeightDp(180));
+        assertEquals(48,ChatSurfacePresentation.journalMaxHeightDp(0));
+    }
     @Test public void activitySummaryKeepsUncertaintyAndExpandsHistory(){
         assertEquals(1,ChatSurfacePresentation.visibleActivityRows(false));
         assertEquals(3,ChatSurfacePresentation.visibleActivityRows(true));

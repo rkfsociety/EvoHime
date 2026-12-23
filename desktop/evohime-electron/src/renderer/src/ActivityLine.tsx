@@ -21,17 +21,23 @@ export interface ActivityLineProps {
   readonly active?: boolean
   /** Task-wide lifecycle details, shown inside this row instead of a second disclosure. */
   readonly executionDetails?: ReactNode
+  /** Composer journal keeps its summary beside Eva and expands above her. */
+  readonly journal?: boolean
+  readonly open?: boolean
+  readonly onOpenChange?: (open: boolean) => void
 }
 
-export function ActivityLine({ calls, running, active = false, executionDetails }: ActivityLineProps): React.JSX.Element {
-  const [open, setOpen] = useState(false)
+export function ActivityLine({ calls, running, active = false, executionDetails, journal = false, open: controlledOpen, onOpenChange }: ActivityLineProps): React.JSX.Element {
+  const [localOpen, setLocalOpen] = useState(false)
+  const open = controlledOpen ?? localOpen
+  const setOpen = onOpenChange ?? setLocalOpen
   const [expandedCalls, setExpandedCalls] = useState<ReadonlySet<number>>(() => new Set())
   const inProgress = running || active
   const hasImageGeneration = calls.some((call) => call.tool === 'image_generate')
 
   useEffect(() => {
     if (hasImageGeneration) setOpen(true)
-  }, [hasImageGeneration])
+  }, [hasImageGeneration, setOpen])
 
   function toggleCall(index: number): void {
     setExpandedCalls((prev) => {
@@ -46,18 +52,18 @@ export function ActivityLine({ calls, running, active = false, executionDetails 
   }
 
   return (
-    <div className={`activity${inProgress ? ' activity--running' : ''}`}>
+    <div className={`activity${inProgress ? ' activity--running' : ''}${journal ? ' activity--journal' : ''}`}>
       <button
         type="button"
         className="activity__summary"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpen(!open)}
         aria-expanded={open}
       >
         <span className="activity__icon" aria-hidden="true">
           <UiIcon name={inProgress ? 'loader' : 'check'} size={14} />
         </span>
         <span className="activity__label">
-          {translate(summarize(calls))}
+          {translate(calls.length === 0 ? 'Ход выполнения' : summarize(calls))}
         </span>
         <span className="activity__chevron" aria-hidden="true">
           <UiIcon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
@@ -65,7 +71,7 @@ export function ActivityLine({ calls, running, active = false, executionDetails 
       </button>
 
       {open ? (
-        <>
+        <div className="activity__journal-content">
           <ol className="activity__calls" aria-label={translate("Шаги работы модели")}>
             {calls.map((call, index) => {
               const isExpanded = expandedCalls.has(index) || call.tool === 'image_generate'
@@ -100,7 +106,7 @@ export function ActivityLine({ calls, running, active = false, executionDetails 
             })}
           </ol>
           {executionDetails}
-        </>
+        </div>
       ) : null}
     </div>
   )

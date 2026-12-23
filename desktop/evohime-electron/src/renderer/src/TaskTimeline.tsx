@@ -66,14 +66,13 @@ interface ComposerAttachment {
 }
 
 type TimelineItemDescriptor =
-  | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null; readonly transcriptTools: readonly string[]; readonly hasTranscriptEntries: boolean }
+  | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null; readonly hasJournal: boolean }
   | {
       readonly key: string
       readonly kind: 'transcript'
       readonly entry: ReturnType<typeof buildTranscript>['entries'][number]
       readonly keySuffix: string
-      readonly activeActivity: boolean
-      readonly execution?: { readonly taskId: string; readonly transcriptTools: readonly string[] }
+
     }
 
 interface TaskEventIndexCache {
@@ -800,57 +799,43 @@ export function TaskTimeline({
   }, [api, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace])
 
   const running = activeTaskId !== null && (startingTaskId === activeTaskId || !finished)
-  const latestTurn = conversation.at(-1)
-  const hasStartupDetails = latestTurn !== undefined && latestTurn.transcript.entries.length === 0
-    && (taskEventsByTask.get(latestTurn.message.taskId)?.length ?? 0) > 0
+  // Journal is a view of the existing scoped transcript, not a second event stream.
+  const journalScope = JSON.stringify([workspace, chatId, activeTaskId])
+  const [journalSelection, setJournalSelection] = useState<{ scope: string; taskId: string; open: boolean } | null>(null)
+  const defaultJournalTaskId = running ? activeTaskId : conversation.at(-1)?.message.taskId ?? activeTaskId ?? taskEvents[0]?.taskId ?? null
+  const selectedJournalTaskId = journalSelection?.scope === journalScope && conversation.some(turn => turn.message.taskId === journalSelection.taskId)
+    ? journalSelection.taskId : defaultJournalTaskId
+  const journalEntries = conversation.find(turn => turn.message.taskId === selectedJournalTaskId)?.transcript.entries
+    ?? (selectedJournalTaskId === activeTaskId || conversation.length === 0 ? entries : [])
+  const journalCalls = journalEntries.flatMap(entry => entry.kind === 'activity' ? entry.calls : [])
+  const journalEvents = selectedJournalTaskId === null ? [] : taskEventsByTask.get(selectedJournalTaskId) ?? []
+  const journalRunning = running && selectedJournalTaskId === activeTaskId
+  const hasJournal = selectedJournalTaskId !== null && (journalCalls.length > 0 || journalEvents.length > 0 || journalRunning)
+  const journalOpen = journalSelection?.scope === journalScope && journalSelection.taskId === selectedJournalTaskId && journalSelection.open
+  const setJournalOpen = useCallback((open: boolean) => {
+    if (selectedJournalTaskId !== null) setJournalSelection({ scope: journalScope, taskId: selectedJournalTaskId, open })
+  }, [journalScope, selectedJournalTaskId])
 
   const timelineItems = useMemo<TimelineItemDescriptor[]>(() => {
     if (conversation.length > 0) {
-      return conversation.flatMap(({ message, transcript, delivery }, messageIndex): TimelineItemDescriptor[] => {
+      return conversation.flatMap(({ message, transcript, delivery }): TimelineItemDescriptor[] => {
         const messageId = `user-${message.taskId}-${message.atMs}`
-        const isLastConversationTurn = messageIndex === conversation.length - 1
-        const transcriptTools = transcript.entries.flatMap(entry => entry.kind === 'activity' ? entry.calls.map(call => call.tool) : [])
-        const lastActivityIndex = transcript.entries.findLastIndex(entry => entry.kind === 'activity')
         return [
-          { key: messageId, kind: 'user', message, delivery, transcriptTools, hasTranscriptEntries: transcript.entries.length > 0 },
-          ...transcript.entries.map((entry, index) => {
+          { key: messageId, kind: 'user', message, delivery, hasJournal: transcript.entries.some(entry => entry.kind === 'activity') || (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 },
+          ...transcript.entries.flatMap((entry, index) => {
+            if (entry.kind === 'activity') return []
             const keySuffix = `${message.taskId}-${index}`
-            const activeActivity =
-              entry.kind === 'activity'
-              && isLastConversationTurn
-              && index === transcript.entries.length - 1
-              && !transcript.finished
-              && running
-              && !visibleApproval
-            return {
-              key: `${entry.kind}-${entry.id}-${keySuffix}`,
-              kind: 'transcript' as const,
-              entry,
-              keySuffix,
-              activeActivity,
-              ...(index === lastActivityIndex ? { execution: { taskId: message.taskId, transcriptTools } } : {})
-            }
+            return [{ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript' as const, entry, keySuffix }]
           })
         ]
       })
     }
-    return entries.map((entry, index) => {
+    return entries.flatMap((entry, index) => {
+      if (entry.kind === 'activity') return []
       const keySuffix = String(index)
-      const activeActivity =
-        entry.kind === 'activity'
-        && index === entries.length - 1
-        && !finished
-        && running
-        && !visibleApproval
-      return {
-        key: `${entry.kind}-${entry.id}-${keySuffix}`,
-        kind: 'transcript' as const,
-        entry,
-        keySuffix,
-        activeActivity
-      }
+      return [{ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript' as const, entry, keySuffix }]
     })
-  }, [conversation, entries, finished, running, visibleApproval, taskEventsByTask])
+  }, [conversation, entries, taskEventsByTask])
 
   const timelineItemKeys = useMemo(
     () => timelineItems.map((item) => item.key),
@@ -862,18 +847,12 @@ export function TaskTimeline({
   const renderedTimelineItems = useMemo(
     () => renderedTimelineDescriptors.map((item) => {
       if (item.kind === 'transcript') {
-        const executionEvents = item.execution ? taskEventsByTask.get(item.execution.taskId) ?? [] : []
-        const executionDetails = item.execution && executionEvents.length > 0
-          ? <AgentExecutionDetails events={executionEvents} transcriptTools={item.execution.transcriptTools} embedded />
-          : undefined
         return renderTranscriptEntry(
           item.entry,
           item.keySuffix,
           entryTimes,
           copiedMessageId,
-          setCopiedMessageId,
-          item.activeActivity,
-          executionDetails
+          setCopiedMessageId
         )
       }
       const messageId = item.key
@@ -894,8 +873,11 @@ export function TaskTimeline({
               ) : null}
             </small>
           ) : null}
-          {!item.hasTranscriptEntries && (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 ? (
-            <AgentExecutionDetails events={taskEventsByTask.get(message.taskId) ?? []} transcriptTools={item.transcriptTools} />
+          {item.hasJournal && message.taskId !== defaultJournalTaskId ? (
+            <button type="button" className="message__journal-link"
+              onClick={() => setJournalSelection({ scope: journalScope, taskId: message.taskId, open: true })}>
+              {translate('Журнал действий')}
+            </button>
           ) : null}
           <MessageActions
             id={messageId}
@@ -907,7 +889,7 @@ export function TaskTimeline({
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, retryMessage, sentAttachments, sentPrompt, taskEventsByTask]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
@@ -1257,16 +1239,6 @@ export function TaskTimeline({
                 <li className="chat__window-spacer" aria-hidden="true" style={{ height: `${(timelineItems.length - renderedTimelineStart - renderedTimelineItems.length) * TIMELINE_ITEM_HEIGHT_ESTIMATE_PX}px` }} />
               ) : null)}
 
-              {conversation.length > 0 && running && !visibleApproval && !hasStartupDetails && latestTurn?.transcript.entries.at(-1)?.kind !== 'activity' ? (
-                <li className="message message--working" role="status" aria-label={translate("Агент формирует ответ")}>
-                  <span className="working-indicator" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
-                </li>
-              ) : null}
-
               {visibleApproval ? (
                 <li className="approval task-timeline__approval" role="alert">
                   <strong>{translate("Нужно разрешение:")} {translate(visibleApproval.toolName)}</strong>
@@ -1304,7 +1276,22 @@ export function TaskTimeline({
           }}
         />
         <div className="composer__content">
-          <EvaCompanion prominent={empty} appearance={companionAppearance} mood={evaMood(connected, running, chatId !== null && chat?.id === chatId && activeTaskId && chat.taskIds.includes(activeTaskId) ? activeTaskId : null, events, Boolean(visibleApproval))}/>
+          <div className="composer__eva-stage">
+            <EvaCompanion prominent={empty} appearance={companionAppearance}
+              mood={evaMood(connected, running, activeTaskId, taskEvents, Boolean(visibleApproval))}
+              {...(hasJournal ? { journalOpen, onJournalToggle: () => setJournalOpen(!journalOpen) } : {})} />
+            {hasJournal ? (
+              <ActivityLine key={selectedJournalTaskId} calls={journalCalls} running={journalRunning && journalCalls.some(call => call.running)}
+                active={journalRunning && !visibleApproval} journal={true} open={journalOpen} onOpenChange={setJournalOpen}
+                executionDetails={journalEvents.length > 0 ? <AgentExecutionDetails events={journalEvents}
+                  transcriptTools={journalCalls.map(call => call.tool)} embedded /> : undefined} />
+            ) : null}
+            {hasJournal && selectedJournalTaskId !== defaultJournalTaskId ? (
+              <button type="button" className="composer__journal-current" onClick={() => setJournalSelection(null)}>
+                {translate('К текущей задаче')}
+              </button>
+            ) : null}
+          </div>
           <div className="composer__inner">
           <div className="composer__box">
             <div className="composer__prompt-row">
@@ -1603,10 +1590,8 @@ function renderTranscriptEntry(
   keySuffix: string,
   entryTimes: React.MutableRefObject<Map<string, number>>,
   copiedMessageId: string | null,
-  onCopy: (id: string) => void,
-  activeActivity = false,
-  executionDetails?: React.ReactNode
-): React.JSX.Element {
+  onCopy: (id: string) => void
+): React.JSX.Element | null {
   if (entry.kind === 'approval') {
     return (
       <li key={`${entry.kind}-${entry.id}-${keySuffix}`} className="message message--note" data-testid="approval-history-entry">
@@ -1615,13 +1600,7 @@ function renderTranscriptEntry(
       </li>
     )
   }
-  if (entry.kind === 'activity') {
-    return (
-      <li key={`${entry.kind}-${entry.id}-${keySuffix}`} className="message message--activity">
-        <ActivityLine calls={entry.calls} running={entry.running} active={activeActivity} executionDetails={executionDetails} />
-      </li>
-    )
-  }
+  if (entry.kind === 'activity') return null
   if (entry.kind === 'stopped') {
     return (
       <li key={`${entry.kind}-${entry.id}-${keySuffix}`} className="message message--note">
