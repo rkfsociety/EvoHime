@@ -14,6 +14,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Бесплатные · 4 часа': 'Free · 4 hours',
   'Запросы': 'Requests',
   'Токены': 'Tokens',
+  'Расход по доступным ответам модели': 'Usage from available model responses',
   'Статистика по дням и моделям': 'Usage by day and model',
   'Статистика недоступна': 'Usage unavailable',
   'Не удалось получить данные': 'Unable to fetch account data',

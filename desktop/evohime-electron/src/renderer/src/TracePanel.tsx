@@ -1,15 +1,15 @@
 import { UiIcon } from './UiIcon'
 import { formatNumber, translate, useAppLocale } from './i18n'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
-import type { ChatRecord, ConversationEventLogPage, ConversationEventProjection, CoreEvent, ShellDiagnostic, ShellState } from '@shared/api'
+import type { ConversationEventProjection, CoreEvent, ShellDiagnostic, ShellState } from '@shared/api'
 import type { UpdateStatus } from '@shared/update'
 
 import { useShellApi } from './shell-api'
 import { filterEventsForChat } from './trace-filter'
+import { useContextTelemetry, type ContextTelemetry } from './context-telemetry'
 import {
   CONTEXT_CATEGORY_ORDER,
-  buildContextAnalytics,
   categoryLabelKey,
   formatCachePercent,
   formatCompactTokens,
@@ -19,11 +19,6 @@ import {
 } from './context-analytics'
 
 export { filterEventsForChat } from './trace-filter'
-
-/** Page size accepted by Core's bounded conversation history read. */
-const CONVERSATION_PAGE_LIMIT = 200
-/** Safety bound so one trace export cannot walk an unbounded history. */
-const CONVERSATION_MAX_EVENTS = 5_000
 
 export interface TraceDiagnostics {
   readonly errorCode: string
@@ -39,6 +34,7 @@ interface Props {
   /** Reloads the persisted task ids after a prompt or task changes the chat. */
   readonly chatRevision?: number
   readonly selectedModel?: string | null
+  readonly telemetry?: ContextTelemetry
   readonly events: readonly CoreEvent[]
   readonly shellDiagnostics?: readonly ShellDiagnostic[]
   readonly state: ShellState | null
@@ -47,74 +43,15 @@ interface Props {
   readonly onClose: () => void
 }
 
-export function TracePanel({ chatId, chatRevision = 0, selectedModel, events, shellDiagnostics = [], state, update = null, workspace, onClose }: Props): React.JSX.Element {
+export function TracePanel({ chatId, chatRevision = 0, selectedModel, telemetry, events, shellDiagnostics = [], state, update = null, workspace, onClose }: Props): React.JSX.Element {
   const api = useShellApi()
   const locale = useAppLocale()
-  const [chat, setChat] = useState<ChatRecord | null>(null)
   const [saveStatus, setSaveStatus] = useState<string | null>(null)
   const [rawOpen, setRawOpen] = useState(false)
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null)
-  const [storedConversationEvents, setConversationEvents] = useState<readonly ConversationEventProjection[]>([])
-  const conversationEvents = useMemo(() => storedConversationEvents.filter(event => chatId !== null && event.conversationId === chatId), [storedConversationEvents, chatId])
-  const requestedHistory = useRef<Set<number>>(new Set())
-  const scopedChat = chat?.id === chatId ? chat : null
+  const fallbackTelemetry = useContextTelemetry({chatId, chatRevision, selectedModel, events, enabled: telemetry === undefined})
+  const { scopedChat, conversationEvents, analytics } = telemetry ?? fallbackTelemetry
   const traceEvents = filterEventsForChat(events, scopedChat)
-
-  useEffect(() => {
-    if (!api || chatId === null) {
-      setChat(null)
-      return
-    }
-    let active = true
-    void api.invoke('chat.open', { chatId }).then((outcome) => {
-      if (active && outcome.ok && outcome.value?.id === chatId) setChat(outcome.value)
-    })
-    return () => {
-      active = false
-    }
-  }, [api, chatId, chatRevision])
-
-  // The redacted Core telemetry stream cannot explain a run, so the export is
-  // built from the Core-owned conversation log — the same renderer payloads the
-  // chat already shows: prompt, assistant text, tool calls with arguments and
-  // tool output. Pages arrive asynchronously over the event stream, so history
-  // is requested once here and paged backwards as older pages land.
-  useEffect(() => {
-    requestedHistory.current = new Set()
-    if (!api || chatId === null) return
-    requestedHistory.current.add(0)
-    void api.invoke('core.getConversationEvents', { conversationId: chatId, limit: CONVERSATION_PAGE_LIMIT })
-  }, [api, chatId, chatRevision])
-
-  useEffect(() => {
-    if (chatId === null) return
-    const pages: ConversationEventLogPage[] = []
-    for (const event of events) {
-      const page = event.conversationEventLog
-      if (page && page.conversationId === chatId && page.errorCode === '') pages.push(page)
-    }
-    if (pages.length === 0) return
-    setConversationEvents((previous) => {
-      const current = previous.filter(item => item.conversationId === chatId)
-      const bySequence = new Map(current.map((item) => [item.sequence, item]))
-      for (const page of pages) {
-        for (const item of page.events) {
-          if (item.conversationId === chatId && !bySequence.has(item.sequence)) bySequence.set(item.sequence, item)
-        }
-      }
-      if (previous.length === current.length && bySequence.size === current.length) return previous
-      return [...bySequence.values()]
-        .sort((left, right) => left.sequence - right.sequence)
-        .slice(-CONVERSATION_MAX_EVENTS)
-    })
-    if (!api) return
-    for (const page of pages) {
-      if (page.hasOlder && page.oldestSequence > 1 && !requestedHistory.current.has(page.oldestSequence)) {
-        requestedHistory.current.add(page.oldestSequence)
-        void api.invoke('core.getConversationEvents', { conversationId: chatId, beforeSequence: page.oldestSequence, limit: CONVERSATION_PAGE_LIMIT })
-      }
-    }
-  }, [api, events, chatId])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -124,15 +61,6 @@ export function TracePanel({ chatId, chatRevision = 0, selectedModel, events, sh
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onClose])
 
-  const analytics = useMemo(
-    () =>
-      buildContextAnalytics({
-        events,
-        conversationEvents,
-        taskIds: scopedChat?.taskIds ?? [], chatId, selectedModel
-      }),
-    [events, conversationEvents, chatId, scopedChat?.taskIds, selectedModel]
-  )
   const snapshot = analytics.latest
 
   const save = async () => {

@@ -18,6 +18,7 @@ import { ProjectSidebar } from './ProjectSidebar'
 import { TaskTimeline } from './TaskTimeline'
 import { ActivityIndicator } from './ActivityObservationPanel'
 import { ContextIndicator } from './ContextIndicator'
+import { useContextTelemetry } from './context-telemetry'
 import type { SettingsTab } from './SettingsModal'
 import { RecoveryBanner } from './RecoveryBanner'
 import { ProviderStateProvider, useProviderState } from './provider-state'
@@ -280,6 +281,8 @@ function AppContent(): React.JSX.Element {
 
   const pendingApprovals = useMemo(() => countPendingApprovals(events, resolvedApprovalIds), [events, resolvedApprovalIds])
 
+  const contextTelemetry = useContextTelemetry({ chatId: view === 'chat' ? chatId : null, chatRevision, selectedModel: view === 'chat' ? contextModel : null, events, loadOlder: traceOpen || summaryVisible || workbenchVisible })
+
   if (apiMissing) {
     return (
       <main className="shell shell--recovery">
@@ -469,6 +472,7 @@ function AppContent(): React.JSX.Element {
             selectedModel={view === 'chat' ? contextModel : null}
             chatRevision={chatRevision}
             events={events}
+            telemetry={contextTelemetry}
             open={traceOpen}
             onToggle={() => setAuxPanel(current => current === 'context' ? null : 'context')}
           />
@@ -522,6 +526,7 @@ function AppContent(): React.JSX.Element {
                             connection={connection}
                             chatId={chatId}
                             chatRevision={chatRevision}
+                            telemetry={contextTelemetry}
                             events={events}
                             workspace={workspace}
                             onClose={() => {
@@ -536,6 +541,7 @@ function AppContent(): React.JSX.Element {
                       <WorkbenchPanel
                         connection={connection}
                         chatId={chatId}
+                        telemetry={contextTelemetry}
                         workspace={workspace}
                         events={events}
                         onClose={() => setAuxPanel(null)}
@@ -575,6 +581,7 @@ function AppContent(): React.JSX.Element {
                 chatId={view === 'chat' ? chatId : null}
                 selectedModel={view === 'chat' ? contextModel : null}
                 chatRevision={chatRevision}
+                telemetry={contextTelemetry}
                 events={events}
                 shellDiagnostics={shellDiagnostics}
                 state={state}

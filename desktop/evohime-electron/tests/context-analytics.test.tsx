@@ -173,6 +173,31 @@ describe('context analytics', () => {
     expect(analytics.history.map(row=>row.tokens)).toEqual([100,200])
   })
 
+  it('distinguishes known zero from missing usage and selects one source per task', () => {
+    const estimate = runtimeEvent(1, 'model.context', {model:'glm', iteration:0, estimated_tokens:100, context_limit_tokens:1000})
+    const unknown = buildContextAnalytics({events:[estimate], taskIds:['task-1']})
+    expect(unknown.reportedInputTokens).toBeNull()
+    expect(unknown.reportedOutputTokens).toBeNull()
+    const analytics = buildContextAnalytics({
+      chatId:'chat-1', taskIds:['task-1','task-2'], selectedModel:'glm',
+      conversationEvents:[
+        conversationEvent(1,'usage_snapshot',{model:'glm',iteration:0,estimated_tokens:100}),
+        conversationEvent(2,'model_trace',{model:'glm',phase:'response',iteration:0,input_tokens:80,output_tokens:0})
+      ],
+      events:[
+        runtimeEvent(4,'model.trace',{model:'glm',phase:'response',iteration:0,input_tokens:60},'task-2'),
+        runtimeEvent(3,'model.context',{model:'glm',iteration:0,estimated_tokens:90,context_limit_tokens:1000},'task-2'),
+        runtimeEvent(2,'model.trace',{model:'glm',phase:'response',iteration:0,input_tokens:80,output_tokens:0}),
+        estimate,
+        runtimeEvent(5,'model.trace',{model:'glm',phase:'response',iteration:0,input_tokens:999,output_tokens:999},'foreign')
+      ]
+    })
+    expect(analytics.reportedInputTokens).toBe(140)
+    expect(analytics.reportedOutputTokens).toBe(0)
+    expect(analytics.latest?.usedTokens).toBe(60)
+    expect(analytics.latest?.percent).toBe(6)
+  })
+
   it('uses runtime events and includes Hive child agents in the totals', () => {
     const analytics = buildContextAnalytics({
       events: [

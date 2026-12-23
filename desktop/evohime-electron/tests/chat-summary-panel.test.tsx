@@ -115,6 +115,24 @@ describe('chat summary', () => {
     expect(summary.activeShellCount).toBe(0)
   })
 
+  it('uses provider input for context and accumulated observed usage, ignoring unrelated tasks', async () => {
+    const events = [
+      makeEvent(5, 'model.trace', 'foreign', { phase:'response', model:'glm', iteration:0, input_tokens:999, output_tokens:999 }),
+      makeEvent(4, 'model.trace', 'task-1', { phase:'response', model:'glm', iteration:0, input_tokens:6_000, output_tokens:0 }),
+      makeEvent(3, 'model.context', 'task-1', { model:'glm', iteration:0, estimated_tokens:9_000, context_limit_tokens:100_000 }),
+      makeEvent(1, 'task.started', 'task-1', { model:'glm' })
+    ]
+    const props = { connection:'connected' as const, chatId:'chat-1', workspace:'D:/github/EvoHime', onClose:vi.fn() }
+    const view = render(<ChatSummaryPanel {...props} events={events} />)
+    await waitFor(() => expect(screen.getByText('6%')).toBeTruthy())
+    expect(screen.queryByText('9%')).toBeNull()
+    expect(screen.getByText(/6[\s\u00a0\u202f]?000 ↓ · 0 ↑/)).toBeTruthy()
+    expect(screen.queryByText(/999/)).toBeNull()
+    view.rerender(<ChatSummaryPanel {...props} events={[events[2]!, events[3]!]} />)
+    expect(screen.getByText('9%').getAttribute('title')).toBe('оценка')
+    expect(screen.getByText('— ↓ · — ↑')).toBeTruthy()
+  })
+
   it('renders compact summary widget rows, git changes, context compression and shells', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()

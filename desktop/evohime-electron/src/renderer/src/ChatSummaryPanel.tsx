@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
-import type { ChatRecord, ConnectionState, CoreEvent, RepositorySummary } from '@shared/api'
+import type { ConnectionState, CoreEvent, RepositorySummary } from '@shared/api'
 
 import {
   buildChatSummary,
@@ -13,6 +13,7 @@ import { formatNumber, useT } from './i18n'
 import { useShellApi } from './shell-api'
 import { UiIcon } from './UiIcon'
 import { ControlMetrics } from './ControlMetrics'
+import { useContextTelemetry, type ContextTelemetry } from './context-telemetry'
 
 type SummarySection = 'review' | 'files' | 'terminal' | 'context' | 'background'
 
@@ -20,6 +21,7 @@ export interface ChatSummaryPanelProps {
   readonly connection: ConnectionState
   readonly chatId: string | null
   readonly chatRevision?: number
+  readonly telemetry?: ContextTelemetry
   readonly events: readonly CoreEvent[]
   readonly workspace: string | null
   readonly onClose: () => void
@@ -31,6 +33,7 @@ export function ChatSummaryPanel({
   connection,
   chatId,
   chatRevision = 0,
+  telemetry,
   events,
   workspace,
   onClose
@@ -38,7 +41,6 @@ export function ChatSummaryPanel({
   const t = useT()
   const api = useShellApi()
   const [expandedSection, setExpandedSection] = useState<SummarySection | null>(null)
-  const [chat, setChat] = useState<ChatRecord | null>(null)
   const [repository, setRepository] = useState<RepositorySummary | null>(null)
   const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null)
   const [expandedShellId, setExpandedShellId] = useState<string | null>(null)
@@ -47,20 +49,9 @@ export function ChatSummaryPanel({
 
   const connected = CONNECTED_STATES.includes(connection)
 
-  useEffect(() => {
-    if (!api || chatId === null) {
-      setChat(null)
-      return
-    }
-    let active = true
-    void api.invoke('chat.open', { chatId }).then((outcome) => {
-      if (active && outcome.ok) setChat(outcome.value)
-    })
-    return () => {
-      active = false
-    }
-  }, [api, chatId, chatRevision])
-
+  const fallbackTelemetry = useContextTelemetry({chatId, chatRevision, events, enabled: telemetry === undefined})
+  const { scopedChat: chat, analytics } = telemetry ?? fallbackTelemetry
+  const snapshot = analytics.latest
   const summary = useMemo(() => buildChatSummary(events, chat), [events, chat])
   const gitStatus = useMemo(() => parseGitStatusEvent(events), [events])
   const gitDiff = useMemo(() => parseGitDiffEvent(events), [events])
@@ -183,7 +174,7 @@ export function ChatSummaryPanel({
         </div>
       </header>
 
-      <ControlMetrics summary={summary} showModel={false} />
+      <ControlMetrics summary={summary} analytics={analytics} showModel={false} />
       <div className="summary-widget__rows">
         <button
           type="button"
@@ -254,8 +245,8 @@ export function ChatSummaryPanel({
             <span>{t('Контекст')}</span>
           </span>
           <span className="summary-widget__row-meta">
-            {summary.contextPercent !== null ? (
-              <span className="summary-panel__badge">{formatNumber(summary.contextPercent)}%</span>
+            {snapshot?.percent != null ? (
+              <span className="summary-panel__badge" title={t(snapshot.source === 'actual' ? 'факт' : 'оценка')}>{formatNumber(snapshot.percent)}%</span>
             ) : (
               <span className="summary-widget__muted">—</span>
             )}
@@ -404,7 +395,7 @@ export function ChatSummaryPanel({
           {expandedSection === 'context' ? (
             <div className="summary-panel__section">
               <div className="summary-block__header">
-                <h3>{summary.modelName ?? t('Окно контекста')}</h3>
+                <h3>{snapshot?.model ?? t('Окно контекста')}</h3>
                 {summary.latestTaskId && connected ? (
                   <button type="button" className="summary-link-btn" onClick={() => void summarizeContext()}>
                     {t('Сжать контекст')}
@@ -414,12 +405,12 @@ export function ChatSummaryPanel({
               <div className="summary-progress">
                 <div
                   className="summary-progress__fill"
-                  style={{ width: `${summary.contextPercent ?? 0}%` }}
+                  style={{ width: `${snapshot?.percent ?? 0}%` }}
                 />
               </div>
               <p className="summary-block__meta">
-                {summary.contextUsedTokens !== null && summary.contextLimitTokens !== null
-                  ? `${formatNumber(summary.contextPercent ?? 0)}% · ${formatNumber(summary.contextUsedTokens)} / ${formatNumber(summary.contextLimitTokens)}`
+                {snapshot?.usedTokens != null && snapshot.limitTokens !== null
+                  ? `${snapshot.percent === null ? '—' : formatNumber(snapshot.percent) + '%'} · ${formatNumber(snapshot.usedTokens)} / ${formatNumber(snapshot.limitTokens)} · ${t(snapshot.source === 'actual' ? 'факт' : 'оценка')}`
                   : t('Ожидание обращения к модели.')}
               </p>
               {contextLedger.length > 0 ? (

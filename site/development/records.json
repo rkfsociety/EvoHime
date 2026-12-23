@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "desktop-ui486-unified-context-usage-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Общий источник статистики диалога",
+        "en": "Shared conversation telemetry"
+      },
+      "summary": {
+        "ru": "Сводка UI 484 показывала 9% оценки вместо 6% факта и нулевой расход. UI 486 переиспользует scoped-проекцию инспектора во всех панелях; неизвестные токены обозначаются прочерком, наблюдаемые суммы не выдаются за полный биллинг. CI и живой повтор ожидаются.",
+        "en": "UI 484 summary showed 9% estimate instead of 6% actual and zero usage. UI 486 reuses the inspector's scoped projection across panels; unknown tokens use dashes, observed sums are not billing totals. CI and live retest pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
       "id": "desktop-ui485-startup-dock-context-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Desktop refinements from live UI 484 feedback"
       },
       "summary": {
-        "ru": "После первого вызова действий дублирование исчезает, фон композера убран. Стартовый дубль, рамка ответа, исчезающая карта и конфликт дополнительных панелей устранены в исходниках UI 485. CI и визуальная приёмка открыты.",
-        "en": "After the first tool call the duplicate disappears and the composer dock is transparent. Startup duplication, assistant bubble frame, collapsing treemap and overlapping auxiliary panels addressed in UI 485 source. CI and visual acceptance pending."
+        "ru": "После первого вызова действий дублирование исчезает, фон композера убран. Стартовый дубль, рамка ответа, исчезающая карта и конфликт дополнительных панелей устранены в исходниках UI 485. UI 485 опубликован, CI модуля зелёный, 1154 теста прошли; визуальная приёмка открыта.",
+        "en": "After the first tool call the duplicate disappears and the composer dock is transparent. Startup duplication, assistant bubble frame, collapsing treemap and overlapping auxiliary panels addressed in UI 485 source. UI 485 published, module CI green, 1,154 tests passed; visual acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },

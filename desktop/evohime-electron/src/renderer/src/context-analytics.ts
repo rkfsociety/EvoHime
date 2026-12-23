@@ -66,6 +66,8 @@ export interface HiveAgentContext {
   readonly calls: number
   readonly inputTokens: number
   readonly outputTokens: number
+  readonly reportedInputTokens: number | null
+  readonly reportedOutputTokens: number | null
   readonly cachedTokens: number
   readonly cachePercent: number | null
   readonly latest: ContextSnapshot | null
@@ -79,6 +81,8 @@ export interface ContextAnalytics {
   readonly totalCalls: number
   readonly totalInputTokens: number
   readonly totalOutputTokens: number
+  readonly reportedInputTokens: number | null
+  readonly reportedOutputTokens: number | null
   readonly totalCachedTokens: number
   readonly cachePercent: number | null
 }
@@ -538,6 +542,8 @@ function combineTaskCollections(collections: ReadonlyMap<string, TaskCollection>
   readonly totalCalls: number
   readonly totalInputTokens: number
   readonly totalOutputTokens: number
+  readonly reportedInputTokens: number | null
+  readonly reportedOutputTokens: number | null
   readonly totalCachedTokens: number
   readonly cachePercent: number | null
 } {
@@ -562,7 +568,9 @@ function combineTaskCollections(collections: ReadonlyMap<string, TaskCollection>
   }
   const cachePercent =
     cacheKnown && totalInputTokens > 0 ? clampPercent((totalCachedTokens / totalInputTokens) * 100) : null
-  return { latest, history, totalCalls, totalInputTokens, totalOutputTokens, totalCachedTokens, cachePercent }
+  const reportedInputTokens = merged.usages.some(usage => usage.inputTokens !== null) ? totalInputTokens : null
+  const reportedOutputTokens = merged.usages.some(usage => usage.outputTokens !== null) ? totalOutputTokens : null
+  return { latest, history, totalCalls, totalInputTokens, totalOutputTokens, reportedInputTokens, reportedOutputTokens, totalCachedTokens, cachePercent }
 }
 
 function matchUsage(
@@ -790,6 +798,8 @@ function buildAgentContexts(
         calls: 0,
         inputTokens: 0,
         outputTokens: 0,
+        reportedInputTokens: null,
+        reportedOutputTokens: null,
         cachedTokens: 0,
         cachePercent: null,
         latest: null
@@ -806,6 +816,8 @@ function buildAgentContexts(
       calls: summary.totalCalls,
       inputTokens: summary.totalInputTokens,
       outputTokens: summary.totalOutputTokens,
+      reportedInputTokens: summary.reportedInputTokens,
+      reportedOutputTokens: summary.reportedOutputTokens,
       cachedTokens: summary.totalCachedTokens,
       cachePercent: summary.cachePercent,
       latest: summary.latest
@@ -862,10 +874,15 @@ export function buildContextAnalytics(input: {
     }
   }
 
-  const conversationHasData = [...conversationCollections.values()].some(
-    (collection) => collection.contexts.length > 0 || collection.usages.length > 0
-  )
-  const primaryCollections = conversationHasData ? conversationCollections : rootRuntime
+  // Select one source per task for accumulated usage. A durable estimate for
+  // one turn must not hide a different turn's actual runtime response.
+  const primaryCollections = new Map<string, TaskCollection>()
+  for (const taskId of taskIds) {
+    const saved = conversationCollections.get(taskId)
+    const live = rootRuntime.get(taskId)
+    const source = saved?.usages.length ? saved : live?.usages.length ? live : saved ?? live
+    if (source) primaryCollections.set(taskId, source)
+  }
   sortCollections(primaryCollections)
   sortCollections(runtimeCollections)
   sortCollections(conversationCollections)
@@ -906,12 +923,16 @@ export function buildContextAnalytics(input: {
   let totalInputTokens = primary.totalInputTokens
   let totalOutputTokens = primary.totalOutputTokens
   let totalCachedTokens = primary.totalCachedTokens
+  let inputKnown = primary.reportedInputTokens !== null
+  let outputKnown = primary.reportedOutputTokens !== null
   let cacheKnown = primary.cachePercent !== null || primary.totalCalls === 0
   for (const agent of agents) {
     totalCalls += agent.calls
     totalInputTokens += agent.inputTokens
     totalOutputTokens += agent.outputTokens
     totalCachedTokens += agent.cachedTokens
+    inputKnown ||= agent.reportedInputTokens !== null
+    outputKnown ||= agent.reportedOutputTokens !== null
     if (agent.calls > 0 && agent.cachePercent === null) cacheKnown = false
   }
   if (totalInputTokens === 0) cacheKnown = false
@@ -925,6 +946,8 @@ export function buildContextAnalytics(input: {
     totalCalls,
     totalInputTokens,
     totalOutputTokens,
+    reportedInputTokens: inputKnown ? totalInputTokens : null,
+    reportedOutputTokens: outputKnown ? totalOutputTokens : null,
     totalCachedTokens,
     cachePercent
   }

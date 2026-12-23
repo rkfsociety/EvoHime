@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ui485-startup-dock-context-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows UI CI",
+      "version": "UI 0.0.0485",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "UI CI 51337456907, 1154 теста прошли, 10 пропущено, TaskTimeline 28 и layout 24; релиз UI 485 опубликован. Визуальный повтор ожидается.",
+        "en": "UI CI 51337456907, 1,154 tests passed, 10 skipped, TaskTimeline 28 and layout 24 passed; UI 485 published. Visual retest pending."
+      }
+    },
+    {
       "id": "core886-readonly-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Core CI",

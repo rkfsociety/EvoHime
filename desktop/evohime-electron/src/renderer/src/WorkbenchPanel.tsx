@@ -1,11 +1,12 @@
 import { translate } from './i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import type { ChatRecord, ConnectionState, CoreEvent, ConversationWorkbenchProjection, WorkbenchPresentation } from '@shared/api'
+import type { ConnectionState, CoreEvent, ConversationWorkbenchProjection, WorkbenchPresentation } from '@shared/api'
 
 import { useShellApi } from './shell-api'
 import { buildChatSummary, parseBackgroundRunsEvent } from './chat-summary'
 import { formatNumber } from './i18n'
+import { useContextTelemetry, type ContextTelemetry } from './context-telemetry'
 
 const TAB_IDS = ['files', 'diff', 'tasks', 'terminal', 'browser', 'usage'] as const
 const TAB_LABELS: Readonly<Record<string, string>> = { files: 'Файлы', diff: 'Изменения', tasks: 'Задачи', terminal: 'Терминал', browser: 'Браузер', usage: 'Токены' } as const
@@ -18,18 +19,22 @@ interface WorkbenchRefreshQueue {
 export function WorkbenchPanel({
   connection,
   chatId,
+  telemetry,
   workspace,
   events,
   onClose
 }: {
   readonly connection: ConnectionState
   readonly chatId: string | null
+  readonly telemetry?: ContextTelemetry
   readonly workspace: string | null
   readonly events: readonly CoreEvent[]
   readonly onClose: () => void
 }): React.JSX.Element {
   const api = useShellApi()
-  const [chat, setChat] = useState<ChatRecord | null>(null)
+  const fallbackTelemetry = useContextTelemetry({chatId, events, enabled: telemetry === undefined})
+  const { scopedChat: chat, analytics } = telemetry ?? fallbackTelemetry
+  const snapshot = analytics.latest
   const [notice, setNotice] = useState<string | null>(null)
   const backgroundRuns = useMemo(() => parseBackgroundRunsEvent(events), [events])
   const summary = useMemo(() => buildChatSummary(events, chat?.id === chatId ? chat : null), [events, chat, chatId])
@@ -40,16 +45,6 @@ export function WorkbenchPanel({
     .map((event) => event.conversationEventLog)
     .filter((page) => page?.conversationId === chatId)
     .reduce((latest, page) => Math.max(latest, page?.newestSequence ?? 0), 0), [events, chatId])
-
-  useEffect(() => {
-    setChat(null)
-    if (!api || !chatId) return
-    let alive = true
-    void api.invoke('chat.open', { chatId }).then(result => {
-      if (alive && result.ok) setChat(result.value)
-    })
-    return () => { alive = false }
-  }, [api, chatId])
 
   useEffect(() => {
     setProjection(null)
@@ -136,10 +131,10 @@ export function WorkbenchPanel({
           {!projection ? <p className="workbench__muted">{translate('Ожидание Core')}</p> : selected?.availability === 'unavailable' ? (
             <p className="workbench__muted">{translate('Вкладка недоступна:')} {translate(selected.reason)}</p>
           ) : presentation.activeTab === 'usage' ? (
-            <dl className="workbench__facts">
-              <div><dt>{translate('Входные токены')}</dt><dd>{formatNumber(summary.inputTokens)}</dd></div>
-              <div><dt>{translate('Выходные токены')}</dt><dd>{formatNumber(summary.outputTokens)}</dd></div>
-              <div><dt>{translate('Контекст')}</dt><dd>{summary.contextPercent === null ? '—' : summary.contextPercent + '%'}</dd></div>
+            <dl className="workbench__facts" title={translate('Расход по доступным ответам модели')}>
+              <div><dt>{translate('Входные токены')}</dt><dd>{analytics.reportedInputTokens === null ? '—' : formatNumber(analytics.reportedInputTokens)}</dd></div>
+              <div><dt>{translate('Выходные токены')}</dt><dd>{analytics.reportedOutputTokens === null ? '—' : formatNumber(analytics.reportedOutputTokens)}</dd></div>
+              <div><dt>{translate('Контекст')}</dt><dd>{snapshot?.percent == null ? '—' : snapshot.percent + '% · ' + translate(snapshot.source === 'actual' ? 'факт' : 'оценка')}</dd></div>
             </dl>
           ) : (
             <>
