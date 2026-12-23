@@ -418,7 +418,6 @@ where
     }
 }
 
-
 /// Bounded, turn-local loadout for already authorized portable ToolSpecs.
 /// Uses the same lexical selector as desktop Core; the host retains authority.
 pub(crate) struct PortableLoadout {
@@ -440,9 +439,12 @@ impl PortableLoadout {
             && !specs.iter().any(|spec| spec.function.name == "tool_search");
         let mut primary = BTreeSet::new();
         if compact {
-            for id in preferred.iter().copied().filter(|id| {
-                specs.iter().any(|spec| spec.function.name == *id)
-            }).take(DEFAULT_MAX_TOOLS) {
+            for id in preferred
+                .iter()
+                .copied()
+                .filter(|id| specs.iter().any(|spec| spec.function.name == *id))
+                .take(DEFAULT_MAX_TOOLS)
+            {
                 primary.insert(id.to_owned());
             }
             if let Ok(selection) =
@@ -490,7 +492,11 @@ impl PortableLoadout {
             .collect();
         let hidden: Vec<_> = allowed
             .iter()
-            .filter(|spec| !active.iter().any(|shown| shown.function.name == spec.function.name))
+            .filter(|spec| {
+                !active
+                    .iter()
+                    .any(|shown| shown.function.name == spec.function.name)
+            })
             .map(|spec| spec.function.name.as_str())
             .collect();
         if hidden.is_empty() {
@@ -524,21 +530,27 @@ impl PortableLoadout {
             return Err("tool_input_too_large");
         }
         let input = serde_json::from_str(arguments).map_err(|_| "tool_invalid_json")?;
-        let query = evohime_tool_runtime::parse_tool_search(input)
-            .map_err(|_| "tool_invalid_json")?;
+        let query =
+            evohime_tool_runtime::parse_tool_search(input).map_err(|_| "tool_invalid_json")?;
         let is_advertised = |id: &str| advertised.iter().any(|spec| spec.function.name == id);
         let exact = allowed.iter().find(|spec| spec.function.name == query);
         if exact.is_some() && is_advertised(&query) {
             return Ok(serde_json::json!({"ok":true,"output":{"results":[],"message":"This tool is already advertised in the current request."}}).to_string());
         }
-        let candidates: Vec<_> = allowed.iter().filter(|spec| {
-            spec.function.name != "tool_search" && !is_advertised(&spec.function.name)
-        }).cloned().collect();
+        let candidates: Vec<_> = allowed
+            .iter()
+            .filter(|spec| {
+                spec.function.name != "tool_search" && !is_advertised(&spec.function.name)
+            })
+            .cloned()
+            .collect();
         let projection = portable_projection(&candidates);
         // Unknown/denied exact identifiers fail closed rather than returning
         // a vaguely related tool. Ordinary text queries use shared ranking.
         let exact_like = query.contains('_')
-            && query.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+            && query
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
         let ids = if query == "tool_search" {
             Vec::new()
         } else if exact.is_some() {
@@ -593,15 +605,25 @@ impl PortableLoadout {
     }
 }
 
-fn portable_projection(
-    specs: &[evohime_model_gateway::tools::ToolSpec],
-) -> ToolCatalogProjection {
-    let mut tools: Vec<_> = specs.iter().map(|spec| CompactTool {
-        tool_id: spec.function.name.clone(),
-        display_name: spec.function.name.clone(),
-        description: spec.function.description.chars().take(MAX_COMPACT_DESCRIPTION_CHARS).collect(),
-        manifest_hash: spec.function.manifest_hash.clone().unwrap_or_else(|| hash_json(&spec.function.parameters)),
-    }).collect();
+fn portable_projection(specs: &[evohime_model_gateway::tools::ToolSpec]) -> ToolCatalogProjection {
+    let mut tools: Vec<_> = specs
+        .iter()
+        .map(|spec| CompactTool {
+            tool_id: spec.function.name.clone(),
+            display_name: spec.function.name.clone(),
+            description: spec
+                .function
+                .description
+                .chars()
+                .take(MAX_COMPACT_DESCRIPTION_CHARS)
+                .collect(),
+            manifest_hash: spec
+                .function
+                .manifest_hash
+                .clone()
+                .unwrap_or_else(|| hash_json(&spec.function.parameters)),
+        })
+        .collect();
     tools.sort_by(|a, b| a.tool_id.cmp(&b.tool_id));
     ToolCatalogProjection {
         revision: CATALOG_REVISION.into(),
@@ -1370,33 +1392,57 @@ mod tests {
         let mut loadout = PortableLoadout::new(&authorized, "read", &[]);
         let (initial, hint) = loadout.advertise(&authorized);
         assert_eq!(initial.len(), DEFAULT_MAX_TOOLS + 1);
-        assert!(initial.iter().any(|spec| spec.function.name == "tool_search"));
+        assert!(initial
+            .iter()
+            .any(|spec| spec.function.name == "tool_search"));
         let hint = hint.unwrap();
         assert!(hint.contains("read_19"));
         assert!(!hint.contains("github_propose_commit"));
 
         let denied = loadout
-            .discover(&authorized, &initial, r#"{"query":"github_propose_commit"}"#)
+            .discover(
+                &authorized,
+                &initial,
+                r#"{"query":"github_propose_commit"}"#,
+            )
             .unwrap();
-        assert!(serde_json::from_str::<serde_json::Value>(&denied).unwrap()["output"]["results"]
-            .as_array().unwrap().is_empty());
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&denied).unwrap()["output"]["results"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         let search_itself = loadout
             .discover(&authorized, &initial, r#"{"query":"tool_search"}"#)
             .unwrap();
-        assert!(serde_json::from_str::<serde_json::Value>(&search_itself).unwrap()["output"]["results"]
-            .as_array().unwrap().is_empty());
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&search_itself).unwrap()["output"]["results"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
 
         let result = loadout
             .discover(&authorized, &initial, r#"{"query":"read_19"}"#)
             .unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["output"]["results"][0]["id"], "read_19");
-        assert!(!loadout.advertise(&authorized).0.iter().any(|spec| spec.function.name == "read_19"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()["output"]["results"][0]
+                ["id"],
+            "read_19"
+        );
+        assert!(!loadout
+            .advertise(&authorized)
+            .0
+            .iter()
+            .any(|spec| spec.function.name == "read_19"));
         loadout.finish_batch();
         let (next, _) = loadout.advertise(&authorized);
         assert_eq!(next.len(), DEFAULT_MAX_TOOLS + 2);
         assert!(next.iter().any(|spec| spec.function.name == "read_19"));
 
-        loadout.discover(&authorized, &next, r#"{"query":"read_18"}"#).unwrap();
+        loadout
+            .discover(&authorized, &next, r#"{"query":"read_18"}"#)
+            .unwrap();
         loadout.finish_batch();
         let (next, _) = loadout.advertise(&authorized);
         assert!(next.iter().any(|spec| spec.function.name == "read_19"));
@@ -1404,14 +1450,31 @@ mod tests {
 
         // The current policy/recovery snapshot can withhold an already
         // discovered tool. A later allowed snapshot restores it unchanged.
-        let filtered: Vec<_> = authorized.iter().filter(|spec| spec.function.name != "read_19").cloned().collect();
+        let filtered: Vec<_> = authorized
+            .iter()
+            .filter(|spec| spec.function.name != "read_19")
+            .cloned()
+            .collect();
         let (restricted, hint) = loadout.advertise(&filtered);
-        assert!(!restricted.iter().any(|spec| spec.function.name == "read_19"));
+        assert!(!restricted
+            .iter()
+            .any(|spec| spec.function.name == "read_19"));
         assert!(!hint.unwrap().contains("read_19"));
-        let result = loadout.discover(&filtered, &restricted, r#"{"query":"read_19"}"#).unwrap();
-        assert!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["output"]["results"].as_array().unwrap().is_empty());
+        let result = loadout
+            .discover(&filtered, &restricted, r#"{"query":"read_19"}"#)
+            .unwrap();
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()["output"]["results"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         loadout.finish_batch();
-        assert!(loadout.advertise(&authorized).0.iter().any(|spec| spec.function.name == "read_19"));
+        assert!(loadout
+            .advertise(&authorized)
+            .0
+            .iter()
+            .any(|spec| spec.function.name == "read_19"));
     }
 
     #[test]
@@ -1425,15 +1488,25 @@ mod tests {
         let mut loadout = PortableLoadout::new(&authorized, "read", &["read_00", "denied"]);
         let (initial, _) = loadout.advertise(&authorized);
         for index in 12..24 {
-            loadout.discover(&authorized, &initial, &format!(r#"{{"query":"read_{index:02}"}}"#)).unwrap();
+            loadout
+                .discover(
+                    &authorized,
+                    &initial,
+                    &format!(r#"{{"query":"read_{index:02}"}}"#),
+                )
+                .unwrap();
         }
         loadout.finish_batch();
-        assert_eq!(loadout.advertise(&authorized).0.len(), 2 * DEFAULT_MAX_TOOLS + 1);
+        assert_eq!(
+            loadout.advertise(&authorized).0.len(),
+            2 * DEFAULT_MAX_TOOLS + 1
+        );
         authorized.truncate(8);
         let (visible, hint) = loadout.advertise(&authorized);
         assert_eq!(visible.len(), 8);
         assert!(hint.is_none());
-        assert!(!visible.iter().any(|spec| spec.function.name == "tool_search"));
+        assert!(!visible
+            .iter()
+            .any(|spec| spec.function.name == "tool_search"));
     }
-
 }

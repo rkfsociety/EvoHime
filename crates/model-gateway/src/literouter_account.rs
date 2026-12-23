@@ -338,8 +338,12 @@ pub async fn account_snapshot(config: &LiteRouterConfig) -> Result<AccountSnapsh
 /// Does not acquire the fetch gate, perform HTTP requests or update the cache.
 pub fn cached_account_snapshot(config: &LiteRouterConfig) -> Result<AccountSnapshot, String> {
     let id = identity(config)?;
-    let map = entries().lock().map_err(|_| "account_cache_unavailable".to_owned())?;
-    let entry = map.get(&id).ok_or_else(|| "account_cache_empty".to_owned())?;
+    let map = entries()
+        .lock()
+        .map_err(|_| "account_cache_unavailable".to_owned())?;
+    let entry = map
+        .get(&id)
+        .ok_or_else(|| "account_cache_empty".to_owned())?;
     let mut snapshot = entry.snapshot.clone();
     if entry.fetched.elapsed() >= CACHE_AGE {
         snapshot.stale = true;
@@ -945,11 +949,20 @@ mod tests {
         );
         assert!(cached_model_request_limits(&other, "test:free").is_empty());
         assert!(cached_model_request_limits(&config, "other:free").is_empty());
-        assert_eq!(cached_account_snapshot(&config).expect("cache").fetched_at_ms, 123);
+        assert_eq!(
+            cached_account_snapshot(&config)
+                .expect("cache")
+                .fetched_at_ms,
+            123
+        );
         assert!(cached_account_snapshot(&other).is_err());
         assert!(!cached_account_snapshot(&config).expect("cache").stale);
-        entries().lock().expect("cache").get_mut(&id).expect("entry").fetched =
-            Instant::now() - CACHE_AGE;
+        entries()
+            .lock()
+            .expect("cache")
+            .get_mut(&id)
+            .expect("entry")
+            .fetched = Instant::now() - CACHE_AGE;
         assert!(cached_account_snapshot(&config).expect("stale cache").stale);
         entries().lock().expect("cache").remove(&id);
         assert!(cached_model_request_limits(&config, "test:free").is_empty());

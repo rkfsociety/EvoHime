@@ -189,7 +189,12 @@ impl Coverage {
             field(&v, "path")?,
         );
         let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
-        let length =\n            usize::try_from(v["length"].as_u64().unwrap_or(MAX_REMOTE_RANGE_CHARS as u64)).ok()?;
+        let length = usize::try_from(
+            v["length"]
+                .as_u64()
+                .unwrap_or(MAX_REMOTE_RANGE_CHARS as u64),
+        )
+        .ok()?;
         if !(1..=MAX_REMOTE_RANGE_CHARS).contains(&length) {
             return None;
         }
@@ -231,7 +236,12 @@ impl Coverage {
         );
         let range = self.ranges.get(&key)?;
         let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
-        let length =\n            usize::try_from(v["length"].as_u64().unwrap_or(MAX_REMOTE_RANGE_CHARS as u64)).ok()?;
+        let length = usize::try_from(
+            v["length"]
+                .as_u64()
+                .unwrap_or(MAX_REMOTE_RANGE_CHARS as u64),
+        )
+        .ok()?;
         if !(1..=MAX_REMOTE_RANGE_CHARS).contains(&length) || start >= range.total {
             return None;
         }
@@ -263,7 +273,12 @@ impl Coverage {
             field(&v, "path")?,
         );
         let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
-        let length =\n            usize::try_from(v["length"].as_u64().unwrap_or(MAX_REMOTE_RANGE_CHARS as u64)).ok()?;
+        let length = usize::try_from(
+            v["length"]
+                .as_u64()
+                .unwrap_or(MAX_REMOTE_RANGE_CHARS as u64),
+        )
+        .ok()?;
         if !(1..=MAX_REMOTE_RANGE_CHARS).contains(&length) {
             return None;
         }
@@ -334,9 +349,12 @@ mod tests {
         let mut coverage = Coverage::default();
         let base = "a".repeat(40);
         let text = "я".repeat(8877);
-        assert!(coverage.record(&json!({"repository":"o/r","branch":"main","base_sha":base,
-            "path":"AGENTS.md","offset":0,"start_line":1,"total_chars":8877,"text":text})));
-        let args = json!({"repository":"o/r","branch":"main","base_sha":base,"path":"AGENTS.md"}).to_string();
+        assert!(
+            coverage.record(&json!({"repository":"o/r","branch":"main","base_sha":base,
+            "path":"AGENTS.md","offset":0,"start_line":1,"total_chars":8877,"text":text}))
+        );
+        let args = json!({"repository":"o/r","branch":"main","base_sha":base,"path":"AGENTS.md"})
+            .to_string();
         let result: Value = serde_json::from_str(&coverage.lookup(&args).unwrap()).unwrap();
         assert_eq!(result["output"]["text"], text);
         assert_eq!(result["output"]["end_offset"], 8877);

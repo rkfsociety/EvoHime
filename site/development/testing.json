@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core889-ci-parse-error-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Core CI",
+      "version": "0.0.000889",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/audit-android-179-2026-12-23.md",
+      "note": {
+        "ru": "Core CI 51371557240 и Android APK 51371339231 остановились на синтаксической ошибке: три буквальных \\n в portable_read_coverage.rs. Исправлен синтаксис, пять изменённых Rust файлов отформатированы. Повтор Core 890 / Android 181.",
+        "en": "Core CI 51371557240 and Android APK 51371339231 failed to parse three literal \\n sequences in portable_read_coverage.rs. Syntax corrected, five changed Rust files formatted. Core 890 / Android 181 retry."
+      }
+    },
+    {
       "id": "android179-glm-readonly-2026-12-23",
       "date": "2026-12-23",
       "platform": "Android",

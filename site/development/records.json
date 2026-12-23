@@ -10,8 +10,8 @@
         "en": "LiteRouter limits next to the composer"
       },
       "summary": {
-        "ru": "UI 491 / Android 180: остатки подтверждённых квот выбранного ключа и модели, отметки устаревания и восстановление. Core cache-only во время работы Windows, Android показывает последний снимок; без модельных запросов. Проверка установленной версии требуется.",
-        "en": "UI 491 / Android 180: confirmed remaining quotas, selected key/model scope, freshness and recovery. Windows reads Core cache only during work; Android shows last snapshot, no model requests. Device validation pending."
+        "ru": "UI 491 / Android 181: остатки подтверждённых квот выбранного ключа и модели, отметки устаревания и восстановление. Core cache-only во время работы Windows, Android показывает последний снимок; без модельных запросов. Проверка установленной версии требуется.",
+        "en": "UI 491 / Android 181: confirmed remaining quotas, selected key/model scope, freshness and recovery. Windows reads Core cache only during work; Android shows last snapshot, no model requests. Device validation pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -24,8 +24,8 @@
         "en": "Unified non-modal companion activity journal"
       },
       "summary": {
-        "ru": "Android 179: живой снимок подтвердил раскрытие журнала над Евой без модального окна. UI 490 опубликован; повтор Windows ещё нужен. Лишняя строка метрик в Android-ответе отключена в Core 889 / Android 180; повтор необходим.",
-        "en": "Android 179: live screenshot confirms inline journal above Eva with no modal. UI 490 published; Windows replay pending. Unwanted Android answer metrics footer disabled in Core 889 / Android 180; device replay pending."
+        "ru": "Android 179: живой снимок подтвердил раскрытие журнала над Евой без модального окна. UI 490 опубликован; повтор Windows ещё нужен. Лишняя строка метрик в Android-ответе отключена в Core 890 / Android 181; повтор необходим.",
+        "en": "Android 179: live screenshot confirms inline journal above Eva with no modal. UI 490 published; Windows replay pending. Unwanted Android answer metrics footer disabled in Core 890 / Android 181; device replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-179-2026-12-23.md"
     },

@@ -1270,7 +1270,10 @@ async fn run_inner(
         host.diagnostic("provider_request", round as u64);
         let mut request_messages = messages.clone();
         if let Some(hint) = catalogue_hint {
-            let prefix = request_messages.iter().take_while(|message| message.role == ChatRole::System).count();
+            let prefix = request_messages
+                .iter()
+                .take_while(|message| message.role == ChatRole::System)
+                .count();
             request_messages.insert(prefix, ChatMessage::text(ChatRole::System, hint));
         }
         if state.strategy_changed {
@@ -1585,7 +1588,8 @@ async fn run_inner(
                     Some(result) => result,
                     None if call.name == "tool_search" && catalogue.owns_search() => {
                         progress("tool_start", &detail);
-                        let eligible: Vec<_> = available.iter()
+                        let eligible: Vec<_> = available
+                            .iter()
                             .filter(|spec| host.current_tool_allowed(&spec.function.name))
                             .cloned()
                             .collect();

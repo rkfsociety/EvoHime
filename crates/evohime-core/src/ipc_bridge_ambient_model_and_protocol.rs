@@ -12,8 +12,12 @@ fn literouter_account_response(
     result: Result<evohime_model_gateway::literouter_account::AccountSnapshot, String>,
 ) -> serde_json::Value {
     match result {
-        Ok(snapshot) => serde_json::json!({"keys": keys, "requested_route": requested_route, "route": route, "credential_binding": credential_binding, "cached_only": cached_only, "snapshot": snapshot}),
-        Err(error) => serde_json::json!({"keys": keys, "requested_route": requested_route, "route": route, "credential_binding": credential_binding, "cached_only": cached_only, "error": error}),
+        Ok(snapshot) => {
+            serde_json::json!({"keys": keys, "requested_route": requested_route, "route": route, "credential_binding": credential_binding, "cached_only": cached_only, "snapshot": snapshot})
+        }
+        Err(error) => {
+            serde_json::json!({"keys": keys, "requested_route": requested_route, "route": route, "credential_binding": credential_binding, "cached_only": cached_only, "error": error})
+        }
     }
 }
 
@@ -464,7 +468,9 @@ impl IpcBridge {
                 transport::write_frame(writer, &event.encode_to_vec()).await?;
             }
             Some(generated::command_envelope::Command::ModelCatalog(request)) => {
-                if request.mode == "literouter_account" || request.mode == "literouter_account_cached" {
+                if request.mode == "literouter_account"
+                    || request.mode == "literouter_account_cached"
+                {
                     let mut keys = Vec::new();
                     let mut selected = None;
                     if let Some(config) = self.gateway_config_snapshot() {
@@ -485,29 +491,50 @@ impl IpcBridge {
                             if id == &request.model_id
                                 || (request.model_id.is_empty() && id == &config.default_route)
                             {
-                                selected = Some((id.clone(), route.provider_credential_binding.clone(), route.literouter.clone()));
+                                selected = Some((
+                                    id.clone(),
+                                    route.provider_credential_binding.clone(),
+                                    route.literouter.clone(),
+                                ));
                             }
                         }
                     }
                     if selected.is_none() && request.model_id.is_empty() {
                         selected = self.gateway_config_snapshot().and_then(|config| {
                             let route = resolve_catalog_route(&config, Some("literouter"), None)?;
-                            let (id, _) = config.routes.iter().find(|(_, candidate)| std::ptr::eq(*candidate, route))?;
-                            Some((id.clone(), route.provider_credential_binding.clone(), route.literouter.clone()))
+                            let (id, _) = config
+                                .routes
+                                .iter()
+                                .find(|(_, candidate)| std::ptr::eq(*candidate, route))?;
+                            Some((
+                                id.clone(),
+                                route.provider_credential_binding.clone(),
+                                route.literouter.clone(),
+                            ))
                         });
                     }
                     let (route, credential_binding, result) = match selected {
                         Some((route, credential_binding, config)) => {
                             let result = if request.mode == "literouter_account_cached" {
-                                evohime_model_gateway::literouter_account::cached_account_snapshot(&config)
+                                evohime_model_gateway::literouter_account::cached_account_snapshot(
+                                    &config,
+                                )
                             } else {
-                                evohime_model_gateway::literouter_account::account_snapshot(&config).await
+                                evohime_model_gateway::literouter_account::account_snapshot(&config)
+                                    .await
                             };
                             (Some(route), credential_binding, result)
                         }
                         None => (None, None, Err("credential_unavailable".into())),
                     };
-                    let payload = literouter_account_response(&keys, &request.model_id, route.as_deref(), credential_binding.as_deref(), request.mode == "literouter_account_cached", result);
+                    let payload = literouter_account_response(
+                        &keys,
+                        &request.model_id,
+                        route.as_deref(),
+                        credential_binding.as_deref(),
+                        request.mode == "literouter_account_cached",
+                        result,
+                    );
                     self.write_response(
                         writer,
                         "literouter.account",
@@ -1188,12 +1215,18 @@ mod tests {
     fn account_response_identifies_requested_and_resolved_route_without_credentials() {
         let payload = literouter_account_response(
             &["literouter".into(), "literouter-key-other".into()],
-            "literouter-key-other", Some("literouter-key-other"),
-            Some("credential:11111111-1111-4111-8111-111111111111"), true, Err("network_error".into()),
+            "literouter-key-other",
+            Some("literouter-key-other"),
+            Some("credential:11111111-1111-4111-8111-111111111111"),
+            true,
+            Err("network_error".into()),
         );
         assert_eq!(payload["requested_route"], "literouter-key-other");
         assert_eq!(payload["route"], "literouter-key-other");
-        assert_eq!(payload["credential_binding"], "credential:11111111-1111-4111-8111-111111111111");
+        assert_eq!(
+            payload["credential_binding"],
+            "credential:11111111-1111-4111-8111-111111111111"
+        );
         assert_eq!(payload["cached_only"], true);
         assert_eq!(payload["error"], "network_error");
         assert_eq!(payload["keys"].as_array().unwrap().len(), 2);
