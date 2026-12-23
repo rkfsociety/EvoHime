@@ -48,6 +48,23 @@ const MAX_COMPOSER_HEIGHT_PX = 200
 /** Mirrors the shell/Core limit for one staged attachment. */
 const MAX_COMPOSER_ATTACHMENT_BYTES = 64 * 1024 * 1024
 const CHAT_PROVIDER_STORAGE_KEY = 'evohime.chat-provider-mode'
+const CHAT_THINKING_STORAGE_KEY = 'evohime.chat-thinking-level'
+
+function loadChatThinkingLevel(): ChatThinkingLevel {
+  const stored = window.localStorage.getItem(CHAT_THINKING_STORAGE_KEY)
+  return stored === 'off' || stored === 'low' || stored === 'medium' || stored === 'high'
+    || stored === 'xhigh' || stored === 'max' || stored === 'auto' ? stored : 'auto'
+}
+
+function chatIsolationStorageKey(workspace: string): string {
+  return `evohime.chat-isolation-mode.${workspace.toLowerCase()}`
+}
+
+function loadChatIsolationMode(workspace: string | null): ChatIsolationMode {
+  return workspace !== null && window.localStorage.getItem(chatIsolationStorageKey(workspace)) === 'isolated_worktree'
+    ? 'isolated_worktree'
+    : 'shared_workspace'
+}
 const attachmentPreviewCache = new Map<string, string>()
 
 /**
@@ -237,13 +254,8 @@ export function TaskTimeline({
     const initialProvider = initialKey?.provider ?? 'literouter'
     return window.localStorage.getItem(chatModelStorageKey(initialProvider, initialKey?.profileId)) ?? ''
   })
-  const [chatIsolationMode, setChatIsolationMode] = useState<ChatIsolationMode>('shared_workspace')
-  const [chatThinkingLevel, setChatThinkingLevel] = useState<ChatThinkingLevel>(() => {
-    const stored = window.localStorage.getItem('evohime.chat-thinking-level')
-    return stored === 'off' || stored === 'low' || stored === 'medium' || stored === 'high' || stored === 'auto'
-      ? stored
-      : 'auto'
-  })
+  const [chatIsolationMode, setChatIsolationMode] = useState<ChatIsolationMode>(() => loadChatIsolationMode(workspace))
+  const [chatThinkingLevel, setChatThinkingLevel] = useState<ChatThinkingLevel>(loadChatThinkingLevel)
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
   const [conversationLog, setConversationLog] = useState<ConversationProjectionState | null>(null)
   const [loadingOlderHistory, setLoadingOlderHistory] = useState(false)
@@ -397,15 +409,16 @@ export function TaskTimeline({
   const handleChatIsolationChange = useCallback(
     (nextIsolation: ChatIsolationMode) => {
       setChatIsolationMode(nextIsolation)
+      if (workspace !== null) window.localStorage.setItem(chatIsolationStorageKey(workspace), nextIsolation)
       persistChatSession({ isolationMode: nextIsolation })
     },
-    [persistChatSession]
+    [persistChatSession, workspace]
   )
 
   const handleChatThinkingChange = useCallback(
     (nextLevel: ChatThinkingLevel) => {
       setChatThinkingLevel(nextLevel)
-      window.localStorage.setItem('evohime.chat-thinking-level', nextLevel)
+      window.localStorage.setItem(CHAT_THINKING_STORAGE_KEY, nextLevel)
       persistChatSession({ reasoningEffort: nextLevel })
     },
     [persistChatSession]
@@ -425,7 +438,7 @@ export function TaskTimeline({
     // task because both were kept outside the persisted ChatRecord.
     setChat(null)
     setGoalMode(false)
-    setChatIsolationMode('shared_workspace')
+    setChatIsolationMode(loadChatIsolationMode(workspace))
     setAttachments([])
     setSentAttachments([])
     setWebSearchEnabled(false)

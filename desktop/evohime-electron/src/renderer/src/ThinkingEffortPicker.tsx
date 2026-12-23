@@ -23,7 +23,8 @@ export interface ThinkingEffortPickerProps {
 /** Independent composer control for the model's reasoning effort. */
 export function ThinkingEffortPicker({ value, disabled = false, onChange }: ThinkingEffortPickerProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
-  const selectedLabel = OPTIONS.find((option) => option.value === value)?.label ?? 'Авто'
+  const visibleValue = value === 'xhigh' ? 'max' : value
+  const selectedLabel = OPTIONS.find((option) => option.value === visibleValue)?.label ?? 'Авто'
 
   return (
     <div className="thinking-effort-picker">
@@ -48,7 +49,7 @@ export function ThinkingEffortPicker({ value, disabled = false, onChange }: Thin
               key={option.value}
               type="button"
               role="option"
-              aria-selected={value === option.value}
+              aria-selected={visibleValue === option.value}
               onClick={() => {
                 onChange(option.value)
                 setOpen(false)

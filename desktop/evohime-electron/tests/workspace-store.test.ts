@@ -161,6 +161,23 @@ describe('workspace service', () => {
     expect(service.select('C:\\work\\repo')).toMatchObject({permissionMode:'full'})
   })
 
+  it('restores explicit standalone access after restart without leaking project access', () => {
+    const { store, file } = newStore()
+    const first = new WorkspaceService({store, isDirectory: () => true})
+    expect(first.permissionMode(null)).toBe('ask')
+    first.setPermissionMode('full')
+    store.select('C:\\work\\repo')
+    first.setPermissionMode('read_only')
+    store.select(null)
+    const restarted = new WorkspaceService({store: new WorkspaceStore(file), isDirectory: () => true})
+    expect(restarted.list()).toMatchObject({selected: null, permissionMode: 'full'})
+    expect(restarted.permissionMode('C:\\work\\repo')).toBe('read_only')
+    restarted.setPermissionMode('ask')
+    expect(new WorkspaceService({store: new WorkspaceStore(file)}).permissionMode(null)).toBe('ask')
+    writeFileSync(file, JSON.stringify({selected: null, recent: [], standalonePermissionMode: 'invalid'}))
+    expect(new WorkspaceService({store: new WorkspaceStore(file)}).permissionMode(null)).toBe('ask')
+  })
+
   it('records the picked folder and reports it as available', async () => {
     const service = newService('C:\\work\\repo', ['C:\\work\\repo'])
     const result = await service.pick()

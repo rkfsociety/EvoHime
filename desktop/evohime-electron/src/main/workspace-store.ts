@@ -29,6 +29,7 @@ export interface WorkspaceEntry {
 export interface WorkspaceState {
   readonly selected: string | null
   readonly recent: readonly WorkspaceEntry[]
+  readonly standalonePermissionMode?: PermissionMode
 }
 
 const EMPTY: WorkspaceState = { selected: null, recent: [] }
@@ -95,6 +96,7 @@ export class WorkspaceStore {
     const previous = current.recent.find((entry) => samePath(entry.path, normalized))
     const others = current.recent.filter((entry) => !samePath(entry.path, normalized))
     const next: WorkspaceState = {
+      ...current,
       selected: normalized,
       recent: [
         {
@@ -107,6 +109,19 @@ export class WorkspaceStore {
         ...others
       ].slice(0, MAX_RECENT_WORKSPACES)
     }
+    this.write(next)
+    return next
+  }
+
+  /** Standalone access is an explicit user preference, never inherited from a project. */
+  getStandalonePermissionMode(): PermissionMode {
+    return this.read().standalonePermissionMode ?? 'ask'
+  }
+
+  setStandalonePermissionMode(mode: PermissionMode): WorkspaceState {
+    const current = this.read()
+    if (!['ask', 'read_only', 'full'].includes(mode)) return current
+    const next = { ...current, standalonePermissionMode: mode }
     this.write(next)
     return next
   }
@@ -124,7 +139,7 @@ export class WorkspaceStore {
     const recent = current.recent.map((entry) =>
       samePath(entry.path, normalized) ? { ...entry, permissionMode: mode } : entry
     )
-    const next: WorkspaceState = { selected: current.selected, recent }
+    const next: WorkspaceState = { ...current, recent }
     this.write(next)
     return next
   }
@@ -139,7 +154,7 @@ export class WorkspaceStore {
     const recent = current.recent.filter((entry) => !samePath(entry.path, normalized))
     const selected =
       current.selected && samePath(current.selected, normalized) ? null : current.selected
-    const next: WorkspaceState = { selected, recent }
+    const next: WorkspaceState = { ...current, selected, recent }
     this.write(next)
     return next
   }
@@ -181,14 +196,16 @@ export class WorkspaceStore {
       }
     }
     const selected = normalizeWorkspacePath(record['selected'])
+    const standalone = record['standalonePermissionMode']
     return {
+      ...(standalone === 'ask' || standalone === 'read_only' || standalone === 'full' ? { standalonePermissionMode: standalone } : {}),
       selected: selected && recent.some((entry) => samePath(entry.path, selected)) ? selected : null,
       recent
     }
   }
 
   private write(state: WorkspaceState): void {
-    const document = { version: STORE_VERSION, selected: state.selected, recent: state.recent }
+    const document = { version: STORE_VERSION, ...state }
     const temporary = `${this.filePath}.${this.now()}.tmp`
     try {
       mkdirSync(dirname(this.filePath), { recursive: true })

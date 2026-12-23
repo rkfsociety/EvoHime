@@ -112,6 +112,35 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('task timeline', () => {
+  it('restores maximum effort and project isolation after remount', async () => {
+    const props = {
+      connection: 'connected' as const, events: [], workspace: 'C:\\work\\repo',
+      chatId: null, onChatTouched: () => {}, onChatOpened: () => {},
+      identityName: null, chatRevision: 0
+    }
+    const original = window.localStorage.getItem('evohime.chat-thinking-level')
+    const key = 'evohime.chat-isolation-mode.c:\\work\\repo'
+    const originalIsolation = window.localStorage.getItem(key)
+    try {
+      const first = render(<TaskTimeline {...props} />)
+      await userEvent.click(screen.getByRole('button', {name:'Усилие размышления'}))
+      await userEvent.click(screen.getByRole('option', {name:'Максимальный'}))
+      await userEvent.click(screen.getByRole('button', {name:'Изоляция файлов'}))
+      await userEvent.click(screen.getByRole('menuitemradio', {name:/Изолированный worktree/}))
+      first.unmount()
+      const restarted = render(<TaskTimeline {...props} />)
+      expect(screen.getByRole('button', {name:'Усилие размышления'}).textContent).toContain('Максимальный')
+      expect(screen.getByRole('button', {name:'Изоляция файлов'}).textContent).toContain('Изолированный worktree')
+      restarted.rerender(<TaskTimeline {...props} workspace="C:\\work\\other" />)
+      expect(screen.getByRole('button', {name:'Изоляция файлов'}).textContent).toContain('Общая папка')
+    } finally {
+      if (original === null) window.localStorage.removeItem('evohime.chat-thinking-level')
+      else window.localStorage.setItem('evohime.chat-thinking-level', original)
+      if (originalIsolation === null) window.localStorage.removeItem(key)
+      else window.localStorage.setItem(key, originalIsolation)
+    }
+  })
+
   it('re-renders only the streamed message Markdown when another answer arrives', async () => {
     const chat = {
       id: 'chat-1',
