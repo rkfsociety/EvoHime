@@ -5725,7 +5725,8 @@ impl ToolAgent {
                 // Plan 193.2: a task that reaches the reserved tool-free step
                 // with unmet delivery requirements ends typed as
                 // `budget_exhausted`, never as an ordinary completion.
-                let desktop_proof_missing = standalone_text_visual && !desktop_text_visual_receipt.complete();
+                let desktop_proof_missing =
+                    standalone_text_visual && !desktop_text_visual_receipt.complete();
                 if desktop_proof_missing {
                     final_message.push_str("\n\nCore не подтверждает завершение: нужен отправленный ввод текста и свежий снимок того же окна после ввода.");
                 }
@@ -6333,23 +6334,26 @@ impl ToolAgent {
                         hive_project_root.as_deref(),
                     );
                 let desktop_window_stale = crate::window_snapshot::requires_fresh_window(
-                    &call.name, &input, &desktop_windows,
+                    &call.name,
+                    &input,
+                    &desktop_windows,
                 );
-                let desktop_scope_blocked = matches!(call.name.as_str(), "app_control" | "app_snapshot")
-                    && (desktop.is_empty()
-                        || agent_depth != 0
-                        || hive_world
-                        || pulse_task
-                        || strategy_fanout_call
-                        || self.benchmark_attempt.is_some()
-                        || read_only_subagent
-                        || (desktop_unknown && call.name == "app_control")
-                        || pending_window_image.is_some()
-                        || !crate::window_snapshot::requested_operation(
-                            &user_prompt,
-                            &call.name,
-                            &input,
-                        ));
+                let desktop_scope_blocked =
+                    matches!(call.name.as_str(), "app_control" | "app_snapshot")
+                        && (desktop.is_empty()
+                            || agent_depth != 0
+                            || hive_world
+                            || pulse_task
+                            || strategy_fanout_call
+                            || self.benchmark_attempt.is_some()
+                            || read_only_subagent
+                            || (desktop_unknown && call.name == "app_control")
+                            || pending_window_image.is_some()
+                            || !crate::window_snapshot::requested_operation(
+                                &user_prompt,
+                                &call.name,
+                                &input,
+                            ));
                 let read_cache_input = (call.name == TOOL_READ).then(|| input.clone());
                 let ci_query_input = (call.name == TOOL_BASH).then(|| input.to_string());
                 if redirect_git_push {
@@ -7524,7 +7528,10 @@ impl ToolAgent {
                 if outcome.ok && !desktop.is_empty() && agent_depth == 0 {
                     let desktop_input = tool_call_arguments(&call.arguments);
                     if let Some(evidence) = crate::window_snapshot::progress_evidence(
-                        &user_prompt, &call.name, &desktop_input, &outcome.structured,
+                        &user_prompt,
+                        &call.name,
+                        &desktop_input,
+                        &outcome.structured,
                         pending_window_image.as_ref(),
                     ) {
                         if evidence_ledger.observe("desktop", &evidence) {
@@ -7536,7 +7543,9 @@ impl ToolAgent {
                     }
                     if standalone_text_visual {
                         desktop_text_visual_receipt.observe(
-                            &call.name, &desktop_input, &outcome.structured,
+                            &call.name,
+                            &desktop_input,
+                            &outcome.structured,
                             call.name == "app_snapshot" && pending_window_image.is_some(),
                         );
                     }

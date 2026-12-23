@@ -91,7 +91,9 @@ fn requested_app(prompt: &str, input: &Value) -> bool {
 /// a subsequent fresh observation permits one first real attempt.
 pub(crate) fn requires_fresh_window(tool: &str, input: &Value, windows: &[String]) -> bool {
     matches!(tool, "app_control" | "app_snapshot")
-        && !windows.iter().any(|id| input["window_id"].as_str() == Some(id.as_str()))
+        && !windows
+            .iter()
+            .any(|id| input["window_id"].as_str() == Some(id.as_str()))
 }
 
 /// Credit distinct task-local desktop evidence without claiming a dispatched
@@ -105,7 +107,9 @@ pub(crate) fn progress_evidence(
 ) -> Option<Value> {
     match tool {
         "app_list" => {
-            let mut names: Vec<_> = result["apps"].as_array()?.iter()
+            let mut names: Vec<_> = result["apps"]
+                .as_array()?
+                .iter()
                 .filter_map(|app| app["title"].as_str())
                 .filter(|name| requested_app(prompt, &serde_json::json!({"app":name})))
                 .collect();
@@ -119,12 +123,16 @@ pub(crate) fn progress_evidence(
             Some(serde_json::json!({"app":result["title"]}))
         }
         "local_observation" if input["operation"] == "windows" => {
-            let mut windows: Vec<_> = result["windows"].as_array()?.iter()
+            let mut windows: Vec<_> = result["windows"]
+                .as_array()?
+                .iter()
                 .filter(|window| requested_app(prompt, window))
                 .filter(|window| window["window_id"].as_str().is_some())
-                .map(|w| serde_json::json!({
-                    "id":w["window_id"],"foreground":w["foreground"],"bounds":w["bounds"]
-                }))
+                .map(|w| {
+                    serde_json::json!({
+                        "id":w["window_id"],"foreground":w["foreground"],"bounds":w["bounds"]
+                    })
+                })
                 .collect();
             windows.sort_by_key(|w| w.to_string());
             windows.dedup();
@@ -136,8 +144,10 @@ pub(crate) fn progress_evidence(
             if result["verified"] == true
                 || (result["status"] == "dispatched" && result["retry_allowed"] == false)
             {
-                Some(serde_json::json!({"action":crate::sha256_hex(input.to_string().as_bytes()),
-                    "status":result["status"]}))
+                Some(
+                    serde_json::json!({"action":crate::sha256_hex(input.to_string().as_bytes()),
+                    "status":result["status"]}),
+                )
             } else {
                 None
             }
@@ -154,10 +164,17 @@ pub(crate) fn progress_evidence(
 /// A text-entry + visual-check request is not a source-code mutation/test.
 pub(crate) fn text_and_visual_requested(prompt: &str) -> bool {
     let text = prompt.to_lowercase();
-    let input = ["введи", "напечатай", "type "].iter().any(|m| text.contains(m));
-    let image = ["снимок", "скриншот", "визуально", "screenshot"].iter().any(|m| text.contains(m));
-    input && image
-        && !["без снимков", "без скриншотов", "no screenshots"].iter().any(|m| text.contains(m))
+    let input = ["введи", "напечатай", "type "]
+        .iter()
+        .any(|m| text.contains(m));
+    let image = ["снимок", "скриншот", "визуально", "screenshot"]
+        .iter()
+        .any(|m| text.contains(m));
+    input
+        && image
+        && !["без снимков", "без скриншотов", "no screenshots"]
+            .iter()
+            .any(|m| text.contains(m))
 }
 
 #[derive(Default)]
@@ -175,12 +192,20 @@ impl TextVisualReceipt {
             if input["operation"] == "type" && result["status"] == "dispatched" {
                 self.target = input["window_id"].as_str().map(str::to_owned);
             }
-            if self.target.as_deref().is_some_and(|id| input["window_id"].as_str() == Some(id)) {
+            if self
+                .target
+                .as_deref()
+                .is_some_and(|id| input["window_id"].as_str() == Some(id))
+            {
                 self.image_after_input = false;
             }
         }
-        if tool == "app_snapshot" && captured
-            && self.target.as_deref().is_some_and(|id| input["window_id"].as_str() == Some(id))
+        if tool == "app_snapshot"
+            && captured
+            && self
+                .target
+                .as_deref()
+                .is_some_and(|id| input["window_id"].as_str() == Some(id))
         {
             self.image_after_input = true;
         }
@@ -371,33 +396,63 @@ mod tests {
         assert!(text_and_visual_requested(prompt));
         let input = json!({"operation":"windows"});
         let empty = json!({"windows":[{"app":"chrome","window_id":"other","foreground":true}]});
-        assert!(progress_evidence(prompt,"local_observation",&input,&empty,None).is_none());
+        assert!(progress_evidence(prompt, "local_observation", &input, &empty, None).is_none());
         let target = json!({"windows":[{"app":"Notepad","window_id":"target","foreground":false}]});
         let mut ledger = crate::agent_evidence::EvidenceLedger::default();
-        for _ in 0..6 { ledger.finish_round(false); }
-        let evidence = progress_evidence(prompt,"local_observation",&input,&target,None)
+        for _ in 0..6 {
+            ledger.finish_round(false);
+        }
+        let evidence = progress_evidence(prompt, "local_observation", &input, &target, None)
             .expect("named window");
         assert!(ledger.observe("desktop", &evidence));
         ledger.finish_round(true);
         assert!(!ledger.stalled());
         assert!(!ledger.observe("desktop", &evidence));
         let control = json!({"app":"Notepad","window_id":"target","operation":"activate"});
-        assert!(progress_evidence(prompt,"app_control",&control,&json!({"verified":true,"status":"foreground_confirmed"}),None).is_some());
-        assert!(progress_evidence(prompt,"app_control",&control,&json!({"status":"unknown"}),None).is_none());
+        assert!(progress_evidence(
+            prompt,
+            "app_control",
+            &control,
+            &json!({"verified":true,"status":"foreground_confirmed"}),
+            None
+        )
+        .is_some());
+        assert!(progress_evidence(
+            prompt,
+            "app_control",
+            &control,
+            &json!({"status":"unknown"}),
+            None
+        )
+        .is_none());
     }
 
     #[test]
     fn stale_window_requires_refresh_and_visual_receipt_requires_same_target_after_input() {
         let target = json!({"app":"Notepad","window_id":"target"});
-        assert!(requires_fresh_window("app_snapshot",&target,&[]));
-        assert!(!requires_fresh_window("app_snapshot",&target,&["target".to_owned()]));
+        assert!(requires_fresh_window("app_snapshot", &target, &[]));
+        assert!(!requires_fresh_window(
+            "app_snapshot",
+            &target,
+            &["target".to_owned()]
+        ));
         let mut proof = TextVisualReceipt::default();
-        proof.observe("app_snapshot",&target,&json!({}),true);
+        proof.observe("app_snapshot", &target, &json!({}), true);
         assert!(!proof.complete());
-        proof.observe("app_control",&json!({"window_id":"target","operation":"type"}),&json!({"status":"dispatched","retry_allowed":false}),false);
-        proof.observe("app_snapshot",&json!({"window_id":"other"}),&json!({}),true);
+        proof.observe(
+            "app_control",
+            &json!({"window_id":"target","operation":"type"}),
+            &json!({"status":"dispatched","retry_allowed":false}),
+            false,
+        );
+        proof.observe(
+            "app_snapshot",
+            &json!({"window_id":"other"}),
+            &json!({}),
+            true,
+        );
         assert!(!proof.complete());
-        proof.observe("app_snapshot",&target,&json!({}),true);
+        proof.observe("app_snapshot", &target, &json!({}), true);
         assert!(proof.complete());
     }
 
