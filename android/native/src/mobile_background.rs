@@ -185,8 +185,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                 let (registration, stop) = register(&run)?;
                 let execute = async {
                     let route = super::android_provider_route(&provider, key, def.model.clone()).await?;
-                    let mut session = evohime_core::portable_model_session::PortableModelSession::new(
-                        &provider, route.clone(), journal.clone(), uuid::Uuid::new_v4().to_string(), run.clone()
+                    let mut session = evohime_core::portable_model_session::PortableModelSession::new_scoped(
+                        &provider, route.clone(), journal.clone(), uuid::Uuid::new_v4().to_string(), run.clone(),
+                        evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive,
                     ).map_err(|_| "provider_unavailable")?;
                     let options = ChatRequestOptions { max_retries: Some(0), ..Default::default() };
                     let account_ref = account.as_ref();
@@ -200,7 +201,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                     }
                     let mut host = super::mobile_team::LeaderHost {
                         reads, team: super::mobile_team::Context { route, provider:provider.clone(),
-                            journal:journal.clone(), project:def.project.clone(), batches:0 },
+                            journal:journal.clone(), project:def.project.clone(), batches:0, traffic_scope:session.traffic_scope() },
                         root:Path::new(&root), account:account_ref, network:def.network, options,
                         publish:def.publish, proposal:None, write_failed:false,
                     };

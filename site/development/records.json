@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "portable-limit-evidence-core884-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Единый учёт лимитов на Android и ПК",
+        "en": "Shared provider limit evidence on Android and desktop"
+      },
+      "summary": {
+        "ru": "Portable Core и JNI используют тот же путь записи подтверждённых модельных лимитов с явным scope Chat/Hive. Потомки наследуют scope родителя; новых запросов к провайдеру и изменений admission нет. CI ожидается.",
+        "en": "Portable Core and JNI share the same reported model-limit evidence writer with explicit Chat/Hive scope inherited by delegates. No new provider requests or admission changes. CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
+    },
+    {
       "id": "provider-limit-evidence-core883-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Persisting observed model limits"
       },
       "summary": {
-        "ru": "Windows Core получает только фактические RPH/RP4H выбранной бесплатной модели из свежего кеша официального LiteRouter и сохраняет их по реальному маршруту и scope. Account caps и ручные настройки не меняются, автоматический admission не включён, CI ожидается.",
-        "en": "The Windows Core records only explicit RPH/RP4H of the actual free model from the fresh official LiteRouter cache, keyed to route and traffic scope. Account and manual caps are unchanged; auto admission is not enabled. CI pending."
+        "ru": "Core 883 / Android 171 опубликованы: desktop Core сохраняет только точные свежие модельные RPH/RP4H. 514 storage, 193 gateway, 1240 Core тестов прошли; автоматический admission не включён.",
+        "en": "Core 883 / Android 171 published: desktop Core stores only explicit fresh model RPH/RP4H. All 514 storage, 193 gateway and 1,240 Core tests passed. Auto admission remains disabled."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
     },

@@ -707,26 +707,6 @@ fn validate_decomposition_plan(plan: &DecompositionPlan, maximum: u8) -> bool {
         .all(|task| unique.insert(task.trim().to_owned()))
 }
 
-fn persist_reported_route_limits(
-    connection: &rusqlite::Connection,
-    binding: evohime_local_storage::domains::receipts::ScopedDispatchBinding<'_>,
-    evidence: &[evohime_model_gateway::limit_windows::ReportedRequestLimit],
-) -> Result<(), rusqlite::Error> {
-    for observation in evidence {
-        let Ok(limit) = i64::try_from(observation.limit) else {
-            continue;
-        };
-        evohime_local_storage::model_rate_limit_estimates_store::save_reported_route_estimate(
-            connection,
-            binding,
-            observation.window.as_str(),
-            limit,
-            observation.observed_at_ms,
-        )?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod reported_limit_evidence_tests {
     use super::*;
@@ -750,7 +730,8 @@ mod reported_limit_evidence_tests {
             limit: 600,
             observed_at_ms: 123,
         }];
-        persist_reported_route_limits(&connection, binding, &observed).expect("evidence stored");
+        EventJournal::persist_reported_route_limits(&connection, binding, &observed)
+            .expect("evidence stored");
         let rows = evohime_local_storage::model_rate_limit_estimates_store::load_route_estimates(
             &connection,
             binding,
@@ -825,7 +806,9 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                 .route_reported_request_limits(&capabilities.route_id, &capabilities.model_id);
             let database = self.journal.database().lock().await;
             let connection = database.connection();
-            if persist_reported_route_limits(connection, binding, &reported_limits).is_err() {
+            if EventJournal::persist_reported_route_limits(connection, binding, &reported_limits)
+                .is_err()
+            {
                 tracing::warn!(target: "model.limits", "reported request limit evidence was not persisted");
             }
             crate::prompt_strategy::register_profile(

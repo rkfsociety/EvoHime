@@ -71,6 +71,42 @@ impl EventJournal {
         .map_err(|error| StorageError::Context(error.to_string()))
     }
 
+    // Shared evidence writer for an already-held Core journal connection.
+    pub(crate) fn persist_reported_route_limits(
+        connection: &rusqlite::Connection,
+        binding: evohime_local_storage::domains::receipts::ScopedDispatchBinding<'_>,
+        evidence: &[evohime_model_gateway::limit_windows::ReportedRequestLimit],
+    ) -> Result<(), rusqlite::Error> {
+        for observation in evidence {
+            let Ok(limit) = i64::try_from(observation.limit) else {
+                continue;
+            };
+            evohime_local_storage::model_rate_limit_estimates_store::save_reported_route_estimate(
+                connection,
+                binding,
+                observation.window.as_str(),
+                limit,
+                observation.observed_at_ms,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Saves cached, exact provider-reported request caps under an explicit Core
+    /// route/scope binding. An empty observation requires no storage lock.
+    pub(crate) async fn record_reported_route_limits(
+        &self,
+        binding: evohime_local_storage::domains::receipts::ScopedDispatchBinding<'_>,
+        evidence: &[evohime_model_gateway::limit_windows::ReportedRequestLimit],
+    ) -> Result<(), StorageError> {
+        if evidence.is_empty() {
+            return Ok(());
+        }
+        let database = self.database.lock().await;
+        Self::persist_reported_route_limits(database.connection(), binding, evidence)
+            .map_err(|error| StorageError::Context(error.to_string()))
+    }
+
     /// Commits the first route-preparation marker with the Core-owned scope
     /// and exact configured route identity in the existing provenance row.
     pub async fn mark_scoped_model_dispatch(

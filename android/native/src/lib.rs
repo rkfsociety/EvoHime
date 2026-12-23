@@ -647,8 +647,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let route=android_provider_route(&provider_id,key,model.clone()).await?;
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
             let team_route = route.clone();
-            let mut provider=evohime_core::portable_model_session::PortableModelSession::new(
+            let mut provider=evohime_core::portable_model_session::PortableModelSession::new_scoped(
                 &provider_id,route,journal.clone(),turn.clone(),chat_id.clone(),
+                evohime_local_storage::domains::receipts::DispatchTrafficScope::Chat,
             ).map_err(|_|"Provider configuration error")?;
             let task=evohime_core::portable_task::PortableTask{chat:&chat_id,workspace:"android-local",turn:&turn};
             let registry=linked_registry()?;

@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core883-reported-limits-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android CI",
+      "version": "Core 0.0.000883 / Android 0.0.171",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/plans/208-1-core-adaptive-model-request-limits.md",
+      "note": {
+        "ru": "Core 883 support 158509899159: 514 storage и 193 gateway tests; Core unit 158509899642: 1240 tests. Регрессии точного маршрута, кеша, scope и Core writer прошли. Все CI зелёные, фактического device/provider прогона нет.",
+        "en": "Core 883 support 158509899159: 514 storage and 193 gateway tests; Core unit 158509899642: 1,240 tests. Exact route, cache, scope and Core writer regressions passed. All CI passed; no physical device/provider replay."
+      }
+    },
+    {
       "id": "core882-literouter-recovery-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android CI",

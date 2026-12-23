@@ -18,6 +18,7 @@ use evohime_context_budget::{
         CONTEXT_LEDGER_SCHEMA_VERSION,
     },
 };
+use evohime_local_storage::domains::receipts::{DispatchTrafficScope, ScopedDispatchBinding};
 use evohime_model_gateway::{
     providers::{ChatMessage, ChatRequestOptions, ProviderError},
     ChatResult, ModelGateway, ModelGatewayConfig, ModelRouteConfig, ToolSpec,
@@ -32,17 +33,38 @@ pub struct PortableModelSession {
     journal: EventJournal,
     task_id: String,
     session_id: String,
+    traffic_scope: DispatchTrafficScope,
     catalog_observed: bool,
 }
 
 impl PortableModelSession {
-    /// Attaches the shared router preflight and Core journal to a selected route.
+    /// Attaches a portable ordinary-chat session to an explicit selected route.
     pub fn new(
         route_id: &str,
         route: ModelRouteConfig,
         journal: EventJournal,
         task_id: String,
         session_id: String,
+    ) -> Result<Self, ProviderError> {
+        Self::new_scoped(
+            route_id,
+            route,
+            journal,
+            task_id,
+            session_id,
+            DispatchTrafficScope::Chat,
+        )
+    }
+
+    /// Attaches the shared router preflight and a scope set by the trusted Core
+    /// or platform owner, never inferred from chat names or the prompt.
+    pub fn new_scoped(
+        route_id: &str,
+        route: ModelRouteConfig,
+        journal: EventJournal,
+        task_id: String,
+        session_id: String,
+        traffic_scope: DispatchTrafficScope,
     ) -> Result<Self, ProviderError> {
         let config = ModelGatewayConfig {
             default_route: route_id.to_owned(),
@@ -59,8 +81,38 @@ impl PortableModelSession {
             journal,
             task_id,
             session_id,
+            traffic_scope,
             catalog_observed: false,
         })
+    }
+
+    /// Returns the owner-established scope for delegated child sessions.
+    pub fn traffic_scope(&self) -> DispatchTrafficScope {
+        self.traffic_scope
+    }
+
+    async fn record_reported_limits(
+        &self,
+        evidence: &[evohime_model_gateway::limit_windows::ReportedRequestLimit],
+    ) {
+        let binding = ScopedDispatchBinding {
+            scope: self.traffic_scope,
+            provider: self.route.provider.as_str(),
+            route: self.gateway.default_route_id(),
+            profile: self
+                .route
+                .provider_profile_id
+                .map(|profile| profile.as_str()),
+            model: &self.route.literouter.model,
+        };
+        if self
+            .journal
+            .record_reported_route_limits(binding, evidence)
+            .await
+            .is_err()
+        {
+            tracing::warn!(target: "model.limits", "portable reported request limit evidence was not persisted");
+        }
     }
 
     async fn observe_catalog(&mut self) -> Result<(), ProviderError> {
@@ -143,7 +195,13 @@ impl PortableModelSession {
         let result = self
             .gateway
             .chat_with_tools_for_route_bounded(route_id, Some(model), messages, tools, options)
-            .await?;
+            .await;
+        // The adapter may have fetched its ordinary account balance while
+        // acquiring the free request slot. Record that cached evidence even
+        // on provider failure without issuing another request or changing it.
+        let evidence = self.gateway.route_reported_request_limits(route_id, model);
+        self.record_reported_limits(&evidence).await;
+        let result = result?;
         let saved = if let Some(usage) = result.usage {
             let drift =
                 EstimatorDrift::measure(ledger.estimated_prompt_tokens, usage.prompt_tokens);
@@ -266,5 +324,61 @@ mod tests {
         assert!(!serde_json::to_string(&ledger)
             .unwrap()
             .contains("private first"));
+    }
+
+    #[tokio::test]
+    async fn portable_sessions_record_evidence_in_their_explicit_scope() {
+        use evohime_model_gateway::limit_windows::{ReportedRequestLimit, ReportedRequestWindow};
+        let directory = tempfile::tempdir().expect("tempdir");
+        let journal = EventJournal::open(directory.path().join("evohime.db")).expect("journal");
+        let route = ModelRouteConfig::literouter(
+            "fixture-key",
+            "https://api.literouter.com/v1",
+            "fixture:free",
+        );
+        let chat = PortableModelSession::new(
+            "fixture",
+            route.clone(),
+            journal.clone(),
+            "chat-turn".into(),
+            "chat".into(),
+        )
+        .expect("chat");
+        let hive = PortableModelSession::new_scoped(
+            "fixture",
+            route.clone(),
+            journal.clone(),
+            "hive-turn".into(),
+            "job".into(),
+            DispatchTrafficScope::Hive,
+        )
+        .expect("hive");
+        assert_eq!(chat.traffic_scope(), DispatchTrafficScope::Chat);
+        assert_eq!(hive.traffic_scope(), DispatchTrafficScope::Hive);
+        let evidence = |limit| {
+            [ReportedRequestLimit {
+                window: ReportedRequestWindow::Rph,
+                limit,
+                observed_at_ms: 123,
+            }]
+        };
+        chat.record_reported_limits(&evidence(30)).await;
+        hive.record_reported_limits(&evidence(40)).await;
+        let database = journal.database().lock().await;
+        let load = |scope| {
+            evohime_local_storage::model_rate_limit_estimates_store::load_route_estimates(
+                database.connection(),
+                ScopedDispatchBinding {
+                    scope,
+                    provider: route.provider.as_str(),
+                    route: "fixture",
+                    profile: route.provider_profile_id.map(|profile| profile.as_str()),
+                    model: "fixture:free",
+                },
+            )
+            .expect("stored evidence")
+        };
+        assert_eq!(load(DispatchTrafficScope::Chat)[0].limit_value, 30);
+        assert_eq!(load(DispatchTrafficScope::Hive)[0].limit_value, 40);
     }
 }

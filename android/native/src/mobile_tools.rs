@@ -416,7 +416,7 @@ pub(super) async fn complete(
         return Err("Для команды Улья нужен доступный проект и инструменты".into());
     }
     let team_enabled = team_requested;
-    let team = (enabled && super::modules::valid_project_id(project)).then(|| super::mobile_team::Context { route:team_route, provider:provider_id.to_owned(), journal, project:project.to_owned(), batches:0 });
+    let team = (enabled && super::modules::valid_project_id(project)).then(|| super::mobile_team::Context { route:team_route, provider:provider_id.to_owned(), journal, project:project.to_owned(), batches:0, traffic_scope:provider.traffic_scope() });
     let mut host=AndroidToolHost{team,options,root,chat,turn,checkpoint_prompt:String::new(),recovered_reads:Vec::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0,detailed};
     let explicit_resume=prompt.trim()=="/continue";
     let continuation=explicit_resume||continue_development(prompt);
