@@ -425,8 +425,7 @@ impl ProviderError {
             || structured_markers.contains("rate_limit")
             || structured_markers.contains("rate limit")
             || structured_markers.contains("concurrency");
-        let quota_content = crate::retry::is_quota_response_body(&provider_markers)
-            || structured_markers.contains("quota");
+        let quota_content = crate::retry::is_quota_response_body(&provider_markers);
         let code = match status {
             401 => "provider_auth_rejected",
             403 if quota_content => "provider_quota_exhausted",
@@ -434,9 +433,7 @@ impl ProviderError {
             403 => "provider_auth_rejected",
             402 => "provider_quota_exhausted",
             408 => "provider_timeout",
-            429 if quota_content || provider_markers.contains("quota") => {
-                "provider_quota_exhausted"
-            }
+            429 if quota_content => "provider_quota_exhausted",
             429 => "provider_rate_limited",
             500..=599 => "provider_unavailable",
             404 => "provider_model_not_found",
@@ -996,6 +993,58 @@ mod failure_code_tests {
         assert_eq!(
             ProviderError::api_with_diagnostics(400, &diagnostics).failure_code(),
             "provider_unsupported_parameter"
+        );
+    }
+
+    #[test]
+    fn typed_failure_preserves_request_window_distinction() {
+        let mut diagnostics = ProviderErrorDiagnostic {
+            error_type: Some("rate_limit_error".into()),
+            code: Some("rpd_quota_exceeded".into()),
+            param: None,
+            message: Some("Daily request limit reached".into()),
+            request_id: None,
+            response_body_bytes: 64,
+            response_body_truncated: false,
+            response_body_is_json: true,
+            provider_attempts: 1,
+        };
+        for status in [403, 429] {
+            let error = ProviderError::api_with_diagnostics(status, &diagnostics);
+            assert_eq!(error.failure_code(), "provider_rate_limited");
+        }
+        diagnostics.code = Some("insufficient_quota".into());
+        assert_eq!(
+            ProviderError::api_with_diagnostics(429, &diagnostics).failure_code(),
+            "provider_quota_exhausted"
+        );
+        assert_eq!(
+            ProviderError::api_with_diagnostics(401, &diagnostics).failure_code(),
+            "provider_auth_rejected"
+        );
+        diagnostics.code = None;
+        for body in [
+            "token quota exceeded; RPM limit shown",
+            "payment required, requests per day",
+            "Token budget exhausted",
+        ] {
+            diagnostics.message = Some(body.into());
+            for status in [403, 429] {
+                assert_eq!(
+                    ProviderError::api_with_diagnostics(status, &diagnostics).failure_code(),
+                    "provider_quota_exhausted"
+                );
+            }
+        }
+        diagnostics.message = Some("TPM limit exceeded; RPD limit shown".into());
+        assert_eq!(
+            ProviderError::api_with_diagnostics(429, &diagnostics).failure_code(),
+            "provider_rate_limited"
+        );
+        diagnostics.message = Some("TPD quota exhausted; RPD limit shown".into());
+        assert_eq!(
+            ProviderError::api_with_diagnostics(429, &diagnostics).failure_code(),
+            "provider_quota_exhausted"
         );
     }
 

@@ -10,8 +10,8 @@
         "en": "Exact edits to larger GitHub files"
       },
       "summary": {
-        "ru": "Ранее исходник 104 489 байт не помещался в лимит 96 KiB. Объединённый предел 192 KiB сохраняет совокупные ограничения, обязательные проверки и точность замены; CI и повтор на телефоне открыты.",
-        "en": "The 104,489-byte source exceeded the previous 96 KiB limit. One 192 KiB cap preserves aggregate restrictions, required validation and exact edits; CI and device replay remain open."
+        "ru": "Новый предел 192 KiB исправляет отказ исходника 104 489 байт без снятия совокупных ограничений и проверок. Tools Workspace 0.0.10 и Android 163 опубликованы, CI зелёный; повтор на телефоне открыт.",
+        "en": "The 192 KiB cap resolves rejection of the 104,489-byte source while preserving aggregate limits and validation. Tools Workspace 0.0.10 and Android 163 published with green CI; phone replay remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
     },
@@ -402,8 +402,8 @@
         "en": "Adaptive model request limits"
       },
       "summary": {
-        "ru": "Ручные лимиты разделены по моделям и провайдерам. Далее нужны Auto и независимый учёт Chat и Hive.",
-        "en": "Manual limits are separated by model and provider. Automatic calibration and separate Chat and Hive accounting remain."
+        "ru": "Ручные лимиты разделены по моделям и провайдерам. Исправляется классификация RPD/RPH/RP4H/RPM отдельно от платных и токеновых квот; durable Auto и независимый Chat/Hive учёт остаются открытыми.",
+        "en": "Manual limits are separated by model and provider. RPD/RPH/RP4H/RPM classification is being corrected independently of billing and token quotas; durable Auto and separate Chat/Hive accounting remain open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-0-core-adaptive-model-request-limits.md"
     },

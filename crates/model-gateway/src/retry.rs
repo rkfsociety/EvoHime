@@ -112,6 +112,219 @@ fn contains_any(lower: &str, markers: &[&str]) -> bool {
     markers.iter().any(|marker| lower.contains(marker))
 }
 
+// Explicit request-frequency windows are not billing quotas. Keep bare "daily
+// limit" or "quota" conservative, and never override explicit billing/token
+// markers even when a response also mentions a request-frequency window.
+const PERMANENT_QUOTA_MARKERS: &[&str] = &[
+    "billing",
+    "insufficient credit",
+    "out of credit",
+    "credit balance",
+    "credit limit",
+    "insufficient_quota",
+    "payment required",
+    "spending limit",
+    "monthly limit",
+    "monthly quota",
+    "token quota",
+    "tokens quota",
+    "token budget",
+    "token balance",
+];
+
+fn definitive_quota(lower: &str) -> bool {
+    contains_any(lower, PERMANENT_QUOTA_MARKERS)
+}
+
+// Token-rate restrictions are deliberately outside plan 208. Their failure
+// prevents inference of a request-frequency window from accompanying metadata,
+// but preserves the previous token/unknown classification and recovery path.
+fn token_rate_failure(lower: &str) -> bool {
+    lower.split([';', ',', '\n']).any(|clause| {
+        let words: Vec<&str> = clause
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        words.iter().enumerate().any(|(index, word)| {
+            let marker_len = if matches!(*word, "tpm" | "tpd") {
+                1
+            } else if *word == "tokens"
+                && words.get(index + 1) == Some(&"per")
+                && words
+                    .get(index + 2)
+                    .is_some_and(|word| matches!(*word, "minute" | "day"))
+            {
+                3
+            } else if matches!(*word, "token" | "tokens") && words.get(index + 1) == Some(&"limit")
+            {
+                2
+            } else {
+                return false;
+            };
+            let rest = &words[index + marker_len..];
+            let failure =
+                |word: &str| matches!(word, "exceeded" | "reached" | "exhausted" | "depleted");
+            rest.first().is_some_and(|word| failure(word))
+                || (rest
+                    .first()
+                    .is_some_and(|word| matches!(*word, "limit" | "quota" | "budget" | "rate"))
+                    && rest.iter().take(3).any(|word| failure(word)))
+        })
+    })
+}
+
+/// True only for definite out-of-scope billing/token or longer quota errors.
+/// Unlike ambiguous quota text, these errors must not retry on a reset hint.
+pub(crate) fn is_definitive_quota_response_body(body: &str) -> bool {
+    definitive_quota(&body.to_ascii_lowercase())
+}
+
+fn request_window_seconds(lower: &str) -> Option<u64> {
+    if !contains_any(
+        lower,
+        &[
+            "limit",
+            "quota",
+            "exceeded",
+            "reached",
+            "exhausted",
+            "too many",
+            "cooldown",
+        ],
+    ) {
+        return None;
+    }
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if definitive_quota(lower)
+        || token_rate_failure(lower)
+        || contains_any(
+            lower,
+            &[
+                "invalid api key",
+                "invalid_api_key",
+                "authentication failed",
+                "unauthorized",
+            ],
+        )
+    {
+        return None;
+    }
+    for (seconds, abbreviation, phrases) in [
+        (
+            86_400,
+            "rpd",
+            &[
+                "requests per day",
+                "requests/day",
+                "requests_per_day",
+                "daily request limit",
+                "daily requests limit",
+                "request limit per day",
+                "daily request quota",
+            ][..],
+        ),
+        (
+            14_400,
+            "rp4h",
+            &[
+                "requests per 4 hours",
+                "requests per four hours",
+                "requests/4h",
+                "requests_per_4_hours",
+                "4-hour request limit",
+                "four-hour request limit",
+            ][..],
+        ),
+        (
+            3_600,
+            "rph",
+            &[
+                "requests per hour",
+                "requests/hour",
+                "requests_per_hour",
+                "hourly request limit",
+                "hourly requests limit",
+                "request limit per hour",
+                "hourly request quota",
+            ][..],
+        ),
+        (
+            60,
+            "rpm",
+            &[
+                "requests per minute",
+                "requests/minute",
+                "requests_per_minute",
+                "minute request limit",
+                "request limit per minute",
+            ][..],
+        ),
+    ] {
+        if words.contains(&abbreviation) || contains_any(lower, phrases) {
+            return Some(seconds);
+        }
+    }
+    None
+}
+
+/// An explicit request-frequency window, not a token or billing quota.
+/// Used as a conservative cooldown only when the provider gives no recovery hint.
+pub(crate) fn request_rate_window(body: &str) -> Option<Duration> {
+    request_window_seconds(&body.to_ascii_lowercase()).map(Duration::from_secs)
+}
+
+/// Parse a recovery hint for an explicit request window, not a learned
+/// inter-request interval. A missing hint uses the conservative window fallback.
+pub(crate) fn request_window_recovery(body: &str) -> Option<Duration> {
+    request_rate_window(body)?;
+    let lower = body.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .filter(|token| !token.is_empty())
+        .collect();
+    let mut recovery = None;
+    for (index, token) in tokens.iter().enumerate() {
+        let marker = index >= 2
+            && matches!(
+                tokens[index - 2],
+                "retry" | "reset" | "resets" | "recover" | "available"
+            )
+            && matches!(tokens[index - 1], "in" | "after");
+        if !marker {
+            continue;
+        }
+        let token = token.trim_end_matches('.');
+        let digits = token.bytes().take_while(u8::is_ascii_digit).count();
+        let Ok(value) = token[..digits].parse::<u64>() else {
+            continue;
+        };
+        let unit = if digits == token.len() {
+            tokens.get(index + 1).copied().unwrap_or_default()
+        } else {
+            &token[digits..]
+        };
+        let multiplier = match unit {
+            "s" | "sec" | "secs" | "second" | "seconds" => 1,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600,
+            "d" | "day" | "days" => 86_400,
+            _ => continue,
+        };
+        let delay = Duration::from_secs(
+            value
+                .saturating_mul(multiplier)
+                .min(MAX_RATE_LIMIT_DELAY_SECS),
+        );
+        if !delay.is_zero() {
+            recovery = Some(recovery.map_or(delay, |current: Duration| current.max(delay)));
+        }
+    }
+    recovery
+}
+
 /// Reports whether a response body explicitly describes a concurrency limit.
 pub fn is_concurrency_limit_response_body(body: &str) -> bool {
     contains_any(&body.to_ascii_lowercase(), CONCURRENCY_MARKERS)
@@ -120,19 +333,24 @@ pub fn is_concurrency_limit_response_body(body: &str) -> bool {
 /// Reports whether a response body explicitly describes a request-rate limit.
 pub fn is_rate_limit_response_body(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
-    contains_any(&lower, RATE_LIMIT_BODY_MARKERS) || contains_any(&lower, CONCURRENCY_MARKERS)
+    contains_any(&lower, RATE_LIMIT_BODY_MARKERS)
+        || contains_any(&lower, CONCURRENCY_MARKERS)
+        || request_window_seconds(&lower).is_some()
 }
 
 pub(crate) fn is_quota_response_body(body: &str) -> bool {
-    contains_any(&body.to_ascii_lowercase(), QUOTA_MARKERS)
+    let lower = body.to_ascii_lowercase();
+    definitive_quota(&lower)
+        || (request_window_seconds(&lower).is_none() && contains_any(&lower, QUOTA_MARKERS))
 }
 
 /// Classifies a provider status/body as a known rate limit, when applicable.
 pub fn classify_rate_limit(status: StatusCode, body: &str) -> Option<RateLimitClass> {
     let lower = body.to_ascii_lowercase();
     let concurrency = contains_any(&lower, CONCURRENCY_MARKERS);
-    let rate_body = contains_any(&lower, RATE_LIMIT_BODY_MARKERS) || concurrency;
-    let quota_body = contains_any(&lower, QUOTA_MARKERS);
+    let request_window = request_window_seconds(&lower).is_some();
+    let rate_body = contains_any(&lower, RATE_LIMIT_BODY_MARKERS) || concurrency || request_window;
+    let quota_body = is_quota_response_body(&lower);
     let rate_limited = status == StatusCode::TOO_MANY_REQUESTS
         || (status == StatusCode::FORBIDDEN && (rate_body || quota_body));
     if !rate_limited {
@@ -142,7 +360,7 @@ pub fn classify_rate_limit(status: StatusCode, body: &str) -> Option<RateLimitCl
         Some(RateLimitClass::Exhausted)
     } else if concurrency {
         Some(RateLimitClass::Concurrency)
-    } else if contains_any(&lower, TRANSIENT_MARKERS) {
+    } else if request_window || contains_any(&lower, TRANSIENT_MARKERS) {
         Some(RateLimitClass::Transient)
     } else {
         Some(RateLimitClass::Unknown)
@@ -545,6 +763,134 @@ mod tests {
                  You can upgrade your tier to reduce the cooldown period.",
             ),
             Some(RateLimitClass::Transient)
+        );
+    }
+
+    #[test]
+    fn explicit_request_windows_are_not_billing_quota() {
+        for (body, seconds) in [
+            ("Daily request limit reached (requests per day)", 86_400),
+            ("RPD quota exhausted", 86_400),
+            ("Hourly limit reached: requests/hour", 3_600),
+            ("RP4H limit exceeded", 14_400),
+            ("rate_limit_rpm", 60),
+            ("RPD limit exceeded; TPM 200000", 86_400),
+        ] {
+            for status in [StatusCode::TOO_MANY_REQUESTS, StatusCode::FORBIDDEN] {
+                assert_eq!(
+                    classify_rate_limit(status, body),
+                    Some(RateLimitClass::Transient)
+                );
+            }
+            assert!(is_rate_limit_response_body(body));
+            assert!(!is_quota_response_body(body));
+            assert_eq!(
+                request_rate_window(body),
+                Some(Duration::from_secs(seconds))
+            );
+        }
+        for body in [
+            "Daily limit reached",
+            "quota exhausted",
+            "Billing quota exhausted; plan allows 100 requests per day",
+            "insufficient_quota: daily request limit exhausted",
+            "Token quota exhausted, RPM limit also shown",
+            "TPD quota exceeded; RPD limit details",
+            "payment required, requests per day",
+        ] {
+            assert_eq!(
+                classify_rate_limit(StatusCode::TOO_MANY_REQUESTS, body),
+                Some(RateLimitClass::Exhausted)
+            );
+            assert!(is_quota_response_body(body));
+            assert_eq!(request_rate_window(body), None);
+        }
+        assert_eq!(
+            classify_rate_limit(StatusCode::FORBIDDEN, "Invalid API key; RPD limit shown"),
+            None
+        );
+        assert_eq!(
+            classify_rate_limit(StatusCode::UNAUTHORIZED, "RPD quota exhausted"),
+            None
+        );
+    }
+
+    #[test]
+    fn only_definitive_quota_blocks_reset_hint_recovery() {
+        for body in [
+            "Payment required, requests per day",
+            "Token quota exhausted; RPM limit shown",
+            "Token budget exhausted",
+            "Token balance exhausted",
+        ] {
+            assert!(is_definitive_quota_response_body(body));
+            for status in [StatusCode::TOO_MANY_REQUESTS, StatusCode::FORBIDDEN] {
+                assert_eq!(
+                    classify_rate_limit(status, body),
+                    Some(RateLimitClass::Exhausted)
+                );
+            }
+        }
+        assert!(!is_definitive_quota_response_body("daily limit reached"));
+        assert!(!is_definitive_quota_response_body(
+            "RPD limit exceeded; TPM 200000"
+        ));
+        assert!(!is_definitive_quota_response_body("TPM 200000"));
+        for body in [
+            "TPM limit exceeded",
+            "TPD limit exceeded",
+            "TPM limit exceeded; RPM limit shown",
+            "token limit exceeded; RPD limit shown",
+        ] {
+            assert!(!is_definitive_quota_response_body(body));
+            assert_eq!(request_rate_window(body), None);
+            assert_eq!(
+                classify_rate_limit(StatusCode::TOO_MANY_REQUESTS, body),
+                Some(RateLimitClass::Unknown)
+            );
+        }
+        let body = "tokens per minute limit reached; RPD limit shown";
+        assert!(!is_definitive_quota_response_body(body));
+        assert_eq!(request_rate_window(body), None);
+        assert_eq!(
+            classify_rate_limit(StatusCode::TOO_MANY_REQUESTS, body),
+            Some(RateLimitClass::Transient)
+        );
+        for body in ["TPD quota exceeded; RPD limit shown", "TPD exhausted"] {
+            assert!(!is_definitive_quota_response_body(body));
+            assert_eq!(request_rate_window(body), None);
+            assert_eq!(
+                classify_rate_limit(StatusCode::TOO_MANY_REQUESTS, body),
+                Some(RateLimitClass::Exhausted)
+            );
+        }
+    }
+
+    #[test]
+    fn request_window_recovery_is_bounded_and_not_request_pacing() {
+        assert_eq!(
+            request_window_recovery("RPD quota exhausted; resets in 2 hours"),
+            Some(Duration::from_secs(7_200))
+        );
+        assert_eq!(
+            request_window_recovery("RP4H limit exceeded; retry after 45s"),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(
+            request_window_recovery("RPH limit reached; reset in 10 days"),
+            Some(Duration::from_secs(MAX_RATE_LIMIT_DELAY_SECS))
+        );
+        assert_eq!(
+            request_window_recovery("RPD quota exhausted; 100 requests per day"),
+            None
+        );
+        assert_eq!(
+            request_window_recovery("Billing quota exhausted; retry in 2 hours"),
+            None
+        );
+        assert_eq!(
+            request_window_recovery("RPM limit exceeded; retry in 0s"),
+            None
         );
     }
 

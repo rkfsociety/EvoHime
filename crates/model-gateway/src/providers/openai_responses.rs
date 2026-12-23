@@ -264,16 +264,27 @@ impl OpenAIResponsesProvider {
                     let mut diagnostics = body.diagnostics;
                     diagnostics.provider_attempts = attempt.saturating_add(1);
                     let rate_limit = classify_rate_limit(status, &body.text);
+                    let request_window = crate::retry::request_rate_window(&body.text);
+                    let definitive_quota =
+                        crate::retry::is_definitive_quota_response_body(&body.text);
                     if let Some(class) = rate_limit {
                         let cooldown = retry_after
+                            .filter(|delay| request_window.is_none() || !delay.is_zero())
                             .into_iter()
-                            .chain(parse_rate_limit_delay(&body.text))
+                            .chain(if request_window.is_some() {
+                                crate::retry::request_window_recovery(&body.text)
+                            } else {
+                                parse_rate_limit_delay(&body.text)
+                            })
+                            .chain(reported_recovery.filter(|_| request_window.is_some()))
                             .max()
                             .unwrap_or_else(|| match class {
                                 RateLimitClass::Exhausted => Duration::from_secs(86_400),
                                 RateLimitClass::Transient
                                 | RateLimitClass::Concurrency
-                                | RateLimitClass::Unknown => Duration::from_secs(8),
+                                | RateLimitClass::Unknown => {
+                                    request_window.unwrap_or(Duration::from_secs(8))
+                                }
                             });
                         diagnostics.error_type = Some("rate_limit_error".into());
                         diagnostics.code = Some(
@@ -286,7 +297,14 @@ impl OpenAIResponsesProvider {
                             .into(),
                         );
                         if class == RateLimitClass::Exhausted {
-                            record_quota_window_for(model, cooldown);
+                            record_quota_window_for(
+                                model,
+                                if definitive_quota {
+                                    cooldown.max(Duration::from_secs(86_400))
+                                } else {
+                                    cooldown
+                                },
+                            );
                             diagnostics.message = Some("provider quota exhausted".into());
                         } else {
                             record_request_cooldown_for(model, cooldown);
@@ -297,7 +315,7 @@ impl OpenAIResponsesProvider {
                             ));
                         }
                     }
-                    if status.as_u16() == 429 && attempt < max_retries {
+                    if !definitive_quota && status.as_u16() == 429 && attempt < max_retries {
                         if let Some(delay) = reported_recovery {
                             tokio::time::sleep(delay).await;
                             attempt = attempt.saturating_add(1);

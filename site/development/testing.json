@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "github-large-file-android163-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android",
+      "version": "tools-workspace 0.0.10 / Android 0.0.163",
+      "model": null,
+      "provider": null,
+      "component": "tools-workspace",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-eva-self-work.md",
+      "note": {
+        "ru": "Синтетический точный патч к исходнику более 96 KiB и проверки размеров прошли CI tools-workspace и Android, оба релиза опубликованы. Живое редактирование на телефоне не проверено.",
+        "en": "Synthetic exact edit over 96 KiB and size limit regressions passed tools-workspace and Android CI; both releases published. Live phone editing remains unverified."
+      }
+    },
+    {
       "date": "2026-12-23",
       "model": null,
       "provider": null,
@@ -718,8 +736,8 @@
         "en": "Large-file patch rejection"
       },
       "note": {
-        "ru": "Установлено, что исходник 104 489 байт больше прежних 96 KiB; общий лимит исходного и итогового файла поднят до 192 KiB с сохранением совокупных лимитов и проверок. CI и живой повтор ещё не подтверждены.",
-        "en": "The 104,489-byte source exceeded the old 96 KiB cap; the shared source and output limit is now 192 KiB while aggregate limits and validation remain. CI and live replay are pending."
+        "ru": "Исходник 104 489 байт превышал старые 96 KiB. Общий предел 192 KiB с сохранением совокупных ограничений и проверок опубликован в tools-workspace 0.0.10 / Android 163, CI зелёный. Живой сценарий пока не повторён.",
+        "en": "The 104,489-byte source exceeded the old 96 KiB cap. A shared 192 KiB cap preserving aggregate limits and validation shipped in tools-workspace 0.0.10 / Android 163 with green CI. Live replay remains unverified."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [

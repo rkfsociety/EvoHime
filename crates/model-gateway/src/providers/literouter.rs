@@ -541,7 +541,14 @@ impl LiteRouterProvider {
                     }
                     // The provider may state how long its tier needs between
                     // messages; both this retry and later requests honor it.
-                    let pacing_hint = parse_rate_limit_delay(&text);
+                    let request_window = crate::retry::request_rate_window(&text);
+                    let definitive_quota = crate::retry::is_definitive_quota_response_body(&text);
+                    // A long recovery window is not a permanent per-request pacing interval.
+                    let pacing_hint = if request_window.is_none() {
+                        parse_rate_limit_delay(&text)
+                    } else {
+                        None
+                    };
                     if cloudflare_code.is_some() {
                         diagnostics.code = cloudflare_code.map(|code| code.to_string());
                         diagnostics.error_type = Some("cloudflare_workers_ai_error".into());
@@ -556,15 +563,29 @@ impl LiteRouterProvider {
                         // Publish the cooldown before returning: background
                         // work must sleep instead of repeating the failed
                         // request. The signal is process-local and bounded.
-                        let hinted_delay = pacing_hint.into_iter().chain(retry_after).max();
+                        let hinted_delay = pacing_hint
+                            .into_iter()
+                            .chain(
+                                retry_after
+                                    .filter(|delay| request_window.is_none() || !delay.is_zero()),
+                            )
+                            .chain(crate::retry::request_window_recovery(&text))
+                            .chain(reported_recovery.filter(|_| request_window.is_some()))
+                            .max();
                         let mut cooldown = hinted_delay.unwrap_or(match class {
                             RateLimitClass::Exhausted => Duration::from_secs(86_400),
                             RateLimitClass::Concurrency
                             | RateLimitClass::Transient
-                            | RateLimitClass::Unknown => adaptive_delay,
+                            | RateLimitClass::Unknown => request_window.unwrap_or(adaptive_delay),
                         });
                         if matches!(class, RateLimitClass::Exhausted) {
-                            if let Some(deadline) =
+                            if definitive_quota {
+                                // A provider reset header is not evidence that billing
+                                // or token exhaustion has recovered. Do not query another
+                                // quota endpoint or schedule an automatic retry.
+                                cooldown = cooldown.max(Duration::from_secs(86_400));
+                                record_quota_window_for(&current_model, cooldown);
+                            } else if let Some(deadline) =
                                 crate::literouter_account::known_recovery_deadline(
                                     &self.config,
                                     &current_model,
@@ -591,7 +612,11 @@ impl LiteRouterProvider {
                         model_cooldown = Some(cooldown);
                     }
                     drop(concurrency_lease);
-                    if status.as_u16() == 429 && attempt < max_retries {
+                    if !definitive_quota
+                        && request_window.is_none()
+                        && status.as_u16() == 429
+                        && attempt < max_retries
+                    {
                         if let Some(delay) = reported_recovery {
                             tokio::time::sleep(delay).await;
                             attempt = attempt.saturating_add(1);
