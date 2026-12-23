@@ -279,3 +279,12 @@ bare main в ls-remote только по фактической строке ref
 технических фактов проекта. Скриншот также показывает длинный красный ответ
 budget_exhausted и две строки «Начало задачи» в журнале выполнения; визуальный
 повтор относится к отдельной задаче, не доказывает ошибку терминальной отметки.
+
+### CI Core 888
+
+[Core CI 51353911666](https://github.com/rkfsociety/EvoHime/actions/runs/51353911666):
+1248 Core unit-тестов в job 158656355383 и 356 tool-runtime тестов (1 ignored)
+в job 158656355149, включая обе регрессии read-only remote evidence; Rust lint,
+headless, интеграция, support, сборка и выпуск успешны. Опубликован module-core-v0.0.000888.
+[Android CI 51353806146](https://github.com/rkfsociety/EvoHime/actions/runs/51353806146)
+успешен, Android 0.0.176 опубликован. Живой повтор GLM ещё требуется.

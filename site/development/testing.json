@@ -2,6 +2,70 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core888-readonly-policy-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Core CI",
+      "version": "0.0.000888",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "note": {
+        "ru": "CI 51353911666: 1248 Core unit и 356 tool-runtime тестов прошли; регрессии remote evidence и read-only project policy зелёные; модуль 888 опубликован. Живой повтор отдельно.",
+        "en": "CI 51353911666: 1,248 Core unit and 356 tool-runtime tests passed; remote evidence and read-only project policy regressions green; module 888 published. Live replay separate."
+      }
+    },
+    {
+      "id": "android176-core-policy-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android CI",
+      "version": "0.0.176",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "note": {
+        "ru": "Android CI 51353806146 native, Gradle сборка и публикация прошли. Release 176 опубликован. Поведение на устройстве ещё не подтверждено.",
+        "en": "Android CI 51353806146 native, Gradle build and publication passed. Release 176 published. Behavior on device not yet confirmed."
+      }
+    },
+    {
+      "id": "android175-glm-readonly-diagnostics-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android",
+      "version": "0.0.175",
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 84349,
+        "inputTokens": 82577,
+        "outputTokens": 1772,
+        "cachedTokens": 34048,
+        "durationSeconds": 68.98,
+        "modelRequests": 6,
+        "toolCalls": 10,
+        "errors": 0,
+        "completedTasks": 1
+      },
+      "source": "docs/audit-android-175-2026-12-23.md",
+      "note": {
+        "ru": "Все 10 инструментов успешны, AGENTS.md прочитан полностью, remote HEAD подтверждён. completed в экспорте, но версия runtime Core не установлена: прочитана версия GitHub. Все оценки категорий сходятся, 6/6 cache usage. Не сравнивается напрямую с Windows задачей.",
+        "en": "All ten tools succeeded, AGENTS.md read fully, remote HEAD verified. Export says completed but runtime Core version was not established: GitHub version file used. All category estimates reconcile, 6/6 cache usage reports. Not a direct comparison with the Windows task."
+      }
+    },
+    {
       "id": "ui489-model-menu-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows UI CI",
@@ -1144,6 +1208,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "android-runtime-identity-repository-version",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Версия репозитория подменяет версию Android runtime",
+        "en": "Repository version substituted for Android runtime version"
+      },
+      "note": {
+        "ru": "Тест Android 175 подтвердил чтение GitHub, но не версию запущенного встроенного Core. Android 177 передаёт маркер сборки встроенной библиотеки и разделяет конфигурацию подключения и подтверждённый запрос. Для явного read-only сокращён набор схем публикации, чтения сохранены. Живой повтор открыт.",
+        "en": "Android 175 GitHub reads succeeded, but running embedded Core version not established. Android 177 supplies compiled embedded-build marker and separates configured connection from successful request. Explicit read-only catalogue omits proposal schemas while retaining reads. Live replay pending."
+      },
+      "source": "docs/audit-android-175-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "project-validation-remote-read-denial",
       "area": "core",

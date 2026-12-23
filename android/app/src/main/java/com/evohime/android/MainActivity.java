@@ -90,10 +90,15 @@ public final class MainActivity extends Activity {
     private boolean chatBusy,historyReady;
     private EvaCompanionView evaCompanion;
     private LinearLayout companionStage;
+    private TextView companionSpeech;
+    private ChatActivityPanel activeJournal,lastJournal;
+    private EvaDialog journalDialog;
+    private final java.util.HashMap<String,ChatActivityPanel> turnJournals=new java.util.HashMap<>();
+    private final java.util.IdentityHashMap<TextView,ChatActivityPanel> messageJournals=new java.util.IdentityHashMap<>();
     private EvaCompanionState companionMood=EvaCompanionState.IDLE;
     private String companionChatId="";
     private boolean companionPartial;
-    private static final int COPY_MESSAGE_ACTION=6043, CANCEL_WAITING_ACTION=6044;
+    private static final int COPY_MESSAGE_ACTION=6043, CANCEL_WAITING_ACTION=6044, JOURNAL_ACTION=6045;
     private boolean chatExportBusy;
     private final ChatSendQueue sendQueue=new ChatSendQueue();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,TextView> pendingBubbles=new java.util.IdentityHashMap<>();
@@ -1105,9 +1110,11 @@ public final class MainActivity extends Activity {
         chatActions.setOnClickListener(v->{
             EvaPopupMenu menu=new EvaPopupMenu(chatActions);
             menu.getMenu().add(0,1,0,"Обновить историю").setEnabled(!chatBusy&&sendQueue.isEmpty());
+            menu.getMenu().add(0,2,2,companionText("Журнал последней задачи","Last task activity")).setEnabled(lastJournal!=null);
             menu.getMenu().add(0,3,4,"Уведомления Евы");
             menu.setOnMenuItemClickListener(item->{
                 if(item.getItemId()==1){if(!chatBusy&&sendQueue.isEmpty())refreshChat();return true;}
+                if(item.getItemId()==2){showActivityJournal(lastJournal);return true;}
                 if(item.getItemId()==3){requestTaskNotices(true);return true;}
                 return false;
             });
@@ -1149,13 +1156,17 @@ public final class MainActivity extends Activity {
         companionStage=new LinearLayout(this);companionStage.setGravity(Gravity.START|Gravity.BOTTOM);
         companionStage.setVisibility(View.GONE);composerPanel.addView(companionStage,new LinearLayout.LayoutParams(-1,-2));
         evaCompanion=new EvaCompanionView(this);companionStage.addView(evaCompanion,new LinearLayout.LayoutParams(dp(48),dp(56)));
-        // A speech label in the existing reserved stage cannot occlude chat or input.
-        TextView companionSpeech=label("",12,MUTED);companionSpeech.setMaxLines(2);
+        // One persistent, tappable status while busy; details live in the existing journal.
+        companionSpeech=label("",12,TEXT);companionSpeech.setMaxLines(2);
         companionSpeech.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        companionSpeech.setPadding(dp(8),dp(5),dp(8),dp(5));
-        LinearLayout.LayoutParams speechParams=new LinearLayout.LayoutParams(0,-2,1);
-        speechParams.gravity=Gravity.CENTER_VERTICAL;
-        companionStage.addView(companionSpeech,speechParams);evaCompanion.setSpeechLabel(companionSpeech);
+        companionSpeech.setPadding(dp(10),dp(5),dp(10),dp(5));companionSpeech.setMinHeight(dp(44));
+        companionSpeech.setGravity(Gravity.CENTER_VERTICAL);companionSpeech.setFocusable(true);
+        companionSpeech.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x24ffffff),rounded(ACCENT_SOFT,BORDER_SOFT,ROW_RADIUS),null));
+        LinearLayout.LayoutParams speechParams=new LinearLayout.LayoutParams(-2,-2);
+        speechParams.gravity=Gravity.CENTER_VERTICAL;speechParams.setMarginStart(dp(4));
+        companionStage.addView(companionSpeech,speechParams);companionSpeech.setVisibility(View.GONE);
+        companionSpeech.setOnClickListener(v->showActivityJournal(activeJournal));
         chatPane.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol||b-t!=ob-ot)applyCompanionSettings();});
         LinearLayout optionGroup=vertical();
         LinearLayout optionsSecond=new LinearLayout(this);optionsSecond.setGravity(Gravity.CENTER_VERTICAL);optionsSecond.setVisibility(View.GONE);
@@ -1224,7 +1235,7 @@ public final class MainActivity extends Activity {
         addComposerOption(parent,button,weight);return button;
     }
     private void addComposerOption(LinearLayout parent,Button button,float weight){
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(TOUCH_SIZE),weight);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(44),weight);
         if(parent.getChildCount()>0)lp.setMarginStart(dp(SMALL_SPACE));
         parent.addView(button,lp);
     }
@@ -1313,7 +1324,7 @@ public final class MainActivity extends Activity {
     private void styleComposerChip(Button button,boolean selected){
         button.setSelected(selected);
         GradientDrawable surface=selected?rounded(ACCENT_SOFT,ACCENT,CONTROL_RADIUS):
-            rounded(0x0ff1f5ff,BORDER_SOFT,CONTROL_RADIUS);
+            rounded(0x0ff1f5ff,0,ROW_RADIUS);
         button.setBackgroundTintList(null);
         button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x30ffffff),surface,null));
         button.setTextColor(TEXT);button.setPadding(dp(8),0,dp(8),0);
@@ -1838,6 +1849,7 @@ public final class MainActivity extends Activity {
         if(catalog==null||!java.util.Objects.equals(chatId,catalog.chatId()))return;
         companionChatId=chatId;companionMood=state;
         if(evaCompanion!=null)evaCompanion.setCompanionState(state);
+        refreshJournalBubble();
     }
     private void applyCompanionSettings(){
         if(evaCompanion==null||companionStage==null||chatPane==null)return;
@@ -1857,8 +1869,43 @@ public final class MainActivity extends Activity {
             }
         }
         int visibility=size>0?View.VISIBLE:View.GONE;
-        if(companionStage.getVisibility()!=visibility)companionStage.setVisibility(visibility);
+        if(evaCompanion.getVisibility()!=visibility)evaCompanion.setVisibility(visibility);
         evaCompanion.configure(prefs.getInt("eva_companion_motion",50)/100f,enabled&&size>0);
+        refreshJournalBubble();
+    }
+    private void refreshJournalBubble(){
+        if(companionStage==null||companionSpeech==null||evaCompanion==null)return;
+        boolean inChat=catalog!=null&&chatPane!=null&&currentPage==0&&chatPane.getVisibility()==View.VISIBLE;
+        boolean working=ChatSurfacePresentation.showActivityBubble(inChat,activeJournal!=null,
+            catalog!=null&&java.util.Objects.equals(catalog.chatId(),companionChatId));
+        if(working){
+            boolean en="en".equals(java.util.Locale.getDefault().getLanguage());
+            String action=en?companionMood.label(true):activeJournal.currentAction();
+            String text=action+"  ›";
+            if(!text.contentEquals(companionSpeech.getText()))companionSpeech.setText(text);
+            companionSpeech.setContentDescription(companionText("Ход выполнения: ","Task activity: ")+action);
+        }
+        companionSpeech.setVisibility(working?View.VISIBLE:View.GONE);
+        int visibility=ChatSurfacePresentation.showCompanionStage(inChat,evaCompanion.getVisibility()==View.VISIBLE,working)?View.VISIBLE:View.GONE;
+        if(companionStage.getVisibility()!=visibility)companionStage.setVisibility(visibility);
+    }
+    private void resetJournals(){
+        if(journalDialog!=null)journalDialog.dismiss();
+        activeJournal=null;lastJournal=null;turnJournals.clear();messageJournals.clear();refreshJournalBubble();
+    }
+    private void rememberJournal(String turn,ChatActivityPanel panel){
+        if(!turn.isEmpty())turnJournals.put(turn,panel);
+        lastJournal=panel;
+    }
+    private void showActivityJournal(ChatActivityPanel panel){
+        if(panel==null||journalDialog!=null||isFinishing()||isDestroyed()||panel.getParent()!=null)return;
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
+        scroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(companionText("Ход выполнения","Task activity"))
+            .setView(scroll).setPickerBody().setPositiveButton(companionText("Закрыть","Close"),null).create();
+        journalDialog=dialog;
+        dialog.setOnDismissListener(d->{scroll.removeView(panel);if(journalDialog==dialog)journalDialog=null;});
+        dialog.show();
     }
     private void buildCompanionSettings(LinearLayout parent){
         LinearLayout panel=section(parent,companionText("Живая Ева","Live Eva"),2);
@@ -1923,7 +1970,7 @@ public final class MainActivity extends Activity {
         if(githubReview||!sendQueue.isEmpty())return;
         updateChatTitles();firstUserPrompt="";historyReady=false;applyCompanionSettings();setChatBusy(true);
         final String id=catalog.chatId();final int generation=++historyGeneration;
-        if(!id.equals(renderedChatId)){messages.removeAllViews();resumeCard=null;interruptedRecovery=null;emptyChat=null;renderedChatId=id;}
+        if(!id.equals(renderedChatId)){resetJournals();messages.removeAllViews();resumeCard=null;interruptedRecovery=null;emptyChat=null;renderedChatId=id;}
         chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
         new Thread(()->{
             String result;try{
@@ -1948,7 +1995,7 @@ public final class MainActivity extends Activity {
                     }
                     if(!reconciled)throw new IOException("Missing pending reconciliation");
                     List<ChatPendingDrafts.Entry> recovered=pendingDrafts.reconcile(id,acceptedPending);
-                    messages.removeAllViews();resumeCard=null;interruptedRecovery=null;recoveryResumeButton=null;emptyChat=null;
+                    resetJournals();messages.removeAllViews();resumeCard=null;interruptedRecovery=null;recoveryResumeButton=null;emptyChat=null;
                     for(int i=0;i<rows.length();i++){
                         JSONObject item=rows.getJSONObject(i);
                         if("activity".equals(item.optString("role"))){restoreActivity(item.getJSONObject("data"),hasSavedPlan,item.optString("turn"));continue;}
@@ -1958,7 +2005,9 @@ public final class MainActivity extends Activity {
                         if(body instanceof String&&!((String)body).isEmpty()){
                             boolean user=item.optString("role").equalsIgnoreCase("user");
                             if(user&&firstUserPrompt.isEmpty())firstUserPrompt=(String)body;
-                            addBubble(messages,user?displayPrompt((String)body):(String)body,user);
+                            TextView bubble=addBubble(messages,user?displayPrompt((String)body):(String)body,user);
+                            ChatActivityPanel journal=turnJournals.get(item.optString("turn"));
+                            if(!user&&journal!=null)messageJournals.put(bubble,journal);
                         }
                     }
                     renderRecoveredDrafts(id,recovered);
@@ -2077,7 +2126,7 @@ public final class MainActivity extends Activity {
     private void restoreActivity(JSONObject data,boolean hasSavedPlan,String turn){
         View last=messages.getChildCount()==0?null:messages.getChildAt(messages.getChildCount()-1);
         ChatActivityPanel panel=new ChatActivityPanel(this,this::beginChatExport);panel.restore(data);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(panel,lp);
+        rememberJournal(turn,panel);
         String recover=data.optString("recover_prompt","");
         if(!recover.isEmpty()&&!hasSavedPlan&&!turn.isEmpty()&&last instanceof TextView&&!"/continue".equals(recover.trim())){
             LinearLayout recovery=vertical();interruptedRecovery=recovery;
@@ -2102,7 +2151,7 @@ public final class MainActivity extends Activity {
                     project.repository,project.branch,project.githubAccountId);
                 if(!sendQueue.offer(item))return;
                 requestTaskNotices(false);retryActivity.put(item,data);pendingBubbles.put(item,(TextView)last);
-                clearInterruptedRecovery();messages.removeView(panel);
+                clearInterruptedRecovery();
                 enqueueRecovered(item.chatId);setChatBusy(true);startNextMessage();scrollToLatest();
             });
             LinearLayout.LayoutParams recoveryLp=new LinearLayout.LayoutParams(-1,-2);recoveryLp.topMargin=dp(8);messages.addView(recovery,recoveryLp);
@@ -2333,22 +2382,15 @@ public final class MainActivity extends Activity {
         if(item==null){updateQueueUi();return;}
         companionPartial=false;setCompanionMood(item.chatId,EvaCompanionState.THINKING);
         if("/continue".equals(item.prompt)||item.persisted)EvaTaskNotice.clearChat(getApplicationContext(),item.chatId);
-        ChatActivityPanel previous=failedActivity.remove(item);
-        if(previous!=null)messages.removeView(previous);
+        failedActivity.remove(item);
         removePendingActions(item);
         TextView outgoing=pendingBubbles.get(item);
         ChatActivityPanel activity=new ChatActivityPanel(this,this::beginChatExport);
         JSONObject previousData=retryActivity.remove(item);
         if(previousData!=null)activity.resume(previousData);
-        if(outgoing!=null){
-            outgoing.setText(displayPrompt(item.prompt));
-            int index=messages.indexOfChild(outgoing);
-            if(index>=0){
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
-                lp.topMargin=dp(8);messages.addView(activity,index+1,lp);
-            }
-        }
-        updateQueueUi();
+        rememberJournal(item.turnId,activity);activeJournal=activity;
+        if(outgoing!=null)outgoing.setText(displayPrompt(item.prompt));
+        refreshJournalBubble();updateQueueUi();
         final boolean automatic=accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
         final boolean[] resumeSaved={false};
         final String projectId=catalog.projectForChat(item.chatId);
@@ -2377,6 +2419,7 @@ public final class MainActivity extends Activity {
                         if("resume_cleared".equals(kind)){resumeSaved[0]=false;clearResumeCard();}
                         boolean follow=!messageScroll.canScrollVertically(1);
                         activity.accept(kind,detail);
+                        if(activeJournal==activity)refreshJournalBubble();
                         if(activeTurn==item&&java.util.Objects.equals(item.chatId,catalog.chatId())){
                             if("partial".equals(kind)||"budget".equals(kind))companionPartial=true;
                             setCompanionMood(item.chatId,EvaCompanionState.progress(companionMood,kind,detail));
@@ -2403,6 +2446,8 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 activeTurn=null;
+                if(activeJournal==activity)activeJournal=null;
+                refreshJournalBubble();
                 stopRequested=false;
                 updateSendAvailability();
                 if("CANCELLED".equals(result)||"CANCELLED_PARTIAL".equals(result)){
@@ -2426,7 +2471,7 @@ public final class MainActivity extends Activity {
                     if(bubble!=null){
                         bubble.setText(displayPrompt(item.prompt));
                         int index=messages.indexOfChild(bubble);
-                        if(index>=0)answerBubble=addBubbleAt(messages,result.substring(3),false,index+(messages.indexOfChild(activity)==index+1?2:1));
+                        if(index>=0){answerBubble=addBubbleAt(messages,result.substring(3),false,index+1);messageJournals.put(answerBubble,activity);}
                     }
                     if(firstUserPrompt.isEmpty())firstUserPrompt=item.prompt;
                     maybeGenerateTitle(item,firstUserPrompt);
@@ -3176,6 +3221,9 @@ public final class MainActivity extends Activity {
                 if(user&&cancellableBubble(bubble)!=null){
                     if(menu.findItem(CANCEL_WAITING_ACTION)==null)menu.add(0,CANCEL_WAITING_ACTION,1,"Отменить отправку");
                 }else menu.removeItem(CANCEL_WAITING_ACTION);
+                if(!user&&messageJournals.containsKey(bubble)){
+                    if(menu.findItem(JOURNAL_ACTION)==null)menu.add(0,JOURNAL_ACTION,2,companionText("Ход выполнения","Task activity"));
+                }else menu.removeItem(JOURNAL_ACTION);
             }
             @Override public boolean onCreateActionMode(android.view.ActionMode mode,android.view.Menu menu){addCopy(menu);return true;}
             @Override public boolean onPrepareActionMode(android.view.ActionMode mode,android.view.Menu menu){addCopy(menu);return true;}
@@ -3184,6 +3232,7 @@ public final class MainActivity extends Activity {
                     ChatSendQueue.Item waiting=cancellableBubble(bubble);mode.finish();
                     if(waiting!=null)confirmCancelWaiting(waiting);return true;
                 }
+                if(item.getItemId()==JOURNAL_ACTION){mode.finish();showActivityJournal(messageJournals.get(bubble));return true;}
                 if(item.getItemId()!=COPY_MESSAGE_ACTION)return false;
                 copyChatMessage(body);mode.finish();return true;
             }

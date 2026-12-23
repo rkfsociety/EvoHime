@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "android175-glm-readonly-diagnostics-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Android 175: чтение GitHub и самодиагностика",
+        "en": "Android 175: GitHub reads and runtime diagnostics"
+      },
+      "summary": {
+        "ru": "6 запросов, 84349 токенов за 68.98 с, 10/10 инструментов, AGENTS.md прочитан целиком. Runtime Core не доказан, версия прочитана из git. Android 177 отделяет маркер встроенной сборки от репозитория, сокращает явный read-only контекст и показывает действия в облачке Евы; повтор нужен.",
+        "en": "6 requests, 84,349 tokens in 68.98 s, 10/10 tools succeeded, complete AGENTS.md read. Runtime Core not proven; repository version read. Android 177 distinguishes embedded build marker, trims explicit read-only context and moves activity to Eva's speech bubble; live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-175-2026-12-23.md"
+    },
+    {
       "id": "glm-desktop-core887-readonly-retest-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Core 887: false read-only denials during main verification"
       },
       "summary": {
-        "ru": "10 запросов, 212989 токенов, 434.75 с, 5 отказов при полном доступе. Экспорты честно budget_exhausted; актуальное состояние не подтверждено. Core 888 разрешает узкие структурированные read-only операции и сохраняет запрет локальной сборки/мутаций; живой повтор нужен.",
-        "en": "10 requests, 212,989 tokens, 434.75 s, 5 denials under full access. Exports honestly show budget_exhausted; actual remote state not confirmed. Core 888 permits narrowly scoped structured reads and preserves build/mutation restrictions; live replay needed."
+        "ru": "10 запросов, 212989 токенов, 434.75 с, 5 отказов при полном доступе. Экспорты честно budget_exhausted; актуальное состояние не подтверждено. Core 888 разрешает узкие структурированные read-only операции и сохраняет запрет локальной сборки/мутаций; живой повтор нужен. Core 888 опубликован: 1248 Core и 356 tool-runtime тестов прошли.",
+        "en": "10 requests, 212,989 tokens, 434.75 s, 5 denials under full access. Exports honestly show budget_exhausted; actual remote state not confirmed. Core 888 permits narrowly scoped structured reads and preserves build/mutation restrictions; live replay needed. Core 888 published: 1,248 Core and 356 tool-runtime tests passed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
     },

@@ -12,13 +12,23 @@ public class ChatSurfacePresentationTest {
     }
     @Test public void companionUsesSeparateResponsiveStageWithoutStealingInputWidth(){
         assertEquals(120,ChatSurfacePresentation.companionSize(360,640,56,true,false,true));
-        assertEquals(63,ChatSurfacePresentation.companionSize(360,640,56,false,false,true));
+        assertEquals(48,ChatSurfacePresentation.companionSize(360,640,56,false,false,true));
         assertEquals(68,ChatSurfacePresentation.companionSize(720,840,84,false,false,true));
         assertEquals(0,ChatSurfacePresentation.companionSize(360,420,56,false,false,true));
         assertEquals(0,ChatSurfacePresentation.companionSize(360,640,56,true,true,true));
         assertEquals(0,ChatSurfacePresentation.companionSize(240,640,56,true,false,true));
         assertEquals(0,ChatSurfacePresentation.companionSize(360,640,56,true,false,false));
         assertEquals(140,ChatSurfacePresentation.companionSize(280,640,100,true,false,true));
+    }
+    @Test public void activityBubbleIsScopedAndStillReachableWithoutAvatar(){
+        assertTrue(ChatSurfacePresentation.showActivityBubble(true,true,true));
+        assertFalse(ChatSurfacePresentation.showActivityBubble(true,false,true));
+        assertFalse(ChatSurfacePresentation.showActivityBubble(true,true,false));
+        assertFalse(ChatSurfacePresentation.showActivityBubble(false,true,true));
+        assertTrue(ChatSurfacePresentation.showCompanionStage(true,false,true));
+        assertTrue(ChatSurfacePresentation.showCompanionStage(true,true,false));
+        assertFalse(ChatSurfacePresentation.showCompanionStage(true,false,false));
+        assertFalse(ChatSurfacePresentation.showCompanionStage(false,true,true));
     }
     @Test public void activitySummaryKeepsUncertaintyAndExpandsHistory(){
         assertEquals(1,ChatSurfacePresentation.visibleActivityRows(false));

@@ -17,7 +17,13 @@ final class ChatSurfacePresentation {
             return Math.min(Math.min(Math.round(preference*2.15f),heightDp/3),widthDp/2);
         }
         if(heightDp<520)return 0;
-        return Math.min(68,Math.round(preference*1.12f));
+        return Math.min(widthDp<600?48:68,Math.round(preference*1.12f));
+    }
+    static boolean showActivityBubble(boolean inChat,boolean active,boolean sameChat){
+        return inChat&&active&&sameChat;
+    }
+    static boolean showCompanionStage(boolean inChat,boolean avatarVisible,boolean activityVisible){
+        return inChat&&(avatarVisible||activityVisible);
     }
     static int visibleActivityRows(boolean expanded){
         return expanded?3:1;

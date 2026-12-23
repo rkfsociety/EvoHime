@@ -11,7 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
-/** Live activity timeline. Current action and recent events are always visible. */
+/** Existing activity timeline, displayed on demand from the companion or answer. */
 final class ChatActivityPanel extends LinearLayout {
     private final ChatActivityTrace trace=new ChatActivityTrace();
     private final TextView current,metrics,toggle,details;
@@ -29,8 +29,7 @@ final class ChatActivityPanel extends LinearLayout {
     }};
     ChatActivityPanel(Context context){this(context,null);}
     ChatActivityPanel(Context context,Runnable exportTrace){
-        super(context);this.exportTrace=exportTrace;setOrientation(VERTICAL);setPadding(dp(12),dp(10),dp(12),dp(10));
-        GradientDrawable surface=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d3953,0xff14263b,0xff112134});surface.setStroke(dp(1),0x997bb6d7);surface.setCornerRadius(dp(24));setBackground(surface);
+        super(context);this.exportTrace=exportTrace;setOrientation(VERTICAL);setPadding(dp(4),dp(4),dp(4),dp(4));setBackground(null);
         LinearLayout header=new LinearLayout(context);header.setGravity(Gravity.CENTER_VERTICAL);
         busy=new ProgressBar(context,null,android.R.attr.progressBarStyleSmall);
         busy.setIndeterminateTintList(ColorStateList.valueOf(0xff91d8ee));
@@ -46,13 +45,14 @@ final class ChatActivityPanel extends LinearLayout {
 
         metrics=new TextView(context);metrics.setTextColor(0xffa5b4cf);metrics.setTextSize(12);metrics.setLineSpacing(dp(2),1.05f);
         metrics.setPadding(dp(10),dp(8),dp(10),dp(8));metrics.setMinHeight(dp(48));
-        GradientDrawable bg=new GradientDrawable();bg.setColor(0x402a4a68);bg.setStroke(dp(1),0x405e8fb3);bg.setCornerRadius(dp(16));metrics.setBackground(bg);
+        GradientDrawable bg=new GradientDrawable();bg.setColor(0x228d82e8);bg.setStroke(dp(1),0x33d3c1ff);bg.setCornerRadius(dp(10));metrics.setBackground(bg);
         metrics.setFocusable(true);metrics.setOnClickListener(v->{metricsExpanded=!metricsExpanded;updateHeader();renderContextInspector();});
         addView(metrics,new LayoutParams(-1,-2));
         contextInspector=new LinearLayout(context);contextInspector.setOrientation(VERTICAL);contextInspector.setVisibility(GONE);addView(contextInspector,new LayoutParams(-1,-2));
         refresh();
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
+    String currentAction(){return restoredState.isEmpty()?trace.current():restoredState;}
     void accept(String kind,String detail){
         if("usage_total".equals(kind)){try{setUsage(new org.json.JSONObject(detail));}catch(org.json.JSONException ignored){}updateHeader();return;}
         if("usage_warning".equals(kind)){usageWarning=detail;updateHeader();return;}
@@ -218,7 +218,7 @@ final class ChatActivityPanel extends LinearLayout {
         long seconds=restoredSeconds>=0?restoredSeconds:elapsedOffset+((stopped==0?SystemClock.elapsedRealtime():stopped)-started)/1000;
         String time=seconds<60?seconds+" с":(seconds/60)+" мин "+(seconds%60)+" с";
         int calls=restoredCalls>=0?restoredCalls:callOffset+trace.calls();
-        String action=restoredState.isEmpty()?trace.current():restoredState;
+        String action=currentAction();
         current.setText(action);
         current.setTextColor(trace.failed()?0xffe6aaa8:trace.limited()?0xffffc38a:0xffe6edff);
         current.setContentDescription(action);
