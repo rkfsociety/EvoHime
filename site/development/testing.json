@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows895-qwen35b-desktop-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000895 / UI 0.0.0494",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "totalTokens": 581242,
+        "inputTokens": 573338,
+        "outputTokens": 7904,
+        "cachedTokens": 466536,
+        "durationSeconds": 1406.515,
+        "modelRequests": 27,
+        "toolCalls": 25,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-windows-qwen35b-desktop-895-2026-12-23.md",
+      "note": {
+        "ru": "Пользователь остановил зацикливание; 26 ответов с usage (24 с кешем). Метрики родителя не включают дочернюю задачу. Папка запуска ошибочно принята за проект; повторный ввод и проверка кода не нужны.",
+        "en": "User stopped the loop; 26 usage-reported responses (24 cache-reported). Parent metrics exclude the child run. Fallback execution directory was mistaken for a project, causing redundant input and code verification."
+      }
+    },
+    {
       "id": "windows894-qwen35b-desktop-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows",

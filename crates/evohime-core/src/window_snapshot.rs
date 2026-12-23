@@ -177,6 +177,23 @@ pub(crate) fn text_and_visual_requested(prompt: &str) -> bool {
             .any(|m| text.contains(m))
 }
 
+/// A fallback execution directory is not a user-selected project.
+pub(crate) fn standalone_text_visual_requested(
+    prompt: &str,
+    standalone_chat: bool,
+    workspace_root: &std::path::Path,
+) -> bool {
+    (standalone_chat || workspace_root.as_os_str().is_empty()) && text_and_visual_requested(prompt)
+}
+
+/// Limit a literal, unsaved document test to its requested desktop tools.
+pub(crate) fn desktop_only_literal_requested(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    exact_new_document_text(prompt).is_some()
+        && lower.contains("не сохраняй документ")
+        && lower.contains("не используй прямую запись файла")
+}
+
 /// Recognize a single literal typed into a newly opened, blank document.
 /// Other desktop tasks may legitimately contain multiple input actions.
 pub(crate) fn exact_new_document_text(prompt: &str) -> Option<&str> {
@@ -217,9 +234,10 @@ impl TextVisualReceipt {
         input: &Value,
     ) -> bool {
         expected.is_some_and(|text| {
-            tool == "app_control"
-                && input["operation"] == "type"
-                && (self.dispatched || input["text"].as_str() != Some(text))
+            (self.dispatched && matches!(tool, "app_control" | "app_open"))
+                || (tool == "app_control"
+                    && input["operation"] == "type"
+                    && input["text"].as_str() != Some(text))
         })
     }
 
@@ -534,6 +552,13 @@ mod tests {
             "model",
         );
         assert!(proof.exact_input_blocked(Some("exact"), "app_control", &input));
+        assert!(proof.exact_input_blocked(
+            Some("exact"),
+            "app_control",
+            &json!({"operation":"drag"})
+        ));
+        assert!(proof.exact_input_blocked(Some("exact"), "app_open", &json!({})));
+        assert!(!proof.exact_input_blocked(Some("exact"), "app_snapshot", &target));
         assert!(!proof.exact_input_blocked(None, "app_control", &input));
         proof.observe(
             "app_snapshot",
@@ -570,6 +595,23 @@ mod tests {
             Some("abc")
         );
         assert!(exact_new_document_text("Введи текст «abc» в существующее окно.").is_none());
+    }
+
+    #[test]
+    fn desktop_task_scope_survives_fallback_execution_directory() {
+        let prompt = "Открой новый пустой Блокнот. Введи текст «abc». Получи снимок и проверь полное совпадение. Не используй прямую запись файла, скрипты или другие окна. Не сохраняй документ.";
+        let fallback = std::path::Path::new("installation-directory");
+        assert!(standalone_text_visual_requested(prompt, true, fallback));
+        assert!(!standalone_text_visual_requested(prompt, false, fallback));
+        assert!(standalone_text_visual_requested(
+            prompt,
+            false,
+            std::path::Path::new("")
+        ));
+        assert!(desktop_only_literal_requested(prompt));
+        assert!(!desktop_only_literal_requested(
+            "Открой окно и введи текст «abc»"
+        ));
     }
 
     #[test]

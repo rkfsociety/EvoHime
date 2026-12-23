@@ -80,6 +80,8 @@ pub struct ConversationExecutionContext {
     pub defer_completion_event: bool,
     /// Per-attempt completion result shared with a deferred-event owner.
     pub(crate) completion_status: Option<Arc<std::sync::OnceLock<Option<&'static str>>>>,
+    /// True when the dispatcher received a chat without a selected workspace.
+    pub(crate) standalone_chat: bool,
     /// Optional conversation/chat identifier associated with this task.
     pub conversation_id: Option<String>,
     /// Optional immutable per-run binding for provider, model, and permission mode.

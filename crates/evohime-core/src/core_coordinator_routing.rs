@@ -232,6 +232,9 @@ pub(super) async fn handle(
                     }
                 }
             }
+            // Capture the original chat scope before the execution directory
+            // falls back to the installation directory.
+            let standalone_chat = conversation.is_some() && workspace_root.is_none() && !hive_route;
             let mut workspace_root = match workspace_root {
                 Some(root) => root,
                 None if hive_route => {
@@ -849,6 +852,7 @@ pub(super) async fn handle(
                                     defer_completion_event: is_continuation_run,
                                     completion_status: Some(attempt_status.clone()),
                                     conversation_id: conversation_id.clone(),
+                                    standalone_chat,
                                     session_binding: session_binding.clone(),
                                     read_only_subagent: resume_envelope.is_some()
                                         || session_binding.as_ref().is_some_and(|binding| {

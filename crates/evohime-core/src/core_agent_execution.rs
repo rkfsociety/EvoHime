@@ -2670,6 +2670,7 @@ impl ToolAgent {
             defer_completion_event,
             completion_status,
             conversation_id,
+            standalone_chat,
             session_binding,
             read_only_subagent,
             agent_depth,
@@ -3072,12 +3073,21 @@ impl ToolAgent {
         let source_report = SourceReportRequirements::from_request(assignment);
         let mut delivery_requirements = DeliveryRequirements::from_prompt(assignment);
         let standalone_text_visual = !desktop.is_empty()
-            && context.workspace_root.as_os_str().is_empty()
             && agent_depth == 0
             && !hive_world
             && !pulse_task
             && !self_development_intent
-            && crate::window_snapshot::text_and_visual_requested(assignment);
+            && crate::window_snapshot::standalone_text_visual_requested(
+                assignment,
+                standalone_chat,
+                &context.workspace_root,
+            );
+        let desktop_only_literal = standalone_text_visual
+            && crate::window_snapshot::desktop_only_literal_requested(assignment);
+        let exact_desktop_text = standalone_text_visual
+            .then(|| crate::window_snapshot::exact_new_document_text(assignment))
+            .flatten()
+            .map(str::to_owned);
         if standalone_text_visual {
             // The requested deliverable is a window input plus an image, not
             // a file mutation or a cargo/npm test triggered by the word "тест".
@@ -3104,6 +3114,12 @@ impl ToolAgent {
             reconcile_delivery_requirements(&mut delivery_requirements, mutation_intent);
         let mut authorized_manifests = Vec::new();
         for (name, decision) in &preflight {
+            // The explicit unsaved literal test forbids filesystem and shell
+            // actions. Keep the existing desktop permissions, not unrelated
+            // developer tools and read-only recovery delegates.
+            if desktop_only_literal && !desktop.contains(name) {
+                continue;
+            }
             // Retired tools remain registered so stored conversations get the
             // typed `legacy_disabled` refusal, but they must never be offered
             // to the model: every dispatch attempt would fail.
@@ -4252,9 +4268,6 @@ impl ToolAgent {
         let mut desktop_listed = false;
         let mut desktop_followup = false;
         let mut desktop_text_visual_receipt = crate::window_snapshot::TextVisualReceipt::default();
-        let exact_desktop_text = standalone_text_visual
-            .then(|| crate::window_snapshot::exact_new_document_text(&user_prompt))
-            .flatten();
         loop {
             // Non-file tools cool down for a bounded number of model turns.
             // File mutations remain unavailable until a successful read.
@@ -4298,6 +4311,7 @@ impl ToolAgent {
                 && action_idle >= ACTION_RECOVERY_IDLE_STEPS
                 && !action_recovery_sent;
             if agent_depth == 0
+                && !standalone_text_visual
                 && authorized_manifests
                     .iter()
                     .any(|m| m.tool_id == recovery_delegate)
@@ -4425,9 +4439,14 @@ impl ToolAgent {
             }
             let hive_auto_push_extension_turn =
                 hive_auto_push_extension_until.is_some_and(|until| iteration < until);
-            let final_iteration = (!unbounded_steps
-                && iteration_limit_final_answer(iteration, self.max_iterations)
-                && !hive_auto_push_extension_turn)
+            let literal_visual_ready =
+                desktop_only_literal && desktop_text_visual_receipt.complete();
+            let literal_step_limit = desktop_only_literal && iteration >= 12;
+            let final_iteration = literal_visual_ready
+                || literal_step_limit
+                || (!unbounded_steps
+                    && iteration_limit_final_answer(iteration, self.max_iterations)
+                    && !hive_auto_push_extension_turn)
                 || force_final_answer_next
                 || stalled_delivery_step.is_some();
             let mut has_next_step = !final_iteration
@@ -4464,7 +4483,11 @@ impl ToolAgent {
                 specs.clear();
                 messages.push(ChatMessage::text(
                     ChatRole::User,
-                    ITERATION_LIMIT_FINAL_ANSWER_PROMPT,
+                    if literal_visual_ready {
+                        "Core: ввод отправлен один раз, свежий снимок получен. Не меняй окно. Сравни всю видимую строку с исходным текстом и сообщи точный результат; при расхождении честно укажи, что проверка не пройдена."
+                    } else {
+                        ITERATION_LIMIT_FINAL_ANSWER_PROMPT
+                    },
                 ));
                 write_model_trace(
                     "task.iteration_limit_final_answer",
@@ -6381,7 +6404,11 @@ impl ToolAgent {
                         }),
                     );
                 }
-                let outcome = if desktop_scope_blocked {
+                let outcome = if desktop_only_literal && !desktop.contains(&call.name.as_str()) {
+                    recovery::ToolOutcome::from_error(evohime_tool_runtime::ToolError::Execution(
+                        "desktop_only_literal: разрешены только инструменты выбранного окна".into(),
+                    ))
+                } else if desktop_scope_blocked {
                     recovery::ToolOutcome::from_error(evohime_tool_runtime::ToolError::Execution(
                         "desktop_requires_direct_named_window_task_or_fresh_turn".into(),
                     ))
@@ -6390,12 +6417,12 @@ impl ToolAgent {
                         "desktop_window_observation_stale: действие не отправлено. Вызови local_observation с operation=windows, затем выбери свежие app, pid, window_id того же окна и повтори запрос.".into(),
                     ))
                 } else if desktop_text_visual_receipt.exact_input_blocked(
-                    exact_desktop_text,
+                    exact_desktop_text.as_deref(),
                     &call.name,
                     &input,
                 ) {
                     recovery::ToolOutcome::from_error(evohime_tool_runtime::ToolError::Execution(
-                        "desktop_exact_input_once: ввод не отправлен. Для одного нового пустого документа введи весь заданный текст одним действием. После отправки не допечатывай и не повторяй ввод; проверь свежий снимок, при расхождении честно сообщи о частичном результате.".into(),
+                        "desktop_exact_input_once: действие не отправлено. Введи весь заданный текст одним действием. После ввода не изменяй окно; проверь свежий снимок, при расхождении честно сообщи о частичном результате.".into(),
                     ))
                 } else if unsafe_hive_merge {
                     recovery::ToolOutcome {

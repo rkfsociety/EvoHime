@@ -1406,6 +1406,7 @@ impl ToolAgent {
             defer_completion_event: true,
             completion_status: Some(completion_status.clone()),
             conversation_id: None,
+            standalone_chat: false,
             session_binding: parent_binding.cloned(),
             read_only_subagent: read_only,
             agent_depth: 1,
