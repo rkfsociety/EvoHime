@@ -2,6 +2,60 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android175-source-report-prompt-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android CI",
+      "version": "0.0.175",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-public-site-2026-12-23.md",
+      "note": {
+        "ru": "Android CI 51345244180: 68 native-тестов успешны, сборка и публикация подписанного APK прошли. Стабильный alias и версионный релиз 175 имеют одинаковые SHA-256 метаданных. Живая установка/проверка поведения не проводилась.",
+        "en": "Android CI 51345244180: 68 native tests passed, signed APK build and publication succeeded. Stable alias and versioned 175 share matching SHA-256 asset metadata. No live install or behavior test."
+      }
+    },
+    {
+      "id": "core887-readonly-report-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Core CI",
+      "version": "0.0.000887",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "note": {
+        "ru": "CI 51345382191: 1247 unit-тестов прошли, 0 ошибок; все три регрессии remote SHA/ссылок/read-only зелёные. Core 887 опубликован, все блокирующие CI зелёные. Живой GLM повтор ещё нужен.",
+        "en": "CI 51345382191: 1,247 unit tests passed, zero failures; all three remote SHA/link/read-only regressions passed. Core 887 published, blocking CI green. Live GLM replay pending."
+      }
+    },
+    {
+      "id": "ui487-model-capabilities-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows UI CI",
+      "version": "UI 0.0.0487",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "CI модуля 51345388961: 1160 тестов успешны, 10 пропущено; model-picker 27, context-analytics 13, layout-responsive 25. Артефакт UI 487 опубликован; общий gate зелёный, визуальная приёмка отдельно.",
+        "en": "Module CI 51345388961: 1,160 tests passed, 10 skipped; model-picker 27, context-analytics 13, layout-responsive 25. UI 487 artifact published; overall gate green, visual replay pending."
+      }
+    },
+    {
       "id": "ui486-shared-telemetry-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows UI CI",
@@ -1005,6 +1059,24 @@
         "ru": "Контрольный прогон без изменений кода. Сопоставимость с исходным замером не подтверждена.",
         "en": "Control run without code changes. Comparability with the baseline is unconfirmed."
       }
+    },
+    {
+      "id": "core873-kimi-source-correction-ci-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Core CI",
+      "version": "0.0.000873",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
+      "note": {
+        "ru": "Core CI 51177980274 и manifest 51180346050 зелёные после source fix каталога и bounded retry цели. Это не повтор с моделью Kimi.",
+        "en": "Core CI 51177980274 and manifest 51180346050 green after catalogue and bounded goal retry source fixes. Not a Kimi model replay."
+      }
     }
   ],
   "issues": [
@@ -1017,8 +1089,8 @@
         "en": "False success for current branch and CI report"
       },
       "note": {
-        "ru": "Core 886 прочитал устаревший tracking ref a162a03 при актуальном 72a754854, проигнорировал более свежие SHA в списке CI и не приложил прямые ссылки. Core 887 включает проверку отчёта без mutation gates и проверяет точный удалённый SHA/CI и ссылки; живой повтор открыт.",
-        "en": "Core 886 read stale tracking ref a162a03 while current head was 72a754854, ignored newer SHAs in CI list and omitted direct links. Core 887 enables report review without mutation gates and checks exact remote SHA/CI and links; live retest pending."
+        "ru": "Core 886 прочитал устаревший tracking ref a162a03 при актуальном 72a754854, проигнорировал более свежие SHA в списке CI и не приложил прямые ссылки. Core 887 включает проверку отчёта без mutation gates и проверяет точный удалённый SHA/CI и ссылки; живой повтор открыт. Core 887 опубликован с зелёным CI.",
+        "en": "Core 886 read stale tracking ref a162a03 while current head was 72a754854, ignored newer SHAs in CI list and omitted direct links. Core 887 enables report review without mutation gates and checks exact remote SHA/CI and links; live retest pending. Core 887 published with green CI."
       },
       "source": "docs/audit-glm-desktop-885-2026-12-23.md",
       "history": [
@@ -1093,8 +1165,8 @@
         "en": "Repeated listener-runtime failure after reinstall"
       },
       "note": {
-        "ru": "Installer 75/updater 170 прошли реальную CI-переустановку и native recovery; оба опубликованных setup сверены. Старый fallback и downgrade блокируются, очистка защищает пользовательские данные. Остаётся подтвердить исход на затронутом ПК пользователя.",
-        "en": "Installer 75/updater 170 passed actual CI reinstall and native recovery; both published setups verified. Stale fallback and downgrade are guarded, cleanup preserves user data. Acceptance on the affected user PC remains open."
+        "ru": "Installer 75/updater 170 добавил восстановление. Installer 77/updater 171 — текущий Latest; скачанные EXE/JSON и SHA-256 подтверждены, Windows CI 51261821147 повторил чистую установку, удаление, legacy reinstall и runtime recovery. Повтор на фактическом ПК не выполнен.",
+        "en": "Installer 75/updater 170 added recovery. Installer 77/updater 171 is current Latest; downloaded EXE/JSON and SHA-256 verified, Windows CI 51261821147 repeated clean install, uninstall, legacy reinstall and runtime recovery. No user-device replay."
       },
       "source": "docs/installer-runtime-recovery-20261222.md",
       "history": [
@@ -1209,8 +1281,8 @@
         "en": "LiteRouter HTTP 403"
       },
       "note": {
-        "ru": "Три отказа; причина не подтверждена.",
-        "en": "Three rejections; cause unconfirmed."
+        "ru": "Три отказа; причина исторического запуска не подтверждена. Core 878–885 исправляют классификацию rate limit/квот и владение наблюдениями cooldown, CI зелёные. Живой HTTP 403/429 повтор не проводился; историческую проблему не закрываем.",
+        "en": "Three rejections; cause of historical run unconfirmed. Core 878–885 correct rate/quota classification and cooldown evidence ownership, CI green. No live HTTP 403/429 replay; historical issue remains open."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
@@ -1247,40 +1319,48 @@
     {
       "id": "goal-create-timeout",
       "area": "core",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Тайм-аут создания цели",
         "en": "Goal creation timeout"
       },
       "note": {
-        "ru": "Два тайм-аута; повтор с изменёнными аргументами.",
-        "en": "Two timeouts; retry changed arguments."
+        "ru": "Kimi 872: два тайм-аута; повтор менял аргументы. Core 873 ограничил повтор проверки цели исходными аргументами без расширения тайм-аута; Core CI 51177980274 зелёный, новый живой Kimi прогон не выполнен.",
+        "en": "Kimi 872: two timeouts, retry changed arguments. Core 873 bounds goal review retry to original arguments without extending timeout; Core CI 51177980274 green, live Kimi replay pending."
       },
       "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
       "history": [
         {
           "date": "2026-12-22",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         }
       ]
     },
     {
       "id": "tool-loadout-recovery",
       "area": "core",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Восстановление набора инструментов",
         "en": "Tool loadout recovery"
       },
       "note": {
-        "ru": "grep недоступен после сокращения набора; восстановление не выполнено.",
-        "en": "grep unavailable after loadout reduction; no recovery."
+        "ru": "Kimi 872: grep недоступен после сокращения набора. Core 873 сохраняет исходный разрешённый каталог, проверяет discovery и предлагает доступный инструмент восстановления. Core CI 51177980274 зелёный; повтор именно Kimi ещё нужен.",
+        "en": "Kimi 872: grep unavailable after loadout reduction. Core 873 preserves the authorized catalogue, checks discovery and proposes an available recovery tool. Core CI 51177980274 green; same-model Kimi replay still needed."
       },
       "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
       "history": [
         {
           "date": "2026-12-22",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         }
       ]
     },
@@ -1293,8 +1373,8 @@
         "en": "Trace analytics inconsistencies"
       },
       "note": {
-        "ru": "Сводка success при budget_exhausted; оценочный и фактический контекст требуют раздельного отображения. Core 885: typed partial, export summary success; в context categories разница с estimate точно 3542 (tool_schemas), фактический input ниже. См. аудит GLM 885. Core 886 включает выбранные схемы в estimate, UI 484 согласует typed outcome. CI ожидается. Core 886 повтор: все пять category sums равны estimate, export согласован с фактическим терминальным событием Core (но сама задача объявлена успехом ошибочно).",
-        "en": "Summary success despite budget_exhausted; estimated and actual context need separate display. Core 885: typed partial exported as success; category total differs from estimate by 3542 (tool_schemas), actual input lower. See GLM 885 audit. Core 886 includes selected schemas in estimate; UI 484 aligns typed outcome. CI pending. Core 886 retest: all five category sums match estimate, export agrees with Core terminal event (the task itself was incorrectly marked successful)."
+        "ru": "Core 872 и 885: сводка success расходилась с typed budget/partial; оценка отличалась от факта, в 885 не учитывались 3542 tool schema tokens. Core 886/UI 484 CI зелёные; повтор 886: все пять сумм категорий равны оценке, экспорт и terminal event согласованы. Но сам Core ошибочно признал задачу успешной (устаревший main и нет прямых ссылок); отдельное исправление Core 887 и повтор ещё открыты.",
+        "en": "Core 872 and 885: exported success conflicted with typed budget/partial; estimate differed from actual usage and 885 lacked 3542 tool-schema tokens. Core 886/UI 484 CI green; 886 replay reconciled all five category estimates and export with terminal event. Core still incorrectly declared task successful (stale main and missing direct links); separate Core 887 fix and replay remain open."
       },
       "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
       "history": [

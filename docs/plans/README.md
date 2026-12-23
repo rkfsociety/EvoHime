@@ -1,7 +1,7 @@
 # Планы реализации
 
 Каталог `docs/plans/` содержит только незавершённые implementation contracts.
-Обновлено: 2026-12-21. Наличие комплекта `NN-0` ... `NN-4` означает, что
+Обновлено: 2026-12-23. Наличие комплекта `NN-0` ... `NN-4` означает, что
 направление ещё не закрыто; статус реализации не выводится из одного файла
 плана.
 
@@ -31,16 +31,16 @@
 | 186 | [Core-owned Local Typed-Decision Fast Path](186-0-core-local-typed-decision-fast-path.md) | active; исторический источник issue #162 |
 | 187 | [Универсальное управление ПК Windows (Computer Use)](187-0-core-windows-native-computer-use.md) | active; API/CLI/UIA/visual GUI, cross-app tasks, verified skills, text/free routes; исторический источник issue #163; blocking dependencies 184–185 |
 | 188 | [Core-owned Research Experiment Tree](188-0-core-research-experiment-tree.md) | active; исторический источник issue #164 |
-| 193 | [Agent Coordination, Loop Guards и Session Recall](193-0-core-agent-coordination-loop-guards-and-session-recall.md) | частично реализованы контроль повторных чтений, ранняя смена стратегии, сохранение инструментов восстановления, статус `budget_exhausted` и раздельные статусы UI. Нужны повторные прогоны 2026-11-17 и Kimi 2026-12-22 |
+| 193 | [Agent Coordination, Loop Guards и Session Recall](193-0-core-agent-coordination-loop-guards-and-session-recall.md) | частично реализованы контроль повторных чтений, ранняя смена стратегии, сохранение инструментов восстановления, статус `budget_exhausted` и раздельные статусы UI. Нужны повторные прогоны 2026-11-17 и Kimi 2026-12-22; GLM 885/886 partial, Core 887 опубликован, CI пройден; живой повтор ещё открыт |
 | 194 | [Background Jobs Control Center](194-0-core-background-jobs-control-center.md) | active; UX/IPC поверх реализованного background-execution/v1 |
 | 195 | [Capability Extensions и Workflow Composition](195-0-core-capability-extension-and-workflow-composition.md) | active; declarative extension поверх существующих owners |
 | 203 | [Фактический перенос вызовов из `evohime-core` во внешние сервисы и очистка микроядра](203-0-core-service-migration-and-cleanup.md) | active; волны 1–2 выполнены по существу, этап 203.5 закрыт, переносы волн 3–4 и очистка зависимостей продолжаются |
 | 205 | [Пользовательская поверхность запланированных задач](205-0-core-scheduled-tasks-user-surface.md) | active; создание расписания из пресета, история запусков, чат автозадачи в левой панели |
-| 208 | [Автоматическая калибровка лимитов моделей](208-0-core-adaptive-model-request-limits.md) | ручные лимиты Улья разделены по провайдерам и моделям. Далее — Auto, сохранение оценок и независимый учёт Chat и Hive |
+| 208 | [Автоматическая калибровка лимитов моделей](208-0-core-adaptive-model-request-limits.md) | Core 878–885: точные scoped markers, durable estimates и изоляция cooldown; автоматический admission и связь с общим физическим лимитом открыты |
 | 209 | [Codex CLI для агентов Улья: отдельные сессии и lifecycle](209-0-core-codex-cli-hive-agent-sessions.md) | active; только план, реализация не начата |
 | 210 | [Eva Device Hub: Android, LAN, USB и Bluetooth](210-0-android-device-hub.md) | active; только план, реализация не начата |
 | 211 | [EvoHime Local Intelligence](211-0-evohime-local-intelligence.md) | 0 из 14 этапов принято. Аудит, локальные модели, гибридная маршрутизация и Hive |
-| 212 | [Безопасное обновление Android](212-0-android-update-safety.md) | Реализовано сохранение проверенного APK; ожидается приёмка на устройстве |
+| 212 | [Безопасное обновление Android](212-0-android-update-safety.md) | Реализованы загрузка и проверка APK, системный PackageInstaller с подтверждением; приёмка на устройстве открыта |
 
 Незавершённые numbered plans: `185–188`, `193–195`, `203`, `205`, `208–212`.
 

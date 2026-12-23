@@ -49,3 +49,13 @@ goal_create выполняет отдельную проверку критер�
 записи. Не доказаны завершение реального Kimi прогона, эффективность на
 Android, ночная автономность Улья и provider wait/resume. План 193 открыт,
 план 208 сохраняет собственные критерии.
+
+## CI follow-up / Подтверждение CI, 2026-12-23
+
+Core 873 source fix is included in [2b2644b](https://github.com/rkfsociety/EvoHime/commit/2b2644b384b35835d6e2ac18fbb4ea1cb1ba1606).
+[Core CI 51177980274](https://github.com/rkfsociety/EvoHime/actions/runs/51177980274)
+and [compatibility CI 51180346050](https://github.com/rkfsociety/EvoHime/actions/runs/51180346050)
+completed successfully; router, Android, Pages and cleanup also passed. This
+confirms the source-level regression, not live Kimi recovery. Later GLM runs
+are a distinct [audit](audit-glm-desktop-885-2026-12-23.md); both had partial
+acceptance and cannot be substituted for a Kimi replay.

@@ -48,6 +48,7 @@ async function main() {
       await page.getByText("Testing history", { exact: true }).waitFor();
       await page.locator("#test-body tr").first().waitFor();
       assert.equal(await page.locator("#test-body tr").count(), history.runs.length);
+      assert.match(await page.locator("#test-comparisons").innerText(), /glm-desktop-readonly-core.*Not both runs succeeded/);
       await page.locator("#test-metric").selectOption("durationSeconds");
       assert.equal(await page.locator(".test-bar-row").count(), history.runs.filter(run => Number.isFinite(run.metrics.durationSeconds)).length);
       await page.locator("#test-filters select").first().selectOption("Android");
@@ -63,6 +64,9 @@ async function main() {
       await page.getByRole("button", { name: "RU" }).click();
       assert.match(await page.locator("h1").innerText(), /Развитие проекта/);
       assert.equal(await page.locator("#testing-heading").innerText(), "История тестирования");
+      await page.locator("#test-filters select").first().selectOption("");
+      await page.locator("#test-metric").selectOption("totalTokens");
+      assert.match(await page.locator("#test-comparisons").innerText(), /glm-desktop-readonly-core.*Не оба прогона успешны/);
       await checkWidth();
       assert.deepEqual(errors, []);
       await context.close();

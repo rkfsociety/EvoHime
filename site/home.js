@@ -18,7 +18,7 @@
     const en = lang === "en";
     root.lang = en ? "en" : "ru";
     document.title = en ? "EvoHime — AI assistant for Windows and Android" : russian.title;
-    description.content = en ? "Work with code and tasks on Windows and Android using project chats, agents and GitHub." : russian.description;
+    description.content = en ? "A personal AI assistant for Windows and Android: chats, projects, tasks, agents and GitHub." : russian.description;
     document.querySelector("nav").setAttribute("aria-label", en ? "Navigation" : "Навигация");
     buttons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.lang === root.lang)));
     formatDates();

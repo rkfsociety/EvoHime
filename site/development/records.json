@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "public-site-audit-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Сверка публичного сайта и дорожной карты",
+        "en": "Public site and roadmap audit"
+      },
+      "summary": {
+        "ru": "Живой сайт RU/EN загрузился, данные GLM 885/886 и фильтры доступны. В снимке отсутствовал план 212; уточнены фактические версии и границы приёмки, инструкция обновления Android, Улей и сравнение частичных прогонов. Повтор после публикации ожидается.",
+        "en": "Live RU/EN site loaded, GLM 885/886 data and filters were available. Plan 212 was missing from the snapshot; release and acceptance boundaries, Android update instructions, Hive and partial-run comparisons are clarified. Post-deployment replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-public-site-2026-12-23.md"
+    },
+    {
       "id": "desktop-ui487-model-capabilities-composer-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Model capabilities and compact composer"
       },
       "summary": {
-        "ru": "По просьбе пользователя: подсказка модели при наведении и фокусе показывает подтверждённые возможности и лимиты каталога, неизвестные не придумываются. Композер в боковой панели сохраняет строку настроек, недоступные итоги контекста обозначены прочерком. UI 487: CI и визуальная проверка ожидаются.",
-        "en": "User-requested hover/focus model facts display supported catalogue capabilities and limits; unknowns are not inferred. The composer keeps its settings on one row with a side panel, unknown context section totals use dashes. UI 487: CI and visual retest pending."
+        "ru": "Подсказка модели показывает известные возможности и лимиты; компактная строка композера и прочерки неизвестных итогов. UI 487 опубликован, CI модуля 51345388961: 1160 тестов прошли, 10 пропущено. Все блокирующие CI текущего выпуска зелёные; живой повтор ещё не проведён.",
+        "en": "Model hint shows known capabilities and limits; compact composer settings and dashes for unknown totals. UI 487 published, module CI 51345388961: 1,160 tests passed, 10 skipped. Overall blocking CI green; live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -24,8 +38,8 @@
         "en": "GLM 5.3 Flash retest on Core 886"
       },
       "summary": {
-        "ru": "5 основных запросов, 111469 токенов за 90.653 с; наблюдаемый расход −48%, время −64%. Сумма категорий равна оценке. Ложное завершение: устаревший локальный main и нет прямых ссылок. Core 887 проверяет обязательства отчёта независимо от действий и подтверждает удалённый SHA; CI и повтор открыты.",
-        "en": "5 primary requests, 111,469 tokens over 90.653 s; observed tokens −48%, time −64%. Estimated category total reconciled. False completion due to stale local main and missing direct links. Core 887 reviews report obligations independently of action gates and checks remote SHA; CI and replay pending."
+        "ru": "5 основных запросов, 111469 токенов за 90.653 с; наблюдаемый расход −48%, время −64%. Сумма категорий равна оценке. Ложное завершение: устаревший локальный main и нет прямых ссылок. Core 887 проверяет обязательства отчёта независимо от действий и подтверждает удалённый SHA; версия опубликована, CI зелёный; живой повтор открыт.",
+        "en": "5 primary requests, 111,469 tokens over 90.653 s; observed tokens −48%, time −64%. Estimated category total reconciled. False completion due to stale local main and missing direct links. Core 887 reviews report obligations independently of action gates and checks remote SHA; release published, CI green; live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
     },
@@ -52,8 +66,8 @@
         "en": "Desktop refinements from live UI 484 feedback"
       },
       "summary": {
-        "ru": "После первого вызова действий дублирование исчезает, фон композера убран. Стартовый дубль, рамка ответа, исчезающая карта и конфликт дополнительных панелей устранены в исходниках UI 485. UI 485 опубликован, CI модуля зелёный, 1154 теста прошли; визуальная приёмка открыта.",
-        "en": "After the first tool call the duplicate disappears and the composer dock is transparent. Startup duplication, assistant bubble frame, collapsing treemap and overlapping auxiliary panels addressed in UI 485 source. UI 485 published, module CI green, 1,154 tests passed; visual acceptance pending."
+        "ru": "UI 485 опубликован: 1154 теста прошли. Живые снимки UI 486 подтвердили устранение стартового дубля, рамки ответа и исчезновения карты; композер при открытии контекста вырос на 46 px. Сводка и новая адаптивная раскладка требуют отдельного повтора.",
+        "en": "UI 485 published: 1,154 tests passed. UI 486 screenshots confirmed startup duplicate removal, frameless answer and visible map; opening context increased composer height by 46 px. Summary and new responsive layout need separate replay."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -80,8 +94,8 @@
         "en": "Single progress disclosure and transparent composer dock"
       },
       "summary": {
-        "ru": "Снимок живого теста Windows подтвердил двойной блок прогресса и остаточную тёмную область. Хронологическая строка действий владеет раскрытием этапов; внешняя область композера прозрачная. UI 482 не прошёл typecheck TS2339; устранён разный вывод типов двух веток ленты. UI 483 опубликован, CI зелёный, 1150 тестов прошли. Визуальный повтор открыт.",
-        "en": "Live Windows test screenshot showed duplicate progress disclosures and the remaining dark dock. The chronological action row owns the execution detail; the outer composer dock is transparent. UI 482 typecheck failed with TS2339; unified the inferred timeline descriptor types. UI 483 published with green CI, 1,150 tests passed. Visual retest pending."
+        "ru": "UI 482 не прошёл typecheck TS2339; UI 483 исправил типы, 1150 тестов прошли. UI 486: живые снимки подтвердили один ход выполнения и ответ без рамки. Совпадение сводки с инспектором и компактность композера с открытой панелью требуют отдельного повтора.",
+        "en": "UI 482 failed typecheck TS2339; UI 483 fixed the types, 1,150 tests passed. UI 486 live screenshots confirmed one progress row and a frameless answer. Separate retests still needed for summary/inspector agreement and compact composer with side panel."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -178,8 +192,8 @@
         "en": "Full-body live Eva companion"
       },
       "summary": {
-        "ru": "UI 480 и Android 167 опубликованы, локальная реплика подтверждена скриншотом Windows. Уточняется контур портрета и устраняется повтор хода выполнения. Полнофигурная анимация ждёт художественный риг.",
-        "en": "UI 480 and Android 167 published; a Windows screenshot confirms local speech. Portrait silhouette and duplicate progress entries are being refined. Full-body animation awaits character art."
+        "ru": "UI 480 и Android 167 добавили локальные реплики; UI 486 живые снимки подтвердили прозрачный композер и один ход выполнения. Полнофигурная анимация ждёт отдельного художественного рига.",
+        "en": "UI 480 and Android 167 added local speech; UI 486 live screenshots confirmed transparent composer and one progress row. Full-body animation awaits separate character art and rig."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
     },
@@ -248,8 +262,8 @@
         "en": "Live Eva companion"
       },
       "summary": {
-        "ru": "UI 478 и Android 162 исправили компоновку, однако пользователь всё ещё недоволен упрощённым лицом. Оригинальный портрет встроен с локальным движением и сохранением векторного резерва. Проверки CI и повторная визуальная приёмка ожидаются.",
-        "en": "UI 478 and Android 162 fixed layout, but user still dislikes the simplified face. Original artwork is integrated with local motion and vector fallback. CI and renewed visual acceptance are pending."
+        "ru": "UI 478 / Android 162: CI зелёные, пользователь счёл векторное лицо слишком упрощённым. UI 480/Android 167 опубликованы с исходным портретом; наблюдалась локальная реплика Windows. Полнофигурная анимация и окончательная визуальная приёмка остаются открытыми.",
+        "en": "UI 478 / Android 162 CI green; user rejected the simplified vector face. UI 480 / Android 167 published with the original portrait; local Windows speech bubble observed. Full-body animation and final visual acceptance remain open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -276,8 +290,8 @@
         "en": "Context inspector v2"
       },
       "summary": {
-        "ru": "Текущий ввод привязан к чату, запуску, модели и запросу. Доли Core обозначены оценками; новый чат не наследует чужую историю. Treemap, динамика, таблицы и экспорт на ПК и Android; живые проверки ожидаются. Core 874, UI 476 и Android 160 опубликованы после зелёных релевантных CI.",
-        "en": "Current input is scoped to chat, run, model and request. Category weights are Core estimates; new chats do not inherit other history. Treemap, history, tables and export on desktop and Android; device acceptance pending. Core 874, UI 476 and Android 160 published after relevant CI passed."
+        "ru": "Core 874, UI 476, Android 160 опубликованы. Изоляция чата/запуска/модели и оценки покрыты CI; UI 486 живой снимок подтвердил treemap и заполнение, Core 886 пять сумм категорий согласованы с estimate. Новый чат был пуст до первого запроса в живом тесте. Переключение модели, восстановление истории, сводка и Android требуют отдельной сквозной приёмки.",
+        "en": "Core 874, UI 476, Android 160 published. Chat/run/model isolation and estimates covered by CI; UI 486 live screenshot confirmed treemap and fill, and Core 886 reconciled all five category estimates. Live new chat was empty before the first request. Model switching, history restoration, summary and Android require separate end-to-end acceptance."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -304,8 +318,8 @@
         "en": "Agent-loop recovery (Kimi 872)"
       },
       "summary": {
-        "ru": "В исходниках устранена потеря инструментов после временного ограничения и добавлен ограниченный повтор создания цели. Повторный Kimi и длительный Android Hive остаются открытой приёмкой.",
-        "en": "Source fixes restore tools after temporary restrictions and bound goal creation retries. Live Kimi replay and long Android Hive acceptance remain open."
+        "ru": "Core 873: восстановление временно скрытых инструментов и ограниченная повторная проверка цели. Core CI 51177980274 и manifest 51180346050 зелёные; повтор именно Kimi и длительный Android Hive не выполнены.",
+        "en": "Core 873 restores temporarily withheld tools and bounds goal-review retry. Core CI 51177980274 and manifest 51180346050 green; same-model Kimi replay and long Android Hive acceptance remain open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-kimi-desktop-872-2026-12-22.md"
     },
@@ -332,8 +346,8 @@
         "en": "Speech runtime manifest recovery"
       },
       "summary": {
-        "ru": "Installer 75 содержит updater 170 и безопасную очистку; Windows CI подтвердил установку, удаление, повторную установку, native recovery и сохранение тестовых данных. Фактический компьютер пользователя ещё не проверен.",
-        "en": "Installer 75 embeds updater 170 with safe cleanup; Windows CI passed install, uninstall, reinstall, native recovery and test data preservation. The affected user's device remains unverified."
+        "ru": "Installer 75/updater 170 добавил восстановление. Installer 77/updater 171 — текущий Latest: скачанные EXE/JSON проверены, Windows CI 51261821147 повторил установку, удаление, legacy reinstall и runtime recovery. Фактический компьютер пользователя ещё не проверен.",
+        "en": "Installer 75/updater 170 added recovery. Installer 77/updater 171 is current Latest: downloaded EXE/JSON verified; Windows CI 51261821147 repeated install, uninstall, legacy reinstall and runtime recovery. User-device verification remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/installer-runtime-recovery-20261222.md"
     },
@@ -374,8 +388,8 @@
         "en": "Safe Android updates"
       },
       "summary": {
-        "ru": "Восстановлены резервные маршруты проверки и загрузки APK, добавлена диагностика HTTP. Установка подтверждается Android. Приёмка на устройстве ожидается.",
-        "en": "Release and download fallbacks and HTTP diagnostics were restored. Android confirms installation. Device acceptance is pending."
+        "ru": "Android 155 восстановил резервные маршруты проверки/загрузки и диагностику HTTP. Проверенный APK передаётся системному PackageInstaller с подтверждением. Версия 175 опубликована; метаданные SHA-256 APK и latest.json совпадают у версионного и стабильного релизов. Частоту сбоев, обновление и Play Protect нужно перепроверить на устройстве.",
+        "en": "Android 155 restored metadata/download fallbacks and HTTP diagnostics. Verified APK is sent to Android PackageInstaller for user confirmation. Version 175 published; APK and latest.json SHA-256 metadata match between versioned and stable releases. Failure rate, update and Play Protect require device retest."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-update-architecture.md"
     },
@@ -388,8 +402,8 @@
         "en": "Android and Play Protect audit"
       },
       "summary": {
-        "ru": "Подписи 143 и 144 совпали. В следующей версии удалена встроенная установка APK и усилена проверка происхождения сборки. Причина блокировки Google не подтверждена.",
-        "en": "Versions 143 and 144 share a signing certificate. The next version removes in-app APK installation and strengthens build provenance. Google's reason for blocking remains unconfirmed."
+        "ru": "Подписи 143 и 144 совпали. В следующей версии удалена встроенная установка APK и усилена проверка происхождения сборки. Причина блокировки Google не подтверждена. Это исторический этап; текущий подписанный APK передаётся системному PackageInstaller с подтверждением. Живая приёмка ещё нужна.",
+        "en": "Versions 143 and 144 share a signing certificate. The next version removes in-app APK installation and strengthens build provenance. Google's reason for blocking remains unconfirmed. This was a historical stage; the current signed APK is handed to the system PackageInstaller for confirmation. Live acceptance remains pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-play-protect-2026-12-21.md"
     },
@@ -528,10 +542,10 @@
         "en": "Agent coordination and session recall"
       },
       "summary": {
-        "ru": "Core 876/877 опубликованы с зелёным CI: подтверждённые действия и ревизии чтения, ограниченная смена стратегии, частичные результаты без ложного завершения. Живой повтор длинной задачи ещё не проверен.",
-        "en": "Core 876/877 published with green CI: verified actions and read revisions, bounded strategy changes, and partial outcomes without false completion. Live long-task replay remains unverified."
+        "ru": "Core 873–877: восстановление инструментов, bounded goal retry, partial/budget без ложных checkpoint. Живой GLM 885→886: меньше запросов и токенов, оценка контекста согласована, но результат partial из-за устаревшего main и отсутствующих ссылок. Core 887 исправляет проверку отчёта; версия опубликована, CI зелёный; живой повтор открыт. Kimi и длительный Android-тест остаются открыты.",
+        "en": "Core 873–877: tool recovery, bounded goal retry and partial/budget outcomes without false checkpoints. Live GLM 885→886 used fewer requests and tokens and reconciled context estimates, but acceptance remains partial due to stale main and missing links. Core 887 improves report verification; release published, CI green; live replay pending. Kimi and long Android tests remain open."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/193-0-core-agent-coordination-loop-guards-and-session-recall.md"
     },
     {
       "id": "194",
@@ -598,8 +612,8 @@
         "en": "Adaptive model request limits"
       },
       "summary": {
-        "ru": "Core 878/Android 164 различают временные request rate и платные квоты. Подготовлены авторитетные scope и точные маркеры маршрута в журнале; durable Auto и независимый локальный admission ещё открыты.",
-        "en": "Core 878/Android 164 distinguish request-rate windows from billing quotas. Authoritative scope and exact route journal markers are prepared; durable Auto and separate local admission remain open."
+        "ru": "В опубликованных исправлениях вплоть до Core 885 / Android 173: разделение request rate и квоты; маркеры Chat/Hive, надёжное хранение свежих модельных RPH/RP4H на ПК и Android и изоляция cooldown. Автоматический admission, независимые локальные caps и живой provider replay пока не приняты; физические ограничения общие.",
+        "en": "Published fixes through Core 885 / Android 173: request rate vs quota, Chat/Hive markers, durable fresh per-model RPH/RP4H on desktop/mobile and isolated cooldown ownership. Auto admission, independent local caps and live provider replay remain unaccepted; physical limits remain shared."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-0-core-adaptive-model-request-limits.md"
     },
@@ -644,6 +658,20 @@
         "en": "14 stages for offline Android and Windows use, shared models for Hive agents and cloud handoff for complex tasks. Implementation has not started."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/211-0-evohime-local-intelligence.md"
+    },
+    {
+      "id": "212",
+      "kind": "roadmap",
+      "status": "partial",
+      "title": {
+        "ru": "Безопасное обновление Android",
+        "en": "Safe Android updates"
+      },
+      "summary": {
+        "ru": "Проверка происхождения, хеша, подписи и версии APK, повтор загрузки и системное подтверждение реализованы. Приёмка на устройстве, сохранность данных и проверка Play Protect остаются открытыми.",
+        "en": "APK provenance, hash, signature and version checks, bounded download retries and system confirmation implemented. Device acceptance, data preservation and Play Protect testing remain open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/212-0-android-update-safety.md"
     },
     {
       "id": "audit-2026-12-20",
