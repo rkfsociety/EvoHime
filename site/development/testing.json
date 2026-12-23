@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "date": "2026-12-23",
+      "model": null,
+      "provider": null,
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "id": "issue174-health-877-ci-2026-12-23",
+      "platform": "Windows / Linux",
+      "version": "Core 0.0.000877 / shell 0.0.000226",
+      "component": "core",
+      "source": "docs/audit-support-bundle-174-2026-12-23.md",
+      "note": {
+        "ru": "Core 877, shell 226 и проверка совместимости прошли CI и опубликованы. Покрыты ZIP, доступность инструментов и приватность support bundle; исходный сценарий из старого архива не повторён.",
+        "en": "Core 877, shell 226 and the compatibility check passed CI and were published. ZIP, tool availability and support-bundle privacy are covered; the original old-bundle scenario was not replayed."
+      }
+    },
+    {
+      "date": "2026-12-23",
+      "model": null,
+      "provider": null,
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "id": "eva-companion-layout-478-ci-2026-12-23",
+      "platform": "Windows / Android",
+      "version": "UI 0.0.0478 / Android 0.0.162",
+      "component": "ui",
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "UI 478 и Android 162 опубликованы, проверки компоновки, навигации и тесты CI зелёные. Живая приёмка на ПК и телефоне всё ещё открыта.",
+        "en": "UI 478 and Android 162 published with green layout, navigation and CI tests. Live PC and phone acceptance remains open."
+      }
+    },
+    {
       "id": "issue174-core876-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Linux",
@@ -566,8 +602,8 @@
         "en": "Terminal batched Bash failure (#174)"
       },
       "note": {
-        "ru": "Core 876 опубликован, CI и совместимость зелёные. Точный текст исходных ошибок скрыт; живой повтор не выполнен. Дополнительные исправления диагностики, ZIP и приватности требуют CI.",
-        "en": "Core 876 published with green CI and compatibility. Original error text is redacted and live replay remains unverified. Additional diagnostics, ZIP and privacy fixes await CI."
+        "ru": "Core 876/877 и shell 226 опубликованы с зелёным CI и совместимостью. Подтверждённые исходные регрессии исправлены; точный текст старых ошибок скрыт и живой повтор не выполнен.",
+        "en": "Core 876/877 and shell 226 published with green CI and compatibility. Confirmed source regressions are fixed; original error text is redacted and live replay remains unverified."
       },
       "source": "docs/audit-support-bundle-174-2026-12-23.md",
       "history": [
