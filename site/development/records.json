@@ -52,8 +52,8 @@
         "en": "Live Eva companion"
       },
       "summary": {
-        "ru": "UI 478 и Android 162 опубликованы: крупнее и выразительнее Ева, единый стиль Windows/Android, исправление сдвига от меню разрешений. CI зелёный; повторная визуальная приёмка остаётся открытой.",
-        "en": "UI 478 and Android 162 shipped a larger expressive companion, aligned Windows/Android styling, and a permission-menu layout fix. CI passed; renewed visual acceptance remains open."
+        "ru": "UI 478 и Android 162 исправили компоновку, однако пользователь всё ещё недоволен упрощённым лицом. Оригинальный портрет встроен с локальным движением и сохранением векторного резерва. Проверки CI и повторная визуальная приёмка ожидаются.",
+        "en": "UI 478 and Android 162 fixed layout, but user still dislikes the simplified face. Original artwork is integrated with local motion and vector fallback. CI and renewed visual acceptance are pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -402,8 +402,8 @@
         "en": "Adaptive model request limits"
       },
       "summary": {
-        "ru": "Ручные лимиты разделены по моделям и провайдерам. Исправляется классификация RPD/RPH/RP4H/RPM отдельно от платных и токеновых квот; durable Auto и независимый Chat/Hive учёт остаются открытыми.",
-        "en": "Manual limits are separated by model and provider. RPD/RPH/RP4H/RPM classification is being corrected independently of billing and token quotas; durable Auto and separate Chat/Hive accounting remain open."
+        "ru": "Core 878/Android 164 различают временные request rate и платные квоты. Подготовлены авторитетные scope и точные маркеры маршрута в журнале; durable Auto и независимый локальный admission ещё открыты.",
+        "en": "Core 878/Android 164 distinguish request-rate windows from billing quotas. Authoritative scope and exact route journal markers are prepared; durable Auto and separate local admission remain open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-0-core-adaptive-model-request-limits.md"
     },

@@ -11,9 +11,9 @@ public class ChatSurfacePresentationTest {
         assertFalse(ChatSurfacePresentation.stackModelOptions(480,1.3f));
     }
     @Test public void companionUsesSeparateResponsiveStageWithoutStealingInputWidth(){
-        assertEquals(112,ChatSurfacePresentation.companionSize(360,640,56,true,false,true));
-        assertEquals(56,ChatSurfacePresentation.companionSize(360,640,56,false,false,true));
-        assertEquals(60,ChatSurfacePresentation.companionSize(720,840,84,false,false,true));
+        assertEquals(120,ChatSurfacePresentation.companionSize(360,640,56,true,false,true));
+        assertEquals(63,ChatSurfacePresentation.companionSize(360,640,56,false,false,true));
+        assertEquals(68,ChatSurfacePresentation.companionSize(720,840,84,false,false,true));
         assertEquals(0,ChatSurfacePresentation.companionSize(360,420,56,false,false,true));
         assertEquals(0,ChatSurfacePresentation.companionSize(360,640,56,true,true,true));
         assertEquals(0,ChatSurfacePresentation.companionSize(240,640,56,true,false,true));

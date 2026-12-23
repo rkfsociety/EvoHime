@@ -1141,6 +1141,7 @@ pub(super) struct HiveDelegateRequest<'a> {
     pub project_id: Option<&'a str>,
     pub parent_binding: Option<&'a crate::SessionBinding>,
     pub hive_world: bool,
+    pub traffic_scope: evohime_local_storage::domains::receipts::DispatchTrafficScope,
     pub events: &'a EventSink,
     pub input: serde_json::Value,
     pub cancellation: &'a CancellationToken,
@@ -1269,6 +1270,7 @@ impl ToolAgent {
             project_id,
             parent_binding,
             hive_world,
+            traffic_scope,
             events,
             input,
             cancellation,
@@ -1395,6 +1397,7 @@ impl ToolAgent {
         };
         let completion_status = std::sync::Arc::new(std::sync::OnceLock::new());
         let execution_context = ConversationExecutionContext {
+            dispatch_traffic_scope: traffic_scope,
             preferred_route_hint: Some("hive".to_owned()),
             hive_project_root: project_root.map(std::path::Path::to_path_buf),
             hive_project_id: project_id.map(str::to_owned),

@@ -990,9 +990,16 @@ mod start_task_route_tests {
         let ordinary = generated::StartTask {
             conversation_id: "ordinary-chat".into(),
             preferred_route_hint: "hive".into(),
+            provider: "hive".into(),
+            profile_id: "hive".into(),
             ..Default::default()
         };
         assert_eq!(start_task_route_hint(&ordinary), None);
+        let ordinary_fallback = generated::StartTask {
+            preferred_route_hint: "hive_fallback".into(),
+            ..ordinary.clone()
+        };
+        assert_eq!(start_task_route_hint(&ordinary_fallback), None);
 
         let unbound = generated::StartTask {
             preferred_route_hint: "hive".into(),

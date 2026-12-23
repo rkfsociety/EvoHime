@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type CSSProperties } from 'react'
 import type { CoreEvent } from '@shared/api'
 import { useT } from './i18n'
+import evaPortrait from './assets/updater-eva-hero.jpg'
 import type { ThemeStyle } from './appearance'
 
 export type EvaMood = 'idle' | 'queued' | 'sleeping' | 'thinking' | 'working' | 'hive' | 'speaking' | 'waiting' | 'success' | 'error' | 'offline'
@@ -43,10 +44,11 @@ interface Props {
   readonly appearance?: Pick<ThemeStyle,'companionEnabled'|'companionSize'|'companionIntensity'|'reduceMotion'> | undefined
 }
 
-/** Local, layer-based vector character; artwork follows existing Eva portrait identity. */
+/** Local portrait using the canonical installer art; vector fallback keeps the original motion rig. */
 export function EvaCompanion({mood:coreMood,appearance,prominent=false}: Props): React.JSX.Element | null {
   const t=useT()
   const id=useId()
+  const [portraitFailed,setPortraitFailed]=useState(false)
   const [pose,setPose]=useState({x:0,y:0})
   const [bubble,setBubble]=useState(false)
   const [asleep,setAsleep]=useState(false)
@@ -77,7 +79,7 @@ export function EvaCompanion({mood:coreMood,appearance,prominent=false}: Props):
     onClick={()=>{wake();setBubble(value=>!value)}} onPointerEnter={wake} onFocus={wake}
     onPointerMove={event=>{if(!motion)return;const rect=event.currentTarget.getBoundingClientRect();setPose({x:Math.max(-1,Math.min(1,(event.clientX-rect.x)/Math.max(1,rect.width)*2-1)),y:Math.max(-1,Math.min(1,(event.clientY-rect.y)/Math.max(1,rect.height)*2-1))})}}
     onPointerLeave={()=>{setPose({x:0,y:0});setBubble(false)}} onBlur={()=>setBubble(false)}>
-    <svg viewBox="0 0 120 140" aria-hidden="true" focusable="false" className="eva-companion__art">
+    {!portraitFailed ? <span className="eva-companion__portrait" aria-hidden="true"><img src={evaPortrait} alt="" draggable={false} onError={()=>setPortraitFailed(true)}/></span> : <svg viewBox="0 0 120 140" aria-hidden="true" focusable="false" className="eva-companion__art">
       <defs>
         <linearGradient id={id+'hair'} x1="0" x2="0.85" y1="0" y2="1"><stop stopColor="#f3edff"/><stop offset=".54" stopColor="#b9b1e2"/><stop offset="1" stopColor="#6d83b7"/></linearGradient>
         <linearGradient id={id+'coat'} x1="0" x2="1" y1="0" y2="1"><stop stopColor="#4d4166"/><stop offset="1" stopColor="#211c35"/></linearGradient>
@@ -112,7 +114,7 @@ export function EvaCompanion({mood:coreMood,appearance,prominent=false}: Props):
           <path d="M84 26L96 34L89 46L77 38Z" fill="#233956" stroke="#8195e0" strokeWidth="1.5"/><path d="M84 30L91 35L87 41L81 37Z" fill="#e49cff" stroke="#61ddf3"/>
         </g>
       </g>
-    </svg>
+    </svg>}
     <span className="eva-companion__state-dot" aria-hidden="true"/>
     {bubble?<span className="eva-companion__bubble">{t(moodLabel[mood])}</span>:null}
   </button>

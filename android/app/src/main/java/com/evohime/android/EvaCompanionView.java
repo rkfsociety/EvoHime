@@ -3,6 +3,14 @@ package com.evohime.android;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.RadialGradient;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -15,10 +23,51 @@ import android.view.View;
 import android.widget.PopupWindow;
 import android.widget.TextView;
 
-/** Locally drawn companion; animation ceases when hidden/detached. */
+/** Canonical bundled portrait with a vector fallback; animation ceases when hidden/detached. */
 final class EvaCompanionView extends View {
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path=new Path();
+    private final Paint portraitPaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+    private final Paint portraitMask=new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Rect portraitSource=new Rect(250,90,824,760);
+    private final RectF portraitDestination=new RectF(0,0,120,140);
+    private Bitmap portrait;
+    private boolean portraitLoadAttempted;
+    private void loadPortrait(){
+        if(portraitLoadAttempted)return;
+        portraitLoadAttempted=true;
+        // Exact same packaged JPG as the Windows updater; neither network nor model is involved.
+        try{
+            BitmapFactory.Options options=new BitmapFactory.Options();options.inScaled=false;
+            Bitmap candidate=BitmapFactory.decodeResource(getResources(),R.drawable.eva_companion_portrait,options);
+            if(candidate==null||candidate.getWidth()!=1040||candidate.getHeight()!=760)return;
+            portrait=candidate;
+            RadialGradient fade=new RadialGradient(0,0,1,new int[]{Color.BLACK,Color.BLACK,Color.TRANSPARENT},new float[]{0f,.65f,1f},Shader.TileMode.CLAMP);
+            Matrix shape=new Matrix();shape.setScale(73.2f,89.6f);shape.postTranslate(60f,67.2f);fade.setLocalMatrix(shape);
+            portraitMask.setShader(fade);portraitMask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        }catch(RuntimeException ignored){portrait=null;}
+    }
+    private void drawPortrait(Canvas c,boolean motion,float seconds){
+        c.save();
+        if(motion){
+            c.translate(lookX*3*intensity,lookY*2*intensity);
+            c.rotate((float)Math.sin(seconds*1.53)*.65f*intensity,60,129);
+            float breath=1f+.018f*intensity*(.5f+.5f*(float)Math.sin(seconds*1.53));
+            c.scale(breath,breath,60,129);
+        }
+        int layer=c.saveLayer(0,0,120,140,null);
+        portraitPaint.setAlpha(resting()?217:mood==EvaCompanionState.OFFLINE?184:255);
+        c.drawBitmap(portrait,portraitSource,portraitDestination,portraitPaint);
+        c.drawRect(0,0,120,140,portraitMask);
+        c.restoreToCount(layer);c.restore();
+    }
+    private void drawStatus(Canvas c){
+        int status=mood==EvaCompanionState.ERROR?0xffdd8791:mood==EvaCompanionState.WAITING?0xffe6bc72:mood==EvaCompanionState.HIVE?0xffc09af2:mood==EvaCompanionState.SUCCESS||mood==EvaCompanionState.SPEAKING?0xff66c6ac:mood==EvaCompanionState.IDLE||mood==EvaCompanionState.OFFLINE?0xff748298:0xff8d82e8;
+        ellipse(c,104,124,116,136,status);
+    }
+    private void scheduleFrame(boolean motion){
+        if(motion&&isShown()&&getWindowVisibility()==VISIBLE)postInvalidateDelayed(mood==EvaCompanionState.IDLE?100:50);
+    }
     private final LinearGradient hair=new LinearGradient(24,7,90,103,new int[]{0xfff3edff,0xffb9b1e2,0xff6d83b7},null,Shader.TileMode.CLAMP);
     private final LinearGradient coat=new LinearGradient(20,99,100,140,0xff4d4166,0xff211c35,Shader.TileMode.CLAMP);
     private EvaCompanionState mood=EvaCompanionState.IDLE;
@@ -54,7 +103,11 @@ final class EvaCompanionView extends View {
         float scale=Math.min(getWidth()/120f,getHeight()/140f),seconds=(SystemClock.uptimeMillis()-began)/1000f;
         boolean motion=moves();
         c.save();c.translate((getWidth()-120*scale)/2f,(getHeight()-140*scale)/2f);c.scale(scale,scale);
-        // Chest/coat breath independently of the face.
+        loadPortrait();
+        if(portrait!=null){
+            drawPortrait(c,motion,seconds);drawStatus(c);c.restore();scheduleFrame(motion);return;
+        }
+        // Fallback vector rig: chest/coat breath independently of the face.
         c.save();float breath=motion?1f+.027f*intensity*(float)Math.sin(seconds*1.65):1f;c.scale(1,breath,60,135);
         begin(22,135);q(19,105,44,99);line(48,87);line(72,87);line(77,99);q(104,105,100,135);close();shade(c,coat);stroke(c,0xff526785,1.5f);
         begin(47,94);q(60,104,73,94);line(82,107);line(67,135);line(53,135);line(38,107);close();fill(c,0xff19263c);
@@ -85,9 +138,7 @@ final class EvaCompanionView extends View {
         begin(26,42);q(31,21,48,16);stroke(c,0xfff8f2ff,1.8f);begin(31,42);q(40,23,53,18);stroke(c,0xffd9c9f3,1);begin(36,40);q(57,20,57,13);stroke(c,0xfff8f2ff,2);begin(74,14);q(96,29,94,48);stroke(c,0xfff8f2ff,2);
         begin(84,26);line(96,34);line(89,46);line(77,38);close();fill(c,0xff233956);stroke(c,0xff8195e0,1.5f);begin(84,30);line(91,35);line(87,41);line(81,37);close();fill(c,0xffe49cff);stroke(c,0xff61ddf3,1);
         c.restore();
-        int status=mood==EvaCompanionState.ERROR?0xffdd8791:mood==EvaCompanionState.WAITING?0xffe6bc72:mood==EvaCompanionState.HIVE?0xffc09af2:mood==EvaCompanionState.SUCCESS||mood==EvaCompanionState.SPEAKING?0xff66c6ac:mood==EvaCompanionState.IDLE||mood==EvaCompanionState.OFFLINE?0xff748298:0xff8d82e8;
-        ellipse(c,104,124,116,136,status);c.restore();
-        if(motion&&isShown()&&getWindowVisibility()==VISIBLE)postInvalidateDelayed(mood==EvaCompanionState.IDLE?100:50);
+        drawStatus(c);c.restore();scheduleFrame(motion);
     }
     @Override public boolean onTouchEvent(MotionEvent event){
         int action=event.getActionMasked();

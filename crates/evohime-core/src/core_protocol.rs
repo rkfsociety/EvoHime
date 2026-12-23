@@ -64,6 +64,10 @@ pub enum CoreCommand {
         /// Optional per-run session binding (provider, profile, model, permission mode).
         session_binding: Option<SessionBinding>,
     },
+    /// Internal-only wrapper for a trusted Hive-owned StartTask. The wrapper
+    /// stamps dispatch accounting scope without changing the wrapped route,
+    /// permissions, cancellation, or queue semantics. IPC has no such command.
+    StartHiveOwnedTask(Box<CoreCommand>),
     /// Останавливает выполняемую задачу по её идентификатору.
     StopTask {
         /// Идентификатор останавливаемой задачи.

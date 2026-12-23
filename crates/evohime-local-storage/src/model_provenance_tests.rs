@@ -317,7 +317,7 @@ fn repeated_source_refs_are_scoped_to_each_request() {
         .expect("the same stable source reference may be reused by another request");
 
     assert_eq!(
-        MODEL_PROVENANCE_SCHEMA_VERSION, 3,
+        MODEL_PROVENANCE_SCHEMA_VERSION, 4,
         "schema constant must match the installed migration"
     );
     assert_eq!(
@@ -370,7 +370,7 @@ fn migrates_legacy_global_source_ref_uniqueness() {
             |row| row.get::<_, i64>(0),
         )
         .unwrap(),
-        3
+        4
     );
     assert_eq!(
         db.query_row(
@@ -381,6 +381,18 @@ fn migrates_legacy_global_source_ref_uniqueness() {
         .unwrap(),
         "instruction:workspace"
     );
+    let unbound: Option<String> = db
+        .query_row(
+            "SELECT dispatch_scope FROM model_requests WHERE request_id='legacy-request'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        unbound, None,
+        "old evidence must not be assigned a guessed scope"
+    );
+    install_schema(&db).unwrap();
     let source_sql: String = db
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='model_request_sources'",
@@ -447,6 +459,136 @@ fn dispatch_windows_count_attempts_and_return_oldest_timestamp() {
     assert_eq!(counts.oldest_4_hours_ms, Some(100_000));
     assert_eq!(counts.last_day, 3);
     assert_eq!(counts.oldest_day_ms, Some(100_000));
+}
+
+#[test]
+fn scoped_dispatch_marks_isolate_traffic_provider_route_profile_and_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scope.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE context_ledger(id TEXT PRIMARY KEY, context_ledger_hash TEXT NOT NULL)",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO context_ledger VALUES('l',?1)",
+        ["a".repeat(64)],
+    )
+    .unwrap();
+    install_schema(&db).unwrap();
+    let chat = ScopedDispatchBinding {
+        scope: DispatchTrafficScope::Chat,
+        provider: "literouter",
+        route: "named-route",
+        profile: None,
+        model: "selected:model",
+    };
+    let hive = ScopedDispatchBinding {
+        scope: DispatchTrafficScope::Hive,
+        ..chat
+    };
+    {
+        let repo = ModelProvenanceRepository::new(&db);
+        for (index, binding, time) in [
+            (0, chat, 205_000),
+            (1, chat, 250_000),
+            (2, hive, 240_000),
+            (
+                3,
+                ScopedDispatchBinding {
+                    route: "other-route",
+                    ..chat
+                },
+                250_000,
+            ),
+            (
+                4,
+                ScopedDispatchBinding {
+                    profile: Some("custom"),
+                    ..chat
+                },
+                250_000,
+            ),
+            (
+                5,
+                ScopedDispatchBinding {
+                    model: "other:model",
+                    ..chat
+                },
+                250_000,
+            ),
+            (
+                6,
+                ScopedDispatchBinding {
+                    provider: "openai_compatible",
+                    ..chat
+                },
+                250_000,
+            ),
+        ] {
+            let mut request = envelope();
+            request.request_id = format!("request-scoped-{index}");
+            request.logical_request_id = format!("logical-scoped-{index}");
+            repo.commit_envelope(&request, CommitMode::FullForDispatch)
+                .unwrap();
+            repo.mark_scoped_dispatch(&request.request_id, time, binding)
+                .unwrap();
+            assert!(
+                repo.mark_scoped_dispatch(&request.request_id, time, hive)
+                    .is_err(),
+                "a second marker must not overwrite identity"
+            );
+        }
+        let mut legacy = envelope();
+        legacy.request_id = "legacy-marked".into();
+        legacy.logical_request_id = "legacy-logical-marked".into();
+        repo.commit_envelope(&legacy, CommitMode::FullForDispatch)
+            .unwrap();
+        repo.mark_dispatch(&legacy.request_id, 255_000).unwrap();
+        let mut invalid = envelope();
+        invalid.request_id = "invalid-marker".into();
+        invalid.logical_request_id = "invalid-marker-logical".into();
+        repo.commit_envelope(&invalid, CommitMode::FullForDispatch)
+            .unwrap();
+        assert!(repo
+            .mark_scoped_dispatch(
+                &invalid.request_id,
+                255_000,
+                ScopedDispatchBinding {
+                    route: "https://provider.test/?key=secret",
+                    ..chat
+                }
+            )
+            .is_err());
+        assert_eq!(
+            repo.get(&invalid.request_id).unwrap().unwrap().dispatch_at,
+            None
+        );
+    }
+    drop(db);
+    let reopened = Connection::open(&path).unwrap();
+    install_schema(&reopened).unwrap();
+    let repo = ModelProvenanceRepository::new(&reopened);
+    let chat_counts = repo.scoped_dispatch_windows(chat, 260_000).unwrap();
+    assert_eq!(chat_counts.last_minute, 2);
+    assert_eq!(chat_counts.oldest_minute_ms, Some(205_000));
+    assert_eq!(chat_counts.last_hour, 2);
+    assert_eq!(chat_counts.last_4_hours, 2);
+    assert_eq!(chat_counts.last_day, 2);
+    assert_eq!(
+        repo.scoped_dispatch_windows(hive, 260_000)
+            .unwrap()
+            .last_minute,
+        1
+    );
+    // Existing provider/model window callers still see the legacy planned
+    // envelope identity; no existing cap or quota semantics were replaced.
+    assert_eq!(
+        repo.dispatch_windows("mock", "m", 260_000, 60_000, 3_600_000, 86_400_000)
+            .unwrap()
+            .last_minute,
+        8
+    );
 }
 
 #[test]

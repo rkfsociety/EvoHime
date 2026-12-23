@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "model-request-rate-core878-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android",
+      "version": "Core 0.0.000878 / Android 0.0.164",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/plans/208-2-core-adaptive-model-request-limits.md",
+      "note": {
+        "ru": "Регрессии классификации временных ограничений и биллинговых квот прошли CI Core и Android; совместимость зелёная. Реальный ответ 429 не провоцировали, долговременная калибровка ещё открыта.",
+        "en": "Rate-window and billing-quota classification regressions passed Core and Android CI, and compatibility passed. No live 429 was provoked; durable calibration remains open."
+      }
+    },
+    {
+      "id": "eva-canonical-portrait-feedback-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "UI 0.0.0478",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "Пользователь подтвердил по скриншоту, что увеличенный векторный персонаж по-прежнему выглядит слишком упрощённо. В качестве визуальной основы выбрана каноническая иллюстрация из установщика; повторная приёмка ожидается.",
+        "en": "The user screenshot confirmed the enlarged vector companion still looks too simplified. The canonical installer illustration is selected as visual basis; renewed acceptance is pending."
+      }
+    },
+    {
       "id": "github-large-file-android163-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android",

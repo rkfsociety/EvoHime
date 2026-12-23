@@ -182,6 +182,16 @@ durable blocks/sources и lifecycle status. `EventJournal` предоставл�
 API `commit_model_request`, `mark_model_dispatch`, startup recovery и bounded
 retention; renderer не строит и не изменяет envelope.
 
+Схема SQLite provenance 4 аддитивно связывает первый gateway
+route-preparation marker агентного Core request с его Chat/Hive scope,
+фактическим provider/route/profile/model. Legacy и memory-extraction markers
+могут оставаться без такого binding. Scope фиксируется отдельным полем в Core execution context от доверенного
+владельца (обычный Chat/системный Hive), передаётся дочерним задачам, не
+выводится из route selection, текста запроса или модели; marker не доказывает фактическую
+сетевую отправку и не учитывает внутренние повторы адаптера. Scoped rolling
+выборка является диагностикой, а не механизмом admission. Существующий
+provider/token gate и связь канонического envelope/receipt не изменены.
+
 Новые записи проходят `FullForDispatch`; canonical hash использует JCS и
 domain-separated SHA-256. Retry/fallback создают отдельный request attempt с
 `parent_request_id`/`previous_request_hash`. Source capture, shadowing,

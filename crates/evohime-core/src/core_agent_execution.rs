@@ -1638,6 +1638,7 @@ fn mutation_nudge_message(available: &[String], steps_without_mutation: usize) -
 
 /// Parent-scoped parameters for a spawned read-only subagent run.
 struct SubagentRunScope<'a> {
+    traffic_scope: evohime_local_storage::domains::receipts::DispatchTrafficScope,
     parent_task_id: &'a str,
     parent_binding: Option<&'a crate::SessionBinding>,
     hive_world: bool,
@@ -1661,6 +1662,7 @@ impl ToolAgent {
         use evohime_tool_runtime::ToolError;
 
         let SubagentRunScope {
+            traffic_scope,
             parent_task_id,
             parent_binding,
             hive_world,
@@ -1714,6 +1716,7 @@ impl ToolAgent {
         };
         let completion_status = Arc::new(std::sync::OnceLock::new());
         let execution_context = ConversationExecutionContext {
+            dispatch_traffic_scope: traffic_scope,
             preferred_route_hint: hive_world.then(|| "hive".to_owned()),
             hive_project_root: hive_project_root.map(std::path::Path::to_path_buf),
             hive_project_id: hive_project_id.map(str::to_owned),
@@ -2337,6 +2340,7 @@ impl ToolAgent {
         metrics_started: Instant,
     ) -> Result<String, AgentRunError> {
         let ConversationExecutionContext {
+            dispatch_traffic_scope,
             preferred_route_hint: preferred_route,
             hive_project_root,
             history: conversation_history,
@@ -3968,7 +3972,7 @@ impl ToolAgent {
                     self.execute_hive_delegate_agent(super::hive_delegation::HiveDelegateRequest {
                         context: &context, delivery: &hive_delivery, parent_task_id: &task_id,
                         project_root: hive_project_root.as_deref(), project_id: resolved_project_id.as_deref(),
-                        parent_binding: session_binding.as_ref(), hive_world, events,
+                        parent_binding: session_binding.as_ref(), hive_world, traffic_scope: dispatch_traffic_scope, events,
                         input: serde_json::json!({"role":"researcher", "agent_name":"Исследователь шага", "prompt":prompt, "max_steps":6}),
                         cancellation: &cancellation,
                     }).await
@@ -3976,6 +3980,7 @@ impl ToolAgent {
                     self.execute_agent_run(
                         &context,
                         SubagentRunScope {
+                            traffic_scope: dispatch_traffic_scope,
                             parent_task_id: &task_id,
                             parent_binding: session_binding.as_ref(),
                             hive_world,
@@ -4370,6 +4375,7 @@ impl ToolAgent {
                 _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
                 result = self.call_model_with_strategy(CallModelInput {
                     gateway: &step_gateway,
+                    traffic_scope: dispatch_traffic_scope,
                     task_id: &task_id,
                     messages: &request_messages,
                     specs: &specs,
@@ -5545,6 +5551,7 @@ impl ToolAgent {
                                         project_root: project_root_ref,
                                         project_id: project_id_ref,
                                         parent_binding: parent_binding_ref,
+                                        traffic_scope: dispatch_traffic_scope,
                                         hive_world,
                                         events,
                                         input: redacted_input,
@@ -6454,6 +6461,7 @@ impl ToolAgent {
                             .execute_agent_run(
                                 &context,
                                 SubagentRunScope {
+                                    traffic_scope: dispatch_traffic_scope,
                                     parent_task_id: &task_id,
                                     parent_binding: session_binding.as_ref(),
                                     hive_world,
@@ -6479,6 +6487,7 @@ impl ToolAgent {
                                 project_root: hive_project_root.as_deref(),
                                 project_id: resolved_project_id.as_deref(),
                                 parent_binding: session_binding.as_ref(),
+                                traffic_scope: dispatch_traffic_scope,
                                 hive_world,
                                 events,
                                 input,
@@ -9168,6 +9177,8 @@ mod tests {
             .execute_agent_run(
                 &context,
                 SubagentRunScope {
+                    traffic_scope:
+                        evohime_local_storage::domains::receipts::DispatchTrafficScope::Chat,
                     parent_task_id: "task-parent",
                     parent_binding: None,
                     hive_world: false,
@@ -9411,6 +9422,8 @@ mod tests {
             .execute_agent_run(
                 &context,
                 SubagentRunScope {
+                    traffic_scope:
+                        evohime_local_storage::domains::receipts::DispatchTrafficScope::Chat,
                     parent_task_id: "task-parent",
                     parent_binding: None,
                     hive_world: false,
@@ -9541,6 +9554,8 @@ mod tests {
                 "find needle".into(),
                 workspace.path().to_path_buf(),
                 ConversationExecutionContext {
+                    dispatch_traffic_scope:
+                        evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive,
                     preferred_route_hint: Some("hive".into()),
                     read_only_subagent: true,
                     agent_depth: 1,

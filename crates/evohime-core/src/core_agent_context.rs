@@ -707,7 +707,9 @@ fn validate_decomposition_plan(plan: &DecompositionPlan, maximum: u8) -> bool {
         .all(|task| unique.insert(task.trim().to_owned()))
 }
 
-struct CorePromptStrategyRouteHook {
+struct CorePromptStrategyRouteHook<'a> {
+    gateway: &'a ModelGateway,
+    traffic_scope: evohime_local_storage::domains::receipts::DispatchTrafficScope,
     journal: EventJournal,
     request_id: String,
     task_id: String,
@@ -721,7 +723,7 @@ struct CorePromptStrategyRouteHook {
     dispatch_marked: std::sync::atomic::AtomicBool,
 }
 
-impl RouteAttemptHook for CorePromptStrategyRouteHook {
+impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
     fn prepare<'a>(
         &'a self,
         capabilities: &'a ProviderCapabilitySnapshot,
@@ -883,16 +885,29 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook {
                 .dispatch_marked
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
             {
+                let at = task_memory::now_millis() as i64;
+                let binding = evohime_local_storage::domains::receipts::ScopedDispatchBinding {
+                    scope: self.traffic_scope,
+                    provider: &capabilities.provider_kind,
+                    route: &capabilities.route_id,
+                    profile: self
+                        .gateway
+                        .route_profile_id(&capabilities.route_id)
+                        .map(|id| id.as_str()),
+                    model: &capabilities.model_id,
+                };
                 if let Err(error) = self
                     .journal
-                    .mark_model_dispatch(&self.request_id, task_memory::now_millis() as i64)
+                    .mark_scoped_model_dispatch(&self.request_id, at, binding)
                     .await
                 {
-                    tracing::warn!(
-                        target: "prompt.strategy",
-                        error = %error,
-                        "model dispatch marker was not recorded"
-                    );
+                    tracing::warn!(target: "prompt.strategy", error = %error, "scoped model dispatch marker was not recorded");
+                    // Preserve existing crash-recovery evidence even if scoped
+                    // metadata is unavailable; never guess an identity.
+                    if let Err(error) = self.journal.mark_model_dispatch(&self.request_id, at).await
+                    {
+                        tracing::warn!(target: "prompt.strategy", error = %error, "model dispatch marker was not recorded");
+                    }
                 }
             }
             Ok(PreparedRouteAttempt {
@@ -956,6 +971,7 @@ impl ToolAgent {
             let sample = self
                 .call_model_with_resilience(CallModelInput {
                     gateway: input.gateway,
+                    traffic_scope: input.traffic_scope,
                     task_id: input.task_id,
                     messages: input.messages,
                     specs: input.specs,
@@ -1064,6 +1080,7 @@ impl ToolAgent {
         let planning = self
             .call_model_with_resilience(CallModelInput {
                 gateway: input.gateway,
+                traffic_scope: input.traffic_scope,
                 task_id: input.task_id,
                 messages: &planning_messages,
                 specs: &[],
@@ -1135,6 +1152,7 @@ impl ToolAgent {
             let child = self
                 .call_model_with_resilience(CallModelInput {
                     gateway: input.gateway,
+                    traffic_scope: input.traffic_scope,
                     task_id: input.task_id,
                     messages: &messages,
                     specs: &[],
@@ -1611,6 +1629,7 @@ impl ToolAgent {
     ) -> Result<ProvenancedModelResult, AgentRunError> {
         let CallModelInput {
             gateway,
+            traffic_scope,
             task_id,
             messages,
             specs,
@@ -1867,6 +1886,8 @@ impl ToolAgent {
             };
             let strategy_hook = match (&self.journal, request_id.as_ref()) {
                 (Some(journal), Some(request_id)) => Some(CorePromptStrategyRouteHook {
+                    gateway,
+                    traffic_scope,
                     journal: journal.clone(),
                     request_id: request_id.clone(),
                     task_id: task_id.to_owned(),

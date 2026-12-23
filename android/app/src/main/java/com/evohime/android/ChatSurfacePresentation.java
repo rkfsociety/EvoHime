@@ -14,10 +14,10 @@ final class ChatSurfacePresentation {
         int preference=Math.max(44,Math.min(84,preferenceDp));
         if(empty){
             if(heightDp<400)return 0;
-            return Math.min(Math.min(preference*2,heightDp/3),widthDp/2);
+            return Math.min(Math.min(Math.round(preference*2.15f),heightDp/3),widthDp/2);
         }
         if(heightDp<520)return 0;
-        return Math.min(60,preference);
+        return Math.min(68,Math.round(preference*1.12f));
     }
     static int visibleActivityRows(boolean expanded){
         return expanded?3:1;

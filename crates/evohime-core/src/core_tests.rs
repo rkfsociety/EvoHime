@@ -3144,6 +3144,8 @@ mod tests {
             "hello hive".into(),
             workspace.clone(),
             ConversationExecutionContext {
+                dispatch_traffic_scope:
+                    evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive,
                 preferred_route_hint: Some("hive".into()),
                 ..Default::default()
             },

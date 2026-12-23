@@ -71,6 +71,22 @@ impl EventJournal {
         .map_err(|error| StorageError::Context(error.to_string()))
     }
 
+    /// Commits the first route-preparation marker with the Core-owned scope
+    /// and exact configured route identity in the existing provenance row.
+    pub async fn mark_scoped_model_dispatch(
+        &self,
+        request_id: &str,
+        at: i64,
+        binding: evohime_local_storage::domains::receipts::ScopedDispatchBinding<'_>,
+    ) -> Result<(), StorageError> {
+        let database = self.database.lock().await;
+        evohime_local_storage::domains::receipts::ModelProvenanceRepository::new(
+            database.connection(),
+        )
+        .mark_scoped_dispatch(request_id, at, binding)
+        .map_err(|error| StorageError::Context(error.to_string()))
+    }
+
     /// Signs and durably links a receipt for a dispatched model request.
     ///
     /// The record must retain its full request-envelope hash; this method does

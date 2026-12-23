@@ -45,6 +45,54 @@ pub(crate) struct CoordinatorState {
     module_registry: crate::module_registry::ModuleRegistry,
 }
 
+// Keep the trusted wrapper limited to a single StartTask. A nested wrapper
+// or other command cannot change its permissions or bypass its own handler.
+fn hive_owned_start_task(command: CoreCommand) -> Option<CoreCommand> {
+    match command {
+        task @ CoreCommand::StartTask { .. } => Some(task),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod hive_owned_command_tests {
+    use super::*;
+
+    #[test]
+    fn hive_wrapper_preserves_start_route_and_rejects_other_commands() {
+        let start = CoreCommand::StartTask {
+            task_id: "hive-test".into(),
+            prompt: "test".into(),
+            workspace_root: None,
+            hive_project_root: None,
+            hive_project_id: None,
+            preferred_route_hint: None,
+            conversation: None,
+            goal_id: None,
+            session_binding: None,
+        };
+        assert!(matches!(
+            hive_owned_start_task(start),
+            Some(CoreCommand::StartTask {
+                preferred_route_hint: None,
+                ..
+            })
+        ));
+        assert!(hive_owned_start_task(CoreCommand::StopTask {
+            task_id: "hive-test".into()
+        })
+        .is_none());
+        assert!(
+            hive_owned_start_task(CoreCommand::StartHiveOwnedTask(Box::new(
+                CoreCommand::StopTask {
+                    task_id: "hive-test".into()
+                }
+            )))
+            .is_none()
+        );
+    }
+}
+
 struct ActiveTask {
     cancellation: CancellationToken,
     hive_project_id: Option<String>,
@@ -637,10 +685,22 @@ impl TaskCoordinator {
 
     pub(crate) async fn handle_command(state: Arc<Mutex<CoordinatorState>>, command: CoreCommand) {
         match command {
-            c @ CoreCommand::StartTask { .. } => routing::handle(state, c).await,
-            c @ CoreCommand::ResolveRoutingDecision { .. } => routing::handle(state, c).await,
-            c @ CoreCommand::ExtractAmbientMemory { .. } => routing::handle(state, c).await,
-            c @ CoreCommand::StopTask { .. } => routing::handle(state, c).await,
+            c @ CoreCommand::StartTask { .. } => routing::handle(state, c, None).await,
+            CoreCommand::StartHiveOwnedTask(command) => {
+                if let Some(task) = hive_owned_start_task(*command) {
+                    routing::handle(
+                        state,
+                        task,
+                        Some(evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive),
+                    )
+                    .await;
+                } else {
+                    tracing::warn!(target: "core.dispatch", "invalid Hive-owned task wrapper");
+                }
+            }
+            c @ CoreCommand::ResolveRoutingDecision { .. } => routing::handle(state, c, None).await,
+            c @ CoreCommand::ExtractAmbientMemory { .. } => routing::handle(state, c, None).await,
+            c @ CoreCommand::StopTask { .. } => routing::handle(state, c, None).await,
             c @ CoreCommand::CreateProject { .. } => tasks::handle(state, c).await,
             c @ CoreCommand::CreateTask { .. } => tasks::handle(state, c).await,
             c @ CoreCommand::UpdateTaskStatus { .. } => tasks::handle(state, c).await,

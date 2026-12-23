@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, cleanup, screen } from '@testing-library/react'
+import { render, cleanup, screen, fireEvent } from '@testing-library/react'
 import { afterEach, describe, it, expect } from 'vitest'
 import type { CoreEvent } from '../src/shared/api'
 import { EvaCompanion, evaMood } from '../src/renderer/src/EvaCompanion'
@@ -20,6 +20,16 @@ describe('Eva companion',()=>{
     expect(evaMood(false,true,'mine',events,false)).toBe('offline')
     expect(evaMood(true,true,'mine',[event('mine','child.workflow')],false)).toBe('hive')
     expect(evaMood(true,false,'mine',[event('mine','task.completed')],false)).toBe('success')
+  })
+  it('uses the packaged canonical portrait and retains the vector fallback on image failure',()=>{
+    const view=render(<EvaCompanion mood="idle"/>)
+    const portrait=view.container.querySelector('img')
+    expect(portrait).toBeTruthy()
+    expect(portrait?.getAttribute('src')).toContain('updater-eva-hero')
+    fireEvent.error(portrait!)
+    expect(view.container.querySelector('img')).toBeNull()
+    expect(view.container.querySelector('svg.eva-companion__art')).toBeTruthy()
+    expect(screen.getByRole('button')).toBeTruthy()
   })
   it('reserves the prominent appearance only for the empty conversation',()=>{
     const view=render(<EvaCompanion mood="idle" prominent/>)

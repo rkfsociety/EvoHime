@@ -47,6 +47,43 @@
 - Миграция аддитивная. Ошибка загрузки learned state не меняет и не удаляет
   manual configuration; конфигурация остаётся валидной.
 
+## Уточнение реализации, 2026-12-23
+
+В исходном checkout действующий `model_requests.dispatch_at` привязан к
+planned provider/model из ledger; при fallback отсутствовала фактическая
+идентичность выбранного маршрута, а Chat/Hive не разделялись. Сохраняются
+аддитивные поля `dispatch_scope`, `dispatch_provider`, `dispatch_route`,
+`dispatch_profile`, `dispatch_model` в той же строке, схема provenance 4.
+Marker и binding пишутся атомарно один раз из наблюдаемого gateway
+`ProviderCapabilitySnapshot`: фактический provider kind, стабильный route,
+опциональный configured profile и точная model. `TrafficScope` передаётся
+явно отдельным полем из владельца Core task через потомков,
+multi-sample/decomposition. IPC принимает hive-system только от
+аутентифицированного shell, отбрасывает пользовательские hive/hive_fallback
+hints обычных чатов. In-process HiveCoordinator передаёт внутренний trusted owner wrapper через
+тот же bounded command queue, сохраняя исходную optional route hint; wrapper
+обрабатывает только один StartTask и не меняет маршрутизацию или права.
+Системная Hive conversation подтверждается на IPC boundary, в том числе
+при доверенном восстановлении; обычный StartTask без такого owner — Chat. Делегированные и read-only агенты наследуют
+scope родителя, обычный/default context — Chat. Смена выбранной модели или
+фактического маршрута scope не меняет. Prompt, endpoint, credentials и digest ключа не используются.
+Старые и неподдержанные записи остаются unbound, а не угадываются; если
+новые метаданные недоступны, прежний marker восстановления сохраняется.
+
+Запрос четырёх rolling windows по точному scope/provider/route/profile/model
+возвращает только эти marker-записи; прежняя агрегированная проекция не
+меняется. Это диагностический первый route-preparation marker Core, не
+точный сетевой счётчик: внутренние retries/fallback внутри одной gateway
+операции не получают самостоятельной строки, memory extraction пока
+оставляет scope неизвестным, смена credentials/настроек того же alias не
+различается по секретному идентификатору. Поэтому эту выборку не применять
+как admission cap до интеграции фактических попыток и надёжной route
+identity в gateway. Physical provider/token quota и существующие manual caps
+не разделяются и не ослабляются. SQLite store learned estimates существует,
+но его загрузка/feedback и независимое admission остаются открытыми.
+Добавлены migration/reopen, scope-isolation, immutable marker, scope ownership/IPC
+spoofing и Core chat dispatch fixtures; CI/приёмка ещё не подтверждены.
+
 ## Verification
 
 - Storage round-trip для Auto estimate всех четырёх окон, scope, source,

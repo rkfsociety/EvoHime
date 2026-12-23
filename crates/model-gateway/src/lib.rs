@@ -1100,6 +1100,12 @@ impl ModelGateway {
         Ok(self.provider_for_route(route)?.supports_structured_output())
     }
 
+    /// Returns only the stable configured profile identifier for a route.
+    /// This does not expose endpoint or credential data.
+    pub fn route_profile_id(&self, route: &str) -> Option<ProviderProfileId> {
+        self.route_profiles.get(route).copied().flatten()
+    }
+
     /// Returns adapter-declared capabilities for an exact route/model pair.
     pub fn route_capability_snapshot(
         &self,
@@ -2863,6 +2869,12 @@ mod tests {
         gateway
             .route_profiles
             .insert("alt".to_string(), Some(ProviderProfileId::OpenAi));
+        assert_eq!(
+            gateway.route_profile_id("alt"),
+            Some(ProviderProfileId::OpenAi)
+        );
+        assert_eq!(gateway.route_profile_id("default"), None);
+        assert_eq!(gateway.route_profile_id("missing"), None);
 
         assert_eq!(gateway.resolve_route(None, None).expect("empty"), None);
         assert_eq!(

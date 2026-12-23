@@ -64,6 +64,9 @@ impl AgentRunError {
 /// Additional context supplied when a task continues an existing conversation.
 #[derive(Debug, Default)]
 pub struct ConversationExecutionContext {
+    /// Authoritative accounting scope set by the Core task owner, independent of routing.
+    pub(crate) dispatch_traffic_scope:
+        evohime_local_storage::domains::receipts::DispatchTrafficScope,
     /// Preferred route hint already validated by the Core runtime.
     pub preferred_route_hint: Option<String>,
     /// Original project root for Hive tasks dispatched inside temporary worktrees.
@@ -1035,6 +1038,7 @@ struct AssembleModelContextInput<'a> {
 
 struct CallModelInput<'a> {
     gateway: &'a ModelGateway,
+    traffic_scope: evohime_local_storage::domains::receipts::DispatchTrafficScope,
     task_id: &'a str,
     messages: &'a [ChatMessage],
     specs: &'a [ToolSpec],
@@ -1164,6 +1168,29 @@ fn project_messages_for_provenance(
 #[cfg(test)]
 mod strategy_provenance_projection_tests {
     use super::*;
+
+    #[test]
+    fn dispatch_scope_is_explicit_and_independent_of_route_preferences() {
+        use evohime_local_storage::domains::receipts::DispatchTrafficScope;
+        let ordinary = ConversationExecutionContext {
+            preferred_route_hint: Some("hive".into()),
+            session_binding: Some(crate::SessionBinding {
+                provider: Some("hive".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(ordinary.dispatch_traffic_scope, DispatchTrafficScope::Chat);
+        let hive_owned = ConversationExecutionContext {
+            dispatch_traffic_scope: DispatchTrafficScope::Hive,
+            preferred_route_hint: Some("cloud".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            hive_owned.dispatch_traffic_scope,
+            DispatchTrafficScope::Hive
+        );
+    }
 
     #[test]
     fn all_request_message_bodies_are_omitted_from_provenance() {

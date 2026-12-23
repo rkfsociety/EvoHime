@@ -20,7 +20,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 /// Current SQLite schema version for model request provenance.
-pub const MODEL_PROVENANCE_SCHEMA_VERSION: u32 = 3;
+pub const MODEL_PROVENANCE_SCHEMA_VERSION: u32 = 4;
 /// Retention interval for provenance records, in milliseconds.
 pub const PROVENANCE_RETENTION_MS: i64 = PROVENANCE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -57,6 +57,71 @@ pub enum CommitMode {
     FullForDispatch,
     /// Persist hashes and metadata while omitting request payload bytes.
     HashOnlyStorage,
+}
+
+/// Authoritative Core execution world for dispatch accounting, not a model hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DispatchTrafficScope {
+    /// Ordinary chat and its read-only agents.
+    #[default]
+    Chat,
+    /// Hive work and its delegated agents.
+    Hive,
+}
+
+impl DispatchTrafficScope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Hive => "hive",
+        }
+    }
+}
+
+/// Exact route selected at the first gateway dispatch preparation of a Core
+/// request row. It does not identify an adapter-internal network retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopedDispatchBinding<'a> {
+    /// Execution scope fixed by the Core task owner.
+    pub scope: DispatchTrafficScope,
+    /// Configured provider adapter kind, with no network endpoint or credential.
+    pub provider: &'a str,
+    /// Stable configured gateway route identifier.
+    pub route: &'a str,
+    /// Configured provider profile identifier, if that route has one.
+    pub profile: Option<&'a str>,
+    /// Exact model identifier selected on that route.
+    pub model: &'a str,
+}
+
+impl ScopedDispatchBinding<'_> {
+    fn validate(self) -> Result<()> {
+        fn safe_id(value: &str) -> bool {
+            !value.is_empty()
+                && value.len() <= 256
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+        }
+        let model_valid = !self.model.is_empty()
+            && self.model.len() <= 512
+            && !self
+                .model
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            && !self.model.contains("://")
+            && !self.model.contains(['?', '#']);
+        if !safe_id(self.provider)
+            || !safe_id(self.route)
+            || self.profile.is_some_and(|profile| !safe_id(profile))
+            || !model_valid
+        {
+            return Err(ModelProvenanceError::CommitFailed(
+                "invalid dispatch binding".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Persisted identity, envelope, routing snapshots, and lifecycle of a model request.
@@ -255,7 +320,7 @@ pub fn install_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(
         "PRAGMA foreign_keys=ON;
          CREATE TABLE IF NOT EXISTS model_provenance_meta (id INTEGER PRIMARY KEY CHECK(id=1), schema_version INTEGER NOT NULL);
-         INSERT OR IGNORE INTO model_provenance_meta(id, schema_version) VALUES (1, 3);
+         INSERT OR IGNORE INTO model_provenance_meta(id, schema_version) VALUES (1, 4);
          CREATE TABLE IF NOT EXISTS model_requests (
            request_id TEXT PRIMARY KEY,
            logical_request_id TEXT NOT NULL,
@@ -276,6 +341,11 @@ pub fn install_schema(connection: &Connection) -> Result<()> {
            route_policy_hash_shared INTEGER NOT NULL CHECK(route_policy_hash_shared IN (0,1)),
            status TEXT NOT NULL CHECK(status IN ('active','completed','failed','interrupted','unknown_outcome','redacted','retention_pruned')),
            dispatch_at INTEGER,
+           dispatch_scope TEXT CHECK(dispatch_scope IN ('chat','hive')),
+           dispatch_provider TEXT,
+           dispatch_route TEXT,
+           dispatch_profile TEXT,
+           dispatch_model TEXT,
            completed_at INTEGER,
            UNIQUE(logical_request_id, attempt),
            FOREIGN KEY(ledger_id) REFERENCES context_ledger(id),
@@ -434,6 +504,31 @@ pub fn install_schema(connection: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_model_requests_route_dispatch
            ON model_requests(provider, model, dispatch_at);",
     )?;
+    // Additive metadata only. Older requests remain unscoped rather than
+    // being guessed from their prompt, planned model or conversation id.
+    let tx = connection.unchecked_transaction()?;
+    let columns: Vec<String> = {
+        let mut statement = tx.prepare("PRAGMA table_info(model_requests)")?;
+        let rows = statement.query_map([], |row| row.get(1))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for (name, statement) in [
+        ("dispatch_scope", "ALTER TABLE model_requests ADD COLUMN dispatch_scope TEXT CHECK(dispatch_scope IN ('chat','hive'))"),
+        ("dispatch_provider", "ALTER TABLE model_requests ADD COLUMN dispatch_provider TEXT"),
+        ("dispatch_route", "ALTER TABLE model_requests ADD COLUMN dispatch_route TEXT"),
+        ("dispatch_profile", "ALTER TABLE model_requests ADD COLUMN dispatch_profile TEXT"),
+        ("dispatch_model", "ALTER TABLE model_requests ADD COLUMN dispatch_model TEXT"),
+    ] {
+        if !columns.iter().any(|column| column == name) {
+            tx.execute(statement, [])?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_model_requests_scoped_dispatch
+           ON model_requests(dispatch_scope,dispatch_provider,dispatch_route,dispatch_profile,dispatch_model,dispatch_at);
+         UPDATE model_provenance_meta SET schema_version=MAX(schema_version, 4) WHERE id=1;",
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -541,6 +636,83 @@ impl<'a> ModelProvenanceRepository<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Atomically commits the existing dispatch marker and its observed
+    /// Core scope and route. The marker may only be set once per request row.
+    pub fn mark_scoped_dispatch(
+        &self,
+        request_id: &str,
+        at: i64,
+        binding: ScopedDispatchBinding<'_>,
+    ) -> Result<()> {
+        binding.validate()?;
+        let changed = self.connection.execute(
+            "UPDATE model_requests SET dispatch_at=?2,dispatch_scope=?3,dispatch_provider=?4,
+             dispatch_route=?5,dispatch_profile=?6,dispatch_model=?7
+             WHERE request_id=?1 AND status='active' AND dispatch_at IS NULL",
+            params![
+                request_id,
+                at,
+                binding.scope.as_str(),
+                binding.provider,
+                binding.route,
+                binding.profile,
+                binding.model
+            ],
+        )?;
+        if changed != 1 {
+            return Err(ModelProvenanceError::CommitFailed(
+                "scoped dispatch marker was not committed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Counts only explicitly bound Core dispatch markers for an exact route,
+    /// profile, model and scope in the four rolling request windows. These
+    /// counts do not represent all HTTP retries and must not enforce provider
+    /// billing or token limits. Legacy/unbound rows are excluded.
+    pub fn scoped_dispatch_windows(
+        &self,
+        binding: ScopedDispatchBinding<'_>,
+        now_ms: i64,
+    ) -> Result<DispatchWindowCounts> {
+        binding.validate()?;
+        let window = |span: i64| -> Result<(u64, Option<i64>)> {
+            let from = now_ms.saturating_sub(span);
+            let row: (i64, Option<i64>) = self.connection.query_row(
+                "SELECT COUNT(*), MIN(dispatch_at) FROM model_requests
+                 WHERE dispatch_scope=?1 AND dispatch_provider=?2 AND dispatch_route=?3
+                   AND dispatch_profile IS ?4 AND dispatch_model=?5
+                   AND dispatch_at >= ?6 AND dispatch_at <= ?7",
+                params![
+                    binding.scope.as_str(),
+                    binding.provider,
+                    binding.route,
+                    binding.profile,
+                    binding.model,
+                    from,
+                    now_ms
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Ok((row.0.max(0) as u64, row.1))
+        };
+        let (last_minute, oldest_minute_ms) = window(60_000)?;
+        let (last_hour, oldest_hour_ms) = window(3_600_000)?;
+        let (last_4_hours, oldest_4_hours_ms) = window(14_400_000)?;
+        let (last_day, oldest_day_ms) = window(86_400_000)?;
+        Ok(DispatchWindowCounts {
+            last_minute,
+            last_hour,
+            last_4_hours,
+            last_day,
+            oldest_minute_ms,
+            oldest_hour_ms,
+            oldest_4_hours_ms,
+            oldest_day_ms,
+        })
     }
 
     /// Регистрирует уже подписанный request receipt в одной транзакции с

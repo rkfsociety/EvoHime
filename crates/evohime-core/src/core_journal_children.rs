@@ -784,17 +784,19 @@ impl evohime_hive_contract::HiveCoordinator for crate::TaskCoordinator {
     ) -> evohime_hive_contract::BoxFuture<'_, Result<(), evohime_hive_contract::HiveContractError>>
     {
         Box::pin(async move {
-            self.dispatch(crate::CoreCommand::StartTask {
-                task_id: request.task_id,
-                prompt: request.prompt,
-                workspace_root: request.workspace_root.map(std::path::PathBuf::from),
-                hive_project_root: request.project_root.map(std::path::PathBuf::from),
-                hive_project_id: request.project_id,
-                preferred_route_hint: request.preferred_route_hint,
-                conversation: None,
-                goal_id: None,
-                session_binding: None,
-            })
+            self.dispatch(crate::CoreCommand::StartHiveOwnedTask(Box::new(
+                crate::CoreCommand::StartTask {
+                    task_id: request.task_id,
+                    prompt: request.prompt,
+                    workspace_root: request.workspace_root.map(std::path::PathBuf::from),
+                    hive_project_root: request.project_root.map(std::path::PathBuf::from),
+                    hive_project_id: request.project_id,
+                    preferred_route_hint: request.preferred_route_hint,
+                    conversation: None,
+                    goal_id: None,
+                    session_binding: None,
+                },
+            )))
             .await
             .map_err(|error| evohime_hive_contract::HiveContractError::Dispatch(error.to_string()))
         })

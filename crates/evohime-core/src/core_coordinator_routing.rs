@@ -40,7 +40,27 @@ async fn emit_task_failed(events: &EventSink, task_id: String, error: String, qu
     let _ = events.send(CoreEvent::TaskFailed { task_id, error }).await;
 }
 
-pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCommand) {
+fn dispatch_scope_for_start(
+    owner: Option<evohime_local_storage::domains::receipts::DispatchTrafficScope>,
+    conversation: Option<&crate::core_protocol::ConversationTaskContext>,
+) -> evohime_local_storage::domains::receipts::DispatchTrafficScope {
+    use evohime_local_storage::domains::receipts::DispatchTrafficScope;
+    owner.unwrap_or_else(|| {
+        if conversation.is_some_and(|context| {
+            context.conversation_id == crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID
+        }) {
+            DispatchTrafficScope::Hive
+        } else {
+            DispatchTrafficScope::Chat
+        }
+    })
+}
+
+pub(super) async fn handle(
+    state: Arc<Mutex<CoordinatorState>>,
+    command: CoreCommand,
+    owner: Option<evohime_local_storage::domains::receipts::DispatchTrafficScope>,
+) {
     match command {
         CoreCommand::StartTask {
             task_id,
@@ -53,6 +73,9 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             goal_id,
             session_binding,
         } => {
+            // IPC validates the reserved system conversation, and the trusted
+            // in-process Hive entry can supply the owner independently of route.
+            let dispatch_traffic_scope = dispatch_scope_for_start(owner, conversation.as_ref());
             // The Queen persona belongs to the Hive system conversation and to
             // EvaPulse work only; a regular workspace chat must not speak as
             // the Queen when its task fails.
@@ -815,6 +838,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                 iteration_prompt,
                                 workspace_root.clone(),
                                 ConversationExecutionContext {
+                                    dispatch_traffic_scope,
                                     preferred_route_hint: preferred_route_hint.clone(),
                                     hive_project_root: hive_project_root
                                         .clone()
@@ -1709,6 +1733,35 @@ mod timeout_tests {
     }
 
     #[test]
+    fn dispatch_scope_comes_from_trusted_owner_or_reserved_conversation() {
+        use evohime_local_storage::domains::receipts::DispatchTrafficScope;
+        let ordinary = crate::core_protocol::ConversationTaskContext {
+            conversation_id: "ordinary-chat".into(),
+            before_sequence: 0,
+        };
+        let hive = crate::core_protocol::ConversationTaskContext {
+            conversation_id: crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID.into(),
+            before_sequence: 0,
+        };
+        assert_eq!(
+            dispatch_scope_for_start(None, None),
+            DispatchTrafficScope::Chat
+        );
+        assert_eq!(
+            dispatch_scope_for_start(None, Some(&ordinary)),
+            DispatchTrafficScope::Chat
+        );
+        assert_eq!(
+            dispatch_scope_for_start(None, Some(&hive)),
+            DispatchTrafficScope::Hive
+        );
+        assert_eq!(
+            dispatch_scope_for_start(Some(DispatchTrafficScope::Hive), None),
+            DispatchTrafficScope::Hive
+        );
+    }
+
+    #[test]
     fn format_goal_iteration_prompt_renders_header_and_criteria() {
         let mut verified = evohime_local_storage::goal::GoalCriterionV1::new(
             "c1",
@@ -2052,6 +2105,16 @@ mod timeout_tests {
             "model request IDs must not collide: {request_ids:?}"
         );
 
+        let chat_dispatches: i64 = db.connection().query_row(
+            "SELECT COUNT(*) FROM model_requests WHERE logical_request_id LIKE ?1 AND dispatch_scope='chat'
+             AND dispatch_route='default' AND dispatch_provider='mock' AND dispatch_model IS NOT NULL AND dispatch_at IS NOT NULL",
+            [format!("{task_id}:%")],
+            |row| row.get(0),
+        ).expect("count scoped Core dispatch markers");
+        assert!(
+            chat_dispatches >= 2,
+            "both continuation attempts must carry chat scope"
+        );
         let ledger_count: i64 = db
             .connection()
             .query_row(
@@ -2122,6 +2185,10 @@ mod timeout_tests {
                 let hard_budget = self.hard_budget;
                 Box::pin(async move {
                     assert!(context.defer_completion_event);
+                    assert_eq!(
+                        context.dispatch_traffic_scope,
+                        evohime_local_storage::domains::receipts::DispatchTrafficScope::Chat
+                    );
                     assert_eq!(context.continuation_attempt, Some(attempt));
                     if attempt == 1 {
                         let terminal = if hard_budget {

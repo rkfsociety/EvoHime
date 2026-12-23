@@ -13114,17 +13114,36 @@ body {
 .context-dynamics__stack { display:flex; flex-direction:column; justify-content:flex-end; align-items:stretch; background:var(--accent); min-width:0; min-height:1px; border:0; padding:0; overflow:hidden; border-radius:2px; }
 .context-dynamics__stack--compressed { outline:1px solid var(--fg-muted); }
 .context-dynamics__segment { display:block; background:var(--cat-color,var(--accent)); width:100%; }
-/* Local vector companion, deliberately separate from the lotus brand. */
+/* Local portrait companion, deliberately separate from the lotus brand. */
 .composer { container: composer-stage / inline-size; }
 .composer__content { display:flex; align-items:flex-end; gap:14px; width:100%; max-width:calc(var(--chat-column-max) + 180px); margin:0 auto; }
 .composer__content > .composer__inner { flex:1 1 0; min-width:0; margin:0 auto; }
-.eva-companion { position:relative; flex:0 0 auto; align-self:flex-end; width:clamp(48px,var(--eva-size,72px),84px); min-width:0; height:auto; aspect-ratio:6/7; padding:0; border:0; background:transparent; color:var(--fg); cursor:pointer; isolation:isolate; overflow:visible; margin:0; --eva-status:#8c9cae; }
-.eva-companion--prominent { width:clamp(96px,calc(var(--eva-size,72px) * 2),174px); }
+.eva-companion { position:relative; flex:0 0 auto; align-self:flex-end; width:clamp(56px,calc(var(--eva-size,72px) * 1.15),94px); min-width:0; height:auto; aspect-ratio:6/7; padding:0; border:0; background:transparent; color:var(--fg); cursor:pointer; isolation:isolate; overflow:visible; margin:0; --eva-status:#8c9cae; }
+.eva-companion--prominent { width:clamp(112px,calc(var(--eva-size,72px) * 2.2),180px); }
 .eva-companion:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:12px; }
 /* A narrow chat column (including split panels) prioritizes editing over art. */
 @container composer-stage (max-width:620px) { .composer__content { display:block; } .composer__content > .eva-companion { display:none; } }
 @media(max-height:700px) { .eva-companion--prominent { width:min(var(--eva-size,72px),72px); } }
 @media(max-height:480px) { .composer__content > .eva-companion { display:none; } }
+/* Canonical 1040×760 JPEG, shown from x250..824/y90..760. Crop and
+   feather are presentation-only: the packaged source image remains unchanged. */
+.eva-companion__portrait {
+  position:absolute; inset:0; display:block; overflow:hidden;
+  mask-image:radial-gradient(ellipse 61% 64% at 50% 48%, #000 65%, transparent 100%);
+  transform-origin:50% 92%; transform:translate(var(--eva-look-x,0px),var(--eva-look-y,0px));
+  transition:transform 150ms ease; animation:eva-portrait-breathe 4.1s ease-in-out infinite;
+}
+.eva-companion__portrait img {
+  position:absolute; display:block; max-width:none; width:181.1847%; height:113.4328%;
+  left:-43.554%; top:-13.4328%; pointer-events:none; user-select:none;
+}
+.eva-companion--sleeping .eva-companion__portrait { filter:saturate(.72); opacity:.85; }
+.eva-companion--waiting .eva-companion__portrait img { filter:saturate(.88); }
+.eva-companion--success .eva-companion__portrait img { filter:brightness(1.05); }
+@keyframes eva-portrait-breathe {
+  0%,100% { transform:translate(var(--eva-look-x,0px),var(--eva-look-y,0px)) rotate(calc(-.65deg * var(--eva-motion))); }
+  50% { transform:translate(var(--eva-look-x,0px),var(--eva-look-y,0px)) rotate(calc(.65deg * var(--eva-motion))) scale(calc(1 + .018 * var(--eva-motion))); }
+}
 .eva-companion__art { width:100%; height:100%; display:block; overflow:visible; filter: drop-shadow(0 3px 5px #11192d55); }
 .eva-companion__body { transform-box:view-box; transform-origin:60px 135px; animation:eva-breathe 3.8s ease-in-out infinite; }
 .eva-companion__head { transform-box:view-box; transform-origin:60px 94px; transform:translate(var(--eva-look-x,0),var(--eva-look-y,0)); transition:transform 150ms ease; }

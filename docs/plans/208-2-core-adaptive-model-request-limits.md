@@ -103,7 +103,7 @@ Durable Auto и авторитетный scope остаются открытым
 `limit_windows` остаётся process-local с общим endpoint/credential/model
 ключом и физическими provider/token windows. Их нельзя разделять вслепую
 при внедрении независимых локальных Chat/Hive caps. Настройки Manual не
-изменены. CI и живое восстановление после реального 429 ещё не подтверждены.
+изменены. Core 878 и Android 164 опубликованы: [CI Core](https://github.com/rkfsociety/EvoHime/actions/runs/51278189413), [Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51278072880) и [совместимость](https://github.com/rkfsociety/EvoHime/actions/runs/51280858999) зелёные. Живое восстановление после реального 429 ещё не подтверждено.
 
 ## Verification
 
