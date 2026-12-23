@@ -66,8 +66,8 @@
         "en": "Versioned installer publication"
       },
       "summary": {
-        "ru": "Installer 75 — канонический Latest, прежний тег — совместимая копия. Реальные EXE/JSON совпадают по SHA-256; v74 и тег удалены после зелёной публикации.",
-        "en": "Installer 75 is canonical Latest; fixed tag is compatibility-only. Actual EXE/JSON match SHA-256; v74 release and tag retired after successful publication."
+        "ru": "Installer 77 — единственный канонический Latest. Старые v76 и постоянный тег удалены. Реальный EXE/JSON скачан, SHA-256 совпал с манифестом, Windows CI установки и восстановления прошёл.",
+        "en": "Installer 77 is the only canonical Latest. Older v76 and the permanent alias were removed. Downloaded EXE/JSON matched manifest checksums; Windows install and recovery CI passed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/installer-publication-audit-2026-12-22.md"
     },
@@ -304,8 +304,8 @@
         "en": "Agent coordination and session recall"
       },
       "summary": {
-        "ru": "Core учитывает ревизии чтений и подтверждённые действия, ограничивает повторные попытки и запрашивает помощь Улья при наличии доступа. Проверка на устройстве ожидается.",
-        "en": "Core tracks read revisions and confirmed actions, limits retries and requests Hive help when available. Device verification is pending."
+        "ru": "Core учитывает ревизии чтений и подтверждённые действия, ограничивает повторные попытки, различает частичный ответ и исчерпание бюджета, не объявляет их завершением. CI для новых изменений и живой повторный прогон ещё не подтверждены.",
+        "en": "Core tracks read revisions and verified actions, bounds retries, distinguishes partial delivery and budget exhaustion from completion. CI of the new changes and live replay remain to be verified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture.md"
     },

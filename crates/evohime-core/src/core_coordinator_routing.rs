@@ -800,6 +800,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         (prompt.clone(), 0)
                     };
                     let attempt_status = Arc::new(std::sync::OnceLock::new());
+                    let attempt_started = std::time::Instant::now();
                     result = match executor.as_ref() {
                         Some(executor) => {
                             let iteration_prompt = if let Some(evidence) = &file_resume_evidence {
@@ -850,6 +851,14 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         }
                     };
                     terminal_status = attempt_status.get().copied().flatten();
+                    let attempt_elapsed_ms = attempt_started
+                        .elapsed()
+                        .as_millis()
+                        .min(u128::from(u64::MAX))
+                        as u64;
+                    let attempt_complete = result.is_ok() && terminal_status.is_none();
+                    let budget_exhausted = terminal_status
+                        == Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED);
                     let Some((run_id, attempt_index)) = attempt else {
                         if let Some(journal) = &journal {
                             if let Some((mut run, policy)) =
@@ -887,7 +896,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                     );
                                     break;
                                 }
-                                if goal_complete {
+                                if goal_complete && attempt_complete {
                                     let database = journal.database().lock().await;
                                     let _ = evohime_local_storage::domains::runs::transition_run(
                                         database.connection(),
@@ -927,7 +936,9 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                         Ok(true)
                                     ) {
                                         let result_json = serde_json::to_vec(&serde_json::json!({
-                                            "success": true,
+                                            "success": attempt_complete,
+                                            "terminal_status": terminal_status,
+                                            "elapsed_ms": attempt_elapsed_ms,
                                             "error": serde_json::Value::Null,
                                         }))
                                         .unwrap_or_default();
@@ -936,12 +947,64 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                                 database.connection(),
                                                 &run.run_id,
                                                 1,
-                                                "completed",
+                                                if attempt_complete {
+                                                    "completed"
+                                                } else {
+                                                    "failed"
+                                                },
                                                 &result_json,
                                                 now,
                                             );
                                         run.continuation_index = 1;
                                     }
+                                }
+                                if budget_exhausted {
+                                    let database = journal.database().lock().await;
+                                    if let Some(gid) = policy.linked_goal_id.as_deref() {
+                                        if let Ok(Some(goal_now)) =
+                                            evohime_local_storage::goal::GoalStore::new(
+                                                database.connection(),
+                                            )
+                                            .get(gid)
+                                        {
+                                            if goal_now.status
+                                                == evohime_local_storage::goal::GoalStatus::Active
+                                            {
+                                                let cmd_hash = crate::sha256_hex(
+                                                    format!(
+                                                        "budget:{gid}:{}:{}",
+                                                        goal_now.version, run.continuation_index
+                                                    )
+                                                    .as_bytes(),
+                                                );
+                                                let _ = evohime_local_storage::goal::GoalStore::new(
+                                                    database.connection(),
+                                                )
+                                                .transition(
+                                                    gid,
+                                                    goal_now.version,
+                                                    evohime_local_storage::goal::GoalStatus::BudgetLimited,
+                                                    crate::goal::GoalCommand::new(
+                                                        "core",
+                                                        &format!(
+                                                            "goal-budget:{task_id}:{}", run.continuation_index
+                                                        ),
+                                                        &cmd_hash,
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+
+                                    let _ = evohime_local_storage::domains::runs::transition_run(
+                                        database.connection(),
+                                        &run.run_id,
+                                        "running",
+                                        "budget_limited",
+                                        Some("continuation_budget_limited"),
+                                        crate::task_memory::now_millis() as i64,
+                                    );
+                                    break;
                                 }
                                 continuation_index = run.continuation_index.max(1);
                                 continuation_context = Some((run, policy));
@@ -951,7 +1014,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         break;
                     };
                     continuation_index = continuation_index.saturating_add(1);
-                    let success = result.is_ok();
+                    let success = attempt_complete;
                     let mut required_gates_passed = terminal_status.is_none();
                     let mut pending_approval = false;
                     let mut pending_approval_id: Option<String> = None;
@@ -1051,6 +1114,8 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         let database = journal.database().lock().await;
                         let result_json = serde_json::to_vec(&serde_json::json!({
                             "success": success,
+                            "terminal_status": terminal_status,
+                            "elapsed_ms": attempt_elapsed_ms,
                             "error": result.as_ref().err().map(ToString::to_string)
                         }))
                         .unwrap_or_default();
@@ -1110,7 +1175,9 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                         ) && goal.remaining_criteria.is_empty()
                                     })
                             });
-                        let decision =
+                        let decision = if budget_exhausted {
+                            crate::continuation::Decision::BudgetLimited
+                        } else {
                             crate::continuation::decide(&crate::continuation::DecisionEvidence {
                                 required_gates_passed,
                                 goal_criteria_complete,
@@ -1122,7 +1189,8 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                 model_turns: continuation_index as u32,
                                 max_model_turns: run.max_model_turns as u32,
                                 ..Default::default()
-                            });
+                            })
+                        };
                         let next_state = match decision {
                             crate::continuation::Decision::Complete => "completed",
                             crate::continuation::Decision::BudgetLimited => "budget_limited",
@@ -1207,6 +1275,17 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     } else {
                         crate::continuation::Decision::Complete
                     };
+                    // A returned message is not evidence that the outer continuation completed.
+                    if result.is_ok() && terminal_status.is_none() {
+                        terminal_status = match decision {
+                            crate::continuation::Decision::Complete
+                            | crate::continuation::Decision::Continue => None,
+                            crate::continuation::Decision::BudgetLimited => {
+                                Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
+                            }
+                            _ => Some(crate::core_protocol::TASK_TERMINAL_PARTIAL),
+                        };
+                    }
                     if matches!(decision, crate::continuation::Decision::Continue) {
                         if let Ok(output) = &result {
                             if !output.trim().is_empty() {
@@ -1236,8 +1315,10 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                 if let Some(journal) = &journal {
                     let checkpoint_status = if heartbeat_error.is_some() {
                         crate::task_checkpoint::CheckpointStatus::Conflicted
-                    } else if result.is_ok() {
+                    } else if result.is_ok() && terminal_status.is_none() {
                         crate::task_checkpoint::CheckpointStatus::Completed
+                    } else if result.is_ok() {
+                        crate::task_checkpoint::CheckpointStatus::Paused
                     } else if matches!(&result, Err(AgentRunError::Cancelled)) {
                         crate::task_checkpoint::CheckpointStatus::Paused
                     } else {
@@ -1265,7 +1346,12 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         }
                     }
                     if heartbeat_error.is_none() || result.is_err() {
-                        let _ = journal.complete_agent_run(&run_id, result.is_ok()).await;
+                        let _ = journal
+                            .complete_agent_run(
+                                &run_id,
+                                result.is_ok() && terminal_status.is_none(),
+                            )
+                            .await;
                     }
                 }
                 let mut state_guard = state.lock().await;
@@ -1990,7 +2076,10 @@ mod timeout_tests {
                     .build()
                     .expect("test runtime builds")
                     .block_on(
-                        goal_continuation_failure_on_second_attempt_emits_single_terminal_failure_inner(),
+                        async {
+                            goal_continuation_failure_on_second_attempt_emits_single_terminal_failure_inner(false).await;
+                            goal_continuation_failure_on_second_attempt_emits_single_terminal_failure_inner(true).await;
+                        },
                     );
             })
             .expect("test thread starts")
@@ -1998,12 +2087,15 @@ mod timeout_tests {
             .expect("test thread completes");
     }
 
-    async fn goal_continuation_failure_on_second_attempt_emits_single_terminal_failure_inner() {
+    async fn goal_continuation_failure_on_second_attempt_emits_single_terminal_failure_inner(
+        hard_budget: bool,
+    ) {
         use std::sync::atomic::{AtomicU32, Ordering};
         use std::sync::Arc;
 
         struct FailOnSecondAttemptExecutor {
             attempts: Arc<AtomicU32>,
+            hard_budget: bool,
         }
 
         impl crate::TaskExecutor for FailOnSecondAttemptExecutor {
@@ -2029,10 +2121,22 @@ mod timeout_tests {
             ) -> futures_util::future::BoxFuture<'static, Result<String, crate::AgentRunError>>
             {
                 let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                let hard_budget = self.hard_budget;
                 Box::pin(async move {
                     assert!(context.defer_completion_event);
                     assert_eq!(context.continuation_attempt, Some(attempt));
                     if attempt == 1 {
+                        let terminal = if hard_budget {
+                            crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED
+                        } else {
+                            crate::core_protocol::TASK_TERMINAL_PARTIAL
+                        };
+                        context
+                            .completion_status
+                            .as_ref()
+                            .expect("attempt observer")
+                            .set(Some(terminal))
+                            .expect("set outcome");
                         Ok("first attempt partial".into())
                     } else {
                         assert!(prompt.contains("first attempt partial"));
@@ -2097,10 +2201,11 @@ mod timeout_tests {
 
         let executor = Arc::new(FailOnSecondAttemptExecutor {
             attempts: Arc::new(AtomicU32::new(0)),
+            hard_budget,
         });
         let attempts = Arc::clone(&executor.attempts);
         let (coordinator, mut events) =
-            TaskCoordinator::new_with_journal(8, Some(executor), journal);
+            TaskCoordinator::new_with_journal(8, Some(executor), journal.clone());
         coordinator
             .dispatch(CoreCommand::StartTask {
                 task_id: "task-cont-fail".into(),
@@ -2142,7 +2247,7 @@ mod timeout_tests {
 
         assert_eq!(
             attempts.load(Ordering::SeqCst),
-            2,
+            if hard_budget { 1 } else { 2 },
             "executor attempts did not complete as expected; events={observed:?}"
         );
         assert_eq!(
@@ -2150,7 +2255,7 @@ mod timeout_tests {
                 .iter()
                 .filter(|e| matches!(e, CoreEvent::TaskCompleted { .. }))
                 .count(),
-            0,
+            if hard_budget { 1 } else { 0 },
             "events={observed:?}"
         );
         assert_eq!(
@@ -2158,9 +2263,39 @@ mod timeout_tests {
                 .iter()
                 .filter(|e| matches!(e, CoreEvent::TaskFailed { .. }))
                 .count(),
-            1,
+            if hard_budget { 0 } else { 1 },
             "events={observed:?}"
         );
+        let db = journal.database().lock().await;
+        let (state, result): (String, Vec<u8>) = db
+            .connection()
+            .query_row(
+                "SELECT state,result_json FROM continuation_attempts WHERE attempt_index=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("first attempt persisted");
+        assert_eq!(state, "failed");
+        let result: serde_json::Value = serde_json::from_slice(&result).expect("attempt result");
+        assert_eq!(result["success"], false);
+        if hard_budget {
+            assert_eq!(
+                result["terminal_status"],
+                crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED
+            );
+            assert!(observed.iter().any(|e| matches!(
+                e,
+                CoreEvent::TaskCompleted {
+                    terminal_status: Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED),
+                    ..
+                }
+            )));
+        } else {
+            assert_eq!(
+                result["terminal_status"],
+                crate::core_protocol::TASK_TERMINAL_PARTIAL
+            );
+        }
     }
 
     #[test]

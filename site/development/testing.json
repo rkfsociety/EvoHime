@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-installer-77-single-release-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000077",
+      "model": null,
+      "provider": null,
+      "component": "installer",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/installer-publication-audit-2026-12-22.md",
+      "note": {
+        "ru": "Все семь workflow зелёные. GitHub Latest — единственный installer-v77; релизы и теги installer и installer-v76 отсутствуют. Независимое скачивание EXE/JSON через Latest совпало с манифестом; реальный Windows CI установки/переустановки прошёл.",
+        "en": "All seven workflows passed. GitHub Latest is the sole installer-v77; installer and installer-v76 releases and tags are absent. Independent EXE/JSON download through Latest matched the manifest; actual Windows CI install/reinstall passed."
+      }
+    },
+    {
       "id": "literouter-connection-ui-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows / Android",

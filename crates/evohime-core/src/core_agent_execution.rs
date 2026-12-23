@@ -1712,6 +1712,7 @@ impl ToolAgent {
             selection_cache: Arc::clone(&self.selection_cache),
             benchmark_attempt: self.benchmark_attempt.clone(),
         };
+        let completion_status = Arc::new(std::sync::OnceLock::new());
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: hive_world.then(|| "hive".to_owned()),
             hive_project_root: hive_project_root.map(std::path::Path::to_path_buf),
@@ -1719,6 +1720,7 @@ impl ToolAgent {
             history: Vec::new(),
             continuation_attempt: None,
             defer_completion_event: true,
+            completion_status: Some(completion_status.clone()),
             conversation_id: None,
             session_binding,
             read_only_subagent: true,
@@ -1743,6 +1745,7 @@ impl ToolAgent {
         drain.abort();
         match result {
             Ok(summary) => {
+                let terminal_status = completion_status.get().copied().flatten();
                 let had_answer = !summary.trim().is_empty();
                 let bounded = bounded_tool_output(
                     if had_answer {
@@ -1754,9 +1757,14 @@ impl ToolAgent {
                 );
                 let truncated = had_answer && bounded.len() < summary.len();
                 Ok(evohime_tool_runtime::ToolResult {
-                    output: format!("run_agent (depth={depth}, read-only):\n{bounded}"),
+                    output: format!(
+                        "run_agent (depth={depth}, read-only, status={}):\n{bounded}",
+                        terminal_status.unwrap_or(if had_answer { "completed" } else { "partial" })
+                    ),
                     structured: serde_json::json!({
                         "summary": bounded,
+                        "ok": terminal_status.is_none() && had_answer,
+                        "terminal_status": terminal_status.or(if had_answer { None } else { Some(crate::core_protocol::TASK_TERMINAL_PARTIAL) }),
                         "depth": depth,
                         "read_only": true,
                         "step_budget": max_steps,
@@ -9384,6 +9392,8 @@ mod tests {
             .expect("subagent succeeds");
         assert!(result.output.contains("found it"));
         assert_eq!(result.structured["summary"], serde_json::json!("found it"));
+        assert_eq!(result.structured["ok"], true);
+        assert!(result.structured["terminal_status"].is_null());
         assert_eq!(result.structured["read_only"], serde_json::json!(true));
         assert_eq!(result.structured["depth"], serde_json::json!(1));
     }
