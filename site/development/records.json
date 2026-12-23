@@ -10,8 +10,8 @@
         "en": "Android 175: GitHub reads and runtime diagnostics"
       },
       "summary": {
-        "ru": "6 запросов, 84349 токенов за 68.98 с, 10/10 инструментов, AGENTS.md прочитан целиком. Runtime Core не доказан, версия прочитана из git. Android 177 отделяет маркер встроенной сборки от репозитория, сокращает явный read-only контекст и показывает действия в облачке Евы; повтор нужен.",
-        "en": "6 requests, 84,349 tokens in 68.98 s, 10/10 tools succeeded, complete AGENTS.md read. Runtime Core not proven; repository version read. Android 177 distinguishes embedded build marker, trims explicit read-only context and moves activity to Eva's speech bubble; live replay pending."
+        "ru": "6 запросов, 84349 токенов за 68.98 с, 10/10 инструментов, AGENTS.md прочитан целиком. Runtime Core не доказан, версия прочитана из git. Android 177 отделяет маркер встроенной сборки от репозитория, сокращает явный read-only контекст и показывает действия в облачке Евы; повтор нужен. Android 178 дополнительно убирает дублирующие действия и техническую строку главного экрана.",
+        "en": "6 requests, 84,349 tokens in 68.98 s, 10/10 tools succeeded, complete AGENTS.md read. Runtime Core not proven; repository version read. Android 177 distinguishes embedded build marker, trims explicit read-only context and moves activity to Eva's speech bubble; live replay pending. Android 178 also removes duplicate actions and technical status from home."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-175-2026-12-23.md"
     },

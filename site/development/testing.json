@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android175-home-visual-retest-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Android",
+      "version": "0.0.175",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-android-175-2026-12-23.md",
+      "note": {
+        "ru": "Живой снимок: дубли Агентов и Нового чата, вопрос без поля ввода и техническая строка домашнего экрана. Android 178 удаляет дубли и сохраняет действия по проекту и нижнюю навигацию; визуальный повтор после выпуска.",
+        "en": "Live screenshot: duplicate Agents and New chat shortcuts, question without input, technical home status row. Android 178 removes duplicates while preserving project actions and bottom navigation; visual replay after release."
+      }
+    },
+    {
       "id": "core888-readonly-policy-ci-2026-12-23",
       "date": "2026-12-23",
       "platform": "Core CI",

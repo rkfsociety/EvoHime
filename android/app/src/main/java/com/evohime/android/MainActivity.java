@@ -952,7 +952,6 @@ public final class MainActivity extends Activity {
         if(chatPane.getVisibility()==View.VISIBLE)chatDrafts.put(catalog.chatId(),composer.getText().toString());
     }
     private void restoreDraft(){composer.setText(chatDrafts.get(catalog.chatId()));composer.setSelection(composer.length());}
-    private TextView homeEngine,homeGithub;
     private final android.util.SparseArray<android.graphics.Bitmap> sceneArt=new android.util.SparseArray<>();
     private SceneSurface scene(int resource,boolean banner,int edge){
         android.graphics.Bitmap bitmap=sceneArt.get(resource);
@@ -962,28 +961,20 @@ public final class MainActivity extends Activity {
         }
         return new SceneSurface(bitmap,dp(banner?18:14),edge,banner);
     }
-    private TextView dashboardStatus(LinearLayout row,String value){
-        TextView statusLabel=label(value,12,0xffd5ecff);
-        statusLabel.setGravity(Gravity.CENTER);
-        statusLabel.setPadding(dp(2),dp(7),dp(2),dp(7));
-        row.addView(statusLabel,new LinearLayout.LayoutParams(0,-2,1));
-        return statusLabel;
-    }
     private Button shortcut(LinearLayout row,String title,int kind,View.OnClickListener click){
         Button button=action(title);
         button.setStateListAnimator(null);
         button.setMinimumWidth(0);button.setMinWidth(0);
-        button.setMinHeight(dp(66));button.setTextSize(12);
+        button.setMinHeight(dp(TOUCH_SIZE));button.setTextSize(13);
         button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(2),dp(7),dp(2),dp(7));
-        button.setCompoundDrawablesWithIntrinsicBounds(null,new NavIcon(kind),null,null);
+        button.setPadding(dp(10),dp(4),dp(10),dp(4));
+        button.setCompoundDrawablesWithIntrinsicBounds(new NavIcon(kind),null,null,null);
         button.setCompoundDrawablePadding(dp(4));
-        int tint=kind==19?0x388d82e8:0x0ff1f5ff;
         button.setBackground(new android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x24ffffff),
-            rounded(tint,BORDER_SOFT,CONTROL_RADIUS),null));
+            rounded(0x0ff1f5ff,BORDER_SOFT,CONTROL_RADIUS),null));
         button.setOnClickListener(click);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(TOUCH_SIZE),1);
         if(row.getChildCount()>0)lp.leftMargin=dp(6);
         row.addView(button,lp);
         return button;
@@ -993,8 +984,8 @@ public final class MainActivity extends Activity {
         homeScroll=new ScrollView(this);homeScroll.setFillViewport(true);homeScroll.setVerticalScrollBarEnabled(false);
         homeScroll.setFocusableInTouchMode(true);page.addView(homeScroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout home=vertical();home.setPadding(0,0,0,dp(8));homeScroll.addView(home);
-        LinearLayout hero=vertical();hero.setBackground(glass());
-        hero.setPadding(dp(10),dp(6),dp(8),dp(7));home.addView(hero);
+        LinearLayout hero=vertical();
+        hero.setPadding(dp(6),dp(4),dp(2),dp(4));home.addView(hero);
         LinearLayout identityRow=new LinearLayout(this);identityRow.setGravity(Gravity.CENTER_VERTICAL);hero.addView(identityRow);
         ImageView emblem=new ImageView(this);emblem.setImageResource(R.drawable.icon_foreground);
         emblem.setScaleType(ImageView.ScaleType.FIT_CENTER);emblem.setContentDescription("Логотип Евы");
@@ -1002,20 +993,8 @@ public final class MainActivity extends Activity {
         identityRow.addView(emblem,new LinearLayout.LayoutParams(dp(36),dp(36)));
         LinearLayout identity=vertical();identity.setPadding(dp(8),0,0,0);identityRow.addView(identity,new LinearLayout.LayoutParams(0,-2,1));
         identity.addView(heading("EvoHime",20));
-        identity.addView(label("Центр управления",12,0xffc7d7e8));
         TextView state=label("",12,0xffd9b397);state.setVisibility(View.GONE);identity.addView(state);
         Button search=homeIcon("","Поиск проектов и чатов");identityRow.addView(search,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
-        TextView welcome=heading("Чем займёмся?",21);
-        welcome.setPadding(dp(4),dp(12),0,dp(16));
-        welcome.setShadowLayer(dp(4),0,1,0xff020914);
-        hero.addView(welcome);
-        LinearLayout info=new LinearLayout(this);
-        info.setGravity(Gravity.CENTER_VERTICAL);
-        info.setBackground(rounded(INPUT,BORDER_SOFT,CONTROL_RADIUS));
-        hero.addView(info);
-        homeEngine=dashboardStatus(info,"●  Запуск");
-        dashboardStatus(info,"v"+BuildConfig.VERSION_NAME);
-        homeGithub=dashboardStatus(info,"GitHub");
         LinearLayout shortcuts=new LinearLayout(this);
         shortcuts.setPadding(0,dp(8),0,dp(4));
         home.addView(shortcuts);
@@ -1023,21 +1002,17 @@ public final class MainActivity extends Activity {
         search.setForeground(new NavIcon(13));
         search.setForegroundGravity(Gravity.CENTER);
         search.setBackground(rounded(ACCENT_SOFT,BORDER_SOFT,CONTROL_RADIUS));
-        Button newChat=shortcut(shortcuts,"Новый чат",19,v->createHomeChat(catalog.activeProject().id));
-        newChat.setContentDescription("Новый чат в текущем проекте");
-        homeActions.add(newChat);
-        Button task=shortcut(shortcuts,"Задача",18,v->{
+        Button task=shortcut(shortcuts,companionText("Новая задача","New task"),18,v->{
             openTab(MobileNavigation.TASKS);
             if(currentPage==MobileNavigation.TASKS)createHiveSchedule();
         });
         task.setContentDescription("Создать задачу");
         homeActions.add(task);
-        Button projectShortcut=shortcut(shortcuts,"Проект",5,v->{
+        Button projectShortcut=shortcut(shortcuts,companionText("Новый проект","New project"),5,v->{
             if(!chatBusy&&!githubAccountBusy)askName("Новый проект",name->projectGithubOptions(null,name));
         });
         projectShortcut.setContentDescription("Создать проект");
         homeActions.add(projectShortcut);
-        shortcut(shortcuts,"Агенты",2,v->openTab(2));
         updateBanner=new LinearLayout(this);updateBanner.setGravity(Gravity.CENTER_VERTICAL);
         updateBanner.setPadding(dp(10),dp(4),dp(4),dp(4));updateBanner.setBackground(rounded(0x50334f70,0xff548caa,CONTROL_RADIUS));
         LinearLayout.LayoutParams updateLp=new LinearLayout.LayoutParams(-1,-2);updateLp.topMargin=dp(8);home.addView(updateBanner,updateLp);
@@ -3306,8 +3281,6 @@ public final class MainActivity extends Activity {
     private void showReport(String report,String snapshot){
         nativeStatus.setText(report);int state=CoreReport.state(report);
         String issue=SettingsPresentation.coreUserIssue(state);
-        homeEngine.setText(state==1?"●  Ядро активно":state==0?"●  Остановлено":"●  Нет связи");
-        homeEngine.setTextColor(state==1?0xff79f4af:0xffffcf91);
         homeState.setText(issue);homeState.setVisibility(issue.isEmpty()?View.GONE:View.VISIBLE);
         moduleRows.removeAllViews();moduleOverviewRows.removeAllViews();
         moduleCard("Ядро",state==1?"Работает":state==0?"Остановлено":"Нет статуса",state==1);
@@ -3440,8 +3413,6 @@ public final class MainActivity extends Activity {
                 githubStatus.setText("@"+scope.getString("login")+" · Аккаунт подключён");
             }else githubStatus.setText("Не подключён");
         }catch(Exception e){githubStatus.setText("Учётные данные недоступны");}
-        homeGithub.setText(connected?"GitHub ✓":"GitHub —");
-        homeGithub.setTextColor(connected?0xff94efce:0xffb6cadd);
         boolean manual=!connected&&githubManualVisible;
         githubToken.setText("");githubToken.setVisibility(manual?View.VISIBLE:View.GONE);
         githubConnect.setVisibility(manual?View.VISIBLE:View.GONE);githubDisconnect.setVisibility(connected?View.VISIBLE:View.GONE);
