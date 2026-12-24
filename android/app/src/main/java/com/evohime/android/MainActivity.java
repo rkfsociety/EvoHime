@@ -268,7 +268,7 @@ public final class MainActivity extends Activity {
         styleSection(assistantPanel);assistantSettingsBody=foldSection(assistantPanel,false,()->assistantState.getText().toString(),refresh->assistantSettingsSummary=refresh);
         refreshAssistantStatus();
         LinearLayout panel=section(settingsContent,lr("Провайдеры моделей","Model providers"),3);
-        providerPicker=new Spinner(this);ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter","DeepSeek"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
+        providerPicker=evaSpinner();ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter","DeepSeek"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
         apiKeyInput=new EditText(this);apiKeyInput.setHint("Новый API-ключ");apiKeyInput.setInputType(129);apiKeyInput.setSaveEnabled(false);panel.addView(apiKeyInput);
         providerKeyState=label("",13,MUTED);panel.addView(providerKeyState);
         providerKeySaved=ProviderSecret.isSaved(this,providerSelection.settings());
@@ -460,7 +460,7 @@ public final class MainActivity extends Activity {
         android.content.SharedPreferences prefs=getPreferences(0);
         ArrayList<String> routes=new ArrayList<>();routes.add("Как в основном чате");
         for(RouterProvider route:RouterProvider.values())routes.add(route.title);
-        Spinner routePicker=new Spinner(this);routePicker.setAdapter(pickerAdapter(routes));panel.addView(routePicker);
+        Spinner routePicker=evaSpinner();routePicker.setAdapter(pickerAdapter(routes));panel.addView(routePicker);
         AssistantProfile current=AssistantProfile.read(this);
         int initial=current.independent?current.provider.ordinal()+1:0;
         routePicker.setSelection(initial);
@@ -469,7 +469,7 @@ public final class MainActivity extends Activity {
         model.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(256)});
         model.setText(current.independent?current.model:"");panel.addView(model);
         Button load=action("Загрузить модели провайдера");panel.addView(load);
-        Spinner effort=new Spinner(this);ArrayList<String> efforts=new ArrayList<>();
+        Spinner effort=evaSpinner();ArrayList<String> efforts=new ArrayList<>();
         for(ChatEffort option:ChatEffort.values())efforts.add(option.label);
         effort.setAdapter(pickerAdapter(efforts));effort.setSelection(current.effort.ordinal());panel.addView(effort);
         TextView routeHint=label("",12,MUTED);panel.addView(routeHint);
@@ -525,7 +525,7 @@ public final class MainActivity extends Activity {
         });
         panel.addView(label("Язык распознавания",14,0xffdbeafe));
         String[] tags={"","ru-RU","en-US","de-DE"};
-        Spinner language=new Spinner(this);language.setAdapter(pickerAdapter(java.util.Arrays.asList("Язык телефона","Русский","English","Deutsch")));
+        Spinner language=evaSpinner();language.setAdapter(pickerAdapter(java.util.Arrays.asList("Язык телефона","Русский","English","Deutsch")));
         language.setSelection(java.util.Arrays.asList(tags).indexOf(AssistantProfile.recognitionLanguage(this)));
         panel.addView(language);
         Switch quick=new Switch(this);
@@ -774,7 +774,7 @@ public final class MainActivity extends Activity {
                     .append("\n").append(lr("Восстановление: ","Recovery: ")).append(row.reset);
             }
         }
-        android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this).setTitle(lr("Лимиты LiteRouter","LiteRouter limits"))
+        EvaDialogBuilder dialog=new EvaDialogBuilder().setTitle(lr("Лимиты LiteRouter","LiteRouter limits"))
             .setMessage(details.toString()).setNegativeButton(lr("Закрыть","Close"),null);
         if(!chatBusy)dialog.setPositiveButton(lr("Обновить","Refresh"),(d,w)->{if(!chatBusy&&liteRouterFetch!=null)liteRouterFetch.run();});
         dialog.show();
@@ -809,7 +809,7 @@ public final class MainActivity extends Activity {
         TextView connectHint=label(lr("Войдите в официальный кабинет, создайте API-ключ и вставьте его сюда.","Sign in to the official dashboard, create an API key, then paste it here."),13,MUTED);panel.addView(connectHint);
         TextView status=label(lr("Нет данных","No data"),13,MUTED);panel.addView(status);
         panel.addView(label(lr("Активный ключ","Active key"),12,MUTED));
-        Spinner keys=new Spinner(this);panel.addView(keys);
+        Spinner keys=evaSpinner();panel.addView(keys);
         Button add=action(lr("Подключить LiteRouter","Connect LiteRouter"));panel.addView(add);
         stylePrimaryButton(add);
         final boolean[] filling={false};
@@ -905,10 +905,10 @@ public final class MainActivity extends Activity {
             input.setText(LiteRouterKeys.name(this,slot));input.setSelection(input.length());form.addView(input);
             EditText replacement=new EditText(this);replacement.setSingleLine(true);replacement.setInputType(129);replacement.setSaveEnabled(false);
             replacement.setHint(lr("Новый API-ключ (необязательно)","New API key (optional)"));form.addView(replacement);
-            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(lr("Изменить ключ LiteRouter","Edit LiteRouter key")).setView(form)
+            EvaDialog dialog=new EvaDialogBuilder().setTitle(lr("Изменить ключ LiteRouter","Edit LiteRouter key")).setView(form)
                 .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),null).create();
             dialog.setOnDismissListener(d->replacement.setText(""));
-            dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(vv->{
+            dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(vv->{
                 String name=LiteRouterKeys.normalizeName(input.getText().toString());
                 if(name==null){input.setError(lr("Некорректное название ключа","Invalid key name"));return;}
                 try{
@@ -924,7 +924,7 @@ public final class MainActivity extends Activity {
             int position=keys.getSelectedItemPosition();
             if(position<0||position>=slots.size()){Toast.makeText(this,"Нет сохранённых ключей",Toast.LENGTH_SHORT).show();return;}
             String slot=slots.get(position);
-            new android.app.AlertDialog.Builder(this).setTitle(lr("Удалить ключ из Android Keystore?","Remove key from Android Keystore?"))
+            new EvaDialogBuilder().setTitle(lr("Удалить ключ из Android Keystore?","Remove key from Android Keystore?")).setDangerousPositive()
                 .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Удалить","Remove"),(d,w)->{
                     try{
                         if(LiteRouterKeys.remove(this,slot)){
@@ -944,10 +944,10 @@ public final class MainActivity extends Activity {
             login.setOnClickListener(w->{try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://literouter.com/api_dashboard_api_keys.php")));}catch(Exception error){Toast.makeText(this,lr("Браузер недоступен","Browser unavailable"),Toast.LENGTH_SHORT).show();}});
             EditText nameInput=new EditText(this);nameInput.setSingleLine(true);nameInput.setHint(lr("Название (например, Работа)","Name (e.g. Work)"));form.addView(nameInput);
             EditText keyInput=new EditText(this);keyInput.setSingleLine(true);keyInput.setInputType(129);keyInput.setSaveEnabled(false);keyInput.setHint("API-ключ");form.addView(keyInput);
-            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(lr("Новый ключ LiteRouter","New LiteRouter key")).setView(form)
+            EvaDialog dialog=new EvaDialogBuilder().setTitle(lr("Новый ключ LiteRouter","New LiteRouter key")).setView(form)
                 .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),null).create();
             dialog.setOnDismissListener(d->keyInput.setText(""));
-            dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(vv->{
+            dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(vv->{
                 String name=LiteRouterKeys.normalizeName(nameInput.getText().toString());
                 String value=keyInput.getText().toString().trim();
                 if(name==null||name.isEmpty()){nameInput.setError(lr("Укажите название ключа","Enter a key name"));return;}
@@ -1041,6 +1041,14 @@ public final class MainActivity extends Activity {
         @Override public void setAlpha(int alpha){}
         @Override public void setColorFilter(android.graphics.ColorFilter filter){}
         @Override public int getOpacity(){return android.graphics.PixelFormat.OPAQUE;}
+    }
+    private Spinner evaSpinner(){
+        Spinner spinner=new Spinner(this,Spinner.MODE_DROPDOWN);styleSpinner(spinner);return spinner;
+    }
+    private void styleSpinner(Spinner spinner){
+        spinner.setMinimumHeight(dp(TOUCH_SIZE));spinner.setPadding(dp(12),0,dp(12),0);
+        spinner.setBackgroundTintList(android.content.res.ColorStateList.valueOf(MUTED));
+        spinner.setPopupBackgroundDrawable(dialogSurface());
     }
     private ArrayAdapter<String> pickerAdapter(List<String> values){
         return new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,values){
@@ -2845,30 +2853,35 @@ public final class MainActivity extends Activity {
         }
         LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
         form.addView(label(project.name+" · "+provider.title+" · "+model,13,MUTED));
-        EditText task=new EditText(this);task.setHint("Что проверять регулярно?");task.setMinLines(3);
-        if(roadmap)task.setText("Продолжай утверждённую дорожную карту выбранного проекта. Начни с проверки текущего состояния и ранее завершённых шагов. Выбери один следующий незавершённый, проверяемый пункт. Действуй только в пределах разрешений; не повторяй выполненное. Зафиксируй результат, доказательства и следующую задачу.");
-        task.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);form.addView(task);
-        Spinner interval=new Spinner(this);interval.setAdapter(pickerAdapter(java.util.Arrays.asList("Каждые 15 минут","Каждый час","Каждые 6 часов","Каждые 24 часа")));form.addView(interval);
-        CheckBox network=new CheckBox(this);network.setText("Разрешить публичный поиск");form.addView(network);
-        CheckBox github=new CheckBox(this);github.setText("Читать привязанный репозиторий GitHub");
+        EditText task=new EditText(this);task.setHint(lr("Что проверять регулярно?","What should I check regularly?"));task.setGravity(android.view.Gravity.TOP|android.view.Gravity.START);
+        if(roadmap)task.setText(lr("Продолжай утверждённую дорожную карту выбранного проекта. Начни с проверки текущего состояния и ранее завершённых шагов. Выбери один следующий незавершённый, проверяемый пункт. Действуй только в пределах разрешений; не повторяй выполненное. Зафиксируй результат, доказательства и следующую задачу.","Continue the approved roadmap of the selected project. First check the current state and previously completed steps. Choose one unfinished, verifiable next step. Stay within granted permissions; do not repeat completed work. Record the result, evidence and next task."));
+        task.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);task.setMinLines(3);task.setMaxLines(6);form.addView(task);
+        Spinner interval=evaSpinner();interval.setAdapter(pickerAdapter(java.util.Arrays.asList(lr("Каждые 15 минут","Every 15 minutes"),lr("Каждый час","Every hour"),lr("Каждые 6 часов","Every 6 hours"),lr("Каждые 24 часа","Every 24 hours"))));form.addView(interval);
+        CheckBox network=new CheckBox(this);network.setText(lr("Разрешить публичный поиск","Allow public search"));form.addView(network);
+        CheckBox github=new CheckBox(this);github.setText(lr("Читать привязанный репозиторий GitHub","Read linked GitHub repository"));
         boolean canGithub=!githubSession.isEmpty()&&!project.repository.isEmpty()&&!project.branch.isEmpty()
             &&getPreferences(0).getBoolean("use_github_account",false);
         github.setEnabled(canGithub);form.addView(github);
-        CheckBox publish=new CheckBox(this);publish.setText("Разрешить автоматическую публикацию в эту ветку");
+        CheckBox publish=new CheckBox(this);publish.setText(lr("Разрешить автоматическую публикацию в эту ветку","Allow automatic publishing to this branch"));
         publish.setEnabled(false);form.addView(publish);
         github.setOnCheckedChangeListener((v,checked)->{
             if(checked)network.setChecked(false);
             network.setEnabled(!checked);publish.setEnabled(checked);
             if(!checked)publish.setChecked(false);
         });
-        form.addView(label("Ева запускает модель в фоне и может делегировать работу специалистам. Запросы могут оплачиваться провайдеру. Публикация требует отдельного разрешения. Android может задерживать запуск.",12,MUTED));
+        form.addView(label(lr("Ева запускает модель в фоне и может делегировать работу специалистам. Запросы могут оплачиваться провайдеру. Публикация требует отдельного разрешения. Android может задерживать запуск.","Eva runs the model in the background and can delegate to specialists. Provider requests may incur charges. Publishing requires separate permission. Android may delay the start."),12,MUTED));
+        for(int i=1;i<form.getChildCount();i++){
+            View child=form.getChildAt(i);
+            LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)child.getLayoutParams();
+            lp.topMargin=dp(8);child.setLayoutParams(lp);
+        }
         final String session=githubSession;
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Новая задача Улья")
-            .setView(form).setNegativeButton("Отмена",null).setPositiveButton("Создать и запустить",null).create();
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(lr("Новая задача Улья","New Hive task"))
+            .setView(form).setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Создать и запустить","Create and start"),null).create();
         dialog.show();
-        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
             String text=task.getText().toString().trim();
-            if(text.isEmpty()||text.getBytes(StandardCharsets.UTF_8).length>8000){task.setError("От 1 до 8000 байт");return;}
+            if(text.isEmpty()||text.getBytes(StandardCharsets.UTF_8).length>8000){task.setError(lr("От 1 до 8000 байт","1 to 8000 bytes"));return;}
             long[] intervals={900000L,3600000L,21600000L,86400000L};
             try{
                 JSONObject def=new JSONObject().put("project",project.id).put("provider",provider.id).put("model",model)
@@ -2886,12 +2899,12 @@ public final class MainActivity extends Activity {
                     });
                 };
                 if(publish.isChecked()){
-                    new android.app.AlertDialog.Builder(this).setTitle("Разрешить публикацию?")
-                        .setMessage("Ева сможет без повторного запроса изменять "+project.repository+" · "+project.branch+
-                            " при каждом запуске. Изменения будут отправлены в GitHub. Остановить доступ можно в расписании.")
-                        .setNegativeButton("Отмена",null).setPositiveButton("Разрешить", (d,w)->save.run()).show();
+                    new EvaDialogBuilder().setTitle(lr("Разрешить публикацию?","Allow publishing?")).setDangerousPositive()
+                        .setMessage(lr("Ева сможет без повторного запроса изменять ","Eva may modify ")+project.repository+" · "+project.branch+
+                            lr(" при каждом запуске. Изменения будут отправлены в GitHub. Остановить доступ можно в расписании."," on each run without asking again. Changes will be sent to GitHub. You can revoke access in the schedule."))
+                        .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Разрешить","Allow"), (d,w)->save.run()).show();
                 }else save.run();
-            }catch(JSONException|RuntimeException e){task.setError("Не удалось создать задачу");}
+            }catch(JSONException|RuntimeException e){task.setError(lr("Не удалось создать задачу","Could not create task"));}
         });
     }
     private void hiveRequest(String action,JSONObject payload,java.util.function.Consumer<JSONObject> done){
@@ -2989,7 +3002,7 @@ public final class MainActivity extends Activity {
                 "Публикация не подтверждена. Проверьте GitHub перед возобновлением.":error,12,0xffffd18c));
             if(outcome!=null&&!outcome.optString("result","").isEmpty()){
                 Button result=action("Последний результат");
-                card.addView(result);result.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("Результат цикла").setMessage(outcome.optString("result")).setPositiveButton("Закрыть",null).show());
+                card.addView(result);result.setOnClickListener(v->new EvaDialogBuilder().setTitle(lr("Результат цикла","Cycle result")).setMessage(outcome.optString("result")).setPositiveButton(lr("Закрыть","Close"),null).show());
             }
             JSONObject windows=null;int matches=0;
             if(limits!=null)for(int j=0;j<limits.length();j++){
@@ -3017,12 +3030,12 @@ public final class MainActivity extends Activity {
                     });}catch(JSONException e){toggle.setEnabled(true);}
                 };
                 if(!on&&"publication_uncertain_check_github".equals(error))
-                    new android.app.AlertDialog.Builder(this).setTitle("Проверили результат в GitHub?").setMessage("Не запускайте новый цикл, пока не подтвердите предыдущую публикацию.").setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(dialog,which)->change.run()).show();
+                    new EvaDialogBuilder().setTitle(lr("Проверили результат в GitHub?","Checked the result on GitHub?")).setMessage(lr("Не запускайте новый цикл, пока не подтвердите предыдущую публикацию.","Do not start a new cycle until you have verified the previous publication.")).setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Продолжить","Continue"),(dialog,which)->change.run()).show();
                 else change.run();
             });
             if(!on){
                 Button remove=action("Удалить расписание (история останется)");card.addView(remove);
-                remove.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("Остановить и удалить расписание?").setMessage("История запусков сохранится.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->{
+                remove.setOnClickListener(v->new EvaDialogBuilder().setTitle(lr("Остановить и удалить расписание?","Stop and remove schedule?")).setDangerousPositive().setMessage(lr("История запусков сохранится.","Run history will be kept.")).setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Удалить","Remove"),(dialog,which)->{
                     try{hiveRequest("delete",new JSONObject().put("id",id),ignored->refreshHiveDashboard(true));}catch(JSONException ignored){}
                 }).show());
             }
@@ -3049,14 +3062,14 @@ public final class MainActivity extends Activity {
             }
             getPreferences(0).edit().putBoolean("hive_wakeups",enabled).apply();
             if(enabled)HiveJobService.schedule(this,false);else HiveJobService.cancelWakeups(this);
-            labels.add("Последние результаты ("+runs.length()+")");
-            new android.app.AlertDialog.Builder(this).setTitle("Расписание Улья")
+            labels.add(lr("Последние результаты (","Recent results (")+runs.length()+")");
+            new EvaDialogBuilder().setTitle(lr("Расписание Улья","Hive schedule"))
                 .setItems(labels.toArray(new String[0]),(d,index)->{
                     if(index==entries.size()){showHiveResults(runs);return;}
                     JSONObject row=entries.get(index);boolean on=row.optBoolean("enabled");
-                    android.app.AlertDialog.Builder choices=new android.app.AlertDialog.Builder(this)
-                        .setTitle("Расписание").setNegativeButton("Отмена",null);
-                    String[] actions=on?new String[]{"Остановить"}:new String[]{"Включить","Удалить расписание"};
+                    EvaDialogBuilder choices=new EvaDialogBuilder()
+                        .setTitle(lr("Расписание","Schedule")).setNegativeButton(lr("Отмена","Cancel"),null);
+                    String[] actions=on?new String[]{lr("Остановить","Stop")}:new String[]{lr("Включить","Enable"),lr("Удалить расписание","Remove schedule")};
                     choices.setItems(actions,(a,b)->{
                         String id=row.optString("id");
                         if(!on&&b==1){
@@ -3073,7 +3086,7 @@ public final class MainActivity extends Activity {
                             });
                         }catch(JSONException ignored){}
                     }).show();
-                }).setNegativeButton("Закрыть",null).show();
+                }).setNegativeButton(lr("Закрыть","Close"),null).show();
         });
     }
     private void showHiveResults(JSONArray runs){
@@ -3082,11 +3095,11 @@ public final class MainActivity extends Activity {
             JSONObject row=runs.optJSONObject(i);if(row==null)continue;
             entries.add(row);labels.add(row.optString("state")+" · "+row.optString("id"));
         }
-        new android.app.AlertDialog.Builder(this).setTitle("Результаты Улья").setItems(labels.toArray(new String[0]),(d,i)->{
+        new EvaDialogBuilder().setTitle(lr("Результаты Улья","Hive results")).setItems(labels.toArray(new String[0]),(d,i)->{
             JSONObject outcome=entries.get(i).optJSONObject("outcome");
-            String text=outcome==null?"Результат ещё недоступен":outcome.optString("result",outcome.optString("error","Результат ещё недоступен"));
-            new android.app.AlertDialog.Builder(this).setTitle("Результат задачи").setMessage(text).setPositiveButton("Закрыть",null).show();
-        }).setNegativeButton("Назад",(d,w)->showHiveSchedules()).show();
+            String text=outcome==null?lr("Результат ещё недоступен","Result not available yet"):outcome.optString("result",outcome.optString("error",lr("Результат ещё недоступен","Result not available yet")));
+            new EvaDialogBuilder().setTitle(lr("Результат задачи","Task result")).setMessage(text).setPositiveButton(lr("Закрыть","Close"),null).show();
+        }).setNegativeButton(lr("Назад","Back"),(d,w)->showHiveSchedules()).show();
     }
     private void addScreenHeading(LinearLayout parent,String eyebrow,String title){
         LinearLayout banner=vertical();
@@ -3161,12 +3174,15 @@ public final class MainActivity extends Activity {
     }
     private void styleDialogContent(View view){
         if(view instanceof EditText){styleField(view);return;}
-        if(view instanceof CheckBox){
-            CheckBox check=(CheckBox)view;
-            check.setTextColor(TEXT);check.setTextSize(14);check.setMinHeight(dp(48));
+        if(view instanceof Spinner){styleSpinner((Spinner)view);return;}
+        if(view instanceof CheckBox||view instanceof RadioButton){
+            android.widget.CompoundButton check=(android.widget.CompoundButton)view;
+            check.setTextColor(new android.content.res.ColorStateList(
+                new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff9290a3,TEXT}));
+            check.setTextSize(14);check.setMinHeight(dp(TOUCH_SIZE));check.setPadding(dp(6),dp(6),dp(6),dp(6));
             check.setButtonTintList(new android.content.res.ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},
-                new int[]{ACCENT,MUTED}));return;
+                new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},
+                new int[]{0xff686475,ACCENT,MUTED}));return;
         }
         // Buttons and labels supplied by existing screens already have semantic styles.
         if(view instanceof android.view.ViewGroup&&!(view instanceof AdapterView)){
@@ -3314,7 +3330,7 @@ public final class MainActivity extends Activity {
     }
     private void styleSection(LinearLayout card){
         for(int i=0;i<card.getChildCount();i++){View child=card.getChildAt(i);LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)child.getLayoutParams();if(i>0)lp.topMargin=dp(5);child.setLayoutParams(lp);
-            if(child instanceof android.widget.Switch)styleToggle((android.widget.Switch)child);else if(child instanceof Button)styleChatButton((Button)child);else if(child instanceof EditText)styleField(child);else if(child instanceof Spinner){child.setMinimumHeight(dp(48));child.setPadding(dp(12),0,dp(12),0);child.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff9caed8));((Spinner)child).setPopupBackgroundDrawable(rounded(0xff202a43,0xff53678d,12));}
+            if(child instanceof android.widget.Switch)styleToggle((android.widget.Switch)child);else if(child instanceof Button)styleChatButton((Button)child);else if(child instanceof EditText)styleField(child);else if(child instanceof Spinner)styleSpinner((Spinner)child);
         }
     }
     private void styleToggle(android.widget.Switch toggle){
@@ -4066,13 +4082,21 @@ public final class MainActivity extends Activity {
     }
     private long diagnosticSince;
     private void chooseDiagnosticPeriod(boolean save){
-        String[] periods={"Последний час","Последние 24 часа","Последние 7 дней","Весь доступный журнал"};
+        String[] periods={lr("Последний час","Last hour"),lr("Последние 24 часа","Last 24 hours"),lr("Последние 7 дней","Last 7 days"),lr("Весь доступный журнал","All available logs")};
         long[] durations={3600000L,86400000L,604800000L,0L};
         final int[] selected={1};
-        new android.app.AlertDialog.Builder(this).setTitle("Период системных логов")
-            .setSingleChoiceItems(periods,1,(dialog,which)->selected[0]=which)
-            .setNegativeButton("Отмена",null)
-            .setPositiveButton(save?"Сохранить":"Поделиться",(dialog,which)->{
+        RadioGroup choices=new RadioGroup(this);choices.setOrientation(RadioGroup.VERTICAL);
+        for(int i=0;i<periods.length;i++){
+            RadioButton row=new RadioButton(this);row.setId(View.generateViewId());row.setText(periods[i]);
+            final int index=i;
+            choices.addView(row,new RadioGroup.LayoutParams(-1,-2));
+            row.setOnClickListener(v->selected[0]=index);
+            if(i==selected[0])choices.check(row.getId());
+        }
+        new EvaDialogBuilder().setTitle(lr("Период системных логов","System log period"))
+            .setView(choices)
+            .setNegativeButton(lr("Отмена","Cancel"),null)
+            .setPositiveButton(save?lr("Сохранить","Save"):lr("Поделиться","Share"),(dialog,which)->{
                 long duration=durations[selected[0]];
                 diagnosticSince=duration==0?0:Math.max(0,System.currentTimeMillis()-duration);
                 if(save){
