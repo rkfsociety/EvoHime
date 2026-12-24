@@ -16,6 +16,30 @@
 
 Интеграции, обозначенные опциональными в overview, не блокируют базовый контракт этого этапа.
 
+## Реализованный срез: durable turn journal
+
+Core 902 (исходники, CI ожидается) добавляет метаданные synthetic turns
+в существующий benchmark store и facade evaluation. Новая аддитивная
+таблица, не новый владелец задач: ключ run/attempt/position, SHA-256
+замороженного snapshot, узла и входа. Резервирование атомарно до dispatch,
+только для running run и незавершённой попытки. Повторный begin не даёт
+разрешения dispatch; следующая позиция требует committed predecessor
+с совпадающим snapshot и ожидаемым узлом. Максимум 32 позиции.
+Commit неизменяем, точный повтор возвращает ExactReplay; изменённая
+идентичность, evidence или закрытый run отклоняются. Хранятся только
+digest типизированного перехода/trace и ожидаемого следующего узла,
+не сообщения, выходы инструментов или ключи. Pending после сбоя
+не считается завершением и не допускает повторного dispatch.
+
+Таблица устанавливается при обычном startup, а при restore старого
+архива того же schema version — на проверенной staging-копии, до swap.
+Версия SQLite остаётся 189. Регрессии: reopen pending, duplicate commit,
+изоляция snapshot и попыток, terminal/closed run, предел 32,
+совместимость старого backup. Это пока storage contract, НЕ живой
+runtime: scoped synthetic approval, вычисление/проверка authoritative
+trace и transition, восстановление из committed checkpoint, интеграция
+Core и end-to-end испытания остаются открытыми.
+
 ## Recovery и rollback
 
 Resume только с committed turn при matching hashes; ambiguous mid-turn не повторяется; no network or real adapter.

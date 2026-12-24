@@ -179,7 +179,7 @@ immediate transaction, строки сохранены. Аналогичная �
 открытие и восстановление индекса с сохранением записей; read-only
 проверка готовой схемы при занятом writer slot; восстановление старого
 архива с сохранением журнала и неизменного исходного backup.
-Core 901 / Android 188 — исходники, CI и публикация ожидаются.
+Core 901 / Android 188 опубликованы: [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51483865018), [Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51483781144), [manifest 1184](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1184) подтверждены для одного SHA.
 Живой сценарий обновления на устройстве ещё не проверен; Auto admission
 по-прежнему не включён.
 

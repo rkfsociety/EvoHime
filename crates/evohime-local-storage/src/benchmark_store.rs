@@ -4,6 +4,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::StorageError;
 
+mod scenario_turns;
+pub use scenario_turns::{
+    begin_scenario_turn, commit_scenario_turn, latest_scenario_turn, ScenarioTurnCheckpoint,
+    ScenarioTurnCommit, ScenarioTurnEvidence, ScenarioTurnKey,
+};
+
+pub(crate) fn install_scenario_turn_schema(connection: &Connection) -> Result<(), StorageError> {
+    scenario_turns::install_schema(connection)
+}
+
 /// Persisted suite binding, lifecycle state and optional report for a run.
 pub type StoredBenchmarkRun = (String, String, String, Option<String>);
 /// Persisted immutable baseline fields in suite, challenge, model, agent,
@@ -54,6 +64,7 @@ pub fn install_schema(connection: &Connection) -> Result<(), StorageError> {
          CREATE INDEX IF NOT EXISTS idx_benchmark_attempts_run ON benchmark_attempts(run_id);
          CREATE INDEX IF NOT EXISTS idx_benchmark_baselines_lookup ON benchmark_baselines(suite_version, challenge_id);",
     )?;
+    install_scenario_turn_schema(connection)?;
     Ok(())
 }
 

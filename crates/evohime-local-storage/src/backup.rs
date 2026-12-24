@@ -1116,6 +1116,7 @@ fn stage_restored_journal(
     {
         let connection = Connection::open(&staged.0)?;
         crate::model_rate_limit_estimates_store::install_schema(&connection)?;
+        crate::benchmark_store::install_scenario_turn_schema(&connection)?;
     }
     validate_sqlite(&staged.0, expected_schema)?;
     Ok(staged)
