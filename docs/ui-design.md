@@ -455,3 +455,18 @@ persisted for the exact chat/project/repository/branch/account session;
 reopening the same chat preserves it. A changed binding requires a new
 authorization and recovered work still requires review. Physical device
 acceptance remains pending.
+
+### Windows: отказ диагностического канала вывода (Shell Host 230)
+
+Живой снимок 24.12.2026: Electron main сообщил EPIPE при записи
+console.warn из внутреннего журнала safeStorage.encryptString. Это
+не доказательство повреждения ключей. Защита установлена только для
+stdout/stderr и диагностических методов console до запуска рабочих
+обработчиков, запись редактированных событий JSONL не зависит от
+закрытого канала. EPIPE регистрируется однократно; несвязанные ошибки
+не подавляются, операции шифрования и IPC не изменяются.
+
+EN: diagnostic stdout/stderr broken pipe handling is scoped to the
+standard streams, with one redacted JSONL diagnostic. Other errors and
+actual encryption failures retain their original semantics. CI and
+physical Windows replay pending.

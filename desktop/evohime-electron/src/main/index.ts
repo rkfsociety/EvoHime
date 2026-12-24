@@ -8,6 +8,7 @@ import type { AmbientHotkeyStatus, AppLocale, ListeningState, ShellDiagnostic, S
 import { ChatStore } from './chat-store'
 import { CodexService } from './codex-service'
 import { JsonlLogger } from './diagnostics/logger'
+import { guardDiagnosticStdio } from './diagnostics/stdio-guard'
 import { diagnosticDeviceId } from './diagnostics/device-id'
 import { buildSupportBundleFiles, claimAutomaticSupportReport, serializeSupportBundle } from './diagnostics/support-bundle'
 import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from './ipc/launch-context'
@@ -52,6 +53,15 @@ let lastWindowTheme: string | undefined
 const deviceId = diagnosticDeviceId(dataDirectory())
 const logger = new JsonlLogger({ directory: logDirectory(), stream: 'main', deviceId })
 const log: HardeningOptions['log'] = (level, event, fields) => logger.write(level, event, fields)
+// The durable logger is independent from inherited console pipes. Install
+// before Electron safeStorage, worker entry points or provider initialization.
+// Worker stdout can carry an actual protocol, not merely diagnostics. Leave
+// worker I/O semantics unchanged; the guard belongs to the interactive shell.
+const diagnosticStdio = process.argv.includes('--evohime-browser-backend') || process.argv.includes(BUILD_WORKER_FLAG)
+  ? { writeStderr: (message: string) => { process.stderr.write(message) } }
+  : guardDiagnosticStdio(process.stdout, process.stderr, console, (channel, code) => {
+    log('warn', 'shell.stdio_pipe_closed', { channel, code })
+  })
 
 // Core >= dated-log-layout writes its current-day logs into logs/<YYYY-MM-DD>/;
 // the UTC day string matches the Rust cores' catalogue naming.
@@ -61,7 +71,7 @@ function coreLogDayDirectory(): string {
 
 function exitAfterLoggerFlush(code: number): void {
   void logger.flush().then((flushed) => {
-    if (!flushed) process.stderr.write('EvoHime diagnostics flush timed out; exiting with a bounded log tail.\n')
+    if (!flushed) diagnosticStdio.writeStderr('EvoHime diagnostics flush timed out; exiting with a bounded log tail.\n')
     app.exit(code)
   })
 }
@@ -516,7 +526,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     overlay?.destroy()
     log('info', 'shell.stopping', {})
     void logger.flush().then((flushed) => {
-      if (!flushed) process.stderr.write('EvoHime diagnostics flush timed out; exiting with a bounded log tail.\n')
+      if (!flushed) diagnosticStdio.writeStderr('EvoHime diagnostics flush timed out; exiting with a bounded log tail.\n')
       allowQuitAfterFlush = true
       app.quit()
     })

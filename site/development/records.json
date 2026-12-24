@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "windows-shell-stdio-epipe-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Защита Electron от закрытого канала вывода",
+        "en": "Electron closed diagnostic pipe protection"
+      },
+      "summary": {
+        "ru": "Shell Host 230: EPIPE из console.warn во время safeStorage ограничен диагностическими stdout/stderr; независимый JSONL-журнал, прочие ошибки и шифрование не подавляются. CI и живой ретест ожидаются.",
+        "en": "Shell Host 230: EPIPE from console.warn during safeStorage is guarded only on diagnostic stdout/stderr; independent JSONL logging, other errors and encryption retain their semantics. CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
       "id": "android-chat-title-access-2026-12-24",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Chat title and persisted work mode"
       },
       "summary": {
-        "ru": "Android 200: название из первого отправленного сообщения до ответа модели; локально сохраняется явно выбранный режим доступа для точной привязки чата и аккаунта. Новые права не добавляются, восстановленные задания требуют проверки. CI и физическая приёмка ожидаются.",
-        "en": "Android 200: title from first submitted prompt before model reply; explicit work mode is stored for the precise chat and account binding. No extra permissions, recovered jobs still need review. CI and device acceptance pending."
+        "ru": "Android 200: название из первого отправленного сообщения до ответа модели; локально сохраняется явно выбранный режим доступа для точной привязки чата и аккаунта. Новые права не добавляются, восстановленные задания требуют проверки. CI зелёный, APK проверен, физическая приёмка ожидается.",
+        "en": "Android 200: title from first submitted prompt before model reply; explicit work mode is stored for the precise chat and account binding. No extra permissions, recovered jobs still need review. CI green, APK verified; device acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
