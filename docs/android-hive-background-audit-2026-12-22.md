@@ -70,3 +70,18 @@ read-only цикл 15 мин, закрыть Activity, фиксировать du
 ## CI release evidence (2026-12-22, UTC)
 
 [Core 874](https://github.com/rkfsociety/EvoHime/actions/runs/51191982157) and [Android 160](https://github.com/rkfsociety/EvoHime/actions/runs/51191853531) passed and published; [UI bundle 476](https://github.com/rkfsociety/EvoHime/actions/runs/51194233471) passed after the type-only follow-up on `07dbda831ed8f8987c0c24346b60d65816f9f928`. [Compatible release manifest](https://github.com/rkfsociety/EvoHime/actions/runs/51194920055) and router passed. The source regression checks are green. Live 8/24-hour Android execution, battery consumption, transport availability and real model/session telemetry remain separate acceptance criteria. No user-device or live model results inferred from CI.
+
+
+### Выбор модели для расписания (Android 197, исходники)
+
+Форма создания расписания и режима roadmap выбирает подключённый
+провайдер и модель самостоятельно от настроек чата. Прежняя модель
+чата лишь начальное значение для соответствующего провайдера.
+Сохраняются существующие поля definition provider/model; смена
+композера после создания расписания его не меняет. Ключ используется
+существующим HiveJobService из Android Keystore по provider, ключи
+не копируются в definition. Список моделей — общий gateway catalog,
+устаревший ответ другого провайдера/ключа игнорируется. Отсутствие
+модели требует явного выбора; никаких автоматических платных
+подстановок. Проверки доступа, публикации, pause/stop и durable
+runtime не изменены. CI и живой запуск расписания ещё ожидаются.

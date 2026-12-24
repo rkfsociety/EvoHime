@@ -126,6 +126,7 @@ final class LiteRouterAccountPresentation {
             this.label=label;this.used=used;this.remaining=remaining;this.limit=limit;
             this.reset=reset;this.percent=percent;
         }
+        boolean hasReset(){return !reset.isEmpty()&&!"—".equals(reset);}
     }
 
     private static Double nonnegative(Object value){

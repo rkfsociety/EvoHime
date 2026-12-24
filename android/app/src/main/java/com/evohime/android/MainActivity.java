@@ -135,7 +135,11 @@ public final class MainActivity extends Activity {
     private boolean editingKey;
     private final HashSet<String> routFreeModels=new HashSet<>();
     private TextView providerKeyState;
-    private LinearLayout liteRouterAccountPanel, otherProviderLimits;
+    private LinearLayout liteRouterAccountPanel, providerAccountPanel;
+    private TextView providerAccountSummary;
+    private Button providerAccountRefresh,providerAccountCabinet;
+    private int providerAccountGeneration;
+    private boolean sendShowsStop;
     private Runnable liteRouterReload,liteRouterFetch;
     private JSONObject liteRouterSnapshot;
     private String liteRouterScopeSlot="",liteRouterScopeRevision="";
@@ -282,33 +286,18 @@ public final class MainActivity extends Activity {
         });
         panel.addView(label(lr("Модель и провайдер для разговора выбираются в чате.","Choose the chat provider and model in the chat composer."),13,MUTED));
         buildLiteRouterAccount(panel);
-        otherProviderLimits=vertical();panel.addView(otherProviderLimits);
-        otherProviderLimits.setVisibility(providerSelection.settings()==RouterProvider.LITEROUTER?View.GONE:View.VISIBLE);
-        TextView limitSummary=label("Лимиты появятся после запроса к модели.",13,MUTED);
-        otherProviderLimits.addView(limitSummary);
-        Button refreshLimits=action("Обновить лимиты");otherProviderLimits.addView(refreshLimits);
-        refreshLimits.setOnClickListener(v->new Thread(()->{
-            String raw=NativeBridge.backgroundRequest(getFilesDir().getAbsolutePath(),"provider_limits","{}");
-            StringBuilder result=new StringBuilder();
-            try {
-                if(raw==null||!raw.startsWith("OK\n"))throw new IllegalStateException();
-                org.json.JSONArray models=new org.json.JSONArray(raw.substring(3));
-                for(int i=0;i<models.length();i++){
-                    org.json.JSONObject model=models.getJSONObject(i);
-                    org.json.JSONArray windows=model.getJSONArray("windows");
-                    for(int j=0;j<windows.length();j++){
-                        org.json.JSONObject w=windows.getJSONObject(j);
-                        long reset=w.optLong("reset_at_ms",0);
-                        result.append(model.optString("model")).append(" · ").append(w.optString("kind").toUpperCase(java.util.Locale.ROOT))
-                            .append(" · ").append(w.optLong("remaining")).append("/").append(w.optLong("limit"))
-                            .append(" · ").append(reset>0?java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(reset)):"—")
-                            .append(" · ").append("provider".equals(w.optString("source"))?"API":"≈").append("\n");
-                    }
-                }
-            }catch(Exception ignored){result.append("Не удалось получить лимиты.");}
-            String display=result.length()==0?"Лимиты появятся после запроса к модели.":result.toString();
-            runOnUiThread(()->limitSummary.setText(display));
-        }).start());
+        providerAccountPanel=vertical();panel.addView(providerAccountPanel);
+        providerAccountSummary=label("",13,TEXT);providerAccountPanel.addView(providerAccountSummary);
+        providerAccountRefresh=action(lr("Обновить данные","Refresh account"));providerAccountPanel.addView(providerAccountRefresh);
+        providerAccountRefresh.setOnClickListener(v->refreshProviderAccount());
+        providerAccountCabinet=action(lr("Личный кабинет","Dashboard"));providerAccountPanel.addView(providerAccountCabinet);
+        providerAccountCabinet.setOnClickListener(v->{
+            String url=ProviderAccountPresentation.cabinet(providerSelection.settings());
+            if(url.isEmpty())return;
+            try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}
+            catch(RuntimeException ignored){Toast.makeText(this,lr("Браузер недоступен","Browser unavailable"),Toast.LENGTH_SHORT).show();}
+        });
+        resetProviderAccount();
         saveKey=new Button(this);saveKey.setText("Сохранить ключ");panel.addView(saveKey);renderProviderKeyState();
         saveKey.setOnClickListener(v->{try{
             String enteredKey=apiKeyInput.getText().toString().trim();
@@ -317,6 +306,8 @@ public final class MainActivity extends Activity {
             ProviderSecret.save(this,edited,enteredKey);
             providerKeySaved=ProviderSecret.isSaved(this,edited);editingKey=false;apiKeyInput.setText("");renderProviderKeyState();
             if(edited==RouterProvider.LITEROUTER&&liteRouterReload!=null)liteRouterReload.run();
+            resetProviderAccount();
+            if(currentPage==4)refreshProviderAccount();
             if(providerSelection.affectsChatCatalog(edited)){
                 invalidateChatCatalog();
                 if(chatProviderKeySaved()&&openMenu==ComposerMenu.MODEL)loadModelCatalog();
@@ -683,9 +674,44 @@ public final class MainActivity extends Activity {
         if(providerPicker.getSelectedItemPosition()!=next.ordinal())providerPicker.setSelection(next.ordinal());
         providerKeySaved=ProviderSecret.isSaved(this,next);editingKey=false;apiKeyInput.setText("");
         if(liteRouterAccountPanel!=null)liteRouterAccountPanel.setVisibility(next==RouterProvider.LITEROUTER?View.VISIBLE:View.GONE);
-        if(otherProviderLimits!=null)otherProviderLimits.setVisibility(next==RouterProvider.LITEROUTER?View.GONE:View.VISIBLE);
+        resetProviderAccount();
         renderProviderKeyState();
+        if(currentPage==4)refreshProviderAccount();
         if(next==RouterProvider.LITEROUTER&&liteRouterReload!=null)liteRouterReload.run();
+    }
+
+    private void resetProviderAccount(){
+        providerAccountGeneration++;
+        if(providerAccountPanel==null)return;
+        RouterProvider route=providerSelection.settings();
+        providerAccountPanel.setVisibility(route==RouterProvider.LITEROUTER?View.GONE:View.VISIBLE);
+        boolean supported=ProviderAccountPresentation.supportsSnapshot(route);
+        providerAccountSummary.setText("");providerAccountSummary.setVisibility(View.GONE);
+        providerAccountRefresh.setVisibility(supported?View.VISIBLE:View.GONE);
+        providerAccountRefresh.setEnabled(supported&&ProviderSecret.isSaved(this,route));
+        providerAccountCabinet.setVisibility(ProviderAccountPresentation.cabinet(route).isEmpty()?View.GONE:View.VISIBLE);
+    }
+    private void refreshProviderAccount(){
+        final RouterProvider route=providerSelection.settings();
+        if(providerAccountRefresh==null||!providerAccountRefresh.isEnabled()||!ProviderAccountPresentation.supportsSnapshot(route)||!ProviderSecret.isSaved(this,route)||!tlsVerifierReady)return;
+        final int request=++providerAccountGeneration;
+        final boolean english="en".equals(java.util.Locale.getDefault().getLanguage());
+        providerAccountRefresh.setEnabled(false);providerAccountSummary.setVisibility(View.VISIBLE);
+        providerAccountSummary.setText(lr("Обновление…","Refreshing…"));
+        new Thread(()->{
+            String summary=null;
+            try{
+                String response=NativeBridge.providerAccount(route.id,ProviderSecret.load(this,route));
+                if(response!=null&&response.startsWith("OK\n"))
+                    summary=ProviderAccountPresentation.format(route,new JSONObject(response.substring(3)),english);
+            }catch(Exception|LinkageError ignored){}
+            final String result=summary;
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing()||request!=providerAccountGeneration||providerSelection.settings()!=route)return;
+                providerAccountRefresh.setEnabled(ProviderSecret.isSaved(this,route));
+                providerAccountSummary.setText(result==null?lr("Не удалось получить данные аккаунта","Account data unavailable"):result);
+            });
+        },"eva-provider-account").start();
     }
 
     private String lr(String ru,String en){
@@ -770,8 +796,8 @@ public final class MainActivity extends Activity {
             for(LiteRouterAccountPresentation.Quota row:rows){
                 details.append("\n\n").append(row.label).append("\n")
                     .append(lr("Использовано: ","Used: ")).append(row.used).append(" / ").append(row.limit)
-                    .append(" · ").append(lr("Осталось: ","Remaining: ")).append(row.remaining)
-                    .append("\n").append(lr("Восстановление: ","Recovery: ")).append(row.reset);
+                    .append(" · ").append(lr("Осталось: ","Remaining: ")).append(row.remaining);
+                if(row.hasReset())details.append("\n").append(lr("Восстановление: ","Recovery: ")).append(row.reset);
             }
         }
         EvaDialogBuilder dialog=new EvaDialogBuilder().setTitle(lr("Лимиты LiteRouter","LiteRouter limits"))
@@ -797,7 +823,7 @@ public final class MainActivity extends Activity {
                 bar.setContentDescription(row.label+" · "+row.percent+"%");
                 block.addView(bar,new LinearLayout.LayoutParams(-1,dp(8)));
             }
-            block.addView(label(lr("Восстановление","Recovery")+" · "+row.reset,12,MUTED));
+            if(row.hasReset())block.addView(label(lr("Восстановление","Recovery")+" · "+row.reset,12,MUTED));
         }
     }
 
@@ -1326,7 +1352,7 @@ public final class MainActivity extends Activity {
         composer.setPadding(dp(12),dp(10),dp(12),dp(10));
         composer.setSaveEnabled(false);
         composer.setOnFocusChangeListener((v,focused)->{if(focused&&openMenu!=ComposerMenu.NONE)closeComposerMenu();});
-        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setStateListAnimator(null);send.setElevation(0);send.setTextSize(24);send.setMinWidth(0);send.setMinimumWidth(0);send.setPadding(0,0,0,0);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));sendParams.leftMargin=dp(SMALL_SPACE);row.addView(send,sendParams);refreshComposerOptions();
+        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");sendShowsStop=false;stylePrimaryButton(send);send.setStateListAnimator(null);send.setElevation(0);send.setTextSize(24);send.setMinWidth(0);send.setMinimumWidth(0);send.setPadding(0,0,0,0);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));sendParams.leftMargin=dp(SMALL_SPACE);row.addView(send,sendParams);refreshComposerOptions();
         send.setEnabled(false);send.setOnClickListener(v->{
             if(!showStop()){submitChat();return;}
             if(!stopRequested){
@@ -2073,10 +2099,14 @@ public final class MainActivity extends Activity {
         if(send==null||composer==null)return;
         updateExportAvailability();
         boolean stop=showStop();
-        if(!android.text.TextUtils.equals(send.getText(),stop?"■":"↑")){
-            if(stop)styleDangerButton(send);else stylePrimaryButton(send);
-            send.setPadding(0,0,0,0);send.setTextSize(stop?28:24);
-            send.setText(stop?"■":"↑");
+        if(sendShowsStop!=stop){
+            sendShowsStop=stop;
+            if(stop){
+                styleStopButton(send);send.setText("");
+            }else{
+                stylePrimaryButton(send);send.setText("↑");
+            }
+            send.setPadding(0,0,0,0);send.setTextSize(24);send.setGravity(Gravity.CENTER);
         }
         send.setContentDescription(stop?(stopRequested?"Останавливаю задачу":"Остановить задачу"):"Отправить сообщение");
         if(stop){send.setEnabled(!stopRequested);return;}
@@ -2846,13 +2876,76 @@ public final class MainActivity extends Activity {
     private void createHiveSchedule(){createHiveSchedule(false);}
     private void createHiveSchedule(boolean roadmap){
         ChatCatalog.Item project=catalog.activeProject();
-        RouterProvider provider=providerSelection.chat();
-        String model=getPreferences(0).getString(provider.modelPref(),"");
-        if(project==null||model.trim().isEmpty()||!ProviderSecret.isSaved(this,provider)){
-            Toast.makeText(this,"Выберите проект и настройте модель чата",Toast.LENGTH_LONG).show();return;
-        }
+        if(project==null){Toast.makeText(this,lr("Выберите проект","Select a project"),Toast.LENGTH_LONG).show();return;}
+        ArrayList<RouterProvider> routes=new ArrayList<>();ArrayList<String> routeLabels=new ArrayList<>();
+        for(RouterProvider route:RouterProvider.values())if(ProviderSecret.isSaved(this,route)){routes.add(route);routeLabels.add(route.title);}
+        if(routes.isEmpty()){Toast.makeText(this,lr("Сначала подключите провайдера в настройках","Connect a provider in Settings first"),Toast.LENGTH_LONG).show();return;}
         LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
-        form.addView(label(project.name+" · "+provider.title+" · "+model,13,MUTED));
+        form.addView(label(project.name,13,MUTED));
+        int initial=routes.indexOf(providerSelection.chat());if(initial<0)initial=0;
+        final RouterProvider initialRoute=routes.get(initial);
+        HiveScheduleModels selection=new HiveScheduleModels(initialRoute,getPreferences(0).getString(initialRoute.modelPref(),""));
+        form.addView(label(lr("Провайдер","Provider"),13,MUTED));
+        Spinner hiveProvider=evaSpinner();hiveProvider.setAdapter(pickerAdapter(routeLabels));hiveProvider.setSelection(initial);form.addView(hiveProvider);
+        form.addView(label(lr("Модель","Model"),13,MUTED));
+        LinearLayout modelRow=new LinearLayout(this);modelRow.setGravity(Gravity.CENTER_VERTICAL);form.addView(modelRow);
+        Spinner hiveModel=evaSpinner();modelRow.addView(hiveModel,new LinearLayout.LayoutParams(0,-2,1));
+        Button reloadModels=iconAction("↻",lr("Обновить модели","Refresh models"));modelRow.addView(reloadModels,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+        TextView catalogHint=label("",12,MUTED);form.addView(catalogHint);
+        java.util.function.Consumer<String> renderModels=preferred->{
+            ArrayList<String> labels=new ArrayList<>();
+            for(String id:selection.ids())labels.add(id.isEmpty()?lr("Выберите модель","Select model"):id+(selection.free(id)?" · "+lr("Бесплатная","Free"):""));
+            hiveModel.setAdapter(pickerAdapter(labels));hiveModel.setSelection(selection.position(preferred));
+        };
+        renderModels.accept(getPreferences(0).getString(initialRoute.modelPref(),""));
+        Runnable refreshModels=()->{
+            final RouterProvider route=selection.provider();final int request=selection.begin();
+            final String keySlot=route==RouterProvider.LITEROUTER?LiteRouterKeys.selected(this):"";
+            final String keyRevision=route==RouterProvider.LITEROUTER?LiteRouterKeys.revision(this,keySlot):"";
+            if(!tlsVerifierReady||!ProviderSecret.isSaved(this,route)){catalogHint.setText(lr("Каталог недоступен. Проверьте подключение.","Catalog unavailable. Check your connection."));return;}
+            reloadModels.setEnabled(false);catalogHint.setText(lr("Загрузка моделей…","Loading models…"));
+            new Thread(()->{
+                ArrayList<String> ids=new ArrayList<>();HashSet<String> free=new HashSet<>();boolean loaded=false;
+                try{
+                    String response=NativeBridge.modelCatalog(route.id,route==RouterProvider.LITEROUTER?LiteRouterKeys.load(this,keySlot):ProviderSecret.load(this,route));
+                    if(response!=null&&response.startsWith("OK\n")){
+                        JSONArray data=new JSONArray(response.substring(3));
+                        for(int i=0;i<data.length();i++){
+                            JSONObject item=data.getJSONObject(i);String id=item.getString("id");ids.add(id);
+                            if(item.optBoolean("free_hint"))free.add(id);
+                        }
+                        loaded=true;
+                    }
+                }catch(Exception|LinkageError ignored){}
+                final boolean ok=loaded;
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing()||!form.isAttachedToWindow()||!selection.current(route,request))return;
+                    reloadModels.setEnabled(true);
+                    if(route==RouterProvider.LITEROUTER&&(!keySlot.equals(LiteRouterKeys.selected(this))||!keyRevision.equals(LiteRouterKeys.revision(this,keySlot)))){
+                        selection.change(route,getPreferences(0).getString(route.modelPref(),""));renderModels.accept("");
+                        catalogHint.setText(lr("Ключ изменился. Обновите список моделей.","Key changed. Refresh the model list."));return;
+                    }
+                    if(!ok){catalogHint.setText(lr("Каталог недоступен. Повторите обновление.","Catalog unavailable. Refresh again."));return;}
+                    String previous=selection.modelAt(hiveModel.getSelectedItemPosition());
+                    if(selection.apply(route,request,ids,free)){
+                        renderModels.accept(previous);
+                        catalogHint.setText(selection.ids().size()<=1?lr("Нет доступных моделей","No available models"):
+                            lr("Модели из каталога выбранного провайдера","Models from the selected provider catalog"));
+                    }
+                });
+            },"eva-hive-catalog").start();
+        };
+        reloadModels.setOnClickListener(v->refreshModels.run());
+        hiveProvider.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View item,int pos,long id){
+                if(pos<0||pos>=routes.size()||parent.getSelectedItemPosition()!=pos)return;
+                RouterProvider route=routes.get(pos);
+                if(route==selection.provider())return;
+                String preferred=getPreferences(0).getString(route.modelPref(),"");
+                selection.change(route,preferred);renderModels.accept(preferred);reloadModels.setEnabled(true);refreshModels.run();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
         EditText task=new EditText(this);task.setHint(lr("Что проверять регулярно?","What should I check regularly?"));task.setGravity(android.view.Gravity.TOP|android.view.Gravity.START);
         if(roadmap)task.setText(lr("Продолжай утверждённую дорожную карту выбранного проекта. Начни с проверки текущего состояния и ранее завершённых шагов. Выбери один следующий незавершённый, проверяемый пункт. Действуй только в пределах разрешений; не повторяй выполненное. Зафиксируй результат, доказательства и следующую задачу.","Continue the approved roadmap of the selected project. First check the current state and previously completed steps. Choose one unfinished, verifiable next step. Stay within granted permissions; do not repeat completed work. Record the result, evidence and next task."));
         task.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);task.setMinLines(3);task.setMaxLines(6);form.addView(task);
@@ -2878,8 +2971,16 @@ public final class MainActivity extends Activity {
         final String session=githubSession;
         EvaDialog dialog=new EvaDialogBuilder().setTitle(lr("Новая задача Улья","New Hive task"))
             .setView(form).setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Создать и запустить","Create and start"),null).create();
-        dialog.show();
+        dialog.setOnDismissListener(d->selection.close());
+        dialog.show();refreshModels.run();
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
+            int providerPosition=hiveProvider.getSelectedItemPosition();
+            final RouterProvider provider=selection.provider();
+            final String model=selection.modelAt(hiveModel.getSelectedItemPosition());
+            if(providerPosition<0||providerPosition>=routes.size()||routes.get(providerPosition)!=provider||
+                !ProviderSecret.isSaved(this,provider)||model.isEmpty()){
+                catalogHint.setText(lr("Выберите подключённого провайдера и модель","Select a connected provider and model"));return;
+            }
             String text=task.getText().toString().trim();
             if(text.isEmpty()||text.getBytes(StandardCharsets.UTF_8).length>8000){task.setError(lr("От 1 до 8000 байт","1 to 8000 bytes"));return;}
             long[] intervals={900000L,3600000L,21600000L,86400000L};
@@ -2976,7 +3077,7 @@ public final class MainActivity extends Activity {
             String state=latest==null?"":latest.optString("state");
             LinearLayout card=section(hiveScheduleRows,on?"Цикл включён":"На паузе",18);
             card.addView(label(def.optString("task"),14,TEXT));
-            card.addView(label("Модель · "+model,12,0xffb6cadd));
+            card.addView(label(lr("Модель","Model")+" · "+def.optString("provider")+" · "+model,12,0xffb6cadd));
             card.addView(label("Последний цикл · "+hiveRunState(state),13,0xffdbeafe));
             if(latest!=null&&"running".equals(state)&&latest.optString("id").equals(data.optString("active_run"))){
                 String phase=data.optString("active_phase");
@@ -3015,7 +3116,7 @@ public final class MainActivity extends Activity {
                 card.addView(label("Наблюдаемые лимиты модели · не подтверждают выбранный ключ",12,0xffb6cadd));
                 for(int j=0;j<observed.length();j++){
                     JSONObject w=observed.optJSONObject(j);if(w==null)continue;
-                    card.addView(label(w.optString("kind").toUpperCase(java.util.Locale.ROOT)+" · "+w.optLong("remaining")+"/"+w.optLong("limit")+" · "+hiveTime(w.optLong("reset_at_ms",0))+("provider".equals(w.optString("source"))?"":" · оценка"),12,0xffb6cadd));
+                    card.addView(label(w.optString("kind").toUpperCase(java.util.Locale.ROOT)+" · "+w.optLong("remaining")+"/"+w.optLong("limit")+(w.optLong("reset_at_ms",0)>0?" · "+hiveTime(w.optLong("reset_at_ms",0)):"")+("provider".equals(w.optString("source"))?"":" · оценка"),12,0xffb6cadd));
                 }
             }
             Button toggle=action(on?"Пауза · остановить цикл":"Продолжить");
@@ -3189,6 +3290,20 @@ public final class MainActivity extends Activity {
             android.view.ViewGroup group=(android.view.ViewGroup)view;
             for(int i=0;i<group.getChildCount();i++)styleDialogContent(group.getChildAt(i));
         }
+    }
+    private android.graphics.drawable.Drawable stopSurface(boolean enabled){
+        android.graphics.drawable.LayerDrawable result=new android.graphics.drawable.LayerDrawable(
+            new android.graphics.drawable.Drawable[]{rounded(enabled?0xff443244:0xff2e293b,enabled?0xffb67d91:BORDER_SOFT,CONTROL_RADIUS),
+                rounded(enabled?0xfff4eaf3:0xff92899e,0x00000000,3)});
+        result.setLayerGravity(1,Gravity.CENTER);result.setLayerSize(1,dp(18),dp(18));
+        return result;
+    }
+    private void styleStopButton(Button button){
+        android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled},stopSurface(false));
+        states.addState(new int[]{},stopSurface(true));
+        button.setBackgroundTintList(null);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),states,null));
     }
     private void styleDangerButton(Button button){
         styleChatButton(button);
@@ -3393,7 +3508,7 @@ public final class MainActivity extends Activity {
             homeScroll.scrollTo(0,0);
         }
     }
-    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){closeActivityJournal();rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==1||currentPage==2)ensureCore();
+    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){closeActivityJournal();rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==4)refreshProviderAccount();if(currentPage==1||currentPage==2)ensureCore();
         if(currentPage==1)refreshHiveDashboard(true);
         if(currentPage==MobileNavigation.TASKS)refreshTasks();
     }

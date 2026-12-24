@@ -1008,6 +1008,25 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_liteRouterAccount(
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+/// Returns a confirmed, provider-specific account or key quota projection.
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_providerAccount(
+    mut env: JNIEnv, _class: JClass, provider: JString, key: JString,
+) -> jstring {
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String,String>{
+        let id:String=env.get_string(&provider).map_err(|_|"account_unavailable")?.into();
+        let key:String=env.get_string(&key).map_err(|_|"credential_error")?.into();
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_|"runtime_error")?;
+        let snapshot=runtime.block_on(evohime_model_gateway::provider_account::account_snapshot(&id,&key))?;
+        serde_json::to_string(&snapshot).map_err(|_|"encoding_error".into())
+    }));
+    let value=match result{
+        Ok(Ok(text))=>format!("OK\n{text}"),
+        _=>"ERR\naccount_unavailable".into(),
+    };
+    env.new_string(value).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 /// Returns the common gateway's validated catalog; never exposes raw provider JSON or secrets.
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_modelCatalog(

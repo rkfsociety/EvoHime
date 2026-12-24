@@ -30,6 +30,8 @@ pub mod literouter_account;
 pub mod model_ranker;
 /// Shared monetary estimates for verified provider tariffs.
 pub mod pricing;
+/// Read-only provider-specific account and key quota projections.
+pub mod provider_account;
 /// Provider request, health, and route snapshot contracts.
 pub mod provider_contract;
 /// Provider adapter implementations.

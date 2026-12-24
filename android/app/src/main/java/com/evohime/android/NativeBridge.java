@@ -18,6 +18,7 @@ final class NativeBridge {
     static native boolean stopBackground(String run);
     static native String modelCatalog(String provider,String key);
     static native String liteRouterAccount(String key);
+    static native String providerAccount(String provider,String key);
     static native String voiceRequest(String capability,String text);
     static native String history(String root,String chatId,String pendingTurnIds);
     static native String exportChat(String root,String chatId);

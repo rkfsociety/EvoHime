@@ -49,4 +49,14 @@ public class EvaDialogStyleContractTest {
         assertTrue(activity.contains("USER_ACTION_REQUIRED"));
         assertTrue(activity.contains("ACTION_CREATE_DOCUMENT"));
     }
+    @Test public void settingsUseProviderAccountInsteadOfGlobalRateObservations() throws Exception {
+        String activity = source(sourceRoot().resolve("com/evohime/android/MainActivity.java"));
+        assertTrue(activity.contains("NativeBridge.providerAccount(route.id"));
+        assertFalse(activity.contains("otherProviderLimits"));
+        assertTrue(activity.contains("if(row.hasReset())"));
+        assertTrue(activity.contains("styleStopButton(send)"));
+        assertTrue(activity.contains("setLayerSize(1,dp(18),dp(18))"));
+        assertTrue(activity.contains("new HiveScheduleModels(initialRoute"));
+        assertTrue(activity.contains("selection.modelAt(hiveModel.getSelectedItemPosition())"));
+    }
 }

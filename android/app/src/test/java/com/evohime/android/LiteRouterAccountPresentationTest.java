@@ -64,6 +64,7 @@ public class LiteRouterAccountPresentationTest {
         java.util.List<LiteRouterAccountPresentation.Quota> rows=LiteRouterAccountPresentation.compactQuotas(snapshot(),"deepseek:free",false);
         assertEquals(4,rows.size());
         assertEquals("312.5",rows.get(0).used);
+        assertTrue(rows.get(0).hasReset());
         assertEquals("687.5",rows.get(0).remaining);
         assertEquals(31,rows.get(0).percent);
         assertEquals("12",rows.get(1).used);
@@ -80,6 +81,7 @@ public class LiteRouterAccountPresentationTest {
         assertEquals("—",row.used);
         assertEquals("—",row.remaining);
         assertEquals("—",row.reset);
+        assertFalse(row.hasReset());
         row=LiteRouterAccountPresentation.quota("test",new JSONObject("{\"limit\":200,\"used\":12}"));
         assertEquals("188",row.remaining);
         assertEquals(6,row.percent);

@@ -2,6 +2,60 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android195-qwen35b-github-readback-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Android",
+      "version": "0.0.195",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 13514,
+        "inputTokens": 12783,
+        "outputTokens": 731,
+        "cachedTokens": 2176,
+        "durationSeconds": 18.97,
+        "modelRequests": 3,
+        "toolCalls": 4,
+        "completedTasks": 1
+      },
+      "source": "docs/audit-android-195-qwen35b-github-2026-12-24.md",
+      "note": {
+        "ru": "Отдельная read-only проверка после terminal handoff успешна: SHA и единственный файл подтверждены. Кеш сообщён для 1/3 ответов, стоимость неизвестна. Не считать первую задачу полностью завершённой.",
+        "en": "Separate read-only verification after terminal handoff succeeded: SHA and one file confirmed. Cache reported for 1/3 responses; cost unknown. Initial task remains partial."
+      }
+    },
+    {
+      "id": "android195-qwen35b-github-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Android",
+      "version": "0.0.195",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 46342,
+        "inputTokens": 45154,
+        "outputTokens": 1188,
+        "cachedTokens": 17408,
+        "durationSeconds": 20.916,
+        "modelRequests": 7,
+        "toolCalls": 9,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-android-195-qwen35b-github-2026-12-24.md",
+      "note": {
+        "ru": "По переданному анализу: кеш подтверждён у 3/7 ответов. Независимая проверка GitHub подтвердила одно изменение и точное содержимое. После публикации Core не продолжил проверку; требуется исправить lifecycle.",
+        "en": "User-provided trace analysis: cache reported for 3/7 responses. Independent GitHub read confirmed exact content and one changed file. Core did not continue verification after publication; lifecycle fix pending."
+      }
+    },
+    {
       "id": "windows895-qwen35b-desktop-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows",

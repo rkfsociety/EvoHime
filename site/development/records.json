@@ -2,6 +2,34 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "android-hive-provider-account-2026-12-24",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Модель Улья и достоверные данные провайдеров",
+        "en": "Hive model selection and verified provider account data"
+      },
+      "summary": {
+        "ru": "Android 197 (исходники): выбор подключённого провайдера/модели для расписания независимо от чата, подтверждённый баланс DeepSeek и квота ключа UnoRouter через официальные GET, кабинет Rout.my, скрытие пустых сроков LiteRouter, графическая кнопка Стоп. CI и физическая приёмка ожидаются.",
+        "en": "Android 197 (source): independent schedule provider/model selection, official DeepSeek balance and UnoRouter key quota GET, Rout.my dashboard, hide empty LiteRouter recovery rows, graphical Stop button. CI and device acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
+      "id": "android195-qwen35b-github-trace-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Android 195: публикация без завершающей проверки",
+        "en": "Android 195: publication without final verification"
+      },
+      "summary": {
+        "ru": "Qwen4-35B / Rout.my: 7 запросов, 9 инструментов, 46 342 токена, 20,916 с. Независимо подтверждён коммит и точный текст единственного файла. Отдельная read-only проверка успешна (3 запроса, 4 инструмента, 13 514 токенов, 18,97 с). После terminal handoff Core не продолжил проверку сам; первопричина ещё не подтверждена.",
+        "en": "Qwen4-35B / Rout.my: 7 requests, 9 tools, 46,342 tokens, 20.916 s. Independent GitHub read confirms the single exact file. Separate read-only verification passed (3 requests, 4 tools, 13,514 tokens, 18.97 s). Core did not resume by itself after terminal handoff; root cause unconfirmed."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-195-qwen35b-github-2026-12-24.md"
+    },
+    {
       "id": "literouter-concurrency-queue-2026-12-24",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +38,8 @@
         "en": "Shared LiteRouter concurrency queue"
       },
       "summary": {
-        "ru": "Core 908 / Hive 162 / Android 196 (исходники): один физический счётчик endpoint/credential вместо отдельных семафоров по cap, ожидание после снижения лимита, отмена и насыщение registry без обхода. Добавлены три регрессии; CI ожидается. Реальные запросы не выполнялись.",
-        "en": "Core 908 / Hive 162 / Android 196 (source): one physical endpoint/credential counter instead of per-cap semaphores, wait after cap reduction, cancellation and bounded registry without bypass. Three regression tests added; CI pending. No live provider requests."
+        "ru": "Core 908 / Hive 162 / Android 196 опубликованы: один физический счётчик endpoint/credential вместо отдельных семафоров по cap, ожидание после снижения лимита, отмена и насыщение registry без обхода. Три регрессии добавлены, CI зелёный. Реальные запросы не выполнялись.",
+        "en": "Core 908 / Hive 162 / Android 196 published: one physical endpoint/credential counter instead of per-cap semaphores, wait after cap reduction, cancellation and bounded registry without bypass. Three regression tests added; CI green. No live provider requests."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter.md"
     },
