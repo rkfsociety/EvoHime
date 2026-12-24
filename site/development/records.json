@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "windows912-desktop-baseline-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Windows: исходный список окон до запуска",
+        "en": "Windows: pre-launch window baseline"
+      },
+      "summary": {
+        "ru": "Core 912: 159363 токена, 8 запросов, запуск до исходного списка окон; ввод отклонён до отправки, файл не создан. Core 913 требует полный список до запуска и позволяет исправленный вызов, сохраняет проверки цели и результата. CI и живой повтор необходимы.",
+        "en": "Core 912: 159363 tokens, 8 requests; app launched before baseline, input refused before dispatch, file not created. Core 913 requires complete pre-launch baseline and permits a corrected call, preserving target and result checks. CI and live replay required."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-desktop-912-2026-12-24.md"
+    },
+    {
       "id": "windows911-desktop-document-2026-12-24",
       "kind": "analysis",
       "status": "partial",

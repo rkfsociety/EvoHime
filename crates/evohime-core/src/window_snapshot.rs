@@ -411,9 +411,15 @@ impl DesktopPreparation {
         self.save_as_dispatched
     }
 
+    /// Launching without a complete pre-launch window list makes new-window
+    /// identity impossible to prove later. A rejected launch has no side effect.
+    pub(crate) fn literal_launch_baseline_missing(&self) -> bool {
+        self.launch_pid.is_none() && self.baseline.is_none()
+    }
+
     pub(crate) fn literal_editor_action_allowed(&self, tool: &str, input: &Value) -> bool {
         if tool == "app_open" {
-            return self.launch_pid.is_none();
+            return !self.invalidated && self.launch_pid.is_none() && self.baseline.is_some();
         }
         if tool != "app_control" || self.save_as_dispatched {
             return true;
@@ -493,9 +499,12 @@ impl DesktopPreparation {
                     })
                     .collect();
                 if self.launch_pid.is_none() {
+                    let first_complete = self.baseline.is_none() && result["truncated"] == false;
                     self.baseline = (result["truncated"] == false)
                         .then(|| windows.iter().map(|(id, _, _)| (*id).to_owned()).collect());
-                    return None;
+                    // The ledger de-duplicates this fixed stage even if repeated
+                    // observations replace a previous baseline before launch.
+                    return first_complete.then_some("launch_baseline_observed");
                 }
                 // Save As can open a different top-level window. Credit only
                 // one unique new foreground window in the exact same process,
@@ -1031,7 +1040,6 @@ mod tests {
         );
         let mut prep = DesktopPreparation::default();
         let windows = json!({"operation":"windows"});
-        let baseline = json!({"truncated":false,"windows":[]});
         let editor_window =
             json!({"app":"Notepad","pid":42,"window_id":"editor","foreground":true});
         let editor = json!({"truncated":false,"windows":[editor_window.clone()]});
@@ -1041,14 +1049,39 @@ mod tests {
             json!({"operation":"activate","app":"Notepad","pid":42,"window_id":"editor"});
         let mut type_input = json!({"operation":"type_document","app":"Notepad","pid":42,"window_id":"editor","text":text,"filename":filename});
         assert!(!prep.document_operation_allowed(prompt, &type_input));
-        let _ = prep.observe(prompt, "local_observation", &windows, &baseline);
-        let _ = prep.observe(
-            prompt,
-            "app_open",
-            &json!({"app":"Notepad"}),
-            &json!({"pid":99}),
+        let open = json!({"app":"Notepad"});
+        // Replay the actual Core 912 ordering: app_list then app_open.
+        // Do not dispatch the launch before collecting the complete baseline.
+        assert!(!prep.literal_editor_action_allowed("app_open", &open));
+        assert!(prep.literal_launch_baseline_missing());
+        let truncated = json!({"truncated":true,"windows":[]});
+        assert!(prep
+            .observe(prompt, "local_observation", &windows, &truncated)
+            .is_none());
+        assert!(!prep.literal_editor_action_allowed("app_open", &open));
+        let baseline = json!({"truncated":false,"windows":[
+            {"app":"Notepad","pid":77,"window_id":"old","foreground":true}
+        ]});
+        assert_eq!(
+            prep.observe(prompt, "local_observation", &windows, &baseline),
+            Some("launch_baseline_observed")
         );
+        assert!(!prep.literal_launch_baseline_missing());
+        assert!(prep.literal_editor_action_allowed("app_open", &open));
+        assert!(prep
+            .observe(prompt, "local_observation", &windows, &baseline)
+            .is_none());
+        let _ = prep.observe(prompt, "app_open", &open, &json!({"pid":99}));
+        assert!(!prep.literal_editor_action_allowed("app_open", &open));
+        // Reusing the old window (including a new tab) is not new-window proof.
+        assert!(prep
+            .observe(prompt, "local_observation", &windows, &baseline)
+            .is_none());
+        let old_activate =
+            json!({"operation":"activate","app":"Notepad","pid":77,"window_id":"old"});
+        assert!(!prep.literal_editor_action_allowed("app_control", &old_activate));
         let _ = prep.observe(prompt, "local_observation", &windows, &editor);
+        assert!(prep.literal_editor_action_allowed("app_control", &activate));
         let _ = prep.observe(
             prompt,
             "app_control",

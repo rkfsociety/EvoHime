@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows912-qwen35b-desktop-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Windows",
+      "version": "0.0.000912",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "totalTokens": 159363,
+        "inputTokens": 157753,
+        "outputTokens": 1610,
+        "cachedTokens": 92160,
+        "durationSeconds": 78.121,
+        "modelRequests": 8,
+        "toolCalls": 7,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-windows-qwen35b-desktop-912-2026-12-24.md",
+      "note": {
+        "ru": "Запуск до исходного списка окон, активация и ввод отклонены до отправки. Файл независимо не найден; guard required_mutation_idle, 7/32, 1 кредит подготовки. Кеш сообщён 5/8.",
+        "en": "Launch before baseline, activation and input refused before dispatch. File independently absent; required_mutation_idle, 7/32, one preparation credit. Cache reported 5/8."
+      }
+    },
+    {
       "id": "windows911-qwen35b-desktop-2026-12-24",
       "date": "2026-12-24",
       "platform": "Windows",
@@ -1659,10 +1686,10 @@
         "en": "Desktop control: stale window and premature no-progress termination"
       },
       "note": {
-        "ru": "Issue #176: Core 892 отказал снимку после активации без нового списка окон и завершил задачу на 8-м запросе. Core 893 разделяет свежесть и область доступа, засчитывает уникальные подтверждённые действия и требует ввода и последующего снимка того же окна. Повторный живой тест не выполнен. Core 894: преждевременная остановка не воспроизвелась; #177 выявил отсутствие кадра у финальной проверки. Core 895 передаёт ограниченное визуальное доказательство, повтор требуется. Core 911: ввод отправлен, повторные stale-отказы, файл отсутствует; точно установлен required_mutation_idle. Core 912/Computer Use 0.0.14 добавляют узкий ввод полного текста, Save As и проверку файла; физическая приёмка ожидается.",
-        "en": "Issue #176: Core 892 rejected a snapshot after activation without a new window list and terminated on request 8. Core 893 distinguishes freshness from scope, credits distinct desktop evidence, and requires text dispatch and a subsequent snapshot of that window. Live retest pending. Core 894 did not reproduce premature termination; #177 showed the delivery reviewer lacked the image. Core 895 passes bounded visual evidence; live replay required. Core 911: input dispatched, repeated stale refusals, file absent; exact required_mutation_idle confirmed. Core 912/Computer Use 0.0.14 add a scoped full-text entry, Save As and file verification; device replay pending."
+        "ru": "Issue #176: Core 892 отказал снимку после активации без нового списка окон и завершил задачу на 8-м запросе. Core 893 разделяет свежесть и область доступа, засчитывает уникальные подтверждённые действия и требует ввода и последующего снимка того же окна. Повторный живой тест не выполнен. Core 894: преждевременная остановка не воспроизвелась; #177 выявил отсутствие кадра у финальной проверки. Core 895 передаёт ограниченное визуальное доказательство, повтор требуется. Core 911: ввод отправлен, повторные stale-отказы, файл отсутствует; точно установлен required_mutation_idle. Core 912/Computer Use 0.0.14 добавляют узкий ввод полного текста, Save As и проверку файла; физическая приёмка ожидается. Core 912: пропущен исходный список окон, файл не создан; Core 913 требует его до запуска, исправляет повтор после отказа до отправки. Приёмка не завершена.",
+        "en": "Issue #176: Core 892 rejected a snapshot after activation without a new window list and terminated on request 8. Core 893 distinguishes freshness from scope, credits distinct desktop evidence, and requires text dispatch and a subsequent snapshot of that window. Live retest pending. Core 894 did not reproduce premature termination; #177 showed the delivery reviewer lacked the image. Core 895 passes bounded visual evidence; live replay required. Core 911: input dispatched, repeated stale refusals, file absent; exact required_mutation_idle confirmed. Core 912/Computer Use 0.0.14 add a scoped full-text entry, Save As and file verification; device replay pending. Core 912: missing pre-launch baseline, no file; Core 913 requires it before launch and permits a corrected attempt after pre-dispatch refusal. Acceptance pending."
       },
-      "source": "docs/audit-windows-qwen35b-desktop-911-2026-12-24.md",
+      "source": "docs/audit-windows-qwen35b-desktop-912-2026-12-24.md",
       "history": [
         {
           "date": "2026-12-23",
