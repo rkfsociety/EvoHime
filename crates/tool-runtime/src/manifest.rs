@@ -494,6 +494,20 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"server_id":string("Optional configured server id"),"max_tools":integer()}),
             &[],
         ),
+        "browser_session" => object(
+            serde_json::json!({
+                "operation":{"type":"string","enum":["create","status","navigate","snapshot","click","fill","select","scroll","back","forward","reload","close"]},
+                "session_id":string("Session identity returned by create/status"),
+                "expected_revision":integer(),
+                "page_ref":string("Fresh page token returned by snapshot"),
+                "element_ref":string("Visible element reference from that snapshot"),
+                "url":string("Public HTTP(S) URL for navigate"),
+                "text":string("Plain text for fill; never credentials"),
+                "value":string("Existing option value for select"),
+                "delta":integer()
+            }),
+            &["operation"],
+        ),
         "browser_open_page" | "web_fetch" => object(
             serde_json::json!({"url":string("URL resolved by policy"),"max_chars":integer(),"timeout_ms":integer()}),
             &["url"],

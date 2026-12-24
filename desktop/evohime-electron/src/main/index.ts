@@ -232,6 +232,12 @@ if (process.argv.includes('--evohime-browser-backend')) {
     })
     client.on('core-event', (event) => {
       lastCoreEventAtMs = Date.now()
+      if (event.eventType === 'agentic_browser_session.result') {
+        // Live browser previews are a transient projection, not diagnostics
+        // or conversation history. Never retain their image bytes.
+        broadcast({ kind: 'core-event', event })
+        return
+      }
       activeCoreTaskIds.observe(event)
       recentCoreEvents.unshift(event)
       if (recentCoreEvents.length > 2_000) recentCoreEvents.length = 2_000

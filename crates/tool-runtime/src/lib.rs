@@ -99,6 +99,8 @@ pub use tools::analysis;
 pub use tools::archive;
 /// Built-in browser tool adapter.
 pub use tools::browser;
+/// Typed Core-owned browser session tool contract.
+pub use tools::browser_session;
 /// Built-in Cargo tool adapter.
 pub use tools::cargo;
 /// Built-in filesystem tool adapter.

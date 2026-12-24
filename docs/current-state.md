@@ -2179,3 +2179,14 @@ Core сохраняет права, защищённые эффекты и SQLit
 библиотек сохраняется. Замеры приведены в release-evidence.
 
 Core 915 и Model Router 0.0.21 опубликованы из 28a33d4ee9a647f36b9ec5886e5da0470c677bf1; скачанные артефакты и compatibility 0.0.1209 проверены по размеру и SHA-256. В Core прошли 1277 unit-тестов, у Model Router — 33 unit и 4 doctest. Холодная релизная сборка Core 15:24 после изменения источников зависимости; ускорение не доказано.
+
+### Встроенный браузер / managed browser (24.12.2026, кандидат)
+
+Подключён существующий браузерный backend к общему scoped gateway Core и
+панели текущего чата. Разрешены только типизированные операции с актуальной
+revision и snapshot refs, права BrowserAccess сохраняются. Встроенный снимок
+JPEG доступен только в UI; диагностические записи не содержат снимков или
+текста веб-страниц. Рабочий стол не используется. Изолированный браузер
+ограничен публичными IPv4 HTTP(S); загрузки, пароли и произвольный CDP
+запрещены. / One shared Core session owner; Windows CI and runtime acceptance
+remain pending, no claim of release or device validation.

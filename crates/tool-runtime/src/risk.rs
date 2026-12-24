@@ -64,6 +64,10 @@ pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
         | "git_fetch"
         | "browser_session_navigate" => ToolRiskLevel::Low,
         "mcp_discover" => ToolRiskLevel::Low,
+        "browser_session" => match input["operation"].as_str() {
+            Some("status" | "snapshot" | "create" | "navigate") => ToolRiskLevel::Low,
+            _ => ToolRiskLevel::Medium,
+        },
 
         "write"
         | "edit"

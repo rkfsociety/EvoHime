@@ -238,26 +238,6 @@ struct HumanWorkItemCommandPayload {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct AgenticBrowserSessionPayload {
-    #[serde(default)]
-    conversation_id: Option<String>,
-    #[serde(default)]
-    run_id: Option<String>,
-    #[serde(default)]
-    policy_hash: Option<String>,
-    #[serde(default)]
-    session_id: Option<String>,
-    #[serde(default)]
-    expected_revision: Option<u64>,
-    #[serde(default)]
-    page_ref: Option<String>,
-    #[serde(default)]
-    element_ref: Option<String>,
-    #[serde(default)]
-    artifact_ref: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
 struct ExecutionBackendPayload {
     #[serde(default)]
     id: String,
@@ -711,10 +691,6 @@ pub struct IpcBridge {
     role_profiles: Arc<tokio::sync::Mutex<crate::agent_role_profiles::AgentRoleProfilesRegistry>>,
     team_sop: Arc<tokio::sync::Mutex<crate::team_sop_protocols::TeamSopRegistry>>,
     human_work_items: Arc<tokio::sync::Mutex<crate::human_work_items::HumanWorkItemsRegistry>>,
-    /// One packaged backend per session. The child is supervised by Core's
-    /// parent Job Object and is never exposed to renderer/model code.
-    browser_backends:
-        Arc<tokio::sync::Mutex<HashMap<String, crate::browser_backend::BrowserBackendProcess>>>,
     /// Bounded owner for detached IPC workflows and long-running operations.
     background_tasks: Arc<crate::bounded_tasks::BoundedTaskGroup>,
     /// External Hive observation daemon proxy attached by the process bootstrap.

@@ -133,6 +133,7 @@ impl EventJournal {
             settings_database,
             database_path: Arc::new(path),
             database_pool,
+            browser_sessions: Arc::new(Mutex::new(Default::default())),
             workspace_index_bootstrap: Arc::new(Mutex::new(())),
             writer: Arc::new(sender),
             #[cfg(test)]

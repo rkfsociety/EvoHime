@@ -1253,6 +1253,12 @@ impl OffloadSink for MessageOffload<'_, '_> {
         let Some(content) = self.contents.get(&item.id).copied() else {
             return Err(format!("content for {} is not available", item.id));
         };
+        if content.starts_with(crate::browser_session_runtime::EPHEMERAL_OBSERVATION_PREFIX) {
+            return Err(
+                "ephemeral browser observation cannot be persisted; request a fresh snapshot"
+                    .into(),
+            );
+        }
         self.inner
             .offload_text(item.kind.as_str(), content, item.privacy)
     }

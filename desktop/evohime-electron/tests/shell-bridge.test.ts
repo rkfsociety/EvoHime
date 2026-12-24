@@ -1779,3 +1779,13 @@ describe('hive.getCityMap (direct daemon client, plan 199.3)', () => {
     expect(result).toEqual({ ok: true, value: { available: false, snapshot: null } })
   })
 })
+
+describe('typed browser bridge', () => {
+  it('preserves trusted owner and zero revision', async () => {
+    const common = { requestId: 'browser-1', ownerScope: 'chat-1', idempotencyKey: 'key-1' }
+    expect(await invoke('agenticBrowserSession.status', common)).toMatchObject({ ok: true })
+    expect(sent.at(-1)).toMatchObject({ agenticBrowserSession: { ownerScope: 'chat-1', operation: 'status', expectedRevision: 0 } })
+    expect(await invoke('agenticBrowserSession.takeControl', { ...common, sessionId: 'session-1', expectedRevision: 0 })).toMatchObject({ ok: true })
+    expect(sent.at(-1)).toMatchObject({ agenticBrowserSession: { ownerScope: 'chat-1', operation: 'take_control', expectedRevision: 0 } })
+  })
+})

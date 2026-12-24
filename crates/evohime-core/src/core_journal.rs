@@ -14,6 +14,7 @@ pub struct EventJournal {
         Arc<Mutex<evohime_local_storage::settings_database::SettingsDatabase>>,
     pub(crate) database_path: Arc<std::path::PathBuf>,
     pub(crate) database_pool: Arc<PreparedDatabasePool>,
+    pub(crate) browser_sessions: Arc<Mutex<crate::browser_session_runtime::BrowserSessions>>,
     pub(crate) workspace_index_bootstrap: Arc<tokio::sync::Mutex<()>>,
     pub(crate) writer: Arc<std::sync::mpsc::SyncSender<JournalWrite>>,
     #[cfg(test)]

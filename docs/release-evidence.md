@@ -3905,3 +3905,39 @@ actual version 0.0.1209, 19508 bytes,
 `0a9b49ed87340d9a22097f1dfa61ea87e92733110dc2a5b6553ba878f80c94d6`,
 exact generated_from, Core 915 and Model Router 0.0.21 entries matched
 their downloaded manifests. Computer Use 0.0.15 unchanged.
+
+### 2026-12-24 — managed browser candidate (plan 55)
+
+Static source audit found the existing backend was unreachable from the
+agent, IPC revisions were not enforced, and page-controlled DOM attributes
+could spoof refs. The candidate adds the single typed Windows Core gateway,
+shared scope/lease/revisions, isolated refs, bounded redacted preview and
+authenticated pinned-public-IPv4 proxy. Regression cases cover scope,
+revision, refs, backend IDs and injected fields, private URL/IP policy,
+renderer projection and shell bridge. CI (Rust and Electron) must execute
+them; **no local build or execution tests** under AGENTS.md.
+
+Windows acceptance still required: two chats with separate live browsers,
+user takeover blocks agent effects, return invalidates old refs, public page
+navigate/snapshot/click/fill/select, same-origin and cross-site navigation,
+private/loopback/redirect refusals, proxy failure with no direct fallback,
+close/cancel/worker failure, and preview isolation. A real external form
+submission requires the existing permission boundary; use a controlled
+public test page, no credentials. Runtime and network claims are not yet
+verified on a released Windows package.
+
+
+### 2026-12-24 — visible native Windows control indicator
+
+Computer Use 0.0.16, exact source `91d1a1a6dc6cdba1ca14cdf5daa0e3310d8f6e81`.
+[51602384480](https://github.com/rkfsociety/EvoHime/actions/runs/51602384480):
+21 unit tests, 4 doctests, lint and release passed; all four indicator
+regressions passed. Published exe 826368 bytes, SHA-256
+`240de2cecad8f41d3495b4e846d58c885a0fa8f4ba2e94b50a3d270224e82357`;
+manifest 736 bytes,
+`7212887b8a0281ed752f70fb170cb341583a645372d51b93c5882a44fa1eba28`.
+Actual compatibility 0.0.1210 (19412 bytes, SHA-256
+`4b856644c078e6102c9f9dc03c381366b649361f530b4471a5cb0c6ff199d775`)
+from exact source includes this exe hash and unchanged Core 915 and
+Model Router 0.0.21. Files downloaded and verified, no device acceptance
+yet. Live visibility, focus and pointer pass-through remain to test.

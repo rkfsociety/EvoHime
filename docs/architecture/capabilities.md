@@ -191,22 +191,35 @@ revision; takeover и возврат control увеличивают revision и 
 инвалидируют старые refs. Durable SQLite schema v54 хранит только lifecycle
 metadata, без DOM, cookies, credentials, CDP endpoint или host paths.
 
-Authenticated IPC additive command 204/event 53 возвращает только bounded
-metadata projection. Raw `EVOHIME_BROWSER_CDP_URL`, CSS selector и прямой
-workspace screenshot path не являются production contract; legacy path получает
-typed `legacy_disabled`, отсутствие packaged backend — `unavailable`. Browser
-network policy обязана проверять каждый redirect и фактический resolved IP,
-включая DNS rebinding, а default profile — `ephemeral_clean`.
+Authenticated IPC command 204/event 53 and the single typed
+`browser_session` Core gateway share one conversation-scoped owner, revision,
+exclusive Agent/Human control and serialized effect worker. The model's
+scope comes from its trusted task binding (including ordinary chats); no model
+argument can select another chat. The existing permission/approval policy
+still applies. Fresh snapshot refs are opaque, isolated-world handles;
+navigation or control transfer invalidates them. Legacy raw CDP tools remain
+retired.
 
-Native manifest содержит `browser_backend = EvoHime.exe`. Supervisor передаёт
-Core путь к этому executable, Core запускает его в родительском Job Object и
-обменивается bounded typed JSON через stdio. Electron backend использует
-ephemeral partition, sandboxed BrowserWindow и блокирует каждый HTTP(S)-запрос
-по hostname/resolved IP; arbitrary CDP endpoint не поддерживается. При
-отсутствии packaged executable capability возвращает typed `unavailable`.
-Snapshot, screenshot и download возвращаются как bounded metadata/ArtifactStore
-objects; upload читает только разрешённый artifact locator. UI получает только
-session/revision/control/error/artifact metadata.
+Native manifest contains `browser_backend = EvoHime.exe`; Core starts it via
+the existing supervisor path. The ephemeral sandboxed hidden BrowserWindow
+has an authenticated loopback-only proxy which resolves and pins public IPv4
+destinations, rejects private/local addresses and nonstandard ports, and
+disables direct QUIC/non-proxied WebRTC UDP. Popups, downloads, site
+authentication, privileged schemes and browser permissions are denied.
+This intentionally does not support IPv6-only sites, arbitrary CDP, uploads,
+password/file fields or native input; websites requiring trusted gestures
+may reject DOM interactions. No guarantee of unrestricted site compatibility.
+The same IPC panel offers bounded JPEG preview and exclusive takeover.
+Preview and raw observations are not recorded in diagnostic events; session
+metadata survives, but the live browser is ephemeral and cannot be restored
+after worker death. Missing backend fails closed.
+
+RU: Ева управляет отдельной вкладкой внутри приложения, не курсором рабочего
+стола: открыть сайт, прочитать снимок, нажать по свежей ссылке/кнопке,
+заполнить разрешённое поле, выбрать значение и перейти по истории. Панель
+показывает фактический снимок текущего чата и владельца управления. После
+смерти процесса вкладку надо открыть заново. Не все сайты совместимы;
+приёмка на Windows и CI для этого изменения ещё необходимы.
 
 ## Voice pipeline и ambient audio
 

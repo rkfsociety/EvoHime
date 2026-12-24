@@ -3069,7 +3069,81 @@ impl ToolAgent {
         } else {
             &prompt
         };
-        let desktop = adaptive_tool_catalog::desktop_tools(&prompt);
+        let browser_owner = if cfg!(windows)
+            && agent_depth == 0
+            && !hive_world
+            && std::env::var_os("EVOHIME_BROWSER_BACKEND_EXE").is_some()
+        {
+            if let Some(journal) = &self.journal {
+                let database = journal.database().lock().await;
+                evohime_local_storage::domains::audit::task_binding(
+                    database.connection(),
+                    &context.task_id.to_string(),
+                )
+                .ok()
+                .flatten()
+                .map(|(owner, _, _)| owner)
+                .filter(|owner| conversation_id.as_ref().is_none_or(|id| id == owner))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let browser_available = browser_owner.is_some();
+        let browser_already_open =
+            if let (Some(journal), Some(owner)) = (&self.journal, &browser_owner) {
+                journal
+                    .browser_sessions
+                    .lock()
+                    .await
+                    .has_live_session(owner)
+            } else {
+                false
+            };
+        let browser_prompt = prompt.to_lowercase();
+        let browser_requested = browser_already_open
+            || [
+                "browser",
+                "браузер",
+                "вкладк",
+                "web-страниц",
+                "веб-страниц",
+                "сайт",
+                "https://",
+                "http://",
+            ]
+            .iter()
+            .any(|phrase| browser_prompt.contains(phrase));
+        let isolated_browser_requested = browser_requested
+            && ![
+                "chrome",
+                "firefox",
+                "edge",
+                "хром",
+                "рабочем столе",
+                "рабочий стол",
+                "desktop",
+                "на компьютере",
+            ]
+            .iter()
+            .any(|phrase| browser_prompt.contains(phrase))
+            || [
+                "встроенн",
+                "браузер евы",
+                "своём браузере",
+                "своем браузере",
+                "embedded browser",
+                "own browser",
+            ]
+            .iter()
+            .any(|phrase| browser_prompt.contains(phrase))
+                && browser_requested;
+        let desktop = if isolated_browser_requested {
+            &[][..]
+        } else {
+            adaptive_tool_catalog::desktop_tools(&prompt)
+        };
         let source_report = SourceReportRequirements::from_request(assignment);
         let mut delivery_requirements = DeliveryRequirements::from_prompt(assignment);
         let standalone_text_visual = !desktop.is_empty()
@@ -3110,6 +3184,25 @@ impl ToolAgent {
             .then(|| crate::window_snapshot::exact_new_document_text(assignment))
             .flatten()
             .map(str::to_owned);
+        if standalone_chat
+            && isolated_browser_requested
+            && ![
+                "сохрани файл",
+                "создай файл",
+                "изменить файл",
+                "commit",
+                "push",
+                "репозитор",
+                "cargo ",
+                "npm ",
+            ]
+            .iter()
+            .any(|phrase| browser_prompt.contains(phrase))
+        {
+            // Pure browser delivery is verified on the page, not via a source
+            // tree survey, build, edit or git commit.
+            delivery_requirements = DeliveryRequirements::default();
+        }
         if standalone_text_visual {
             // The requested deliverable is a window input plus an image, not
             // a file mutation or a cargo/npm test triggered by the word "тест".
@@ -3136,6 +3229,14 @@ impl ToolAgent {
             reconcile_delivery_requirements(&mut delivery_requirements, mutation_intent);
         let mut authorized_manifests = Vec::new();
         for (name, decision) in &preflight {
+            if *name == evohime_tool_runtime::browser_session::NAME && !browser_available {
+                continue;
+            }
+            if isolated_browser_requested
+                && (name.starts_with("app_") || *name == "local_observation")
+            {
+                continue;
+            }
             // The explicit unsaved literal test forbids filesystem and shell
             // actions. Keep the existing desktop permissions, not unrelated
             // developer tools and read-only recovery delegates.
@@ -3152,7 +3253,10 @@ impl ToolAgent {
                 && name.starts_with(evohime_tool_runtime::self_development::TOOL_PREFIX);
             if tool_preflight_can_be_offered(
                 decision,
-                mutation_intent || self_development_tool_is_requested || stabilized_tool_catalog,
+                mutation_intent
+                    || self_development_tool_is_requested
+                    || stabilized_tool_catalog
+                    || (*name == evohime_tool_runtime::browser_session::NAME && browser_requested),
             ) {
                 if let Some(manifest) = self.tools.manifest_for(name) {
                     authorized_manifests.push(manifest);
@@ -3251,6 +3355,9 @@ impl ToolAgent {
         );
         if task_intent.intent == "image_generation" {
             required_ids.push(evohime_tool_runtime::image_generation::NAME);
+        }
+        if browser_available && browser_requested {
+            required_ids.push(evohime_tool_runtime::browser_session::NAME);
         }
         required_ids.extend_from_slice(desktop);
         let observation_prompt = prompt.to_lowercase();
@@ -4292,6 +4399,8 @@ impl ToolAgent {
         let mut desktop_epoch = 0_u32;
         let mut desktop_windows = Vec::<String>::new();
         let mut desktop_unknown = false;
+        let mut browser_pending_verification = false;
+        let mut browser_unknown_effect = false;
         let mut desktop_listed = false;
         let mut desktop_followup = false;
         let mut desktop_text_visual_receipt = crate::window_snapshot::TextVisualReceipt::default();
@@ -5309,6 +5418,13 @@ impl ToolAgent {
                     missing
                         .push("независимо проверить новый файл после сохранения через интерфейс");
                 }
+                if browser_pending_verification {
+                    missing.push(if browser_unknown_effect {
+                        "результат действия браузера неизвестен и не подтверждён"
+                    } else {
+                        "проверить результат действия браузера свежим browser_session snapshot"
+                    });
+                }
                 if push_pending {
                     missing.push("подтвердить запрошенный push последнего коммита");
                 }
@@ -5383,7 +5499,13 @@ impl ToolAgent {
                             }),
                         );
                     } else {
-                        let next_step = if desktop_gui_only {
+                        let next_step = if browser_pending_verification {
+                            if browser_unknown_effect {
+                                "Не повторяй действие с неизвестным результатом. Сообщи пользователю о неопределённости; не заявляй успех."
+                            } else {
+                                "Вызови browser_session status, затем snapshot этой сессии с текущей revision. Проверь наблюдаемый эффект; не повторяй уже отправленное действие."
+                            }
+                        } else if desktop_gui_only {
                             "Продолжай только с последнего подтверждённого этапа интерфейса. Не повторяй отправленный ввод или подтверждение диалога, не используй прямую запись. Только verify_document_file подтверждает новый файл."
                         } else if let Some(phase) = hive_push_recovery {
                             hive_recovery_guidance(phase)
@@ -6221,6 +6343,8 @@ impl ToolAgent {
                 // conversation journal.
                 let trace_arguments = if guardrail_blocked {
                     "<sensitive_data_blocked>".to_string()
+                } else if call.name == evohime_tool_runtime::browser_session::NAME {
+                    bounded_tool_arguments(&crate::browser_session_runtime::trace_arguments(&input))
                 } else {
                     bounded_tool_arguments(&input)
                 };
@@ -6229,7 +6353,7 @@ impl ToolAgent {
                         .send(CoreEvent::ToolStarted {
                             task_id: task_id.clone(),
                             tool_name: call.name.clone(),
-                            arguments: trace_arguments,
+                            arguments: trace_arguments.clone(),
                         })
                         .await;
                     write_model_trace(
@@ -6237,7 +6361,11 @@ impl ToolAgent {
                         serde_json::json!({
                             "task_id": task_id,
                             "tool_name": call.name,
-                            "arguments": call.arguments
+                            "arguments": if call.name == evohime_tool_runtime::browser_session::NAME {
+                                trace_arguments
+                            } else {
+                                call.arguments.clone()
+                            }
                         }),
                     );
                 }
@@ -7835,11 +7963,38 @@ impl ToolAgent {
                         read_coverage.cache_read(&path, &revision, offset, limit, &outcome);
                     }
                 }
+                let transient_browser = call.name == evohime_tool_runtime::browser_session::NAME;
+                if transient_browser {
+                    if outcome.ok && outcome.structured["operation"] == "snapshot" {
+                        if !browser_unknown_effect {
+                            browser_pending_verification = false;
+                        }
+                        round_productive = true;
+                    } else if outcome.ok
+                        && outcome.structured["projection_json"]["operation"]["dispatched"] == true
+                    {
+                        browser_pending_verification = true;
+                        round_productive = true;
+                    } else if !outcome.ok
+                        && (outcome.output.contains("unknown_outcome")
+                            || outcome.output.contains("browser_cancelled"))
+                    {
+                        browser_pending_verification = true;
+                        browser_unknown_effect = true;
+                    }
+                }
+
+                let journal_output = if transient_browser {
+                    crate::browser_session_runtime::trace_result(&outcome.structured, outcome.ok)
+                        .to_string()
+                } else {
+                    guarded_output.clone()
+                };
                 let _ = events
                     .send(CoreEvent::ToolOutput {
                         task_id: task_id.clone(),
                         tool_name: call.name.clone(),
-                        output: bounded_tool_output(&guarded_output, MAX_TRACE_TOOL_OUTPUT_BYTES),
+                        output: bounded_tool_output(&journal_output, MAX_TRACE_TOOL_OUTPUT_BYTES),
                     })
                     .await;
                 let path_metadata = (!outcome.ok)
@@ -7971,7 +8126,7 @@ impl ToolAgent {
                     serde_json::json!({
                         "task_id": task_id,
                         "tool_name": call.name,
-                        "output": guarded_output.clone()
+                        "output": journal_output
                     }),
                 );
                 write_observability_hook(
@@ -8493,8 +8648,10 @@ impl ToolAgent {
                 );
                 let (mut wrapped_output, envelope) =
                     evohime_context_budget::scratchpad::wrap_external_output(&model_output);
-                let evidence_ref = self
-                    .record_tool_finding(
+                let evidence_ref = if transient_browser {
+                    None
+                } else {
+                    self.record_tool_finding(
                         &task_id,
                         &context_session_id,
                         &call.name,
@@ -8502,7 +8659,14 @@ impl ToolAgent {
                         outcome.ok,
                         &envelope,
                     )
-                    .await;
+                    .await
+                };
+                if transient_browser {
+                    wrapped_output.insert_str(
+                        0,
+                        crate::browser_session_runtime::EPHEMERAL_OBSERVATION_PREFIX,
+                    );
+                }
                 append_tool_evidence_reference(&mut wrapped_output, evidence_ref.as_deref());
                 if envelope.injection_suspected {
                     write_model_trace(
@@ -8513,6 +8677,17 @@ impl ToolAgent {
                             "markers": envelope.markers
                         }),
                     );
+                }
+                if transient_browser {
+                    let prefix = crate::browser_session_runtime::EPHEMERAL_OBSERVATION_PREFIX;
+                    for previous in messages
+                        .iter_mut()
+                        .filter(|message| message.content.starts_with(prefix))
+                        .rev()
+                        .skip(1)
+                    {
+                        previous.content = format!("{prefix}Previous browser observation expired; obtain a fresh snapshot if needed.");
+                    }
                 }
                 messages.push(ChatMessage::tool_observation(call.id, wrapped_output));
                 let push_history_diverged = hive_push_history_diverged(

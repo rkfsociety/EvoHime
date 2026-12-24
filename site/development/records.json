@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "managed-browser-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Ева управляет встроенным браузером",
+        "en": "Eva controls the built-in browser"
+      },
+      "summary": {
+        "ru": "Единая сессия Core для агента и панели текущего чата, типизированные операции с проверкой прав BrowserAccess, revision, refs; изолированный backend публичного IPv4 и ограниченный предпросмотр без перехвата рабочего стола. Старые CDP-инструменты остаются отключены. CI и живой тест ожидаются.",
+        "en": "Single Core-owned session for the agent and current chat panel, typed operations with BrowserAccess, revision and refs; isolated public IPv4 backend and bounded preview without desktop takeover. Legacy CDP tools remain retired. CI and live validation pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/capabilities.md"
+    },
+    {
       "id": "windows-control-indicator-2026-12-24",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Visible PC control indicator"
       },
       "summary": {
-        "ru": "Фиолетовая рамка и подпись только при разрешённой нативной операции на целевом мониторе, без захвата мыши, фокуса или глобальных хуков. Чтение не включает рамку; повторная проверка цели и очистка после операции. Ожидаются CI и проверка на реальном Windows.",
-        "en": "Purple frame and label only during an authorized native operation on the target monitor, without mouse capture, focus or global hooks. Reads do not show it; target revalidation and action-scoped cleanup. CI and real Windows validation pending."
+        "ru": "Фиолетовая рамка и подпись только при разрешённой нативной операции на целевом мониторе, без захвата мыши, фокуса или глобальных хуков. Чтение не включает рамку; повторная проверка цели и очистка после операции. Computer Use 0.0.16 опубликован: 21 unit + 4 doctest, lint и релиз зелёные; фактические бинарник и compatibility 1210 проверены. Живая проверка на Windows ожидается.",
+        "en": "Purple frame and label only during an authorized native operation on the target monitor, without mouse capture, focus or global hooks. Reads do not show it; target revalidation and action-scoped cleanup. Computer Use 0.0.16 published: 21 unit + 4 doctests, lint and release green; actual binary and compatibility 1210 verified. Real Windows acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/187-4-core-windows-native-computer-use.md"
     },

@@ -48,7 +48,7 @@ Focused Windows UIA/E2E proves exact target, focus preservation, explicit foregr
 Подготовка окна подтверждена; реальное искажение введённого содержимого подтверждено скриншотом. Core 914 / Computer Use 0.0.15 замедляют отправку Unicode и проверяют префиксы без повторного ввода, уточняют имя файла. [Разбор](../audit-windows-qwen35b-desktop-913-2026-12-24.md). Приёмка остаётся открытой.
 
 
-### Индикатор активного управления (24.12.2026, ожидает CI и живую проверку)
+### Индикатор активного управления (24.12.2026, CI модуля пройден; живая проверка ожидается)
 
 Нативный Computer Use показывает тонкую фиолетовую рамку с подписью
 «Ева управляет ПК · Eva controls PC» на мониторе проверенного окна перед
@@ -65,3 +65,5 @@ Focused Windows UIA/E2E proves exact target, focus preservation, explicit foregr
 исчезновение после отказа/остановки, и корректность на разных DPI.
 
 Границы Win32 проверены по [WindowFromPoint](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-windowfrompoint) и [Layered Windows](https://learn.microsoft.com/windows/win32/desktop/winmsg/window-features): отключённые окна не являются целью hit-test, а layered/transparent окна пропускают мышь. Это документированный контракт API, не замена живой проверке.
+
+Публикация Computer Use 0.0.16 из 91d1a1a6dc6cdba1ca14cdf5daa0e3310d8f6e81: [51602384480](https://github.com/rkfsociety/EvoHime/actions/runs/51602384480), 21 unit + 4 doctest, lint и релиз успешно; все четыре новых теста индикатора прошли. Скачанный бинарник и манифест совместимости 1210 проверены, живая видимость и ввод ещё не подтверждены.

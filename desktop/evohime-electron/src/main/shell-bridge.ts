@@ -3371,6 +3371,7 @@ function dispatch(
       return accepted(client.send({ humanWorkItems: { schemaVersion: 1, requestId, ownerScope, operation, payload: Buffer.from(JSON.stringify(json), 'utf8'), expectedRevision, idempotencyKey } }))
     }
 
+    case 'agenticBrowserSession.status':
     case 'agenticBrowserSession.create':
     case 'agenticBrowserSession.navigate':
     case 'agenticBrowserSession.snapshot':
@@ -3397,11 +3398,11 @@ function dispatch(
       for (const [key, target] of [['conversationId','conversation_id'],['runId','run_id'],['policyHash','policy_hash'],['sessionId','session_id'],['pageRef','page_ref'],['elementRef','element_ref'],['url','url'],['text','text'],['value','value'],['key','key'],['delta','delta'],['timeoutMs','timeout_ms'],['artifactRef','artifact_ref']] as const) {
         if (value[key] !== undefined) json[target] = value[key]
       }
-      if (operation !== 'create' && !asBoundedString(value['sessionId'])) return failure('invalid-payload', 'Не указана browser session id.')
+      if (operation !== 'create' && operation !== 'status' && !asBoundedString(value['sessionId'])) return failure('invalid-payload', 'Не указана browser session id.')
       if (operation === 'navigate' && !asBoundedString(value['url'])) return failure('invalid-payload', 'Не указан URL навигации.')
       if ((operation === 'click' || operation === 'fill' || operation === 'select' || operation === 'press' || operation === 'download' || operation === 'upload') && (!asBoundedString(value['pageRef']) || !asBoundedString(value['elementRef']))) return failure('invalid-payload', 'Нужны pageRef и elementRef; CSS selector запрещён.')
       if (operation === 'upload' && !asBoundedString(value['artifactRef'])) return failure('invalid-payload', 'Upload требует разрешённый artifactRef.')
-      const expectedRevision = operation === 'create' ? 0 : asBoundedNumber(value['expectedRevision'], Number.MAX_SAFE_INTEGER)
+      const expectedRevision = operation === 'create' || operation === 'status' ? 0 : asNonNegativeInteger(value['expectedRevision'])
       if (expectedRevision === null) return failure('invalid-payload', 'Некорректная page revision.')
       const correlationId = value['correlationId'] === undefined ? requestId : asBoundedString(value['correlationId'])
       if (correlationId === null) return failure('invalid-payload', 'Некорректный correlation id.')

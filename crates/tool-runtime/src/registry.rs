@@ -193,6 +193,7 @@ const CORE_GATEWAY_TOOLS: &[&str] = &[
     tools::goal::NAME,
     tools::image_generation::NAME,
     tools::local_observation::NAME,
+    tools::browser_session::NAME,
     tools::workflow::CATALOG_NAME,
     tools::workflow::START_NAME,
     tools::workflow::STATUS_NAME,
@@ -259,7 +260,10 @@ fn builtin_capability_class(name: &str) -> &'static str {
         "skill"
     } else if matches!(
         name,
-        tools::http::NAME | tools::browser::OPEN_NAME | tools::browser::EXTRACT_NAME
+        tools::http::NAME
+            | tools::browser::OPEN_NAME
+            | tools::browser::EXTRACT_NAME
+            | tools::browser_session::NAME
     ) {
         "network"
     } else if matches!(name, tools::mcp::NAME | tools::mcp::DISCOVER_NAME) {
@@ -316,6 +320,7 @@ fn builtin_side_effect(name: &str) -> crate::SideEffectClass {
             | "app_snapshot"
             | tools::browser::OPEN_NAME
             | tools::browser::EXTRACT_NAME
+            | tools::browser_session::NAME
             | tools::mcp::NAME
             | tools::git::FETCH_NAME
             | tools::image_generation::NAME
@@ -385,6 +390,7 @@ fn builtin_retry_class(name: &str) -> &'static str {
                 tools::http::NAME
                     | tools::browser::OPEN_NAME
                     | tools::browser::EXTRACT_NAME
+                    | tools::browser_session::NAME
                     | tools::analysis::NAME
                     | tools::agent::NAME
             ) {
@@ -409,6 +415,7 @@ fn builtin_network_access(name: &str) -> crate::NetworkAccess {
         tools::http::NAME
             | tools::browser::OPEN_NAME
             | tools::browser::EXTRACT_NAME
+            | tools::browser_session::NAME
             | tools::git::FETCH_NAME
     ) {
         crate::NetworkAccess::PolicyAllowlist
@@ -458,6 +465,8 @@ fn builtin_platform_backend(name: &str) -> crate::PlatformBackend {
         crate::PlatformBackend::ArchiveInProcess
     } else if name.starts_with("app_") {
         crate::PlatformBackend::WindowsAppCatalog
+    } else if name == tools::browser_session::NAME {
+        crate::PlatformBackend::CoreAgentRuntime
     } else if matches!(
         name,
         tools::http::NAME | tools::browser::OPEN_NAME | tools::browser::EXTRACT_NAME
@@ -498,7 +507,7 @@ fn builtin_platform_backend(name: &str) -> crate::PlatformBackend {
 
 /// Returns the declared product support for each host platform.
 fn builtin_platforms(name: &str) -> Vec<crate::PlatformDeclaration> {
-    let linux = if name.starts_with("app_") {
+    let linux = if name.starts_with("app_") || name == tools::browser_session::NAME {
         crate::PlatformSupport::Unsupported
     } else if name.starts_with(tools::self_development::TOOL_PREFIX) {
         crate::PlatformSupport::Unverified
@@ -543,7 +552,7 @@ fn builtin_external_dependencies(name: &str) -> Vec<crate::ExternalDependency> {
 
 /// Returns whether the tool remains usable without a desktop session.
 fn builtin_headless_support(name: &str) -> crate::HeadlessSupport {
-    if is_retired_tool(name) || name.starts_with("app_") {
+    if is_retired_tool(name) || name.starts_with("app_") || name == tools::browser_session::NAME {
         crate::HeadlessSupport::Unsupported
     } else if name.starts_with(tools::self_development::TOOL_PREFIX) {
         crate::HeadlessSupport::Limited
@@ -585,6 +594,7 @@ fn builtin_output_size_limit(name: &str) -> u64 {
             tools::http::NAME
                 | tools::browser::OPEN_NAME
                 | tools::browser::EXTRACT_NAME
+                | tools::browser_session::NAME
                 | tools::mcp::NAME
                 | "eva_workspace_git_status"
                 | "eva_workspace_git_diff"
@@ -743,7 +753,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 107;
+pub const BUILTIN_TOOL_COUNT: usize = 108;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -1438,6 +1448,12 @@ impl ToolRegistry {
             timeout: tools::image_generation::TIMEOUT,
         });
         registry.register(ToolDefinition {
+            name: tools::browser_session::NAME,
+            description: tools::browser_session::DESCRIPTION,
+            permissions: tools::browser_session::PERMISSIONS,
+            timeout: tools::browser_session::TIMEOUT,
+        });
+        registry.register(ToolDefinition {
             name: tools::local_observation::NAME,
             description: tools::local_observation::DESCRIPTION,
             permissions: tools::local_observation::PERMISSIONS,
@@ -1694,6 +1710,12 @@ impl ToolRegistry {
             }
             self.validate_declared_input(name, input)?;
         }
+        if name == tools::browser_session::NAME {
+            if ctx.agent_depth != 0 || dry_run_requested(input) {
+                return Ok(ToolPreflightDecision::Denied(Permission::BrowserAccess));
+            }
+            self.validate_declared_input(name, input)?;
+        }
         if name == tools::patch::NAME {
             tools::patch::validate_input(input)?;
         }
@@ -1893,6 +1915,7 @@ impl ToolRegistry {
             }
             tools::image_generation::NAME => tools::image_generation::execute(ctx, input).await,
             tools::local_observation::NAME => tools::local_observation::execute(ctx, input).await,
+            tools::browser_session::NAME => tools::browser_session::execute(ctx, input).await,
             tools::workflow::CATALOG_NAME
             | tools::workflow::START_NAME
             | tools::workflow::STATUS_NAME
@@ -2340,6 +2363,11 @@ fn canonical_policy_subject(
     input: &Value,
     command: Option<&str>,
 ) -> Result<Option<String>, ToolError> {
+    if tool_name == tools::browser_session::NAME {
+        // Keep exact destination for hard policy evaluation while the visible
+        // receipt scope and approval preview exclude query/fragment/userinfo.
+        return Ok(input["url"].as_str().map(str::to_owned));
+    }
     if let Some(command) = command {
         return Ok(Some(command.to_string()));
     }
@@ -2413,6 +2441,23 @@ fn scope_from_input(tool_name: &str, input: &Value) -> String {
     }
     if let Some(cwd) = input.get("cwd").and_then(Value::as_str) {
         return cwd.replace('\\', "/");
+    }
+    if tool_name == tools::browser_session::NAME {
+        return input["url"]
+            .as_str()
+            .and_then(|raw| {
+                let mut url = reqwest::Url::parse(raw).ok()?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                {
+                    return None;
+                }
+                url.set_query(None);
+                url.set_fragment(None);
+                Some(url.to_string())
+            })
+            .unwrap_or_else(|| "browser".into());
     }
     if let Some(url) = input.get("url").and_then(Value::as_str) {
         return url.to_string();
@@ -2551,6 +2596,19 @@ fn approval_preview(
         .or_else(|| (tool_name == tools::shell::NAME).then(|| scope.to_string()));
 
     match tool_name {
+        tools::browser_session::NAME => ApprovalPreview {
+            kind: "browser_session".into(),
+            summary: format!(
+                "Браузер Евы: {} · {}",
+                input["operation"].as_str().unwrap_or_default(),
+                scope
+            ),
+            command: None,
+            cwd: None,
+            path: None,
+            details: None,
+            truncated: false,
+        },
         "app_snapshot" => ApprovalPreview {
             kind: "app_snapshot".into(),
             summary: format!(

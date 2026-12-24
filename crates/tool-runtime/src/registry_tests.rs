@@ -2293,3 +2293,32 @@ fn desktop_actions_respect_allow_ask_deny_and_never_run_for_children() {
         }
     });
 }
+
+#[test]
+fn managed_browser_has_one_typed_permission_gated_core_route() {
+    let registry = ToolRegistry::bootstrap();
+    let manifest = registry
+        .manifest_for("browser_session")
+        .expect("managed browser");
+    assert_eq!(manifest.execution_route, crate::ExecutionRoute::CoreGateway);
+    assert_eq!(
+        manifest.required_permissions,
+        vec![Permission::BrowserAccess]
+    );
+    assert_eq!(
+        manifest.input_schema.get("additionalProperties"),
+        Some(&serde_json::Value::Bool(false))
+    );
+    assert!(manifest.input_schema["properties"]
+        .get("owner_scope")
+        .is_none());
+    assert!(manifest.input_schema["properties"]
+        .get("selector")
+        .is_none());
+    for name in crate::RETIRED_TOOL_IDS {
+        assert_eq!(
+            registry.manifest_for(name).expect("legacy").lifecycle,
+            crate::ToolLifecycleState::Retired
+        );
+    }
+}

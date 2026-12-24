@@ -3,7 +3,7 @@
 > Проект: **EvoHime** — локальный Windows AI-agent (Electron-оболочка + Rust Core + SQLite + supervisor).
 > Дата сверки: 2026-12-10. Источник истины: `crates/tool-runtime`.
 > Реестр: `ToolRegistry::bootstrap()` в `crates/tool-runtime/src/registry.rs`.
-> Встроенных инструментов: **106** (`BUILTIN_TOOL_COUNT`, `crates/tool-runtime/src/registry.rs`).
+> Встроенных инструментов: **108** (102 active + 6 retired; `BUILTIN_TOOL_COUNT`, `crates/tool-runtime/src/registry.rs`).
 >
 > Номера строк в цитатах зафиксированы на дату сверки и могут сдвигаться после правок; ориентируйтесь на имена функций и путей.
 
@@ -11,6 +11,14 @@
 обновляет соответствующий remote-tracking ref без изменения HEAD и файлов.
 Реализация находится в `crates/tool-runtime/src/tools/git.rs`. Остальная часть
 справочника ниже отражает предыдущую сверку.
+
+`browser_session` — единственный новый typed Core gateway для встроенного
+браузера Windows; требуется BrowserAccess. Доступны status/create/navigate/
+snapshot/click/fill/select/scroll/back/forward/reload/close. Сессия привязана к
+доверенному чату, изменения требуют актуальной revision и refs. Старые шесть
+raw CDP имён остаются retired. / No arbitrary selectors, credentials, native
+desktop input, or upload/download. The historical table below predates these
+additions.
 
 ## 0.1 Что именно описано
 
@@ -16580,7 +16588,7 @@ pub const TEXT_CASE: &str = "utility_text_case_convert";
 | 6. Git advanced, Cargo, приложения | 30 | 20 git-инструментов, 3 worktree, 5 cargo, 2 app |
 | 7. Сеть, браузер, MCP, изображения, архивы | 16 | `web_fetch`, 2 browser, 6 retired browser_session, `image_generate`, 2 MCP, 4 archive |
 | 8. Субагенты, саморазвитие, память, цели, анализ, workflow, утилиты | 27 | 7 `eva_workspace_*`, 3 agent, `memory_search`, 2 goal, `run_analysis`, 4 workflow, 9 utility |
-| **Итого** | **105** | совпадает с `BUILTIN_TOOL_COUNT` |
+| **Итого (историческая сверка)** | **105** | актуальное число реестра указано выше |
 
 Как проверялось:
 

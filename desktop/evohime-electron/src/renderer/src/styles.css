@@ -13181,3 +13181,34 @@ body {
 .context-issue-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; margin: 0; padding: 6px; border-radius: 4px; background: var(--bg-sunken); font-size: 11px; }
 .context-issue-preview__actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .message__report-error { display: block; margin-top: 8px; padding: 5px 8px; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sunken); }
+
+/* Conversation-scoped, read-only browser preview. No page DOM is embedded. */
+.browser-session-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.browser-session-toolbar input {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.browser-session-preview {
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+  background: var(--color-surface, transparent);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.browser-session-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+.browser-session-caption {
+  font-size: 0.85em;
+  opacity: 0.75;
+}

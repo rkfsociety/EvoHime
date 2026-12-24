@@ -236,6 +236,7 @@ function AppContent(): React.JSX.Element {
       if (event.kind !== 'core-event') {
         return
       }
+      if (event.event.eventType === 'agentic_browser_session.result') return
       pendingCoreEvents.push(event.event)
       if (flushTimer === null) flushTimer = window.setTimeout(flushCoreEvents, 8)
     })
@@ -564,7 +565,7 @@ function AppContent(): React.JSX.Element {
                         onClose={() => setAuxPanel(null)}
                       />
                     ) : null)}
-                    {translate(browserVisible ? <AgenticBrowserSessionPanel onClose={() => setAuxPanel(null)} /> : null)}
+                    {translate(browserVisible ? <AgenticBrowserSessionPanel key={chatId ?? "none"} chatId={chatId} onClose={() => setAuxPanel(null)} /> : null)}
                   </aside>
                 ) : null}
               </div>

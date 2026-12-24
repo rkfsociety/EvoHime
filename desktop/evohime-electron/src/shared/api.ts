@@ -1886,6 +1886,7 @@ export const RENDERER_COMMANDS = [
   'humanWorkItems.accept',
   'humanWorkItems.revise',
   'humanWorkItems.cancel',
+  'agenticBrowserSession.status',
   'agenticBrowserSession.create',
   'agenticBrowserSession.navigate',
   'agenticBrowserSession.snapshot',
@@ -2208,6 +2209,7 @@ export interface CommandPayloads {
   'core.setPermissionMode': { mode: PermissionMode }
   'core.runDoctor': { projectId?: string; detailLevel?: 0 | 1 }
   'core.createDiagnosticsSnapshot': { projectId?: string; conversationId?: string; runId?: string; maxEventCount?: number; maxLogBytes?: number }
+  'agenticBrowserSession.status': { requestId: string; ownerScope: string; idempotencyKey: string }
   'agenticBrowserSession.create': { requestId: string; ownerScope: string; idempotencyKey: string; conversationId?: string; runId?: string; policyHash?: string }
   'agenticBrowserSession.navigate': { requestId: string; ownerScope: string; idempotencyKey: string; sessionId: string; url: string; expectedRevision: number }
   'agenticBrowserSession.snapshot': { requestId: string; ownerScope: string; idempotencyKey: string; sessionId: string; expectedRevision: number }
@@ -3013,6 +3015,7 @@ export interface CommandResults {
   'humanWorkItems.accept': { accepted: boolean }
   'humanWorkItems.revise': { accepted: boolean }
   'humanWorkItems.cancel': { accepted: boolean }
+  'agenticBrowserSession.status': { accepted: boolean }
   'agenticBrowserSession.create': { accepted: boolean }
   'agenticBrowserSession.navigate': { accepted: boolean }
   'agenticBrowserSession.snapshot': { accepted: boolean }

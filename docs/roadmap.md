@@ -1,6 +1,6 @@
 # EvoHime — roadmap
 
-Обновлено: 2026-12-23.
+Обновлено: 2026-12-24.
 
 Это краткая продуктовая карта, а не список отдельных задач. Исполняемый порядок
 находится в [`development-plan.md`](development-plan.md), подтверждённое
@@ -227,3 +227,14 @@ self-repair, обход approval или изменение установлен�
 ### Android: Eva Device Hub (план 210)
 
 - [Implementation contract](plans/210-0-android-device-hub.md): LAN/USB/BLE, доверенные устройства, typed actions, grants и проверка эффекта; реализация не начата. Windows GUI зависит от 187.
+
+
+### План 55 — встроенный браузер / managed browser
+
+Существующий браузер подключается к агенту и панели чата через единый typed
+session gateway. Кандидат: изолированное управление публичными HTTP(S)
+страницами без захвата рабочего стола; снимок и передача управления человеку.
+Следующий этап: CI и реальный сценарий Windows (навигация, чтение, безопасные
+элементы, смена чата, остановка/перезапуск). Upload/download и защищённые
+формы не входят в этот срез. / Candidate uses one scoped gateway; Windows
+runtime acceptance and CI are pending.

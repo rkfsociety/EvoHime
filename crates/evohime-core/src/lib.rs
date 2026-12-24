@@ -163,6 +163,7 @@ pub use analysis_kernel_host::CoreKernelHost;
 pub(crate) mod artifact_handoff_registry;
 pub(crate) mod audit;
 pub(crate) mod browser_backend;
+pub(crate) mod browser_session_runtime;
 pub(crate) mod build;
 pub mod capability_registry;
 pub mod capability_selection;

@@ -722,6 +722,11 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if name == evohime_tool_runtime::browser_session::NAME {
+            return self
+                .execute_browser_session_tool(context, input, cancellation, false)
+                .await;
+        }
         if name == evohime_tool_runtime::local_observation::NAME {
             return self
                 .execute_local_observation_tool(context, input, cancellation)
@@ -837,6 +842,17 @@ impl ToolAgent {
                 structured,
             });
         }
+        if name == evohime_tool_runtime::browser_session::NAME {
+            // The durable receipt was claimed before entering this method.
+            if action_id.is_nil() {
+                return Err(evohime_tool_runtime::ToolError::Execution(
+                    "browser_approval_required".into(),
+                ));
+            }
+            return self
+                .execute_browser_session_tool(context, input, cancellation, true)
+                .await;
+        }
         if name == evohime_tool_runtime::local_observation::NAME {
             return self
                 .execute_local_observation_tool(context, input, cancellation)
@@ -859,6 +875,73 @@ impl ToolAgent {
                 .execute_after_durable_approval(context, name, input, cancellation)
                 .await
         }
+    }
+
+    async fn execute_browser_session_tool(
+        &self,
+        context: &ToolContext,
+        input: serde_json::Value,
+        cancellation: CancellationToken,
+        approved: bool,
+    ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        use evohime_tool_runtime::{ToolError, ToolPreflightDecision, ToolResult};
+        let name = evohime_tool_runtime::browser_session::NAME;
+        let decision = self.tools.preflight(context, name, &input).await?;
+        match decision {
+            ToolPreflightDecision::Allowed { .. } => {}
+            ToolPreflightDecision::ApprovalRequired { .. } if approved => {}
+            _ => {
+                return Err(ToolError::PermissionDenied(
+                    evohime_permissions::Permission::BrowserAccess,
+                ))
+            }
+        }
+        let journal = self
+            .journal
+            .as_ref()
+            .ok_or_else(|| ToolError::Execution("browser_session_unavailable".into()))?;
+        if context.agent_depth != 0 || cancellation.is_cancelled() {
+            return Err(ToolError::Execution("browser_session_unavailable".into()));
+        }
+        // The accepted conversation binding, not model input, owns the browser.
+        // Hive/console or unbound tasks have no browser scope.
+        let owner = {
+            let database = journal.database().lock().await;
+            evohime_local_storage::domains::audit::task_binding(
+                database.connection(),
+                &context.task_id.to_string(),
+            )
+            .map_err(|_| ToolError::Execution("browser_scope_unavailable".into()))?
+            .map(|(owner, _, _)| owner)
+            .ok_or_else(|| ToolError::Execution("browser_scope_unavailable".into()))?
+        };
+        let request: crate::browser_session_runtime::BrowserInput =
+            serde_json::from_value(input)
+                .map_err(|_| ToolError::Execution("invalid_browser_input".into()))?;
+        let key = Uuid::new_v4().to_string();
+        let future = crate::browser_session_runtime::dispatch(
+            journal,
+            &owner,
+            crate::browser_session_runtime::Origin::Agent,
+            &key,
+            &key,
+            request,
+        );
+        let result = tokio::select! {
+            _ = cancellation.cancelled() => return Err(ToolError::Execution("browser_cancelled".into())),
+            result = tokio::time::timeout(std::time::Duration::from_secs(40), future) =>
+                result.map_err(|_| ToolError::Execution("browser_timeout_unknown_outcome".into()))?,
+        };
+        if result["status"] != "ok" {
+            return Err(ToolError::Execution(format!(
+                "{}; obtain current status and a fresh snapshot; never retry an unknown action",
+                result["error_code"].as_str().unwrap_or("browser_error")
+            )));
+        }
+        Ok(ToolResult {
+            output: result.to_string(),
+            structured: result,
+        })
     }
 
     async fn execute_local_observation_tool(
