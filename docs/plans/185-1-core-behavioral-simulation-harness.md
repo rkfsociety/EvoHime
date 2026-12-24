@@ -30,7 +30,7 @@ idempotency boundary: повтор по одному ключу мог возв�
 Опциональный digest схемы fixture не был проверен, emulated output и
 completed cache не имели одинаковых ресурсных границ.
 
-Core 899 (исходники) сохраняет повтор только для точного bounded invocation
+Core 899 сохраняет повтор только для точного bounded invocation
 внутри `(run_id, idempotency_key)`, включая policy, mode, input, correlation
 и вычисленный digest валидированной схемы ответа. Конфликт возвращает
 `duplicate`; Real отвергается до cache lookup. Fixture с заданной схемой
@@ -42,9 +42,41 @@ Core 899 (исходники) сохраняет повтор только дл�
 вызовов или новых persistence owners нет.
 
 Три детерминированных регрессии проверяют cross-run/replay/Real,
-schema binding и bounded cache/output. CI и релизы Core 899 / Android 186
-ожидаются. Versioned scenario/actor/environment snapshot, typed transitions
-и durable committed-turn recovery ещё не реализованы; этап не закрыт.
+schema binding и bounded cache/output. Core 899 / Android 186 опубликованы:
+[Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51474307900),
+[Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51474195979),
+[compatible manifest 1182](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1182)
+подтверждены для одного SHA.
+
+## Versioned frozen scenario contract, 2026-12-24
+
+В existing `tool_simulation_runtime::scenario` добавлены version 1:
+`ScenarioDefinition`, `ScriptedActor`, `SyntheticEnvironment`,
+`ScenarioBounds` и redacted `ScenarioRunSnapshot`. Граф и actor связаны
+по точным turn IDs, не более 32 turns, 8 KiB на synthetic message и
+64 KiB на actor script. Владелец Core передаёт независимые model/policy
+hash, capabilities, resource ceiling и seed; сценарий может только
+сузить ограничения. Ссылки среды сверяются с точной зарегистрированной
+fixture целиком (tool/input/fixture hashes), canonical tool ID и
+существующим Plan 184 contract hash.
+
+Frozen snapshot содержит только hashes и identity, без текста и outputs.
+Typed observation выбирает единственный переход, unknown/ambiguous
+остаются ошибкой, cancellation не продолжает сценарий, переходы
+ограничены числом committed turns. `simulate_fixture` делегирует
+существующему interceptor только frozen fixture/DryRun с matching run/policy,
+отклоняя неподтверждённое расширение среды и Real/Emulated. Это не grant
+approval, не выполнение модели и не самостоятельный scheduler.
+Пять deterministic unit tests покрывают воспроизводимость, typed edges,
+лимиты/отмену/unknown, authority, fixture binding/no real fallback,
+версию и отсутствие fixture. Core 900 / Android 187 — исходники,
+CI и публикация ожидаются.
+
+Stage 185.2 всё ещё требует authoritative Core turn owner, фактического
+связывания synthetic approval с exact run/turn/tool/input, committed-turn
+persistence/recovery, cancellation и интеграционных испытаний. Snapshot
+match не является разрешением на повтор mid-turn. Этап 185 не закрыт;
+trace aggregation/CLI через Benchmark Matrix также остаются открытыми.
 
 ## Verification
 

@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 
 use crate::structured_response_contract::ResponseContract;
 
+/// Bounded frozen contracts for deterministic multi-turn simulation (plan 185).
+pub mod scenario;
+
 /// Current schema version for side-effect-free tool simulation.
 pub const CONTRACT_VERSION: u32 = 1;
 /// Stable identifier included in simulation contract hashes.

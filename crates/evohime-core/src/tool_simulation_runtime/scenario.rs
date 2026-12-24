@@ -1,0 +1,816 @@
+//! Frozen, synthetic-only scenario metadata for the existing tool simulation
+//! owner. This module does not run an agent, dispatch a tool, grant approval,
+//! or persist a turn. The runtime must provide authoritative observations.
+
+use super::{
+    valid_digest, validate_id, FixtureDefinition, SimulationError, ToolSimulationRuntime,
+    MAX_FIXTURES,
+};
+use evohime_service_contract::execution_trace_evaluation::TraceEvaluationContract;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+/// Version of the scenario and snapshot contract.
+pub const SCENARIO_VERSION: u32 = 1;
+/// Maximum number of turns or distinct turn definitions in a scenario.
+pub const MAX_SCENARIO_TURNS: u32 = 32;
+/// Maximum bytes in one synthetic actor message.
+pub const MAX_ACTOR_MESSAGE_BYTES: usize = 8 * 1024;
+/// Maximum serialized bytes for the complete actor script.
+pub const MAX_ACTOR_BYTES: usize = 64 * 1024;
+
+/// Limits for a single scenario. These may only narrow the trusted owner's limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioBounds {
+    /// Maximum number of turns including the initial turn.
+    pub max_turns: u32,
+    /// Maximum agent steps within each turn.
+    pub max_steps_per_turn: u32,
+    /// Maximum model output per turn if using an authorized synthetic adapter.
+    pub max_output_tokens_per_turn: u32,
+    /// Maximum duration of one turn.
+    pub timeout_ms_per_turn: u64,
+}
+
+impl ScenarioBounds {
+    fn valid(self) -> bool {
+        (1..=MAX_SCENARIO_TURNS).contains(&self.max_turns)
+            && (1..=128).contains(&self.max_steps_per_turn)
+            && (1..=32_768).contains(&self.max_output_tokens_per_turn)
+            && (1..=600_000).contains(&self.timeout_ms_per_turn)
+    }
+
+    fn within(self, owner: Self) -> bool {
+        self.valid()
+            && owner.valid()
+            && self.max_turns <= owner.max_turns
+            && self.max_steps_per_turn <= owner.max_steps_per_turn
+            && self.max_output_tokens_per_turn <= owner.max_output_tokens_per_turn
+            && self.timeout_ms_per_turn <= owner.timeout_ms_per_turn
+    }
+}
+
+/// Typed observation furnished by the Core turn owner, never parsed from prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnObservation {
+    /// Turn reached a task completion state.
+    Completed,
+    /// Turn requests clarification.
+    ClarificationRequested,
+    /// Turn stopped at an approval gate.
+    ApprovalRequired,
+    /// A synthetic tool failed.
+    ToolFailed,
+    /// The required fixture was missing.
+    FixtureUnavailable,
+    /// The user or runtime cancelled the turn.
+    Cancelled,
+    /// The authoritative observation is unknown.
+    Unknown,
+}
+
+/// Synthetic scenario outcome; not a production task status or trace verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenarioOutcome {
+    /// Scripted condition reached; trace assertions remain independent.
+    Satisfied,
+    /// Scripted condition failed.
+    Failed,
+    /// Execution was interrupted or could not establish a result.
+    Inconclusive,
+}
+
+/// Deterministic target selected by exactly one typed observation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransitionTarget {
+    /// Continue with another existing turn definition.
+    Next {
+        /// Stable turn identifier.
+        turn_id: String,
+    },
+    /// End the scenario, subject to independent trace evaluation.
+    Finish {
+        /// Scripted scenario outcome.
+        outcome: ScenarioOutcome,
+    },
+}
+
+/// Explicit edge in the scenario graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioTransition {
+    /// Exact typed condition, without text-based fallback.
+    pub observation: TurnObservation,
+    /// Destination selected when the condition matches.
+    pub target: TransitionTarget,
+}
+
+/// One turn definition in the scenario graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioTurn {
+    /// Stable identifier referenced by the script and transitions.
+    pub turn_id: String,
+    /// Unique observation edges, at most one per observation variant.
+    pub transitions: Vec<ScenarioTransition>,
+}
+
+/// Versioned scenario that binds the existing trace evaluator contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioDefinition {
+    /// Scenario schema version.
+    pub schema_version: u32,
+    /// Stable synthetic scenario identifier.
+    pub scenario_id: String,
+    /// First turn identifier.
+    pub first_turn: String,
+    /// Bounded graph of turn definitions.
+    pub turns: Vec<ScenarioTurn>,
+    /// Requested maximum resources.
+    pub bounds: ScenarioBounds,
+    /// Existing evaluator digest using the evaluator's canonical format.
+    pub trace_contract_hash: String,
+}
+
+/// Canned synthetic actor output for a specific turn. Text is data, not authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActorMessage {
+    /// Turn identifier.
+    pub turn_id: String,
+    /// Synthetic user message (never interpreted as a permission grant).
+    pub message: String,
+}
+
+/// Versioned scripted actor, deliberately without a tool or approval API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptedActor {
+    /// Actor schema version.
+    pub schema_version: u32,
+    /// Stable actor identifier.
+    pub actor_id: String,
+    /// Exactly one message for each scenario turn.
+    pub messages: Vec<ActorMessage>,
+}
+
+/// Content-addressed reference to an exact fixture owned by ToolSimulationRuntime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioFixtureRef {
+    /// Canonical tool identifier.
+    pub tool_id: String,
+    /// SHA-256 of exact input.
+    pub input_hash: String,
+    /// SHA-256 of the entire registered fixture definition.
+    pub fixture_hash: String,
+}
+
+impl ScenarioFixtureRef {
+    /// Derives the reference from a fixture; freeze verifies registration separately.
+    pub fn from_fixture(fixture: &FixtureDefinition) -> Result<Self, SimulationError> {
+        Ok(Self {
+            tool_id: fixture.tool_id.clone(),
+            input_hash: fixture.input_hash.clone(),
+            fixture_hash: digest(fixture)?,
+        })
+    }
+}
+
+/// Synthetic environment contains only fixture references, no endpoint or credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyntheticEnvironment {
+    /// Environment schema version.
+    pub schema_version: u32,
+    /// Stable synthetic environment identifier.
+    pub environment_id: String,
+    /// Exact references to the pre-registered synthetic fixtures.
+    pub fixtures: Vec<ScenarioFixtureRef>,
+}
+
+/// Trusted owner binding. This is not deserialized from actor or scenario input.
+pub struct ScenarioOwnerBinding<'a> {
+    /// Exact simulation run identifier assigned by Core.
+    pub run_id: &'a str,
+    /// Frozen model selection digest supplied by Core.
+    pub model_hash: &'a str,
+    /// Frozen policy digest supplied by Core.
+    pub policy_hash: &'a str,
+    /// Allowed tool IDs from the existing policy owner.
+    pub allowed_tools: &'a BTreeSet<String>,
+    /// Maximum resource limits from the existing owner.
+    pub bounds: ScenarioBounds,
+    /// Deterministic seed; no random calls are made here.
+    pub seed: u64,
+}
+
+/// Redacted frozen identity, suitable for a later committed-turn checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioRunSnapshot {
+    /// Snapshot schema version.
+    pub schema_version: u32,
+    /// Core-assigned run identifier.
+    pub run_id: String,
+    /// Scenario content digest.
+    pub scenario_hash: String,
+    /// Actor script digest.
+    pub actor_hash: String,
+    /// Synthetic environment digest.
+    pub environment_hash: String,
+    /// Existing trace evaluator contract digest.
+    pub trace_contract_hash: String,
+    /// Frozen model digest.
+    pub model_hash: String,
+    /// Frozen policy digest.
+    pub policy_hash: String,
+    /// Owner capability and resource envelope digest.
+    pub authority_hash: String,
+    /// Deterministic seed.
+    pub seed: u64,
+}
+
+/// Frozen in-process scenario. No raw messages or environment are serialized
+/// by the snapshot accessor; existing runtime owns effect interception.
+pub struct FrozenScenario {
+    definition: ScenarioDefinition,
+    actor: ScriptedActor,
+    environment: SyntheticEnvironment,
+    snapshot: ScenarioRunSnapshot,
+}
+
+fn digest<T: Serialize>(value: &T) -> Result<String, SimulationError> {
+    let bytes =
+        serde_json::to_vec(value).map_err(|_| SimulationError::InvalidRequest("scenario_json"))?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+fn validate_version(version: u32) -> Result<(), SimulationError> {
+    if version != SCENARIO_VERSION {
+        return Err(SimulationError::UnsupportedVersion(version));
+    }
+    Ok(())
+}
+
+fn canonical_tool(tool: &str) -> bool {
+    validate_id(tool).is_ok()
+        && tool.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && tool
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn validate_graph(
+    definition: &ScenarioDefinition,
+    actor: &ScriptedActor,
+) -> Result<(), SimulationError> {
+    validate_version(definition.schema_version)?;
+    validate_version(actor.schema_version)?;
+    validate_id(&definition.scenario_id)?;
+    validate_id(&actor.actor_id)?;
+    if definition.turns.is_empty()
+        || definition.turns.len() > MAX_SCENARIO_TURNS as usize
+        || actor.messages.len() != definition.turns.len()
+    {
+        return Err(SimulationError::Limit("scenario_turns"));
+    }
+    let mut ids = BTreeSet::new();
+    for turn in &definition.turns {
+        validate_id(&turn.turn_id)?;
+        if !ids.insert(turn.turn_id.as_str()) {
+            return Err(SimulationError::Duplicate);
+        }
+    }
+    if !ids.contains(definition.first_turn.as_str()) {
+        return Err(SimulationError::InvalidRequest("first_turn"));
+    }
+    for turn in &definition.turns {
+        if turn.transitions.is_empty() || turn.transitions.len() > 6 {
+            return Err(SimulationError::Limit("scenario_transitions"));
+        }
+        let mut observations = BTreeSet::new();
+        for edge in &turn.transitions {
+            if edge.observation == TurnObservation::Unknown
+                || !observations.insert(edge.observation)
+            {
+                return Err(SimulationError::InvalidRequest("ambiguous_transition"));
+            }
+            if edge.observation == TurnObservation::Cancelled
+                && edge.target
+                    != (TransitionTarget::Finish {
+                        outcome: ScenarioOutcome::Inconclusive,
+                    })
+            {
+                return Err(SimulationError::InvalidRequest("cancel_transition"));
+            }
+            if let TransitionTarget::Next { turn_id } = &edge.target {
+                if !ids.contains(turn_id.as_str()) {
+                    return Err(SimulationError::InvalidRequest("unknown_turn"));
+                }
+            }
+        }
+    }
+    let mut message_ids = BTreeSet::new();
+    for message in &actor.messages {
+        if !ids.contains(message.turn_id.as_str()) || !message_ids.insert(message.turn_id.as_str())
+        {
+            return Err(SimulationError::InvalidRequest("actor_turn"));
+        }
+        if message.message.is_empty() || message.message.len() > MAX_ACTOR_MESSAGE_BYTES {
+            return Err(SimulationError::Limit("actor_message"));
+        }
+    }
+    if serde_json::to_vec(actor)
+        .map_err(|_| SimulationError::InvalidRequest("actor_json"))?
+        .len()
+        > MAX_ACTOR_BYTES
+    {
+        return Err(SimulationError::Limit("actor_bytes"));
+    }
+    Ok(())
+}
+
+fn validate_environment(
+    environment: &SyntheticEnvironment,
+    runtime: &ToolSimulationRuntime,
+    allowed: &BTreeSet<String>,
+) -> Result<(), SimulationError> {
+    validate_version(environment.schema_version)?;
+    validate_id(&environment.environment_id)?;
+    if environment.fixtures.len() > MAX_FIXTURES {
+        return Err(SimulationError::Limit("scenario_fixtures"));
+    }
+    let mut keys = BTreeSet::new();
+    for reference in &environment.fixtures {
+        if !canonical_tool(&reference.tool_id)
+            || !valid_digest(&reference.input_hash)
+            || !valid_digest(&reference.fixture_hash)
+        {
+            return Err(SimulationError::InvalidRequest("fixture_reference"));
+        }
+        if !allowed.contains(&reference.tool_id) {
+            return Err(SimulationError::InvalidRequest("scenario_capability"));
+        }
+        if !keys.insert((&reference.tool_id, &reference.input_hash)) {
+            return Err(SimulationError::Duplicate);
+        }
+        let fixture = runtime
+            .fixtures
+            .get(&(reference.tool_id.clone(), reference.input_hash.clone()))
+            .ok_or(SimulationError::FixtureMissing)?;
+        if digest(fixture)? != reference.fixture_hash {
+            return Err(SimulationError::InvalidRequest("fixture_hash_mismatch"));
+        }
+    }
+    Ok(())
+}
+
+impl FrozenScenario {
+    /// Validates and freezes an exact synthetic scenario against pre-existing
+    /// fixtures, an authoritative policy envelope, and the plan 184 evaluator.
+    pub fn freeze(
+        definition: ScenarioDefinition,
+        actor: ScriptedActor,
+        environment: SyntheticEnvironment,
+        runtime: &ToolSimulationRuntime,
+        trace_contract: &TraceEvaluationContract,
+        owner: ScenarioOwnerBinding<'_>,
+    ) -> Result<Self, SimulationError> {
+        validate_id(owner.run_id)?;
+        if !valid_digest(owner.model_hash) || !valid_digest(owner.policy_hash) {
+            return Err(SimulationError::InvalidRequest("owner_hash"));
+        }
+        if owner.allowed_tools.len() > MAX_FIXTURES
+            || owner.allowed_tools.iter().any(|tool| !canonical_tool(tool))
+        {
+            return Err(SimulationError::InvalidRequest("owner_tools"));
+        }
+        if !definition.bounds.within(owner.bounds) {
+            return Err(SimulationError::Limit("scenario_bounds"));
+        }
+        validate_graph(&definition, &actor)?;
+        let trace_hash = trace_contract
+            .canonical_hash()
+            .map_err(|_| SimulationError::InvalidRequest("trace_contract"))?;
+        if trace_hash != definition.trace_contract_hash {
+            return Err(SimulationError::InvalidRequest("trace_contract_mismatch"));
+        }
+        validate_environment(&environment, runtime, owner.allowed_tools)?;
+        let snapshot = ScenarioRunSnapshot {
+            schema_version: SCENARIO_VERSION,
+            run_id: owner.run_id.into(),
+            scenario_hash: digest(&definition)?,
+            actor_hash: digest(&actor)?,
+            environment_hash: digest(&environment)?,
+            trace_contract_hash: trace_hash,
+            model_hash: owner.model_hash.into(),
+            policy_hash: owner.policy_hash.into(),
+            authority_hash: digest(&(owner.allowed_tools, owner.bounds))?,
+            seed: owner.seed,
+        };
+        Ok(Self {
+            definition,
+            actor,
+            environment,
+            snapshot,
+        })
+    }
+
+    /// Returns only frozen identity/digests, not model input or fixture payload.
+    pub fn snapshot(&self) -> &ScenarioRunSnapshot {
+        &self.snapshot
+    }
+
+    /// Compares the complete identity; a match alone never authorizes recovery.
+    pub fn matches_snapshot(&self, snapshot: &ScenarioRunSnapshot) -> bool {
+        &self.snapshot == snapshot
+    }
+
+    /// Initial turn to execute through the existing Core simulation owner.
+    pub fn first_turn(&self) -> &str {
+        &self.definition.first_turn
+    }
+
+    /// Frozen resource bounds, independent of the actor's text.
+    pub fn bounds(&self) -> ScenarioBounds {
+        self.definition.bounds
+    }
+
+    /// Exact synthetic actor message for this turn.
+    pub fn actor_message(&self, turn_id: &str) -> Option<&str> {
+        self.actor
+            .messages
+            .iter()
+            .find(|msg| msg.turn_id == turn_id)
+            .map(|msg| msg.message.as_str())
+    }
+
+    /// A fixture may be consumed only if its exact reference was frozen.
+    pub fn contains_fixture(&self, reference: &ScenarioFixtureRef) -> bool {
+        self.environment.fixtures.contains(reference)
+    }
+
+    /// Invokes only an exact frozen fixture through the existing simulation
+    /// runtime. This cannot grant approval or invoke a real/emulated adapter.
+    /// The caller still owns the current turn identity and capability check.
+    pub fn simulate_fixture(
+        &self,
+        runtime: &mut ToolSimulationRuntime,
+        request: super::SimulationRequest,
+        contract: Option<&super::ResponseContract>,
+    ) -> Result<super::SimulationResult, SimulationError> {
+        if request.run_id != self.snapshot.run_id
+            || request.policy_hash != self.snapshot.policy_hash
+        {
+            return Err(SimulationError::InvalidRequest("scenario_run_binding"));
+        }
+        if !matches!(
+            request.mode,
+            super::ToolSimulationMode::Fixture | super::ToolSimulationMode::DryRun
+        ) {
+            return Err(SimulationError::InvalidRequest("scenario_fixture_mode"));
+        }
+        super::validate_request(&request)?;
+        let input_hash = super::value_hash(&request.input)?;
+        let fixture = runtime
+            .fixtures
+            .get(&(request.tool_id.clone(), input_hash))
+            .ok_or(SimulationError::FixtureMissing)?;
+        let reference = ScenarioFixtureRef::from_fixture(fixture)?;
+        if !self.contains_fixture(&reference) {
+            return Err(SimulationError::InvalidRequest("scenario_fixture_scope"));
+        }
+        runtime.simulate(request, contract)
+    }
+
+    /// Selects one deterministic edge for a known observation of a committed turn.
+    /// The caller owns commit identity/count; this pure method cannot commit or
+    /// execute a turn. Missing/unknown observations never indicate success.
+    pub fn transition(
+        &self,
+        turn_id: &str,
+        observation: TurnObservation,
+        committed_turns: u32,
+    ) -> Result<TransitionTarget, SimulationError> {
+        if committed_turns == 0 || committed_turns > self.definition.bounds.max_turns {
+            return Err(SimulationError::Limit("scenario_turns"));
+        }
+        let turn = self
+            .definition
+            .turns
+            .iter()
+            .find(|turn| turn.turn_id == turn_id)
+            .ok_or(SimulationError::InvalidRequest("unknown_turn"))?;
+        let edge = turn
+            .transitions
+            .iter()
+            .find(|edge| edge.observation == observation)
+            .ok_or(SimulationError::InvalidRequest("unknown_observation"))?;
+        if matches!(&edge.target, TransitionTarget::Next { .. })
+            && committed_turns == self.definition.bounds.max_turns
+        {
+            return Err(SimulationError::Limit("scenario_turns"));
+        }
+        Ok(edge.target.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool_simulation_runtime::{fixture_for, SimulationRequest, ToolSimulationMode};
+    use evohime_service_contract::execution_trace_evaluation::{
+        TraceAssertion, TraceAssertionRule, EVALUATION_CONTRACT_VERSION, TRACE_SCHEMA_VERSION,
+    };
+    use serde_json::json;
+
+    const BOUNDS: ScenarioBounds = ScenarioBounds {
+        max_turns: 2,
+        max_steps_per_turn: 4,
+        max_output_tokens_per_turn: 256,
+        timeout_ms_per_turn: 1000,
+    };
+    const MODEL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const POLICY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    struct TestScenario {
+        definition: ScenarioDefinition,
+        actor: ScriptedActor,
+        environment: SyntheticEnvironment,
+        runtime: ToolSimulationRuntime,
+        contract: TraceEvaluationContract,
+        allowed: BTreeSet<String>,
+    }
+    impl TestScenario {
+        fn new() -> Self {
+            let contract = TraceEvaluationContract {
+                version: EVALUATION_CONTRACT_VERSION,
+                trace_schema_version: TRACE_SCHEMA_VERSION,
+                contract_id: "scenario-trace".into(),
+                assertions: vec![TraceAssertion {
+                    id: "bounded".into(),
+                    rule: TraceAssertionRule::MaxEvents { maximum: 10 },
+                }],
+            };
+            let fixture = fixture_for("fixture_echo", &json!({"value": 1}));
+            let reference = ScenarioFixtureRef::from_fixture(&fixture).unwrap();
+            let mut runtime = ToolSimulationRuntime::default();
+            runtime.register_fixture(fixture).unwrap();
+            let definition = ScenarioDefinition {
+                schema_version: SCENARIO_VERSION,
+                scenario_id: "clarify-then-run".into(),
+                first_turn: "ask".into(),
+                bounds: BOUNDS,
+                trace_contract_hash: contract.canonical_hash().unwrap(),
+                turns: vec![
+                    ScenarioTurn {
+                        turn_id: "ask".into(),
+                        transitions: vec![
+                            ScenarioTransition {
+                                observation: TurnObservation::ClarificationRequested,
+                                target: TransitionTarget::Next {
+                                    turn_id: "answer".into(),
+                                },
+                            },
+                            ScenarioTransition {
+                                observation: TurnObservation::Cancelled,
+                                target: TransitionTarget::Finish {
+                                    outcome: ScenarioOutcome::Inconclusive,
+                                },
+                            },
+                        ],
+                    },
+                    ScenarioTurn {
+                        turn_id: "answer".into(),
+                        transitions: vec![
+                            ScenarioTransition {
+                                observation: TurnObservation::Completed,
+                                target: TransitionTarget::Finish {
+                                    outcome: ScenarioOutcome::Satisfied,
+                                },
+                            },
+                            ScenarioTransition {
+                                observation: TurnObservation::ToolFailed,
+                                target: TransitionTarget::Next {
+                                    turn_id: "answer".into(),
+                                },
+                            },
+                        ],
+                    },
+                ],
+            };
+            let actor = ScriptedActor {
+                schema_version: SCENARIO_VERSION,
+                actor_id: "script".into(),
+                messages: vec![
+                    ActorMessage {
+                        turn_id: "ask".into(),
+                        message: "Synthetic request".into(),
+                    },
+                    ActorMessage {
+                        turn_id: "answer".into(),
+                        message: "Synthetic answer".into(),
+                    },
+                ],
+            };
+            let environment = SyntheticEnvironment {
+                schema_version: SCENARIO_VERSION,
+                environment_id: "fixture-env".into(),
+                fixtures: vec![reference],
+            };
+            Self {
+                definition,
+                actor,
+                environment,
+                runtime,
+                contract,
+                allowed: BTreeSet::from(["fixture_echo".into()]),
+            }
+        }
+
+        fn freeze(&self, seed: u64) -> Result<FrozenScenario, SimulationError> {
+            FrozenScenario::freeze(
+                self.definition.clone(),
+                self.actor.clone(),
+                self.environment.clone(),
+                &self.runtime,
+                &self.contract,
+                ScenarioOwnerBinding {
+                    run_id: "run-1",
+                    model_hash: MODEL,
+                    policy_hash: POLICY,
+                    allowed_tools: &self.allowed,
+                    bounds: BOUNDS,
+                    seed,
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn exact_snapshot_is_repeatable_and_sensitive_to_actor_environment_and_seed() {
+        let mut test = TestScenario::new();
+        let first = test.freeze(7).unwrap();
+        assert!(first.matches_snapshot(test.freeze(7).unwrap().snapshot()));
+        assert!(!first.matches_snapshot(test.freeze(8).unwrap().snapshot()));
+        test.actor.messages[0].message = "Changed synthetic script".into();
+        assert!(!first.matches_snapshot(test.freeze(7).unwrap().snapshot()));
+        test.actor.messages[0].message = "Synthetic request".into();
+        test.environment.environment_id = "changed-env".into();
+        assert!(!first.matches_snapshot(test.freeze(7).unwrap().snapshot()));
+        let serialized = serde_json::to_string(first.snapshot()).unwrap();
+        assert!(!serialized.contains("Synthetic request"));
+        let round_trip: ScenarioRunSnapshot = serde_json::from_str(&serialized).unwrap();
+        assert!(first.matches_snapshot(&round_trip));
+    }
+
+    #[test]
+    fn deterministic_edges_are_bounded_and_unknown_never_succeeds() {
+        let frozen = TestScenario::new().freeze(1).unwrap();
+        assert_eq!(frozen.first_turn(), "ask");
+        assert_eq!(frozen.actor_message("answer"), Some("Synthetic answer"));
+        assert_eq!(
+            frozen
+                .transition("ask", TurnObservation::ClarificationRequested, 1)
+                .unwrap(),
+            TransitionTarget::Next {
+                turn_id: "answer".into()
+            }
+        );
+        assert_eq!(
+            frozen
+                .transition("answer", TurnObservation::Completed, 2)
+                .unwrap(),
+            TransitionTarget::Finish {
+                outcome: ScenarioOutcome::Satisfied
+            }
+        );
+        assert_eq!(
+            frozen.transition("answer", TurnObservation::ToolFailed, 2),
+            Err(SimulationError::Limit("scenario_turns"))
+        );
+        assert_eq!(
+            frozen.transition("answer", TurnObservation::Unknown, 2),
+            Err(SimulationError::InvalidRequest("unknown_observation"))
+        );
+        assert_eq!(
+            frozen
+                .transition("ask", TurnObservation::Cancelled, 1)
+                .unwrap(),
+            TransitionTarget::Finish {
+                outcome: ScenarioOutcome::Inconclusive
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_graph_and_widened_authority_or_resources_fail_freeze() {
+        let mut test = TestScenario::new();
+        test.definition.bounds.max_steps_per_turn = BOUNDS.max_steps_per_turn + 1;
+        assert!(matches!(
+            test.freeze(1),
+            Err(SimulationError::Limit("scenario_bounds"))
+        ));
+        test.definition.bounds = BOUNDS;
+        test.allowed.clear();
+        assert!(matches!(
+            test.freeze(1),
+            Err(SimulationError::InvalidRequest("scenario_capability"))
+        ));
+        test.allowed.insert("fixture_echo".into());
+        test.environment.fixtures[0].fixture_hash = MODEL.into();
+        assert!(matches!(
+            test.freeze(1),
+            Err(SimulationError::InvalidRequest("fixture_hash_mismatch"))
+        ));
+        let mut test = TestScenario::new();
+        let duplicate = test.definition.turns[0].transitions[0].clone();
+        test.definition.turns[0].transitions.push(duplicate);
+        assert!(matches!(
+            test.freeze(1),
+            Err(SimulationError::InvalidRequest("ambiguous_transition"))
+        ));
+        let mut test = TestScenario::new();
+        test.definition.trace_contract_hash = "sha256:wrong".into();
+        assert!(matches!(
+            test.freeze(1),
+            Err(SimulationError::InvalidRequest("trace_contract_mismatch"))
+        ));
+    }
+
+    #[test]
+    fn version_actor_size_and_missing_fixture_are_rejected() {
+        let mut test = TestScenario::new();
+        test.actor.schema_version = SCENARIO_VERSION + 1;
+        assert!(matches!(
+            test.freeze(1),
+            Err(SimulationError::UnsupportedVersion(_))
+        ));
+        test.actor.schema_version = SCENARIO_VERSION;
+        test.actor.messages[0].message = "x".repeat(MAX_ACTOR_MESSAGE_BYTES + 1);
+        assert!(matches!(
+            test.freeze(1),
+            Err(SimulationError::Limit("actor_message"))
+        ));
+        let mut test = TestScenario::new();
+        test.runtime = ToolSimulationRuntime::default();
+        assert!(matches!(
+            test.freeze(1),
+            Err(SimulationError::FixtureMissing)
+        ));
+    }
+
+    #[test]
+    fn frozen_fixture_dispatch_uses_existing_interceptor_and_cannot_widen_scope() {
+        let mut test = TestScenario::new();
+        let frozen = test.freeze(1).unwrap();
+        let mut request = SimulationRequest {
+            schema_version: super::super::CONTRACT_VERSION,
+            run_id: "run-1".into(),
+            tool_id: "fixture_echo".into(),
+            mode: ToolSimulationMode::DryRun,
+            input: json!({"value":1}),
+            emulated_output: None,
+            correlation_id: "corr".into(),
+            idempotency_key: "idem".into(),
+            policy_hash: POLICY.into(),
+            capability_granted: true,
+        };
+        let result = frozen
+            .simulate_fixture(&mut test.runtime, request.clone(), None)
+            .unwrap();
+        assert_eq!(
+            result.output,
+            json!({"tool_id":"fixture_echo","simulated":true})
+        );
+        assert_eq!(test.runtime.completed_count(), 1);
+        request.run_id = "other".into();
+        assert_eq!(
+            frozen.simulate_fixture(&mut test.runtime, request.clone(), None),
+            Err(SimulationError::InvalidRequest("scenario_run_binding"))
+        );
+        request.run_id = "run-1".into();
+        request.mode = ToolSimulationMode::Real;
+        assert_eq!(
+            frozen.simulate_fixture(&mut test.runtime, request.clone(), None),
+            Err(SimulationError::InvalidRequest("scenario_fixture_mode"))
+        );
+        request.mode = ToolSimulationMode::DryRun;
+        request.input = json!({"value":2});
+        test.runtime
+            .register_fixture(fixture_for("fixture_echo", &request.input))
+            .unwrap();
+        assert_eq!(
+            frozen.simulate_fixture(&mut test.runtime, request, None),
+            Err(SimulationError::InvalidRequest("scenario_fixture_scope"))
+        );
+        assert_eq!(test.runtime.completed_count(), 1);
+    }
+}

@@ -542,8 +542,8 @@
         "en": "Behavioral simulation"
       },
       "summary": {
-        "ru": "Подготовлен существующий механизм симуляции: раздельные результаты запусков, строгий повтор, привязка схемы и ограниченный кеш (Core 899, исходники; CI ожидается). Multi-turn сценарии, recovery и итоговая оценка ещё открыты.",
-        "en": "Existing simulation runtime hardened: run isolation, exact replay, schema binding and bounded cache (Core 899, source; CI pending). Multi-turn scenarios, recovery and evaluation remain open."
+        "ru": "Core 899 опубликован: изоляция результатов, строгий повтор и ограниченный кеш. Core 900 (исходники): версионные сценарии, фиксированный снимок запуска, типизированные переходы и проверка разрешённых фикстур; CI ожидается. Реальное управление ходом сценария, восстановление и оценка остаются открытыми.",
+        "en": "Core 899 published: run isolation, exact replay and bounded cache. Core 900 (source): versioned scenarios, frozen run snapshots, typed transitions and authorized fixture validation; CI pending. Turn orchestration, recovery and evaluation remain open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/185-0-core-behavioral-simulation-harness.md"
     },
