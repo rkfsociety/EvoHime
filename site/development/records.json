@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "android-update-singleflight-2026-12-24",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Единая проверка обновлений Android",
+        "en": "Shared Android release checks"
+      },
+      "summary": {
+        "ru": "Android 203: общий снимок и single-flight для повторных открытий приложения, 15 минут после успеха, ручной интервал 30 секунд, задержка ошибок до 15 минут. Существующие резервные маршруты, SHA-256 и подпись сохранены. CI и повторная проверка устройства ожидаются.",
+        "en": "Android 203: process-wide release metadata single-flight and cache, 15-minute automatic interval after success, 30-second manual cooldown, failure backoff capped at 15 minutes. Existing fallback routes, SHA-256 and signing preserved. CI and device replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-update-architecture.md"
+    },
+    {
       "id": "android-concurrent-chats-2026-12-24",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Concurrent chats and independent queues"
       },
       "summary": {
-        "ru": "Android 202: три foreground-слота, отдельные FIFO, параметры модели и разрешения, адресные отмена и прогресс; учёт всех активных проектов в Улье. GitHub-публикация последовательна, provider gateway ограничивает запросы. CI и физическая приёмка ожидаются.",
-        "en": "Android 202: three foreground slots, independent FIFOs, model settings and permissions, scoped cancellation and progress; Hive records all active projects. GitHub publication remains serialized and provider gateway limits requests. CI and device acceptance pending."
+        "ru": "Android 202: три foreground-слота, отдельные FIFO, параметры модели и разрешения, адресные отмена и прогресс; учёт всех активных проектов в Улье. GitHub-публикация последовательна, provider gateway ограничивает запросы. CI зелёный, APK проверен; физическая приёмка ожидается.",
+        "en": "Android 202: three foreground slots, independent FIFOs, model settings and permissions, scoped cancellation and progress; Hive records all active projects. GitHub publication remains serialized and provider gateway limits requests. CI green, APK verified; device acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },

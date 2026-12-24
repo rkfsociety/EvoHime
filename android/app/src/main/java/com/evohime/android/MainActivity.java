@@ -243,7 +243,7 @@ public final class MainActivity extends Activity {
     private long nextUpdateCheck;
     private final android.os.Handler updateHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable updateTick=this::pollUpdates;
-    private static final long UPDATE_INTERVAL=15*60*1000L;
+    private static final AndroidUpdateChecks UPDATE_CHECKS=new AndroidUpdateChecks();
     private static final String UPDATE_NOTICE="com.evohime.android.OPEN_UPDATE";
     private TextView assistantState;
     private LinearLayout assistantSettingsBody;
@@ -4690,7 +4690,7 @@ public final class MainActivity extends Activity {
         if(ui.githubReview){Toast.makeText(this,"Сначала завершите подтверждение в чате",Toast.LENGTH_SHORT).show();return;}
         selectPage(4);updateBody.setVisibility(View.VISIBLE);renderUpdate();
         updateTitle.post(()->{if(!isDestroyed()){android.graphics.Rect rect=new android.graphics.Rect(0,0,updateTitle.getWidth(),updateTitle.getHeight());updateTitle.requestRectangleOnScreen(rect,false);}});
-        if(!busy&&asset==null)checkUpdates();
+        if(!busy&&asset==null)checkUpdates(false);
     }
     private void renderUpdate(){
         if(updateTitle==null||updateBody==null||download==null)return;
@@ -4721,7 +4721,7 @@ public final class MainActivity extends Activity {
         if(updateProgress!=null&&!updateMessage.startsWith("Загрузка APK"))updateProgress.setVisibility(View.GONE);
         download.setVisibility(available?View.VISIBLE:View.GONE);
         download.setEnabled(available&&!busy);
-        check.setEnabled(!busy);
+        check.setEnabled(!busy&&!updateInstalling&&!updatePermissionPending);
         if(updateBanner!=null){
             updateBanner.setVisibility(available&&!asset.version.equals(dismissedUpdate)?View.VISIBLE:View.GONE);
             if(available){
@@ -4756,7 +4756,7 @@ public final class MainActivity extends Activity {
                 }catch(RuntimeException ignored){}
             }
         }
-        if(!busy&&!updateInstalling&&!updatePermissionPending&&android.os.SystemClock.elapsedRealtime()>=nextUpdateCheck)checkUpdates();
+        if(!busy&&!updateInstalling&&!updatePermissionPending&&android.os.SystemClock.elapsedRealtime()>=nextUpdateCheck)checkUpdates(false);
         updateHandler.postDelayed(updateTick,updateInstalling?1000:30000);
     }
     private void notifyUpdate(AndroidUpdate candidate){
@@ -4778,31 +4778,40 @@ public final class MainActivity extends Activity {
         try{return UpdatePresentation.notes(readText("https://raw.githubusercontent.com/rkfsociety/EvoHime/main/android/release-notes.md",false),metadata.version);}
         catch(Exception ignored){return "";}
     }
-    private void checkUpdates() {
-        if(busy)return;
-        busy=true;updateMessage="Проверка обновлений…";renderUpdate();
-        nextUpdateCheck=android.os.SystemClock.elapsedRealtime()+UPDATE_INTERVAL;
+    private AndroidUpdateChecks.Payload loadUpdateSnapshot() throws Exception {
         DiagnosticLog.record(DiagnosticLog.Event.UPDATE_CHECK,0);
+        try{
+            AndroidUpdate metadata=readUpdateMetadata();
+            String notes=metadata.isNewerThan(BuildConfig.VERSION_NAME)?readUpdateNotes(metadata):"";
+            return new AndroidUpdateChecks.Payload(metadata,notes);
+        }catch(Exception e){
+            DiagnosticLog.recordException(e);DiagnosticLog.record(DiagnosticLog.Event.UPDATE_CHECK_ERROR,0);
+            throw e;
+        }
+    }
+    private void checkUpdates(){checkUpdates(true);}
+    private void checkUpdates(boolean manual) {
+        if(busy||updateInstalling||updatePermissionPending)return;
+        busy=true;updateMessage="Проверка обновлений…";renderUpdate();
         new Thread(()->{
-            AndroidUpdate candidate=null;String changelog="",message;boolean success=false;
-            try{
-                AndroidUpdate metadata=readUpdateMetadata();success=true;
-                if(metadata.isNewerThan(BuildConfig.VERSION_NAME)){
-                    candidate=metadata;message="Доступно обновление";changelog=readUpdateNotes(metadata);
-                }else message="Установлена последняя версия";
-            }catch(Exception e){DiagnosticLog.recordException(e);DiagnosticLog.record(DiagnosticLog.Event.UPDATE_CHECK_ERROR,0);message="Не удалось проверить обновления. Повторите попытку.";}
-            final AndroidUpdate result=candidate;final String text=message,details=changelog;final boolean checked=success;
+            AndroidUpdateChecks.Snapshot snapshot=UPDATE_CHECKS.check(manual,
+                android.os.SystemClock::elapsedRealtime,System::currentTimeMillis,this::loadUpdateSnapshot);
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed())return;
-                busy=false;updateMessage=text;
-                if(checked){
-                    asset=result;updateChangeLog=details;updateCheckedAt=System.currentTimeMillis();
-                    if(result==null){android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(nm!=null)nm.cancel("eva_update",2);}
-                    else notifyUpdate(result);
-                }
+                busy=false;nextUpdateCheck=snapshot.nextAutomaticAt;
+                if(snapshot.successful()){
+                    AndroidUpdate metadata=snapshot.payload.metadata;
+                    asset=metadata.isNewerThan(BuildConfig.VERSION_NAME)?metadata:null;
+                    updateMessage=asset==null?"Установлена последняя версия":"Доступно обновление";
+                    updateChangeLog=snapshot.payload.notes;
+                    // Reopening the settings or recreating Activity must not fabricate a new successful check.
+                    updateCheckedAt=snapshot.checkedAtMillis;
+                    if(asset==null){android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(nm!=null)nm.cancel("eva_update",2);}
+                    else notifyUpdate(asset);
+                }else updateMessage="Не удалось проверить обновления. Повторите попытку чуть позже.";
                 renderUpdate();
             });
-        }).start();
+        },"eva-release-check").start();
     }
     private boolean updateWorkActive(){return anyChatWork()||githubAccountBusy||!deletingChats.isEmpty();}
     private void updatePrimaryAction(){
