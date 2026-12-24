@@ -8,7 +8,7 @@
       "version": "0.0.205",
       "model": null,
       "provider": null,
-      "component": "android",
+      "component": "ui",
       "phase": "after",
       "series": null,
       "outcome": "partial",
