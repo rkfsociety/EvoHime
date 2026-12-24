@@ -51,6 +51,8 @@ interface HiveDashboardProps extends Pick<Props, 'connection' | 'events' | 'reso
   }
   readonly onChatOpened?: (chatId: string) => void
   readonly onChatTouched?: () => void
+  /** Read-only presentation context for the shell header, distinct from chat workspace. */
+  readonly onProjectSelected?: (project: { readonly name: string; readonly path: string } | null) => void
 }
 
 interface HiveChatMessage {
@@ -561,6 +563,7 @@ interface HiveProviderRouteSettingsView {
 /** Normalized view of the independent `hive.observation_status` projection. */
 interface HiveObservationStateView {
   readonly status: string
+  readonly reason: string
   readonly enabled: boolean
   readonly nextWakeAtMs: number | null
 }
@@ -1015,6 +1018,9 @@ function parseHiveObservationState(event: { readonly payload: string } | undefin
     const nextWakeAtMs = parsed['next_wake_at_ms']
     return {
       status: status.slice(0, 32),
+      reason: typeof parsed['reason'] === 'string' && parsed['reason'].length <= 64
+        ? parsed['reason']
+        : '',
       enabled: parsed['enabled'] === true,
       nextWakeAtMs: typeof nextWakeAtMs === 'number' && Number.isSafeInteger(nextWakeAtMs)
         ? nextWakeAtMs
@@ -1022,6 +1028,25 @@ function parseHiveObservationState(event: { readonly payload: string } | undefin
     }
   } catch {
     return null
+  }
+}
+
+/** Display only known reason codes; never print an arbitrary provider response. */
+function hiveLimitWaitLabel(reason: string): string | null {
+  switch (reason) {
+    case 'configured_rpm_window': return 'Улей ждёт: минутный лимит настроек'
+    case 'configured_rph_window': return 'Улей ждёт: часовой лимит настроек'
+    case 'configured_rp4h_window': return 'Улей ждёт: лимит за 4 часа'
+    case 'configured_rpd_window': return 'Улей ждёт: суточный лимит настроек'
+    case 'configured_request_windows': return 'Улей ждёт: лимиты настроек'
+    case 'configured_token_quota_exhausted':
+    case 'routmy_quota_exhausted': return 'Улей ждёт: настроенный лимит токенов'
+    case 'provider_rate_limited': return 'Улей ждёт: сигнал ограничения провайдера'
+    case 'provider_account_quota_exhausted':
+    case 'literouter_all_models_exhausted': return 'Улей ждёт: лимит аккаунта провайдера'
+    case 'daily_budget_exhausted': return 'Улей ждёт: дневной бюджет'
+    case 'multiple_limit_windows': return 'Улей ждёт: несколько ограничений'
+    default: return null
   }
 }
 
@@ -2486,6 +2511,7 @@ export function HiveDashboard({
   events,
   onChatOpened,
   onChatTouched,
+  onProjectSelected,
   resolvedApprovalIds = [],
   onApprovalResolved
 }: HiveDashboardProps): React.JSX.Element {
@@ -4212,18 +4238,22 @@ export function HiveDashboard({
   const wakeAtMs = hive?.queen.wakeAtMs ?? null
   const observationNextWakeAtMs = observationState?.nextWakeAtMs ?? hive?.nextWakeAtMs ?? null
   const observationStatus = observationState?.status ?? hive?.observationStatus ?? ''
+  const observationLimitLabel = observationStatus === 'waiting_for_limits'
+    ? hiveLimitWaitLabel(observationState?.reason ?? '')
+    : null
   const nextObservationAtMs = observationNextWakeAtMs ?? (paused ? wakeAtMs : null)
   const observationStatusLabel = observationStatus === 'observing' || observationStatus === 'active'
     ? 'Улей наблюдает'
     : observationStatus === 'waiting_for_limits'
-      ? 'Улей ожидает (лимиты)'
+      ? observationLimitLabel ?? 'Улей ожидает (лимиты)'
       : observationStatus === 'waiting_for_tasks' || observationStatus === 'disabled'
         ? 'Улей ожидает (задачи)'
         : observationStatus === 'sleeping'
           ? 'Ошибка наблюдения'
           : 'Ожидание...'
   const averageTaskTimeSec = hive?.metrics.averageTaskTimeSec ?? 0
-  const averageTimeLabel = `${averageTaskTimeSec}с`
+  // The Core contract uses 0 both for absent samples and a rounded sub-second mean.
+  const averageTimeLabel = averageTaskTimeSec > 0 ? `${averageTaskTimeSec}с` : '—'
   const dailyBudgetUsd = hive?.dailyBudgetUsd ?? 0
   const spentUsd = budget.dailyCostAvailable && budget.dailyCostNanoUsd !== null ? budget.dailyCostNanoUsd / 1_000_000_000 : null
   const spendPercent = spentUsd === null || dailyBudgetUsd <= 0 ? 0 : Math.min(100, Math.round((spentUsd / dailyBudgetUsd) * 100))
@@ -4511,6 +4541,14 @@ export function HiveDashboard({
     if (hiveProjects.length === 0) return null
     return hiveProjects.find((item) => item.projectId === selectedHiveProjectId) ?? hiveProjects[0] ?? null
   }, [hiveProjects, selectedHiveProjectId])
+  const headerProjectName = selectedHiveProject?.name
+  const headerProjectPath = selectedHiveProject?.path
+  useEffect(() => {
+    onProjectSelected?.(headerProjectName !== undefined && headerProjectPath !== undefined
+      ? { name: headerProjectName, path: headerProjectPath }
+      : null)
+  }, [headerProjectName, headerProjectPath, onProjectSelected])
+  useEffect(() => () => onProjectSelected?.(null), [onProjectSelected])
   const selectedHoneycombCity = useMemo(() => {
     if (!honeycombWorld) return null
     if (selectedHiveProject) return findHoneycombProjectCity(honeycombWorld, selectedHiveProject)
@@ -4635,7 +4673,7 @@ export function HiveDashboard({
               data-testid={workingAgentCount > 0 ? 'hive-active-work-status' : undefined}>
               {workingAgentCount > 0 && !paused && !waitingApproval
                 ? `${translate('Агенты работают')} · ${workingAgentCount}`
-                : translate(paused ? 'Ожидает (лимиты)' : observationStatusLabel)}
+                : translate(observationLimitLabel ?? (paused ? 'Ожидает (лимиты)' : observationStatusLabel))}
             </span>
             {workingAgentCount > 0 && !paused && !waitingApproval && observationStatus ? (
               <span className="hive-toolbar__indicator">{translate(observationStatusLabel)}</span>

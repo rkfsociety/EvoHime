@@ -2,6 +2,31 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-longrun-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Windows",
+      "version": null,
+      "model": "Qwen 4 35B",
+      "provider": "Rout.my",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 7589031,
+        "cachedTokens": 2975209,
+        "modelRequests": 452,
+        "recoveries": 6,
+        "completedTasks": 2,
+        "failedTasks": 2
+      },
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Версия всего периода неизвестна. 452 успешных ответа; агрегаты API включают наблюдение после перезапуска, не отражают стоимость или остаток квоты. Две завершённые задачи — обследования; ещё шесть остановлены по бюджету, две с ошибкой. Пять публикаций подтверждены, CI нет. Настройка 9 RPM; новый лимит провайдера не доказан.",
+        "en": "Runtime version for the full period unknown. 452 successful responses; API aggregates include post-restart observation and are not cost or quota remaining. Two completed tasks were surveys; six budget stops and two failures. Five publications confirmed, CI unconfirmed. Configured 9 RPM; no proven new provider limit."
+      }
+    },
+    {
       "id": "windows917-hive-autonomy-2026-12-24",
       "date": "2026-12-24",
       "platform": "Windows",
@@ -1726,6 +1751,26 @@
   ],
   "issues": [
     {
+      "id": "hive-limit-telemetry",
+      "area": "hive",
+      "status": "partial",
+      "title": {
+        "ru": "Различение причин ожидания Улья",
+        "en": "Distinguishing Hive wait reasons"
+      },
+      "note": {
+        "ru": "При 9 RPM наблюдались паузы локального бюджета и сигналы провайдера; HTTP 429 в терминальных событиях не подтверждён. Нужна понятная причина в интерфейсе и повторный тест.",
+        "en": "At 9 RPM, local budget pauses and provider signals were observed; terminal events do not confirm HTTP 429. Explicit UI reason and replay required."
+      },
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "history": [
+        {
+          "date": "2026-12-24",
+          "status": "partial"
+        }
+      ]
+    },
+    {
       "id": "windows892-desktop-evidence-stale-window",
       "area": "core",
       "status": "partial",
@@ -2102,8 +2147,8 @@
         "en": "Unfinished agent recovery"
       },
       "note": {
-        "ru": "Три события восстановления, цель менялась; задача не завершена.",
-        "en": "Three recovery events, goal changed; task incomplete."
+        "ru": "Три события восстановления, цель менялась; задача не завершена. 24 декабря: пять публикаций подтверждены независимо, но цикл мог завершиться по idle/duplicate до проверки; повтор необходим.",
+        "en": "Three recovery events, goal changed; task incomplete. Dec 24: five publications independently confirmed, but the loop could stop on idle/duplicate before verification; replay required."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
@@ -2113,6 +2158,10 @@
         },
         {
           "date": "2026-12-22",
+          "status": "partial"
+        },
+        {
+          "date": "2026-12-24",
           "status": "partial"
         }
       ]

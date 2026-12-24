@@ -64,6 +64,7 @@ async fn observation_daemon_reports_status_and_wakes_on_settings_change_via_ipc(
                         schema_version: 1,
                         owner: "hive_observation".to_owned(),
                         status: HIVE_OBSERVATION_OBSERVING.to_owned(),
+                        reason: String::new(),
                         enabled: true,
                         next_wake_at_ms: Some(12345),
                     })
@@ -73,6 +74,7 @@ async fn observation_daemon_reports_status_and_wakes_on_settings_change_via_ipc(
                     schema_version: 1,
                     owner: "hive_observation".to_owned(),
                     status: HIVE_OBSERVATION_WAITING_FOR_TASKS.to_owned(),
+                    reason: "waiting_for_tasks".to_owned(),
                     enabled: true,
                     next_wake_at_ms: Some(12345),
                 })
@@ -108,6 +110,8 @@ async fn observation_daemon_reports_status_and_wakes_on_settings_change_via_ipc(
     assert_eq!(event_type, "hive.observation_status");
     assert_eq!(payload["owner"], "hive_observation");
     assert_eq!(payload["status"], HIVE_OBSERVATION_WAITING_FOR_TASKS);
+    assert_eq!(payload["reason"], "waiting_for_tasks");
+    assert_eq!(payload["rate_limits_source"], "model_aggregate_hint");
     assert_eq!(payload["enabled"], true);
 
     bridge

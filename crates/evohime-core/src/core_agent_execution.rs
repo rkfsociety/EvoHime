@@ -1457,6 +1457,52 @@ fn record_goal_progress(best: &mut Option<usize>, pending: usize) -> bool {
     }
 }
 
+// Hive delegation results are Core-created receipts, not prose from the
+// child model. Only typed effects or newly satisfied evidence earn progress;
+// a different worker name, report text or repeated observation does not.
+fn hive_child_delivery_progress(
+    mutated: bool,
+    committed: bool,
+    before: [bool; 5],
+    after: [bool; 5],
+) -> bool {
+    mutated || committed || before.into_iter().zip(after).any(|(old, new)| !old && new)
+}
+
+fn hive_publication_followup(
+    verification_done: bool,
+    publication_checks_pending: bool,
+) -> &'static str {
+    if !verification_done {
+        "Core подтвердил успешный push. Не повторяй commit/push и не начинай новую правку. Проверка результата ещё не подтверждена: передай тестировщику только недостающую проверку опубликованного состояния в пределах правил проекта. Если проверка недоступна, сообщи точный блокер и частичный результат."
+    } else if publication_checks_pending {
+        "Core подтвердил успешный push и проверку изменений. Не повторяй commit/push. Остались только запрошенные проверки CI/релиза конкретного SHA; используй разрешённые средства подтверждения или сообщи точный блокер."
+    } else {
+        "Core подтвердил успешный push и проверку изменений. Не повторяй commit/push или уже выполненные проверки. Если остальные требования закрыты, верни фактический итог; отсутствие запроса или данных CI не означает зелёный CI."
+    }
+}
+
+// A loop guard is still authoritative for an incomplete task. It must not
+// convert a fully evidenced, reviewed and published Hive delivery into a
+// budget failure solely because the subsequent report made no new changes.
+fn hive_publication_guard_is_resolved(
+    is_hive_queen: bool,
+    committed: bool,
+    verified: bool,
+    pushed_revision: Option<&str>,
+    unmet_delivery: bool,
+    review_gap: bool,
+) -> bool {
+    is_hive_queen
+        && committed
+        && verified
+        && pushed_revision.is_some_and(|sha| {
+            matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        && !unmet_delivery
+        && !review_gap
+}
+
 fn task_delivery_terminal_status(
     final_iteration: bool,
     unmet_delivery: bool,
@@ -5996,16 +6042,23 @@ impl ToolAgent {
                     || pending_goal
                         .as_ref()
                         .is_some_and(|remaining| !remaining.is_empty());
-                if evidence_ledger.stalled()
-                    || (action_stalled && action_idle >= ACTION_STALL_TERMINAL_IDLE_STEPS)
-                {
+                let idle_guard = evidence_ledger.stalled()
+                    || (action_stalled && action_idle >= ACTION_STALL_TERMINAL_IDLE_STEPS);
+                let publication_resolved = hive_publication_guard_is_resolved(
+                    is_hive_queen,
+                    commit_done,
+                    verification_done,
+                    pushed_revision.as_deref(),
+                    unmet_delivery,
+                    review_gap,
+                );
+                let unresolved_idle_guard = idle_guard && !publication_resolved;
+                if unresolved_idle_guard {
                     final_message.push_str("\n\nCore остановил повторяющиеся шаги без подтверждённого прогресса. Результат может быть неполным.");
                 }
                 let terminal_status = task_delivery_terminal_status(
                     final_iteration,
-                    unmet_delivery
-                        || evidence_ledger.stalled()
-                        || (action_stalled && action_idle >= ACTION_STALL_TERMINAL_IDLE_STEPS),
+                    unmet_delivery || unresolved_idle_guard,
                     review_gap,
                 );
                 task_metrics.elapsed_ms = metrics_started
@@ -8062,6 +8115,28 @@ impl ToolAgent {
                 }
                 if call.name == evohime_tool_runtime::agent::HIVE_DELEGATE_NAME && outcome.ok {
                     let structured = &outcome.structured;
+                    let previous_evidence = [
+                        research_has_overview,
+                        research_has_content,
+                        research_has_search,
+                        verification_test_passed,
+                        diff_check_passed,
+                    ];
+                    let child_mutated = structured
+                        .get("mutated")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true);
+                    let child_committed = structured
+                        .get("committed")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                        && structured
+                            .get("commit_head")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|sha| {
+                                matches!(sha.len(), 40 | 64)
+                                    && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                            });
                     if structured
                         .get("researched")
                         .and_then(serde_json::Value::as_bool)
@@ -8073,14 +8148,14 @@ impl ToolAgent {
                         research_has_content = evidence.content;
                         research_has_search = evidence.search;
                     }
-                    if structured
-                        .get("mutated")
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true)
-                    {
+                    if child_mutated {
                         mutation_done = true;
+                        commit_done = false;
                         verification_test_passed = false;
                         diff_check_passed = false;
+                        last_required_action_progress_iteration = iteration;
+                        action_redirect_sent = false;
+                        action_recovery_sent = false;
                     }
                     if structured
                         .get("read_only")
@@ -8096,13 +8171,37 @@ impl ToolAgent {
                             .and_then(serde_json::Value::as_bool)
                             == Some(true);
                     }
-                    if structured
-                        .get("committed")
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true)
-                    {
+                    if child_committed {
                         commit_done = true;
                         successful_hive_commits = successful_hive_commits.saturating_add(1);
+                    }
+                    let current_evidence = [
+                        research_has_overview,
+                        research_has_content,
+                        research_has_search,
+                        verification_test_passed,
+                        diff_check_passed,
+                    ];
+                    if hive_child_delivery_progress(
+                        child_mutated,
+                        child_committed,
+                        previous_evidence,
+                        current_evidence,
+                    ) {
+                        round_productive = true;
+                        evidence_redirect_sent = false;
+                        if child_mutated || child_committed {
+                            // The same confirmed effects would invalidate the
+                            // local observation epoch if performed directly.
+                            evidence_ledger.invalidate();
+                            progress_cost.invalidate_reads();
+                            progress_cost.progress();
+                            cost_guidance_sent = false;
+                            recent_tool_calls.forget_reads();
+                            lifetime_tool_calls.reset();
+                            duplicate_guidance_cycles = 0;
+                            force_final_answer_next = false;
+                        }
                     }
                     if confirmed_hive_effects.len() < 24 {
                         let fact = serde_json::json!({
@@ -8489,7 +8588,20 @@ impl ToolAgent {
                 if outcome.ok && call.name == "git_push" && auto_git_push_due {
                     successful_hive_pushes = successful_hive_pushes.saturating_add(1);
                     auto_git_push_due_logged = false;
-                    force_final_answer_next = !ci_required && !release_required;
+                    // A publication is a new confirmed effect, not a
+                    // duplicate-loop stop. Do not force a tool-free final
+                    // while the requested verification is still outstanding.
+                    round_productive = true;
+                    evidence_redirect_sent = false;
+                    duplicate_guidance_cycles = 0;
+                    force_final_answer_next = false;
+                    deferred_guidance.push(
+                        hive_publication_followup(
+                            verification_done,
+                            ci_required || release_required,
+                        )
+                        .to_owned(),
+                    );
                 }
                 if call.name == TOOL_BASH {
                     let arguments = call.arguments.to_lowercase();
@@ -9182,6 +9294,98 @@ mod tests {
     };
     use evohime_tool_runtime::{ToolContext, ToolPreflightDecision, ToolRegistry};
     use std::sync::Arc;
+
+    #[test]
+    fn hive_child_progress_uses_typed_effects_and_new_evidence_only() {
+        let none = [false; 5];
+        let researched = [true, true, false, false, false];
+        let reviewed = [true, true, false, true, true];
+        assert!(!super::hive_child_delivery_progress(
+            false, false, none, none
+        ));
+        assert!(super::hive_child_delivery_progress(
+            false, false, none, researched
+        ));
+        assert!(!super::hive_child_delivery_progress(
+            false, false, researched, researched
+        ));
+        assert!(super::hive_child_delivery_progress(
+            true, false, researched, researched
+        ));
+        assert!(super::hive_child_delivery_progress(
+            false, false, researched, reviewed
+        ));
+        assert!(super::hive_child_delivery_progress(
+            false, true, reviewed, reviewed
+        ));
+        assert!(!super::hive_child_delivery_progress(
+            false, false, reviewed, researched
+        ));
+
+        // Six prior no-progress rounds must not hide a new typed child effect.
+        let mut ledger = crate::agent_evidence::EvidenceLedger::default();
+        for _ in 0..6 {
+            ledger.finish_round(false);
+        }
+        ledger.finish_round(super::hive_child_delivery_progress(
+            true, false, researched, researched,
+        ));
+        assert!(!ledger.stalled());
+        for _ in 0..7 {
+            ledger.finish_round(super::hive_child_delivery_progress(
+                false, false, reviewed, reviewed,
+            ));
+        }
+        assert!(ledger.stalled());
+    }
+
+    #[test]
+    fn hive_publication_without_validation_needs_remaining_verification() {
+        let followup = super::hive_publication_followup(false, false);
+        assert!(followup.contains("Проверка результата ещё не подтверждена"));
+        assert!(followup.contains("Не повторяй commit/push"));
+        assert!(super::hive_publication_followup(true, true).contains("CI/релиза"));
+        assert!(super::hive_publication_followup(true, false).contains("не означает зелёный CI"));
+    }
+
+    #[test]
+    fn hive_publication_does_not_mask_missing_evidence_or_review() {
+        let sha = "a".repeat(40);
+        let complete = |queen, committed, verified, revision, missing, review_gap| {
+            super::hive_publication_guard_is_resolved(
+                queen, committed, verified, revision, missing, review_gap,
+            )
+        };
+        assert!(complete(true, true, true, Some(sha.as_str()), false, false));
+        assert!(!complete(
+            false,
+            true,
+            true,
+            Some(sha.as_str()),
+            false,
+            false
+        ));
+        assert!(!complete(
+            true,
+            false,
+            true,
+            Some(sha.as_str()),
+            false,
+            false
+        ));
+        assert!(!complete(
+            true,
+            true,
+            false,
+            Some(sha.as_str()),
+            false,
+            false
+        ));
+        assert!(!complete(true, true, true, None, false, false));
+        assert!(!complete(true, true, true, Some("not-a-sha"), false, false));
+        assert!(!complete(true, true, true, Some(sha.as_str()), true, false));
+        assert!(!complete(true, true, true, Some(sha.as_str()), false, true));
+    }
 
     #[test]
     fn git_push_redirect_requires_every_policy_gate() {

@@ -272,6 +272,7 @@ mod tests {
                         schema_version: 1,
                         owner: "hive_observation".to_owned(),
                         status: "observing".to_owned(),
+                        reason: String::new(),
                         enabled: true,
                         next_wake_at_ms: Some(12345),
                     }

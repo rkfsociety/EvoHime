@@ -112,6 +112,56 @@ impl FailedWorkerContext {
     }
 }
 
+/// Sources for the existing combined window stop. These flags describe why
+/// the daemon is observing instead of dispatching; they do not grant admission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ObservationWindowSources {
+    /// Configured rolling request caps used by this observation.
+    pub request_caps: evohime_model_gateway::ProviderLimits,
+    /// Configured minute request window is full.
+    pub rpm_reached: bool,
+    /// Configured hourly request window is full.
+    pub rph_reached: bool,
+    /// Configured four-hour request window is full.
+    pub rp4h_reached: bool,
+    /// Configured daily request window is full.
+    pub rpd_reached: bool,
+    /// Configured primary token quota is reached (not an HTTP response).
+    pub configured_token_quota_reached: bool,
+    /// Provider account observation reports exhaustion.
+    pub provider_account_exhausted: bool,
+}
+
+impl ObservationWindowSources {
+    fn reason(self) -> &'static str {
+        let request_windows = [
+            (self.rpm_reached, "configured_rpm_window"),
+            (self.rph_reached, "configured_rph_window"),
+            (self.rp4h_reached, "configured_rp4h_window"),
+            (self.rpd_reached, "configured_rpd_window"),
+        ];
+        let request_count = request_windows.iter().filter(|(full, _)| *full).count();
+        let other_count =
+            self.configured_token_quota_reached as usize + self.provider_account_exhausted as usize;
+        if other_count > 1 || (other_count == 1 && request_count > 0) {
+            return "multiple_limit_windows";
+        }
+        if self.provider_account_exhausted {
+            return "provider_account_quota_exhausted";
+        }
+        if self.configured_token_quota_reached {
+            return "configured_token_quota_exhausted";
+        }
+        if request_count > 1 {
+            return "configured_request_windows";
+        }
+        request_windows
+            .into_iter()
+            .find_map(|(full, reason)| full.then_some(reason))
+            .unwrap_or("provider_window_exhausted")
+    }
+}
+
 /// Observable result of one Level 1 local observation cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationCycleReport {
@@ -123,11 +173,13 @@ pub struct ObservationCycleReport {
     pub daily_cost_nano_usd: Option<u64>,
     /// Daily ceiling from [`HiveSettings`], in nano-USD; `0` blocks all work.
     pub daily_budget_nano_usd: u64,
-    /// Whether a configured provider request window is exhausted.
+    /// Whether a configured request/token window or provider account quota is exhausted.
     pub provider_window_exhausted: bool,
+    /// Diagnostic origins of the combined window stop, never an admission override.
+    pub provider_window_sources: ObservationWindowSources,
     /// Exact moment the exhausted window frees a slot, when known.
     pub provider_window_wake_at_ms: Option<i64>,
-    /// Explicit provider rate-limit window, when the caller observed one.
+    /// Aggregate provider model signal from Core (cooldown or quota); no HTTP code is projected.
     pub rate_limited_until_ms: Option<i64>,
     /// Newly terminal child workers that still need a decision.
     pub failed_workers: Vec<String>,
@@ -321,6 +373,8 @@ pub trait ObservationTaskSink: Send + Sync {
 pub struct ObservationStatus {
     /// `observing`, `waiting_for_limits`, `waiting_for_tasks`, `disabled`, or `sleeping` (`observation_failed`).
     pub status: String,
+    /// Stable diagnostic reason for the observation status, without provider body or credentials.
+    pub reason: String,
     /// Unix milliseconds at which the daemon plans its next observation cycle.
     pub next_wake_at_ms: Option<i64>,
     /// Whether the observation cycle is active.
@@ -348,7 +402,7 @@ struct DaemonState {
     #[allow(dead_code)]
     cycles: u64,
     reason: &'static str,
-    last_logged_state: Option<(bool, &'static str)>,
+    last_logged_state: Option<(bool, &'static str, &'static str)>,
     last_status_emit_at: Option<std::time::Instant>,
     last_proactive_enabled: Option<bool>,
 }
@@ -405,6 +459,7 @@ impl HiveObservationController {
             schema_version: 1,
             owner: "hive_observation".to_owned(),
             status: status.status,
+            reason: status.reason,
             enabled: status.enabled,
             next_wake_at_ms: status.next_wake_at_ms,
         }
@@ -506,6 +561,7 @@ impl HiveObservationDaemon {
         let state = self.lock_state();
         ObservationStatus {
             status: state.status.to_owned(),
+            reason: state.reason.to_owned(),
             next_wake_at_ms: state.next_wake_at_ms,
             enabled: state.enabled,
         }
@@ -698,6 +754,17 @@ impl Inner {
                         "next_observation_at_ms": next_wake_at(local_interval),
                         "budget_nano_usd": report.daily_budget_nano_usd,
                         "spent_nano_usd": report.daily_cost_nano_usd,
+                        "provider_profile": report.selected_provider.as_deref(),
+                        "provider_signal_until_ms": report.rate_limited_until_ms,
+                        "configured_request_caps": report.provider_window_sources.request_caps,
+                        "configured_request_windows_reached": {
+                            "rpm": report.provider_window_sources.rpm_reached,
+                            "rph": report.provider_window_sources.rph_reached,
+                            "rp4h": report.provider_window_sources.rp4h_reached,
+                            "rpd": report.provider_window_sources.rpd_reached,
+                        },
+                        "configured_token_quota_reached": report.provider_window_sources.configured_token_quota_reached,
+                        "provider_account_exhausted": report.provider_window_sources.provider_account_exhausted,
                     }),
                 );
                 local_interval
@@ -740,7 +807,7 @@ impl Inner {
                         self.publish(
                             HIVE_OBSERVATION_WAITING_FOR_LIMITS,
                             next_wake_at(local_interval),
-                            "provider_window_exhausted",
+                            report.provider_window_sources.reason(),
                         );
                         return local_interval;
                     }
@@ -1045,7 +1112,7 @@ impl Inner {
             state.status = status;
             state.next_wake_at_ms = next_wake_at_ms;
             state.reason = reason;
-            let current = (state.enabled, status);
+            let current = (state.enabled, status, reason);
             let changed = state.last_logged_state != Some(current);
             let emit_due = state
                 .last_status_emit_at
@@ -1128,8 +1195,8 @@ impl Inner {
 
 /// Decides what one observation cycle does.
 ///
-/// The order is the safety contract: an explicit 429 window wins, then the
-/// daily ceiling, then a configured provider window, and only then may a
+/// The order is the safety contract: an observed provider model signal wins,
+/// then the daily ceiling and configured/account windows, and only then may a
 /// Level 2 LLM dispatch task be created.
 pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> ObservationDecision {
     if !report.proactive_evolution_enabled {
@@ -1200,7 +1267,7 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
         });
         return ObservationDecision::WaitingForLimits {
             wake_at_ms: Some(wake_at_ms),
-            reason: "provider_window_exhausted",
+            reason: report.provider_window_sources.reason(),
         };
     }
     if !report.failed_workers.is_empty() {
@@ -2211,6 +2278,15 @@ impl ObservationProbe for JournalObservationProbe {
             let account_exhausted = account_quota.as_ref().is_some_and(|state| state.exhausted);
             let provider_window_exhausted =
                 snapshot.budget.exhausted() || primary_token_quota_exhausted || account_exhausted;
+            let provider_window_sources = ObservationWindowSources {
+                request_caps: snapshot.budget.limits,
+                rpm_reached: snapshot.budget.minute_exhausted,
+                rph_reached: snapshot.budget.hour_exhausted,
+                rp4h_reached: snapshot.budget.four_hour_exhausted,
+                rpd_reached: snapshot.budget.day_exhausted,
+                configured_token_quota_reached: primary_token_quota_exhausted,
+                provider_account_exhausted: account_exhausted,
+            };
             let provider_window_wake_at_ms = latest_provider_wake_at(
                 snapshot.queen.wake_at_ms,
                 primary_token_quota_exhausted
@@ -2225,6 +2301,7 @@ impl ObservationProbe for JournalObservationProbe {
                 daily_cost_nano_usd: observation.daily_cost_nano_usd,
                 daily_budget_nano_usd: usd_to_nano_usd(settings.daily_budget_usd),
                 provider_window_exhausted,
+                provider_window_sources,
                 provider_window_wake_at_ms,
                 rate_limited_until_ms,
                 failed_workers,
@@ -3266,6 +3343,7 @@ mod tests {
             daily_cost_nano_usd: Some(1),
             daily_budget_nano_usd: 1_000_000,
             provider_window_exhausted: false,
+            provider_window_sources: ObservationWindowSources::default(),
             provider_window_wake_at_ms: None,
             rate_limited_until_ms: None,
             failed_workers: Vec::new(),
@@ -3635,6 +3713,7 @@ mod tests {
                 schema_version: 1,
                 owner: "hive_observation".to_owned(),
                 status: HIVE_OBSERVATION_OBSERVING.to_owned(),
+                reason: String::new(),
                 enabled: true,
                 next_wake_at_ms: None,
             }
@@ -5467,6 +5546,108 @@ two"
         assert_eq!(req.preferred_route_hint.as_deref(), Some("hive"));
     }
 
+    #[test]
+    fn configured_rpm_wait_does_not_claim_provider_error_or_change_deadline() {
+        let now = now_millis();
+        let mut report = healthy_report();
+        report.proactive_evolution_enabled = true;
+        report.provider_window_exhausted = true;
+        report.provider_window_wake_at_ms = Some(now + 12_345);
+        report.provider_window_sources = ObservationWindowSources {
+            request_caps: evohime_model_gateway::ProviderLimits {
+                rpm: 9,
+                ..Default::default()
+            },
+            rpm_reached: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide(&report, now),
+            ObservationDecision::WaitingForLimits {
+                wake_at_ms: Some(now + 12_345),
+                reason: "configured_rpm_window",
+            }
+        );
+        // A provider signal still wins, without relaxing the configured cap.
+        report.rate_limited_until_ms = Some(now + 23_456);
+        assert_eq!(
+            decide(&report, now),
+            ObservationDecision::WaitingForLimits {
+                wake_at_ms: Some(now + 23_456),
+                reason: "provider_rate_limited",
+            }
+        );
+    }
+
+    #[test]
+    fn distinguishes_local_and_provider_window_sources() {
+        let rpm = ObservationWindowSources {
+            rpm_reached: true,
+            ..Default::default()
+        };
+        assert_eq!(rpm.reason(), "configured_rpm_window");
+        assert_eq!(
+            ObservationWindowSources {
+                rph_reached: true,
+                ..Default::default()
+            }
+            .reason(),
+            "configured_rph_window"
+        );
+        assert_eq!(
+            ObservationWindowSources {
+                rp4h_reached: true,
+                ..Default::default()
+            }
+            .reason(),
+            "configured_rp4h_window"
+        );
+        assert_eq!(
+            ObservationWindowSources {
+                rpd_reached: true,
+                ..Default::default()
+            }
+            .reason(),
+            "configured_rpd_window"
+        );
+        assert_eq!(
+            ObservationWindowSources {
+                rph_reached: true,
+                ..rpm
+            }
+            .reason(),
+            "configured_request_windows"
+        );
+        assert_eq!(
+            ObservationWindowSources {
+                configured_token_quota_reached: true,
+                ..Default::default()
+            }
+            .reason(),
+            "configured_token_quota_exhausted"
+        );
+        assert_eq!(
+            ObservationWindowSources {
+                provider_account_exhausted: true,
+                ..Default::default()
+            }
+            .reason(),
+            "provider_account_quota_exhausted"
+        );
+        assert_eq!(
+            ObservationWindowSources {
+                provider_account_exhausted: true,
+                ..rpm
+            }
+            .reason(),
+            "multiple_limit_windows"
+        );
+        assert_eq!(
+            ObservationWindowSources::default().reason(),
+            "provider_window_exhausted"
+        );
+    }
+
     #[tokio::test]
     async fn publish_deduplicates_unchanged_status_until_change_or_heartbeat() {
         #[derive(Default)]
@@ -5501,14 +5682,23 @@ two"
         daemon
             .inner
             .publish(HIVE_OBSERVATION_WAITING_FOR_LIMITS, Some(9999), "idle");
+        // Same status, new reason: do not wait five minutes to publish a change.
+        daemon.inner.publish(
+            HIVE_OBSERVATION_WAITING_FOR_LIMITS,
+            Some(9999),
+            "configured_rpm_window",
+        );
+        assert_eq!(daemon.status().reason, "configured_rpm_window");
 
         {
             let mut state = daemon.inner.state();
             state.last_status_emit_at = Some(std::time::Instant::now() - Duration::from_secs(301));
         }
-        daemon
-            .inner
-            .publish(HIVE_OBSERVATION_WAITING_FOR_LIMITS, Some(10000), "idle");
+        daemon.inner.publish(
+            HIVE_OBSERVATION_WAITING_FOR_LIMITS,
+            Some(10000),
+            "configured_rpm_window",
+        );
 
         let logged: Vec<_> = telemetry
             .events
@@ -5518,10 +5708,11 @@ two"
             .filter(|(_, event, _)| event == "hive.observation_status")
             .cloned()
             .collect();
-        assert_eq!(logged.len(), 3);
+        assert_eq!(logged.len(), 4);
         assert_eq!(logged[0].2["status"], HIVE_OBSERVATION_OBSERVING);
         assert_eq!(logged[1].2["status"], HIVE_OBSERVATION_WAITING_FOR_LIMITS);
-        assert_eq!(logged[2].2["status"], HIVE_OBSERVATION_WAITING_FOR_LIMITS);
+        assert_eq!(logged[2].2["reason"], "configured_rpm_window");
+        assert_eq!(logged[3].2["status"], HIVE_OBSERVATION_WAITING_FOR_LIMITS);
     }
 
     #[tokio::test]

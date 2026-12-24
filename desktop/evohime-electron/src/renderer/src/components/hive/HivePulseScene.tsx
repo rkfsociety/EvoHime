@@ -6,11 +6,10 @@ import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
 import { translate } from '../../i18n'
 import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@shared/hive-pulse-palette'
-import { placePulseLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
+import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
 import {
   buildPulseLayout,
   clusterModuleOffset,
-  PULSE_AGENT_RING_RADIUS,
   PULSE_MODULE_RADIUS,
   ROLE_COLORS,
   type PulseCityLayout,
@@ -43,7 +42,8 @@ export function fitPulseLayoutCamera(
   viewportWidth: number,
   viewportHeight: number,
   padding = 64,
-  center?: { readonly x: number; readonly y: number; readonly minimumRadius: number }
+  center?: { readonly x: number; readonly y: number; readonly minimumRadius: number },
+  viewportLabels = false
 ): PulseCamera {
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
@@ -59,8 +59,11 @@ export function fitPulseLayoutCamera(
 
   for (const city of [layout.primary, ...layout.secondary]) {
     includeCircle(city.centerX, city.centerY, city.queenRadius + 18)
-    for (const agent of city.agents) includeCircle(agent.x, agent.y, 72)
-    for (const cluster of city.clusters) includeCircle(cluster.x, cluster.y, cluster.radius + 42)
+    for (const agent of city.agents) includeCircle(agent.x, agent.y, viewportLabels ? 32 : 72)
+    for (const cluster of city.clusters) {
+      // Overview labels are placed in screen space; the node is a square, not its circumscribed circle.
+      includeCircle(cluster.x, cluster.y, viewportLabels ? cluster.radius / Math.SQRT2 + 16 : cluster.radius + 42)
+    }
   }
 
   const x = center?.x ?? (minX + maxX) / 2
@@ -631,8 +634,12 @@ function drawOverviewLabels(
     const radius = agent.busy ? Math.max(10, 20 * camera.zoom) : (isSelected ? 20 : 15) * camera.zoom
     return { agent, ...point(agent.x, agent.y), radius, priority: isSelected ? 3 : isHovered ? 2 : agent.busy ? 1 : 0 }
   })).filter(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height)
-  if (agents.length === 0) return
   for (const agent of agents) reserveNode(agent.x, agent.y, agent.radius)
+  const moduleAnchors: Array<{
+    readonly x: number; readonly y: number; readonly radius: number; readonly id: string;
+    readonly label: string; readonly fileCount: number; readonly active: boolean;
+    readonly accessAgentIds: readonly string[]; readonly priority: number
+  }> = []
 
   for (const city of cities) {
     const center = point(city.centerX, city.centerY)
@@ -647,8 +654,9 @@ function drawOverviewLabels(
       const radius = cluster.radius / Math.SQRT2 * pose.scale * camera.zoom
       if (center.x + radius < 0 || center.x - radius > width || center.y + radius < 0 || center.y - radius - 34 > height) continue
       reserveNode(center.x, center.y, radius)
-      reserveText(cluster.label, center.x, center.y - radius - 8, 12, 600)
-      if (camera.zoom > 0.32) reserveText(`${cluster.fileCount} файлов`, center.x, center.y - radius - 22, 10, 400)
+      moduleAnchors.push({ ...center, radius, id: cluster.id, label: cluster.label, fileCount: cluster.fileCount,
+        active: cluster.accessAgentIds.length > 0, accessAgentIds: cluster.accessAgentIds,
+        priority: selected?.kind === 'cluster' && selected.id === cluster.id ? 3 : hovered?.kind === 'cluster' && hovered.id === cluster.id ? 2 : cluster.accessAgentIds.length > 0 ? 1 : 0 })
     }
   }
 
@@ -672,6 +680,49 @@ function drawOverviewLabels(
     return []
   })
 
+  // Reuse the same collision-aware screen-space label placement for districts.
+  // Reserve actual nodes and agent labels first; do not draw clipped labels when space is genuinely exhausted.
+  const moduleLabels = moduleAnchors.sort((a, b) => b.priority - a.priority).flatMap((anchor) => {
+    const measureName = (text: string): number => {
+      ctx.font = screenFont(12, 1, 600)
+      return ctx.measureText(text).width
+    }
+    const measureDetail = (text: string): number => {
+      ctx.font = screenFont(10, 1)
+      return ctx.measureText(text).width
+    }
+    const placement = placePulseModuleLabel(anchor, anchor.label,
+      camera.zoom > 0.32 ? `${anchor.fileCount} файлов` : '', viewport, occupied, measureName, measureDetail)
+    if (!placement) return []
+    occupied.push(placement.box)
+    return [{ anchor, ...placement }]
+  })
+  for (const { anchor, box, lines, detail } of moduleLabels) {
+    ctx.globalAlpha = selected?.kind === 'agent' && !anchor.accessAgentIds.includes(selected.id) ? 0.36 : 1
+    const x = Math.max(box.x, Math.min(box.x + box.width, anchor.x))
+    const y = Math.max(box.y, Math.min(box.y + box.height, anchor.y))
+    const distance = Math.hypot(x - anchor.x, y - anchor.y)
+    if (distance > anchor.radius + 7) {
+      const start = anchor.radius / distance
+      drawLine(ctx, anchor.x + (x - anchor.x) * start, anchor.y + (y - anchor.y) * start, x, y, palette.line, 1)
+    }
+    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 5)
+    ctx.fillStyle = palette.label
+    ctx.fill()
+    ctx.lineWidth = 1
+    ctx.strokeStyle = anchor.active ? palette.accent : palette.line
+    ctx.stroke()
+    ctx.font = screenFont(12, 1, 600)
+    ctx.fillStyle = anchor.active ? palette.text : palette.muted
+    lines.forEach((line, index) => ctx.fillText(line, box.x + box.width / 2, box.y + 3 + 14 * (index + 0.5)))
+    if (detail) {
+      ctx.font = screenFont(10, 1)
+      ctx.fillStyle = palette.muted
+      ctx.fillText(detail, box.x + box.width / 2, box.y + 3 + lines.length * 14 + 6)
+    }
+  }
+
+  ctx.font = screenFont(12, 1, 600)
   for (const { anchor, box, color } of labels) {
     ctx.globalAlpha = selected?.kind === 'agent' && selected.id !== anchor.agent.id ? 0.36 : 1
     const x = Math.max(box.x, Math.min(box.x + box.width, anchor.x))
@@ -867,12 +918,8 @@ export function HivePulseScene({
     const height = canvas.clientHeight
     if (width <= 0 || height <= 0) return
     const current = layoutRef.current
-    const next = fitPulseLayoutCamera(current, width, height, overview ? 42 : 64,
-      overview && !force ? {
-        x: current.primary.centerX,
-        y: current.primary.centerY,
-        minimumRadius: PULSE_AGENT_RING_RADIUS + 58
-      } : undefined)
+    // In overview, fit the actual node bounds; screen-space labels have their own bounded layout.
+    const next = fitPulseLayoutCamera(current, width, height, overview ? 30 : 64, undefined, overview)
     if (!force && fitted.current && overview && document.documentElement.dataset['reduceMotion'] !== 'true') {
       cameraTarget.current = next
     } else {
@@ -1549,15 +1596,17 @@ export function HivePulseScene({
             if (growth < 1) ctx.restore()
           })
 
-          const labelZoom = cam.zoom * scale
-          ctx.font = screenFont(12, labelZoom, 600)
-          ctx.textAlign = 'center'
-          ctx.fillStyle = anchored ? palette.text : palette.muted
-          ctx.fillText(cluster.label, 0, -half - 8 / labelZoom)
-          if (cam.zoom > 0.32) {
-            ctx.font = screenFont(10, labelZoom)
-            ctx.fillStyle = palette.muted
-            ctx.fillText(`${cluster.fileCount} файлов`, 0, -half - 22 / labelZoom)
+          if (!overview) {
+            const labelZoom = cam.zoom * scale
+            ctx.font = screenFont(12, labelZoom, 600)
+            ctx.textAlign = 'center'
+            ctx.fillStyle = anchored ? palette.text : palette.muted
+            ctx.fillText(cluster.label, 0, -half - 8 / labelZoom)
+            if (cam.zoom > 0.32) {
+              ctx.font = screenFont(10, labelZoom)
+              ctx.fillStyle = palette.muted
+              ctx.fillText(`${cluster.fileCount} файлов`, 0, -half - 22 / labelZoom)
+            }
           }
           ctx.restore()
         }

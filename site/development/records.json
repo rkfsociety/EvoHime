@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "windows-hive-longrun-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Длительный тест Улья Windows",
+        "en": "Windows Hive long-run audit"
+      },
+      "summary": {
+        "ru": "Работа после закрытия окна подтверждена; пять публикаций, CI не подтверждён. Найдены ошибки учёта прогресса и классификации ожидания. Повтор после исправлений необходим.",
+        "en": "Work after window closure confirmed; five publications, CI unconfirmed. Progress accounting and wait classification defects identified. Post-fix replay required."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-hive-long-run-2026-12-24.md"
+    },
+    {
       "id": "desktop-pointer-hover-2026-12-24",
       "kind": "analysis",
       "status": "partial",

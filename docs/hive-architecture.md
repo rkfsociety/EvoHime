@@ -85,7 +85,7 @@ committed-состояние и не вызывает модель; Level 2 (`ll
 по умолчанию 1800 с) создаёт не больше одной LLM-задачи за окно. Порядок `decide` —
 safety contract:
 
-1. явное окно rate limit/429 — `WaitingForLimits` до `wake_at_ms`;
+1. агрегированный сигнал ограничения модели из Core — `WaitingForLimits` до `wake_at_ms` (сам по себе не подтверждает HTTP 429 или расход квоты);
 2. исчерпан `daily_budget_usd` — до следующих UTC-суток;
 3. заполнено скользящее окно запросов настроенного лимита — до точного момента
    освобождения ближайшего слота (минута/час/4 часа/сутки); если oldest-dispatch
@@ -94,6 +94,21 @@ safety contract:
 5. автономка включена: если проект изменился с момента последнего изучения —
    `Survey`, иначе `Evolve`;
 6. иначе — `AllGood`, с записью `EvaPulse: all good` в `core.jsonl`.
+
+Причина ожидания передаётся существующим `HiveObservationSnapshot.reason`;
+старый daemon без поля остаётся совместимым. Заполненное настроенное окно
+RPM/RPH/RP4H/RPD, настроенная квота токенов, наблюдение аккаунта провайдера
+и дневной бюджет отображаются отдельно. Сигнал `provider_rate_limited`
+означает агрегированный cooldown/квоту модели из Core; конкретный HTTP-код
+в старой проекции недоступен. `rate_limits_source=model_aggregate_hint`
+не заменяет подтверждённые окна `provider_limit_windows` с источником
+`provider` или `local_estimate`. Порог, порядок допуска, fallback и
+интервалы наблюдения/запросов не изменены.
+
+EN: Hive distinguishes configured request windows/token quota and provider
+account/model signals. The model-level hint is not proof of an HTTP 429
+response or actual quota use. The additive reason is compatible with older
+modules; admission and pacing remain unchanged.
 
 Для `Recover`, `Survey` или `Evolve` формируется bounded `EvaPulseSignal` без raw
 prompt, ответа модели и секретов. После проверки TTL, identity и idempotency его

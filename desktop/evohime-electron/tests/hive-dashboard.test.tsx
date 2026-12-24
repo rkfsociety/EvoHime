@@ -305,6 +305,7 @@ afterEach(() => {
 
 describe('hive dashboard', () => {
   it('shows only the selected project city on the Hive map', async () => {
+    const onProjectSelected = vi.fn()
     const generatedWorld = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
@@ -348,9 +349,10 @@ describe('hive dashboard', () => {
       allow_autonomous_pulse: false
     }
 
-    render(
+    const { unmount } = render(
       <HiveDashboard
         connection="connected"
+        onProjectSelected={onProjectSelected}
         events={[event('hive_state.snapshot', snapshot({
           projects: [
             {
@@ -386,6 +388,7 @@ describe('hive dashboard', () => {
       const scene = screen.getByTestId('hive-city-scene')
       expect(scene.getAttribute('data-city-id')).toBe(primaryCity?.id)
       expect(scene.getAttribute('data-project-building-count')).toBe(String(primaryCity?.modules.length))
+      expect(onProjectSelected).toHaveBeenLastCalledWith({ name: 'EvoHime', path: 'C:/Repos/EvoHime' })
     })
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-codexgui')
@@ -393,7 +396,10 @@ describe('hive dashboard', () => {
       const scene = screen.getByTestId('hive-city-scene')
       expect(scene.getAttribute('data-city-id')).toBe(secondaryCity?.id)
       expect(scene.getAttribute('data-project-building-count')).toBe(String(secondaryCity?.modules.length))
+      expect(onProjectSelected).toHaveBeenLastCalledWith({ name: 'CodexGUI', path: 'D:/Repos/CodexGUI' })
     })
+    unmount()
+    expect(onProjectSelected).toHaveBeenLastCalledWith(null)
   })
 
   it('resyncs the full project map when the Honeycomb delta is unavailable', async () => {
@@ -685,6 +691,54 @@ describe('hive dashboard', () => {
     })
   })
 
+  it.each([
+    ['configured_rpm_window', 'Улей ждёт: минутный лимит настроек'],
+    ['configured_rph_window', 'Улей ждёт: часовой лимит настроек'],
+    ['configured_token_quota_exhausted', 'Улей ждёт: настроенный лимит токенов'],
+    ['provider_rate_limited', 'Улей ждёт: сигнал ограничения провайдера'],
+    ['provider_account_quota_exhausted', 'Улей ждёт: лимит аккаунта провайдера'],
+    ['daily_budget_exhausted', 'Улей ждёт: дневной бюджет']
+  ])('различает причины ожидания %s', async (reason, label) => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[
+          event('hive_state.snapshot', snapshot({ observation_status: 'observing', next_wake_at_ms: null })),
+          event('hive.observation_status', {
+            schema_version: 1,
+            owner: 'hive_observation',
+            status: 'waiting_for_limits',
+            enabled: true,
+            reason,
+            next_wake_at_ms: Date.now() + 60_000
+          })
+        ]}
+      />
+    )
+    expect((await screen.findAllByText(label)).length).toBeGreaterThan(0)
+  })
+
+  it('не выводит неизвестную причину ожидания как подтверждённое ограничение провайдера', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[
+          event('hive_state.snapshot', snapshot({ observation_status: 'observing', next_wake_at_ms: null })),
+          event('hive.observation_status', {
+            schema_version: 1,
+            owner: 'hive_observation',
+            status: 'waiting_for_limits',
+            enabled: true,
+            reason: 'unsafe-provider-response',
+            next_wake_at_ms: null
+          })
+        ]}
+      />
+    )
+    expect((await screen.findAllByText('Улей ожидает (лимиты)')).length).toBeGreaterThan(0)
+    expect(screen.queryByText('unsafe-provider-response')).toBeNull()
+  })
+
   it('показывает бюджет на дашборде и настраивает провайдера и модель в Настройках улья', async () => {
     render(
       <HiveDashboard
@@ -926,7 +980,15 @@ describe('hive dashboard', () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
     const activity = within(screen.getByRole('region', { name: 'Ход работы Королевы' }))
     expect(activity.getByText('Задач в работе').parentElement?.querySelector('dd')?.textContent).toBe('3')
-    expect(activity.getByText('Среднее время').parentElement?.querySelector('dd')?.textContent).toBe('0с')
+    expect(activity.getByText('Среднее время').parentElement?.querySelector('dd')?.textContent).toBe('—')
+  })
+
+  it('keeps a measured nonzero average time from Core', () => {
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({
+      metrics: { total_agents_online: 2, active_tasks: 3, average_task_time_sec: 17, tasks_today: 4, efficiency_percent: 98 }
+    }))]} />)
+    const activity = within(screen.getByRole('region', { name: 'Ход работы Королевы' }))
+    expect(activity.getByText('Среднее время').parentElement?.querySelector('dd')?.textContent).toBe('17с')
   })
 
   it('показывает спящую Королеву с точным моментом сброса лимита', async () => {

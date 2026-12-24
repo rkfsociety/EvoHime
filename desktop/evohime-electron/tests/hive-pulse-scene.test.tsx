@@ -18,7 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { placePulseLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
+import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
 
@@ -114,6 +114,26 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(fitted.y).toBeCloseTo(fittedToSmallViewport.y, 6)
   })
 
+  it('fits actual overview node extents without reserving the full imaginary agent ring', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 2, remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world, true, true, true)
+    const legacy = fitPulseLayoutCamera(layout, 980, 740, 30)
+    const overview = fitPulseLayoutCamera(layout, 980, 740, 30, undefined, true)
+    expect(overview.zoom).toBeGreaterThanOrEqual(legacy.zoom)
+    for (const cluster of layout.primary.clusters) {
+      const x = 490 + (cluster.x - overview.x) * overview.zoom
+      const y = 370 + (cluster.y - overview.y) * overview.zoom
+      const extent = cluster.radius / Math.SQRT2 * overview.zoom
+      expect(x - extent).toBeGreaterThanOrEqual(0)
+      expect(x + extent).toBeLessThanOrEqual(980)
+      expect(y - extent).toBeGreaterThanOrEqual(0)
+      expect(y + extent).toBeLessThanOrEqual(740)
+    }
+  })
+
   it('puts two agents on opposite sides of the Queen on the overview map', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
@@ -165,6 +185,24 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     const lines = wrapPulseLabel(word, 8, measure)
     expect(lines.join('')).toBe(word)
     expect(lines.every((line) => measure(line) <= 8)).toBe(true)
+  })
+
+  it('keeps long district captions fully inside both edges of an overview viewport', () => {
+    const viewport = { x: 8, y: 12, width: 420, height: 260 }
+    const measure = (value: string): number => Array.from(value).length * 7
+    const label = 'АвтоматизированныйМодульСинхронизацииИндексации проекта'
+    for (const anchor of [{ x: 26, y: 100, radius: 20 }, { x: 407, y: 100, radius: 20 }]) {
+      const occupied = [{ x: anchor.x - 20, y: anchor.y - 20, width: 40, height: 40 }]
+      const placed = placePulseModuleLabel(anchor, label, '135 файлов', viewport, occupied, measure, measure)
+      expect(placed).not.toBeNull()
+      if (!placed) throw new Error('No room for district caption')
+      expect(placed.box.x).toBeGreaterThanOrEqual(viewport.x)
+      expect(placed.box.x + placed.box.width).toBeLessThanOrEqual(viewport.x + viewport.width)
+      expect(placed.box.y).toBeGreaterThanOrEqual(viewport.y)
+      expect(placed.box.y + placed.box.height).toBeLessThanOrEqual(viewport.y + viewport.height)
+      expect(placed.lines.join('').replace(/\s/g, '')).toBe(label.replace(/\s/g, ''))
+      expect(placed.detail).toBe('135 файлов')
+    }
   })
 
   it('places a crowded group of labels within the viewport without overlaps', () => {

@@ -112,6 +112,7 @@ function AppContent(): React.JSX.Element {
   const [apiMissing, setApiMissing] = useState(false)
   const [view, setView] = useState<ViewId>('chat')
   const [workspace, setWorkspace] = useState<string | null>(null)
+  const [hiveHeaderProject, setHiveHeaderProject] = useState<{ readonly name: string; readonly path: string } | null>(null)
   const [chatId, setChatId] = useState<string | null>(null)
   const [contextSelection, setContextSelection] = useState<{chatId:string|null;workspace:string|null;model:string|null} | null>(null)
   const contextModel = contextSelection !== null && contextSelection.chatId === chatId && contextSelection.workspace === workspace ? contextSelection.model : null
@@ -446,7 +447,11 @@ function AppContent(): React.JSX.Element {
       <main className="main" inert={settingsOpen}>
         <header className="topbar">
           <h2 className="topbar__title">{translate(title)}</h2>
-          <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
+          {view === 'hive' ? (
+            <span className="topbar__path" title={hiveHeaderProject?.path}>{hiveHeaderProject?.name ?? t('Проект не выбран')}</span>
+          ) : (
+            <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
+          )}
           <span className="topbar__spacer" />
           <ActivityIndicator events={events} connected={connection === 'connected'} open={() => setView('scheduled')} />
           <details className="topbar-activity">
@@ -577,6 +582,7 @@ function AppContent(): React.JSX.Element {
                   <HivePanel
                     connection={connection}
                     events={events}
+                    onProjectSelected={setHiveHeaderProject}
                     onChatOpened={(id) => {
                       setChatId(id)
                       setChatRevision((value) => value + 1)

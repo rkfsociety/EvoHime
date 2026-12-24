@@ -16,6 +16,9 @@ pub struct HiveObservationSnapshot {
     pub owner: String,
     /// `observing`, `waiting_for_limits`, `waiting_for_tasks`, `disabled`, or `sleeping` (`observation_failed`).
     pub status: String,
+    /// Stable diagnostic reason, empty when an older daemon did not report it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
     /// Whether the observation cycle is active.
     pub enabled: bool,
     /// Unix milliseconds at which the next observation cycle is expected.
@@ -83,4 +86,31 @@ pub enum HiveObservationControlRequest {
         /// Access kind (`read` or `write`); write trips render with a distinct marker.
         access_kind: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observation_reason_is_additive_for_older_daemons() {
+        let old = serde_json::json!({
+            "schema_version": 1,
+            "owner": "hive_observation",
+            "status": "waiting_for_limits",
+            "enabled": true,
+            "next_wake_at_ms": 12345,
+        });
+        let mut status: HiveObservationSnapshot =
+            serde_json::from_value(old.clone()).expect("legacy snapshot");
+        assert!(status.reason.is_empty());
+        assert_eq!(serde_json::to_value(&status).expect("encode"), old);
+        status.reason = "configured_rpm_window".into();
+        let encoded = serde_json::to_value(&status).expect("encode with reason");
+        assert_eq!(encoded["reason"], "configured_rpm_window");
+        assert_eq!(
+            serde_json::from_value::<HiveObservationSnapshot>(encoded).expect("decode"),
+            status
+        );
+    }
 }

@@ -1280,6 +1280,12 @@ impl IpcBridge {
         if let Some(obj) = value.as_object_mut() {
             let rate_limits = evohime_model_gateway::rate_limit_signal::active_rate_limits();
             obj.insert("rate_limits".into(), serde_json::to_value(rate_limits)?);
+            // Model-only provider observations are aggregate scheduling hints,
+            // not exact HTTP responses or the configured rolling request caps.
+            obj.insert(
+                "rate_limits_source".into(),
+                serde_json::json!("model_aggregate_hint"),
+            );
             obj.insert(
                 "provider_limit_windows".into(),
                 serde_json::to_value(evohime_model_gateway::limit_windows::snapshot())?,
@@ -2042,6 +2048,7 @@ fn unavailable_observation_status_payload() -> Result<Vec<u8>, serde_json::Error
         "enabled": false,
         "next_wake_at_ms": null,
         "rate_limits": evohime_model_gateway::rate_limit_signal::active_rate_limits(),
+        "rate_limits_source": "model_aggregate_hint",
         "provider_limit_windows": evohime_model_gateway::limit_windows::snapshot(),
     }))
 }

@@ -100,3 +100,37 @@ export function placePulseLabel(
   }
   return best
 }
+
+export interface PulseModuleLabelPlacement {
+  readonly box: LabelBox
+  readonly lines: readonly string[]
+  readonly detail: string
+}
+
+/** Places a module name and optional count inside the visible canvas, preserving full text. */
+export function placePulseModuleLabel(
+  anchor: { readonly x: number; readonly y: number; readonly radius: number },
+  label: string,
+  detail: string,
+  viewport: LabelBox,
+  occupied: readonly LabelBox[],
+  measureName: (text: string) => number,
+  measureDetail: (text: string) => number
+): PulseModuleLabelPlacement | null {
+  const maxWidth = Math.min(224, viewport.width - 16)
+  if (maxWidth < 32) return null
+  const widths = maxWidth > 160 ? [maxWidth, 160] : [maxWidth]
+  for (const width of widths) {
+    const lines = wrapPulseLabel(label, width, measureName)
+    if (lines.length === 0) return null
+    const detailWidth = detail ? measureDetail(detail) : 0
+    if (detailWidth > width) continue
+    const size = {
+      width: Math.max(detailWidth, ...lines.map(measureName)) + 12,
+      height: lines.length * 14 + (detail ? 12 : 0) + 6
+    }
+    const box = placePulseLabel(anchor, size, viewport, occupied)
+    if (box) return { box, lines, detail }
+  }
+  return null
+}
