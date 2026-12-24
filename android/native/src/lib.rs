@@ -256,7 +256,7 @@ async fn finish_published_verification(
     // claim that CI passed on pending/empty/truncated evidence.
     if verified&&(!publication_requires_ci(&prompt)||ci_state=="success"){
         let count=receipt["verified_files"].as_u64().unwrap_or(0);
-        let ci_text=match ci_state.as_str(){"success"=>"CI: все наблюдаемые проверки успешны.","failed"=>"CI: есть ошибки.","_"=>"CI: результат ещё не подтверждён."};
+        let ci_text=match ci_state.as_str(){"success"=>"CI: все наблюдаемые проверки успешны.","failed"=>"CI: есть ошибки.",_=>"CI: результат ещё не подтверждён."};
         let text=format!("Публикация подтверждена: коммит {sha}. Независимо проверены содержимое и состав изменений ({count} файлов по плану). {ci_text}");
         let journal=EventJournal::open(root.join("evohime.db")).map_err(|_|"storage_unavailable".to_owned())?;
         let registry=linked_registry()?;

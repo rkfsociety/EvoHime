@@ -10,8 +10,8 @@
         "en": "Staged recovery and publication verification"
       },
       "summary": {
-        "ru": "Core 910 / Android 198: локальная проверка staging, UTF-8 сообщение коммита, проверка полного состава и содержимого по SHA, долговечная квитанция без повторной записи. CI и физическая приёмка ожидаются. Произвольное возобновление агента после публикации остаётся открытым.",
-        "en": "Core 910 / Android 198: local staged revalidation, UTF-8 commit subject, immutable SHA scope/content readback, durable receipt without repeated mutation. CI and device acceptance pending. Arbitrary agent continuation after publication remains open."
+        "ru": "Core 910 / Android 199: локальная проверка staging, UTF-8 сообщение коммита, проверка полного состава и содержимого по SHA, долговечная квитанция без повторной записи. Сборка 198 не прошла E0004; исправлена в 199, CI и физическая приёмка ожидаются. Произвольное возобновление агента после публикации остаётся открытым.",
+        "en": "Core 910 / Android 199: local staged revalidation, UTF-8 commit subject, immutable SHA scope/content readback, durable receipt without repeated mutation. Build 198 failed E0004; corrected in 199, CI and device acceptance pending. Arbitrary agent continuation after publication remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-195-196-github-recovery-2026-12-24.md"
     },
