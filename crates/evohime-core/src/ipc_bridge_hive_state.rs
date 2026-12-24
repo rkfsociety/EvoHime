@@ -8,19 +8,6 @@ fn hive_task_is_same_or_child(id: &str, parent: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with(":role-"))
 }
 
-#[cfg(test)]
-mod hive_task_projection_tests {
-    use super::hive_task_is_same_or_child;
-
-    #[test]
-    fn terminal_parent_matches_nested_roles_only() {
-        assert!(hive_task_is_same_or_child("pulse", "pulse"));
-        assert!(hive_task_is_same_or_child("pulse:role-a:role-b", "pulse"));
-        assert!(!hive_task_is_same_or_child("pulse-other:role-a", "pulse"));
-        assert!(!hive_task_is_same_or_child("pulse", "pulse:role-a"));
-    }
-}
-
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HiveRequestLimitsUpdate {
@@ -2057,4 +2044,17 @@ fn unavailable_observation_status_payload() -> Result<Vec<u8>, serde_json::Error
         "rate_limits": evohime_model_gateway::rate_limit_signal::active_rate_limits(),
         "provider_limit_windows": evohime_model_gateway::limit_windows::snapshot(),
     }))
+}
+
+#[cfg(test)]
+mod hive_task_projection_tests {
+    use super::hive_task_is_same_or_child;
+
+    #[test]
+    fn terminal_parent_matches_nested_roles_only() {
+        assert!(hive_task_is_same_or_child("pulse", "pulse"));
+        assert!(hive_task_is_same_or_child("pulse:role-a:role-b", "pulse"));
+        assert!(!hive_task_is_same_or_child("pulse-other:role-a", "pulse"));
+        assert!(!hive_task_is_same_or_child("pulse", "pulse:role-a"));
+    }
 }

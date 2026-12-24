@@ -3941,3 +3941,71 @@ Actual compatibility 0.0.1210 (19412 bytes, SHA-256
 from exact source includes this exe hash and unchanged Core 915 and
 Model Router 0.0.21. Files downloaded and verified, no device acceptance
 yet. Live visibility, focus and pointer pass-through remain to test.
+
+
+### Managed browser CI correction — 24.12.2026
+
+Initial candidate `54128e9d7e02955838c06e98c52c500a0e73cdea`:
+UI Vitest shards 737 + 483 passed, 10 existing tests skipped; the
+three preview and 24 network-policy tests all passed. Core lint
+[159500915142](https://github.com/rkfsociety/EvoHime/actions/runs/51604429562/job/159500915142)
+failed on one collapsible conditional in the new browser runtime and
+three pre-existing test modules with production items below them,
+reported by Rust/Clippy 1.101. Fix preserves the condition and moves
+those test modules after production code instead of suppressing lint.
+No change to browser effects or permission policy. CI and live Windows
+acceptance pending; do not treat the blocked Core 916 as published.
+
+
+Rust documentation [159500551150](https://github.com/rkfsociety/EvoHime/actions/runs/51604323546/job/159500551150)
+also failed because reexporting the whole browser-session module exposed
+the undocumented legacy constants. Export only the documented active
+contract through the public facade; the retired tool IDs remain available
+through the existing compatibility list and fail closed as before.
+
+Electron parts of the initial candidate `54128e9d7e02955838c06e98c52c500a0e73cdea`:
+Shell Host [51604439541](https://github.com/rkfsociety/EvoHime/actions/runs/51604439541)
+and UI [51604434452](https://github.com/rkfsociety/EvoHime/actions/runs/51604434452)
+passed tests, protocol, typecheck, build and publication. Real downloaded
+Shell Host 0.0.000231 ZIP 165782063 bytes SHA-256
+`c8c67869a407f07db99870c3cbdc65d9e3357b23dd8213ef7c4359ae7f201a35`;
+manifest 852 bytes
+`2defe78d096e9921b8030535501b4dac8a64b15f1163eefc42a9ee9edddfcc57`.
+UI Bundle 0.0.0496 ZIP 825854 bytes
+`aebc8b875ba943e1b2b903e72723d7600d649c7009955171d65d7ee44398b557`;
+manifest 710 bytes
+`694ce16f17a3c935a3b050080ad5624eb204b65300cb99e8da0ccef6851c9e5d`.
+ZIP integrity verified, actual packaged Shell Host app.asar contains the
+compiled authenticated proxy and browser status route, UI bundle contains
+the compiled browser panel. No complete compatibility update until Core
+and the entire release gate succeed.
+
+
+Core support library tests
+[159500915183](https://github.com/rkfsociety/EvoHime/actions/runs/51604429562/job/159500915183)
+found a generic manifest invariant that previously excluded only app_*
+from Linux support and incorrectly required the new Windows-only browser
+to advertise Linux headless support (357 passed, 1 failed, 1 ignored).
+The invariant now explicitly verifies that both app_* and managed browser
+remain unsupported on Linux, while still requiring all other builtins
+to declare headless or unverified Linux support.
+
+Core unit shard results for the initial browser candidate: 155 heavy
+tests passed in 143.70s and 1129 rest tests in 242.37s, 1284/1284,
+zero failed/ignored. All seven new backend/session unit tests passed
+(including request identity, exact revision and refs, and redacted traces).
+Linux CLI runtime and integration passed. Shell Host full Vitest suite
+1220 passed and 10 skipped (same inventory as the UI shards, not counted
+twice). Core publication remains blocked by the lint/support/docs findings
+above; the follow-up does not weaken the gates.
+
+While Core 916 was blocked, compatibility workflow
+[51606908942](https://github.com/rkfsociety/EvoHime/actions/runs/51606908942)
+nonetheless published version 0.0.1211: actual downloaded manifest
+19335 bytes, SHA-256
+`d77f26f33850797f2e295f68af4b0094851c63f703d3d7619e34a3d717745730`,
+generated from 54128e9d7e02955838c06e98c52c500a0e73cdea, contained Core
+915 with newly published Shell Host 231/UI 496 and Computer Use 0.0.16.
+This is a partial set, not a released agent-controlled browser. The
+existing compatibility fallback when an expected module is missing
+needs a coordinated-release audit; do not claim Core 916 was published.

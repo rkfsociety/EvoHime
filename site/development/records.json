@@ -10,8 +10,8 @@
         "en": "Eva controls the built-in browser"
       },
       "summary": {
-        "ru": "Единая сессия Core для агента и панели текущего чата, типизированные операции с проверкой прав BrowserAccess, revision, refs; изолированный backend публичного IPv4 и ограниченный предпросмотр без перехвата рабочего стола. Старые CDP-инструменты остаются отключены. CI и живой тест ожидаются.",
-        "en": "Single Core-owned session for the agent and current chat panel, typed operations with BrowserAccess, revision and refs; isolated public IPv4 backend and bounded preview without desktop takeover. Legacy CDP tools remain retired. CI and live validation pending."
+        "ru": "Единая сессия Core для агента и панели текущего чата, типизированные операции с проверкой прав BrowserAccess, revision, refs; изолированный backend публичного IPv4 и ограниченный предпросмотр без перехвата рабочего стола. Старые CDP-инструменты остаются отключены. UI: 1220 тестов прошли, 10 пропущено; все 27 новых тестов браузера прошли. Исправлены замечания Core Clippy 1.101, повторный CI и живой тест ожидаются. Shell Host 231 и UI 496 опубликованы, содержимое архивов проверено; общий релиз заблокирован до зелёного Core. Исправлены также документация активного интерфейса и тест декларации Windows-only. Core: 1284/1284 unit-тестов, все 7 новых тестов браузера, integration и Linux успешно.",
+        "en": "Single Core-owned session for the agent and current chat panel, typed operations with BrowserAccess, revision and refs; isolated public IPv4 backend and bounded preview without desktop takeover. Legacy CDP tools remain retired. UI: 1220 tests passed, 10 skipped; all 27 new browser tests passed. Core Clippy 1.101 findings corrected, repeat CI and live validation pending. Shell Host 231 and UI 496 published, actual archive contents verified; complete release depends on green Core. Public active-contract documentation and Windows-only platform declaration test also corrected. Core 1284/1284 unit tests, all 7 new browser tests, integration and Linux passed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/capabilities.md"
     },

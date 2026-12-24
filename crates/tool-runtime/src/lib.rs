@@ -100,7 +100,9 @@ pub use tools::archive;
 /// Built-in browser tool adapter.
 pub use tools::browser;
 /// Typed Core-owned browser session tool contract.
-pub use tools::browser_session;
+pub mod browser_session {
+    pub use crate::tools::browser_session::{DESCRIPTION, NAME, PERMISSIONS, TIMEOUT};
+}
 /// Built-in Cargo tool adapter.
 pub use tools::cargo;
 /// Built-in filesystem tool adapter.

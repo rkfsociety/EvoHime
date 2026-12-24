@@ -555,161 +555,6 @@ pub fn assignment_availability(assignments: &[AgentAssignment]) -> ExecutionAvai
     ExecutionAvailability::Ready
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn agent(id: &str, parent: Option<&str>) -> PersistentAgent {
-        let mut value = PersistentAgent {
-            schema_version: CONTRACT_VERSION,
-            id: id.into(),
-            revision: 1,
-            display_name: id.into(),
-            role_profile_ref: RoleProfileRef {
-                id: "profile".into(),
-                revision: 1,
-                content_hash: "0".repeat(64),
-            },
-            organization_scope: OrganizationScope {
-                kind: OrganizationScopeKind::Workspace,
-                id: "w".into(),
-            },
-            reporting_to_agent_id: parent.map(str::to_owned),
-            responsibility_scope: Vec::new(),
-            default_goal_bindings: Vec::new(),
-            execution_policy_refs: Vec::new(),
-            status: LifecycleStatus::Active,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-            content_hash: String::new(),
-        };
-        value.content_hash = canonical_hash(&value).unwrap();
-        value
-    }
-
-    #[test]
-    fn status_lifecycle_is_terminal_and_resume_is_explicit() {
-        assert!(transition_status(LifecycleStatus::Draft, LifecycleStatus::Active).is_ok());
-        assert!(transition_status(LifecycleStatus::Active, LifecycleStatus::Paused).is_ok());
-        assert!(transition_status(LifecycleStatus::Paused, LifecycleStatus::Active).is_ok());
-        assert_eq!(
-            transition_status(LifecycleStatus::Retired, LifecycleStatus::Active),
-            Err(RegistryError::Retired)
-        );
-    }
-
-    #[test]
-    fn reporting_graph_rejects_cycles_and_cross_scope() {
-        let mut agents = BTreeMap::new();
-        agents.insert("a".into(), agent("a", Some("b")));
-        agents.insert("b".into(), agent("b", None));
-        assert!(reporting_graph_valid(&agents, "a", Some("b")).is_ok());
-        assert_eq!(
-            reporting_graph_valid(&agents, "b", Some("a")),
-            Err(RegistryError::Cycle)
-        );
-        agents.get_mut("b").unwrap().organization_scope.id = "other".into();
-        assert_eq!(
-            reporting_graph_valid(&agents, "a", Some("b")),
-            Err(RegistryError::ScopeMismatch)
-        );
-    }
-
-    #[test]
-    fn source_status_derivation_never_leaves_terminal_runs_busy() {
-        assert_eq!(
-            map_source_status(AssignmentSourceKind::Run, "completed"),
-            AssignmentStatus::Completed
-        );
-        assert_eq!(
-            map_source_status(AssignmentSourceKind::Run, "failed"),
-            AssignmentStatus::Broken
-        );
-        assert_eq!(
-            map_source_status(AssignmentSourceKind::Run, "running"),
-            AssignmentStatus::Active
-        );
-        assert_eq!(
-            map_source_status(AssignmentSourceKind::Handoff, "unknown"),
-            AssignmentStatus::UnknownAfterRestart
-        );
-    }
-
-    #[test]
-    fn hash_is_stable_after_metadata_reordering() {
-        let mut left = agent("a", None);
-        left.execution_policy_refs = vec!["z".into(), "a".into()];
-        let mut right = left.clone();
-        right.execution_policy_refs.reverse();
-        assert_eq!(canonical_hash(&left), canonical_hash(&right));
-    }
-
-    #[test]
-    fn unauthorized_actor_and_missing_binding_are_typed() {
-        assert_eq!(validate_actor("model"), Err(RegistryError::ActorDenied));
-        let value = agent("a", None);
-        assert_eq!(
-            build_execution_snapshot(
-                &PersistentAgent {
-                    status: LifecycleStatus::Paused,
-                    ..value
-                },
-                Vec::new(),
-                None
-            ),
-            Err(RegistryError::BrokenBinding("agent_not_active"))
-        );
-    }
-
-    #[tokio::test]
-    async fn durable_command_roundtrip_is_idempotent_and_rejects_unresolved_snapshot() {
-        let path = std::env::temp_dir().join(format!(
-            "evohime-persistent-agent-{}.db",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        let journal = crate::EventJournal::open(&path).unwrap();
-        let mut value = agent("persistent-a", None);
-        value.status = LifecycleStatus::Draft;
-        value.content_hash.clear();
-        let payload = serde_json::to_vec(&value).unwrap();
-        let command = RegistryCommand {
-            operation: "create".into(),
-            agent_id: value.id.clone(),
-            owner_scope: scope_token(&value.organization_scope),
-            actor: "user".into(),
-            payload: payload.clone(),
-            expected_revision: 0,
-            idempotency_key: "create-persistent-a".into(),
-        };
-        let first = journal
-            .persistent_agent_registry_command(command.clone())
-            .await
-            .unwrap();
-        let second = journal
-            .persistent_agent_registry_command(command)
-            .await
-            .unwrap();
-        assert_eq!(first, second);
-        let error = journal
-            .persistent_agent_registry_command(RegistryCommand {
-                operation: "resolve".into(),
-                agent_id: "persistent-a".into(),
-                owner_scope: "workspace:w".into(),
-                actor: "user".into(),
-                payload: Vec::new(),
-                expected_revision: 1,
-                idempotency_key: "resolve-persistent-a".into(),
-            })
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("missing_role_profile_revision"));
-        drop(journal);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("db.bak"));
-    }
-}
-
 /// Command data passed from the authenticated IPC bridge.  The bridge may
 /// only supply `user`; `core` is reserved for startup/recovery code.
 #[derive(Debug, Clone)]
@@ -1808,5 +1653,160 @@ impl crate::EventJournal {
             .get("recovered_assignments")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0) as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, parent: Option<&str>) -> PersistentAgent {
+        let mut value = PersistentAgent {
+            schema_version: CONTRACT_VERSION,
+            id: id.into(),
+            revision: 1,
+            display_name: id.into(),
+            role_profile_ref: RoleProfileRef {
+                id: "profile".into(),
+                revision: 1,
+                content_hash: "0".repeat(64),
+            },
+            organization_scope: OrganizationScope {
+                kind: OrganizationScopeKind::Workspace,
+                id: "w".into(),
+            },
+            reporting_to_agent_id: parent.map(str::to_owned),
+            responsibility_scope: Vec::new(),
+            default_goal_bindings: Vec::new(),
+            execution_policy_refs: Vec::new(),
+            status: LifecycleStatus::Active,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            content_hash: String::new(),
+        };
+        value.content_hash = canonical_hash(&value).unwrap();
+        value
+    }
+
+    #[test]
+    fn status_lifecycle_is_terminal_and_resume_is_explicit() {
+        assert!(transition_status(LifecycleStatus::Draft, LifecycleStatus::Active).is_ok());
+        assert!(transition_status(LifecycleStatus::Active, LifecycleStatus::Paused).is_ok());
+        assert!(transition_status(LifecycleStatus::Paused, LifecycleStatus::Active).is_ok());
+        assert_eq!(
+            transition_status(LifecycleStatus::Retired, LifecycleStatus::Active),
+            Err(RegistryError::Retired)
+        );
+    }
+
+    #[test]
+    fn reporting_graph_rejects_cycles_and_cross_scope() {
+        let mut agents = BTreeMap::new();
+        agents.insert("a".into(), agent("a", Some("b")));
+        agents.insert("b".into(), agent("b", None));
+        assert!(reporting_graph_valid(&agents, "a", Some("b")).is_ok());
+        assert_eq!(
+            reporting_graph_valid(&agents, "b", Some("a")),
+            Err(RegistryError::Cycle)
+        );
+        agents.get_mut("b").unwrap().organization_scope.id = "other".into();
+        assert_eq!(
+            reporting_graph_valid(&agents, "a", Some("b")),
+            Err(RegistryError::ScopeMismatch)
+        );
+    }
+
+    #[test]
+    fn source_status_derivation_never_leaves_terminal_runs_busy() {
+        assert_eq!(
+            map_source_status(AssignmentSourceKind::Run, "completed"),
+            AssignmentStatus::Completed
+        );
+        assert_eq!(
+            map_source_status(AssignmentSourceKind::Run, "failed"),
+            AssignmentStatus::Broken
+        );
+        assert_eq!(
+            map_source_status(AssignmentSourceKind::Run, "running"),
+            AssignmentStatus::Active
+        );
+        assert_eq!(
+            map_source_status(AssignmentSourceKind::Handoff, "unknown"),
+            AssignmentStatus::UnknownAfterRestart
+        );
+    }
+
+    #[test]
+    fn hash_is_stable_after_metadata_reordering() {
+        let mut left = agent("a", None);
+        left.execution_policy_refs = vec!["z".into(), "a".into()];
+        let mut right = left.clone();
+        right.execution_policy_refs.reverse();
+        assert_eq!(canonical_hash(&left), canonical_hash(&right));
+    }
+
+    #[test]
+    fn unauthorized_actor_and_missing_binding_are_typed() {
+        assert_eq!(validate_actor("model"), Err(RegistryError::ActorDenied));
+        let value = agent("a", None);
+        assert_eq!(
+            build_execution_snapshot(
+                &PersistentAgent {
+                    status: LifecycleStatus::Paused,
+                    ..value
+                },
+                Vec::new(),
+                None
+            ),
+            Err(RegistryError::BrokenBinding("agent_not_active"))
+        );
+    }
+
+    #[tokio::test]
+    async fn durable_command_roundtrip_is_idempotent_and_rejects_unresolved_snapshot() {
+        let path = std::env::temp_dir().join(format!(
+            "evohime-persistent-agent-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let journal = crate::EventJournal::open(&path).unwrap();
+        let mut value = agent("persistent-a", None);
+        value.status = LifecycleStatus::Draft;
+        value.content_hash.clear();
+        let payload = serde_json::to_vec(&value).unwrap();
+        let command = RegistryCommand {
+            operation: "create".into(),
+            agent_id: value.id.clone(),
+            owner_scope: scope_token(&value.organization_scope),
+            actor: "user".into(),
+            payload: payload.clone(),
+            expected_revision: 0,
+            idempotency_key: "create-persistent-a".into(),
+        };
+        let first = journal
+            .persistent_agent_registry_command(command.clone())
+            .await
+            .unwrap();
+        let second = journal
+            .persistent_agent_registry_command(command)
+            .await
+            .unwrap();
+        assert_eq!(first, second);
+        let error = journal
+            .persistent_agent_registry_command(RegistryCommand {
+                operation: "resolve".into(),
+                agent_id: "persistent-a".into(),
+                owner_scope: "workspace:w".into(),
+                actor: "user".into(),
+                payload: Vec::new(),
+                expected_revision: 1,
+                idempotency_key: "resolve-persistent-a".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("missing_role_profile_revision"));
+        drop(journal);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db.bak"));
     }
 }

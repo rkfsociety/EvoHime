@@ -460,10 +460,9 @@ pub(crate) async fn dispatch(
     let human_control = existing.session.control_owner == ControlOwner::Human;
     if origin == Origin::Agent
         && (human_control || matches!(operation, "take_control" | "return_control"))
+        && operation != "status"
     {
-        if operation != "status" {
-            return reject("control_taken");
-        }
+        return reject("control_taken");
     }
     if origin == Origin::Human
         && !human_control

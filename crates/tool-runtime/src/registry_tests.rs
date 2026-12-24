@@ -1815,7 +1815,14 @@ fn builtin_manifests_declare_platforms_routes_and_result_envelopes() {
             "{} must not claim unsupported macOS support",
             manifest.tool_id
         );
-        if !manifest.tool_id.starts_with("app_") {
+        if manifest.tool_id.starts_with("app_") || manifest.tool_id == tools::browser_session::NAME
+        {
+            assert!(
+                !manifest.supports_platform(crate::HostPlatform::Linux),
+                "{} must not advertise unsupported Linux desktop execution",
+                manifest.tool_id
+            );
+        } else {
             let linux_declared = manifest.platforms.iter().any(|declaration| {
                 declaration.platform == crate::HostPlatform::Linux
                     && !matches!(declaration.support, crate::PlatformSupport::Unsupported)
