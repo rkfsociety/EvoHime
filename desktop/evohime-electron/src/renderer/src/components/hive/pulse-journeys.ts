@@ -206,10 +206,14 @@ export function clusterAccessPath(
     )
   }
 
-  for (const extra of ARC_EXTRA_RADII) {
+  // The legacy circular detours can run around the outside of an elliptical
+  // workspace. Overview uses the shared inner corridor instead.
+  if (!layout.cityBlocks || !layout.orbitStretch) for (const extra of ARC_EXTRA_RADII) {
     candidates.push(orbitArcCandidate(agent, cluster, target, extra))
   }
 
+  const relayPaths = layout.cityBlocks ? ellipticRelayPaths(layout, agent, cluster, target) : []
+  candidates.push(...relayPaths)
   let best = candidates[0]!
   let bestPenalty = accessPenalty(layout, agent, cluster, targetModuleId, best, routed)
   let bestLength = routeLength(best)
@@ -228,6 +232,20 @@ export function clusterAccessPath(
       best = candidate
       bestLength = length
     }
+  }
+  // A clean orbital transit lane is visually easier to follow than a diagonal
+  // shortcut. Prefer it only with equal or better clearance in every category.
+  // The extra distance is bounded so the route never makes a gratuitous full lap.
+  if (layout.cityBlocks && !directClear && isClearAccessPenalty(bestPenalty)) {
+    let preferred: { x: number; y: number }[] | null = null
+    let preferredLength = bestLength * 1.45 + 12
+    for (const candidate of relayPaths) {
+      const length = routeLength(candidate)
+      if (length >= preferredLength) continue
+      const penalty = accessPenalty(layout, agent, cluster, targetModuleId, candidate, routed)
+      if (isClearAccessPenalty(penalty)) { preferred = candidate; preferredLength = length }
+    }
+    if (preferred) { best = preferred; bestLength = preferredLength }
   }
   if (!isClearAccessPenalty(bestPenalty) && targetModuleId) {
     const clearPath = findClearAccessPath(layout, agent, cluster, target, targetModuleId, routed)
@@ -354,7 +372,7 @@ function smoothAccessPath(
   rounded.push(path[path.length - 1]!)
   const before = accessPenalty(layout, agent, cluster, targetModuleId, path, routed)
   const after = accessPenalty(layout, agent, cluster, targetModuleId, rounded, routed)
-  return compareAccessPenalty(after, before) <= 0 ? rounded : path
+  return noWorseAccessPenalty(after, before) ? rounded : path
 }
 
 /**
@@ -362,6 +380,58 @@ function smoothAccessPath(
  * проход по орбите (с увеличенным радиусом `extra`) до угла кластера,
  * затем конечный отрезок к цели.
  */
+/**
+ * Transfer through the free annular corridor between agent homes and districts.
+ * Normalize the ellipse first so its curved lanes follow the visual topology,
+ * including wide viewports and non-origin cities. No additional event is created.
+ */
+export function ellipticRelayPaths(
+  layout: PulseCityLayout,
+  agent: { x: number; y: number },
+  cluster: { x: number; y: number; radius: number },
+  target: { x: number; y: number }
+): { x: number; y: number }[][] {
+  const stretch = layout.orbitStretch
+  if (!stretch || stretch.x <= 0 || stretch.y <= 0) return []
+  const cx = layout.centerX, cy = layout.centerY
+  const normalize = (p: { x: number; y: number }) => pointOf((p.x - cx) / stretch.x, (p.y - cy) / stretch.y)
+  const a = normalize(agent), c = normalize(cluster), q = normalize(target)
+  const homeRadius = layout.agents.reduce((max, entry) => {
+    const n = normalize(entry)
+    return Math.max(max, Math.hypot(n.x, n.y))
+  }, Math.hypot(a.x, a.y))
+  const low = homeRadius + 16
+  const high = layout.clusters.reduce((min, item) => {
+    const n = normalize(item)
+    return Math.min(min, Math.hypot(n.x, n.y) - (item.radius + 12) / Math.min(stretch.x, stretch.y) - 8)
+  }, Infinity)
+  if (!Number.isFinite(high) || high < low) return []
+  // One shared transit ring per city. Exact indexed junctions let multiple
+  // journeys share the same segment instead of drawing crossing freehand arcs.
+  const radius = (low + high) / 2
+  const count = 72
+  const step = 2 * Math.PI / count
+  const wrap = (index: number) => ((index % count) + count) % count
+  const junction = (p: { x: number; y: number }) => wrap(Math.round(Math.atan2(p.y, p.x) / step))
+  const entry = junction(a)
+  const exits = new Set([junction(q), junction(c), wrap(junction(q)+1), wrap(junction(q)-1)])
+  const polar = (index: number) => {
+    const angle = wrap(index) * step
+    return pointOf(cx + Math.cos(angle) * radius * stretch.x, cy + Math.sin(angle) * radius * stretch.y)
+  }
+  const paths: { x: number; y: number }[][] = []
+  for (const exit of exits) {
+    let delta = wrap(exit - entry)
+    if (delta > count / 2) delta -= count
+    if (Math.abs(delta) < 2) continue
+    const points = [pointOf(agent.x, agent.y), polar(entry)]
+    for (let i = 1; i <= Math.abs(delta); i++) points.push(polar(entry + Math.sign(delta) * i))
+    points.push(pointOf(target.x, target.y))
+    paths.push(points)
+  }
+  return paths
+}
+
 function orbitArcCandidate(
   agent: { x: number; y: number; angle: number },
   cluster: { x: number; y: number; angle: number; orbitRadius: number },
@@ -412,6 +482,13 @@ function compareAccessPenalty(a: AccessPenalty, b: AccessPenalty): number {
     a.queenRays - b.queenRays ||
     a.routedPaths - b.routedPaths
   )
+}
+
+function noWorseAccessPenalty(next: AccessPenalty, previous: AccessPenalty): boolean {
+  return next.modules <= previous.modules + 1e-6 &&
+    next.clusters <= previous.clusters + 1e-6 &&
+    next.queenRays <= previous.queenRays + 1e-6 &&
+    next.routedPaths <= previous.routedPaths + 1e-6
 }
 
 function isClearAccessPenalty(penalty: AccessPenalty): boolean {

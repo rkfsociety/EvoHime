@@ -400,3 +400,32 @@ describe('visual orbit alignment', () => {
     expect(state.journeys.has(done.id)).toBe(false)
   })
 })
+
+describe('shared ellipse transit lane', () => {
+  it('uses the same exact junctions in a translated, stretched city', () => {
+    const world = buildHoneycombStudioWorld({ stage: 'pipeline', paused: false,
+      primaryProjectConfigured: true, projectCount: 1, agentCount: 2, remodelSeed: 0 })
+    const base = buildPulseLayout(world, false, true, true).primary
+    const cx = 210, cy = -120
+    const a = { ...base.agents[0]!, x: cx - 180, y: cy, angle: Math.PI }
+    const b = { ...base.agents[1]!, x: cx + 180 * Math.cos(5 * Math.PI / 4),
+      y: cy + 100 * Math.sin(5 * Math.PI / 4), angle: 5 * Math.PI / 4 }
+    const cluster = { ...base.clusters[0]!, x: cx + 540, y: cy,
+      radius: 40, angle: 0, orbitRadius: 540 }
+    const layout = { ...base, centerX: cx, centerY: cy, cityBlocks: true,
+      agents: [a, b], clusters: [cluster], orbitStretch: { x: 1.8, y: 1 } }
+    const first = ellipticRelayPaths(layout, a, cluster, cluster)[0]!
+    const second = ellipticRelayPaths(layout, b, cluster, cluster)[0]!
+    expect(first[0]).toEqual({ x: a.x, y: a.y })
+    expect(second[0]).toEqual({ x: b.x, y: b.y })
+    expect(first.at(-1)).toEqual({ x: cluster.x, y: cluster.y })
+    expect(first.at(-2)).toEqual(second.at(-2))
+    expect(first.slice(1, -1)).toContainEqual(second[1])
+    expect(first.length).toBeLessThanOrEqual(39)
+    for (const p of [...first.slice(1, -1), ...second.slice(1, -1)]) {
+      expect(Math.hypot((p.x - cx) / 1.8, p.y - cy)).toBeCloseTo(178, 8)
+    }
+    const narrow = { ...layout, clusters: [{ ...cluster, x: cx + 180 }] }
+    expect(ellipticRelayPaths(narrow, a, narrow.clusters[0]!, cluster)).toEqual([])
+  })
+})

@@ -18,7 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { limitPulseCameraToPaths } from '../src/renderer/src/components/hive/HivePulseScene'
+import { limitPulseCameraToPaths, pulsePathPresentation } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
@@ -747,5 +747,15 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
       // Линия королева→агент существует для каждого активного агента.
       expect(agent!.busy).toBe(true)
     }
+  })
+})
+
+describe('overview traffic presentation', () => {
+  it('keeps quiet guides and focused routes without a dense web of full paths', () => {
+    expect(pulsePathPresentation(true, false, false, 5)).toBe('guide')
+    expect(pulsePathPresentation(true, false, false, 6)).toBe('trail')
+    expect(pulsePathPresentation(true, true, false, 16)).toBe('full')
+    expect(pulsePathPresentation(true, false, true, 16)).toBe('full')
+    expect(pulsePathPresentation(false, false, false, 16)).toBe('full')
   })
 })

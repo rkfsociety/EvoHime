@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "runs": [
     {
-      "id": "windows-hive-orbit-camera-2026-12-24",
-      "date": "2026-12-24",
+      "id": "windows-hive-shared-transit-2026-12-25",
+      "date": "2026-12-25",
       "platform": "Windows",
-      "version": null,
+      "version": "0.0.0504",
       "model": null,
       "provider": null,
       "component": "ui",
@@ -15,8 +15,26 @@
       "metrics": {},
       "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
       "note": {
-        "ru": "Стенд с 16 агентами: прототип стабильной камеры, масштаб 69%, видимые длинные маршруты и модули помещались в обзор. CI и большой проект ещё не проверены.",
-        "en": "16-agent studio: stable-camera prototype, 69% zoom; observed long routes and modules fit the viewport. CI and large project remain untested."
+        "ru": "Стенд: 16 синтетических агентов, общая магистраль и фокус на выбранном агенте; 240 модулей помещаются при автоматическом масштабе 37%. CI ожидается.",
+        "en": "Studio: 16 synthetic agents, shared transit and selected-agent focus; 240 modules fit at 37% automatic zoom. CI pending."
+      }
+    },
+    {
+      "id": "windows-hive-orbit-camera-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Windows",
+      "version": "0.0.0503",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "UI 503: семь запусков CI успешны; визуальный стенд с 16 агентами, масштаб 69%. Установленный runtime ещё не проверен.",
+        "en": "UI 503: seven successful CI runs; 16-agent studio overview at 69% zoom. Installed runtime remains unverified."
       }
     },
     {

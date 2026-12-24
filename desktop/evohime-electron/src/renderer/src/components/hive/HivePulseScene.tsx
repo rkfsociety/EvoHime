@@ -117,6 +117,12 @@ export function limitPulseCameraToPaths(
 /** Duration of route transition in milliseconds. */
 const ACCESS_LINE_TRANSITION_MS = 600
 
+/** Dense traffic is shown by moving packets, not by painting a full web of overlapping paths. */
+export function pulsePathPresentation(overview: boolean, selected: boolean, reduceMotion: boolean, activeCount: number): 'full' | 'guide' | 'trail' {
+  if (!overview || selected || reduceMotion) return 'full'
+  return activeCount >= 6 ? 'trail' : 'guide'
+}
+
 /**
  * Плавно переводит старую линию в новую: обе выборки по длине дуги,
  * интерполяция по точкам. Нужно при перестройке маршрутов (смена числа
@@ -1231,11 +1237,14 @@ export function HivePulseScene({
     const height = canvas.clientHeight
     if (width <= 0 || height <= 0) return
     const rendered = effectiveRef.current
-    const current = rendered?.primary.city.id === worldRef.current.primaryCityId &&
+    // The full orbit envelope is invariant to rotation. Use final layout geometry
+    // (not in-progress animated poses) so a larger project never inherits a smaller fit.
+    const current = overview ? layoutRef.current :
+      rendered?.primary.city.id === worldRef.current.primaryCityId &&
       rendered.primary.city.modules === layoutRef.current.primary.city.modules ? rendered : layoutRef.current
-    // In overview, fit the actual node bounds; screen-space labels have their own bounded layout.
     const next = fitPulseLayoutCamera(current, width, height, overview ? 38 : 64, undefined, overview, overview)
-    if (!force && fitted.current && overview && document.documentElement.dataset['reduceMotion'] !== 'true') {
+    if (!force && fitted.current && overview && next.zoom >= cameraRef.current.zoom &&
+        document.documentElement.dataset['reduceMotion'] !== 'true') {
       cameraTarget.current = next
     } else {
       cameraTarget.current = null
@@ -1743,6 +1752,9 @@ export function HivePulseScene({
         ctx.restore()
       }
       for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses, hoveredRef.current, palette)
+      const activeTraffic = currentWorld.activeDispatches.length
+      const travellingFiles = new Set<string>()
+      for (const journey of journeyState.journeys.values()) if (journey.pulseKind === 'file_access') travellingFiles.add(journey.agentId)
 
       // Линии «королева ↔ агент».
       for (const cityLayout of allCities) {
@@ -1751,7 +1763,7 @@ export function HivePulseScene({
           ctx.globalAlpha = dim * alphaFor(agent.id)
           const base = agentColor(agent.role)
           const selected = selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id
-          if (busy || selected) {
+          if ((!overview && busy) || selected) {
             drawLine(ctx, cityLayout.centerX, cityLayout.centerY, agent.x, agent.y,
               base + '17', 10)
             drawLine(ctx, cityLayout.centerX, cityLayout.centerY, agent.x, agent.y,
@@ -1763,8 +1775,8 @@ export function HivePulseScene({
             cityLayout.centerY,
             agent.x,
             agent.y,
-            selected ? palette.accent : busy ? `${base}b0` : `${base}48`,
-            selected ? 3 : busy ? 2.4 : 1.3
+            selected ? palette.accent : overview ? `${base}${busy ? '42' : '22'}` : busy ? `${base}b0` : `${base}48`,
+            selected ? 3 : overview ? 1.1 : busy ? 2.4 : 1.3
           )
         }
 
@@ -1778,6 +1790,11 @@ export function HivePulseScene({
             if (!agent) continue
             ctx.globalAlpha = dim * alphaFor(agentId)
             const routed = activeRoutes.byAgent.get(agentId)
+            // In the overview the active dispatch supplies the route itself;
+            // do not stack a second line or draw speculative fallback links.
+            if (overview && !routed) continue
+            if (pulsePathPresentation(overview, focus === agentId, reduceMotion, activeTraffic) === 'trail') continue
+            if (overview && travellingFiles.has(agentId)) continue
             const accessPath = routed ?? clusterAccessPath(cityLayout, agent, cluster)
             ctx.beginPath()
             ctx.moveTo(accessPath[0]!.x, accessPath[0]!.y)
@@ -1785,9 +1802,9 @@ export function HivePulseScene({
               ctx.lineTo(accessPath[i]!.x, accessPath[i]!.y)
             }
             ctx.strokeStyle = selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id
-              ? palette.accent : `${agentColor(agent.role)}38`
-            ctx.lineWidth = 1.6
-            ctx.stroke()
+              ? palette.accent : `${agentColor(agent.role)}${overview ? '26' : '38'}`
+            ctx.lineWidth = overview && focus !== agentId ? 1 : 1.6
+            ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore()
           }
         }
       }
@@ -1810,7 +1827,8 @@ export function HivePulseScene({
       for (const journey of journeys.values()) {
         ctx.globalAlpha = dim * alphaFor(journey.agentId)
         // Статичная линия соединения: весь путь направления «туда».
-        if (journey.path.length >= 2) {
+        const presentation = pulsePathPresentation(overview, focus === journey.agentId, reduceMotion, activeTraffic)
+        if (journey.path.length >= 2 && presentation !== 'trail') {
           ctx.beginPath()
           ctx.moveTo(journey.path[0]!.x, journey.path[0]!.y)
           for (let i = 1; i < journey.path.length; i += 1) {
@@ -1818,19 +1836,26 @@ export function HivePulseScene({
           }
           ctx.save()
           const color = journeyColor(journey)
-          ctx.strokeStyle = color + '20'
-          ctx.lineWidth = 9
-          ctx.stroke()
-          ctx.strokeStyle = color + '65'
-          ctx.lineWidth = 3.6
-          ctx.stroke()
-          ctx.strokeStyle = color + 'e0'
-          ctx.lineWidth = 1.5
+          const emphasize = presentation === 'full'
+          ctx.lineCap = 'round'
+          ctx.lineJoin = 'round'
+          if (emphasize) {
+            ctx.strokeStyle = color + '20'
+            ctx.lineWidth = 9
+            ctx.stroke()
+            ctx.strokeStyle = color + '65'
+            ctx.lineWidth = 3.6
+            ctx.stroke()
+          }
+          // Quiet guide across the complete route. The moving packet and its local
+          // trail convey activity; full-length neon strokes compete at intersections.
+          ctx.strokeStyle = color + (emphasize ? 'e0' : '48')
+          ctx.lineWidth = emphasize ? 1.5 : 1.25
           ctx.stroke()
           ctx.restore()
         }
         const line = journeyActiveLine(journey)
-        if (line) {
+        if (line && presentation === 'full') {
           drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${journeyColor(journey)}ac`, 2.4)
         }
       }
