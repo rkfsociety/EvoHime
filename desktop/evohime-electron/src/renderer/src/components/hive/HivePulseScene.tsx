@@ -569,50 +569,6 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, working: boole
   ctx.fill()
 }
 
-/** Flat city footprint and district access streets. */
-function drawCityStreets(ctx: CanvasRenderingContext2D, city: PulseCityLayout, palette: PulsePalette): void {
-  let extentX = 155
-  let extentY = 155
-  for (const agent of city.agents) {
-    extentX = Math.max(extentX, Math.abs(agent.x - city.centerX) + 32)
-    extentY = Math.max(extentY, Math.abs(agent.y - city.centerY) + 32)
-  }
-  for (const cluster of city.clusters) {
-    const half = cluster.radius / Math.SQRT2
-    extentX = Math.max(extentX, Math.abs(cluster.x - city.centerX) + half + 20)
-    extentY = Math.max(extentY, Math.abs(cluster.y - city.centerY) + half + 20)
-  }
-  const left = city.centerX - extentX
-  const top = city.centerY - extentY
-  ctx.save()
-  ctx.fillStyle = palette.city
-  ctx.fillRect(left, top, extentX * 2, extentY * 2)
-  ctx.strokeStyle = palette.line
-  ctx.lineWidth = 1
-  ctx.strokeRect(left, top, extentX * 2, extentY * 2)
-  ctx.strokeStyle = palette.street
-  ctx.lineWidth = 20
-  const street = (x1: number, y1: number, x2: number, y2: number): void => {
-    ctx.beginPath()
-    ctx.moveTo(x1, y1)
-    ctx.lineTo(x2, y2)
-    ctx.stroke()
-  }
-  street(left, city.centerY, city.centerX + extentX, city.centerY)
-  street(city.centerX, top, city.centerX, city.centerY + extentY)
-  for (const cluster of city.clusters) {
-    const half = cluster.radius / Math.SQRT2 + 11
-    ctx.strokeRect(cluster.x - half, cluster.y - half, half * 2, half * 2)
-  }
-  ctx.lineWidth = 1
-  ctx.strokeStyle = palette.line
-  ctx.setLineDash([5, 9])
-  street(left, city.centerY, city.centerX + extentX, city.centerY)
-  street(city.centerX, top, city.centerX, city.centerY + extentY)
-  ctx.setLineDash([])
-  ctx.restore()
-}
-
 function drawPulseDot(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1267,11 +1223,11 @@ export function HivePulseScene({
 
       const allCities = [effectivePrimary, ...effectiveSecondary]
 
-      // Map grid and orthographic city blocks.
+      // Quiet reference grid. Only actual nodes, links and pulses are drawn.
       ctx.save()
       ctx.strokeStyle = palette.grid
-      ctx.lineWidth = 0.6 / cam.zoom
-      const step = Math.max(24, Math.ceil(16 / cam.zoom / 24) * 24)
+      ctx.lineWidth = (overview ? 0.35 : 0.6) / cam.zoom
+      const step = Math.max(24, Math.ceil((overview ? 25 : 16) / cam.zoom / 24) * 24)
       const minX = cam.x - width / (2 * cam.zoom)
       const maxX = cam.x + width / (2 * cam.zoom)
       const minY = cam.y - height / (2 * cam.zoom)
@@ -1287,7 +1243,6 @@ export function HivePulseScene({
       }
       ctx.stroke()
       ctx.restore()
-      for (const cityLayout of allCities) drawCityStreets(ctx, cityLayout, palette)
 
       for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses, hoveredRef.current, palette)
 
@@ -1790,6 +1745,7 @@ export function HivePulseScene({
       data-status={normalizedStatus}
       data-visible-active-agents={layout.primary.agents.filter((agent) => agent.busy).length}
       data-map-availability={mapAvailability}
+      data-map-style="project-network"
       data-project-building-count={layout.primary.city.modules.length}
       data-city-id={hasAvailableWorld ? world.primaryCityId : undefined}
       data-paused={world.paused}

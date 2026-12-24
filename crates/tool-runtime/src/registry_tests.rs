@@ -2259,12 +2259,29 @@ fn desktop_actions_respect_allow_ask_deny_and_never_run_for_children() {
             agent_depth: 0,
             self_development_test_gate: Default::default(),
         };
-        for name in ["app_control", "app_snapshot"] {
+        for (name, operation) in [
+            ("app_control", Some("activate")),
+            ("app_control", Some("hover")),
+            ("app_snapshot", None),
+        ] {
             let mut data = serde_json::json!({"pid":42,"app":"Editor","window_id":"sample"});
-            if name == "app_control" {
-                data["operation"] = serde_json::json!("activate");
+            if let Some(operation) = operation {
+                data["operation"] = serde_json::json!(operation);
+                if operation == "hover" {
+                    data["x"] = serde_json::json!(10);
+                    data["y"] = serde_json::json!(20);
+                }
             }
             context.agent_depth = 0;
+            if operation == Some("hover") {
+                for invalid in [
+                    serde_json::json!({"pid":42,"app":"Editor","window_id":"sample","operation":"hover","x":10}),
+                    serde_json::json!({"pid":42,"app":"Editor","window_id":"sample","operation":"hover","x":-1,"y":20}),
+                    serde_json::json!({"pid":42,"app":"Editor","window_id":"sample","operation":"hover","x":2147483648u64,"y":20}),
+                ] {
+                    assert!(registry.preflight(&context, name, &invalid).await.is_err());
+                }
+            }
             for mode in [
                 PermissionMode::Deny,
                 PermissionMode::Ask,

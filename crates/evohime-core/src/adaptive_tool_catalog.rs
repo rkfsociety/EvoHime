@@ -198,6 +198,13 @@ pub(crate) fn desktop_tools(prompt: &str) -> &'static [&'static str] {
         "управляй пк",
         "управляй компьютером",
         "кликни в",
+        "наведи",
+        "навести курсор",
+        "перемести курсор",
+        "передвинь курсор",
+        "hover ",
+        "move the cursor",
+        "move the pointer",
         "нажми в",
         "нарисуй в",
         "напечатай в",
@@ -1008,6 +1015,16 @@ mod tests {
         ApprovalMode, ExecutionRoute, HeadlessSupport, HostPlatform, NetworkAccess,
         PlatformBackend, SideEffectClass, ToolLifecycleState, ToolOrigin, MANIFEST_KIND,
     };
+
+    #[test]
+    fn explicit_hover_discovers_existing_desktop_tools() {
+        for prompt in ["Наведи курсор в Paint на кнопку", "Hover over the Paint icon"] {
+            let loadout = desktop_tools(prompt);
+            assert!(loadout.contains(&"app_control"));
+            assert!(loadout.contains(&"local_observation"));
+            assert!(loadout.contains(&"app_snapshot"));
+        }
+    }
 
     fn manifest(id: &str, description: &str) -> ToolManifest {
         ToolManifest {

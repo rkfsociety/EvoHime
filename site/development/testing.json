@@ -2,6 +2,27 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows917-hive-autonomy-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Windows",
+      "version": "0.0.000917",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 1428115,
+        "modelRequests": 98
+      },
+      "source": "docs/architecture/hive.md",
+      "note": {
+        "ru": "Три Pulse. После закрытия окна (не выхода из приложения) начался следующий цикл; опубликованный коммит подтверждён независимо. Выполнение тестов не подтверждено; повторное обследование и высокий расход контекста. Счётчик запросов соответствует ответам модели; полное завершение процесса не проверено.",
+        "en": "Three Pulses. Another cycle began after the window was closed (not app exit); published commit independently verified. Test execution unconfirmed; repeated survey and high context cost. Request count represents model responses; full process exit was not tested."
+      }
+    },
+    {
       "id": "windows913-qwen35b-desktop-2026-12-24",
       "date": "2026-12-24",
       "platform": "Windows",

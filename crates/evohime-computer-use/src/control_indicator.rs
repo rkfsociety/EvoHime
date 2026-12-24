@@ -71,6 +71,7 @@ pub(crate) fn action_requires_indicator(operation: &str) -> bool {
             | "type"
             | "type_document"
             | "save_as_document"
+            | "hover"
             | "click"
             | "drag"
     )
@@ -384,6 +385,7 @@ mod tests {
             "type",
             "type_document",
             "save_as_document",
+            "hover",
             "click",
             "drag",
         ] {

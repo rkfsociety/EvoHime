@@ -1561,7 +1561,7 @@ impl ToolRegistry {
         });
         self.register(ToolDefinition {
             name: "app_control",
-            description: "One scoped Windows action. Use fresh local_observation windows app, pid and window_id. Activate before input. click/drag use window-relative pixel offsets x,y and optional end_x,end_y. type inserts one line of plain text; type_document inserts up to 256 characters including LF into a new blank focused writable Document and checks the editor text locally. save_as_document uses the exact confirmed text and user-named Desktop .txt filename to request Save As (not silent save); verify_document_file independently checks that same new file and exact content. enter presses Enter. left/right snap the window. Verify independently after each action. Never retry an unknown result.",
+            description: "One scoped Windows action. Use fresh local_observation windows app, pid and window_id. Activate before input. hover/click/drag require window-relative pixel offsets x,y; drag uses end_x,end_y. hover moves the pointer once and waits briefly, never clicks or types. Cursor readback is not proof of a tooltip; re-observe the window and use app_snapshot to verify it. type inserts one line of plain text; type_document inserts up to 256 characters including LF into a new blank focused writable Document and checks the editor text locally. save_as_document uses the exact confirmed text and user-named Desktop .txt filename to request Save As (not silent save); verify_document_file independently checks that same new file and exact content. enter presses Enter. left/right snap the window. Verify independently after each action. Never retry an unknown result.",
             permissions: tools::app::OPEN_PERMISSIONS,
             timeout: Duration::from_secs(12),
         });
@@ -1773,6 +1773,19 @@ impl ToolRegistry {
                 message,
             }
         })?;
+        if name == "app_control" && arguments["operation"] == "hover" {
+            let valid_offset = |key: &str| {
+                arguments[key]
+                    .as_u64()
+                    .is_some_and(|offset| offset <= i32::MAX as u64)
+            };
+            if !valid_offset("x") || !valid_offset("y") {
+                return Err(ToolError::InvalidInput {
+                    tool: name.to_string(),
+                    message: "hover requires bounded window-relative x and y offsets".into(),
+                });
+            }
+        }
         Ok(arguments)
     }
 

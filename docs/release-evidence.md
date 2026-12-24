@@ -4068,3 +4068,41 @@ input timestamps or module versions change in this diagnostic. The
 next validation-only Core run will identify concrete dirty reasons
 before modifying cache invalidation. Do not equate cache-hit with
 compiler reuse; measurement is pending.
+
+
+Core CI diagnostic commit `7a3fbd5ee7b98170e8357ae85325d291345e0b59`:
+all seven exact workflows succeeded. Automatic validation-only Core run
+[51613664908](https://github.com/rkfsociety/EvoHime/actions/runs/51613664908)
+built unit tests in 5m13s and release in 14m19s; both were cache misses.
+The local dependency cache key changed from 9de5f3079261 to d99980774a21
+after unrelated publication script changes. The current key includes all
+tracked scripts. This demonstrates unnecessary cold invalidation, not
+mtime-related dirty reasons on a warm cache. No release-speed improvement
+is claimed; the warm run is pending.
+
+## 2026-12-24 — Windows autonomous Hive live test and map repair
+
+Physical Core 917 binary matched the published SHA-256. User started
+the autonomous Queen without providing a task in SweetColony. At 17:35:06
+two researchers started and returned accepted results after 58.554s
+and 89.777s; architect accepted at 17:37:10. Window closed (not full
+app exit); same Core and Hive processes remained alive, next independent
+Pulse started 17:38:44. The Queen selected deterministic generation tests.
+Remote main independently verified at
+[ec358f12](https://github.com/rkfsociety/SweetColony/commit/ec358f12ef996a8b4ed7f10158a9c1b914e502a6).
+Only app/build.gradle.kts and PicturesTest.kt added/changed; execution
+of the published tests and CI were not independently confirmed. Third Pulse
+started, and by 17:55:52 there were 98 model responses, 124 tool starts,
+1 428 115 total tokens and no reported provider request errors. Model
+efficiency and repeated survey/bootstrap remain open; this is not a
+full-exit, 8/24h or device-reboot test.
+
+Screenshot evidence revealed a Docs-only project map even though the
+checkout contained an Android app, plus a clipped Hive settings modal.
+The scanner fallback now runs before adding the docs candidate; bounded
+depth includes nested Java/Kotlin source packages and Gradle fingerprint
+inputs. The live view removes decorative roads, retains evidence-based
+links/pulses, and renders settings in a viewport-bounded portal with
+responsive permission groups. Missing redacted autonomous goals are
+labeled as a started autonomous cycle, not an unavailable manual goal.
+Regression fixtures added; CI and physical acceptance pending.

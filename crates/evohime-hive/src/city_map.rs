@@ -60,7 +60,7 @@ pub const MAX_AI_WORKER_GROUPS: usize = 64;
 pub const MAX_AI_WORKER_GROUP_CAPACITY: u16 = 256;
 
 /// Maximum directory traversal depth (relative to the repository root).
-pub const MAX_SCAN_DEPTH: usize = 6;
+pub const MAX_SCAN_DEPTH: usize = 12;
 
 /// Maximum number of directory entries considered per directory; the rest is
 /// ignored deterministically (entries are sorted lexicographically first).
@@ -1932,7 +1932,16 @@ pub struct RepoFingerprint {
     pub entries: Vec<RepoFingerprintEntry>,
 }
 
-const MANIFEST_NAMES: &[&str] = &["cargo.toml", "package.json", "pyproject.toml", "go.mod"];
+const MANIFEST_NAMES: &[&str] = &[
+    "cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "build.gradle",
+    "build.gradle.kts",
+];
 
 fn is_manifest_name(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
@@ -2242,10 +2251,13 @@ pub fn scan_island(
     candidates.extend(python_module_candidates(&canonical, budget)?);
     candidates.extend(go_module_candidates(&canonical, budget)?);
     candidates.extend(dotnet_module_candidates(&canonical, &root_entries, budget)?);
-    candidates.extend(docs_module_candidates(&canonical, &candidates, budget)?);
+    // Documentation alone must not suppress the generic source-tree fallback.
+    // In particular Gradle/Android repositories have app/ and docs/ but may
+    // have no manifest recognized by the explicit ecosystem detectors.
     if candidates.is_empty() {
         candidates.extend(fallback_module_candidates(&canonical, budget)?);
     }
+    candidates.extend(docs_module_candidates(&canonical, &candidates, budget)?);
     candidates.truncate(MAX_BUILDINGS_PER_ISLAND);
     candidates.sort_by(|a, b| {
         (b.relative_path.len(), a.relative_path.as_str())
@@ -3435,6 +3447,58 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         let ids: Vec<&str> = island.buildings.iter().map(|b| b.id.as_str()).collect();
         assert!(ids.contains(&"src"));
         assert!(ids.contains(&"app"));
+    }
+
+    #[test]
+    fn android_project_keeps_app_and_docs_with_deep_kotlin_sources() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        write_file(&root.join("app/build.gradle.kts"), "plugins {}\n");
+        write_file(
+            &root.join("app/src/main/java/com/example/sweetcolony/Picture.kt"),
+            "object Picture {}\n",
+        );
+        write_file(
+            &root.join("app/src/test/java/com/example/sweetcolony/PictureTest.kt"),
+            "class PictureTest {}\n",
+        );
+        write_file(&root.join("docs/gdd.md"), "# Game design\n");
+        write_file(&root.join("app/build/generated/Generated.kt"), "ignore\n");
+        let island = scan_island(
+            root,
+            "sat-android".to_owned(),
+            "android",
+            CityIslandRole::Satellite,
+            Some(Instant::now() + MAX_REPO_SCAN_DURATION),
+        )
+        .expect("scan succeeds");
+        let app = island
+            .buildings
+            .iter()
+            .find(|building| building.id == "app")
+            .expect("application module");
+        assert_eq!(app.file_count, 3);
+        assert!(app
+            .file_houses
+            .iter()
+            .any(|path| path.ends_with("Picture.kt")));
+        assert!(app
+            .file_houses
+            .iter()
+            .any(|path| path.ends_with("PictureTest.kt")));
+        assert!(!app
+            .file_houses
+            .iter()
+            .any(|path| path.contains("Generated.kt")));
+        let docs = island
+            .buildings
+            .iter()
+            .find(|building| building.id == "docs")
+            .expect("docs module");
+        assert_eq!(docs.file_count, 1);
+        assert!(is_manifest_name("settings.gradle.kts"));
+        assert!(is_manifest_name("build.gradle"));
     }
 
     #[test]

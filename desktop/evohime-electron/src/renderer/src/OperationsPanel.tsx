@@ -1,5 +1,6 @@
 import { translate } from './i18n'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { HIVE_SYSTEM_CHAT_ID } from '@shared/api'
 import type { AmbientProposal, AmbientProposalList, ChatProviderMode, ConnectionState, ConversationEventProjection, CoreEvent, LimitResetSchedule, ModelTier, ProviderLimits, RepairStatus } from '@shared/api'
@@ -1811,8 +1812,10 @@ function hiveActivityDescription(
   const goal = visibleHiveGoal(prompt)
   const label = HIVE_LOG_LABELS[event.eventType] ?? event.eventType
   const subject = actor !== 'Королева Ева' ? ` · ${actor}` : ''
+  const autonomousStart = event.eventType === 'task.started' && !goal
+    && event.taskId.startsWith('eva-pulse-') && !event.taskId.includes(':role-')
   return {
-    text: `${label}${subject}${!goal && event.eventType === 'task.started' ? ' · цель недоступна в журнале' : ''}`,
+    text: autonomousStart ? translate('Автономный цикл запущен') : `${label}${subject}${!goal && event.eventType === 'task.started' ? ' · цель недоступна в журнале' : ''}`,
     goal
   }
 }
@@ -5281,9 +5284,9 @@ export function HiveDashboard({
         ) : null}
       </div>
 
-      {hiveSettingsOpen ? (
+      {hiveSettingsOpen ? createPortal(
         <div
-          className="settings-modal"
+          className="settings-modal hive-settings-overlay"
           role="presentation"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setHiveSettingsOpen(false)
@@ -5315,6 +5318,7 @@ export function HiveDashboard({
                   type="button"
                   className="settings-modal__close"
                   aria-label={translate('Закрыть настройки')}
+                  autoFocus
                   onClick={() => setHiveSettingsOpen(false)}
                 >
                   <UiIcon name="x" size={18} />
@@ -5935,7 +5939,8 @@ export function HiveDashboard({
               ) : null}
             </div>
           </section>
-        </div>
+        </div>,
+        document.body
       ) : null}
     </section>
   )

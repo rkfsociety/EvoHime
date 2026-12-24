@@ -527,8 +527,8 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         "app_control" => object(
             serde_json::json!({
                 "app":string("Exact app name"),"pid":integer(),"window_id":string("Fresh window identifier"),
-                "operation":{"type":"string","enum":["activate","left","right","click","drag","type","enter","type_document","save_as_document","verify_document_file"]},
-                "x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},
+                "operation":{"type":"string","enum":["activate","left","right","hover","click","drag","type","enter","type_document","save_as_document","verify_document_file"]},
+                "x":{"type":"integer","minimum":0,"description":"Required window-relative horizontal pixel offset for hover, click and drag."},"y":{"type":"integer","minimum":0,"description":"Required window-relative vertical pixel offset for hover, click and drag."},
                 "end_x":{"type":"integer","minimum":0},"end_y":{"type":"integer","minimum":0},
                 "text":{"type":"string","minLength":1,"maxLength":256,"description":"type: single line. type_document: complete explicitly supplied plain text of a new blank writable Document, LF allowed. save_as_document and verify_document_file: same exact previously confirmed text."},
                 "filename":{"type":"string","minLength":5,"maxLength":100,"description":"Explicit Desktop .txt basename (no directory) for document operations, and type/enter in a confirmed Save As dialog."}

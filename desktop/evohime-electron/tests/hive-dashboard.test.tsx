@@ -707,6 +707,8 @@ describe('hive dashboard', () => {
 
     await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
     const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    expect(dialog.parentElement?.parentElement).toBe(document.body)
+    expect(dialog.parentElement?.classList.contains('hive-settings-overlay')).toBe(true)
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     const providerSelect = within(dialog).getByLabelText('Провайдер Улья')
     expect(within(providerSelect).getByRole('option', { name: 'UnoRouter' })).toHaveProperty('value', 'unorouter')
@@ -1062,7 +1064,7 @@ describe('hive dashboard', () => {
       event('tool.started', { tool_name: 'eva_workspace_read_file', arguments: JSON.stringify({ path: 'src/core.rs' }) }, child)
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(within(activity).getByText('Задача запущена · цель недоступна в журнале')).toBeTruthy()
+    expect(within(activity).getByText('Автономный цикл запущен')).toBeTruthy()
     const summary = within(activity).getByText('Королева поручает задачу: Исследователь ядра', { selector: 'summary' })
     const detail = summary.closest('details')!
     expect(detail.open).toBe(false)

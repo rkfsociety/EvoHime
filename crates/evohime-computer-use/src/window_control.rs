@@ -11,6 +11,21 @@ fn invalid() -> Error {
     Error::invalid_input("invalid desktop operation")
 }
 
+// The same window-relative coordinate contract is used for hover and click.
+// Signed negative screen origins are valid; negative offsets, overflow and
+// points at or beyond the right/bottom edge are not.
+#[cfg(any(windows, test))]
+fn bounded_screen_point(input: &Value, bounds: (i32, i32, i32, i32), x: &str, y: &str) -> Result<(i32, i32), Error> {
+    let (left, top, right, bottom) = bounds;
+    let offset = |name: &str| input[name].as_u64().and_then(|n| i32::try_from(n).ok()).ok_or_else(invalid);
+    let x = left.checked_add(offset(x)?).ok_or_else(invalid)?;
+    let y = top.checked_add(offset(y)?).ok_or_else(invalid)?;
+    if x >= right || y >= bottom {
+        return Err(invalid());
+    }
+    Ok((x, y))
+}
+
 // Newlines are permitted only for the separate, scoped Document operation.
 // CRLF is normalized; all other control characters, including tabs and a lone
 // CR, remain disallowed. The ordinary type operation stays single-line.
@@ -482,17 +497,7 @@ mod native {
         Ok(info.hwndFocus)
     }
     fn point(input: &Value, area: &RECT, x: &str, y: &str) -> Result<POINT, Error> {
-        let offset = |name: &str| {
-            input[name]
-                .as_u64()
-                .and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(invalid)
-        };
-        let x = area.left.checked_add(offset(x)?).ok_or_else(invalid)?;
-        let y = area.top.checked_add(offset(y)?).ok_or_else(invalid)?;
-        if x >= area.right || y >= area.bottom {
-            return Err(invalid());
-        }
+        let (x, y) = bounded_screen_point(input, (area.left, area.top, area.right, area.bottom), x, y)?;
         Ok(POINT { x, y })
     }
     fn position(hwnd: HWND, p: POINT) -> Result<(), Error> {
@@ -511,6 +516,61 @@ mod native {
             }
         }
         guard(hwnd)
+    }
+
+    fn pointer_buttons_released() -> bool {
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+            .iter()
+            .all(|key| unsafe { GetAsyncKeyState(i32::from(*key)) >= 0 })
+    }
+
+    /// Move once via standard Windows pointer positioning, with no button event.
+    /// After dispatch any loss of certainty must prevent an automatic retry.
+    fn hover(target: &WindowTarget, input: &Value, hwnd: HWND) -> Result<Value, Error> {
+        crate::windows_observation::revalidate_target(target)?;
+        guard(hwnd)?;
+        let mut area = RECT::default();
+        if !pointer_buttons_released() || unsafe { GetWindowRect(hwnd, &mut area) } == 0 {
+            return Err(changed());
+        }
+        let p = point(input, &area, "x", "y")?;
+        if unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) } != hwnd {
+            return Err(changed());
+        }
+        guard(hwnd)?;
+        if !pointer_buttons_released() {
+            return Err(changed());
+        }
+        if unsafe { SetCursorPos(p.x, p.y) } == 0 {
+            return Err(unknown());
+        }
+        // Give an ordinary tooltip a bounded dwell period without taking more
+        // input actions. Stop if the user moves the pointer, presses a button
+        // or Escape, changes focus, or the target changes.
+        for _ in 0..10 {
+            let mut actual = POINT::default();
+            if !pointer_buttons_released()
+                || guard(hwnd).is_err()
+                || unsafe { GetCursorPos(&mut actual) } == 0
+                || actual.x != p.x || actual.y != p.y
+            {
+                return Err(unknown());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let mut actual = POINT::default();
+        crate::windows_observation::revalidate_target(target).map_err(|_| unknown())?;
+        if !pointer_buttons_released()
+            || guard(hwnd).is_err()
+            || unsafe { GetCursorPos(&mut actual) } == 0
+            || actual.x != p.x || actual.y != p.y
+        {
+            return Err(unknown());
+        }
+        Ok(serde_json::json!({
+            "operation":"hover", "status":"dispatched", "verified":false,
+            "retry_allowed":false, "cursor_position_matches":true
+        }))
     }
 
     pub(super) fn run(target: &WindowTarget, input: &Value) -> Result<Value, Error> {
@@ -766,6 +826,7 @@ mod native {
                         return Err(unknown());
                     }
                 }
+                "hover" => return hover(target, input, hwnd),
                 "click" | "drag" => {
                     let mut area = RECT::default();
                     if unsafe { GetWindowRect(hwnd, &mut area) } == 0
@@ -814,6 +875,21 @@ mod native {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn bounded_pointer_offsets_reject_outside_overflow_and_missing_coordinates() {
+        let bounds = (-1920, -180, 0, 900);
+        assert_eq!(bounded_screen_point(&json!({"x":0,"y":0}),bounds,"x","y").ok(),Some((-1920,-180)));
+        assert_eq!(bounded_screen_point(&json!({"x":1919,"y":1079}),bounds,"x","y").ok(),Some((-1,899)));
+        for data in [
+            json!({"x":1920,"y":0}), json!({"x":0,"y":1080}),
+            json!({"x":-1,"y":0}), json!({"x":0}), json!({"x":0.5,"y":0}),
+            json!({"x":2147483648u64,"y":0}),
+        ] {
+            assert!(bounded_screen_point(&data,bounds,"x","y").is_err());
+        }
+        assert!(bounded_screen_point(&json!({"x":2,"y":0}),(i32::MAX-1,0,i32::MAX,10),"x","y").is_err());
+    }
+
     #[test]
     fn bounded_document_text_and_readback_are_not_file_verification() {
         let text = "first\nПривет 👍\nlast";

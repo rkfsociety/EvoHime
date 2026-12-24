@@ -2,6 +2,34 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "desktop-pointer-hover-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Наведение курсора без клика",
+        "en": "Pointer hover without clicks"
+      },
+      "summary": {
+        "ru": "Отдельное действие app_control hover использует существующий защищённый шлюз, проверяет целевое окно и координаты, не посылает кликов; результат подтверждается отдельным снимком. Обычное системное движение в BDO не открыло подсказку, обход не реализуется. CI и проверка Paint ожидаются.",
+        "en": "Separate app_control hover uses the existing permission gateway, validates target window and coordinates and sends no clicks; tooltip verification requires a fresh observation. Standard system movement in BDO did not show a tooltip; no workaround implemented. CI and Paint acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/local-observation.md"
+    },
+    {
+      "id": "windows-hive-autonomy-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Живой тест автономного Улья Windows",
+        "en": "Live Windows Hive autonomy test"
+      },
+      "summary": {
+        "ru": "Core 917: после закрытия окна начался следующий Pulse, позже опубликован и независимо проверен коммит SweetColony ec358f1. Запуск тестов не подтверждён; 98 ответов модели, 1 428 115 токенов за три Pulse, высокий расход и повторное обследование требуют работы. Исправлены Docs-only карта Android/Gradle, декоративные дороги и обрезанные настройки. CI и живой повтор ожидаются.",
+        "en": "Core 917: next Pulse started after window closure, later SweetColony ec358f1 published and independently verified. Test execution unconfirmed; 98 model responses, 1,428,115 tokens over three Pulses; high context cost and recurring survey need work. Docs-only Android/Gradle map, decorative roads and clipped settings addressed. CI and live retest pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "compatible-exact-2026-12-24",
       "kind": "analysis",
       "status": "done",

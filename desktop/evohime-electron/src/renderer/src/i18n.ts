@@ -2071,6 +2071,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Действий пока нет.': 'No activity yet.',
   'Все логи': 'All logs',
   'Задача запущена': 'Task started',
+  'Автономный цикл запущен': 'Autonomous cycle started',
   'Задача остановлена с ошибкой': 'Task failed',
   'Провайдер отклонил ключ доступа: проверь API key выбранного провайдера в настройках.': 'The provider rejected the access key: check the selected provider API key in settings.',
   'У провайдера закончилась квота или баланс: пополни счёт или выбери другой профиль.': 'The provider quota or balance is exhausted: top it up or choose another profile.',

@@ -8,6 +8,22 @@ pub(crate) fn requested_operation(prompt: &str, tool: &str, input: &Value) -> bo
     }
     let text = prompt.to_lowercase();
     let has = |markers: &[&str]| markers.iter().any(|m| text.contains(m));
+    let hover_requested = has(&[
+        "наведи", "навести курсор", "навести мышь",
+        "наводи курсор", "перемести курсор", "передвинь курсор",
+        "наведение курсора", "hover ", "move the pointer",
+        "move the cursor", "move cursor",
+    ]);
+    let hover_only = has(&[
+        "без клик", "без нажатий", "без щелчков", "не кликай",
+        "не нажимай ничего", "не нажимай кнопки мыши",
+        "without click", "no clicks", "do not click", "don't click",
+    ]);
+    let other_actions_requested = has(&[
+        "кликни", "нажми", "введи", "напечатай", "нарисуй",
+        "управляй", "переключи", "размести", "поставь окно",
+        "click ", "type ", "draw ", "control ", "switch to ",
+    ]);
     let interactive = has(&[
         "управлени",
         "интерфейс",
@@ -40,6 +56,7 @@ pub(crate) fn requested_operation(prompt: &str, tool: &str, input: &Value) -> bo
                 "no screenshots",
                 "do not send",
             ]) && (interactive
+                || hover_requested
                 || has(&[
                     "снимок",
                     "скриншот",
@@ -48,16 +65,25 @@ pub(crate) fn requested_operation(prompt: &str, tool: &str, input: &Value) -> bo
                     "screenshot",
                 ]))
         }
-        "app_inspect" => interactive,
+        "app_inspect" => interactive || hover_requested,
         "app_control" => {
-            interactive
-                && !has(&[
-                    "только наблюдай",
-                    "не управляй",
-                    "только чтение",
-                    "read only",
-                    "read-only",
-                ])
+            if has(&[
+                "только наблюдай",
+                "не управляй",
+                "только чтение",
+                "read only",
+                "read-only",
+            ]) {
+                return false;
+            }
+            match input["operation"].as_str() {
+                Some("hover" | "activate") => interactive || hover_requested,
+                // Explicit pointer-only tasks do not grant any additional
+                // native effect, even when the prompt contains "click"
+                // or "move" in a prohibition or pointer instruction.
+                _ if hover_requested && (hover_only || !other_actions_requested) => false,
+                _ => interactive,
+            }
         }
         _ => false,
     }
@@ -1173,6 +1199,27 @@ mod tests {
             "app_snapshot",
             &app
         ));
+    }
+
+    #[test]
+    fn named_hover_only_intent_enables_observation_and_pointer_not_clicks() {
+        for prompt in [
+            "Наведи курсор в Paint на кисти без кликов. Покажи подсказку.",
+            "Наведи курсор мышью в Paint на кнопку.",
+            "Hover over the Paint brush without clicking. Read the tooltip.",
+        ] {
+            let input = |op| json!({"app":"mspaint","operation":op});
+            for op in ["hover", "activate"] {
+                assert!(requested_operation(prompt,"app_control",&input(op)));
+            }
+            for op in ["click", "drag", "enter", "type", "left", "right"] {
+                assert!(!requested_operation(prompt,"app_control",&input(op)));
+            }
+            assert!(requested_operation(prompt,"app_inspect",&input("hover")));
+            assert!(requested_operation(prompt,"app_snapshot",&input("hover")));
+            assert!(!requested_operation(prompt,"app_control",&json!({"app":"Notepad","operation":"hover"})));
+        }
+        assert!(!requested_operation("Только наблюдай, не управляй Paint", "app_control", &json!({"app":"mspaint","operation":"hover"})));
     }
 
     #[test]

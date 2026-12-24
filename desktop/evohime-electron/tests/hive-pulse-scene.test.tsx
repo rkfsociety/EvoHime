@@ -48,6 +48,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     const { rerender } = render(<HivePulseScene status="observing" />)
     const scene = screen.getByTestId('hive-city-scene')
     expect(scene.getAttribute('data-mode')).toBe('2d-canvas')
+    expect(scene.getAttribute('data-map-style')).toBe('project-network')
     expect(scene.getAttribute('data-status')).toBe('observing')
     expect(screen.getByTestId('hive-city-canvas')).toBeTruthy()
     expect(screen.getByTestId('hive-map-loading')).toBeTruthy()
