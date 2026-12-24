@@ -57,7 +57,7 @@ impl ToggleIdentity {
 }
 
 #[cfg(windows)]
-pub(crate) use platform::{execute_toggle, observe};
+pub(crate) use platform::{execute_toggle, observe, read_focused_document, read_focused_save_edit};
 
 #[cfg(windows)]
 mod platform {
@@ -154,6 +154,126 @@ mod platform {
         json!({"keyboard_focusable": focusable, "focused": focused, "offscreen": offscreen,
             "value_read_only": value_read_only, "text_read_only": text_read_only,
             "text_read_only_ambiguous": text_read_only_ambiguous})
+    }
+
+    // Read only the explicitly selected, foreground, writable Document or Save dialog Edit. This
+    // stays in the service process: callers receive a match boolean, never text.
+    // UIA failures or an ambiguous focus are not evidence of an empty document.
+    pub(crate) fn read_focused_document(
+        target: &WindowTarget,
+    ) -> Result<String, ServiceContractError> {
+        read_focused_text(target, 50030)
+    }
+
+    pub(crate) fn read_focused_save_edit(
+        target: &WindowTarget,
+    ) -> Result<String, ServiceContractError> {
+        read_focused_text(target, 50004)
+    }
+
+    fn read_focused_text(target: &WindowTarget, kind: i32) -> Result<String, ServiceContractError> {
+        let unavailable =
+            || ServiceContractError::unavailable("desktop_document_readback_unavailable");
+        revalidate_target(target)?;
+        if unsafe { GetForegroundWindow() } as usize != target.handle() {
+            return Err(unavailable());
+        }
+        let pid = i32::try_from(target.pid).map_err(|_| unavailable())?;
+        let _apartment = ComApartment::enter()?;
+        let automation: IUIAutomation2 =
+            unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|_| unavailable())?;
+        unsafe { automation.SetConnectionTimeout(TRANSACTION_TIMEOUT_MS) }
+            .map_err(|_| unavailable())?;
+        unsafe { automation.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS) }
+            .map_err(|_| unavailable())?;
+        unsafe { automation.SetAutoSetFocus(false) }.map_err(|_| unavailable())?;
+        let hwnd = HWND(target.handle() as *mut std::ffi::c_void);
+        let root = unsafe { automation.ElementFromHandle(hwnd) }.map_err(|_| unavailable())?;
+        if unsafe { root.CurrentProcessId() }.ok() != Some(pid)
+            || unsafe { root.CurrentNativeWindowHandle() }.ok() != Some(hwnd)
+        {
+            return Err(unavailable());
+        }
+        let editor = unsafe { automation.GetFocusedElement() }.map_err(|_| unavailable())?;
+        if unsafe { editor.CurrentProcessId() }.ok() != Some(pid)
+            || unsafe { editor.CurrentControlType() }
+                .ok()
+                .map(|value| value.0)
+                != Some(kind)
+            || !matches!(unsafe { editor.CurrentIsPassword() }, Ok(flag) if !flag.as_bool())
+            || !matches!(unsafe { editor.CurrentIsEnabled() }, Ok(flag) if flag.as_bool())
+        {
+            return Err(unavailable());
+        }
+        let rect = unsafe { editor.CurrentBoundingRectangle() }.map_err(|_| unavailable())?;
+        if rect.left >= rect.right || rect.top >= rect.bottom {
+            return Err(unavailable());
+        }
+        let deadline = Instant::now() + OBSERVATION_BUDGET;
+        let metadata = text_input_metadata(&editor, deadline);
+        if metadata["focused"] != true
+            || metadata["keyboard_focusable"] != true
+            || metadata["offscreen"] != false
+            || metadata["value_read_only"] == true
+            || metadata["text_read_only"] == true
+            || metadata["text_read_only_ambiguous"] == true
+            || (metadata["value_read_only"] != false && metadata["text_read_only"] != false)
+        {
+            return Err(unavailable());
+        }
+        let walker = unsafe { automation.ControlViewWalker() }.map_err(|_| unavailable())?;
+        let mut current = editor.clone();
+        let mut inside = false;
+        for _ in 0..=MAX_DEPTH {
+            if Instant::now() >= deadline
+                || unsafe { current.CurrentProcessId() }.ok() != Some(pid)
+                || !matches!(unsafe { current.CurrentIsPassword() }, Ok(flag) if !flag.as_bool())
+            {
+                return Err(unavailable());
+            }
+            if same_element(&automation, &root, &current) {
+                inside = true;
+                break;
+            }
+            current = unsafe { walker.GetParentElement(&current) }.map_err(|_| unavailable())?;
+        }
+        if !inside {
+            return Err(unavailable());
+        }
+        let text = if kind == 50030 {
+            let pattern = unsafe {
+                editor.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            }
+            .map_err(|_| unavailable())?;
+            let range = unsafe { pattern.DocumentRange() }.map_err(|_| unavailable())?;
+            // 256 Unicode scalars plus a possible paragraph delimiter.
+            unsafe { range.GetText(520) }
+                .map_err(|_| unavailable())?
+                .to_string()
+        } else {
+            // Only a focused, non-password Edit of the exact selected Save
+            // dialog is used; compare internally, never return the value.
+            let pattern = unsafe {
+                editor.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            }
+            .map_err(|_| unavailable())?;
+            unsafe { pattern.CurrentValue() }
+                .map_err(|_| unavailable())?
+                .to_string()
+        };
+        revalidate_target(target)?;
+        let after = unsafe { automation.GetFocusedElement() }.map_err(|_| unavailable())?;
+        let current_root =
+            unsafe { automation.ElementFromHandle(hwnd) }.map_err(|_| unavailable())?;
+        if Instant::now() >= deadline
+            || unsafe { GetForegroundWindow() } as usize != target.handle()
+            || !same_element(&automation, &editor, &after)
+            || !same_element(&automation, &root, &current_root)
+        {
+            return Err(unavailable());
+        }
+        Ok(text)
     }
 
     // COM references are apartment-affine; stdio requests run serially.

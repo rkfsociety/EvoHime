@@ -2193,8 +2193,8 @@ fn app_inspection_requires_an_attached_reader_and_valid_pid() {
     run_async_test_with_large_stack(async {
         let registry = ToolRegistry::bootstrap();
         assert!(registry.resolve_tool_id("app_inspect").is_none());
-        let registry = registry.with_app_inspector(|pid| async move {
-            Ok(serde_json::json!({"pid": pid, "controls": 3}))
+        let registry = registry.with_app_inspector(|input| async move {
+            Ok(serde_json::json!({"pid": input["pid"], "controls": 3, "window_id":input["window_id"]}))
         });
         let name = "app_inspect";
         assert_eq!(registry.resolve_tool_id(name), Some(name));
@@ -2216,10 +2216,23 @@ fn app_inspection_requires_an_attached_reader_and_valid_pid() {
         assert!(matches!(result, Err(ToolError::InvalidInput { .. })));
         let input = serde_json::json!({"pid": 42});
         let result = registry
-            .dispatch_builtin(&context, name, input, cancel)
+            .dispatch_builtin(&context, name, input, cancel.clone())
             .await
             .expect("desktop summary");
         assert_eq!(result.structured["pid"], 42);
+        let exact = serde_json::json!({"pid":42,"app":"Notepad","window_id":"dialog"});
+        let result = registry
+            .dispatch_builtin(&context, name, exact, cancel.clone())
+            .await
+            .expect("exact dialog");
+        assert_eq!(result.structured["window_id"], "dialog");
+        let incomplete = serde_json::json!({"pid":42,"window_id":"dialog"});
+        assert!(matches!(
+            registry
+                .dispatch_builtin(&context, name, incomplete, cancel)
+                .await,
+            Err(ToolError::InvalidInput { .. })
+        ));
     });
 }
 

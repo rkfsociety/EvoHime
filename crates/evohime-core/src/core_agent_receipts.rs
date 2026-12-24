@@ -752,7 +752,7 @@ impl ToolAgent {
         name: &str,
         action_id: Uuid,
         pending_image: &mut Option<evohime_model_gateway::providers::ChatImage>,
-        input: serde_json::Value,
+        mut input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         if matches!(name, "app_control" | "app_snapshot") {
@@ -784,6 +784,49 @@ impl ToolAgent {
                     output: "Window image prepared for next model request".into(),
                     structured: serde_json::json!({"status":"prepared","pid":input["pid"]}),
                 });
+            }
+            if matches!(
+                input["operation"].as_str(),
+                Some("type_document" | "save_as_document" | "verify_document_file")
+            ) || (input["filename"].is_string()
+                && matches!(input["operation"].as_str(), Some("type" | "enter")))
+            {
+                let destination = input["filename"]
+                    .as_str()
+                    .and_then(crate::window_snapshot::desktop_document_permission_path)
+                    .ok_or_else(|| {
+                        ToolError::Execution("desktop_document_destination_unavailable".into())
+                    })?;
+                let subject = destination.replace('\\', "/");
+                let subject = subject.strip_prefix("//?/").unwrap_or(&subject);
+                let check = evohime_permissions::PermissionCheck {
+                    session_id: context.session_id,
+                    path: Some(subject),
+                    command: None,
+                };
+                // The window-control receipt grants only its existing ShellExecute
+                // action. File access is independently checked against the exact
+                // canonical destination. Never treat NeedsApproval as Allowed.
+                for permission in [
+                    evohime_permissions::Permission::FilesystemRead,
+                    evohime_permissions::Permission::FilesystemWrite,
+                ] {
+                    if permission == evohime_permissions::Permission::FilesystemWrite
+                        && input["operation"] == "verify_document_file"
+                    {
+                        continue;
+                    }
+                    if !matches!(
+                        self.tools
+                            .permissions()
+                            .check_scoped(permission, &check)
+                            .await,
+                        evohime_permissions::PermissionDecision::Allowed
+                    ) {
+                        return Err(ToolError::PermissionDenied(permission));
+                    }
+                }
+                input["approved_destination"] = serde_json::Value::String(destination);
             }
             let structured = registry
                 .control_window(action_id.to_string(), target, input, cancellation)

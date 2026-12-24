@@ -326,9 +326,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(windows)]
     let tools = {
         let desktop = module_registry.clone();
-        tools.with_app_inspector(move |pid| {
+        tools.with_app_inspector(move |input| {
             let registry = desktop.clone();
-            async move { registry.inspect_app(pid).await }
+            async move { registry.inspect_app(input).await }
         })
     };
     let tools = std::sync::Arc::new(tools);

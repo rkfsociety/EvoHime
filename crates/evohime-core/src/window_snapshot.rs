@@ -48,6 +48,7 @@ pub(crate) fn requested_operation(prompt: &str, tool: &str, input: &Value) -> bo
                     "screenshot",
                 ]))
         }
+        "app_inspect" => interactive,
         "app_control" => {
             interactive
                 && !has(&[
@@ -90,7 +91,8 @@ fn requested_app(prompt: &str, input: &Value) -> bool {
 /// The preflight rejection is separate from the actual dispatch signature so
 /// a subsequent fresh observation permits one first real attempt.
 pub(crate) fn requires_fresh_window(tool: &str, input: &Value, windows: &[String]) -> bool {
-    matches!(tool, "app_control" | "app_snapshot")
+    (matches!(tool, "app_control" | "app_snapshot")
+        || (tool == "app_inspect" && input["window_id"].as_str().is_some()))
         && !windows
             .iter()
             .any(|id| input["window_id"].as_str() == Some(id.as_str()))
@@ -187,6 +189,107 @@ pub(crate) fn desktop_document_preparation_requested(prompt: &str) -> bool {
         ])
 }
 
+/// The scoped exact-text path is deliberately narrower than general GUI
+/// control. Recognize an explicit new Desktop .txt document, with literal
+/// content following the user's input instruction in a separate paragraph.
+pub(crate) fn explicit_desktop_document(prompt: &str) -> Option<(String, String)> {
+    let normalized = prompt.replace("\r\n", "\n");
+    let lower = normalized.to_lowercase();
+    if !desktop_document_preparation_requested(&normalized)
+        || !["рабочем столе", "рабочий стол", "desktop"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+        || !["новый", "новую", "пустой", "new ", "blank "]
+            .iter()
+            .any(|marker| lower.contains(marker))
+    {
+        return None;
+    }
+    let mut paragraphs = normalized.split("\n\n");
+    let instruction = paragraphs.next()?.trim().to_lowercase();
+    if !instruction.ends_with(':')
+        || !["введи", "напечатай", "type "]
+            .iter()
+            .any(|marker| instruction.contains(marker))
+    {
+        return None;
+    }
+    let literal = paragraphs.next()?.trim_matches('\n');
+    if literal.is_empty()
+        || literal.chars().count() > 256
+        || literal.chars().any(|ch| ch.is_control() && ch != '\n')
+    {
+        return None;
+    }
+    let mut files = normalized
+        .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '-' | '_' | '.'))
+        .filter_map(|word| {
+            let word = word.trim_end_matches('.');
+            let stem = word.strip_suffix(".txt")?;
+            (!stem.is_empty()
+                && word.chars().count() <= 100
+                && stem
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_')))
+            .then_some(word)
+        });
+    let filename = files.next()?;
+    if files.any(|other| other != filename) {
+        return None;
+    }
+    Some((literal.to_owned(), filename.to_owned()))
+}
+
+/// Resolve the exact user-named Desktop document for the existing permission
+/// engine before signing any service request. The service revalidates this
+/// canonical destination; the model cannot supply an arbitrary path.
+#[cfg(windows)]
+pub(crate) fn desktop_document_permission_path(filename: &str) -> Option<String> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath},
+    };
+    let stem = filename.strip_suffix(".txt")?;
+    if stem.is_empty()
+        || filename.chars().count() > 100
+        || !stem
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
+    {
+        return None;
+    }
+    let mut raw = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, 0, std::ptr::null_mut(), &mut raw) };
+    if hr < 0 || raw.is_null() {
+        if !raw.is_null() {
+            unsafe { CoTaskMemFree(raw.cast()) };
+        }
+        return None;
+    }
+    // SAFETY: the successful call owns a NUL-terminated COM allocation.
+    let mut len = 0usize;
+    while len < 32768 && unsafe { *raw.add(len) } != 0 {
+        len += 1;
+    }
+    let root = (len < 32768).then(|| {
+        PathBuf::from(OsString::from_wide(unsafe {
+            std::slice::from_raw_parts(raw, len)
+        }))
+    });
+    unsafe { CoTaskMemFree(raw.cast()) };
+    let root = root
+        .filter(|path| path.is_absolute() && path.is_dir())?
+        .canonicalize()
+        .ok()?;
+    Some(root.join(filename).to_str()?.to_owned())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn desktop_document_permission_path(_filename: &str) -> Option<String> {
+    None
+}
+
 /// One task-local sequence, never a permission, a completion receipt or an
 /// unbounded extension. Each preparation milestone is credited at most once.
 #[derive(Default)]
@@ -194,6 +297,7 @@ pub(crate) struct DesktopPreparation {
     baseline: Option<Vec<String>>,
     launch_pid: Option<u64>,
     target: Option<(String, u64)>,
+    original_target: Option<(String, u64)>,
     fresh: bool,
     activated: bool,
     editor_identity: Option<Value>,
@@ -202,6 +306,14 @@ pub(crate) struct DesktopPreparation {
     foreground_observed: bool,
     pending_dispatch: Option<String>,
     seen_dispatches: Vec<String>,
+    document_attempted: bool,
+    confirmed_document_text: Option<String>,
+    destination: Option<String>,
+    save_as_dispatched: bool,
+    save_dialog_observed: bool,
+    dialog_path_attempted: bool,
+    dialog_path_confirmed: bool,
+    dialog_submitted: bool,
 }
 
 const MAX_DESKTOP_DISPATCH_CREDITS: usize = 8;
@@ -209,6 +321,135 @@ const MAX_DESKTOP_DISPATCH_CREDITS: usize = 8;
 impl DesktopPreparation {
     pub(crate) fn dispatch_credit_count(&self) -> usize {
         self.seen_dispatches.len()
+    }
+
+    /// The new document-only operations have a stricter task-local gate than
+    /// general window input. The service independently checks the focused
+    /// Document, emptiness/readback and the signed one-use approval.
+    pub(crate) fn document_operation_allowed(&self, prompt: &str, input: &Value) -> bool {
+        let Some((expected, filename)) = explicit_desktop_document(prompt) else {
+            return false;
+        };
+        let Some((id, pid)) = self.original_target.as_ref() else {
+            return false;
+        };
+        let Some(text) = input["text"].as_str() else {
+            return false;
+        };
+        if self.invalidated
+            || text.replace("\r\n", "\n") != expected
+            || input["filename"].as_str() != Some(filename.as_str())
+            || input["window_id"].as_str() != Some(id.as_str())
+            || input["pid"].as_u64() != Some(*pid)
+            || !requested_operation(prompt, "app_control", input)
+        {
+            return false;
+        }
+        let same_text = self
+            .confirmed_document_text
+            .as_ref()
+            .is_some_and(|digest| *digest == crate::sha256_hex(expected.as_bytes()));
+        if input["operation"] == "verify_document_file" {
+            return self.dialog_submitted && same_text && self.destination.is_some();
+        }
+        if self.save_dialog_observed
+            || !self.fresh
+            || !self.activated
+            || !self.foreground_observed
+            || !self.focused_editor_observed
+            || self.target.as_ref() != self.original_target.as_ref()
+            || !self
+                .editor_identity
+                .as_ref()
+                .is_some_and(|editor| editor["kind"] == 50030)
+        {
+            return false;
+        }
+        match input["operation"].as_str() {
+            Some("type_document") => !self.document_attempted,
+            Some("save_as_document") => !self.save_as_dispatched && same_text,
+            _ => false,
+        }
+    }
+
+    /// One exact destination input and one submit in the confirmed new Save
+    /// dialog. Never click an overwrite prompt, retry an unknown outcome, or
+    /// reuse the editor's target as the dialog.
+    pub(crate) fn save_dialog_control_allowed(&self, prompt: &str, input: &Value) -> bool {
+        let Some((_, filename)) = explicit_desktop_document(prompt) else {
+            return false;
+        };
+        let Some((id, pid)) = self.target.as_ref() else {
+            return false;
+        };
+        if !self.save_dialog_observed
+            || self.invalidated
+            || self.dialog_submitted
+            || !self.fresh
+            || !self.focused_editor_observed
+            || !self
+                .editor_identity
+                .as_ref()
+                .is_some_and(|editor| editor["kind"] == 50004)
+            || input["filename"].as_str() != Some(filename.as_str())
+            || input["window_id"].as_str() != Some(id.as_str())
+            || input["pid"].as_u64() != Some(*pid)
+            || !requested_operation(prompt, "app_control", input)
+        {
+            return false;
+        }
+        match input["operation"].as_str() {
+            Some("type") => {
+                !self.dialog_path_attempted && input["text"].as_str() == self.destination.as_deref()
+            }
+            Some("enter") => self.dialog_path_confirmed,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn save_as_pending(&self) -> bool {
+        self.save_as_dispatched
+    }
+
+    pub(crate) fn literal_editor_action_allowed(&self, tool: &str, input: &Value) -> bool {
+        if tool == "app_open" {
+            return self.launch_pid.is_none();
+        }
+        if tool != "app_control" || self.save_as_dispatched {
+            return true;
+        }
+        match input["operation"].as_str() {
+            Some("type_document" | "save_as_document" | "verify_document_file") => true,
+            Some("activate" | "click") => {
+                !self.document_attempted
+                    && self.fresh
+                    && self.target.as_ref().is_some_and(|(id, pid)| {
+                        input["window_id"].as_str() == Some(id.as_str())
+                            && input["pid"].as_u64() == Some(*pid)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// The actual signed operation reads the file independently. In-memory
+    /// typing, Save As dispatch, missing/mismatched contents or another
+    /// destination never count as completed delivery.
+    pub(crate) fn confirms_document_file(
+        &self,
+        prompt: &str,
+        input: &Value,
+        result: &Value,
+    ) -> bool {
+        input["operation"] == "verify_document_file"
+            && self.document_operation_allowed(prompt, input)
+            && result["operation"] == "verify_document_file"
+            && result["verified"] == true
+            && result["file_text_matches"] == true
+            && result["status"] == "file_confirmed"
+            && result["path"]
+                .as_str()
+                .is_some_and(|path| self.destination.as_deref() == Some(path))
     }
 
     pub(crate) fn observe(
@@ -256,6 +497,41 @@ impl DesktopPreparation {
                         .then(|| windows.iter().map(|(id, _, _)| (*id).to_owned()).collect());
                     return None;
                 }
+                // Save As can open a different top-level window. Credit only
+                // one unique new foreground window in the exact same process,
+                // while the original is still present in a complete snapshot.
+                // This is preparation evidence, not proof of a save or authority
+                // to click a dialog. Normal fresh-window checks still apply.
+                if self.save_as_dispatched
+                    && !self.save_dialog_observed
+                    && result["truncated"] == false
+                {
+                    if let Some((original, pid)) = self.target.as_ref() {
+                        if windows
+                            .iter()
+                            .any(|(id, p, _)| *id == original.as_str() && p == pid)
+                        {
+                            let mut dialogs = windows.iter().filter(|(id, p, fg)| {
+                                *id != original.as_str()
+                                    && p == pid
+                                    && *fg == Some(true)
+                                    && self.baseline.as_ref().is_some_and(|base| {
+                                        !base.iter().any(|old| old.as_str() == *id)
+                                    })
+                            });
+                            if let Some((id, pid, _)) = dialogs.next() {
+                                if dialogs.next().is_none() {
+                                    self.target = Some(((*id).to_owned(), *pid));
+                                    self.save_dialog_observed = true;
+                                    self.fresh = true;
+                                    self.editor_identity = None;
+                                    self.focused_editor_observed = false;
+                                    return Some("save_dialog_observed");
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some((id, pid)) = self.target.as_ref() {
                     if result["truncated"] != false {
                         return None;
@@ -298,6 +574,7 @@ impl DesktopPreparation {
                     return None;
                 }
                 self.target = Some(((*id).to_owned(), *pid));
+                self.original_target = self.target.clone();
                 self.fresh = true;
                 Some("named_new_window")
             }
@@ -321,6 +598,53 @@ impl DesktopPreparation {
                     Some("activation_confirmed")
                 } else {
                     let operation = input["operation"].as_str()?;
+                    if self.save_dialog_observed
+                        && input["filename"].is_string()
+                        && result["operation"].as_str() == Some(operation)
+                        && result["status"] == "dispatched"
+                        && result["retry_allowed"] == false
+                    {
+                        if operation == "type" && !self.dialog_path_attempted {
+                            self.dialog_path_attempted = true;
+                            if result["save_path_matches"] == true {
+                                self.dialog_path_confirmed = true;
+                                return Some("save_path_confirmed");
+                            }
+                            return None;
+                        }
+                        if operation == "enter"
+                            && self.dialog_path_confirmed
+                            && !self.dialog_submitted
+                        {
+                            self.dialog_submitted = true;
+                            return Some("save_dialog_submitted");
+                        }
+                        return None;
+                    }
+                    if matches!(operation, "type_document" | "save_as_document")
+                        && result["operation"].as_str() == Some(operation)
+                        && result["status"] == "dispatched"
+                        && result["verified"] == false
+                        && result["retry_allowed"] == false
+                    {
+                        if operation == "type_document" && !self.document_attempted {
+                            self.document_attempted = true;
+                            if result["document_text_matches"] == true {
+                                let destination = result["destination"].as_str()?.to_owned();
+                                let text = input["text"].as_str()?.replace("\r\n", "\n");
+                                self.destination = Some(destination);
+                                self.confirmed_document_text =
+                                    Some(crate::sha256_hex(text.as_bytes()));
+                                return Some("editor_text_confirmed");
+                            }
+                            return None;
+                        }
+                        if operation == "save_as_document" && !self.save_as_dispatched {
+                            self.save_as_dispatched = true;
+                            return Some("save_as_dispatched");
+                        }
+                        return None;
+                    }
                     if self.activated
                         && self.focused_editor_observed
                         && matches!(operation, "type" | "enter" | "click")
@@ -354,17 +678,24 @@ impl DesktopPreparation {
                 }
             }
             "app_inspect" if self.fresh => {
-                let (_, pid) = self.target.as_ref()?;
-                if input["pid"].as_u64() != Some(*pid)
+                let (id, pid) = self.target.as_ref()?;
+                if input["window_id"]
+                    .as_str()
+                    .is_some_and(|window| window != id.as_str())
+                    || (input["window_id"].as_str().is_some()
+                        && result["window_id"] != input["window_id"])
+                    || input["pid"].as_u64() != Some(*pid)
                     || result["pid"].as_u64() != Some(*pid)
                     || result["status"] != "bounded_sample"
                 {
                     return None;
                 }
                 let elements = result["elements"].as_array()?;
-                let mut writable = elements
-                    .iter()
-                    .filter(|e| e["text_input"]["state"] == "writable");
+                let mut writable = elements.iter().filter(|e| {
+                    e["text_input"]["state"] == "writable"
+                        && (!self.save_dialog_observed
+                            || (e["kind"] == 50004 && e["text_input"]["focused"] == true))
+                });
                 let editor = writable.next()?;
                 if writable.next().is_some() {
                     return None;
@@ -375,7 +706,11 @@ impl DesktopPreparation {
                 if self.editor_identity.is_none() {
                     self.editor_identity = Some(identity);
                     self.focused_editor_observed = focused;
-                    Some("writable_editor_observed")
+                    if self.save_dialog_observed {
+                        Some("save_dialog_editor_observed")
+                    } else {
+                        Some("writable_editor_observed")
+                    }
                 } else if self.editor_identity.as_ref() == Some(&identity)
                     && focused
                     && !self.focused_editor_observed
@@ -681,6 +1016,101 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_desktop_document_requires_one_confirmed_save_and_independent_readback() {
+        use serde_json::json;
+        let prompt = "Открой Блокнот Windows и создай новый текстовый документ через инструменты управления приложениями. Введи точно следующие три строки:\n\nТест\nПривет 👍\nКонец\n\nСохрани документ на рабочем столе под именем report-1.txt. Не перезаписывай существующие файлы. Затем проверь текст. Не используй терминал или прямую запись файла вместо управления Блокнотом.";
+        let (text, filename) = explicit_desktop_document(prompt).expect("exact scoped input");
+        assert_eq!(text, "Тест\nПривет 👍\nКонец");
+        assert_eq!(filename, "report-1.txt");
+        assert!(
+            explicit_desktop_document(&prompt.replace("report-1.txt", "a.txt и b.txt")).is_none()
+        );
+        assert!(
+            explicit_desktop_document(&prompt.replace("рабочем столе", "другом диске")).is_none()
+        );
+        let mut prep = DesktopPreparation::default();
+        let windows = json!({"operation":"windows"});
+        let baseline = json!({"truncated":false,"windows":[]});
+        let editor_window =
+            json!({"app":"Notepad","pid":42,"window_id":"editor","foreground":true});
+        let editor = json!({"truncated":false,"windows":[editor_window.clone()]});
+        let inspect = json!({"pid":42,"app":"Notepad","window_id":"editor"});
+        let focused = json!({"pid":42,"window_id":"editor","status":"bounded_sample","elements":[{"kind":50030,"bounds":[1,2,3,4],"text_input":{"state":"writable","focused":true}}]});
+        let activate =
+            json!({"operation":"activate","app":"Notepad","pid":42,"window_id":"editor"});
+        let mut type_input = json!({"operation":"type_document","app":"Notepad","pid":42,"window_id":"editor","text":text,"filename":filename});
+        assert!(!prep.document_operation_allowed(prompt, &type_input));
+        let _ = prep.observe(prompt, "local_observation", &windows, &baseline);
+        let _ = prep.observe(
+            prompt,
+            "app_open",
+            &json!({"app":"Notepad"}),
+            &json!({"pid":99}),
+        );
+        let _ = prep.observe(prompt, "local_observation", &windows, &editor);
+        let _ = prep.observe(
+            prompt,
+            "app_control",
+            &activate,
+            &json!({"status":"foreground_confirmed","verified":true}),
+        );
+        let _ = prep.observe(prompt, "local_observation", &windows, &editor);
+        let _ = prep.observe(prompt, "app_inspect", &inspect, &focused);
+        assert!(prep.document_operation_allowed(prompt, &type_input));
+        let mut wrong = type_input.clone();
+        wrong["text"] = json!("Тест");
+        assert!(!prep.document_operation_allowed(prompt, &wrong));
+        wrong = type_input.clone();
+        wrong["filename"] = json!("another.txt");
+        assert!(!prep.document_operation_allowed(prompt, &wrong));
+        let path = "C:\\Users\\Test\\Desktop\\report-1.txt";
+        let dispatched = json!({"operation":"type_document","status":"dispatched","verified":false,"retry_allowed":false,"document_text_matches":true,"destination":path});
+        assert_eq!(
+            prep.observe(prompt, "app_control", &type_input, &dispatched),
+            Some("editor_text_confirmed")
+        );
+        let _ = prep.observe(prompt, "local_observation", &windows, &editor);
+        assert!(!prep.document_operation_allowed(prompt, &type_input));
+        type_input["operation"] = json!("save_as_document");
+        assert!(prep.document_operation_allowed(prompt, &type_input));
+        let mut verify = type_input.clone();
+        verify["operation"] = json!("verify_document_file");
+        assert!(!prep.document_operation_allowed(prompt, &verify));
+        let _ = prep.observe(prompt,"app_control",&type_input,&json!({"operation":"save_as_document","status":"dispatched","verified":false,"retry_allowed":false}));
+        let dialog = json!({"truncated":false,"windows":[
+            {"app":"Notepad","pid":42,"window_id":"editor","foreground":false},
+            {"app":"Notepad","pid":42,"window_id":"dialog","foreground":true}
+        ]});
+        assert_eq!(
+            prep.observe(prompt, "local_observation", &windows, &dialog),
+            Some("save_dialog_observed")
+        );
+        let path_input = json!({"operation":"type","app":"Notepad","pid":42,"window_id":"dialog","filename":filename,"text":path});
+        assert!(!prep.save_dialog_control_allowed(prompt, &path_input));
+        let dialog_inspect = json!({"pid":42,"app":"Notepad","window_id":"dialog"});
+        let edit = json!({"pid":42,"window_id":"dialog","status":"bounded_sample","elements":[{"kind":50004,"bounds":[5,6,7,8],"text_input":{"state":"writable","focused":true}}]});
+        let _ = prep.observe(prompt, "app_inspect", &dialog_inspect, &edit);
+        assert!(prep.save_dialog_control_allowed(prompt, &path_input));
+        let enter = json!({"operation":"enter","app":"Notepad","pid":42,"window_id":"dialog","filename":filename});
+        assert!(!prep.save_dialog_control_allowed(prompt, &enter));
+        let _ = prep.observe(prompt,"app_control",&path_input,&json!({"operation":"type","status":"dispatched","verified":false,"retry_allowed":false,"save_path_matches":true}));
+        let _ = prep.observe(prompt, "local_observation", &windows, &dialog);
+        assert!(!prep.save_dialog_control_allowed(prompt, &path_input));
+        assert!(prep.save_dialog_control_allowed(prompt, &enter));
+        let _ = prep.observe(prompt,"app_control",&enter,&json!({"operation":"enter","status":"dispatched","verified":false,"retry_allowed":false}));
+        let _ = prep.observe(prompt, "local_observation", &windows, &editor);
+        assert!(!prep.save_dialog_control_allowed(prompt, &enter));
+        assert!(prep.document_operation_allowed(prompt, &verify));
+        let mut receipt = json!({"operation":"verify_document_file","status":"file_confirmed","verified":true,"file_text_matches":true,"path":path});
+        assert!(prep.confirms_document_file(prompt, &verify, &receipt));
+        receipt["path"] = json!("C:\\elsewhere\\report-1.txt");
+        assert!(!prep.confirms_document_file(prompt, &verify, &receipt));
+        receipt["path"] = json!(path);
+        receipt["file_text_matches"] = json!(false);
+        assert!(!prep.confirms_document_file(prompt, &verify, &receipt));
+    }
+
     use super::*;
     use serde_json::json;
     #[test]

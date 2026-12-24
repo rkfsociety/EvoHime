@@ -11,6 +11,86 @@ fn invalid() -> Error {
     Error::invalid_input("invalid desktop operation")
 }
 
+// Newlines are permitted only for the separate, scoped Document operation.
+// CRLF is normalized; all other control characters, including tabs and a lone
+// CR, remain disallowed. The ordinary type operation stays single-line.
+#[cfg(any(windows, test))]
+fn document_text(input: &Value) -> Result<String, Error> {
+    let text = input["text"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .replace("\r\n", "\n");
+    if text.is_empty()
+        || text.chars().count() > 256
+        || text.chars().any(|ch| ch.is_control() && ch != '\n')
+    {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
+#[cfg(any(windows, test))]
+fn document_filename(input: &Value) -> Result<&str, Error> {
+    let name = input["filename"].as_str().ok_or_else(invalid)?;
+    let stem = name.strip_suffix(".txt").ok_or_else(invalid)?;
+    if stem.is_empty()
+        || name.chars().count() > 100
+        || !stem
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
+        || matches!(
+            stem.to_ascii_uppercase().as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+                | "COM¹"
+                | "COM²"
+                | "COM³"
+                | "LPT¹"
+                | "LPT²"
+                | "LPT³"
+        )
+    {
+        return Err(invalid());
+    }
+    Ok(name)
+}
+
+// UTF-8, optional UTF-8 BOM, normalized line endings only. Unlike UIA's
+// paragraph-delimiter convention, a file with additional text never matches.
+#[cfg(any(windows, test))]
+fn saved_file_matches(bytes: &[u8], expected: &str) -> bool {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    std::str::from_utf8(bytes).is_ok_and(|text| text.replace("\r\n", "\n") == expected)
+}
+
+#[cfg(any(windows, test))]
+fn document_matches(observed: &str, expected: &str) -> bool {
+    let observed = observed.replace("\r\n", "\n").replace('\r', "\n");
+    // Some text providers include the implicit final paragraph delimiter.
+    // This verifies the editor only, not the exact bytes of a saved file.
+    observed == expected || observed.strip_suffix('\n') == Some(expected)
+}
+
 fn verify(payload: &Value, session: &str, secret: &str, now: u64) -> Result<Value, Error> {
     let body = payload["body"]
         .as_str()
@@ -79,6 +159,106 @@ mod native {
         },
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     };
+    // The user's actual Windows Desktop can be redirected. Resolve the known
+    // folder, not USERPROFILE/Desktop; accept only a single explicit .txt name.
+    fn desktop_path(input: &Value) -> Result<std::path::PathBuf, Error> {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+        use windows_sys::Win32::{
+            System::Com::CoTaskMemFree,
+            UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath},
+        };
+        let name = document_filename(input)?;
+        let mut raw = std::ptr::null_mut();
+        let hr =
+            unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, 0, std::ptr::null_mut(), &mut raw) };
+        if hr < 0 || raw.is_null() {
+            if !raw.is_null() {
+                unsafe { CoTaskMemFree(raw.cast()) };
+            }
+            return Err(Error::unavailable("desktop_known_folder_unavailable"));
+        }
+        // SAFETY: successful SHGetKnownFolderPath returns a NUL-terminated
+        // COM-allocated UTF-16 string. Copy then release exactly once.
+        let mut len = 0usize;
+        while len < 32768 && unsafe { *raw.add(len) } != 0 {
+            len += 1;
+        }
+        let root = if len < 32768 {
+            Some(PathBuf::from(OsString::from_wide(unsafe {
+                std::slice::from_raw_parts(raw, len)
+            })))
+        } else {
+            None
+        };
+        unsafe { CoTaskMemFree(raw.cast()) };
+        let root = root
+            .filter(|path| path.is_absolute() && path.is_dir())
+            .ok_or_else(|| Error::unavailable("desktop_known_folder_unavailable"))?;
+        let canonical = root
+            .canonicalize()
+            .map_err(|_| Error::unavailable("desktop_known_folder_unavailable"))?
+            .join(name);
+        if canonical.to_str() != input["approved_destination"].as_str() {
+            return Err(denied());
+        }
+        Ok(root.join(name))
+    }
+
+    fn require_absent(path: &std::path::Path) -> Result<(), Error> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(_) => Err(Error::invalid_input(
+                "desktop_document_destination_exists_do_not_overwrite",
+            )),
+            Err(_) => Err(Error::unavailable(
+                "desktop_document_destination_unavailable",
+            )),
+        }
+    }
+
+    fn verify_saved_file(path: &std::path::Path, expected: &str) -> Result<bool, Error> {
+        use std::{
+            io::Read,
+            os::windows::fs::{MetadataExt, OpenOptionsExt},
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        // Open the file itself, never follow a child symlink/reparse point.
+        // Inspect only the bounded, already-user-named destination.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|_| Error::unavailable("desktop_document_file_unavailable"))?;
+        let meta = file
+            .metadata()
+            .map_err(|_| Error::unavailable("desktop_document_file_unavailable"))?;
+        if !meta.is_file()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || meta.len() > 4096
+        {
+            return Ok(false);
+        }
+        let mut bytes = Vec::new();
+        file.take(4097)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::unavailable("desktop_document_file_unavailable"))?;
+        Ok(bytes.len() <= 4096 && saved_file_matches(&bytes, expected))
+    }
+
+    fn save_dialog_path(target: &WindowTarget, input: &Value) -> Result<std::path::PathBuf, Error> {
+        let hwnd = target.handle() as HWND;
+        let mut class = [0u16; 128];
+        let count = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        if count <= 0 || String::from_utf16_lossy(&class[..count as usize]) != "#32770" {
+            return Err(Error::invalid_input("desktop_save_dialog_not_confirmed"));
+        }
+        let path = desktop_path(input)?;
+        require_absent(&path)?;
+        Ok(path)
+    }
+
     fn changed() -> Error {
         Error::unavailable(
             "desktop target or focus changed; inspect again before any further action",
@@ -139,6 +319,48 @@ mod native {
             },
         }
     }
+    fn virtual_key(code: u16, flags: u32) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: code,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    fn send_checked_text(hwnd: HWND, initial: HWND, text: &str) -> Result<(), Error> {
+        for ch in text.chars() {
+            guard(hwnd).map_err(|_| unknown())?;
+            if focus(hwnd).map_err(|_| unknown())? != initial {
+                return Err(unknown());
+            }
+            if ch == '\n' {
+                if send(&[
+                    virtual_key(VK_RETURN, 0),
+                    virtual_key(VK_RETURN, KEYEVENTF_KEYUP),
+                ])
+                .is_err()
+                {
+                    let _ = send(&[virtual_key(VK_RETURN, KEYEVENTF_KEYUP)]);
+                    return Err(unknown());
+                }
+            } else {
+                let mut units = [0u16; 2];
+                let events = ch
+                    .encode_utf16(&mut units)
+                    .iter()
+                    .flat_map(|u| [key(*u, 0), key(*u, KEYEVENTF_KEYUP)])
+                    .collect::<Vec<_>>();
+                send(&events)?;
+            }
+        }
+        Ok(())
+    }
+
     fn focus(hwnd: HWND) -> Result<HWND, Error> {
         let mut info = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -204,6 +426,27 @@ mod native {
         crate::windows_observation::revalidate_target(target)?;
         let hwnd = target.handle() as HWND;
         let op = input["operation"].as_str().ok_or_else(invalid)?;
+        if op == "verify_document_file" {
+            let text = document_text(input)?;
+            let path = desktop_path(input)?;
+            let authorized =
+                std::path::Path::new(input["approved_destination"].as_str().ok_or_else(denied)?);
+            // The canonical destination is bound to the signed request; do
+            // not re-follow a redirected Desktop alias when reading bytes.
+            let mut matched = verify_saved_file(authorized, &text);
+            for _ in 0..3 {
+                if matches!(&matched, Ok(true)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                matched = verify_saved_file(authorized, &text);
+            }
+            let matched = matched?;
+            return Ok(serde_json::json!({
+                "operation":op, "status":if matched {"file_confirmed"} else {"file_mismatch"},
+                "verified":matched, "file_text_matches":matched, "path":path
+            }));
+        }
         if op == "activate" {
             if unsafe { SetForegroundWindow(hwnd) } == 0 {
                 return Err(changed());
@@ -281,6 +524,15 @@ mod native {
                 }
                 "enter" => {
                     let initial = focus(hwnd)?;
+                    if input["filename"].is_string() {
+                        let path = save_dialog_path(target, input)?;
+                        let current = crate::windows_uia::read_focused_save_edit(target)?;
+                        if path.to_str() != Some(current.as_str()) {
+                            return Err(Error::invalid_input("desktop_save_path_not_confirmed"));
+                        }
+                        // Recheck absence immediately before a single submit.
+                        require_absent(&path)?;
+                    }
                     guard(hwnd)?;
                     if focus(hwnd)? != initial {
                         return Err(changed());
@@ -310,18 +562,91 @@ mod native {
                         })
                         .ok_or_else(invalid)?;
                     let initial = focus(hwnd)?;
-                    for ch in text.chars() {
+                    if input["filename"].is_string() {
+                        let path = save_dialog_path(target, input)?;
+                        if path.to_str() != Some(text) {
+                            return Err(invalid());
+                        }
+                        let _ = crate::windows_uia::read_focused_save_edit(target)?;
+                        guard(hwnd)?;
+                        if focus(hwnd)? != initial {
+                            return Err(changed());
+                        }
+                        send_checked_text(hwnd, initial, text)?;
+                        std::thread::sleep(std::time::Duration::from_millis(100));
                         guard(hwnd).map_err(|_| unknown())?;
                         if focus(hwnd).map_err(|_| unknown())? != initial {
                             return Err(unknown());
                         }
-                        let mut units = [0u16; 2];
-                        let events = ch
-                            .encode_utf16(&mut units)
-                            .iter()
-                            .flat_map(|u| [key(*u, 0), key(*u, KEYEVENTF_KEYUP)])
-                            .collect::<Vec<_>>();
-                        send(&events)?;
+                        let matched = crate::windows_uia::read_focused_save_edit(target)
+                            .is_ok_and(|value| Some(value.as_str()) == path.to_str());
+                        return Ok(serde_json::json!({
+                            "operation":op,"status":"dispatched","verified":false,
+                            "retry_allowed":false,"save_path_matches":matched
+                        }));
+                    }
+                    send_checked_text(hwnd, initial, text)?;
+                }
+                "type_document" => {
+                    let text = document_text(input)?;
+                    let path = desktop_path(input)?;
+                    require_absent(&path)?;
+                    let initial = focus(hwnd)?;
+                    let before = crate::windows_uia::read_focused_document(target)?;
+                    if !document_matches(&before, "") {
+                        return Err(Error::invalid_input("desktop_document_not_empty"));
+                    }
+                    guard(hwnd)?;
+                    if focus(hwnd)? != initial {
+                        return Err(changed());
+                    }
+                    send_checked_text(hwnd, initial, &text)?;
+                    // A dispatch is never a successful file mutation. Read
+                    // back via the focused UIA Document; never return its text.
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    guard(hwnd).map_err(|_| unknown())?;
+                    if focus(hwnd).map_err(|_| unknown())? != initial {
+                        return Err(unknown());
+                    }
+                    let matched = crate::windows_uia::read_focused_document(target)
+                        .is_ok_and(|observed| document_matches(&observed, &text));
+                    return Ok(serde_json::json!({
+                        "operation":op,"status":"dispatched","verified":false,
+                        "retry_allowed":false,"document_text_matches":matched,"destination":path
+                    }));
+                }
+                "save_as_document" => {
+                    let text = document_text(input)?;
+                    let path = desktop_path(input)?;
+                    require_absent(&path)?;
+                    let initial = focus(hwnd)?;
+                    let observed = crate::windows_uia::read_focused_document(target)?;
+                    if !document_matches(&observed, &text) {
+                        return Err(Error::invalid_input("desktop_document_text_not_confirmed"));
+                    }
+                    guard(hwnd)?;
+                    if focus(hwnd)? != initial {
+                        return Err(changed());
+                    }
+                    // Only the fixed Save As chord, never arbitrary hotkeys or
+                    // Ctrl+S (which could silently overwrite an existing file).
+                    let release = [
+                        virtual_key(0x53, KEYEVENTF_KEYUP),
+                        virtual_key(VK_SHIFT, KEYEVENTF_KEYUP),
+                        virtual_key(VK_CONTROL, KEYEVENTF_KEYUP),
+                    ];
+                    if send(&[
+                        virtual_key(VK_CONTROL, 0),
+                        virtual_key(VK_SHIFT, 0),
+                        virtual_key(0x53, 0),
+                        release[0],
+                        release[1],
+                        release[2],
+                    ])
+                    .is_err()
+                    {
+                        let _ = send(&release);
+                        return Err(unknown());
                     }
                 }
                 "click" | "drag" => {
@@ -372,6 +697,51 @@ mod native {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn bounded_document_text_and_readback_are_not_file_verification() {
+        let text = "first\nПривет 👍\nlast";
+        assert_eq!(
+            document_text(&json!({"text":text.replace('\n',"\r\n")}))
+                .ok()
+                .as_deref(),
+            Some(text)
+        );
+        for invalid_text in [
+            "",
+            "tab\tkey",
+            "bare\rreturn",
+            "esc\u{001b}",
+            "nul\0char",
+            &"x".repeat(257),
+        ] {
+            assert!(document_text(&json!({"text":invalid_text})).is_err());
+        }
+        assert!(document_matches("first\r\nПривет 👍\r\nlast\r\n", text));
+        assert!(!document_matches("first\nwrong\nlast", text));
+        assert!(!document_matches("old document", ""));
+        assert!(!document_matches("first\nlast\n\n", "first\nlast"));
+        assert!(saved_file_matches(
+            "first\r\nПривет 👍\r\nlast".as_bytes(),
+            text
+        ));
+        assert!(!saved_file_matches(
+            "first\nПривет 👍\nlast\n".as_bytes(),
+            text
+        ));
+        assert!(!saved_file_matches(&[0xff, 0xfe, 0x00], text));
+        assert!(document_filename(&json!({"filename":"report-1.txt"})).is_ok());
+        for name in [
+            "../other.txt",
+            "a\\b.txt",
+            "a.txt:stream",
+            "CON.txt",
+            "a.exe",
+            ".txt",
+        ] {
+            assert!(document_filename(&json!({"filename":name})).is_err());
+        }
+    }
+
     #[test]
     fn binds_approval_to_exact_command_and_short_lifetime() {
         let body = json!({"id":"one","time":100,"input":{"operation":"activate"}}).to_string();

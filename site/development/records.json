@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "windows911-desktop-document-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Windows: ввод, сохранение и проверка файла",
+        "en": "Windows: document entry, save and verification"
+      },
+      "summary": {
+        "ru": "Core 911: 855459 токенов, 27 запросов, файл не создан; точный guard required_mutation_idle. Core 912/Computer Use 0.0.14 добавляют ограниченный ввод полного текста с локальной сверкой, Save As, безопасную проверку пути и независимое чтение нового файла. CI и повтор на устройстве необходимы.",
+        "en": "Core 911: 855459 tokens, 27 requests, file absent; exact required_mutation_idle guard. Core 912/Computer Use 0.0.14 add bounded full-text entry with local comparison, Save As, scoped path verification and independent new-file readback. CI and device replay required."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-desktop-911-2026-12-24.md"
+    },
+    {
       "id": "windows910-desktop-document-2026-12-24",
       "kind": "analysis",
       "status": "partial",

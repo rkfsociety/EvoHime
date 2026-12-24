@@ -638,15 +638,30 @@ impl ModuleRegistry {
     }
 
     /// Reads a bounded UIA summary without exposing captions, labels or action tokens.
-    pub async fn inspect_app(&self, pid: u32) -> Result<serde_json::Value, String> {
-        let candidates = self
-            .desktop_read("computer_use.window_candidates", serde_json::json!({}))
-            .await?;
-        let target = select_app_window(&candidates, pid)?;
+    pub async fn inspect_app(&self, input: Value) -> Result<serde_json::Value, String> {
+        let pid = input["pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid != 0)
+            .ok_or("desktop_invalid_pid")?;
+        let target = if input["window_id"].as_str().is_some() && input["app"].as_str().is_some() {
+            crate::activity_observation::approved_target(self, &input).await?
+        } else if input["window_id"].is_null() && input["app"].is_null() {
+            let candidates = self
+                .desktop_read("computer_use.window_candidates", serde_json::json!({}))
+                .await?;
+            select_app_window(&candidates, pid)?
+        } else {
+            return Err("desktop_exact_window_required".into());
+        };
         let sample = self
             .desktop_read("computer_use.observe_window", target)
             .await?;
-        summarize_app_window(&sample, pid)
+        let mut summary = summarize_app_window(&sample, pid)?;
+        if let Some(window) = input["window_id"].as_str() {
+            summary["window_id"] = serde_json::json!(window);
+        }
+        Ok(summary)
     }
 
     pub(crate) async fn desktop_read(
