@@ -1,0 +1,25 @@
+name: Core CI validation
+
+# CI implementation changes must exercise the same workflow without changing
+# a product version or overwriting a published module. Production releases
+# remain selected and dispatched only by module-router.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/core.yml'
+      - '.github/workflows/core-ci-validation.yml'
+      - 'scripts/core_ci.py'
+      - 'scripts/test_core_ci.py'
+  workflow_dispatch:
+
+jobs:
+  validate:
+    # The reusable workflow declares a separate contents:write publish job.
+    # validation_only disables that job; all active jobs use read permissions.
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/core.yml
+    with:
+      validation_only: true

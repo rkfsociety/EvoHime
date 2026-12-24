@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "core-ci-optimization-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Ускорение сборки ядра и тестов",
+        "en": "Core build and test acceleration"
+      },
+      "summary": {
+        "ru": "База Core 914: 12:09 workflow, 7:25 сборка релиза, 3:11 компиляция и 6:59 выполнение 1285 unit-тестов. При совпавшем кэше 17 внутренних библиотек пересобирались. План 203.4: локальный кэш неизменных зависимостей, один проверенный тестовый бинарник и две полные непересекающиеся группы. Замеры ускорения и завершение декомпозиции ожидаются.",
+        "en": "Core 914 baseline: 12:09 workflow, release build 7:25, unit compilation 3:11 and 1285 tests in 6:59. Despite a cache hit, 17 internal libraries rebuilt. Plan 203.4: cache unchanged local dependencies, one verified test binary and two exhaustive disjoint shards. Timing and final migration still pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
+    },
+    {
       "id": "windows913-desktop-input-2026-12-24",
       "kind": "analysis",
       "status": "partial",

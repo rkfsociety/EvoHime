@@ -1,0 +1,272 @@
+"""Core CI cache identity and one-build, two-shard libtest delivery.
+
+The checked-out starter and harness artifact are trusted only for this run/SHA.
+No test execution or module publication is skipped by this helper.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_DIR = ROOT / "crates" / "evohime-core"
+ARTIFACT = ROOT / "core-unit-harness"
+HEAVY_FILTERS = ("ipc_bridge::", "tool_simulation_runtime::")
+SHARD_ARGS = {
+    "heavy": list(HEAVY_FILTERS),
+    "rest": [arg for name in HEAVY_FILTERS for arg in ("--skip", name)],
+}
+TEST_LINE = re.compile(r"^(.+): (test|benchmark)$")
+RESULT_LINE = re.compile(
+    r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; "
+    r"(\d+) measured; (\d+) filtered out;"
+)
+
+
+def local_dependencies(lock):
+    packages = {}
+    for package in lock["package"]:
+        if "source" not in package:
+            name = package["name"]
+            if name in packages:
+                raise ValueError(f"duplicate local package: {name}")
+            packages[name] = package
+    todo, seen = ["evohime-core"], set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        if name not in packages:
+            raise ValueError(f"missing local package: {name}")
+        seen.add(name)
+        for dependency in packages[name].get("dependencies", []):
+            child = dependency.split()[0]
+            if child in packages:
+                todo.append(child)
+    return seen
+
+
+def dependency_packages(root=ROOT):
+    with (root / "Cargo.lock").open("rb") as f:
+        names = local_dependencies(tomllib.load(f))
+    dirs = {}
+    for manifest in sorted((root / "crates").glob("*/Cargo.toml")):
+        with manifest.open("rb") as f:
+            name = tomllib.load(f)["package"]["name"]
+        if name in names:
+            if name in dirs:
+                raise ValueError(f"duplicate manifest: {name}")
+            dirs[name] = manifest.parent.relative_to(root).as_posix()
+    if names != set(dirs):
+        raise ValueError(f"unmapped local dependency: {sorted(names - set(dirs))}")
+    return dirs
+
+
+def cache_key(root=ROOT):
+    dirs = dependency_packages(root)
+    # Core itself is always compiled. Preserve only unchanged local dependency
+    # artifacts; include shared, tracked build/fixture inputs as well.
+    paths = sorted(path for name, path in dirs.items() if name != "evohime-core")
+    paths.extend(["Cargo.toml", "Cargo.lock", ".cargo", "assets", "tests", "scripts"])
+    records = subprocess.check_output(
+        ["git", "ls-files", "-s", "-z", "--", *paths], cwd=root
+    )
+    if not records:
+        raise ValueError("empty tracked dependency inventory")
+    key = hashlib.sha256(records).hexdigest()
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as f:
+        f.write(f"key={key}\n")
+    print(f"Core cache: {len(dirs) - 1} local dependency packages; key {key[:12]}")
+
+
+def clean(all_local):
+    # The cache can restore an older source generation. Rebuild every local
+    # package on a partial/missing hit, and always rebuild Core even on a hit.
+    names = sorted(dependency_packages()) if all_local else ["evohime-core"]
+    command = ["cargo", "clean", "--locked"]
+    for name in names:
+        command.extend(["-p", name])
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def inventory(lines):
+    names = []
+    for line in lines:
+        match = TEST_LINE.fullmatch(line.strip())
+        if match:
+            # The existing lib harness contains tests only. A future benchmark
+            # must be accounted for explicitly, never silently dropped.
+            if match[2] != "test":
+                raise ValueError("unexpected benchmark in Core unit harness")
+            names.append(match[1])
+    if not names or len(names) != len(set(names)):
+        raise ValueError("empty or duplicate Core test inventory")
+    return sorted(names)
+
+
+def expected_shard(names, shard):
+    if shard not in SHARD_ARGS:
+        raise ValueError("unknown Core shard")
+    return [
+        name for name in names
+        if any(prefix in name for prefix in HEAVY_FILTERS) == (shard == "heavy")
+    ]
+
+
+def assert_partition(full, heavy, rest):
+    if not heavy or not rest:
+        raise ValueError("empty Core unit shard")
+    if len(heavy) + len(rest) != len(full) or set(heavy) & set(rest):
+        raise ValueError("Core unit shards overlap or have incomplete coverage")
+    if sorted(heavy + rest) != full:
+        raise ValueError("Core unit shards do not cover the full inventory")
+
+
+def read_inventory(executable, args=()):
+    output = subprocess.check_output(
+        [str(executable), "--list", "--format", "terse", *args],
+        cwd=PACKAGE_DIR, text=True, encoding="utf-8", timeout=60,
+    )
+    return inventory(output.splitlines())
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def find_executable(records):
+    candidates = []
+    for record in records:
+        if (
+            record.get("reason") == "compiler-artifact"
+            and record.get("target", {}).get("name") == "evohime_core"
+            and "lib" in record.get("target", {}).get("kind", [])
+            and record.get("profile", {}).get("test") is True
+            and record.get("executable")
+        ):
+            candidates.append(record["executable"])
+    if len(candidates) != 1:
+        raise ValueError("expected exactly one Core library test executable")
+    return candidates[0]
+
+
+def build():
+    command = [
+        "cargo", "test", "--locked", "--no-run", "--lib",
+        "-p", "evohime-core", "--message-format=json-render-diagnostics",
+    ]
+    completed = subprocess.run(
+        command, cwd=ROOT, stdout=subprocess.PIPE,
+        text=True, encoding="utf-8", check=True,
+    )
+    records = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+    exe = Path(find_executable(records)).resolve(strict=True)
+    deps = (ROOT / "target" / "debug" / "deps").resolve(strict=True)
+    if exe.parent != deps or exe.suffix.lower() != ".exe":
+        raise ValueError("unexpected Core unit harness location")
+    full = read_inventory(exe)
+    shards = {name: read_inventory(exe, args) for name, args in SHARD_ARGS.items()}
+    for name, names in shards.items():
+        if names != expected_shard(full, name):
+            raise ValueError(f"unexpected test filter result for {name}")
+    assert_partition(full, shards["heavy"], shards["rest"])
+    ARTIFACT.mkdir(exist_ok=True)
+    target = ARTIFACT / exe.name
+    shutil.copyfile(exe, target)
+    manifest = {
+        "sha": os.environ["GITHUB_SHA"],
+        "run_id": os.environ["GITHUB_RUN_ID"],
+        "executable": exe.name,
+        "sha256": digest(target),
+        "full": full,
+        "shards": shards,
+    }
+    (ARTIFACT / "manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"Built one Core unit harness: {len(full)} tests, "
+          f"heavy={len(shards['heavy'])}, rest={len(shards['rest'])}")
+
+
+def verify_result(lines, expected, total):
+    matches = [RESULT_LINE.match(line.strip()) for line in lines]
+    matches = [match for match in matches if match]
+    if len(matches) != 1:
+        raise ValueError("missing or duplicate Core libtest summary")
+    passed, failed, ignored, measured, filtered = map(int, matches[0].groups())
+    # All previous tests run by default (baseline: zero ignored). No hidden skips.
+    if (passed, failed, ignored, measured, filtered) != (expected, 0, 0, 0, total - expected):
+        raise ValueError("Core shard result does not account for every selected test")
+
+
+def run_shard(shard):
+    manifest = json.loads((ARTIFACT / "manifest.json").read_text(encoding="utf-8"))
+    if (
+        manifest["sha"] != os.environ["GITHUB_SHA"]
+        or manifest["run_id"] != os.environ["GITHUB_RUN_ID"]
+    ):
+        raise ValueError("Core harness artifact belongs to another run or SHA")
+    name = manifest["executable"]
+    if not re.fullmatch(r"evohime_core-[0-9a-f]+\.exe", name):
+        raise ValueError("unexpected Core harness artifact name")
+    source = ARTIFACT / name
+    if digest(source) != manifest["sha256"]:
+        raise ValueError("Core harness SHA-256 mismatch")
+    deps = ROOT / "target" / "debug" / "deps"
+    deps.mkdir(parents=True, exist_ok=True)
+    exe = deps / name
+    shutil.copyfile(source, exe)
+    full = read_inventory(exe)
+    if full != manifest["full"]:
+        raise ValueError("Core harness inventory changed after transfer")
+    assert_partition(full, manifest["shards"]["heavy"], manifest["shards"]["rest"])
+    names = read_inventory(exe, SHARD_ARGS[shard])
+    if names != manifest["shards"][shard] or names != expected_shard(full, shard):
+        raise ValueError("Core shard test inventory mismatch")
+    print(f"Core unit shard {shard}: {len(names)}/{len(full)} tests", flush=True)
+    # Match Cargo's libtest cwd and dependency search location. The exact test
+    # executable is built once, then invoked from the original target layout.
+    env = os.environ.copy()
+    env["PATH"] = str(deps) + os.pathsep + env["PATH"]
+    env["CARGO_MANIFEST_DIR"] = str(PACKAGE_DIR)
+    lines = []
+    with subprocess.Popen(
+        [str(exe), "--color", "never", *SHARD_ARGS[shard]],
+        cwd=PACKAGE_DIR, env=env, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+    ) as process:
+        assert process.stdout is not None
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            lines.append(line)
+        if process.wait():
+            raise SystemExit(f"Core unit shard {shard} failed")
+    verify_result(lines, len(names), len(full))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=["cache-key", "clean", "build", "run"])
+    parser.add_argument("--all-local", action="store_true")
+    parser.add_argument("--shard", choices=SHARD_ARGS)
+    args = parser.parse_args()
+    if args.command == "cache-key":
+        cache_key()
+    elif args.command == "clean":
+        clean(args.all_local)
+    elif args.command == "build":
+        build()
+    elif args.shard:
+        run_shard(args.shard)
+    else:
+        parser.error("--shard required for run")
+
+
+if __name__ == "__main__":
+    main()

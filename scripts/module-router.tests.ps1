@@ -66,7 +66,6 @@ foreach ($job in $moduleJobs.Keys) {
 }
 $publishNeeds = Get-PublishNeeds $coreWorkflow
 $testJobs = @{
-    'core-unit' = 'Core unit tests'
     'core-integration' = 'Core integration tests'
     'core-support' = 'Support crate tests'
 }
@@ -94,7 +93,44 @@ function Assert-CoreTestPair([string]$buildStep, [string]$runStep, [string]$buil
     if (-not $buildPackages.Count -or ($buildPackages -join ',') -ne ($runPackages -join ',')) { throw "core.yml step '$runStep' uses a different package set than '$buildStep' and would force a feature-unification rebuild." }
     if ($run -notmatch '(?m)^\s+timeout-minutes: \d+') { throw "core.yml step '$runStep' has no explicit step timeout." }
 }
-Assert-CoreTestPair 'Core unit test build' 'Core unit tests' '--lib' '--lib'
+$unitBuild = Get-WorkflowJob $coreWorkflow 'core-unit-build'
+$unitShards = Get-WorkflowJob $coreWorkflow 'core-unit'
+if ($unitBuild -match '(?m)^    needs:' -or $unitBuild -notmatch 'python scripts/core_ci\.py build' -or
+    $unitBuild -notmatch 'actions/upload-artifact@' -or $unitBuild -notmatch 'name: core-unit-harness') {
+    throw 'Core library test harness must build once and publish its own checked artifact.'
+}
+if ($unitShards -notmatch '(?m)^    needs: core-unit-build\s*$' -or
+    $unitShards -notmatch 'shard: \[heavy, rest\]' -or $unitShards -notmatch 'fail-fast: false' -or
+    $unitShards -notmatch 'actions/download-artifact@' -or $unitShards -notmatch 'name: core-unit-harness' -or
+    -not $unitShards.Contains('python scripts/core_ci.py run --shard ${{ matrix.shard }}') -or
+    $unitShards -match 'cargo test|cargo build') {
+    throw 'Core unit shards must run the same prebuilt harness in both exhaustive matrix jobs.'
+}
+if ($publishNeeds -notcontains 'core-unit-build' -or $publishNeeds -notcontains 'core-unit') {
+    throw 'Core publication must wait for the test harness and every unit shard.'
+}
+if ((Get-CoreStep 'Core unit tests') -notmatch '(?m)^\s+timeout-minutes: \d+') {
+    throw 'Core unit shards have no explicit test execution timeout.'
+}
+$coreCiHelper = Get-Content -LiteralPath (Join-Path $root 'scripts\core_ci.py') -Raw
+foreach ($required in @('assert_partition', 'verify_result', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'sha256', 'expected_shard')) {
+    if (-not $coreCiHelper.Contains($required)) { throw "Core harness helper lacks $required." }
+}
+foreach ($job in @('core-unit-build', 'release')) {
+    $body = Get-WorkflowJob $coreWorkflow $job
+    if ($body -notmatch 'cache-workspace-crates: true' -or
+        -not $body.Contains('workspace-v1-${{ steps.core-cache.outputs.key }}') -or
+        $body -notmatch 'python scripts/core_ci\.py clean --all-local' -or
+        $body -notmatch 'Keep only local dependency build artifacts') {
+        throw "Core $job cache does not isolate source generations and rebuild stale workspace crates."
+    }
+}
+$validation = Get-Content -LiteralPath (Join-Path $root '.github\workflows\core-ci-validation.yml') -Raw
+if ($validation -notmatch 'uses: \.\/\.github/workflows/core\.yml' -or $validation -notmatch 'validation_only: true' -or
+    (Get-WorkflowJob $coreWorkflow 'publish') -notmatch 'inputs\.validation_only != true') {
+    throw 'Core CI validation must reuse the module workflow and never publish a module.'
+}
+
 Assert-CoreTestPair 'Core integration test build' 'Core integration tests' "--bins --test '*' --examples" "--bins --test '*'"
 foreach ($step in @('Core integration test build', 'Core integration tests')) {
     if ((Get-CoreStep $step) -match '--(tests|lib|all-targets)\b') { throw "$step includes the Core library tests already owned by core-unit." }

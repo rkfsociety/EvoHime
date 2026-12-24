@@ -3820,3 +3820,22 @@ or Electron checks is made here.
 - `compatible release manifest`: [46964883445](https://github.com/rkfsociety/EvoHime/actions/runs/46964883445) (`success`).
 
 Локально тесты и сборка не запускались (правило 4 `AGENTS.md`). Временные файлы `docs/plans/206-*.md` удалены.
+
+## Core CI — baseline Core 914 (24.12.2026)
+
+Exact published commit `06b46f9ff7e438d2aafbe4e54ab6df71aa14d611`, Core
+[workflow 51586073269](https://github.com/rkfsociety/EvoHime/actions/runs/51586073269):
+12m09s overall, all checks green. Windows release build 445s (job 494s);
+unit test build 191s, execution 419s (1285 passed, harness 417.48s);
+unit job 657s. Integration build 230s / execution 34s; support build
+70s / execution 210s; Linux release 328s; lint 93s. Release cache full
+match ~375 MB but all 18 local crates (17 dependencies and Core) rebuilt.
+Unit cache full match ~421 MB; workspace caching disabled. Compiler cache
+pilot remains opt-in due previously measured zero hits.
+
+Plan 203.4 CI slice: retain unchanged local dependency artifacts, force Core
+rebuild, assemble one unit test executable and run two disjoint exhaustive
+shards with verified inventory, artifact SHA and total results; retain the
+existing release/lint/integration/support/Linux checks. No published version
+change for this CI-only slice. Cold and warm cache timing, total runner time,
+test counts and cache size must be measured before claiming savings.

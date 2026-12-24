@@ -2,10 +2,27 @@ name: core module
 
 on:
   workflow_call:
+    inputs:
+      validation_only:
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      validation_only:
+        description: 'Validate and measure CI without publishing a module'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'crates/evohime-core/**'
+      - 'crates/evohime-rag-memory/**'
+      - 'crates/evohime-workflow/**'
+      - 'crates/evohime-model-adapters/**'
+      - 'crates/evohime-model-router/**'
+      - 'crates/evohime-model-provenance/**'
+      - 'crates/evohime-listener-contract/**'
+      - 'crates/evohime-listener-ipc/**'
+      - 'crates/evohime-remote/**'
       - 'crates/evohime-hive-contract/**'
       - 'crates/context-budget/**'
       - 'crates/evohime-cli-contract/**'
@@ -20,6 +37,8 @@ on:
       - 'Cargo.lock'
       - 'release-versions/core.txt'
       - '.github/workflows/core.yml'
+      - 'scripts/core_ci.py'
+      - 'scripts/test_core_ci.py'
 
 concurrency:
   group: evohime-module-${{ github.workflow }}
@@ -68,10 +87,10 @@ jobs:
           test "$(stat -c '%a' "$XDG_RUNTIME_DIR/evohime/core.sock")" = 600
           test "$(stat -c '%a' "$XDG_RUNTIME_DIR/evohime/session.json")" = 600
 
-  core-unit:
-    name: Core — unit tests
+  core-unit-build:
+    name: Core — unit test build
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     env:
       RUST_MIN_STACK: 33554432
     steps:
@@ -79,21 +98,69 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable-x86_64-pc-windows-msvc
-      # Formatting is checked by core-lint.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify unit shard and cache contract
+        run: python scripts/test_core_ci.py
+      - name: Compute local dependency cache key
+        id: core-cache
+        run: python scripts/core_ci.py cache-key
       - name: Cache Rust build
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-windows-core-test-unit-${{ runner.arch }}
-          cache-on-failure: true
+          key: workspace-v1-${{ steps.core-cache.outputs.key }}
+          cache-workspace-crates: true
+      - name: Invalidate stale workspace artifacts
+        shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: |
+          if ($env:CACHE_HIT -eq 'true') { python scripts/core_ci.py clean }
+          else { python scripts/core_ci.py clean --all-local }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Core unit test build
-        # Only this job builds and runs the Core library test harness.
-        run: cargo test --locked --no-run --lib -p evohime-core
+        # The helper invokes cargo test --locked --no-run --lib -p evohime-core
+        # once, verifies complete shard inventories, and binds the binary to SHA/run.
+        run: python scripts/core_ci.py build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-unit-harness
+          path: core-unit-harness/
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 1
+          overwrite: true
+      # Don't cache the frequently changing Core test executable itself.
+      - name: Keep only local dependency build artifacts
+        run: python scripts/core_ci.py clean
+
+  core-unit:
+    name: Core — unit tests (${{ matrix.shard }})
+    needs: core-unit-build
+    runs-on: windows-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [heavy, rest]
+    env:
+      RUST_MIN_STACK: 33554432
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: core-unit-harness
+          path: core-unit-harness
       - name: Core unit tests
-        # Compilation happens in the previous step, so the step timeout bounds
-        # test execution only. Target selection skips doc-tests, which the
-        # separate rustdoc workflow already runs for the workspace.
+        # Reuse the same verified executable, run disjoint exhaustive shards.
         timeout-minutes: 30
-        run: cargo test --locked --lib --no-fail-fast -p evohime-core
+        run: python scripts/core_ci.py run --shard ${{ matrix.shard }}
 
   core-integration:
     name: Core — integration tests
@@ -188,11 +255,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable-x86_64-pc-windows-msvc
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Compute local dependency cache key
+        id: core-cache
+        run: python scripts/core_ci.py cache-key
       - name: Cache Rust build
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-windows-core-release-${{ runner.arch }}
-          cache-on-failure: true
+          key: workspace-v1-${{ steps.core-cache.outputs.key }}
+          cache-workspace-crates: true
+      - name: Invalidate stale workspace artifacts
+        shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: |
+          if ($env:CACHE_HIT -eq 'true') { python scripts/core_ci.py clean }
+          else { python scripts/core_ci.py clean --all-local }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Keep the compiler-cache pilot opt-in: the two measured runs had
       # zero hits (41 and 575 misses). Use the normal Cargo cache by default
       # and enable the pilot for controlled comparison on main.
@@ -219,11 +302,13 @@ jobs:
           name: evohime-core-module
           path: target/release/evohime-core.exe
           if-no-files-found: error
+      - name: Keep only local dependency build artifacts
+        run: python scripts/core_ci.py clean
 
   publish:
     name: Core — stable module release
-    needs: [core-unit, core-integration, core-support, core-lint, release, linux-cli-runtime]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: [core-unit-build, core-unit, core-integration, core-support, core-lint, release, linux-cli-runtime]
+    if: inputs.validation_only != true && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -242,7 +327,7 @@ jobs:
           ./scripts/module-release.ps1 -Module core -Version $version -Artifact (Join-Path $env:GITHUB_WORKSPACE 'core-output\evohime-core.exe')
 
   performance:
-    needs: publish
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    needs: [core-unit-build, core-unit, core-integration, core-support, core-lint, release, linux-cli-runtime, publish]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || inputs.validation_only == true) }}
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/ci-performance.yml
