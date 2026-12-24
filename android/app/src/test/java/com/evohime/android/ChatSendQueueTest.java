@@ -37,6 +37,31 @@ public class ChatSendQueueTest {
         q.fail(a);assertFalse(q.offer(duplicate));assertEquals(1,q.size());
         q.resume();assertSame(a,q.begin());q.complete(a);assertTrue(q.isEmpty());
     }
+    @Test public void protectsOnlyTheQueuedConversationIncludingPausedTurns(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=item("chat","first"),b=item("chat","second");
+        assertFalse(q.containsChat("chat"));assertTrue(q.offer(a));assertTrue(q.offer(b));
+        assertTrue(q.containsChat("chat"));assertFalse(q.containsChat("other"));
+        assertSame(a,q.begin());assertTrue(q.containsChat("chat"));
+        q.fail(a);assertTrue(q.containsChat("chat"));
+        q.resume();assertSame(a,q.begin());q.complete(a);assertTrue(q.containsChat("chat"));
+        assertSame(b,q.begin());q.complete(b);assertFalse(q.containsChat("chat"));
+    }
+    @Test public void catalogManagementIsIndependentOfAnotherRunningChat(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item active=item("active","work"),review=item("review","publish");
+        assertTrue(q.offer(active));assertSame(active,q.begin());
+        assertTrue(q.canManageChat("idle","active",true,false,false,active,review));
+        assertFalse(q.canManageChat("active","active",true,false,false,active,review));
+        assertFalse(q.canManageChat("review","active",true,false,false,active,review));
+        assertFalse(q.canManageChat("idle","active",true,true,false,active,review));
+        assertFalse(q.canManageChat("voice","active",true,false,true,active,review));
+        q.fail(active);
+        assertFalse(q.canManageChat("active","active",false,false,false,null,null));
+        assertTrue(q.canManageChat("idle","active",true,false,false,null,null));
+        q.clearPaused();
+        assertTrue(q.canManageChat("active","active",false,false,false,null,null));
+    }
     @Test public void acceptsDuringActiveTurnAndPreservesOrder(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=item("chat","first"),b=item("chat","second");

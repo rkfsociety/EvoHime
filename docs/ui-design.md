@@ -470,3 +470,28 @@ EN: diagnostic stdout/stderr broken pipe handling is scoped to the
 standard streams, with one redacted JSONL diagnostic. Other errors and
 actual encryption failures retain their original semantics. CI and
 physical Windows replay pending.
+
+### Android: просмотр и управление неактивными чатами (201)
+
+Список чатов остаётся доступным во время работы Евы. Другие неактивные
+чаты можно переименовать, архивировать или удалить после явного
+подтверждения. Просмотр их последних сообщений выполняется внутри
+основной страницы без изменения выбранной активной сессии, её черновика,
+режима доступа, очереди, журналов или обработчиков прогресса. При этом
+история доступна только для чтения; отправка второго параллельного
+запроса пока не поддерживается.
+
+JNI использует отдельную блокировку по ID чата на весь период приёма,
+выполнения и сохранения результата, чтения истории, удаления, записи
+GitHub-публикации и отмены. Глобальная блокировка выполнения модели и
+блокировка публикации сохранены. Нативная операция удаления проверяет
+workspace и конкретный ID, а UI не разрешает удалить активный, ожидающий,
+проверяемый или уже удаляемый чат. Проверка на реальном Android ожидается.
+
+EN: while a conversation is running, inactive chats can be renamed,
+archived, deleted after confirmation, or read in an inline history preview.
+The active selection, draft, permissions, FIFO and callbacks remain intact.
+Native history/deletion/publication operations share a conversation-scoped
+lease, while model execution and GitHub publication stay serialized.
+Parallel chat execution remains a separate requirement. Device acceptance
+is pending.

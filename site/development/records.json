@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "android-inactive-chat-management-2026-12-24",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Управление чатами во время работы Евы",
+        "en": "Chat management while Eva is working"
+      },
+      "summary": {
+        "ru": "Android 201: просмотр истории, переименование, архивирование и удаление других неактивных чатов без изменения текущей сессии; блокировка JNI по ID чата. Параллельное выполнение нескольких чатов остаётся отдельной задачей. CI и физическая приёмка ожидаются.",
+        "en": "Android 201: read-only preview, rename, archive and delete other inactive chats without changing the running conversation; per-chat JNI lease. Concurrent chat execution remains a separate task. CI and device acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
       "id": "windows-shell-stdio-epipe-2026-12-24",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Electron closed diagnostic pipe protection"
       },
       "summary": {
-        "ru": "Shell Host 230: EPIPE из console.warn во время safeStorage ограничен диагностическими stdout/stderr; независимый JSONL-журнал, прочие ошибки и шифрование не подавляются. CI и живой ретест ожидаются.",
-        "en": "Shell Host 230: EPIPE from console.warn during safeStorage is guarded only on diagnostic stdout/stderr; independent JSONL logging, other errors and encryption retain their semantics. CI and live replay pending."
+        "ru": "Shell Host 230: EPIPE из console.warn во время safeStorage ограничен диагностическими stdout/stderr; независимый JSONL-журнал, прочие ошибки и шифрование не подавляются. CI зелёный, архив Shell 230 проверен; живой ретест ожидается.",
+        "en": "Shell Host 230: EPIPE from console.warn during safeStorage is guarded only on diagnostic stdout/stderr; independent JSONL logging, other errors and encryption retain their semantics. CI green, Shell 230 archive verified; live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },

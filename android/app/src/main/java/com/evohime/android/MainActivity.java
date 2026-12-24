@@ -84,8 +84,14 @@ public final class MainActivity extends Activity {
     private EditText homeSearch;
     private TextView homeBusyState,homeCurrentChatStatus;
     private final ArrayList<Button> homeActions=new ArrayList<>();
+    private final java.util.Map<Button,String> homeChatMenus=new java.util.HashMap<>();
+    private final java.util.Map<Button,String> homeChatOpens=new java.util.HashMap<>();
+    private final HashSet<String> deletingChats=new HashSet<>();
     private final HashSet<String> expandedProjects=new HashSet<>();
-    private Button homeCurrentChatOpen;
+    private LinearLayout historyPreview,historyPreviewMessages;
+    private ScrollView historyPreviewScroll;
+    private TextView historyPreviewTitle,historyPreviewStatus;
+    private int historyPreviewGeneration;
     private int homeHeaderActionCount;
     private TextView chatStatus;
     private boolean chatBusy,historyReady;
@@ -416,7 +422,7 @@ public final class MainActivity extends Activity {
         if(intent==null||!EvaTaskNotice.ACTION.equals(intent.getAction()))return;
         String chat=intent.getStringExtra(EvaTaskNotice.EXTRA_CHAT);
         intent.removeExtra(EvaTaskNotice.EXTRA_CHAT);intent.setAction(Intent.ACTION_MAIN);
-        if(chat==null||chat.isEmpty())return;
+        if(chat==null||chat.isEmpty()||deletingChats.contains(chat))return;
         if(!sendQueue.isEmpty()||githubReview||chatBusy){
             if(chat.equals(catalog.chatId())){
                 selectPage(0);
@@ -576,7 +582,7 @@ public final class MainActivity extends Activity {
         if(!AssistantPrompt.OPEN_HISTORY.equals(intent.getAction()))return;
         intent.setAction(Intent.ACTION_MAIN);
         if(!sendQueue.isEmpty()||githubReview||githubAccountBusy||chatBusy
-                ||AssistantConversation.state().busy()){
+                ||deletingChats.contains(AssistantPrompt.CHAT_ID)||AssistantConversation.state().busy()){
             Toast.makeText(this,"История помощника доступна после завершения текущей операции.",Toast.LENGTH_LONG).show();
             return;
         }
@@ -638,6 +644,7 @@ public final class MainActivity extends Activity {
     private int currentPage;
     @Override public void onBackPressed(){
         if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}
+        if(currentPage==0&&historyPreview!=null&&historyPreview.getVisibility()==View.VISIBLE){showHome();return;}
         if(currentPage==0&&chatPane.getVisibility()!=View.VISIBLE&&homeSearch!=null&&homeSearch.getVisibility()==View.VISIBLE){closeHomeSearch();return;}
         if(openJournal!=null){closeActivityJournal();return;}
         if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else if(EvaBackgroundService.hasWork())moveTaskToBack(true);else super.onBackPressed();
@@ -1197,6 +1204,19 @@ public final class MainActivity extends Activity {
         home.addView(homeBusyState);
         homeProjects=vertical();home.addView(homeProjects);
         homeRecent=vertical();homeRecent.setPadding(0,dp(12),0,0);home.addView(homeRecent);
+        historyPreview=vertical();historyPreview.setVisibility(View.GONE);
+        page.addView(historyPreview,new LinearLayout.LayoutParams(-1,-1));
+        LinearLayout previewHeader=new LinearLayout(this);previewHeader.setGravity(Gravity.CENTER_VERTICAL);
+        Button previewBack=iconAction("‹",companionText("К чатам","Back to chats"));
+        previewHeader.addView(previewBack,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+        previewBack.setOnClickListener(v->showHome());
+        historyPreviewTitle=heading("",18);historyPreviewTitle.setMaxLines(2);
+        previewHeader.addView(historyPreviewTitle,new LinearLayout.LayoutParams(0,-2,1));historyPreview.addView(previewHeader);
+        historyPreviewStatus=label("",13,MUTED);historyPreviewStatus.setPadding(dp(6),dp(4),dp(6),dp(8));
+        historyPreview.addView(historyPreviewStatus);
+        historyPreviewScroll=new ScrollView(this);historyPreviewScroll.setFillViewport(true);
+        historyPreviewMessages=vertical();historyPreviewScroll.addView(historyPreviewMessages);
+        historyPreview.addView(historyPreviewScroll,new LinearLayout.LayoutParams(-1,0,1));
         chatPane=vertical();chatPane.setFocusableInTouchMode(true);chatPane.setDescendantFocusability(android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS);chatPane.setVisibility(View.GONE);
         LinearLayout.LayoutParams chatParams=new LinearLayout.LayoutParams(-1,-1);chatParams.gravity=Gravity.CENTER_HORIZONTAL;
         page.addView(chatPane,chatParams);
@@ -1755,8 +1775,9 @@ public final class MainActivity extends Activity {
         return result;
     }
     private void renderHome(){
-        homeProjects.removeAllViews();homeRecent.removeAllViews();homeCurrentChatOpen=null;homeCurrentChatStatus=null;
+        homeProjects.removeAllViews();homeRecent.removeAllViews();homeCurrentChatStatus=null;
         while(homeActions.size()>homeHeaderActionCount)homeActions.remove(homeActions.size()-1);
+        homeChatMenus.clear();homeChatOpens.clear();
         String query=homeSearch.getText().toString().trim();boolean searching=!query.isEmpty();
         boolean returnToCurrent=!sendQueue.isEmpty()||githubReview;
         for(ChatCatalog.Item project:catalog.projects()){
@@ -1915,10 +1936,9 @@ public final class MainActivity extends Activity {
         open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
         open.setContentDescription((chat.archived?"Архивный чат ":"Открыть чат ")+displayName+draftLabel+", проект "+project.name);
         LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        row.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
-        if(current&&homeCurrentChatOpen==null)homeCurrentChatOpen=open;
+        row.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeChatOpens.put(open,chat.id);
         Button menu=homeIcon("⋯","Действия с чатом "+displayName);
-        row.addView(menu,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(menu);
+        row.addView(menu,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeChatMenus.put(menu,chat.id);
         if(recent){row.setBackground(compactGlass());row.setPadding(dp(6),dp(2),dp(2),dp(2));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(4);card.addView(row,lp);}else if(current){
             LinearLayout selectedChat=vertical();
             selectedChat.setBackground(gradient(new int[]{0x403faeea,0x336d78db},0x407ac7fa,14));
@@ -1933,28 +1953,42 @@ public final class MainActivity extends Activity {
         open.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
         row.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
         open.setOnClickListener(v->{
-            if(!sendQueue.isEmpty()||githubReview){
-                if(!chat.archived&&chat.id.equals(catalog.chatId())){restoreDraft();showSelectedChat();}
+            if(deletingChats.contains(chat.id)||catalog.projectForChat(chat.id).isEmpty())return;
+            if(chatBusy||githubAccountBusy||!sendQueue.isEmpty()||githubReview){
+                if(!chat.archived&&chat.id.equals(catalog.chatId())){
+                    if(!sendQueue.isEmpty()||githubReview){restoreDraft();showSelectedChat();}
+                }else if(canManageChat(chat.id))showHistoryPreview(chat);
                 return;
             }
-            if(chatBusy||githubAccountBusy)return;
             if(chat.archived){showChatMenu(open,chat);return;}
             rememberDraft();catalog.selectProject(project.id);catalog.selectChat(chat.id);restoreDraft();showSelectedChat();
         });
     }
+    // Catalog operations on an idle conversation must not change active-turn
+    // callbacks, access grants, the composer draft or FIFO of another chat.
+    private boolean canManageChat(String id){
+        return !catalog.projectForChat(id).isEmpty()&&sendQueue.canManageChat(id,catalog.chatId(),
+            chatBusy||githubAccountBusy||githubReview||!sendQueue.isEmpty(),deletingChats.contains(id),
+            AssistantPrompt.CHAT_ID.equals(id)&&AssistantConversation.state().busy(),activeTurn,githubReviewItem);
+    }
     private void showChatMenu(View anchor,ChatCatalog.Item chat){
-        if(chatBusy||githubAccountBusy)return;
+        if(!canManageChat(chat.id))return;
         EvaPopupMenu menu=new EvaPopupMenu(anchor);
         menu.getMenu().add(0,1,0,"Переименовать");
         menu.getMenu().add(0,2,1,chat.archived?"Восстановить из архива":"Архивировать");
         menu.getMenu().add(0,3,2,"Удалить");
         menu.setOnMenuItemClickListener(item->{
-            if(chatBusy)return true;
+            if(!canManageChat(chat.id))return true;
             switch(item.getItemId()){
                 case 1:
-                    askName("Переименовать чат",chat.name,"Сохранить",name->{catalog.renameChat(chat.id,name);renderHome();});return true;
+                    askName("Переименовать чат",chat.name,"Сохранить",()->canManageChat(chat.id),
+                        name->{catalog.renameChat(chat.id,name);updateChatTitles();renderHome();});return true;
                 case 2:
-                    rememberDraft();catalog.setArchived(chat.id,!chat.archived);restoreDraft();renderHome();
+                    String previous=catalog.chatId();
+                    if(chat.id.equals(previous))rememberDraft();
+                    catalog.setArchived(chat.id,!chat.archived);
+                    if(!previous.equals(catalog.chatId())){restoreDraft();updateChatTitles();}
+                    renderHome();
                     Toast.makeText(this,chat.archived?"Чат восстановлен":"Чат перемещён в архив",Toast.LENGTH_SHORT).show();return true;
                 case 3: confirmDeleteChat(chat);return true;
                 default: return false;
@@ -1963,53 +1997,105 @@ public final class MainActivity extends Activity {
         menu.show();
     }
     private void confirmDeleteChat(ChatCatalog.Item chat){
-        if(chatBusy)return;
+        if(!canManageChat(chat.id))return;
         new EvaDialogBuilder().setTitle("Удалить чат?").setDangerousPositive()
             .setMessage("«"+ChatTitle.display(chat.name)+"» и его история будут удалены. Восстановить чат не получится.")
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteChat(chat)).show();
     }
     private void deleteChat(ChatCatalog.Item chat){
-        if(chatBusy||AssistantPrompt.CHAT_ID.equals(chat.id)&&AssistantConversation.state().busy())return;
-        rememberDraft();setChatBusy(true);
+        if(!canManageChat(chat.id))return;
+        final boolean selected=chat.id.equals(catalog.chatId());
+        deletingChats.add(chat.id);
+        if(selected){rememberDraft();setChatBusy(true);}else updateHomeAvailability();
         new Thread(()->{
             String result;
             try{result=NativeBridge.deleteChat(getFilesDir().getAbsolutePath(),chat.id);}catch(Exception|LinkageError e){result=null;}
             final boolean deleted="OK".equals(result);
             runOnUiThread(()->{
                 if(isDestroyed())return;
+                deletingChats.remove(chat.id);
                 if(deleted){
                     catalog.removeChat(chat.id);chatAccessPreferences().edit().remove(chat.id).commit();chatDrafts.put(chat.id,"");
                     if(AssistantPrompt.CHAT_ID.equals(chat.id)&&!AssistantConversation.resetDisplay(this))
                         Toast.makeText(this,"Не удалось очистить незавершённый голосовой запрос.",Toast.LENGTH_LONG).show();
                     try{pendingDrafts.clear(chat.id);}catch(Exception ignored){}
-                    restoreDraft();
+                    if(selected){restoreDraft();updateChatTitles();}
                     Toast.makeText(this,"Чат удалён",Toast.LENGTH_SHORT).show();
                 }else Toast.makeText(this,"Не удалось удалить чат. Повторите попытку.",Toast.LENGTH_LONG).show();
-                setChatBusy(false);renderHome();
+                if(selected)setChatBusy(false);
+                renderHome();
             });
         }).start();
     }
     private void updateHomeAvailability(){
-        boolean busy=chatBusy||githubAccountBusy;
+        boolean busy=chatBusy||githubAccountBusy||githubReview||!sendQueue.isEmpty();
         for(Button button:homeActions)button.setEnabled(!busy);
-        if(homeCurrentChatOpen!=null&&(!sendQueue.isEmpty()||githubReview))homeCurrentChatOpen.setEnabled(true);
+        for(java.util.Map.Entry<Button,String> row:homeChatMenus.entrySet())row.getKey().setEnabled(canManageChat(row.getValue()));
+        for(java.util.Map.Entry<Button,String> row:homeChatOpens.entrySet())
+            row.getKey().setEnabled(!deletingChats.contains(row.getValue())&&(!busy||
+                canManageChat(row.getValue())||
+                (row.getValue().equals(catalog.chatId())&&(!sendQueue.isEmpty()||githubReview))));
         if(homeCurrentChatStatus!=null){
             String activity=githubReview?"● Ожидает решения":sendQueue.isPaused()?"● Очередь на паузе":!sendQueue.isEmpty()?"● Ева работает":"";
             homeCurrentChatStatus.setTextColor(githubReview||sendQueue.isPaused()?0xffffd18c:0xff80dfb4);
             homeCurrentChatStatus.setText(activity);homeCurrentChatStatus.setVisibility(activity.isEmpty()?View.GONE:View.VISIBLE);
         }
-        homeBusyState.setText(githubAccountBusy?"Ева работает с GitHub…":sendQueue.isPaused()?"Очередь на паузе. Откройте текущий чат, чтобы продолжить или отменить запросы.":githubReview?"Ева ожидает решения в текущем чате.":"Ева работает. Текущий чат можно открыть снова.");
+        homeBusyState.setText(githubAccountBusy?"Ева работает с GitHub…":sendQueue.isPaused()?"Очередь на паузе. Откройте текущий чат, чтобы продолжить или отменить запросы.":githubReview?"Ева ожидает решения в текущем чате.":"Ева работает. Неактивными чатами можно управлять.");
         homeBusyState.setVisibility(busy?View.VISIBLE:View.GONE);
+        if(historyPreview!=null&&historyPreview.getVisibility()==View.VISIBLE)
+            historyPreviewStatus.setText(busy?companionText("Просмотр истории · Ева работает в другом чате","History preview · Eva is working in another chat"):
+                companionText("Просмотр истории · вернитесь к списку, чтобы открыть чат","History preview · return to chats to open it"));
     }
     private void setGithubBusy(boolean value){
         githubAccountBusy=value;
         updateHomeAvailability();updateSendAvailability();renderUpdate();
         if(githubDisconnect!=null)githubDisconnect.setEnabled(!value);
     }
+    private void closeHistoryPreview(){
+        historyPreviewGeneration++;
+        if(historyPreview!=null){historyPreview.setVisibility(View.GONE);historyPreviewMessages.removeAllViews();}
+    }
+    private void showHistoryPreview(ChatCatalog.Item chat){
+        if(!canManageChat(chat.id))return;
+        closeHomeSearch();
+        closeHistoryPreview();
+        final int generation=historyPreviewGeneration;
+        final String id=chat.id;
+        historyPreviewTitle.setText(ChatTitle.display(chat.name));
+        historyPreviewStatus.setText(companionText("Просмотр истории · Ева работает в другом чате","History preview · Eva is working in another chat"));
+        homeScroll.setVisibility(View.GONE);historyPreview.setVisibility(View.VISIBLE);
+        historyPreviewMessages.addView(label(companionText("Загрузка…","Loading…"),14,MUTED));
+        updateChatChrome();
+        new Thread(()->{
+            String result;
+            try{result=NativeBridge.history(getFilesDir().getAbsolutePath(),id,"[]");}catch(Exception|LinkageError e){result=null;}
+            final String reply=result;
+            runOnUiThread(()->{
+                if(isDestroyed()||generation!=historyPreviewGeneration||historyPreview.getVisibility()!=View.VISIBLE)return;
+                historyPreviewMessages.removeAllViews();
+                try{
+                    if(reply==null||!reply.startsWith("OK\n"))throw new IOException();
+                    JSONArray rows=new JSONArray(reply.substring(3));
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject row=rows.getJSONObject(i);
+                        String role=row.optString("role"),body=row.optString("content","");
+                        if(!body.isEmpty()&&("user".equals(role)||"assistant".equals(role)))
+                            addBubble(historyPreviewMessages,"user".equals(role)?displayPrompt(body):body,"user".equals(role));
+                    }
+                    if(historyPreviewMessages.getChildCount()==0)
+                        historyPreviewMessages.addView(label(companionText("История пока пуста","No messages yet"),14,MUTED));
+                }catch(Exception e){
+                    historyPreviewMessages.removeAllViews();
+                    historyPreviewMessages.addView(label(companionText("История пока недоступна","History is unavailable"),14,MUTED));
+                }
+                historyPreviewScroll.post(()->{if(generation==historyPreviewGeneration)historyPreviewScroll.fullScroll(View.FOCUS_DOWN);});
+            });
+        }).start();
+    }
     private void showHome(){
-        closeComposerMenu();closeActivityJournal();
+        closeHistoryPreview();closeComposerMenu();closeActivityJournal();
         // The list is a separate surface; keep the current chat and FIFO alive.
-        // Opening another chat remains blocked until its operations finish.
+        // Other conversations can be inspected without redirecting the live callbacks.
         if(chatPane.getVisibility()==View.VISIBLE){
             rememberDraft();
             android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
@@ -2019,6 +2105,7 @@ public final class MainActivity extends Activity {
         chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();
     }
     private void showSelectedChat(){
+        closeHistoryPreview();
         if(!java.util.Objects.equals(catalog.chatId(),companionChatId))setCompanionMood(catalog.chatId(),EvaCompanionState.IDLE);
         expandedProjects.add(catalog.activeProject().id);persistHomeExpansion();recordHomeChat();
         closeHomeSearch();
@@ -2141,7 +2228,7 @@ public final class MainActivity extends Activity {
         }
         send.setContentDescription(stop?(stopRequested?"Останавливаю задачу":"Остановить задачу"):"Отправить сообщение");
         if(stop){send.setEnabled(!stopRequested);return;}
-        send.setEnabled(historyReady&&tlsVerifierReady&&!githubReview&&!githubAccountBusy&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
+        send.setEnabled(historyReady&&tlsVerifierReady&&!githubReview&&!githubAccountBusy&&!deletingChats.contains(catalog.chatId())&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
     }
     private void scrollToLatest(){
         messageScroll.post(()->{messageScroll.scrollTo(0,Math.max(0,messages.getHeight()-messageScroll.getHeight()));refreshJumpToLatest();});
@@ -2154,10 +2241,13 @@ public final class MainActivity extends Activity {
     }
     private void askName(String title,java.util.function.Consumer<String> save){askName(title,"","Создать",save);}
     private void askName(String title,String initial,String positive,java.util.function.Consumer<String> save){
+        askName(title,initial,positive,()->!chatBusy&&!githubAccountBusy,save);
+    }
+    private void askName(String title,String initial,String positive,java.util.function.BooleanSupplier available,java.util.function.Consumer<String> save){
         EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Название");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
         name.setText(initial);name.setSelection(0,name.length());
         EvaDialog dialog=new EvaDialogBuilder().setTitle(title).setView(name).setNegativeButton("Отмена",null).setPositiveButton(positive,null).create();
-        dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(chatBusy)return;save.accept(value);dialog.dismiss();}));dialog.show();
+        dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(!available.getAsBoolean())return;save.accept(value);dialog.dismiss();}));dialog.show();
     }
     private void refreshChat(){
         if(githubReview||!sendQueue.isEmpty())return;
@@ -2534,7 +2624,7 @@ public final class MainActivity extends Activity {
     }
     private void submitChat(){submitChat(composer.getText().toString().trim());}
     private void submitChat(String prompt){
-        if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||githubReview||sendQueue.isFull())return;
+        if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||githubReview||sendQueue.isFull()||deletingChats.contains(catalog.chatId()))return;
         if(AssistantPrompt.CHAT_ID.equals(catalog.chatId())&&AssistantConversation.state().busy()){
             composer.setError("Дождитесь ответа голосового помощника");return;
         }

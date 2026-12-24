@@ -80,6 +80,18 @@ final class ChatSendQueue {
     }
     boolean isFull(){return items.size()>=LIMIT;}
     boolean isEmpty(){return items.isEmpty();}
+    boolean containsChat(String chatId){
+        for(Item item:items)if(item.chatId.equals(chatId))return true;
+        return false;
+    }
+    boolean canManageChat(String id,String selected,boolean selectedBusy,boolean deleting,
+            boolean voiceBusy,Item active,Item review){
+        return !deleting&&!voiceBusy&&!containsChat(id)
+            &&(active==null||!id.equals(active.chatId))
+            &&(review==null||!id.equals(review.chatId))
+            &&(!id.equals(selected)||!selectedBusy);
+    }
+
     int size(){return items.size();}
     boolean isPaused(){return paused;}
     int waitingCount(){return items.size()-(running==null?0:1);}

@@ -51,6 +51,44 @@ async fn android_provider_route(id:&str,key:String,model:String)->Result<evohime
     Ok(route)
 }
 static CHAT_LOCK: Mutex<()> = Mutex::new(());
+// Keep model execution serialized, but isolate journal mutations and history by
+// conversation. The lease spans admission through final persistence, not just
+// the interval when the progress observer reports an active turn.
+struct ChatScopes(Mutex<Vec<String>>);
+
+impl ChatScopes {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn acquire(&self, chat: &str) -> Result<ChatScope<'_>, String> {
+        if !valid_chat_id(chat) {
+            return Err("Invalid chat ID".into());
+        }
+        let mut active = self.0.lock().map_err(|_| "Chat scope unavailable")?;
+        if active.iter().any(|id| id == chat) {
+            return Err("Ева ещё выполняет операцию в этом чате".into());
+        }
+        active.push(chat.to_owned());
+        Ok(ChatScope { scopes: self, chat: chat.to_owned() })
+    }
+}
+
+struct ChatScope<'a> {
+    scopes: &'a ChatScopes,
+    chat: String,
+}
+
+impl Drop for ChatScope<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.scopes.0.lock() {
+            active.retain(|id| id != &self.chat);
+        }
+    }
+}
+
+static CHAT_SCOPES: ChatScopes = ChatScopes::new();
+
 static GITHUB_PUBLICATION_LOCK: Mutex<()> = Mutex::new(());
 static REPORT: Mutex<Option<String>> = Mutex::new(None);
 static STARTUP: Mutex<()> = Mutex::new(());
@@ -279,6 +317,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
         let plan: String = env.get_string(&plan).map_err(|_| "JNI error")?.into();
         let chat_id:String=env.get_string(&chat_id).map_err(|_|"JNI error")?.into();
         let turn:String=env.get_string(&turn).map_err(|_|"JNI error")?.into();
+        let per_turn=matches!(action.as_str(),"publish"|"recover_plan")||(matches!(action.as_str(),"preview"|"ci_status")&&!turn.is_empty());
+        let _chat_scope=if per_turn{Some(CHAT_SCOPES.acquire(&chat_id)?)}else{None};
         let _publication_guard=if matches!(action.as_str(),"publish"|"recover_plan")||(matches!(action.as_str(),"preview"|"ci_status")&&!turn.is_empty()){
             Some(GITHUB_PUBLICATION_LOCK.try_lock().map_err(|_|"github_publication_busy")?)
         }else{None};
@@ -399,6 +439,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_recordChatOutcome(
         let chat:String=env.get_string(&chat).map_err(|_|"JNI error")?.into();
         let turn:String=env.get_string(&turn).map_err(|_|"JNI error")?.into();
         let state:String=env.get_string(&state).map_err(|_|"JNI error")?.into();
+        let _chat_scope=CHAT_SCOPES.acquire(&chat)?;
         if state=="cancelled_turn" {
             if !valid_chat_id(&chat){return Err("Invalid chat ID".into());}
             let _guard=CHAT_LOCK.try_lock().map_err(|_|"Другой запрос уже выполняется")?;
@@ -557,6 +598,22 @@ mod tests {
         assert!(!valid_chat_id("android-chat-../../"));
     }
     #[test]
+    fn chat_scope_excludes_same_chat_and_releases_independent_chats() {
+        let scopes = ChatScopes::new();
+        let first = "android-eva-chat";
+        let second = "android-chat-12345678-1234-1234-1234-123456789abc";
+        let running = scopes.acquire(first).unwrap();
+        assert!(scopes.acquire(first).is_err());
+        assert!(scopes.acquire("foreign-chat").is_err());
+        let other = scopes.acquire(second).unwrap();
+        assert!(scopes.acquire(second).is_err());
+        drop(other);
+        assert!(scopes.acquire(second).is_ok());
+        assert!(scopes.acquire(first).is_err());
+        drop(running);
+        assert!(scopes.acquire(first).is_ok());
+    }
+    #[test]
     fn deletes_only_the_requested_android_chat() {
         let root = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(root.path().join("evohime.db")).unwrap();
@@ -572,8 +629,14 @@ mod tests {
             assert!(!journal.hive_agent_history(target).await.unwrap().is_empty());
             assert!(delete_android_chat(root.path(), foreign).is_err());
             assert!(delete_android_chat(root.path(), "other-agent").is_err());
+            let scopes = ChatScopes::new();
+            let running = scopes.acquire(other).unwrap();
+            let deleting = scopes.acquire(target).unwrap();
             delete_android_chat(root.path(), target).unwrap();
             delete_android_chat(root.path(), target).unwrap();
+            assert!(scopes.acquire(other).is_err());
+            drop(deleting);
+            drop(running);
             assert!(journal.hive_agent_history(target).await.unwrap().is_empty());
             assert!(!journal.hive_agent_history(other).await.unwrap().is_empty());
             assert!(!journal.hive_agent_history(foreign).await.unwrap().is_empty());
@@ -685,7 +748,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         let _guard = CHAT_LOCK.try_lock().map_err(|_| "Другой запрос уже выполняется")?;
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
-        if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
+        let _chat_scope = CHAT_SCOPES.acquire(&chat_id)?;
         let turn: String = env.get_string(&turn).map_err(|_| "JNI turn error")?.into();
         let provider_id: String = env.get_string(&provider_id).map_err(|_| "JNI provider error")?.into();
         let key: String = env.get_string(&key).map_err(|_| "JNI credential error")?.into();
@@ -902,7 +965,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
         if pending_json.len()>2048{return Err("Invalid pending turns".into());}
         let pending:Vec<String>=serde_json::from_str(&pending_json).map_err(|_|"Invalid pending turns")?;
         // Never project a still-running turn as interrupted or recover its pending draft.
-        let _guard=CHAT_LOCK.try_lock().map_err(|_|"Ева ещё выполняет запрос")?;
+        let _chat_scope=CHAT_SCOPES.acquire(&chat_id)?;
         let mut rows=mobile_history::rows(Path::new(&root),&chat_id,false)?;
         let accepted=mobile_history::accepted_pending(Path::new(&root),&chat_id,&pending)?;
         rows.push(serde_json::json!({"role":"pending_accepted","data":accepted}));
@@ -1149,16 +1212,15 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_deleteChat(
     mut env: JNIEnv, _class: JClass, root: JString, chat_id: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
-        let _guard = CHAT_LOCK.try_lock().map_err(|_| "Другой запрос уже выполняется")?;
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
+        let _chat_scope = CHAT_SCOPES.acquire(&chat_id)?;
         delete_android_chat(Path::new(&root), &chat_id)
     }));
     let value = match result {
         Ok(Ok(())) => "OK".to_owned(),
         Ok(Err(error)) => format!("ERR\n{error}"),
         Err(_) => {
-            CHAT_LOCK.clear_poison();
             "ERR\nConversation deletion failed".to_owned()
         }
     };
