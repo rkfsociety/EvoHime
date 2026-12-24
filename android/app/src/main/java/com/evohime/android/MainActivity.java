@@ -2394,7 +2394,8 @@ public final class MainActivity extends Activity {
                         boolean truncated=value.optBoolean("truncated")||total!=rows.length();
                         status.setText("CI · "+sha.substring(0,7)+" · "+total+" запуск(ов)\nУспех: "+passed+" · Ошибки: "+failed+" · Активные: "+active+" · Другие: "+other
                             +(truncated?"\nПоказана только часть запусков; общий успех не подтверждён.":"")
-                            +(rows.length()>10?"\nПоказаны первые 10 названий.":"")+detail);
+                            +(rows.length()>10?"\nПоказаны первые 10 названий.":"")+detail+
+                            (value.has("readback_verified")?(value.optBoolean("readback_verified")?"\nСостав и содержимое изменений подтверждены.":"\nПроверка содержимого не подтверждена."):""));
                         if(GithubPicker.pollCi(total,active,retries[0])||((truncated||other>0)&&retries[0]>0)){retries[0]--;check.postDelayed(retry,30000);}
                         diagnose.setVisibility(failed>0?View.VISIBLE:View.GONE);
                     }catch(Exception e){
@@ -4142,7 +4143,9 @@ public final class MainActivity extends Activity {
             final String response=result;
             String message="GitHub: результат не подтверждён. Проверьте ветку перед повтором.";
             if(response!=null&&response.startsWith("OK\n")){
-                try{JSONObject value=new JSONObject(response.substring(3));message="GitHub: commit и push выполнены\n"+value.getString("url");}catch(JSONException ignored){}
+                try{JSONObject value=new JSONObject(response.substring(3));message="GitHub: commit и push выполнены\n"+value.getString("url")+
+                    (value.optBoolean("readback_verified")?"\nСодержимое и состав изменений проверены.":"\nНезависимая проверка содержимого ещё не подтверждена.");
+                }catch(JSONException ignored){}
             }else if(response!=null&&response.startsWith("ERR\n"))message="GitHub: "+GithubPicker.error(response,response.substring(4))+"\n"+response.substring(4)+"\nПроверьте ветку перед повтором.";
             final String notice=message;
             EvaTaskNotice.post(getApplicationContext(),item.chatId,item.turnId,

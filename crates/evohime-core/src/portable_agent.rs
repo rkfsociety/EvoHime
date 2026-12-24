@@ -624,6 +624,10 @@ fn tool_error_hint(code: &str) -> Option<&'static str> {
         "github_non_advancing_cursor" => Some("Stop paging. The returned cursor did not advance; use the evidence already collected or choose another file."),
         "github_invalid_range" => Some("Use a nonnegative Unicode character offset; remote read length 1-12000, staged length 1-4000. Continue with the returned next_offset and base_sha; stop when next_offset is null."),
         "github_invalid_path" => Some("Use a repository-relative path returned by github_find_files. Do not use absolute paths or .. segments."),
+        "github_invalid_commit_message" => Some("Use a short nonempty commit subject without control characters. Keep the existing staged plan; do not restage."),
+        "github_no_staged_plan" => Some("No staged transaction exists. Inspect github_staged and stage only missing changes."),
+        "github_invalid_plan" => Some("Inspect the existing staged transaction and its base_sha. Use the existing commit subject when finalizing; do not repeat an unchanged invalid call."),
+        "github_stage_changed" => Some("The local staged transaction changed. Read github_staged again rather than relying on cached evidence."),
         "github_base_required" => Some("Read the repository or file first. Reuse its base_sha for subsequent pages and changes."),
         "github_head_changed" => Some("The branch changed. Read the new HEAD and re-evaluate the proposed edits before staging."),
         "github_unsupported_file_type" | "github_non_text" => Some("This entry is not an editable regular UTF-8 file. Inspect its type in github_find_files and choose a regular file."),
@@ -1518,10 +1522,21 @@ async fn run_inner(
                     state.guard.completed.clear();
                     state.recovery_replays.clear();
                     state.findings.clear();
+                } else if code == "github_stage_changed" {
+                    // Local staged data changed; do not replay a rejected
+                    // cached projection or invalidate unrelated remote reads.
+                    if let Some(signature) = signature.as_ref() {
+                        state.guard.completed.remove(signature);
+                    }
                 }
                 last_batch_failed = true;
                 progress("tool_error", &detail);
-                json!({"ok":false,"error":code,"message":"Cached evidence could not be revalidated. Read the current branch revision before continuing."}).to_string()
+                let message = if code == "github_stage_changed" {
+                    "Staged data changed. Read github_staged again; do not recreate the plan."
+                } else {
+                    "Cached evidence could not be revalidated. Read the current branch revision before continuing."
+                };
+                json!({"ok":false,"error":code,"message":message}).to_string()
             } else if state.output_full {
                 progress("tool_limited", &detail);
                 json!({"ok": false, "error": "tool_budget_exhausted"}).to_string()

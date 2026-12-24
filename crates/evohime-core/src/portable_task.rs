@@ -194,6 +194,39 @@ impl PortableTask<'_> {
         Ok(())
     }
 
+    /// Records a deterministic final response only after the platform has
+    /// independently verified the publication and any required CI. It never
+    /// admits another model run or repeats a remote mutation.
+    pub async fn confirm_verified_publication(
+        &self,
+        journal: &EventJournal,
+        registry: &ModuleRegistry,
+        text: &str,
+    ) -> Result<(), String> {
+        if text.trim().is_empty() {
+            return Err("Некорректное завершение задачи".into());
+        }
+        let state = self.state(journal).await?;
+        if state == RunState::Completed {
+            return Ok(());
+        }
+        if state != RunState::Blocked {
+            return Err("Задача не ожидает публикации".into());
+        }
+        if journal
+            .portable_turn_payload(self.chat, self.workspace, self.turn, "task_completed")
+            .await
+            .map_err(|_| "Не удалось прочитать ответ")?
+            .is_none()
+        {
+            journal
+                .append_hive_agent_result(self.chat, self.workspace, self.turn, text)
+                .await
+                .map_err(|_| "Не удалось сохранить ответ")?;
+        }
+        self.confirm_publication(journal, registry).await
+    }
+
     /// Confirms a previously prepared task after the host verifies publication.
     pub async fn confirm_publication(
         &self,
@@ -255,6 +288,43 @@ mod tests {
         task.confirm_publication(&journal, &registry)
             .await
             .expect("idempotent");
+    }
+
+    #[tokio::test]
+    async fn verified_publication_is_durable_and_idempotent() {
+        let root = tempfile::tempdir().expect("root");
+        let journal = EventJournal::open(root.path().join("evohime.db")).expect("journal");
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let task = PortableTask {
+            chat: "portable-chat",
+            workspace: "workspace-a",
+            turn: "turn-verified",
+        };
+        task.begin(&journal, &registry, "publish and verify")
+            .await
+            .expect("begin");
+        task.report_blocked(&journal, &registry, "prepared")
+            .await
+            .expect("prepared");
+        task.confirm_verified_publication(&journal, &registry, "verified sha")
+            .await
+            .expect("verified");
+        task.confirm_verified_publication(&journal, &registry, "duplicate")
+            .await
+            .expect("idempotent");
+        let reopened = EventJournal::open(root.path().join("evohime.db")).expect("reopen");
+        assert_eq!(
+            task.state(&reopened).await.expect("state"),
+            RunState::Completed
+        );
+        match task
+            .begin(&reopened, &registry, "publish and verify")
+            .await
+            .expect("recover")
+        {
+            Admission::Completed(text) => assert_eq!(text, "verified sha"),
+            Admission::Ready => panic!("publication replayed"),
+        }
     }
 
     #[tokio::test]

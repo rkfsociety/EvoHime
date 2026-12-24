@@ -184,7 +184,7 @@ pub(super) fn load_plan_for_turn(root:&Path,chat:&str,turn:&str)->Result<Option<
     if latest.as_deref()!=Some(turn){return Ok(None);}
     load_checkpoint(root,chat,PLAN_CHECKPOINT,Some(turn))
 }
-pub(super) fn load_ready_plan(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
+fn latest_github_outcome(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
     if !super::valid_chat_id(chat)||turn.is_empty(){return Err("github_no_saved_plan".into());}
     let bytes:Vec<u8>={
         let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
@@ -195,12 +195,32 @@ pub(super) fn load_ready_plan(root:&Path,chat:&str,turn:&str)->Result<Value,Stri
         row.get(0).map_err(|_|"Invalid outcome")?
     };
     let outcome:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid outcome")?;
+    Ok(outcome)
+}
+pub(super) fn load_ready_plan(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
+    let outcome=latest_github_outcome(root,chat,turn)?;
     if !matches!(outcome["state"].as_str(),Some("pending"|"publishing"|"uncertain"|"rejected")){
         return Err("github_no_saved_plan".into());
     }
     let (plan,_)=load_checkpoint(root,chat,READY_PLAN,Some(turn))?.ok_or("github_no_saved_plan")?;
     if plan["ready"]!=true{return Err("github_plan_not_finalized".into());}
     Ok(plan)
+}
+// Read-only continuation for exactly the durable publication receipt. It is
+// deliberately separate from load_ready_plan, which never permits republish.
+pub(super) fn published_receipt(root:&Path,chat:&str,turn:&str)->Result<Option<Value>,String>{
+    let outcome=match latest_github_outcome(root,chat,turn){Ok(value)=>value,Err(error) if error=="github_no_saved_plan"=>return Ok(None),Err(error)=>return Err(error)};
+    if outcome["state"]!="published"{return Ok(None);}
+    if !outcome["sha"].as_str().is_some_and(|sha|sha.len()==40&&sha.bytes().all(|b|b.is_ascii_hexdigit())){return Err("github_invalid_ref".into());}
+    Ok(Some(outcome))
+}
+pub(super) fn published_plan(root:&Path,chat:&str,turn:&str,repo:&str,branch:&str,sha:&str)->Result<Option<(Value,String,Value)>,String>{
+    let outcome=match latest_github_outcome(root,chat,turn){Ok(value)=>value,Err(error) if error=="github_no_saved_plan"=>return Ok(None),Err(error)=>return Err(error)};
+    if outcome["state"]!="published"||outcome["sha"]!=sha||outcome["repository"]!=repo||outcome["branch"]!=branch{return Ok(None);}
+    if sha.len()!=40||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return Err("github_invalid_ref".into());}
+    let (plan,prompt)=load_checkpoint(root,chat,READY_PLAN,Some(turn))?.ok_or("github_no_saved_plan")?;
+    if plan["ready"]!=true||plan["repository"]!=repo||plan["branch"]!=branch{return Err("github_scope_changed".into());}
+    Ok(Some((plan,prompt,outcome)))
 }
 fn load_checkpoint(root:&Path,chat:&str,kind:&str,turn:Option<&str>)->Result<Option<(Value,String)>,String>{
     if !super::valid_chat_id(chat){return Err("Invalid chat ID".into());}
@@ -313,6 +333,10 @@ pub(super) fn github(root: &Path, chat: &str, turn: &str, state: &str, plan: &Va
         for key in ["sha","url"] {
             if let Some(text)=result[key].as_str() { value[key]=json!(text.chars().take(1024).collect::<String>()); }
         }
+        if let Some(verified)=result["readback_verified"].as_bool(){value["readback_verified"]=json!(verified);}
+        if let Some(count)=result["verified_files"].as_u64().filter(|n|*n<=100){value["verified_files"]=json!(count);}
+        if let Some(error)=result["verification_error"].as_str().filter(|s|safe_error(s)){value["verification_error"]=json!(error);}
+        if let Some(state)=result["ci_state"].as_str().filter(|s|matches!(*s,"pending"|"success"|"failed")){value["ci_state"]=json!(state);}
     }
     if state=="cancelled"{value["recoverable"]=json!(false);}
     record(root,chat,turn,GITHUB,&value)
@@ -353,7 +377,7 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
         if !more || (!all && messages>=40) {break;}
     }
     tx.commit().map_err(|_|"History snapshot failed")?;
-    let mut transcript=Vec::new();
+    let mut transcript:Vec<(String,&str,String)>=Vec::new();
     let mut activities=HashMap::<String,Value>::new();
     let mut outcomes=HashMap::<String,Value>::new();
     let mut task_states=HashMap::<String,String>::new();
@@ -390,6 +414,13 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
             _=>{
                 let content=data["content"].as_str().ok_or("Missing message content")?;
                 let role=if event.kind=="user_message_accepted" {"user"} else {"assistant"};
+                // A publication receipt can replace a prepared assistant answer.
+                // Keep one final answer per turn, in its original chat position.
+                if role=="assistant"{
+                    if let Some(index)=transcript.iter().position(|(id,r,_)|id==&turn&&*r=="assistant"){
+                        transcript[index].2=content.to_owned();continue;
+                    }
+                }
                 transcript.push((turn,role,content.to_owned()));
             }
         }
@@ -428,7 +459,7 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
                         outcome["ci"]=ci["state"].clone();
                     }
                     if matches!(activity["state"].as_str(),Some("prepared"|"completed")){
-                        activity["state"]=json!(if outcome["ci"]=="success"{"completed"}else{"partial"});
+                        activity["state"]=json!(if task_state==Some("completed")&&outcome["readback_verified"]==true{"completed"}else{"partial"});
                     }
                 }
                 if activity["state"]=="prepared"{
@@ -465,8 +496,9 @@ pub(super) fn outcome_text(data: &Value) -> String {
     let branch=data["branch"].as_str().unwrap_or("");
     let url=data["url"].as_str().unwrap_or("");
     let error=data["error"].as_str().unwrap_or("");
+    let readback=if data["readback_verified"]==true{"Содержимое и состав изменений независимо проверены."}else if data["state"]=="published"{"Независимая проверка содержимого ещё не подтверждена."}else{""};
     let recovery=if data["recoverable"]==true{"Сохранённый план доступен для повторной проверки и публикации."}else{""};
-    format!("{repository} / {branch}\n{state}\n{url}\n{error}\n{recovery}").trim().to_owned()
+    format!("{repository} / {branch}\n{state}\n{url}\n{error}\n{readback}\n{recovery}").trim().to_owned()
 }
 
 pub(super) fn model_outcomes(root: &Path, chat: &str) -> Result<String,String> {
@@ -585,7 +617,7 @@ mod tests {
         report["items"]=json!([{"status":"completed","conclusion":"success"}]);
         report["total_count"]=json!(1);
         save_ci(root.path(),chat,"turn-1","owner/repo","main",&report).unwrap();
-        assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"completed");
+        assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"partial");
         report["truncated"]=json!(true);
         assert_eq!(ci_state(&report),"pending");
         report["items"][0]["conclusion"]=json!("failure");
@@ -625,5 +657,19 @@ mod tests {
         assert_eq!(other_rows.len(),2);
         assert_eq!(other_rows[1]["data"]["recover_prompt"],"other");
         assert!(github(root.path(),other,"turn-1","cancelled",&plan,&Value::Null).is_err());
+        // A published receipt permits immutable readback, not a second write.
+        let published=json!({"ready":true,"repository":"owner/repo","branch":"main","files":[{"path":"ci.yml","content":"verified"}]});
+        let published_sha="a".repeat(40);
+        rt.block_on(journal.accept_hive_agent_turn(chat,"android-local","turn-published","publish and verify CI")).unwrap();
+        save_ready_plan(root.path(),chat,"turn-published",&published,"publish and verify CI").unwrap();
+        github(root.path(),chat,"turn-published","published",&published,&json!({"sha":published_sha,"readback_verified":true,"verified_files":1})).unwrap();
+        assert!(load_ready_plan(root.path(),chat,"turn-published").is_err());
+        assert_eq!(published_receipt(root.path(),chat,"turn-published").unwrap().unwrap()["readback_verified"],true);
+        assert!(published_plan(root.path(),chat,"turn-published","owner/repo","other",&published_sha).unwrap().is_none());
+        assert!(published_plan(root.path(),other,"turn-published","owner/repo","main",&published_sha).unwrap().is_none());
+        let (frozen,prompt,receipt)=published_plan(root.path(),chat,"turn-published","owner/repo","main",&published_sha).unwrap().unwrap();
+        assert_eq!(frozen,published);
+        assert_eq!(prompt,"publish and verify CI");
+        assert_eq!(receipt["verified_files"],1);
     }
 }

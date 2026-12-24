@@ -219,6 +219,53 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_moduleRequest(
     env.new_string(response).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+fn publication_requires_ci(prompt:&str)->bool{
+    let prompt=prompt.to_lowercase();
+    prompt.split(|c:char|!c.is_alphanumeric()).any(|word|word=="ci")||prompt.contains("github actions")||prompt.contains("экшен")
+}
+// A confirmed push is durable before this read-only continuation. Verification
+// errors cannot turn it back into an unpublished proposal; exact SHA and scope
+// are matched against the frozen journal. CI polling re-enters this function
+// without replaying the original model/tool write sequence.
+async fn finish_published_verification(
+    root:&Path,chat:&str,turn:&str,account:&mobile_github::Account,sha:&str,ci:Option<&serde_json::Value>,
+)->Result<Option<serde_json::Value>,String>{
+    let Some((plan,prompt,mut receipt))=mobile_history::published_plan(root,chat,turn,&account.repository,&account.branch,sha)? else{return Ok(None);};
+    if !mobile_github::publication_scope_matches(account,&plan){return Err("github_scope_changed".into());}
+    if receipt["readback_verified"]!=true{
+        let raw=plan.to_string();
+        match tokio::time::timeout(std::time::Duration::from_secs(40),mobile_github::verify_published_plan(account,&raw,sha)).await{
+            Ok(Ok(count))=>{receipt["readback_verified"]=serde_json::json!(true);receipt["verified_files"]=serde_json::json!(count);receipt["verification_error"]=serde_json::Value::Null;}
+            Ok(Err(code))=>{receipt["readback_verified"]=serde_json::json!(false);receipt["verification_error"]=mobile_history::publication_error(&code)["error"].clone();}
+            Err(_)=>{receipt["readback_verified"]=serde_json::json!(false);receipt["verification_error"]=serde_json::json!("github_verification_timeout");}
+        }
+        // Persist readback before fetching/publishing any CI status.
+        mobile_history::github(root,chat,turn,"published",&plan,&receipt)?;
+    }
+    if let Some(report)=ci{
+        if report["sha"]!=sha{return Err("github_invalid_ref".into());}
+        mobile_history::save_ci(root,chat,turn,&account.repository,&account.branch,report)?;
+        receipt["ci_state"]=serde_json::json!(mobile_history::ci_state(report));
+    }
+    let verified=receipt["readback_verified"]==true;
+    let ci_state=receipt["ci_state"].as_str().unwrap_or("pending").to_owned();
+    receipt["ci_state"]=serde_json::json!(ci_state);
+    mobile_history::github(root,chat,turn,"published",&plan,&receipt)?;
+    // The existing blocked task receives a final durable result only after
+    // exact published-file verification, and CI success if requested. No
+    // claim that CI passed on pending/empty/truncated evidence.
+    if verified&&(!publication_requires_ci(&prompt)||ci_state=="success"){
+        let count=receipt["verified_files"].as_u64().unwrap_or(0);
+        let ci_text=match ci_state.as_str(){"success"=>"CI: все наблюдаемые проверки успешны.","failed"=>"CI: есть ошибки.","_"=>"CI: результат ещё не подтверждён."};
+        let text=format!("Публикация подтверждена: коммит {sha}. Независимо проверены содержимое и состав изменений ({count} файлов по плану). {ci_text}");
+        let journal=EventJournal::open(root.join("evohime.db")).map_err(|_|"storage_unavailable".to_owned())?;
+        let registry=linked_registry()?;
+        let task=evohime_core::portable_task::PortableTask{chat,workspace:"android-local",turn};
+        task.confirm_verified_publication(&journal,&registry,&text).await?;
+    }
+    Ok(Some(receipt))
+}
+
 /// User-triggered GitHub account verification or explicitly reviewed publication.
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountRequestWithTurn(
@@ -232,7 +279,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
         let plan: String = env.get_string(&plan).map_err(|_| "JNI error")?.into();
         let chat_id:String=env.get_string(&chat_id).map_err(|_|"JNI error")?.into();
         let turn:String=env.get_string(&turn).map_err(|_|"JNI error")?.into();
-        let _publication_guard=if matches!(action.as_str(),"publish"|"recover_plan")||(action=="preview"&&!turn.is_empty()){
+        let _publication_guard=if matches!(action.as_str(),"publish"|"recover_plan")||(matches!(action.as_str(),"preview"|"ci_status")&&!turn.is_empty()){
             Some(GITHUB_PUBLICATION_LOCK.try_lock().map_err(|_|"github_publication_busy")?)
         }else{None};
         if action=="preview"&&!turn.is_empty(){
@@ -245,8 +292,10 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
             mobile_history::github(Path::new(&root),&chat_id,&turn,"publishing",&value,&serde_json::Value::Null)?;
             value
         }else{serde_json::Value::Null};
+        let verification_key=if action=="publish"{Some(token.clone())}else{None};
+        let verification_scope=scope.clone();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
-        let result = runtime.block_on(async {
+        let mut result = runtime.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(100), async {
                 match action.as_str() {
                     "verify" => mobile_github::verify(token, &scope).await,
@@ -276,8 +325,16 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
                         let hash=input["sha"].as_str().ok_or("github_invalid_ref")?;
                         let response=mobile_github::commit_status(&account,hash).await?;
                         if !turn.is_empty(){
-                            let report=serde_json::from_str(&response).map_err(|_|"github_invalid_response")?;
-                            mobile_history::save_ci(Path::new(&root),&chat_id,&turn,&account.repository,&account.branch,&report)?;
+                            let mut report:serde_json::Value=serde_json::from_str(&response).map_err(|_|"github_invalid_response")?;
+                            match finish_published_verification(Path::new(&root),&chat_id,&turn,&account,hash,Some(&report)).await{
+                                Ok(Some(receipt))=>{
+                                    report["readback_verified"]=receipt["readback_verified"].clone();
+                                    report["verified_files"]=receipt["verified_files"].clone();
+                                    return Ok(report.to_string());
+                                }
+                                Ok(None)=>{},
+                                Err(_)=>{mobile_tools::diagnostic(Path::new(&root),"publication_lifecycle_save_failed",0);}
+                            }
                         }
                         Ok(response)
                     },
@@ -299,15 +356,20 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
             if mobile_history::github(Path::new(&root),&chat_id,&turn,state,&proposal,&data).is_err(){
                 return Err("github_outcome_storage_failed_check_remote".into());
             }
-            if state=="published" {
-                // The remote receipt is durable before the task is marked complete.
-                let confirmed=EventJournal::open(Path::new(&root).join("evohime.db"))
-                    .map_err(|_|"storage_unavailable".to_owned())
-                    .and_then(|journal| linked_registry().map(|registry|(journal,registry)));
-                if let Ok((journal,registry))=confirmed {
-                    let task=evohime_core::portable_task::PortableTask{chat:&chat_id,workspace:"android-local",turn:&turn};
-                    if runtime.block_on(task.confirm_publication(&journal,&registry)).is_err(){
-                        mobile_tools::diagnostic(Path::new(&root),"publication_lifecycle_save_failed",0);
+            if state=="published"{
+                // Durable published receipt already exists. Read-only verification
+                // failure must not make the application offer another commit.
+                if let (Some(key),Some(sha))=(verification_key,data["sha"].as_str()){
+                    if let Ok(account)=mobile_github::Account::parse(key,&verification_scope){
+                        let verified=runtime.block_on(async{
+                            let ci=tokio::time::timeout(std::time::Duration::from_secs(15),mobile_github::commit_status(&account,sha)).await
+                                .ok().and_then(Result::ok).and_then(|text|serde_json::from_str::<serde_json::Value>(&text).ok());
+                            finish_published_verification(Path::new(&root),&chat_id,&turn,&account,sha,ci.as_ref()).await
+                        });
+                        match verified{
+                            Ok(Some(receipt))=>result=Ok(receipt.to_string()),
+                            _=>mobile_tools::diagnostic(Path::new(&root),"publication_lifecycle_save_failed",0),
+                        }
                     }
                 }
             }
@@ -653,6 +715,14 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             ).map_err(|_|"Provider configuration error")?;
             let task=evohime_core::portable_task::PortableTask{chat:&chat_id,workspace:"android-local",turn:&turn};
             let registry=linked_registry()?;
+            if let Some(receipt)=mobile_history::published_receipt(Path::new(&root),&chat_id,&turn)?{
+                // Never re-run a mutation after an authoritative publication receipt.
+                // A pending verifier is resumed via the existing GitHub status action.
+                let hash=receipt["sha"].as_str().ok_or("github_invalid_ref")?;
+                let proof=if receipt["readback_verified"]==true{"Содержимое и состав изменений проверены."}else{"Независимая проверка содержимого ещё не подтверждена."};
+                let ci=match receipt["ci_state"].as_str(){Some("success")=>"CI: проверки успешны.",Some("failed")=>"CI: есть ошибки.",_=>"CI: результат не подтверждён."};
+                return Ok(format!("OK\nПубликация коммита {hash} подтверждена. {proof} {ci} Повторная публикация не требуется."));
+            }
             let admission=task.begin(&journal,&registry,&prompt).await?;
             let detailed=detailed!=jni::sys::JNI_FALSE;
             let (registration,cancel)=mobile_trace::register(&chat_id,&turn)?;

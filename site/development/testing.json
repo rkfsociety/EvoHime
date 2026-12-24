@@ -2,6 +2,60 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android196-qwen35b-two-file-github-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Android",
+      "version": "0.0.196",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 152472,
+        "inputTokens": 145373,
+        "outputTokens": 7099,
+        "cachedTokens": 93568,
+        "durationSeconds": 84,
+        "modelRequests": 11,
+        "toolCalls": 19,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-android-195-196-github-recovery-2026-12-24.md",
+      "note": {
+        "ru": "Публикация двух файлов и CI независимо подтверждены проверяющим; исходный агент не выполнил readback и CI. Кеш 8/11; стоимость неизвестна. Задание было более конкретным, прямое сравнение версий ограничено.",
+        "en": "Two-file publication and CI independently verified by reviewer; original agent did not perform readback or CI. Cache 8/11; cost unknown. More targeted task limits direct version comparison."
+      }
+    },
+    {
+      "id": "android195-qwen35b-two-file-github-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Android",
+      "version": "0.0.195",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 644828,
+        "inputTokens": 619533,
+        "outputTokens": 25295,
+        "cachedTokens": 70720,
+        "durationSeconds": 407,
+        "modelRequests": 22,
+        "toolCalls": 25,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-android-195-196-github-recovery-2026-12-24.md",
+      "note": {
+        "ru": "Два файла подготовлены, публикация не выполнена: invalid_plan, невозможность повторной проверки staging, исчерпание бюджета. Кеш сообщён 5/22; стоимость неизвестна.",
+        "en": "Two files staged, no publication: invalid_plan, staged evidence revalidation failure and budget exhaustion. Cache reported 5/22; cost unknown."
+      }
+    },
+    {
       "id": "android195-qwen35b-github-readback-2026-12-24",
       "date": "2026-12-24",
       "platform": "Android",

@@ -319,7 +319,7 @@ pub(super) fn specs()->Vec<ToolSpec>{
         ToolSpec::function("github_propose_patch","Required format: {\"base_sha\":\"...\",\"message\":\"...\",\"files\":[{\"path\":\"...\",\"edits\":[{\"old\":\"...\",\"new\":\"...\"}]}]}. Stage exact unique replacements in existing or already staged UTF-8 files, preserving other text. Read github_staged or the original first and use its base_sha. Every old fragment must be nonempty, occur exactly once in the original, and not overlap another edit. Empty new text deletes the fragment. All edits in a batch refer to the file as staged before that batch, not earlier replacements in the same batch. Never publishes.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_propose_commit","Stage up to 16 complete UTF-8 files per batch, up to 100 total files and 384 KiB text across the turn. Multiple batches merge at the same base_sha. Never publishes. For deletion set delete=true instead of content. Use a message describing the entire staged change.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_staged","Inspect the accumulated unpublished plan. Omit path to list staged paths (20 per page, offset); supply path to read staged text (4000 Unicode characters per page). This is not remote HEAD.",json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":4000}},"additionalProperties":false})),
-        ToolSpec::function("github_finalize_changes","Mark the complete staged plan ready for application review and atomic publication. Call only after verifying all requested changes are staged; supply a message describing the complete change, not the last batch. A successful call ends the tool phase and hands off to the application. Use the exact base_sha from github_staged. Never pushes by itself.",json!({"type":"object","properties":{"base_sha":{"type":"string"},"message":{"type":"string","maxLength":500}},"required":["base_sha"],"additionalProperties":false})),
+        ToolSpec::function("github_finalize_changes","Mark the complete staged plan ready for application review and atomic publication. Call only after verifying all requested changes are staged; supply a message describing the complete change, not the last batch. A successful call ends the tool phase and hands off to the application. Use the exact base_sha from github_staged. The optional message is limited to 500 UTF-8 bytes; omit it to keep the valid staged message. Never pushes by itself.",json!({"type":"object","properties":{"base_sha":{"type":"string"},"message":{"type":"string","maxLength":500}},"required":["base_sha"],"additionalProperties":false})),
     ]
 }
 const INSPECT_PAGE_SIZE:usize=5;
@@ -466,6 +466,22 @@ async fn cli(account:&Account,tool:&str,input:&Value)->Result<Value,&'static str
     let op=cli_operation(tool,command).ok_or("github_cli_command_denied")?;
     read(account,&json!({"operation":op,"path":input["path"].as_str().unwrap_or("")})).await
 }
+const MAX_COMMIT_MESSAGE_BYTES:usize=500;
+// JSON Schema maxLength counts Unicode characters while the shared plan
+// validator limits UTF-8 bytes. Normalize generated metadata before staging;
+// the frozen path/base/content and strict shared plan validation are unchanged.
+fn bounded_commit_message(value:&Value)->Result<String,&'static str>{
+    let message=value.as_str().ok_or("github_invalid_commit_message")?.replace("\r\n","\n");
+    let message=message.trim();
+    if message.is_empty()||message.chars().any(|c|c.is_control()&&c!='\n'){
+        return Err("github_invalid_commit_message");
+    }
+    let mut end=message.len().min(MAX_COMMIT_MESSAGE_BYTES);
+    while !message.is_char_boundary(end){end-=1;}
+    let bounded=message[..end].trim_end();
+    if bounded.is_empty(){return Err("github_invalid_commit_message");}
+    Ok(bounded.to_owned())
+}
 pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut Option<Value>)->Result<String,&'static str>{
     if matches!(call.name.as_str(),"github_propose_commit"|"github_propose_patch"|"github_finalize_changes"){
         if let Some(plan)=proposal.as_mut(){plan["ready"]=json!(false);}
@@ -473,6 +489,11 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
     if call.arguments.len()>MAX_CONTENT+8192{return Err("github_plan_too_large");}
     let mut input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
     if !input.is_object(){return Err("github_invalid_input");}
+    if matches!(call.name.as_str(),"github_propose_commit"|"github_propose_patch"|"github_finalize_changes"){
+        // Finalize may omit its optional message and reuse the exact validated
+        // staged subject. A supplied message is bounded as UTF-8, not chars.
+        if let Some(message)=input.get("message"){input["message"]=json!(bounded_commit_message(message)?);}
+    }
     if matches!(call.name.as_str(),"github_propose_commit"|"github_propose_patch"|"github_finalize_changes")
         &&input.get("base_sha").is_none(){
         if let Some(base)=proposal.as_ref().and_then(|plan|plan.get("base_sha")).and_then(Value::as_str){
@@ -509,22 +530,22 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
             let plan=workspace_edit("workspace.remote_plan",input).await?;
             stage(&selected,proposal,plan).await?
         },
-        "github_staged"=>staged_projection(proposal.as_ref(),&input)?,
+        "github_staged"=>{if let Some(plan)=proposal.as_ref(){validate_stage_scope(account,plan)?;}staged_projection(proposal.as_ref(),&input)?},
         "github_finalize_changes"=>{
             let selected=select_write_target(account,&input)?;
-            let plan=proposal.as_mut().ok_or("github_invalid_plan")?;
+            let plan=proposal.as_mut().ok_or("github_no_staged_plan")?;
             plan["ready"]=json!(false);
+            validate_stage_scope(&selected,plan)?;
             if string(plan,"base_sha")?!=string(&input,"base_sha")?||head(&selected).await?!=string(plan,"base_sha")?{
                 return Err("github_head_changed");
             }
-            if let Some(message)=input.get("message"){
-                if !message.is_string(){return Err("github_invalid_plan");}
-                let mut candidate=plan.clone();
-                candidate["message"]=message.clone();
-                *plan=tag_plan(&selected,workspace_edit("workspace.remote_plan",candidate).await?);
-            }
-            plan["ready"]=json!(true);
-            json!({"status":"ready_for_review","files":plan["files"].as_array().map(Vec::len).unwrap_or(0)})
+            let mut candidate=plan.clone();
+            if let Some(message)=input.get("message"){candidate["message"]=message.clone();}
+            // Revalidate the canonical staged plan even when message is omitted.
+            let mut validated=tag_plan(&selected,workspace_edit("workspace.remote_plan",candidate).await?);
+            validated["ready"]=json!(true);
+            *plan=validated;
+            json!({"status":"ready_for_review","files":plan["files"].as_array().map(Vec::len).unwrap_or(0),"base_sha":plan["base_sha"]})
         },
         _=>return Err("tool_not_allowed")
     };
@@ -533,12 +554,12 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
 
 async fn stage(account:&Account,proposal:&mut Option<Value>,batch:Value)->Result<Value,&'static str>{
     if head(account).await?!=string(&batch,"base_sha")?{return Err("github_head_changed");}
-    let merged=if let Some(current)=proposal.as_ref(){merge_plans(current,&batch)?}else{batch};
+    let merged=if let Some(current)=proposal.as_ref(){validate_stage_scope(account,current)?;merge_plans(current,&batch)?}else{batch};
     let plan=workspace_edit("workspace.remote_plan",merged).await?;
     let count=plan["files"].as_array().map(Vec::len).unwrap_or(0);
     let mut tagged=tag_plan(account,plan);tagged["ready"]=json!(false);
     *proposal=Some(tagged);
-    Ok(json!({"status":"staged_not_published","files":count,"next":"Continue staging remaining files, inspect github_staged, then github_finalize_changes."}))
+    Ok(json!({"status":"staged_not_published","files":count,"base_sha":proposal.as_ref().and_then(|p|p["base_sha"].as_str()),"next":"Continue staging remaining files, inspect github_staged, then github_finalize_changes."}))
 }
 fn staged_projection(plan:Option<&Value>,input:&Value)->Result<Value,&'static str>{
     let Some(plan)=plan else{return Ok(json!({"status":"empty","files":[]}));};
@@ -557,7 +578,31 @@ fn staged_projection(plan:Option<&Value>,input:&Value)->Result<Value,&'static st
         json!({"files":rows,"total":files.len(),"next_offset":if end<files.len(){Some(end)}else{None}})
     };
     result["base_sha"]=plan["base_sha"].clone();result["ready"]=plan["ready"].clone();result["staged"]=json!(true);
+    result["repository"]=plan["repository"].clone();result["branch"]=plan["branch"].clone();
     Ok(result)
+}
+pub(super) fn publication_scope_matches(account:&Account,plan:&Value)->bool{
+    validate_stage_scope(account,plan).is_ok()
+}
+fn validate_stage_scope(account:&Account,plan:&Value)->Result<(),&'static str>{
+    if plan["account_id"]!=account.id||plan["login"]!=account.login||
+        plan["repository"].as_str()!=Some(account.repository.as_str())||
+        plan["branch"].as_str()!=Some(account.branch.as_str())||
+        !plan["base_sha"].as_str().is_some_and(sha){
+        return Err("github_scope_changed");
+    }
+    Ok(())
+}
+// A staged read is local transaction state, not a remote observation. Recompute
+// the exact projection from the current bound plan. HEAD is checked separately
+// before every stage/finalize/publication, never inferred from this cache.
+pub(super) fn validate_staged_cached(account:&Account,plan:Option<&Value>,call:&NativeToolCall,raw:&str)->Result<(),&'static str>{
+    if let Some(plan)=plan{validate_stage_scope(account,plan)?;}
+    let input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
+    let cached:Value=serde_json::from_str(raw).map_err(|_|"github_stage_changed")?;
+    let current=staged_projection(plan,&input)?;
+    if cached!=json!({"ok":true,"output":current}){return Err("github_stage_changed");}
+    Ok(())
 }
 fn tag_plan(account:&Account,mut plan:Value)->Value{
     plan["repository"]=json!(account.repository);plan["branch"]=json!(account.branch);
@@ -926,6 +971,75 @@ impl PublicationBackend for Account{
         Ok(())
     }
 }
+// Independent immutable-commit readback, not the pre-publication cache.
+async fn immutable_tree(account:&Account,commit:&str)->Result<(Value,Vec<Value>),&'static str>{
+    if !sha(commit){return Err("github_invalid_ref");}
+    let metadata=get(account,repo_route(account,&["git","commits",commit])?).await?;
+    if metadata["sha"]!=commit{return Err("github_invalid_response");}
+    let tree_sha=string(&metadata["tree"],"sha")?;
+    if !sha(tree_sha){return Err("github_invalid_response");}
+    let mut url=repo_route(account,&["git","trees",tree_sha])?;url.query_pairs_mut().append_pair("recursive","1");
+    let tree=get(account,url).await?;
+    if tree["sha"]!=tree_sha||tree["truncated"]!=false{return Err("github_tree_truncated");}
+    let entries=tree["tree"].as_array().ok_or("github_invalid_response")?.clone();
+    Ok((metadata,entries))
+}
+fn leaf_identity(tree:&[Value])->Result<std::collections::BTreeMap<&str,(&str,&str,&str)>,&'static str>{
+    let mut result=std::collections::BTreeMap::new();
+    for entry in tree{
+        if entry["type"]=="tree"{continue;}
+        let path=string(entry,"path")?;let kind=string(entry,"type")?;let mode=string(entry,"mode")?;let oid=string(entry,"sha")?;
+        if path.is_empty()||!sha(oid)||result.insert(path,(kind,mode,oid)).is_some(){return Err("github_invalid_response");}
+    }
+    Ok(result)
+}
+fn verify_tree_scope(plan:&Value,before:&[Value],after:&[Value])->Result<(),&'static str>{
+    let old=leaf_identity(before)?;let new=leaf_identity(after)?;
+    let files=plan["files"].as_array().ok_or("github_invalid_plan")?;
+    let planned:std::collections::BTreeSet<&str>=files.iter().map(|f|string(f,"path")).collect::<Result<_,_>>()?;
+    let changed:std::collections::BTreeSet<&str>=old.keys().chain(new.keys()).copied()
+        .filter(|path|old.get(path)!=new.get(path)).collect();
+    if changed.is_empty()||!changed.is_subset(&planned){return Err("github_publication_scope_mismatch");}
+    for file in files{
+        let path=string(file,"path")?;
+        let previous=previous_file(before,path)?;
+        let current=previous_file(after,path)?;
+        if file["delete"]==true{
+            if previous.is_none()||current.is_some(){return Err("github_publication_scope_mismatch");}
+        }else{
+            let current=current.ok_or("github_publication_scope_mismatch")?;
+            let mode=previous.map(|f|string(f,"mode")).transpose()?.unwrap_or("100644");
+            if current["mode"]!=mode{return Err("github_publication_scope_mismatch");}
+        }
+    }
+    Ok(())
+}
+/// Independently verify the committed parent, changed path scope, modes and
+/// exact approved text at a published immutable SHA. No remote writes.
+pub(super) async fn verify_published_plan(account:&Account,raw:&str,commit:&str)->Result<usize,String>{
+    let (selected,plan)=approved_target(account,raw).await?;
+    let base=string(&plan,"base_sha")?;
+    let identity=identity(&selected.token).await?;
+    if identity["id"]!=selected.id||identity["login"]!=selected.login{return Err("github_account_changed".into());}
+    let (metadata,after)=immutable_tree(&selected,commit).await?;
+    let parents=metadata["parents"].as_array().ok_or("github_invalid_response")?;
+    if parents.len()!=1||parents[0]["sha"]!=base{return Err("github_publication_scope_mismatch".into());}
+    let (_,before)=immutable_tree(&selected,base).await?;
+    verify_tree_scope(&plan,&before,&after)?;
+    let files=plan["files"].as_array().ok_or("github_invalid_plan")?;
+    // The total approved file length and file count are bounded by the plan
+    // normalizer. Read exact bytes by commit SHA, not HEAD or the turn cache.
+    for file in files{
+        if file["delete"]!=true{
+            let path=string(file,"path")?;
+            if original_text(&selected,commit,path).await?!=string(file,"content")?{
+                return Err("github_publication_content_mismatch".into());
+            }
+        }
+    }
+    Ok(files.len())
+}
+
 pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
     let (selected,plan)=approved_target(account,raw).await?;
     let message=attributed_commit_message(&plan)?;
@@ -974,6 +1088,45 @@ mod tests{
         assert_eq!(github_rejection(422,br#"{"message":"Reference update failed","errors":[{"message":"workflow permission required"}]}"#),"github_workflow_permission");
         assert_eq!(github_rejection(403,br#"{"message":"denied"}"#),"github_permission_or_rate_limit");
         assert_eq!(github_rejection(422,b"invalid"),"github_conflict_or_validation");
+    }
+    #[test]fn verified_publication_scope_rejects_unplanned_change_and_modes(){
+        let blob=|path:&str,oid:char,mode:&str|json!({"path":path,"type":"blob","sha":oid.to_string().repeat(40),"mode":mode});
+        let before=vec![blob("a.js",'a',"100644"),blob("other.js",'b',"100644")];
+        let plan=json!({"files":[{"path":"a.js","content":"new","delete":false},{"path":"test.js","content":"test","delete":false}]});
+        let after=vec![blob("a.js",'c',"100644"),blob("other.js",'b',"100644"),blob("test.js",'d',"100644")];
+        assert!(verify_tree_scope(&plan,&before,&after).is_ok());
+        let mut extra=after.clone();extra[1]=blob("other.js",'e',"100644");
+        assert_eq!(verify_tree_scope(&plan,&before,&extra),Err("github_publication_scope_mismatch"));
+        let mut mode=after.clone();mode[0]=blob("a.js",'c',"100755");
+        assert_eq!(verify_tree_scope(&plan,&before,&mode),Err("github_publication_scope_mismatch"));
+        let deleted=vec![blob("other.js",'b',"100644")];
+        assert!(verify_tree_scope(&json!({"files":[{"path":"a.js","delete":true}]}),&before,&deleted).is_ok());
+    }
+    #[test]fn commit_message_respects_utf8_byte_bound_without_touching_files(){
+        let multibyte="Исправление ".repeat(35);
+        assert!(multibyte.chars().count()<=500&&multibyte.len()>500);
+        let bounded=bounded_commit_message(&json!(multibyte)).unwrap();
+        assert!(bounded.len()<=500);assert!(multibyte.starts_with(&bounded));
+        let short=bounded_commit_message(&json!(" Исправление\r\nПроверка ")).unwrap();
+        assert_eq!(short,"Исправление\nПроверка");
+        assert_eq!(bounded_commit_message(&json!("   ")),Err("github_invalid_commit_message"));
+        assert_eq!(bounded_commit_message(&json!("bad\tmessage")),Err("github_invalid_commit_message"));
+        assert_eq!(bounded_commit_message(&json!(42)),Err("github_invalid_commit_message"));
+        let plan=normalize_plan(&json!({"base_sha":"a".repeat(40),"message":bounded,"files":[{"path":"one.js","content":"new1"},{"path":"two.js","content":"new2"}]})).unwrap();
+        assert_eq!(plan["files"][0]["content"],"new1");assert_eq!(plan["files"][1]["content"],"new2");
+    }
+    #[test]fn staged_cache_checks_exact_local_projection_and_bound_scope(){
+        let account=Account::parse("gho_abcdefghijklmnopqrstuvwxyz123456".to_owned(),r#"{"login":"owner","id":123,"repository":"owner/repo","branch":"main"}"#).unwrap();
+        let mut plan=tag_plan(&account,json!({"base_sha":"a".repeat(40),"message":"one","ready":false,"files":[{"path":"a.js","content":"changed","delete":false},{"path":"b.js","content":"test","delete":false}]}));
+        let call=NativeToolCall{id:"1".into(),name:"github_staged".into(),arguments:r#"{"path":"a.js"}"#.into()};
+        let value=staged_projection(Some(&plan),&json!({"path":"a.js"})).unwrap();
+        assert_eq!(value["repository"],"owner/repo");assert_eq!(value["branch"],"main");
+        let raw=json!({"ok":true,"output":value}).to_string();
+        assert!(validate_staged_cached(&account,Some(&plan),&call,&raw).is_ok());
+        plan["files"][0]["content"]=json!("newer");
+        assert_eq!(validate_staged_cached(&account,Some(&plan),&call,&raw),Err("github_stage_changed"));
+        plan["repository"]=json!("owner/other");
+        assert_eq!(validate_staged_cached(&account,Some(&plan),&call,&raw),Err("github_scope_changed"));
     }
     #[test]fn staged_projection_reads_unpublished_files_and_paginates(){
         let plan=json!({"base_sha":"a".repeat(40),"ready":false,"files":(0..23).map(|i|json!({"path":format!("f{i}.js"),"content":"aé\n猫"})).collect::<Vec<_>>()});

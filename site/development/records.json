@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "android-github-published-readback-2026-12-24",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Восстановление staging и проверка публикации",
+        "en": "Staged recovery and publication verification"
+      },
+      "summary": {
+        "ru": "Core 910 / Android 198: локальная проверка staging, UTF-8 сообщение коммита, проверка полного состава и содержимого по SHA, долговечная квитанция без повторной записи. CI и физическая приёмка ожидаются. Произвольное возобновление агента после публикации остаётся открытым.",
+        "en": "Core 910 / Android 198: local staged revalidation, UTF-8 commit subject, immutable SHA scope/content readback, durable receipt without repeated mutation. CI and device acceptance pending. Arbitrary agent continuation after publication remains open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-195-196-github-recovery-2026-12-24.md"
+    },
+    {
       "id": "android-hive-provider-account-2026-12-24",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Hive model selection and verified provider account data"
       },
       "summary": {
-        "ru": "Android 197 (исходники): выбор подключённого провайдера/модели для расписания независимо от чата, подтверждённый баланс DeepSeek и квота ключа UnoRouter через официальные GET, кабинет Rout.my, скрытие пустых сроков LiteRouter, графическая кнопка Стоп. CI и физическая приёмка ожидаются.",
-        "en": "Android 197 (source): independent schedule provider/model selection, official DeepSeek balance and UnoRouter key quota GET, Rout.my dashboard, hide empty LiteRouter recovery rows, graphical Stop button. CI and device acceptance pending."
+        "ru": "Android 197 (опубликовано): выбор подключённого провайдера/модели для расписания независимо от чата, подтверждённый баланс DeepSeek и квота ключа UnoRouter через официальные GET, кабинет Rout.my, скрытие пустых сроков LiteRouter, графическая кнопка Стоп. CI зелёный, APK проверен; физическая приёмка ожидается.",
+        "en": "Android 197 (published): independent schedule provider/model selection, official DeepSeek balance and UnoRouter key quota GET, Rout.my dashboard, hide empty LiteRouter recovery rows, graphical Stop button. CI green, APK verified; device acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
