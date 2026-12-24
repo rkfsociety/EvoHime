@@ -10,8 +10,8 @@
         "en": "Core build and test acceleration"
       },
       "summary": {
-        "ru": "База Core 914: 12:09 workflow, 7:25 сборка релиза, 3:11 компиляция и 6:59 выполнение 1285 unit-тестов. При совпавшем кэше 17 внутренних библиотек пересобирались. План 203.4: локальный кэш неизменных зависимостей, один проверенный тестовый бинарник и две полные непересекающиеся группы. Замеры ускорения и завершение декомпозиции ожидаются.",
-        "en": "Core 914 baseline: 12:09 workflow, release build 7:25, unit compilation 3:11 and 1285 tests in 6:59. Despite a cache hit, 17 internal libraries rebuilt. Plan 203.4: cache unchanged local dependencies, one verified test binary and two exhaustive disjoint shards. Timing and final migration still pending."
+        "ru": "База Core 914: 12:09 workflow, 7:25 сборка релиза, 3:11 компиляция и 6:59 выполнение 1285 unit-тестов. При совпавшем кэше 17 внутренних библиотек пересобирались. План 203.4: локальный кэш неизменных зависимостей, один проверенный тестовый бинарник и две полные непересекающиеся группы. Замеры ускорения и завершение декомпозиции ожидаются. Холодный контроль: все 1285 тестов прошли (155+1130), время выполнения самого медленного сегмента 2:34 вместо 6:59. Оба кэша сохранены; общий холодный прогон 16:38. Замер на прогретом кэше ожидается.",
+        "en": "Core 914 baseline: 12:09 workflow, release build 7:25, unit compilation 3:11 and 1285 tests in 6:59. Despite a cache hit, 17 internal libraries rebuilt. Plan 203.4: cache unchanged local dependencies, one verified test binary and two exhaustive disjoint shards. Timing and final migration still pending. Cold validation: all 1285 tests passed (155+1130), slowest shard 2:34 versus 6:59. Both caches saved; entire cold workflow 16:38. Warm-cache measurement pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
     },

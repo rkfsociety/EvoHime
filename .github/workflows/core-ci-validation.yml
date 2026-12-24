@@ -3,6 +3,9 @@ name: Core CI validation
 # CI implementation changes must exercise the same workflow without changing
 # a product version or overwriting a published module. Production releases
 # remain selected and dispatched only by module-router.
+# Cold baseline: run 51592619049 verified 1285/1285 unit tests and
+# populated both workspace caches; this validation also measures a
+# source-identical warm-cache run before any dependency migration.
 on:
   push:
     branches: [main]

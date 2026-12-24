@@ -3849,3 +3849,17 @@ path and preserves it on the shard runner. The source fingerprint is included
 via rust-cache's supported env-vars input, so it actually affects the
 environment hash of the shared cache. No module was published by the failed
 validation; test parity and speed still require the corrected run.
+
+Corrected cold run [51592619049](https://github.com/rkfsociety/EvoHime/actions/runs/51592619049)
+on `79404efd887704b7666d5abba58a1475e2f6543b`: all jobs green, module
+publication skipped, compatibility manifest reused Core 914 and Computer
+Use 0.0.15. Cargo emitted the actual harness under its new build layout;
+one harness (1285 tests) built in 312s, upload 3s. Both shards verified the
+same SHA/run/inventory: heavy 155 passed in 108.40s (1130 filtered), rest
+1130 passed in 154.37s (155 filtered); zero failures/ignored/measured.
+Test execution critical path reduced from 417.48s to 154.37s (63.0%);
+cold release build 912s versus previous warm 445s, entire cold workflow 998s
+(16:38), so overall speedup is not established yet. Cache misses expected
+for new source key; unit cache saved 468239701 bytes and release cache saved
+537934788 bytes. The next validation is a same-source warm measurement,
+without changing module versions or modifying cache-key inputs.
