@@ -443,22 +443,18 @@ fn queen_state(total: usize, budget: &HiveBudget, observation: &HiveObservation)
         // proceed. Therefore the first usable moment is the latest reset among
         // every currently-exhausted window, not the earliest one.
         let next_slot = reset_moments.into_iter().max_by_key(|(at, _)| *at);
-        let reason = next_slot.map_or_else(
-            || {
-                // The cap is known even when the oldest dispatch is not: report
-                // the narrowest exhausted window instead of a vague status.
-                if budget.minute_exhausted {
-                    "provider_minute_cap_reached"
-                } else if budget.hour_exhausted {
-                    "provider_hour_cap_reached"
-                } else if budget.four_hour_exhausted {
-                    "provider_4h_cap_reached"
-                } else {
-                    "provider_day_cap_reached"
-                }
-            },
-            |(_, reason)| reason,
-        );
+        // The cap is known even when the oldest dispatch is not: report
+        // the narrowest exhausted window instead of a vague status.
+        let fallback_reason = if budget.minute_exhausted {
+            "provider_minute_cap_reached"
+        } else if budget.hour_exhausted {
+            "provider_hour_cap_reached"
+        } else if budget.four_hour_exhausted {
+            "provider_4h_cap_reached"
+        } else {
+            "provider_day_cap_reached"
+        };
+        let reason = next_slot.map_or(fallback_reason, |(_, reason)| reason);
         return HiveQueenState {
             status: HIVE_QUEEN_BUDGET_EXHAUSTED.into(),
             name: DEFAULT_QUEEN_NAME.into(),

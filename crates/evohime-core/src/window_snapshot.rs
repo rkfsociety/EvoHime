@@ -9,20 +9,45 @@ pub(crate) fn requested_operation(prompt: &str, tool: &str, input: &Value) -> bo
     let text = prompt.to_lowercase();
     let has = |markers: &[&str]| markers.iter().any(|m| text.contains(m));
     let hover_requested = has(&[
-        "наведи", "навести курсор", "навести мышь",
-        "наводи курсор", "перемести курсор", "передвинь курсор",
-        "наведение курсора", "hover ", "move the pointer",
-        "move the cursor", "move cursor",
+        "наведи",
+        "навести курсор",
+        "навести мышь",
+        "наводи курсор",
+        "перемести курсор",
+        "передвинь курсор",
+        "наведение курсора",
+        "hover ",
+        "move the pointer",
+        "move the cursor",
+        "move cursor",
     ]);
     let hover_only = has(&[
-        "без клик", "без нажатий", "без щелчков", "не кликай",
-        "не нажимай ничего", "не нажимай кнопки мыши",
-        "without click", "no clicks", "do not click", "don't click",
+        "без клик",
+        "без нажатий",
+        "без щелчков",
+        "не кликай",
+        "не нажимай ничего",
+        "не нажимай кнопки мыши",
+        "without click",
+        "no clicks",
+        "do not click",
+        "don't click",
     ]);
     let other_actions_requested = has(&[
-        "кликни", "нажми", "введи", "напечатай", "нарисуй",
-        "управляй", "переключи", "размести", "поставь окно",
-        "click ", "type ", "draw ", "control ", "switch to ",
+        "кликни",
+        "нажми",
+        "введи",
+        "напечатай",
+        "нарисуй",
+        "управляй",
+        "переключи",
+        "размести",
+        "поставь окно",
+        "click ",
+        "type ",
+        "draw ",
+        "control ",
+        "switch to ",
     ]);
     let interactive = has(&[
         "управлени",
@@ -1210,16 +1235,24 @@ mod tests {
         ] {
             let input = |op| json!({"app":"mspaint","operation":op});
             for op in ["hover", "activate"] {
-                assert!(requested_operation(prompt,"app_control",&input(op)));
+                assert!(requested_operation(prompt, "app_control", &input(op)));
             }
             for op in ["click", "drag", "enter", "type", "left", "right"] {
-                assert!(!requested_operation(prompt,"app_control",&input(op)));
+                assert!(!requested_operation(prompt, "app_control", &input(op)));
             }
-            assert!(requested_operation(prompt,"app_inspect",&input("hover")));
-            assert!(requested_operation(prompt,"app_snapshot",&input("hover")));
-            assert!(!requested_operation(prompt,"app_control",&json!({"app":"Notepad","operation":"hover"})));
+            assert!(requested_operation(prompt, "app_inspect", &input("hover")));
+            assert!(requested_operation(prompt, "app_snapshot", &input("hover")));
+            assert!(!requested_operation(
+                prompt,
+                "app_control",
+                &json!({"app":"Notepad","operation":"hover"})
+            ));
         }
-        assert!(!requested_operation("Только наблюдай, не управляй Paint", "app_control", &json!({"app":"mspaint","operation":"hover"})));
+        assert!(!requested_operation(
+            "Только наблюдай, не управляй Paint",
+            "app_control",
+            &json!({"app":"mspaint","operation":"hover"})
+        ));
     }
 
     #[test]

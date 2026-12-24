@@ -1018,7 +1018,10 @@ mod tests {
 
     #[test]
     fn explicit_hover_discovers_existing_desktop_tools() {
-        for prompt in ["Наведи курсор в Paint на кнопку", "Hover over the Paint icon"] {
+        for prompt in [
+            "Наведи курсор в Paint на кнопку",
+            "Hover over the Paint icon",
+        ] {
             let loadout = desktop_tools(prompt);
             assert!(loadout.contains(&"app_control"));
             assert!(loadout.contains(&"local_observation"));
