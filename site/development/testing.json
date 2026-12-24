@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-compact-view-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0506",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Стенд 900×720: компактная лента, 16 агентов, короткие подписи с полным именем по выбору, 240 модулей 14% (ранее 10%). На 2011×1261 полные карточки. CI ожидается.",
+        "en": "900×720 studio: compact ribbon, 16 agents, short labels with selected full name, 240 modules at 14% vs 10%. Full cards at 2011×1261. CI pending."
+      }
+    },
+    {
       "id": "android-hive-job-scheduler-crash-2026-12-25",
       "date": "2026-12-25",
       "platform": "Android",

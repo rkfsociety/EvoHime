@@ -73,3 +73,11 @@ UI 504 isolated studio: 16 synthetic agents, shared elliptical transit lane, sho
 UI 504 CI (51677166357): первый Vitest shard упал из-за отсутствующего импорта `ellipticRelayPaths` в новом тесте, второй отменён; APK/ZIP этой версии не опубликован. UI 505 исправляет импорт и добавляет радиальное размещение подписей с постоянным резервом места, не зависящим от статуса агента. Проверены 16 агентов и 240 модулей на стенде при разрешении 2011×1261; визуально освобождён центр, подписи расположены ближе к внешним участкам и не обрезаны в наблюдавшихся кадрах. Регрессии и CI ожидаются.
 
 UI 504's Vitest shard failed because the new test lacked the `ellipticRelayPaths` import; the other shard was cancelled and no UI ZIP was published. UI 505 fixes the test import and adds radial labels with clearance independent of agent activity. The 16-agent and 240-module presets were visually reviewed at 2011×1261. Further CI and installed UI acceptance pending.
+
+### Адаптация компактного окна — UI 506
+
+UI 505 (`be2929dc4589465f5e3184df45ca1dba17b87c7b`) опубликован после семи успешных CI, ZIP SHA-256 `38d52ad4ff4f6c56761c52f8d847fa6c0d7e6378d5221be8accc6525a75e696d`. Проверен совместимый манифест с указанным исходным коммитом.
+
+Стенд 900×720: уменьшена высота карточек (48 px при пяти агентах, на широком экране 71 px с деталями), холст вырос примерно до 372 px вместо 290 px. 240 модулей: масштаб 14% вместо 10%; при 16 агентах используются короткие метки на малом масштабе, при выборе показываются полное имя, маршрут и файл. Широкое окно 2011×1261 проверено отдельно: полные карточки и подписи сохранены. Именованный контейнер устранил ошибку применения компактных правил из-за вложенных контейнеров карточек. Синтетический стенд, не установленный runtime. CI 506 ожидается.
+
+UI 506 isolated studio: 900×720 compact ribbon and short agent labels with full selected details. Large 240-module preset zoom 14% vs 10%; wider 2011×1261 retains full cards. Named workspace container prevents nested card queries from applying narrow styles incorrectly. CI pending.

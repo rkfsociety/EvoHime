@@ -905,6 +905,17 @@ function drawPulseDot(
   ctx.fill()
 }
 
+/** Compact agent names keep the map legible; focus always reveals the full name. */
+export function overviewAgentLabel(name: string, compact: boolean, focused: boolean): string {
+  if (!compact || focused) return name
+  const numbered = name.match(/^(.*?)\s*[\u00b7#]\s*(\d+)$/u)
+  const base = (numbered?.[1] ?? name).trim()
+  const initials = base.split(/\s+/u).filter(Boolean).slice(0, 2)
+    .map(word => Array.from(word)[0]?.toUpperCase() ?? '').join('')
+  if (!initials) return name
+  return numbered ? `${initials} \u00b7 ${numbered[2]}` : initials
+}
+
 function screenFont(sizePx: number, worldScale: number, weight: 400 | 600 = 400): string {
   const scale = Math.max(0.05, worldScale)
   return `${weight} ${sizePx / scale}px "Segoe UI", sans-serif`
@@ -960,7 +971,10 @@ function drawOverviewLabels(
   for (const city of cities) {
     const center = point(city.centerX, city.centerY)
     const radius = city.queenRadius * camera.zoom
-    const queenLabel = cities.length > 1 ? `Королева · ${city.city.projectName}` : 'ЕВА · УПРАВЛЕНИЕ'
+    const compactQueen = camera.zoom < 0.5 && (width < 1000 || height < 450)
+    const queenLabel = cities.length > 1
+      ? compactQueen ? city.city.projectName : `Королева · ${city.city.projectName}`
+      : compactQueen ? translate('Ева') : 'ЕВА · УПРАВЛЕНИЕ'
     reserveNode(center.x, center.y, radius)
     reserveText(city.city.hasQueenCitadel ? queenLabel : city.city.projectName, center.x, center.y - radius * 1.24 - 10, 13, 600)
     for (const cluster of city.clusters) {
@@ -983,9 +997,11 @@ function drawOverviewLabels(
   ctx.textBaseline = 'middle'
   const widths = maxTextWidth > 160 ? [maxTextWidth, 160] : [maxTextWidth]
   const measure = (text: string): number => ctx.measureText(text).width
+  const compact = agents.length >= 9 && camera.zoom < 0.5 && (width < 1000 || height < 450)
   const labels = agents.sort((a, b) => b.priority - a.priority).flatMap((anchor) => {
+    const name = overviewAgentLabel(anchor.agent.name, compact, anchor.priority > 0)
     for (const width of widths) {
-      const lines = wrapPulseLabel(anchor.agent.name, width, measure)
+      const lines = wrapPulseLabel(name, width, measure)
       if (lines.length === 0) return []
       const size = { width: Math.max(...lines.map(measure)) + 16, height: lines.length * lineHeight + 6 }
       const box = placePulseLabel(anchor, size, viewport, occupied, anchor.outward)
@@ -2026,8 +2042,10 @@ export function HivePulseScene({
           ctx.font = screenFont(13, cam.zoom, 600)
           ctx.textAlign = 'center'
           ctx.fillStyle = palette.text
-          const label =
-            allCities.length > 1 ? `Королева · ${cityLayout.city.projectName}` : 'ЕВА · УПРАВЛЕНИЕ'
+          const compactQueen = overview && cam.zoom < 0.5 && (width < 1000 || height < 450)
+          const label = allCities.length > 1
+            ? compactQueen ? cityLayout.city.projectName : `Королева · ${cityLayout.city.projectName}`
+            : compactQueen ? translate('Ева') : 'ЕВА · УПРАВЛЕНИЕ'
           ctx.fillText(label, q.x, q.y - cityLayout.queenRadius * 1.24 - 10 / cam.zoom)
         } else {
           ctx.beginPath()

@@ -18,7 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { limitPulseCameraToPaths, pulsePathPresentation } from '../src/renderer/src/components/hive/HivePulseScene'
+import { limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
@@ -776,5 +776,16 @@ describe('radial overview labels', () => {
       fallback.x >= occupied[0]!.x + occupied[0]!.width ||
       fallback.y + fallback.height <= occupied[0]!.y ||
       fallback.y >= occupied[0]!.y + occupied[0]!.height).toBe(true)
+  })
+})
+
+describe('compact overview agent labels', () => {
+  it('uses initials and the authentic suffix only in dense compact mode', () => {
+    expect(overviewAgentLabel('Индексатор · 1', true, false)).toBe('И · 1')
+    expect(overviewAgentLabel('Исследователь SQLite · 6', true, false)).toBe('ИS · 6')
+    expect(overviewAgentLabel('Release Coordinator #12', true, false)).toBe('RC · 12')
+    expect(overviewAgentLabel('Release Coordinator', true, false)).toBe('RC')
+    expect(overviewAgentLabel('Индексатор · 1', true, true)).toBe('Индексатор · 1')
+    expect(overviewAgentLabel('Индексатор · 1', false, false)).toBe('Индексатор · 1')
   })
 })

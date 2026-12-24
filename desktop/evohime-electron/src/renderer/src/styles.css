@@ -12291,25 +12291,64 @@ body {
   background: var(--hive-hud-bg-strong);
 }
 
-@container (max-width: 980px) {
+/* Agent list items are themselves query containers. Scope the dashboard breakpoint
+   to the workspace rather than the individual card width. */
+.main__scroll:has(.hive-stage--dashboard) { container-name: hive-dashboard; }
+
+@container hive-dashboard (max-width: 980px) {
   .hive-stage--dashboard {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: max-content max-content max-content max-content minmax(380px, 1fr) minmax(350px, max-content) max-content;
+    grid-template-rows: max-content max-content max-content max-content minmax(clamp(390px, 64vh, 560px), 1fr) minmax(350px, max-content) max-content;
     grid-template-areas: "toolbar" "alerts" "notices" "agents" "map" "work" "provider";
     overflow-y: auto;
   }
 
-  .hive-stage--dashboard .hive-hud-agents { min-height: max-content; }
+  /* Keep the map central in a narrow desktop window; every agent remains selectable. */
+  .hive-stage--dashboard .hive-hud-agents {
+    min-height: max-content;
+    padding: 6px 8px 5px;
+    gap: 5px;
+    margin-bottom: 8px;
+  }
 
-  .hive-stage--dashboard .hive-hud-agents .hive-agent-list { flex: 0 0 auto; }
+  .hive-stage--dashboard .hive-hud-agents h3 { font-size: 12px; }
+
+  .hive-stage--dashboard .hive-hud-agents .hive-agent-list {
+    flex: 0 0 auto;
+    grid-auto-columns: clamp(168px, 25vw, 198px);
+    gap: 5px;
+    padding-bottom: 2px;
+  }
+
+  .hive-stage--dashboard .hive-agent-button {
+    min-height: 48px;
+    gap: 6px;
+    padding: 5px 7px;
+  }
+
+  .hive-stage--dashboard .hive-agent-button__avatar {
+    flex-basis: 26px;
+    width: 26px;
+    height: 26px;
+    font-size: 10px;
+    border-radius: 7px;
+  }
+
+  .hive-stage--dashboard .hive-agent-button__label { gap: 1px; }
+  .hive-stage--dashboard .hive-agent-button__label strong { font-size: 12px; line-height: 14px; }
+  .hive-stage--dashboard .hive-agent-button__label small { font-size: 10px; line-height: 13px; }
+  .hive-stage--dashboard .hive-agent-button__label:has(.hive-agent-dispatch) small:not(.hive-agent-dispatch) { display: none; }
 
   .hive-work-panel {
     margin-top: 10px;
     max-height: min(460px, 75vh);
   }
 
+  .hive-toolbar { gap: 5px 8px; padding: 6px 8px; }
+  .hive-toolbar__status { gap: 5px 7px; font-size: 11px; }
+  .hive-toolbar .hive-toolbar__autonomy { padding: 3px 6px; gap: 6px; font-size: 11px; }
   .hive-toolbar .hive-console__controls {
-    margin-left: 0;
+    margin-left: auto;
     justify-content: flex-start;
   }
 
