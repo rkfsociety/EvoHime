@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-constellation-studio-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Визуальный стенд на исходниках: проверены 5/16 агентов и 240 модулей, 2011×1261, 1282×1392, 900×720. Имена закреплены у узлов; исправлена обрезка полосы агентов. Синтетические данные, не измерение API/FPS и не живой тест установленного модуля; CI ожидается.",
+        "en": "Source visual studio: reviewed 5/16 agents and 240 modules at 2011×1261, 1282×1392 and 900×720. Names stay at home nodes; agent ribbon clipping fixed. Synthetic data, not API/FPS measurement or installed-runtime acceptance; CI pending."
+      }
+    },
+    {
       "id": "windows920-hive-rpm-replay-2026-12-24",
       "date": "2026-12-24",
       "platform": "Windows",

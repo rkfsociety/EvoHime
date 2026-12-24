@@ -136,6 +136,7 @@ describe('responsive shell layout contract', () => {
     expect(overview).toContain('"map work"')
     expect(overview).toContain('grid-auto-flow: column;')
     expect(overview).toContain('overflow-x: auto;')
+    expect(overview).toContain('@container (max-width: 980px)')
     expect(overview).toContain('"toolbar" "alerts" "notices" "agents" "map" "work" "provider"')
     expect(overview).toContain('grid-template-rows: auto minmax(0, 1fr);')
     const mapTheme = workspaceTheme.match(/\.hive-stage--dashboard \.hive-stage__departments \{([^}]*)\}/)?.[1]

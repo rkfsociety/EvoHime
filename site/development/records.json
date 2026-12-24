@@ -10,8 +10,8 @@
         "en": "Hive map and active agents"
       },
       "summary": {
-        "ru": "Карта занимает основной экран, агенты в горизонтальной полосе, справа журнал. Легенда использует реальные цвета пульсов, индикатор минутного окна показывает только известные данные. CI и визуальная проверка новой сборки ожидаются; предыдущая диагностика RPM подтверждена живым логом.",
-        "en": "Map-first layout, horizontally arranged active agents, right-hand activity. Legend shares actual pulse colors; request meter displays only known observations. CI and visual acceptance pending; prior RPM diagnosis verified in live logs."
+        "ru": "UI 499 опубликован. На стенде новая карта: золотое ядро, стабильная орбита агентов, цветные соты модулей и отдельные импульсы. Проверены 16 агентов, 240 модулей, узкие окна; CI новой версии и живой повтор ожидаются.",
+        "en": "UI 499 was published. Source studio redesign: gold core, stable agent orbit, colored module honeycombs and separate pulses. Reviewed 16 agents, 240 modules and narrow windows; new-version CI and live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

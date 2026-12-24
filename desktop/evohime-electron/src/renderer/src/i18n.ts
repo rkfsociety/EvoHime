@@ -2031,6 +2031,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Результаты за период': 'Period results',
   'Начато': 'Started',
   'Завершено': 'Completed',
+  'мод.': 'mod.',
+  'файлов': 'files',
   'Карта проекта': 'Project map',
   'Цвета пульсов': 'Pulse colors',
   'Чтение': 'Read',

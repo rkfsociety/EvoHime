@@ -1465,7 +1465,7 @@ function hiveActivityEventIcon(eventType: string, level: HiveLogLevel): UiIconNa
 }
 
 function hiveAgentMonogram(actor: string): string {
-  const initials = actor.trim().split(/\s+/).filter(Boolean).slice(0, 2)
+  const initials = actor.trim().split(/\s+/).filter((part) => /[\p{L}\p{N}]/u.test(part)).filter((part) => !/^\d+$/.test(part)).slice(0, 2)
     .map((part) => Array.from(part)[0] ?? '')
     .join('')
   return initials.toLocaleUpperCase('ru-RU') || 'Е'
@@ -4799,10 +4799,10 @@ export function HiveDashboard({
                       </span>
                       <span className="hive-agent-button__label">
                         <strong title={agentName}>{agentName}</strong>
-                        {dispatch ? <small className="hive-agent-dispatch">{dispatchLabel(dispatch)}</small> : null}
+                        {dispatch ? <small className="hive-agent-dispatch" title={dispatchLabel(dispatch)}>{dispatchLabel(dispatch)}</small> : null}
                         {dispatch?.filePath ? <small className="hive-agent-path" title={dispatch.filePath}>{dispatch.filePath}</small> : null}
                         {agent.currentAction && !(dispatch && ['read', 'write', 'task', 'report'].includes(agent.currentAction))
-                          ? <small>{hiveAgentActionLabel(agent.currentAction)}</small> : null}
+                          ? <small title={hiveAgentActionLabel(agent.currentAction)}>{hiveAgentActionLabel(agent.currentAction)}</small> : null}
                       </span>
                       {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) ? (
                         <span className="hive-agent__eq" aria-hidden="true"><i /><i /><i /><i /></span>
@@ -5011,7 +5011,7 @@ export function HiveDashboard({
               ) : observationStatus === 'observing' || observationStatus === 'active' ? (
                 <div>
                   <dt>{translate('Проверка')}</dt>
-                  <dd>{translate('Наблюдение активно')}</dd>
+                  <dd className="hive-work-panel__metric-status">{translate('Наблюдение активно')}</dd>
                 </div>
               ) : null}
             </dl>

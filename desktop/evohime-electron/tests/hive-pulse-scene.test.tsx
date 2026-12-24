@@ -150,7 +150,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     for (const agent of primary.agents) expect(agent.y).toBeCloseTo(primary.centerY)
   })
 
-  it('lays out real city districts as stable square blocks around the Queen', () => {
+  it('lays out compact real district cards and fixed agent homes around the Queen', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline', paused: false, primaryProjectConfigured: true,
       projectCount: 1, agentCount: 5, remodelSeed: 0
@@ -161,11 +161,18 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(primary.clusters.length).toBeGreaterThan(0)
     expect(primary.clusters.map(({ id, x, y }) => ({ id, x, y })))
       .toEqual(withoutDispatches.clusters.map(({ id, x, y }) => ({ id, x, y })))
+    expect(primary.agents.map(({ id, x, y }) => ({ id, x, y })))
+      .toEqual(withoutDispatches.agents.map(({ id, x, y }) => ({ id, x, y })))
     for (const [index, district] of primary.clusters.entries()) {
       expect(district.moduleRotation).toBe(0)
+      expect(district.modulePattern).toBe('honeycomb')
       const half = district.radius / Math.SQRT2
-      expect(Math.abs(district.x - primary.centerX)).toBeGreaterThan(half)
-      expect(Math.abs(district.y - primary.centerY)).toBeGreaterThan(half)
+      const centerDistance = Math.hypot(district.x - primary.centerX, district.y - primary.centerY)
+      expect(centerDistance).toBeGreaterThan(district.radius + primary.queenRadius)
+      for (const agent of primary.agents) {
+        expect(Math.hypot(district.x - agent.x, district.y - agent.y)).toBeGreaterThan(district.radius + 20)
+      }
+      if (district.modules.length === 1) expect(half).toBe(32)
       district.modules.forEach((_, moduleIndex) => {
         const offset = clusterModuleOffset(district, moduleIndex)
         expect(Math.max(Math.abs(offset.x), Math.abs(offset.y)) + PULSE_MODULE_RADIUS).toBeLessThan(half)
@@ -175,6 +182,57 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
         expect(Math.max(Math.abs(district.x - other.x), Math.abs(district.y - other.y))).toBeGreaterThan(separation)
       }
     }
+  })
+
+  it('separates all real district cards for the large constellation', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 16, remodelSeed: 0, scenario: 'large'
+    })
+    const { primary } = buildPulseLayout(world, false, true, true)
+    expect(primary.clusters.flatMap((cluster) => cluster.modules)).toHaveLength(240)
+    for (const [index, district] of primary.clusters.entries()) {
+      for (const other of primary.clusters.slice(index + 1)) {
+        const separation = district.radius + other.radius
+        expect(Math.hypot(district.x - other.x, district.y - other.y)).toBeGreaterThan(separation)
+      }
+    }
+  })
+
+  it('packs individual modules in an axial honeycomb without overlap', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 5, remodelSeed: 0, scenario: 'large'
+    })
+    const { primary } = buildPulseLayout(world, false, true, true)
+    for (const district of primary.clusters) {
+      expect(district.modulePattern).toBe('honeycomb')
+      const offsets = district.modules.map((_, index) => clusterModuleOffset(district, index))
+      expect(offsets[0]).toEqual({ x: 0, y: 0 })
+      for (const [index, node] of offsets.entries()) {
+        for (const other of offsets.slice(index + 1)) {
+          expect(Math.hypot(node.x - other.x, node.y - other.y)).toBeGreaterThan(PULSE_MODULE_RADIUS * 2)
+        }
+      }
+    }
+  })
+
+  it('adapts the fixed constellation to wide and tall viewports without shrinking node separation', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 16, remodelSeed: 0
+    })
+    const normal = buildPulseLayout(world, false, true, true, 1).primary
+    const wide = buildPulseLayout(world, false, true, true, 2).primary
+    const tall = buildPulseLayout(world, false, true, true, 0.5).primary
+    for (const [i, node] of normal.clusters.entries()) {
+      expect(wide.clusters[i]!.radius).toBe(node.radius)
+      expect(tall.clusters[i]!.radius).toBe(node.radius)
+      expect(Math.abs(wide.clusters[i]!.x)).toBeGreaterThanOrEqual(Math.abs(node.x))
+      expect(Math.abs(tall.clusters[i]!.y)).toBeGreaterThanOrEqual(Math.abs(node.y))
+    }
+    const withoutDispatches = buildPulseLayout({ ...world, activeDispatches: [] }, false, true, true, 2).primary
+    expect(wide.agents.map(({ id, x, y }) => ({ id, x, y }))).toEqual(withoutDispatches.agents.map(({ id, x, y }) => ({ id, x, y })))
   })
 
   it('wraps full names without ellipses, even when a word is wider than one line', () => {

@@ -83,6 +83,8 @@ export interface PulseClusterNode {
   accessAgentIds: readonly string[]
   /** Поворот сетки модулей к агентам с активными файловыми запросами. */
   moduleRotation: number
+  /** Geometry of the real module cells; the same coordinates are used for routing and hit tests. */
+  readonly modulePattern?: 'honeycomb'
 }
 
 export interface PulseCityLayout {
@@ -127,16 +129,43 @@ export function clusterModuleOffset(
     readonly modules: readonly unknown[]
     readonly radius: number
     readonly moduleRotation?: number
+    readonly modulePattern?: 'honeycomb'
   },
   moduleIndex: number
 ): { x: number; y: number } {
   const moduleCount = Math.max(1, cluster.modules.length)
-  const { x, y } = moduleGridPosition(moduleCount, moduleIndex)
+  const { x, y } = cluster.modulePattern === 'honeycomb'
+    ? honeycombModulePosition(moduleIndex)
+    : moduleGridPosition(moduleCount, moduleIndex)
   const angle = cluster.moduleRotation ?? DEFAULT_MODULE_ROTATION
   return {
     x: x * Math.cos(angle) - y * Math.sin(angle),
     y: x * Math.sin(angle) + y * Math.cos(angle)
   }
+}
+
+/** Deterministic axial spiral; existing module indices never move when a dispatch changes. */
+function honeycombModulePosition(moduleIndex: number): { x: number; y: number } {
+  if (moduleIndex <= 0) return { x: 0, y: 0 }
+  let ring = 1
+  let offset = moduleIndex - 1
+  while (offset >= ring * 6) {
+    offset -= ring * 6
+    ring += 1
+  }
+  const directions = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const
+  let q = -ring
+  let r = ring
+  const side = Math.floor(offset / ring)
+  for (let i = 0; i < side; i += 1) {
+    q += directions[i]![0] * ring
+    r += directions[i]![1] * ring
+  }
+  const step = offset % ring
+  q += directions[side]![0] * step
+  r += directions[side]![1] * step
+  const spacing = 32
+  return { x: spacing * (q + r / 2), y: spacing * Math.sqrt(3) / 2 * r }
 }
 
 function moduleGridPosition(moduleCount: number, moduleIndex: number): { x: number; y: number } {
@@ -290,7 +319,8 @@ export function buildPrimaryPulseLayout(
   world: HoneycombWorldState,
   activeAgentsOnly = false,
   spreadAgents = false,
-  cityBlocks = false
+  cityBlocks = false,
+  viewportAspect = 1
 ): PulseCityLayout {
   const flatAgents = city.sectors.flatMap((sector) =>
     sector.agents.filter((agent) => !activeAgentsOnly || agent.busy).map((agent) => ({ agent, sectorLabel: sector.label }))
@@ -374,47 +404,65 @@ export function buildPrimaryPulseLayout(
   })
 
   if (cityBlocks) {
-    // Stable district order is independent of task/dispatch order. Grow the
-    // central street plaza with the number of agent homes, never overlap blocks.
+    // Stable constellation: the same agent homes and project districts survive
+    // file dispatch changes. Card area is determined by the actual module grid,
+    // not by a file count that can create a huge empty rectangle.
+    const stableAgents = [...agents].sort((a, b) =>
+      (naturalOrder.get(a.id) ?? 0) - (naturalOrder.get(b.id) ?? 0))
+    const homeRadius = Math.max(104, stableAgents.length * 10)
+    // Stretch only the long dimension; distances never shrink and modules
+    // retain their actual square cell size. No dispatch can change the aspect.
+    const aspect = Number.isFinite(viewportAspect) ? Math.max(0.45, Math.min(2.4, viewportAspect)) : 1
+    const stretchX = Math.max(1, Math.sqrt(aspect))
+    const stretchY = Math.max(1, Math.sqrt(1 / aspect))
+    const homeStep = 2 * Math.PI / Math.max(1, stableAgents.length)
+    const homeStart = stableAgents.length === 2 ? 0 : -Math.PI / 2
+    const homes = stableAgents.map((agent, index) => {
+      const slot = homeStart + index * homeStep
+      const x = Math.cos(slot) * homeRadius * stretchX
+      const y = Math.sin(slot) * homeRadius * stretchY
+      return { ...agent, angle: Math.atan2(y, x), x, y }
+    })
     const sortedGroups = [...groups].sort((a, b) => a.id.localeCompare(b.id))
     const blockRadius = (group: ClusterGroup): number => {
-      const count = Math.max(1, group.modules.length)
-      const columns = Math.ceil(Math.sqrt(count))
-      const halfGrid = (columns - 1) * (PULSE_MODULE_RADIUS * 2 + MODULE_GRID_GAP) / 2 + 25
-      const files = group.modules.reduce((sum, module) => sum + module.fileCount, 0)
-      return Math.SQRT2 * Math.max(halfGrid, 48 + Math.min(95, Math.sqrt(Math.max(0, files)) * 1.5))
+      let halfGrid = 32
+      for (let index = 0; index < group.modules.length; index += 1) {
+        const { x, y } = honeycombModulePosition(index)
+        halfGrid = Math.max(halfGrid, Math.max(Math.abs(x), Math.abs(y)) + PULSE_MODULE_RADIUS + 14)
+      }
+      return Math.SQRT2 * halfGrid
     }
-    const halfPlaza = Math.max(100, agents.length * 9)
-    const homes = agents.map((agent) => {
-      const dx = Math.cos(agent.angle)
-      const dy = Math.sin(agent.angle)
-      const distance = halfPlaza / Math.max(Math.abs(dx), Math.abs(dy), 0.001)
-      return { ...agent, x: dx * distance, y: dy * distance }
-    })
-    const largestHalf = Math.max(48, ...sortedGroups.map((group) => blockRadius(group) / Math.SQRT2))
-    const pitch = largestHalf * 2 + 34
-    const base = halfPlaza + largestHalf + 48
-    const slots: { x: number; y: number }[] = []
-    // Four first blocks surround the Queen; additional blocks grow outward.
-    for (let layer = 0; slots.length < sortedGroups.length; layer += 1) {
-      for (let row = 0; row <= layer; row += 1) {
-        for (let col = 0; col <= layer; col += 1) {
-          if (Math.max(row, col) !== layer) continue
-          for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
-            slots.push({ x: sx * (base + col * pitch), y: sy * (base + row * pitch) })
-          }
+    const cityClusters: PulseClusterNode[] = []
+    let previousOuter = homeRadius + 36
+    let offset = 0
+    let layer = 0
+    while (offset < sortedGroups.length) {
+      // Bounded ring sizes keep large workspaces legible without one enormous
+      // circumference. The radius is derived from every pair of actual bounds.
+      const chunk = sortedGroups.slice(offset, offset + Math.min(16, 8 + layer * 4))
+      const radii = chunk.map(blockRadius)
+      const maxRadius = Math.max(...radii, 32)
+      const step = Math.PI * 2 / chunk.length
+      let ringRadius = previousOuter + maxRadius + 30
+      for (let a = 0; a < radii.length; a += 1) {
+        for (let b = a + 1; b < radii.length; b += 1) {
+          const chord = 2 * Math.sin((b - a) * step / 2)
+          if (chord > 0) ringRadius = Math.max(ringRadius, (radii[a]! + radii[b]! + 32) / chord)
         }
       }
+      chunk.forEach((group, index) => {
+        const angle = -Math.PI / 2 + (index + (layer % 2) * 0.5) * step
+        const x = Math.cos(angle) * ringRadius * stretchX
+        const y = Math.sin(angle) * ringRadius * stretchY
+        cityClusters.push({
+          ...toClusterNode(group, Math.atan2(y, x), Math.hypot(x, y), agentsByGroup.get(group.id) ?? [], 0),
+          x, y, radius: radii[index]!, modulePattern: 'honeycomb'
+        })
+      })
+      previousOuter = ringRadius + maxRadius
+      offset += chunk.length
+      layer += 1
     }
-    const cityClusters = sortedGroups.map((group, index): PulseClusterNode => {
-      const slot = slots[index]!
-      const angle = Math.atan2(slot.y, slot.x)
-      const orbitRadius = Math.hypot(slot.x, slot.y)
-      return {
-        ...toClusterNode(group, angle, orbitRadius, agentsByGroup.get(group.id) ?? [], 0),
-        x: slot.x, y: slot.y, radius: blockRadius(group)
-      }
-    })
     return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS, cityBlocks: true, agents: homes, clusters: cityClusters }
   }
 
@@ -595,7 +643,13 @@ function shiftCityLayout(
  * Полная раскладка сцены: каждый проект — независимая песочница
  * со своей Королевой, агентами и кластерами, без связей между проектами.
  */
-export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = false, spreadAgents = false, cityBlocks = false): PulseLayout {
+export function buildPulseLayout(
+  world: HoneycombWorldState,
+  activeAgentsOnly = false,
+  spreadAgents = false,
+  cityBlocks = false,
+  viewportAspect = 1
+): PulseLayout {
   if (world.cities.length === 0) {
     return {
       primary: {
@@ -628,7 +682,7 @@ export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = 
     return 0
   })
 
-  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents, cityBlocks))
+  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents, cityBlocks, viewportAspect))
   if (localLayouts.length === 1) {
     return {
       primary: localLayouts[0]!,

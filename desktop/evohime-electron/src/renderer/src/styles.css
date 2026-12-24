@@ -93,24 +93,24 @@
 }
 
 :root {
-  --hive-map-background: #1c1926;
-  --hive-map-edge: #15131e;
-  --hive-map-grid: #302b3e;
+  --hive-map-background: #101522;
+  --hive-map-edge: #090d17;
+  --hive-map-grid: #28364a;
   --hive-map-city: #272233;
   --hive-map-street: #1d1928;
-  --hive-map-line: #50475f;
+  --hive-map-line: #43546f;
   --hive-map-cluster: #302a3d;
-  --hive-map-roof: #3b334a;
+  --hive-map-roof: #202b3e;
   --hive-map-detail: #574b68;
-  --hive-map-label: #211c2c;
+  --hive-map-label: #111827;
   --hive-map-text: #e8e8ef;
   --hive-map-muted: #aaa3bb;
-  --hive-map-working: #e0b341;
+  --hive-map-working: #ffc35c;
   --hive-map-roof-inner: #332c42;
-  --hive-map-queen-outer: #30283e;
-  --hive-map-queen-mid: #3b3150;
+  --hive-map-queen-outer: #2e2832;
+  --hive-map-queen-mid: #493932;
   --hive-map-queen-inner: #493b61;
-  --hive-map-queen-core: #5b4978;
+  --hive-map-queen-core: #3e2e25;
 }
 
 :root[data-theme='light'] {
@@ -11794,7 +11794,7 @@ body {
 
 .hive-stage--dashboard .hive-hud-agents .hive-agent-list {
   grid-auto-flow: column;
-  grid-auto-columns: clamp(190px, 24vw, 246px);
+  grid-auto-columns: clamp(190px, 19vw, 212px);
   align-items: stretch;
   overflow-x: auto;
   overflow-y: hidden;
@@ -11805,7 +11805,16 @@ body {
 
 .hive-stage--dashboard .hive-hud-agents .hive-agent-list::-webkit-scrollbar {
   display: block;
-  height: 5px;
+  height: 4px;
+}
+
+.hive-stage--dashboard .hive-hud-agents .hive-agent-list {
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.hive-stage--dashboard .hive-hud-agents .hive-agent-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--border-strong);
 }
 
 .hive-stage--dashboard .hive-agent-list li {
@@ -11899,6 +11908,10 @@ body {
 .hive-agent-button__label small {
   color: var(--fg-muted);
   font-size: 11px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hive-stage--dashboard .hive-agent__eq i {
@@ -11973,15 +11986,50 @@ body {
 }
 
 .hive-stage--dashboard .hive-city-scene {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   min-height: 0;
 }
 
+.hive-city-scene__footer { display: contents; }
+
+.hive-stage--dashboard .hive-city-scene__footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-top: 1px solid var(--hive-hud-border);
+  background: var(--hive-map-label);
+}
+
 .hive-stage--dashboard .hive-city-scene__camera-hud {
+  position: static;
+  left: auto;
   right: auto;
-  left: 50%;
-  translate: -50%;
+  bottom: auto;
+  translate: none;
+  padding: 2px 4px;
+  backdrop-filter: none;
+  border: 0;
+  flex-wrap: wrap;
+  justify-content: center;
   white-space: nowrap;
+}
+
+.hive-stage--dashboard .hive-city-scene__status-badges {
+  position: static;
+  transform: none;
+  width: auto;
+  max-width: 100%;
+}
+
+.hive-stage--dashboard .hive-city-scene__status-badge {
+  padding: 3px 9px;
+  white-space: normal;
 }
 
 .hive-stage--dashboard .hive-city-scene__details {
@@ -12096,6 +12144,15 @@ body {
   font-size: 17px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+
+.hive-work-panel__metrics dd.hive-work-panel__metric-status {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--hive-green);
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .hive-work-panel .hive-activity-list {
@@ -12234,13 +12291,17 @@ body {
   background: var(--hive-hud-bg-strong);
 }
 
-@container (max-width: 760px) {
+@container (max-width: 980px) {
   .hive-stage--dashboard {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto auto auto minmax(330px, 1fr) minmax(350px, auto) auto;
+    grid-template-rows: max-content max-content max-content max-content minmax(380px, 1fr) minmax(350px, max-content) max-content;
     grid-template-areas: "toolbar" "alerts" "notices" "agents" "map" "work" "provider";
     overflow-y: auto;
   }
+
+  .hive-stage--dashboard .hive-hud-agents { min-height: max-content; }
+
+  .hive-stage--dashboard .hive-hud-agents .hive-agent-list { flex: 0 0 auto; }
 
   .hive-work-panel {
     margin-top: 10px;
@@ -12261,7 +12322,7 @@ body {
   }
 }
 
-@container (min-width: 761px) {
+@container (min-width: 981px) {
   @media (max-height: 600px) {
     .hive-stage--dashboard {
       grid-template-rows: auto auto auto auto minmax(290px, 1fr) auto;
