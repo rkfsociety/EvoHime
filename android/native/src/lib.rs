@@ -50,10 +50,25 @@ async fn android_provider_route(id:&str,key:String,model:String)->Result<evohime
     route.validate_provider_profile().map_err(|_|"Provider configuration error")?;
     Ok(route)
 }
-static CHAT_LOCK: Mutex<()> = Mutex::new(());
-// Keep model execution serialized, but isolate journal mutations and history by
-// conversation. The lease spans admission through final persistence, not just
-// the interval when the progress observer reports an active turn.
+// Model execution is bounded independently of conversations. Three foreground
+// chat slots and one reserve for voice; provider pacing remains in the gateway.
+struct ModelSlots(Mutex<usize>);
+impl ModelSlots {
+    const fn new()->Self{Self(Mutex::new(0))}
+    fn acquire(&self)->Result<ModelSlot<'_>,String>{
+        let mut count=self.0.lock().map_err(|_|"Model slots unavailable")?;
+        if *count>=4{return Err("Все слоты чатов заняты".into());}
+        *count+=1;
+        Ok(ModelSlot(self))
+    }
+}
+struct ModelSlot<'a>(&'a ModelSlots);
+impl Drop for ModelSlot<'_>{
+    fn drop(&mut self){if let Ok(mut count)=self.0.0.lock(){*count=count.saturating_sub(1);}}
+}
+static MODEL_SLOTS:ModelSlots=ModelSlots::new();
+// Conversation lease spans admission through final persistence, not just the
+// interval when the progress observer reports an active turn.
 struct ChatScopes(Mutex<Vec<String>>);
 
 impl ChatScopes {
@@ -320,7 +335,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
         let per_turn=matches!(action.as_str(),"publish"|"recover_plan")||(matches!(action.as_str(),"preview"|"ci_status")&&!turn.is_empty());
         let _chat_scope=if per_turn{Some(CHAT_SCOPES.acquire(&chat_id)?)}else{None};
         let _publication_guard=if matches!(action.as_str(),"publish"|"recover_plan")||(matches!(action.as_str(),"preview"|"ci_status")&&!turn.is_empty()){
-            Some(GITHUB_PUBLICATION_LOCK.try_lock().map_err(|_|"github_publication_busy")?)
+            Some(GITHUB_PUBLICATION_LOCK.lock().map_err(|_|"github_publication_busy")?)
         }else{None};
         if action=="preview"&&!turn.is_empty(){
             let value:serde_json::Value=serde_json::from_str(&plan).map_err(|_|"github_invalid_plan")?;
@@ -442,7 +457,6 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_recordChatOutcome(
         let _chat_scope=CHAT_SCOPES.acquire(&chat)?;
         if state=="cancelled_turn" {
             if !valid_chat_id(&chat){return Err("Invalid chat ID".into());}
-            let _guard=CHAT_LOCK.try_lock().map_err(|_|"Другой запрос уже выполняется")?;
             let registry=linked_registry()?;
             let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_|"Runtime unavailable")?;
             rt.block_on(async{
@@ -453,7 +467,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_recordChatOutcome(
             return mobile_history::cancel_turn(Path::new(&root),&chat,&turn);
         }
         if !matches!(state.as_str(),"cancelled"|"rejected"|"uncertain"){return Err("Invalid outcome".into());}
-        let _guard=GITHUB_PUBLICATION_LOCK.try_lock().map_err(|_|"github_publication_busy")?;
+        // The chat lease excludes its own publication; unrelated status
+        // changes do not need to wait for a remote GitHub operation.
         mobile_history::github(Path::new(&root),&chat,&turn,&state,&serde_json::Value::Null,&serde_json::Value::Null)
     })();
     let value=if result.is_ok(){"OK"}else{"ERR"};
@@ -596,6 +611,15 @@ mod tests {
         assert!(valid_chat_id("android-chat-12345678-1234-1234-1234-123456789abc"));
         assert!(!valid_chat_id("other-agent"));
         assert!(!valid_chat_id("android-chat-../../"));
+    }
+    #[test]
+    fn model_slots_are_bounded_and_released(){
+        let slots=ModelSlots::new();
+        let a=slots.acquire().unwrap();let b=slots.acquire().unwrap();
+        let c=slots.acquire().unwrap();let d=slots.acquire().unwrap();
+        assert!(slots.acquire().is_err());drop(b);assert!(slots.acquire().is_ok());
+        drop(a);drop(c);drop(d);
+        assert_eq!(*slots.0.lock().unwrap(),0);
     }
     #[test]
     fn chat_scope_excludes_same_chat_and_releases_independent_chats() {
@@ -745,7 +769,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::providers::{ChatMessage, ChatRole, ChatRequestOptions, ReasoningEffort};
-        let _guard = CHAT_LOCK.try_lock().map_err(|_| "Другой запрос уже выполняется")?;
+        let _model_slot=MODEL_SLOTS.acquire()?;
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
         let _chat_scope = CHAT_SCOPES.acquire(&chat_id)?;
@@ -946,7 +970,6 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         Ok(Ok(text)) => text,
         Ok(Err(error)) => format!("ERR\n{error}"),
         Err(_) => {
-            CHAT_LOCK.clear_poison();
             "ERR\nВнутренняя ошибка при отправке сообщения.".to_owned()
         }
     };

@@ -4,28 +4,29 @@ use std::sync::Mutex;
 use tokio::sync::oneshot;
 
 struct Active { chat:String, turn:String, signal:Option<oneshot::Sender<()>> }
-static ACTIVE:Mutex<Option<Active>>=Mutex::new(None);
+static ACTIVE:Mutex<Vec<Active>>=Mutex::new(Vec::new());
 
 pub(super) fn is_active(chat: &str, turn: &str) -> bool {
-    ACTIVE.lock().is_ok_and(|slot| {
-        slot.as_ref().is_some_and(|active| active.chat == chat && active.turn == turn)
-    })
+    ACTIVE.lock().is_ok_and(|slots|slots.iter().any(|a|a.chat==chat&&a.turn==turn))
 }
 
-// CHAT_LOCK serializes registrations. The UI never waits on CHAT_LOCK.
-pub(super) struct Registration;
+// One registration per conversation; dropping it never clears another chat.
+pub(super) struct Registration{chat:String,turn:String}
 impl Drop for Registration {
-    fn drop(&mut self){if let Ok(mut slot)=ACTIVE.lock(){slot.take();}}
+    fn drop(&mut self){
+        if let Ok(mut slots)=ACTIVE.lock(){slots.retain(|a|a.chat!=self.chat||a.turn!=self.turn);}
+    }
 }
 pub(super) fn register(chat:&str,turn:&str)->Result<(Registration,oneshot::Receiver<()>),String>{
     let (signal,rx)=oneshot::channel();
-    let mut slot=ACTIVE.lock().map_err(|_|"Cancellation unavailable")?;
-    *slot=Some(Active{chat:chat.into(),turn:turn.into(),signal:Some(signal)});
-    Ok((Registration,rx))
+    let mut slots=ACTIVE.lock().map_err(|_|"Cancellation unavailable")?;
+    if slots.iter().any(|a|a.chat==chat){return Err("Chat already running".into());}
+    slots.push(Active{chat:chat.into(),turn:turn.into(),signal:Some(signal)});
+    Ok((Registration{chat:chat.into(),turn:turn.into()},rx))
 }
-fn stop(slot:&mut Option<Active>,chat:&str,turn:&str)->bool{
-    if !slot.as_ref().is_some_and(|a|a.chat==chat&&a.turn==turn){return false;}
-    slot.as_mut().and_then(|a|a.signal.take()).is_some_and(|signal|signal.send(()).is_ok())
+fn stop(slots:&mut [Active],chat:&str,turn:&str)->bool{
+    slots.iter_mut().find(|a|a.chat==chat&&a.turn==turn)
+        .and_then(|a|a.signal.take()).is_some_and(|signal|signal.send(()).is_ok())
 }
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_stopTurn(
@@ -33,7 +34,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_stopTurn(
 )->jni::sys::jboolean{
     let Ok(chat)=env.get_string(&chat).map(String::from) else{return 0;};
     let Ok(turn)=env.get_string(&turn).map(String::from) else{return 0;};
-    ACTIVE.lock().is_ok_and(|mut slot|stop(&mut slot,&chat,&turn)) as u8
+    ACTIVE.lock().is_ok_and(|mut slots|stop(&mut slots,&chat,&turn)) as u8
 }
 
 pub(super) fn result_metrics(raw:&str)->Value{
@@ -57,12 +58,28 @@ mod tests{
     #[test]
     fn stop_is_scoped_and_consumed_once(){
         let (signal,mut rx)=oneshot::channel();
-        let mut slot=Some(Active{chat:"a".into(),turn:"1".into(),signal:Some(signal)});
-        assert!(!stop(&mut slot,"b","1"));
-        assert!(!stop(&mut slot,"a","2"));
-        assert!(stop(&mut slot,"a","1"));
-        assert!(!stop(&mut slot,"a","1"));
+        let (other_signal,mut other_rx)=oneshot::channel();
+        let mut slots=vec![Active{chat:"a".into(),turn:"1".into(),signal:Some(signal)},
+            Active{chat:"b".into(),turn:"2".into(),signal:Some(other_signal)}];
+        assert!(!stop(&mut slots,"b","1"));
+        assert!(!stop(&mut slots,"a","2"));
+        assert!(stop(&mut slots,"a","1"));
+        assert!(!stop(&mut slots,"a","1"));
         assert!(rx.try_recv().is_ok());
+        assert!(other_rx.try_recv().is_err());
+        assert!(stop(&mut slots,"b","2"));
+        assert!(other_rx.try_recv().is_ok());
+    }
+    #[test]
+    fn dropping_registration_preserves_other_turn(){
+        let (first,_)=register("parallel-test-a","1").unwrap();
+        let (second,_)=register("parallel-test-b","2").unwrap();
+        assert!(register("parallel-test-a","3").is_err());
+        drop(first);
+        assert!(!is_active("parallel-test-a","1"));
+        assert!(is_active("parallel-test-b","2"));
+        drop(second);
+        assert!(!is_active("parallel-test-b","2"));
     }
     #[test]
     fn no_source_or_untrusted_strings(){

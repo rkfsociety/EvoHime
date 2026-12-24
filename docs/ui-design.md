@@ -495,3 +495,43 @@ Native history/deletion/publication operations share a conversation-scoped
 lease, while model execution and GitHub publication stay serialized.
 Parallel chat execution remains a separate requirement. Device acceptance
 is pending.
+
+### Android: независимые выполняющиеся чаты (202)
+
+Сохраняется единая поверхность чата с переключением привязанной к ID
+локальной проекции: очередь, отображённые сообщения, журнал, черновик,
+состояние остановки и карточка GitHub принадлежат конкретному чату, а не
+текущему экрану. Три независимых foreground-слота позволяют отправлять запрос
+в другой чат до окончания предыдущего. Четвёртый и следующие чаты ждут
+слот; внутри каждого чата порядок FIFO, ошибка или запрос подтверждения
+приостанавливают только свою очередь. Проекция неактивного чата остаётся
+в памяти во время работы и обновляется его собственными callback-ами.
+Провайдер, модель и уровень размышления сохраняются отдельно по чату.
+Ключи по-прежнему управляются в общих настройках; изменение ключа используемого
+провайдера откладывается до завершения его очередей.
+
+JNI допускает до четырёх модельных вызовов (три чат-слота и резерв для
+голосового помощника), сохраняя блокировку по ID чата. Отмена адресуется
+точным chat_id/turn_id. Ограничения провайдера по-прежнему применяет общий
+gateway; три активные задачи не означают три одновременных HTTP-запроса.
+GitHub preview/publish/CI используют существующую последовательную
+блокировку публикации и проверку исходного SHA. Полный доступ проверяется
+для исходного чата, аккаунта, репозитория и ветки, а не выбранного экрана.
+Отзыв разрешения сбрасывает сохранённые и живые grants.
+
+Состояние foreground_working Улья отражает все активные проекты, в том числе
+несколько чатов одного проекта; завершение одного не сбрасывает оставшиеся.
+Фоновая служба сохраняет существующие ограничения Android и не запускает
+неподтверждённые операции после уничтожения процесса. Принятые запросы и
+неотправленная очередь восстанавливаются существующим журналом и черновиками.
+Реальная приёмка нескольких чатов, смены экрана, ожидания лимитов и Улья
+на Android требуется после публикации.
+
+EN: three independent foreground chat slots; each conversation keeps its
+own FIFO, provider/model/effort, work mode, cancellation and activity journal.
+Further conversations wait for a free slot. Switching the visible chat
+does not redirect callbacks. Provider pacing remains shared and GitHub
+publication serialized with the original binding and grant checked.
+Hive foreground occupancy is counted by project, with multiple owners.
+Existing durable recovery and Android service constraints are unchanged.
+Device acceptance pending.

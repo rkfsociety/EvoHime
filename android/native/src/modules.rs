@@ -62,20 +62,23 @@ fn parse_projects(content: &str) -> Result<Vec<(String, String)>, String> {
     Ok(projects)
 }
 
-// CHAT_LOCK serializes native turns. The guard never stores prompts or credentials.
-static FOREGROUND_PROJECT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-pub(super) struct ForegroundWork;
+// Each foreground conversation owns one lease; multiple chats may share a city.
+static FOREGROUND_PROJECTS:std::sync::Mutex<Vec<String>>=std::sync::Mutex::new(Vec::new());
+pub(super) struct ForegroundWork{city:Option<String>}
 impl ForegroundWork {
-    pub(super) fn begin(project_id: &str) -> Self {
-        if let Ok(mut slot) = FOREGROUND_PROJECT.lock() {
-            *slot = valid_project_id(project_id).then(|| format!("city-logical-{project_id}"));
-        }
-        Self
+    pub(super) fn begin(project_id:&str)->Self{
+        let city=valid_project_id(project_id).then(||format!("city-logical-{project_id}"));
+        if let Some(id)=city.as_ref(){if let Ok(mut slots)=FOREGROUND_PROJECTS.lock(){slots.push(id.clone());}}
+        Self{city}
     }
 }
 impl Drop for ForegroundWork {
-    fn drop(&mut self) {
-        if let Ok(mut slot) = FOREGROUND_PROJECT.lock() { *slot = None; }
+    fn drop(&mut self){
+        if let Some(city)=self.city.as_ref(){
+            if let Ok(mut slots)=FOREGROUND_PROJECTS.lock(){
+                if let Some(index)=slots.iter().position(|id|id==city){slots.remove(index);}
+            }
+        }
     }
 }
 
@@ -118,8 +121,10 @@ fn preference_candidate(prompt:&str)->Option<(&'static str,u128,u8)>{
 fn preference_id(value:u128)->String{
     format!("android-memory-{}",uuid::Uuid::from_u128(0xe7010000000000000000000000000000u128|value))
 }
+static PREFERENCE_CAPTURE:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
 pub(super) async fn capture_preference(journal:&EventJournal,prompt:&str)->Result<(),String>{
     let Some((note,id,group))=preference_candidate(prompt) else{return Ok(());};
+    let _capture=PREFERENCE_CAPTURE.lock().await;
     let existing=notes(journal).await?;
     if existing.iter().any(|record| PREFERENCES.iter().any(|(_,_,other,category)|*category==group && record.id==preference_id(*other))){
         return Ok(());
@@ -128,7 +133,7 @@ pub(super) async fn capture_preference(journal:&EventJournal,prompt:&str)->Resul
 }
 async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry) -> Value {
     let world = hive.world();
-    let foreground = FOREGROUND_PROJECT.lock().ok().and_then(|slot| slot.clone());
+    let foreground = FOREGROUND_PROJECTS.lock().map(|slots|slots.clone()).unwrap_or_default();
     let mut cities = Vec::new();
     let mut agents = Vec::new();
     let mut agent_count = 0usize;
@@ -139,7 +144,7 @@ async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evoh
             cities.push(json!({"city_id": city.id, "name": city.project_name, "primary": city.is_primary,
                 "sectors": city.sectors.len(), "modules": city.modules.len(), "agents": count,
                 "queen_working": city.queen_working,
-                "foreground_working": foreground.as_deref() == Some(city.id.as_str())}));
+                "foreground_working": foreground.iter().any(|id|id==&city.id)}));
         }
         for sector in &city.sectors {
             for agent in &sector.agents {
@@ -191,9 +196,15 @@ mod tests {
         assert!(parse_projects("[]").is_err());
         {
             let _guard = ForegroundWork::begin("local");
-            assert_eq!(FOREGROUND_PROJECT.lock().unwrap().as_deref(), Some("city-logical-local"));
+            let other=ForegroundWork::begin("12345678-1234-1234-1234-123456789abc");
+            let second=ForegroundWork::begin("local");
+            drop(second);
+            assert!(FOREGROUND_PROJECTS.lock().unwrap().iter().any(|id|id=="city-logical-local"));
+            assert!(FOREGROUND_PROJECTS.lock().unwrap().iter().any(|id|id=="city-logical-12345678-1234-1234-1234-123456789abc"));
+            drop(other);
+            assert!(FOREGROUND_PROJECTS.lock().unwrap().iter().any(|id|id=="city-logical-local"));
         }
-        assert!(FOREGROUND_PROJECT.lock().unwrap().is_none());
+        assert!(FOREGROUND_PROJECTS.lock().unwrap().is_empty());
     }
     #[test]
     fn automatic_capture_is_narrow_and_never_uses_arbitrary_text(){

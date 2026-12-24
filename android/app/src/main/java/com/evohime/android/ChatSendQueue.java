@@ -84,6 +84,10 @@ final class ChatSendQueue {
         for(Item item:items)if(item.chatId.equals(chatId))return true;
         return false;
     }
+    boolean containsProvider(RouterProvider provider){
+        for(Item item:items)if(item.provider==provider)return true;
+        return false;
+    }
     boolean canManageChat(String id,String selected,boolean selectedBusy,boolean deleting,
             boolean voiceBusy,Item active,Item review){
         return !deleting&&!voiceBusy&&!containsChat(id)
@@ -107,8 +111,9 @@ final class ChatSendQueue {
     boolean discardWaiting(Item item,ChatPendingDrafts drafts)throws Exception{
         return canCancelWaiting(item)&&drafts.remove(item.chatId,item.turnId)&&cancelWaiting(item);
     }
+    boolean canBegin(){return !paused&&running==null&&!items.isEmpty();}
     Item begin(){
-        if(paused||running!=null)return null;
+        if(!canBegin())return null;
         running=items.peekFirst();return running;
     }
     static boolean showStop(Item active,String chat,CharSequence draft){

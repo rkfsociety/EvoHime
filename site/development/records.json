@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "android-concurrent-chats-2026-12-24",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Параллельные чаты и локальные очереди",
+        "en": "Concurrent chats and independent queues"
+      },
+      "summary": {
+        "ru": "Android 202: три foreground-слота, отдельные FIFO, параметры модели и разрешения, адресные отмена и прогресс; учёт всех активных проектов в Улье. GitHub-публикация последовательна, provider gateway ограничивает запросы. CI и физическая приёмка ожидаются.",
+        "en": "Android 202: three foreground slots, independent FIFOs, model settings and permissions, scoped cancellation and progress; Hive records all active projects. GitHub publication remains serialized and provider gateway limits requests. CI and device acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
       "id": "android-inactive-chat-management-2026-12-24",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Chat management while Eva is working"
       },
       "summary": {
-        "ru": "Android 201: просмотр истории, переименование, архивирование и удаление других неактивных чатов без изменения текущей сессии; блокировка JNI по ID чата. Параллельное выполнение нескольких чатов остаётся отдельной задачей. CI и физическая приёмка ожидаются.",
-        "en": "Android 201: read-only preview, rename, archive and delete other inactive chats without changing the running conversation; per-chat JNI lease. Concurrent chat execution remains a separate task. CI and device acceptance pending."
+        "ru": "Android 201: просмотр истории, переименование, архивирование и удаление других неактивных чатов без изменения текущей сессии; блокировка JNI по ID чата. Параллельное выполнение нескольких чатов остаётся отдельной задачей. CI зелёный, APK проверен; физическая приёмка ожидается.",
+        "en": "Android 201: read-only preview, rename, archive and delete other inactive chats without changing the running conversation; per-chat JNI lease. Concurrent chat execution remains a separate task. CI green, APK verified; device acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
