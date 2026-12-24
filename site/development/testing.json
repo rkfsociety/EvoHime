@@ -15,8 +15,8 @@
       "metrics": {},
       "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
       "note": {
-        "ru": "Второй визуальный стенд: многослойные платформы, золотое ядро, кольцевые трассы зависимостей и короткие скруглённые пути. 5/16 агентов; некоторые длинные пути выходят за обзор. UI 500 CI не прошёл typecheck TS2339, артефакта нет; проверка типа выбора исправлена, UI 501 CI ожидается.",
-        "en": "Second visual studio pass: layered platforms, gold core, circular dependency lanes, shorter rounded paths. 5/16 agents; some long paths leave the overview. UI 500 CI failed TS2339, no artifact; selection-kind guard corrected, UI 501 CI pending."
+        "ru": "Второй визуальный стенд: многослойные платформы, золотое ядро, кольцевые трассы зависимостей и короткие скруглённые пути. 5/16 агентов; некоторые длинные пути выходят за обзор. UI 500 CI не прошёл typecheck TS2339, артефакта нет; проверка типа выбора исправлена, UI 501 опубликован: 1237 тестов прошли, 10 пропущены существующей конфигурацией.",
+        "en": "Second visual studio pass: layered platforms, gold core, circular dependency lanes, shorter rounded paths. 5/16 agents; some long paths leave the overview. UI 500 CI failed TS2339, no artifact; selection-kind guard corrected, UI 501 published: 1237 tests passed, 10 skipped by existing configuration."
       }
     },
     {

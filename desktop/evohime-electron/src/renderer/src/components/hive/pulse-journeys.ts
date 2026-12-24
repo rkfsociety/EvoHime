@@ -13,7 +13,7 @@
 
 import type { HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
 import type { PulseCityLayout, PulseClusterNode } from './pulse-layout'
-import { PULSE_MODULE_RADIUS, clusterModuleOffset, dispatchTargetModule, resolveDispatchCluster } from './pulse-layout'
+import { PULSE_MODULE_RADIUS, clusterModuleOffset, dispatchTargetModule, resolveDispatchCluster, rotatePulseCity } from './pulse-layout'
 
 /** Минимальная длительность одного плеча пульса, секунд. */
 export const PULSE_LEG_SECONDS = 1
@@ -237,6 +237,83 @@ export function clusterAccessPath(
   // Линия заканчивается на краю кружка модуля, а не в его центре.
   const path = targetModuleId ? trimPathEnd(best, PULSE_MODULE_RADIUS + 3) : best
   return layout.cityBlocks ? smoothAccessPath(layout, agent, cluster, targetModuleId, path, routed) : path
+}
+
+/** A visual orientation decision based on real current file dispatches. */
+export interface OrbitAlignment {
+  readonly phase: number
+  readonly previousLength: number
+  readonly nextLength: number
+}
+
+/** Test candidate angles cheaply, then compare actual routed paths for the
+ * most promising angle. No new direction is adopted with worse clearance.
+ * Do not turn large/congested maps merely for cosmetic movement. */
+export function chooseOrbitAlignment(
+  layout: PulseCityLayout,
+  world: HoneycombWorldState,
+  previousPhase: number
+): OrbitAlignment | null {
+  if (!layout.cityBlocks || !layout.orbitStretch || layout.clusters.length < 2) return null
+  const requests = world.activeDispatches.filter((dispatch) => dispatch.pulseKind === 'file_access' && dispatch.cityId === layout.city.id)
+    .flatMap((dispatch) => {
+      const agent = layout.agents.find((candidate) => candidate.id === dispatch.agentId)
+      const cluster = resolveDispatchCluster(layout, dispatch)
+      if (!agent || !cluster) return []
+      const module = dispatchTargetModule(cluster, dispatch)
+      return [{ dispatch, agent, cluster, module, offset: module ? clusterModuleOffset(cluster, cluster.modules.indexOf(module)) : pointOf(0, 0) }]
+    })
+  const modules = layout.clusters.reduce((sum, cluster) => sum + cluster.modules.length, 0)
+  // Rotation is an optional UI optimization; bound work on very large maps.
+  if (requests.length === 0 || requests.length > 8 || modules > 180) return null
+  const projection = (phase: number): number => {
+    const turned = rotatePulseCity(layout, phase)
+    const byId = new Map(turned.clusters.map((cluster) => [cluster.id, cluster]))
+    return requests.reduce((sum, request) => {
+      const target = byId.get(request.cluster.id)!
+      return sum + Math.hypot(target.x + request.offset.x - request.agent.x, target.y + request.offset.y - request.agent.y)
+    }, 0)
+  }
+  const beforeDirect = projection(previousPhase)
+  let candidate = previousPhase
+  let bestDirect = beforeDirect
+  for (let index = 0; index < 24; index += 1) {
+    const angle = index * Math.PI / 12
+    const length = projection(angle)
+    if (length < bestDirect) { bestDirect = length; candidate = angle }
+  }
+  if (beforeDirect - bestDirect < Math.max(24, beforeDirect * 0.08)) return null
+  const requestWorld: HoneycombWorldState = { ...world, activeDispatches: requests.map((r) => r.dispatch) }
+  const score = (phase: number): { length: number; penalty: AccessPenalty } | null => {
+    const turned = rotatePulseCity(layout, phase)
+    const paths = buildClusterAccessRoutes(requestWorld, turned)
+    let length = 0
+    const routed: (readonly { x: number; y: number }[])[] = []
+    const penalty = { modules: 0, clusters: 0, queenRays: 0, routedPaths: 0 }
+    const agentOrder = new Map(turned.agents.map((agent, index) => [agent.id, index]))
+    for (const request of [...requests].sort((a, b) => (agentOrder.get(a.agent.id) ?? 0) - (agentOrder.get(b.agent.id) ?? 0))) {
+      const path = paths.byDispatch.get(request.dispatch.id)
+      const cluster = turned.clusters.find((entry) => entry.id === request.cluster.id)
+      if (!path || !cluster) return null
+      const value = accessPenalty(turned, request.agent, cluster, request.module?.id ?? null, path, routed)
+      length += routeLength(path)
+      penalty.modules += value.modules
+      penalty.clusters += value.clusters
+      penalty.queenRays += value.queenRays
+      penalty.routedPaths += value.routedPaths
+      routed.push(path)
+    }
+    return { length, penalty }
+  }
+  const before = score(previousPhase)
+  const after = score(candidate)
+  if (!before || !after) return null
+  // A shorter total route must not increase any collision/crossing category.
+  for (const kind of ['modules', 'clusters', 'queenRays', 'routedPaths'] as const) {
+    if (after.penalty[kind] > before.penalty[kind] + 1e-6) return null
+  }
+  if (before.length - after.length < Math.max(24, before.length * 0.08)) return null
+  return { phase: candidate, previousLength: before.length, nextLength: after.length }
 }
 
 /** Actual arc length, used only to choose between equally safe routes. */
@@ -842,6 +919,8 @@ export function stepPulseJourneys(
     readonly onArrived?: (dispatchId: string) => void;
     /** Готовые маршруты (сцена строит их один раз на смену мира и передаёт сюда). */
     readonly routes?: ClusterAccessRoutes
+    /** A ring is aligning before new file journeys begin; never discard completed IDs. */
+    readonly deferFileAccessCityId?: string | undefined
   } = {}
 ): readonly string[] {
   const layouts: readonly PulseCityLayout[] = Array.isArray(layout) ? layout : [layout]
@@ -884,6 +963,7 @@ export function stepPulseJourneys(
     if (options.oneShot && state.completed.has(dispatch.id)) continue
     let journey = state.journeys.get(dispatch.id)
     if (!journey) {
+      if (options.deferFileAccessCityId === dispatch.cityId && dispatch.pulseKind === 'file_access') continue
       const targetLayout =
         layouts.find((l) => l.city.id === dispatch.cityId) ??
         layouts.find((l) => l.agents.some((a) => a.id === dispatch.agentId))

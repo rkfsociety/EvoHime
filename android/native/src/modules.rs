@@ -13,7 +13,7 @@ const MEMORY:PortableMemory<'static>=PortableMemory{scope_id:SCOPE_ID,provenance
 
 pub(super) enum Action {
     Snapshot,
-    SyncProjects(Vec<(String, String)>),
+    SyncProjects(Vec<(String, String)>, Option<String>),
     ListMemory,
     SaveMemory { id: String, content: String },
     ForgetMemory { id: String },
@@ -27,7 +27,16 @@ impl Action {
     pub(super) fn parse(action: &str, id: String, content: String) -> Result<Self, String> {
         match action {
             "snapshot" if id.is_empty() && content.is_empty() => Ok(Self::Snapshot),
-            "syncProjects" if id.is_empty() => Ok(Self::SyncProjects(parse_projects(&content)?)),
+            "syncProjects" => {
+                let projects = parse_projects(&content)?;
+                let selected = if id.is_empty() { None } else {
+                    if !valid_project_id(&id) || !projects.iter().any(|(project_id, _)| project_id == &id) {
+                        return Err("Выбранный проект недоступен".into());
+                    }
+                    Some(id)
+                };
+                Ok(Self::SyncProjects(projects, selected))
+            },
             "listMemory" if id.is_empty() && content.is_empty() => Ok(Self::ListMemory),
             "saveMemory" if valid_note_id(&id) && !content.trim().is_empty() && content.len() <= MAX_NOTE_BYTES =>
                 Ok(Self::SaveMemory { id, content }),
@@ -131,7 +140,49 @@ pub(super) async fn capture_preference(journal:&EventJournal,prompt:&str)->Resul
     }
     save(journal,preference_id(id),note.into()).await
 }
-async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry) -> Value {
+// A bounded, read-only view of the selected logical city. The mobile app does
+// not scan a remote repository or invent buildings; all coordinates and links
+// below come from the same Honeycomb world that owns the actual agents.
+fn visual_map(hive: &HoneycombEngine, project_id: &str) -> Value {
+    const SECTORS: usize = 32;
+    const MODULES: usize = 96;
+    const AGENTS_PER_SECTOR: usize = 16;
+    const EDGES: usize = 128;
+    const DISPATCHES: usize = 64;
+    let world = hive.world();
+    let city_id = format!("city-logical-{project_id}");
+    let Some(city) = world.cities.iter().find(|city| city.id == city_id) else { return Value::Null; };
+    let sectors: Vec<_> = city.sectors.iter().take(SECTORS).map(|sector| {
+        let agents: Vec<_> = sector.agents.iter().take(AGENTS_PER_SECTOR).map(|agent| json!({
+            "id": agent.id, "name": agent.name, "role": agent.role, "busy": agent.busy
+        })).collect();
+        json!({"id": sector.id, "name": sector.label, "role": sector.role, "q": sector.coord.q,
+            "r": sector.coord.r, "agent_count": sector.agents.len(), "agents": agents})
+    }).collect();
+    let modules: Vec<_> = city.modules.iter().take(MODULES).map(|module| json!({
+        "id": module.id, "name": module.name, "district": module.sector_label, "hue": module.sector_hue,
+        "q": module.coord.q, "r": module.coord.r, "files": module.file_count
+    })).collect();
+    let edges: Vec<_> = city.edges.iter().take(EDGES).map(|edge| json!({
+        "from": edge.from_id, "to": edge.to_id, "active": edge.active
+    })).collect();
+    let dispatches: Vec<_> = world.active_dispatches.iter().filter(|pulse| !world.paused && pulse.city_id == city.id)
+        .take(DISPATCHES).map(|pulse| json!({
+            "id": pulse.id, "agent": pulse.agent_id, "from": pulse.from_node_id, "to": pulse.to_node_id,
+            "kind": pulse.pulse_kind, "access": pulse.access_kind
+        })).collect();
+    let dispatch_count = world.active_dispatches.iter().filter(|pulse| !world.paused && pulse.city_id == city.id).count();
+    let truncated = city.sectors.len() > SECTORS || city.modules.len() > MODULES || city.edges.len() > EDGES
+        || dispatch_count > DISPATCHES || city.sectors.iter().any(|sector| sector.agents.len() > AGENTS_PER_SECTOR);
+    json!({"schema_version": 1, "project_id": project_id, "city_id": city.id, "name": city.project_name,
+        "has_queen": city.has_queen_citadel, "queen_working": city.queen_working, "paused": world.paused,
+        "sector_count": city.sectors.len(), "module_count": city.modules.len(),
+        "agent_count": city.sectors.iter().map(|sector| sector.agents.len()).sum::<usize>(),
+        "dispatch_count": dispatch_count, "truncated": truncated,
+        "sectors": sectors, "modules": modules, "edges": edges, "dispatches": dispatches})
+}
+
+async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry, selected: Option<&str>) -> Value {
     let world = hive.world();
     let foreground = FOREGROUND_PROJECTS.lock().map(|slots|slots.clone()).unwrap_or_default();
     let mut cities = Vec::new();
@@ -165,15 +216,16 @@ async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evoh
     let memory_ready = journal.count_memory_by_state(MemoryScope::Workspace, SCOPE_ID).await.is_ok();
     json!({"city_count": world.cities.len(), "agent_count": agent_count, "busy_count": busy_count,
         "revision": world.revision, "paused": world.paused, "queen_working": world.queen_working,
-        "dispatch_enabled": !world.paused && world.queen_working, "team_available": true, "cities": cities, "agents": agents, "memory_ready": memory_ready,"linked_modules":linked})
+        "dispatch_enabled": !world.paused && world.queen_working, "team_available": true, "cities": cities, "agents": agents, "memory_ready": memory_ready,"linked_modules":linked,
+        "visual_map": selected.map_or(Value::Null, |project_id| visual_map(hive, project_id))})
 }
 
 pub(super) async fn handle(journal: &EventJournal, hive: &mut HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry, action: Action) -> Result<String, String> {
     let value = match action {
-        Action::Snapshot => snapshot(journal, hive, registry).await,
-        Action::SyncProjects(projects) => {
+        Action::Snapshot => snapshot(journal, hive, registry, None).await,
+        Action::SyncProjects(projects, selected) => {
             hive.sync_logical_projects(&projects).map_err(|_| "Не удалось связать проекты с Ульем")?;
-            snapshot(journal, hive, registry).await
+            snapshot(journal, hive, registry, selected.as_deref()).await
         }
         Action::ListMemory => Value::Array(notes(journal).await?.into_iter()
             .map(|note| json!({"id": note.id, "content": note.content})).collect()),
@@ -205,6 +257,28 @@ mod tests {
             assert!(FOREGROUND_PROJECTS.lock().unwrap().iter().any(|id|id=="city-logical-local"));
         }
         assert!(FOREGROUND_PROJECTS.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn mobile_map_is_bound_to_the_selected_project_and_real_dispatches() {
+        use evohime_hive::{honeycomb_db::HiveDatabase, honeycomb_engine::RelayStage};
+        let root = tempfile::tempdir().unwrap();
+        let db = HiveDatabase::open(&root.path().join("hive.db")).unwrap();
+        let mut hive = HoneycombEngine::open_logical_world(db).unwrap();
+        let project_id = "12345678-1234-1234-1234-123456789abc";
+        hive.sync_logical_projects(&[("local".into(), "Personal".into()), (project_id.into(), "Work".into())]).unwrap();
+        hive.set_active_mode(true, false, true).unwrap();
+        hive.dispatch_relay_step_in_city(&format!("city-logical-{project_id}"), RelayStage::Analysis, "Review", None, 1000).unwrap();
+        let selected = visual_map(&hive, project_id);
+        assert_eq!(selected["project_id"], project_id);
+        assert_eq!(selected["module_count"], 0);
+        assert!(!selected["sectors"].as_array().unwrap().is_empty());
+        assert!(!selected["dispatches"].as_array().unwrap().is_empty());
+        assert_eq!(visual_map(&hive, "local")["dispatch_count"], 0);
+        assert!(visual_map(&hive, "missing").is_null());
+        let catalog = format!(r#"[{{"id":"local","name":"Personal"}},{{"id":"{project_id}","name":"Work"}}]"#);
+        assert!(matches!(Action::parse("syncProjects", project_id.into(), catalog.clone()), Ok(Action::SyncProjects(_, Some(value))) if value == project_id));
+        assert!(matches!(Action::parse("syncProjects", "".into(), catalog.clone()), Ok(Action::SyncProjects(_, None))));
+        assert!(Action::parse("syncProjects", "missing".into(), catalog).is_err());
     }
     #[test]
     fn automatic_capture_is_narrow_and_never_uses_arbitrary_text(){

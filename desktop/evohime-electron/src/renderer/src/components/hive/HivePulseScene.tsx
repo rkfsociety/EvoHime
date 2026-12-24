@@ -10,6 +10,7 @@ import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel, type LabelBox }
 import {
   buildPulseLayout,
   clusterModuleOffset,
+  rotatePulseCity,
   PULSE_MODULE_RADIUS,
   ROLE_COLORS,
   type PulseCityLayout,
@@ -18,6 +19,7 @@ import {
 import {
   clusterAccessPath,
   buildClusterAccessRoutes,
+  chooseOrbitAlignment,
   createPulseJourneyState,
   journeyActiveLine,
   journeyPulsePose,
@@ -1202,7 +1204,9 @@ export function HivePulseScene({
     const width = canvas.clientWidth
     const height = canvas.clientHeight
     if (width <= 0 || height <= 0) return
-    const current = layoutRef.current
+    const rendered = effectiveRef.current
+    const current = rendered?.primary.city.id === worldRef.current.primaryCityId &&
+      rendered.primary.city.modules === layoutRef.current.primary.city.modules ? rendered : layoutRef.current
     // In overview, fit the actual node bounds; screen-space labels have their own bounded layout.
     const next = fitPulseLayoutCamera(current, width, height, overview ? 30 : 64, undefined, overview)
     if (!force && fitted.current && overview && document.documentElement.dataset['reduceMotion'] !== 'true') {
@@ -1333,12 +1337,17 @@ export function HivePulseScene({
     let previousOutcomes: HiveCitySceneProps['outcomes']
     let previousCity = ''
     let time = 0
+    let orbitPhase = 0
+    let lastAlignmentBatch = ''
+    let orientation: { from: number; delta: number; target: number; start: number } | null = null
+    let rotatedCache: { base: PulseLayout; phase: number; value: PulseLayout } | null = null
+    const emptyRoutes: ClusterAccessRoutes = { byDispatch: new Map(), byAgent: new Map() }
 
     const renderFrame = (now: number): void => {
       const dtSec = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000))
       lastTs = now
       const currentWorld = worldRef.current
-      const currentLayout = layoutRef.current
+      const baseLayout = layoutRef.current
       const currentScale = timeScaleRef.current
       const paused = currentWorld.paused
       const reduceMotion = document.documentElement.dataset['reduceMotion'] === 'true'
@@ -1356,7 +1365,50 @@ export function HivePulseScene({
         heat.clear()
         waves.clear()
         previousLayout = undefined
+        orbitPhase = 0
+        orientation = null
+        lastAlignmentBatch = ''
+        rotatedCache = null
       }
+      // The visual ring can align before a new batch, never during an existing
+      // file pulse. This does not change any actual task or event timestamp.
+      const activeIds = new Set(currentWorld.activeDispatches.map((dispatch) => dispatch.id))
+      const inFlightFile = [...journeysRef.current.journeys.values()].some((journey) =>
+        journey.pulseKind === 'file_access' && !journey.done && activeIds.has(journey.dispatchId))
+      const pendingFiles = currentWorld.activeDispatches.filter((dispatch) =>
+        dispatch.pulseKind === 'file_access' && dispatch.cityId === currentWorld.primaryCityId &&
+        !journeysRef.current.completed.has(dispatch.id))
+      const batch = pendingFiles.map((dispatch) => dispatch.id).sort().join('|')
+      let snapOrbit = false
+      if (!paused && !orientation && !inFlightFile && batch && batch !== lastAlignmentBatch) {
+        lastAlignmentBatch = batch
+        const decision = chooseOrbitAlignment(baseLayout.primary, { ...currentWorld, activeDispatches: pendingFiles }, orbitPhase)
+        if (decision) {
+          const tau = Math.PI * 2
+          let delta = (decision.phase - orbitPhase) % tau
+          if (delta > Math.PI) delta -= tau
+          if (delta < -Math.PI) delta += tau
+          if (reduceMotion) { orbitPhase = decision.phase; snapOrbit = true }
+          else orientation = { from: orbitPhase, delta, target: decision.phase, start: time }
+          if (!cameraUserAdjustedRef.current && canvas.clientWidth > 0 && canvas.clientHeight > 0) {
+            const finalLayout = { ...baseLayout, primary: rotatePulseCity(baseLayout.primary, decision.phase) }
+            cameraTarget.current = fitPulseLayoutCamera(finalLayout, canvas.clientWidth, canvas.clientHeight, overview ? 30 : 64, undefined, overview)
+            setZoomUi(cameraTarget.current.zoom)
+          }
+        }
+      } else if (!batch && !orientation) lastAlignmentBatch = ''
+      if (orientation) {
+        const t = reduceMotion ? 1 : Math.min(1, (time - orientation.start) / 720)
+        const eased = t * t * (3 - 2 * t)
+        orbitPhase = orientation.from + orientation.delta * eased
+        if (t >= 1) { orbitPhase = orientation.target; orientation = null; snapOrbit = true }
+      }
+      const aligningOrbit = orientation !== null
+      if (orbitPhase === 0) rotatedCache = null
+      else if (!rotatedCache || rotatedCache.base !== baseLayout || rotatedCache.phase !== orbitPhase) {
+        rotatedCache = { base: baseLayout, phase: orbitPhase, value: { ...baseLayout, primary: rotatePulseCity(baseLayout.primary, orbitPhase) } }
+      }
+      const currentLayout = rotatedCache?.value ?? baseLayout
       for (const [id, point] of lastAgents) {
         if (time - point.at > 5000) lastAgents.delete(id)
       }
@@ -1388,8 +1440,14 @@ export function HivePulseScene({
             poses.set(cluster.id, { x: cluster.x, y: cluster.y, scale: reduceMotion ? 1 : 0.05 })
           } else {
             const lerp = reduceMotion ? 1 : 1 - Math.exp(-dtSec * 3.2)
-            existing.x += (cluster.x - existing.x) * lerp
-            existing.y += (cluster.y - existing.y) * lerp
+            if (cityLayout.city.id === currentWorld.primaryCityId && (aligningOrbit || snapOrbit)) {
+              // Exact orbital motion, rather than a chord through the core.
+              existing.x = cluster.x
+              existing.y = cluster.y
+            } else {
+              existing.x += (cluster.x - existing.x) * lerp
+              existing.y += (cluster.y - existing.y) * lerp
+            }
             existing.scale += (1 - existing.scale) * lerp
           }
         }
@@ -1436,7 +1494,12 @@ export function HivePulseScene({
       const allStaticCities = [currentLayout.primary, ...currentLayout.secondary]
       const allEffectiveCities = [effectivePrimary, ...effectiveSecondary]
       let access = accessRoutesRef.current
-      if (!access || access.world !== currentWorld || access.layout !== currentLayout.primary) {
+      if (aligningOrbit) {
+        // Static dependency geometry follows the turning platforms; new active
+        // file lines wait until alignment finishes, avoiding a stale route.
+        access = { world: currentWorld, layout: currentLayout.primary, bundle: emptyRoutes, prevBundle: null, transitionUntil: now }
+        accessRoutesRef.current = null
+      } else if (!access || access.world !== currentWorld || access.layout !== currentLayout.primary) {
         const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
         const byAgent = new Map<string, readonly { x: number; y: number }[]>()
         for (const cityLayout of allStaticCities) {
@@ -1486,7 +1549,8 @@ export function HivePulseScene({
         {
           oneShot: oneShotRef.current,
           onArrived: (id) => onDispatchArrivedRef.current?.(id),
-          routes: activeRoutes
+          routes: activeRoutes,
+          deferFileAccessCityId: aligningOrbit ? currentWorld.primaryCityId : undefined
         }
       )
       if (!animateActivity) waves.clear()
@@ -1668,7 +1732,7 @@ export function HivePulseScene({
         // модуля (тот же маршрут, что и у пульса), в цвете агента; видно,
         // какой агент к какому кластеру и модулю подключён.
         for (const cluster of cityLayout.clusters) {
-          if (cluster.accessAgentIds.length === 0) continue
+          if (aligningOrbit || cluster.accessAgentIds.length === 0) continue
           for (const agentId of cluster.accessAgentIds) {
             const agent = cityLayout.agents.find((a) => a.id === agentId)
             if (!agent) continue

@@ -11,7 +11,8 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { clusterAccessPath, journeyTrail } from '../src/renderer/src/components/hive/pulse-journeys'
+import { chooseOrbitAlignment, clusterAccessPath, journeyTrail } from '../src/renderer/src/components/hive/pulse-journeys'
+import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
 function pointSegmentDistance(
@@ -358,5 +359,44 @@ describe('constellation routes', () => {
       expect(pointSegmentDistance({ x: base.centerX, y: base.centerY }, route[i - 1]!, route[i]!))
         .toBeGreaterThanOrEqual(base.queenRadius * 1.35 + 6 - 1e-6)
     }
+  })
+})
+
+
+describe('visual orbit alignment', () => {
+  const world = buildHoneycombStudioWorld({ stage: 'pipeline', paused: false,
+    primaryProjectConfigured: true, projectCount: 1, agentCount: 1, remodelSeed: 0 })
+  const base = buildPulseLayout(world, false, true, true).primary
+  const agent = { ...base.agents[0]!, x: 120, y: 0, angle: 0 }
+  const module = base.clusters[0]!.modules[0]!
+  const target = { ...base.clusters[0]!, x: -260, y: 0, radius: 45, angle: Math.PI, orbitRadius: 260, modules: [module] }
+  const other = { ...base.clusters[1]!, x: 0, y: 320, radius: 45, angle: Math.PI / 2, orbitRadius: 320, modules: [] }
+  const layout = { ...base, agents: [agent], clusters: [target, other], orbitStretch: { x: 1, y: 1 } }
+  const dispatch = { id: 'real-orbit-read', cityId: layout.city.id, agentId: agent.id, role: 'executor' as const,
+    pulseKind: 'file_access' as const, fromNodeId: agent.sectorId, toNodeId: module.id, startedAtMs: 1_700_000_001_000 }
+  const active = { ...world, activeDispatches: [dispatch] }
+
+  it('turns the module orbit only for a verified shorter actual route', () => {
+    const result = chooseOrbitAlignment(layout, active, 0)
+    expect(result).not.toBeNull()
+    expect(result!.nextLength).toBeLessThan(result!.previousLength * 0.92)
+    const turned = rotatePulseCity(layout, result!.phase)
+    expect(turned.agents).toEqual(layout.agents)
+    expect(turned.clusters.map((entry) => entry.id)).toEqual(layout.clusters.map((entry) => entry.id))
+    expect(turned.clusters[0]!.x).toBeCloseTo(260)
+    expect(chooseOrbitAlignment(layout, active, result!.phase)).toBeNull()
+  })
+
+  it('does not drop completed IDs or start a new file pulse while targets rotate', () => {
+    const state = createPulseJourneyState()
+    const done = { ...dispatch, id: 'already-arrived' }
+    state.completed.add(done.id)
+    const snapshot = { ...world, activeDispatches: [dispatch, done] }
+    stepPulseJourneys(state, snapshot, layout, 0.01, 1, { oneShot: true, deferFileAccessCityId: layout.city.id })
+    expect(state.completed.has(done.id)).toBe(true)
+    expect(state.journeys.has(dispatch.id)).toBe(false)
+    stepPulseJourneys(state, snapshot, layout, 0.01, 1, { oneShot: true })
+    expect(state.journeys.has(dispatch.id)).toBe(true)
+    expect(state.journeys.has(done.id)).toBe(false)
   })
 })

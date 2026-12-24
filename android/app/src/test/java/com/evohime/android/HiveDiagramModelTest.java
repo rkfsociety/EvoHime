@@ -1,41 +1,71 @@
 package com.evohime.android;
 
+import java.util.Map;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class HiveDiagramModelTest {
-    @Test public void busyAgentsDisplaceIdleMarkersOnlyInTheirOwnCity(){
-        HiveDiagramModel model=new HiveDiagramModel("a",14);
-        model.add("b",99,true,"Имя","");
-        assertEquals("Нет данных о занятости · Агентов 14 · На схеме 12",model.caption(14));
-        for(int i=0;i<12;i++)model.add("a",i,false,"Имя","");
-        model.add("a",42,true,"Имя","");
-        assertEquals("Заняты не менее 1 из 14 · На схеме 12",model.caption(14));
-        model.add("a",43,true,"Имя","");
-        assertEquals("Заняты 2 из 14 · На схеме 12",model.caption(14));
-        assertArrayEquals(new int[]{42,43,0,1,2,3,4,5,6,7,8,9},model.colors);
+    private HiveDiagramModel city(boolean paused,int modules,int dispatches){
+        return new HiveDiagramModel("project","city-logical-project","Проект",true,true,paused,1,modules,2,dispatches,false);
     }
-    @Test public void diagramDoesNotInventMarkersAndBoundsDenseCities(){
-        assertEquals(0,HiveDiagramModel.markers(0));
-        assertEquals(0,HiveDiagramModel.markers(-1));
-        assertEquals(3,HiveDiagramModel.markers(3));
-        assertEquals(12,HiveDiagramModel.markers(Integer.MAX_VALUE));
+
+    @Test public void actualCoordinatesAndStableAgentIdsSurviveBusyStateChanges(){
+        HiveDiagramModel first=city(false,1,0),second=city(false,1,0);
+        for(HiveDiagramModel model:new HiveDiagramModel[]{first,second}){
+            model.addSector("sector","Разработка","executor",1,0);
+            model.addModule("module","Клиент","Интерфейс",190,0,2,14);
+        }
+        first.addAgent("agent-b","Агент Б","executor","sector",false);
+        first.addAgent("agent-a","Агент А","executor","sector",true);
+        second.addAgent("agent-a","Агент А","executor","sector",false);
+        second.addAgent("agent-b","Агент Б","executor","sector",true);
+        Map<String,HiveDiagramModel.Marker> a=first.markers(),b=second.markers();
+        assertEquals(5,a.size());
+        for(String id:new String[]{"agent-a","agent-b"}){
+            assertEquals(a.get(id).x,b.get(id).x,0.0001f);
+            assertEquals(a.get(id).y,b.get(id).y,0.0001f);
+            assertEquals(a.get(id).color,b.get(id).color);
+        }
+        assertTrue(a.get("agent-a").busy);assertFalse(b.get("agent-a").busy);
+        assertEquals(3f,a.get("module").y,0.001f);
+        assertEquals(14,a.get("module").files);
+        assertEquals(190,a.get("module").hue);
+        assertEquals(1,first.visibleSectors());assertEquals(1,first.visibleModules());
     }
-    @Test public void selectionFollowsBusyReorderingEvenWithIdenticalColors(){
-        HiveDiagramModel model=new HiveDiagramModel("a",3);
-        model.add("a",7,false,"Анна","");
-        model.add("b",7,true,"Другой город","");
-        model.add("a",7,true,"Иван","Код");
-        assertEquals("Иван · Код · Занят",model.detail(model.hit(0,-.37f)));
-        assertEquals("Анна · Свободен",model.detail(model.hit(.32f,.185f)));
-        assertEquals("Нет данных об агенте",model.detail(model.hit(-.32f,.185f)));
-        assertEquals(-1,model.hit(0,0));
-        assertEquals(-1,model.hit(0,-.62f));
-        assertEquals(-1,new HiveDiagramModel("a",0).hit(0,-.37f));
+
+    @Test public void onlyKnownRealEndpointsAreDrawnAndPausedMapHasNoPulses(){
+        HiveDiagramModel model=city(false,1,1);
+        model.addSector("sector","Работа","executor",1,0);
+        model.addModule("module","Модуль","Район",20,2,0,7);
+        model.addAgent("agent","Имя","executor","sector",true);
+        model.addAgent("wrong","Неизвестный","executor","foreign",true);
+        model.addEdge("module","unknown",true);
+        assertTrue(model.edges().isEmpty());
+        model.addDispatch("sector","module","agent","file_access","read");
+        model.addDispatch("sector","missing","agent","file_access","read");
+        model.addDispatch("sector","module","agent","invented","read");
+        assertEquals(1,model.dispatches().size());
+        HiveDiagramModel.Link link=model.dispatches().get(0);
+        assertEquals("agent",model.endpoint(model.markers(),link,true).id);
+        assertEquals("module",model.endpoint(model.markers(),link,false).id);
+        assertEquals(1,model.visibleAgents());
+        HiveDiagramModel paused=city(true,0,0);
+        paused.addSector("sector","Работа","executor",1,0);
+        paused.addDispatch("city-logical-project:citadel","sector","agent","task","");
+        assertTrue(paused.dispatches().isEmpty());
+        assertFalse(paused.markers().get("city-logical-project:citadel").busy);
     }
-    @Test public void agentColorIsStableAndOpaque(){
-        int color=HiveDiagramModel.agentColor("Hive","Research","Agent");
-        assertEquals(color,HiveDiagramModel.agentColor("Hive","Research","Agent"));
-        assertEquals(0xff,color>>>24);
+
+    @Test public void missingModuleMapAndPartialSnapshotAreExplicitNotInvented(){
+        HiveDiagramModel model=city(false,0,0);
+        assertEquals(1,model.markers().size()); // The actual Queen only.
+        assertTrue(model.caption(false).contains("Карта модулей недоступна"));
+        assertTrue(model.caption(false).contains("Показано агентов 0"));
+        assertTrue(model.caption(true).contains("Module map unavailable"));
+        assertTrue(model.caption(true).contains("Partial view"));
+        HiveDiagramModel.Bounds bounds=HiveDiagramModel.bounds(model.markers());
+        assertTrue(bounds.width()>0);assertTrue(bounds.height()>0);
+        model.addSector("invalid","Некорректный","executor",Integer.MAX_VALUE,0);
+        assertFalse(model.markers().containsKey("invalid"));
     }
 }

@@ -10,8 +10,8 @@
         "en": "Hive map and active agents"
       },
       "summary": {
-        "ru": "UI 499 опубликован; UI 500 не опубликован из-за ошибки типизации. На стенде улучшены голографические платформы, кольцевые трассы и короткие скруглённые маршруты. 5/16 агентов проверены; при высокой плотности возможен выход пути за кадр. CI UI 501 и живой повтор ожидаются.",
-        "en": "UI 499 published; UI 500 was not released because of a typecheck error. Source studio improved holographic platforms, circular dependency lanes, and shorter rounded paths. Reviewed 5/16 agents; dense layouts may still send paths outside the viewport. UI 501 CI and live replay pending."
+        "ru": "UI 501 опубликован, семь CI зелёные. Прототип поворота кольца на стенде сократил один синтетический маршрут на 51,7%. UI 502 и нативная карта Android 205 ожидают CI; живой повтор ещё не проведён.",
+        "en": "UI 501 published; all seven CI runs green. The rotation prototype shortened one simulated route by 51.7%. UI 502 and Android 205 native map await CI; live replay remains pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

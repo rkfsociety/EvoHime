@@ -94,6 +94,8 @@ export interface PulseCityLayout {
   readonly queenRadius: number
   /** Stable radial constellation used by the dashboard instead of the legacy layout. */
   readonly cityBlocks?: boolean
+  /** Ellipse projection preserves non-overlap when the module ring turns. */
+  readonly orbitStretch?: { readonly x: number; readonly y: number }
   readonly agents: readonly PulseAgentNode[]
   readonly clusters: readonly PulseClusterNode[]
 }
@@ -463,7 +465,7 @@ export function buildPrimaryPulseLayout(
       offset += chunk.length
       layer += 1
     }
-    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, agents: homes, clusters: cityClusters }
+    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, agents: homes, clusters: cityClusters }
   }
 
   const pulseNodeById = new Map(agents.map((node) => [node.id, node] as const))
@@ -707,6 +709,23 @@ export function buildPulseLayout(
     primary: placed[0]!,
     secondary: placed.slice(1)
   }
+}
+
+/** Rigid rotation in normalized orbit coordinates. Agent homes and module-cell
+ * offsets stay fixed; no activity, module identity or task data changes. */
+export function rotatePulseCity(layout: PulseCityLayout, phase: number): PulseCityLayout {
+  if (!layout.cityBlocks || !layout.orbitStretch || !Number.isFinite(phase) || Math.abs(phase) < 1e-8) return layout
+  const { x: stretchX, y: stretchY } = layout.orbitStretch
+  const cos = Math.cos(phase)
+  const sin = Math.sin(phase)
+  return { ...layout, clusters: layout.clusters.map((cluster) => {
+    const x = (cluster.x - layout.centerX) / stretchX
+    const y = (cluster.y - layout.centerY) / stretchY
+    const rx = (x * cos - y * sin) * stretchX
+    const ry = (x * sin + y * cos) * stretchY
+    return { ...cluster, x: layout.centerX + rx, y: layout.centerY + ry,
+      angle: Math.atan2(ry, rx), orbitRadius: Math.hypot(rx, ry) }
+  }) }
 }
 
 /** Модуль кластера, к которому относится файловая поездка (для линии «агент → кластер»). */

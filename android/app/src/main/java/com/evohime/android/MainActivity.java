@@ -25,6 +25,10 @@ public final class MainActivity extends Activity {
     private TextView status, nativeStatus, homeState, hiveState, agentsState;
     private LinearLayout hiveScheduleRows;
     private TextView hiveScheduleStatus;
+    private TextView hiveMapProject,hiveMapCaption;
+    private HiveCityDiagram hiveMap;
+    private String hiveMapProjectId="";
+    private long hiveMapAt;
     private boolean hiveDashboardBusy;
     private long hiveDashboardAt;
     private LinearLayout pages, moduleRows, moduleOverviewRows, hiveRows, agentRows, memoryRows;
@@ -2999,6 +3003,34 @@ public final class MainActivity extends Activity {
         addScreenHeading(content,title.equals("Улей")?"Структура и связи":"Команда Евы",title);
         TextView state=label("Подключение…",14,MUTED);state.setPadding(dp(2),dp(4),dp(2),dp(10));content.addView(state);
         if(title.equals("Улей")){
+            // The real selected city is the main workspace; schedule controls remain immediately below.
+            LinearLayout mapPanel=section(content,lr("Карта Улья","Hive map"),18);
+            hiveMapProject=heading(lr("Выбранный проект","Selected project"),15);
+            mapPanel.addView(hiveMapProject);
+            hiveMapCaption=label(lr("Получение карты…","Loading map…"),12,MUTED);
+            mapPanel.addView(hiveMapCaption);
+            hiveMap=new HiveCityDiagram(this,"en".equals(java.util.Locale.getDefault().getLanguage()));
+            android.content.res.Configuration mapConfig=getResources().getConfiguration();
+            int mapHeight=Math.max(220,Math.min(420,Math.min(mapConfig.screenWidthDp-24,(int)(mapConfig.screenHeightDp*.66f))));
+            mapPanel.addView(hiveMap,new LinearLayout.LayoutParams(-1,dp(mapHeight)));
+            LinearLayout zoomTools=new LinearLayout(this);
+            Button zoomOut=action("−"),fitMap=action(lr("Вписать","Fit")),zoomIn=action("+");
+            zoomOut.setContentDescription(lr("Уменьшить карту","Zoom out map"));
+            zoomIn.setContentDescription(lr("Увеличить карту","Zoom in map"));
+            fitMap.setContentDescription(lr("Вписать карту","Fit map"));
+            zoomTools.addView(zoomOut,new LinearLayout.LayoutParams(0,-2,1));
+            zoomTools.addView(fitMap,new LinearLayout.LayoutParams(0,-2,2));
+            zoomTools.addView(zoomIn,new LinearLayout.LayoutParams(0,-2,1));
+            mapPanel.addView(zoomTools);
+            zoomOut.setOnClickListener(v->hiveMap.zoomBy(.8f));
+            zoomIn.setOnClickListener(v->hiveMap.zoomBy(1.25f));
+            fitMap.setOnClickListener(v->hiveMap.fit());
+            TextView detail=label("",13,TEXT);detail.setPadding(dp(6),dp(8),dp(6),dp(8));detail.setBackground(compactGlass());
+            mapPanel.addView(detail);hiveMap.bindDetails(detail,hiveMapCaption);
+            mapPanel.addView(label(lr("Золото — Королева · зелёный ободок — занятой агент","Gold — Queen · green ring — busy agent"),11,MUTED));
+            mapPanel.addView(label(lr("Щипок — масштаб. Импульсы показывают активные события, движение не подтверждает доставку.","Pinch to zoom. Pulses show active events; motion does not confirm delivery."),11,MUTED));
+            styleSection(mapPanel);
+            showHiveMapProject();
             LinearLayout controls=section(content,"Автономная работа",18);
             hiveScheduleStatus=label("Загрузка расписания…",14,0xffdbeafe);controls.addView(hiveScheduleStatus);
             controls.addView(label("Android запускает отдельные циклы по расписанию; Doze, сеть и системные ограничения могут задержать их. Это не непрерывная круглосуточная служба.",12,MUTED));
@@ -3727,7 +3759,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void selectPage(int index){boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){closeActivityJournal();rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==4)refreshProviderAccount();if(currentPage==1||currentPage==2)ensureCore();
-        if(currentPage==1)refreshHiveDashboard(true);
+        if(currentPage==1){showHiveMapProject();refreshHiveDashboard(true);}
         if(currentPage==MobileNavigation.TASKS)refreshTasks();
     }
     @Override protected void onResume(){
@@ -3756,11 +3788,13 @@ public final class MainActivity extends Activity {
         if(!coreMonitoring||coreChanging||isDestroyed()||isFinishing())return;
         coreChanging=true;
         final String projectCatalog=catalog.hiveProjectsJson();
+        final ChatCatalog.Item mapProject=currentPage==1?catalog.activeProject():null;
+        final String mapProjectId=mapProject==null?"":mapProject.id;
         new Thread(()->{
             String result;try{result=NativeBridge.probe(getFilesDir().getAbsolutePath());}catch(LinkageError | RuntimeException e){result="Ошибка: "+e.getMessage();}
             String snapshot=null;
             if(CoreReport.state(result)==1){
-                try{snapshot=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),"syncProjects","",projectCatalog);}
+                try{snapshot=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),"syncProjects",mapProjectId,projectCatalog);}
                 catch(LinkageError|RuntimeException ignored){}
             }
             DiagnosticLog.record(CoreReport.state(result)==1?DiagnosticLog.Event.CORE_OK:DiagnosticLog.Event.CORE_ERROR,0);
@@ -3796,6 +3830,7 @@ public final class MainActivity extends Activity {
                 boolean ready=module.optBoolean("registered");
                 moduleCard(module.getString("id"),ready?"Зарегистрирован · "+module.optInt("capabilities")+" возможностей":"Недоступен",ready);
             }
+            if(currentPage==1)renderHiveMap(data.optJSONObject("visual_map"));
             JSONArray cities=data.getJSONArray("cities"),agents=data.getJSONArray("agents");
             int cityCount=data.getInt("city_count"),agentCount=data.getInt("agent_count"),busyCount=data.getInt("busy_count");
             hiveState.setText(data.optBoolean("team_available")?"Команда Core доступна":"Команда Core недоступна");
@@ -3846,10 +3881,71 @@ public final class MainActivity extends Activity {
             if(agentCount>agents.length())agentRows.addView(label("Показано "+agents.length()+" из "+agentCount,12,MUTED));
         }catch(JSONException|RuntimeException e){
             hiveRows.removeAllViews();agentRows.removeAllViews();
+            if(currentPage==1)renderHiveMap(null);
             hiveState.setText("Мир Улья временно недоступен");agentsState.setText("Не удалось загрузить команду");agentsState.setVisibility(View.VISIBLE);
             moduleCard("Улей","Данные мира недоступны",false);moduleCard("Память","Состояние не подтверждено",false);
         }
     }
+    private void showHiveMapProject(){
+        if(hiveMap==null)return;
+        ChatCatalog.Item selected=catalog.activeProject();
+        String id=selected==null?"":selected.id;
+        hiveMapProject.setText(selected==null?lr("Проект не выбран","No project selected"):selected.name);
+        if(!id.equals(hiveMapProjectId)||android.os.SystemClock.elapsedRealtime()-hiveMapAt>6000L){
+            hiveMapProjectId="";hiveMapAt=0;hiveMap.setModel(null);
+            hiveMapCaption.setText(lr("Получение карты выбранного проекта…","Loading selected project map…"));
+        }
+    }
+
+    private void renderHiveMap(JSONObject visual){
+        if(hiveMap==null)return;
+        showHiveMapProject();
+        ChatCatalog.Item selected=catalog.activeProject();
+        if(selected==null||visual==null||visual.optInt("schema_version")!=1||
+                !selected.id.equals(visual.optString("project_id"))||
+                !("city-logical-"+selected.id).equals(visual.optString("city_id"))){
+            hiveMapProjectId="";hiveMapAt=0;hiveMap.setModel(null);
+            hiveMapCaption.setText(lr("Карта выбранного проекта пока недоступна","Selected project map is not available yet"));
+            return;
+        }
+        try{
+            HiveDiagramModel model=new HiveDiagramModel(selected.id,visual.getString("city_id"),selected.name,
+                    visual.getBoolean("has_queen"),visual.getBoolean("queen_working"),visual.getBoolean("paused"),
+                    visual.getInt("sector_count"),visual.getInt("module_count"),visual.getInt("agent_count"),
+                    visual.getInt("dispatch_count"),visual.getBoolean("truncated"));
+            JSONArray sectors=visual.getJSONArray("sectors"),modules=visual.getJSONArray("modules"),
+                    edges=visual.getJSONArray("edges"),dispatches=visual.getJSONArray("dispatches");
+            for(int i=0;i<Math.min(32,sectors.length());i++){
+                JSONObject sector=sectors.getJSONObject(i);
+                String id=sector.getString("id");
+                model.addSector(id,sector.getString("name"),sector.getString("role"),sector.getInt("q"),sector.getInt("r"));
+                JSONArray agents=sector.getJSONArray("agents");
+                for(int j=0;j<Math.min(16,agents.length());j++){
+                    JSONObject agent=agents.getJSONObject(j);
+                    model.addAgent(agent.getString("id"),agent.getString("name"),agent.getString("role"),id,agent.getBoolean("busy"));
+                }
+            }
+            for(int i=0;i<Math.min(96,modules.length());i++){
+                JSONObject module=modules.getJSONObject(i);
+                model.addModule(module.getString("id"),module.getString("name"),module.optString("district"),
+                        module.getInt("hue"),module.getInt("q"),module.getInt("r"),module.getInt("files"));
+            }
+            for(int i=0;i<Math.min(128,edges.length());i++){
+                JSONObject edge=edges.getJSONObject(i);model.addEdge(edge.getString("from"),edge.getString("to"),edge.getBoolean("active"));
+            }
+            for(int i=0;i<Math.min(64,dispatches.length());i++){
+                JSONObject pulse=dispatches.getJSONObject(i);
+                model.addDispatch(pulse.getString("from"),pulse.getString("to"),pulse.getString("agent"),pulse.getString("kind"),pulse.optString("access",""));
+            }
+            hiveMapProjectId=selected.id;
+            hiveMapAt=android.os.SystemClock.elapsedRealtime();
+            hiveMap.setModel(model);
+        }catch(JSONException|RuntimeException invalid){
+            hiveMapProjectId="";hiveMapAt=0;hiveMap.setModel(null);
+            hiveMapCaption.setText(lr("Карта недоступна: неполные данные","Map unavailable: incomplete data"));
+        }
+    }
+
     private void addHiveMetric(LinearLayout parent,String name,int value){
         LinearLayout tile=vertical();tile.setGravity(Gravity.CENTER_HORIZONTAL);tile.setPadding(dp(4),dp(10),dp(4),dp(10));tile.setBackground(compactGlass());
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1f);lp.leftMargin=dp(2);lp.rightMargin=dp(2);parent.addView(tile,lp);

@@ -173,7 +173,7 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
                         }
                         request = commands.recv() => {
                             let Some(request) = request else { break; };
-                            if let modules::Action::SyncProjects(ref projects) = request.action {
+                            if let modules::Action::SyncProjects(ref projects, _) = request.action {
                                 if !team_owner.allows_projects(projects) {
                                     let _ = request.reply.send(Err("Проект занят командой Улья".into()));
                                     continue;

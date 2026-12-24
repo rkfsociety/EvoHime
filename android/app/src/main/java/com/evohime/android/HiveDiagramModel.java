@@ -1,64 +1,142 @@
 package com.evohime.android;
 
-/** Presentation limits only; the native Hive snapshot remains authoritative. */
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Bounded, read-only presentation of the native city's real Honeycomb nodes. */
 final class HiveDiagramModel {
     private static final int[] COLORS={0xff91d8ee,0xffb7aaff,0xff80dfb4,0xffffba85,0xffe6a9d8,0xffb5c8ff};
-    final int[] colors;
-    private final String[] labels;
-    int known, busy;
-    private final String cityId;
+    static final int QUEEN=0,SECTOR=1,MODULE=2,AGENT=3;
+    final String projectId,cityId,name;
+    final boolean queenWorking,paused,truncated;
+    final int sectorCount,moduleCount,agentCount,dispatchCount;
+    private final Map<String,Marker> cells=new LinkedHashMap<>();
+    private final Map<String,Agent> agents=new LinkedHashMap<>();
+    private final List<Link> edges=new ArrayList<>(),dispatches=new ArrayList<>();
 
-    HiveDiagramModel(String cityId,int count){
-        this.cityId=cityId;
-        colors=new int[markers(count)];
-        labels=new String[colors.length];
-        java.util.Arrays.fill(colors,0xff8496ab);
+    static final class Marker {
+        final String id,name,detail;
+        final int kind,hue,color,files;
+        final float x,y,radius;
+        final boolean busy;
+        Marker(String id,String name,String detail,int kind,float x,float y,float radius,int hue,int color,boolean busy,int files){
+            this.id=id;this.name=name;this.detail=detail;this.kind=kind;this.x=x;this.y=y;this.radius=radius;
+            this.hue=hue;this.color=color;this.busy=busy;this.files=files;
+        }
+    }
+    private static final class Agent {
+        final String id,name,role,sector;
+        final boolean busy;
+        Agent(String id,String name,String role,String sector,boolean busy){this.id=id;this.name=name;this.role=role;this.sector=sector;this.busy=busy;}
+    }
+    static final class Link {
+        final String from,to,agent,kind,access;
+        final boolean active;
+        Link(String from,String to,String agent,String kind,String access,boolean active){
+            this.from=from;this.to=to;this.agent=agent;this.kind=kind;this.access=access;this.active=active;
+        }
+    }
+    static final class Bounds {
+        final float left,top,right,bottom;
+        Bounds(float left,float top,float right,float bottom){this.left=left;this.top=top;this.right=right;this.bottom=bottom;}
+        float width(){return right-left;}
+        float height(){return bottom-top;}
     }
 
-    void add(String id,int color,boolean working,String name,String sector){
-        if(cityId.isEmpty()||!cityId.equals(id))return;
-        // Keep working agents visible even when the ring is full.
-        int index=working?busy:known;
-        if(index<colors.length){
-            if(working){
-                int remaining=colors.length-index-1;
-                System.arraycopy(colors,index,colors,index+1,remaining);
-                System.arraycopy(labels,index,labels,index+1,remaining);
+    HiveDiagramModel(String projectId,String cityId,String name,boolean hasQueen,boolean queenWorking,boolean paused,
+                     int sectorCount,int moduleCount,int agentCount,int dispatchCount,boolean truncated){
+        this.projectId=projectId;this.cityId=cityId;this.name=name;this.queenWorking=queenWorking;this.paused=paused;
+        this.sectorCount=Math.max(0,sectorCount);this.moduleCount=Math.max(0,moduleCount);
+        this.agentCount=Math.max(0,agentCount);this.dispatchCount=Math.max(0,dispatchCount);this.truncated=truncated;
+        if(hasQueen)cells.put(cityId+":citadel",new Marker(cityId+":citadel","",name,QUEEN,0,0,.82f,42,0xffefc577,queenWorking&&!paused,0));
+    }
+
+    private static boolean coordinate(int q,int r){return Math.abs((long)q)<=4096&&Math.abs((long)r)<=4096;}
+    private static float x(int q,int r){return (float)(Math.sqrt(3)*(q+r/2.0));}
+    private static float y(int r){return 1.5f*r;}
+    private boolean newId(String id){return id!=null&&!id.isEmpty()&&!cells.containsKey(id)&&!agents.containsKey(id);}
+
+    void addSector(String id,String name,String role,int q,int r){
+        if(!newId(id)||!coordinate(q,r)||cells.size()>=129)return;
+        cells.put(id,new Marker(id,name,role,SECTOR,x(q,r),y(r),.81f,-1,agentColor(cityId,id,role),false,0));
+    }
+    void addModule(String id,String name,String district,int hue,int q,int r,int files){
+        if(!newId(id)||!coordinate(q,r)||cells.size()>=129)return;
+        cells.put(id,new Marker(id,name,district,MODULE,x(q,r),y(r),.81f,
+                Math.floorMod(hue,360),0xff8baad4,false,Math.max(0,files)));
+    }
+    void addAgent(String id,String name,String role,String sector,boolean busy){
+        Marker owner=cells.get(sector);
+        if(!newId(id)||owner==null||owner.kind!=SECTOR||agents.size()>=512)return;
+        agents.put(id,new Agent(id,name,role,sector,busy));
+    }
+    void addEdge(String from,String to,boolean active){
+        if(edges.size()<128&&!from.equals(to)&&cells.containsKey(from)&&cells.containsKey(to))
+            edges.add(new Link(from,to,"","dependency","",active&&!paused));
+    }
+    void addDispatch(String from,String to,String agent,String kind,String access){
+        if(!paused&&dispatches.size()<64&&!from.equals(to)&&cells.containsKey(from)&&cells.containsKey(to)
+                &&(kind.equals("task")||kind.equals("report")||kind.equals("analysis")||kind.equals("decision")||kind.equals("file_access")))
+            dispatches.add(new Link(from,to,agent,kind,access,true));
+    }
+
+    /** Stable arrangement by native agent ID; changing busy state cannot move a marker. */
+    Map<String,Marker> markers(){
+        Map<String,Marker> result=new LinkedHashMap<>(cells);
+        Map<String,List<Agent>> groups=new LinkedHashMap<>();
+        for(Agent agent:agents.values())groups.computeIfAbsent(agent.sector,k->new ArrayList<>()).add(agent);
+        for(Map.Entry<String,List<Agent>> entry:groups.entrySet()){
+            Marker owner=cells.get(entry.getKey());
+            List<Agent> members=entry.getValue();
+            members.sort(Comparator.comparing(agent->agent.id));
+            int n=members.size();
+            float orbital=n==1?0:.50f, radius=n<=8?.14f:.092f;
+            for(int i=0;i<n;i++){
+                Agent agent=members.get(i);
+                double angle=2*Math.PI*i/n-Math.PI/2;
+                float px=owner.x+orbital*(float)Math.cos(angle),py=owner.y+orbital*(float)Math.sin(angle);
+                result.put(agent.id,new Marker(agent.id,agent.name,agent.role,AGENT,px,py,radius,-1,
+                        agentColor(cityId,agent.sector,agent.id),agent.busy,0));
             }
-            labels[index]=name+(sector.isEmpty()?"":" · "+sector)+(working?" · Занят":" · Свободен");
-            colors[index]=color;
         }
-        known++;
-        if(working)busy++;
+        return result;
     }
 
-    String detail(int index){
-        return labels[index]==null?"Нет данных об агенте":labels[index];
-    }
-
-    static double angle(int index,int count){
-        return 2*Math.PI*index/count-Math.PI/2;
-    }
-
-    // Coordinates relative to the centre, in diagram units.
-    int hit(float x,float y){
-        int nearest=-1;
-        double best=.12*.12;
-        for(int i=0;i<colors.length;i++){
-            double a=angle(i,colors.length);
-            double dx=x-.37*Math.cos(a),dy=y-.37*Math.sin(a);
-            double distance=dx*dx+dy*dy;
-            if(distance<best){best=distance;nearest=i;}
+    List<Link> edges(){return edges;}
+    List<Link> dispatches(){return dispatches;}
+    Marker endpoint(Map<String,Marker> markers,Link link,boolean from){
+        String node=from?link.from:link.to;
+        Agent agent=agents.get(link.agent);
+        if(agent!=null&&agent.sector.equals(node)){
+            Marker marker=markers.get(agent.id);if(marker!=null)return marker;
         }
-        return nearest;
+        return markers.get(node);
     }
 
-    String caption(int total){
-        String status=known==0&&total>0?"Нет данных о занятости · Агентов "+total:
-            known==total?"Заняты "+busy+" из "+total:"Заняты не менее "+busy+" из "+total;
-        return status+(total>colors.length?" · На схеме "+colors.length:"");
+    static Bounds bounds(Map<String,Marker> markers){
+        float left=-2,top=-2,right=2,bottom=2;
+        for(Marker marker:markers.values()){
+            left=Math.min(left,marker.x-marker.radius);top=Math.min(top,marker.y-marker.radius);
+            right=Math.max(right,marker.x+marker.radius);bottom=Math.max(bottom,marker.y+marker.radius);
+        }
+        return new Bounds(left,top,right,bottom);
     }
-    static int markers(int count){return Math.max(0,Math.min(12,count));}
+    int visibleAgents(){return agents.size();}
+    int visibleDispatches(){return dispatches.size();}
+    int visibleSectors(){int count=0;for(Marker item:cells.values())if(item.kind==SECTOR)count++;return count;}
+    int visibleModules(){int count=0;for(Marker item:cells.values())if(item.kind==MODULE)count++;return count;}
+    String caption(boolean en){
+        String text=en?"Sectors "+sectorCount+" · Agents "+agentCount:"Секторов "+sectorCount+" · Агентов "+agentCount;
+        text+=moduleCount==0?(en?" · Module map unavailable":" · Карта модулей недоступна"):(en?" · Modules ":" · Модулей ")+moduleCount;
+        text+=(en?" · Active pulses ":" · Активных импульсов ")+dispatchCount;
+        if(truncated||visibleAgents()<agentCount||visibleSectors()<sectorCount||visibleModules()<moduleCount||visibleDispatches()<dispatchCount)
+            text+=en?"\nPartial view: "+visibleAgents()+" agents, "+visibleSectors()+" sectors, "+visibleModules()+" modules, "+visibleDispatches()+" pulses shown":
+                    "\nПоказано агентов "+visibleAgents()+", секторов "+visibleSectors()+", модулей "+visibleModules()+", импульсов "+visibleDispatches();
+        return text;
+    }
     static int agentColor(String city,String sector,String name){
         return COLORS[Math.floorMod((city+"|"+sector+"|"+name).hashCode(),COLORS.length)];
     }
