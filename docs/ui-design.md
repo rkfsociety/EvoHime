@@ -433,3 +433,25 @@ Rout.my показывает официальный кабинет; DeepSeek —
 сохраняя область нажатия и поведение текущей задачи. Визуальная
 приёмка на Android 197 ожидается; окно Android 195 визуально
 подтверждено скриншотом пользователя.
+
+### Android: названия и режим работы чата
+
+Название пустого чата создаётся локально из первого отправленного текста
+при принятии его в очередь, до ответа модели. При восстановлении истории
+или очереди можно заполнить ещё пустое название; ручное имя не заменяется,
+команда /continue названием не становится, дополнительных запросов к
+провайдеру нет.
+
+Режим работы явно сохраняется для каждого чата и текущей привязки проекта,
+репозитория, ветки и сессии аккаунта. Возврат в тот же чат и перезапуск
+приложения восстанавливают режим; новая привязка требует нового разрешения.
+Смена проекта, отключение GitHub и отзыв доступа инвалидируют соответствующие
+разрешения. Восстановленная очередь и сохранённые планы по-прежнему требуют
+подтверждения, доступ к другим репозиториям не расширяется.
+
+EN: a local initial title is set on queue admission, without waiting for a
+model reply or making a title request. The explicitly selected work mode is
+persisted for the exact chat/project/repository/branch/account session;
+reopening the same chat preserves it. A changed binding requires a new
+authorization and recovered work still requires review. Physical device
+acceptance remains pending.

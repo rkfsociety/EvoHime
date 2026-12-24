@@ -4,6 +4,11 @@ package com.evohime.android;
 final class ChatTitle {
     private ChatTitle(){}
     static String display(String name){return name.isEmpty()?"Новый чат":name;}
+    /** A local label from an actual submitted prompt, never a recovery command. */
+    static String fromSubmittedPrompt(String prompt){
+        if(prompt==null||prompt.trim().isEmpty()||"/continue".equals(prompt.trim()))return "";
+        return shortExcerpt(prompt);
+    }
     static String shortExcerpt(String prompt){
         String text=clean(prompt);
         String[] words=text.split("\\s+");

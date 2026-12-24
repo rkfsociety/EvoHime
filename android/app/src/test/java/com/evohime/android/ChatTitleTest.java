@@ -20,4 +20,10 @@ public class ChatTitleTest {
         assertTrue(title.length()<=80);
         assertEquals("а".repeat(79),title);
     }
+    @Test public void initialTitleUsesSubmittedPromptNotRecoveryCommand(){
+        assertEquals("Проверить файлы проекта и исправить ошибку",ChatTitle.fromSubmittedPrompt("Проверить файлы проекта и исправить ошибку затем опубликовать"));
+        assertEquals("",ChatTitle.fromSubmittedPrompt("/continue"));
+        assertEquals("",ChatTitle.fromSubmittedPrompt("   "));
+        assertTrue(ChatTitle.fromSubmittedPrompt("а".repeat(90)).length()<=48);
+    }
 }

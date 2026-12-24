@@ -63,6 +63,7 @@ public final class MainActivity extends Activity {
     private Button composerProvider,composerModel,composerEffort;
     private ImageButton composerAccess,chatExport;
     private final ChatWorkMode.Session accessMode=new ChatWorkMode.Session();
+    private final HashSet<String> accessPersistenceFailed=new HashSet<>();
     private LinearLayout composerMenuHeader;
     private enum ComposerMenu { NONE, PROVIDER, MODEL, EFFORT, ACCESS }
     private ComposerMenu openMenu=ComposerMenu.NONE;
@@ -118,7 +119,6 @@ public final class MainActivity extends Activity {
     private TextView emptyChat;
     private int historyGeneration;
     private String renderedChatId="";
-    private String firstUserPrompt="";
     private final HashSet<String> expandedArchives=new HashSet<>();
     private final java.util.ArrayList<View> screens=new java.util.ArrayList<>();
     private final java.util.ArrayList<TextView> tabs=new java.util.ArrayList<>();
@@ -1669,7 +1669,39 @@ public final class MainActivity extends Activity {
         }
         composerMenuHeader.setContentDescription("Уровень размышления. Поддержка зависит от модели.");
     }
+    private android.content.SharedPreferences chatAccessPreferences(){
+        return getSharedPreferences("chat_work_modes",MODE_PRIVATE);
+    }
+    private String chatAccessScope(){
+        if(catalog==null||AssistantPrompt.CHAT_ID.equals(catalog.chatId()))return "";
+        ChatCatalog.Item project=catalog.activeProject();
+        return ChatWorkMode.scope(catalog.chatId(),project.id,project.githubAccountId,project.repository,project.branch,
+            githubSession,getPreferences(0).getBoolean("use_github_account",false));
+    }
+    private void restoreChatAccess(){
+        if(catalog==null)return;
+        String chat=catalog.chatId(),scope=chatAccessScope();
+        String saved=chatAccessPreferences().getString(chat,"");
+        if(!saved.isEmpty()&&!saved.equals(scope)){
+            // Changed binding/account is not an implicit authorization.
+            if(!chatAccessPreferences().edit().remove(chat).commit())accessPersistenceFailed.add(chat);saved="";
+        }
+        accessMode.restore(scope,accessPersistenceFailed.contains(chat)?"":saved);refreshComposerAccess();
+    }
+    private void setChatAccess(ChatWorkMode mode,String expectedScope){
+        String chat=catalog.chatId(),scope=chatAccessScope();
+        if(!scope.equals(expectedScope)||scope.isEmpty())return;
+        android.content.SharedPreferences.Editor edit=chatAccessPreferences().edit();
+        if(mode==ChatWorkMode.FULL)edit.putString(chat,scope);else edit.remove(chat);
+        if(!edit.commit()){
+            accessPersistenceFailed.add(chat);accessMode.reset();refreshComposerAccess();
+            Toast.makeText(this,"Не удалось сохранить режим доступа.",Toast.LENGTH_LONG).show();return;
+        }
+        accessPersistenceFailed.remove(chat);restoreChatAccess();
+    }
     private void chooseComposerAccess(){
+        restoreChatAccess();
+        final String expectedScope=chatAccessScope();
         if(!beginComposerMenu(ComposerMenu.ACCESS,"Режим работы"))return;
         LinearLayout rows=menuScroll();
         for(ChatWorkMode mode:ChatWorkMode.values()){
@@ -1681,12 +1713,12 @@ public final class MainActivity extends Activity {
             choice.setFocusable(true);rows.addView(choice,new LinearLayout.LayoutParams(-1,-2));
             choice.setOnClickListener(v->{
                 if(mode==ChatWorkMode.ASK||mode==accessMode.current()){
-                    accessMode.select(mode);closeComposerMenu();return;
+                    setChatAccess(mode,expectedScope);closeComposerMenu();return;
                 }
                 closeComposerMenu();
                 new EvaDialogBuilder().setTitle("Полный доступ").setDangerousPositive()
-                    .setMessage("Ева сможет публиковать проверенные изменения в привязанный репозиторий и ветку без дополнительных запросов. Запись в другие репозитории и ветки заблокирована. Разрешения инструментов не меняются. Режим сбрасывается при выходе из чата.")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Разрешить",(dialog,which)->{accessMode.select(ChatWorkMode.FULL);refreshComposerAccess();}).show();
+                    .setMessage("Ева сможет публиковать проверенные изменения в привязанный репозиторий и ветку без дополнительных запросов. Запись в другие репозитории и ветки заблокирована. Разрешения инструментов не меняются. Режим сохраняется только в этом чате и для текущей привязки проекта. Смена аккаунта, ветки или репозитория требует нового разрешения.")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Разрешить",(dialog,which)->setChatAccess(ChatWorkMode.FULL,expectedScope)).show();
             });
         }
     }
@@ -1946,7 +1978,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(isDestroyed())return;
                 if(deleted){
-                    catalog.removeChat(chat.id);chatDrafts.put(chat.id,"");
+                    catalog.removeChat(chat.id);chatAccessPreferences().edit().remove(chat.id).commit();chatDrafts.put(chat.id,"");
                     if(AssistantPrompt.CHAT_ID.equals(chat.id)&&!AssistantConversation.resetDisplay(this))
                         Toast.makeText(this,"Не удалось очистить незавершённый голосовой запрос.",Toast.LENGTH_LONG).show();
                     try{pendingDrafts.clear(chat.id);}catch(Exception ignored){}
@@ -1979,7 +2011,6 @@ public final class MainActivity extends Activity {
         // The list is a separate surface; keep the current chat and FIFO alive.
         // Opening another chat remains blocked until its operations finish.
         if(chatPane.getVisibility()==View.VISIBLE){
-            accessMode.reset();refreshComposerAccess();
             rememberDraft();
             android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
@@ -1991,7 +2022,7 @@ public final class MainActivity extends Activity {
         if(!java.util.Objects.equals(catalog.chatId(),companionChatId))setCompanionMood(catalog.chatId(),EvaCompanionState.IDLE);
         expandedProjects.add(catalog.activeProject().id);persistHomeExpansion();recordHomeChat();
         closeHomeSearch();
-        accessMode.reset();refreshComposerAccess();
+        restoreChatAccess();
         homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);deactivateChatInput();updateChatChrome();refreshChat();
     }
     private String companionText(String ru,String en){return "en".equals(java.util.Locale.getDefault().getLanguage())?en:ru;}
@@ -2130,7 +2161,7 @@ public final class MainActivity extends Activity {
     }
     private void refreshChat(){
         if(githubReview||!sendQueue.isEmpty())return;
-        updateChatTitles();firstUserPrompt="";historyReady=false;applyCompanionSettings();setChatBusy(true);
+        updateChatTitles();historyReady=false;applyCompanionSettings();setChatBusy(true);
         final String id=catalog.chatId();final int generation=++historyGeneration;
         if(!id.equals(renderedChatId)){resetJournals();messages.removeAllViews();resumeCard=null;interruptedRecovery=null;emptyChat=null;renderedChatId=id;}
         chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
@@ -2166,7 +2197,7 @@ public final class MainActivity extends Activity {
                         Object body=item.opt("content");
                         if(body instanceof String&&!((String)body).isEmpty()){
                             boolean user=item.optString("role").equalsIgnoreCase("user");
-                            if(user&&firstUserPrompt.isEmpty())firstUserPrompt=(String)body;
+                            if(user)nameChatFromPrompt(id,(String)body);
                             TextView bubble=addBubble(messages,user?displayPrompt((String)body):(String)body,user);
                             ChatActivityPanel journal=turnJournals.get(item.optString("turn"));
                             if(!user&&journal!=null)messageJournals.put(bubble,journal);
@@ -2275,6 +2306,7 @@ public final class MainActivity extends Activity {
         for(View card:recoveredCards.values())messages.removeView(card);
         recoveredCards.clear();syncRecoveredQueue();
         for(ChatSendQueue.Item item:batch){
+            nameChatFromPrompt(item.chatId,item.prompt);
             TextView bubble=addBubble(messages,displayPrompt(item.prompt),true);pendingBubbles.put(item,bubble);
             setPendingLabel(item,"Ожидает отправки");
             addPendingActions(item);
@@ -2513,6 +2545,7 @@ public final class MainActivity extends Activity {
             composer.setError("Выберите модель и сохраните ключ в настройках");return;
         }
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
+        restoreChatAccess();
         ChatCatalog.Item project=catalog.activeProject();
         ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,automaticMemoryEnabled(),true,true,chatGithubSession(catalog.chatId()),project.repository,project.branch,project.githubAccountId,AssistantPrompt.CHAT_ID.equals(catalog.chatId())?0:accessMode.grant());
         if(!sendQueue.canOffer(item))return;
@@ -2524,6 +2557,7 @@ public final class MainActivity extends Activity {
             }
         }
         if(!sendQueue.offer(item))return;
+        nameChatFromPrompt(item.chatId,prompt);
         clearInterruptedRecovery();
         requestTaskNotices(false);
         closeComposerMenu();
@@ -2555,6 +2589,7 @@ public final class MainActivity extends Activity {
         rememberJournal(item.turnId,activity);activeJournal=activity;
         if(outgoing!=null)outgoing.setText(displayPrompt(item.prompt));
         refreshJournalBubble();updateQueueUi();
+        restoreChatAccess();
         final boolean automatic=accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
         final boolean[] resumeSaved={false};
         final String projectId=catalog.projectForChat(item.chatId);
@@ -2637,8 +2672,6 @@ public final class MainActivity extends Activity {
                         int index=messages.indexOfChild(bubble);
                         if(index>=0){answerBubble=addBubbleAt(messages,result.substring(3),false,index+1);messageJournals.put(answerBubble,activity);}
                     }
-                    if(firstUserPrompt.isEmpty())firstUserPrompt=item.prompt;
-                    maybeGenerateTitle(item,firstUserPrompt);
                     if(resumeSaved[0])showResumeCard(item.chatId,item.githubRepository,item.githubBranch);
                     if(review!=null)reviewGithub(item,review,answerBubble);
                     else{
@@ -2768,11 +2801,12 @@ public final class MainActivity extends Activity {
                 pendingActions.clear();pendingBubbles.clear();failedActivity.clear();retryActivity.clear();updateQueueUi();refreshChat();
             }).show();
     }
-    private void maybeGenerateTitle(ChatSendQueue.Item item,String firstPrompt){
-        if(!catalog.needsTitle(item.chatId))return;
-        // A local short title avoids a hidden billable request for every chat.
-        if(catalog.applyGeneratedTitle(item.chatId,ChatTitle.shortExcerpt(firstPrompt))){
-            if(item.chatId.equals(catalog.chatId()))updateChatTitles();
+    private void nameChatFromPrompt(String chat,String prompt){
+        if(!catalog.needsTitle(chat))return;
+        // Name the chat when the first real prompt is submitted or recovered,
+        // without waiting for a model response or paying for a title request.
+        if(catalog.applyGeneratedTitle(chat,ChatTitle.fromSubmittedPrompt(prompt))){
+            if(chat.equals(catalog.chatId()))updateChatTitles();
             renderHome();
         }
     }
@@ -3678,11 +3712,15 @@ public final class MainActivity extends Activity {
         githubDisconnect=action("Отключить аккаунт");card.addView(githubDisconnect);
         githubEnabled=new CheckBox(this);githubEnabled.setText("Разрешить Еве читать и предлагать правки");githubEnabled.setTextColor(TEXT);card.addView(githubEnabled);
         card.addView(label("Доступны репозитории аккаунта. Привязка выбирается в проекте. Код может передаваться выбранной модели. Публикация зависит от режима работы в чате. Публичные сетевые инструменты в этом режиме отключены.",12,MUTED));
-        githubEnabled.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_github_account",checked&&!githubSession.isEmpty()).apply());
+        githubEnabled.setOnCheckedChangeListener((button,checked)->{
+            boolean enabled=checked&&!githubSession.isEmpty();
+            if(getPreferences(0).getBoolean("use_github_account",false)&&!enabled)chatAccessPreferences().edit().clear().commit();
+            getPreferences(0).edit().putBoolean("use_github_account",enabled).apply();restoreChatAccess();
+        });
         githubConnect.setOnClickListener(v->connectGithub());
         githubDisconnect.setOnClickListener(v->{
             if(githubAccountBusy||githubReview||!sendQueue.isEmpty())return;
-            try{GithubAccount.disconnect(this);getPreferences(0).edit().putBoolean("use_github_account",false).remove("github_last_result").apply();renderGithubAccount();}
+            try{GithubAccount.disconnect(this);chatAccessPreferences().edit().clear().commit();getPreferences(0).edit().putBoolean("use_github_account",false).remove("github_last_result").apply();renderGithubAccount();}
             catch(Exception e){githubStatus.setText("Не удалось отключить аккаунт");if(githubSettingsSummary!=null)githubSettingsSummary.run();}
         });
         styleSection(card);stylePrimaryButton(githubBrowser);renderGithubAccount();foldSection(card,false,()->githubStatus.getText().toString(),refresh->githubSettingsSummary=refresh);
@@ -3706,6 +3744,7 @@ public final class MainActivity extends Activity {
         if(!connected&&!GithubDeviceLogin.configured(BuildConfig.GITHUB_OAUTH_CLIENT_ID))
             githubStatus.setText("Вход через браузер ещё не настроен в сборке");
         githubEnabled.setEnabled(connected);githubEnabled.setChecked(connected&&getPreferences(0).getBoolean("use_github_account",false));
+        restoreChatAccess();
         githubLastResult.setText(connected?getPreferences(0).getString("github_last_result",""):"");
         githubLastResult.setVisibility(githubLastResult.length()==0?View.GONE:View.VISIBLE);
         if(githubSettingsSummary!=null)githubSettingsSummary.run();
@@ -3780,8 +3819,17 @@ public final class MainActivity extends Activity {
     private void finishProjectBinding(String projectId,String name,String repository,String branch,long accountId){
         rememberDraft();
         if(projectId==null)catalog.addProject(name,repository,branch,accountId);
-        else catalog.bindProject(projectId,repository,branch,accountId);
-        restoreDraft();renderHome();
+        else {
+            ChatCatalog.Item previous=catalog.project(projectId);
+            if(previous!=null&&(!previous.repository.equalsIgnoreCase(repository)||!previous.branch.equals(branch)||previous.githubAccountId!=accountId)){
+                android.content.SharedPreferences.Editor edit=chatAccessPreferences().edit();
+                ArrayList<ChatCatalog.Item> affected=catalog.chats(projectId);affected.addAll(catalog.archivedChats(projectId));
+                for(ChatCatalog.Item chat:affected)edit.remove(chat.id);
+                if(!edit.commit())for(ChatCatalog.Item chat:affected)accessPersistenceFailed.add(chat.id);
+            }
+            catalog.bindProject(projectId,repository,branch,accountId);
+        }
+        restoreChatAccess();restoreDraft();renderHome();
     }
     private void showGithubPicker(String title,ArrayList<String> entries,int page,int next,
                                   java.util.function.IntConsumer select,Runnable manual,
@@ -4107,6 +4155,7 @@ public final class MainActivity extends Activity {
         cancel.setOnClickListener(v->{if(githubReviewCard==card&&!githubPublishing)finishGithubReview("Отменено. Изменения не опубликованы.");});
         publish.setOnClickListener(v->{if(githubReviewCard==card&&!githubPublishing)publishGithub(item,approved);});
         // Full mode still requires native preview and the frozen grant and target.
+        restoreChatAccess();
         if(item.chatId.equals(catalog.chatId())&&item.githubSession.equals(githubSession)
             &&accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,plan.getString("repository"),plan.getString("branch"))){
             publishGithub(item,approved);

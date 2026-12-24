@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "android-chat-title-access-2026-12-24",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Название и сохранение режима чата",
+        "en": "Chat title and persisted work mode"
+      },
+      "summary": {
+        "ru": "Android 200: название из первого отправленного сообщения до ответа модели; локально сохраняется явно выбранный режим доступа для точной привязки чата и аккаунта. Новые права не добавляются, восстановленные задания требуют проверки. CI и физическая приёмка ожидаются.",
+        "en": "Android 200: title from first submitted prompt before model reply; explicit work mode is stored for the precise chat and account binding. No extra permissions, recovered jobs still need review. CI and device acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
       "id": "android-github-published-readback-2026-12-24",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Staged recovery and publication verification"
       },
       "summary": {
-        "ru": "Core 910 / Android 199: локальная проверка staging, UTF-8 сообщение коммита, проверка полного состава и содержимого по SHA, долговечная квитанция без повторной записи. Сборка 198 не прошла E0004; исправлена в 199, CI и физическая приёмка ожидаются. Произвольное возобновление агента после публикации остаётся открытым.",
-        "en": "Core 910 / Android 199: local staged revalidation, UTF-8 commit subject, immutable SHA scope/content readback, durable receipt without repeated mutation. Build 198 failed E0004; corrected in 199, CI and device acceptance pending. Arbitrary agent continuation after publication remains open."
+        "ru": "Core 910 / Android 199: локальная проверка staging, UTF-8 сообщение коммита, проверка полного состава и содержимого по SHA, долговечная квитанция без повторной записи. Сборка 198 не прошла E0004; исправлена в 199: CI зелёный, APK проверен, физическая приёмка ожидается. Произвольное возобновление агента после публикации остаётся открытым.",
+        "en": "Core 910 / Android 199: local staged revalidation, UTF-8 commit subject, immutable SHA scope/content readback, durable receipt without repeated mutation. Build 198 failed E0004; corrected in 199: CI green, APK verified, device acceptance pending. Arbitrary agent continuation after publication remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-195-196-github-recovery-2026-12-24.md"
     },
