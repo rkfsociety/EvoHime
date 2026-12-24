@@ -48,8 +48,14 @@ pub(super) fn record(root: &Path, chat: &str, turn: &str, kind: &str, value: &Va
     ).map_err(|_| "Turn lookup failed")?;
     if !exists { return Err("Unknown Android turn".into()); }
     let bytes = serde_json::to_vec(value).map_err(|_| "Outcome encoding failed")?;
-    // Keep unpublished source code out of the renderer/export projection.
-    let renderer = if kind == PLAN_CHECKPOINT { b"{}".as_slice() } else { bytes.as_slice() };
+    // Keep unpublished source and private CI identity evidence out of the
+    // renderer/export projection; the authoritative receipt retains both.
+    let projected = if kind == GITHUB && value.get("ci_candidate").is_some() {
+        let mut visible=value.clone();
+        if let Some(fields)=visible.as_object_mut(){fields.remove("ci_candidate");}
+        Some(serde_json::to_vec(&visible).map_err(|_|"Outcome encoding failed")?)
+    } else { None };
+    let renderer = if kind == PLAN_CHECKPOINT { b"{}".as_slice() } else { projected.as_deref().unwrap_or(bytes.as_slice()) };
     append_event(conn, NewConversationEvent {
         conversation_id:chat,workspace_id:"android-local",kind,category:"android_activity",
         authoritative_payload:&bytes,renderer_payload:renderer,correlation_id:Some(turn),
@@ -296,8 +302,89 @@ pub(super) fn ci_state(report:&Value)->&'static str{
         &&items.iter().all(|r|r["status"]=="completed"&&r["conclusion"]=="success"){return "success";}
     "pending"
 }
-pub(super) fn save_ci(root:&Path,chat:&str,turn:&str,repo:&str,branch:&str,report:&Value)->Result<(),String>{
-    record(root,chat,turn,ACTIVITY,&json!({"ci":{"sha":report["sha"],"repository":repo,"branch":branch,"state":ci_state(report)}}))
+// Workflow-run discovery is not atomic with the preceding push. A new
+// downstream run can appear after the first page of green checks. Require
+// three matching, spaced, complete observations over a settling interval.
+const CI_SETTLE_SECS: u64 = 60;
+const CI_SAMPLE_SECS: u64 = 20;
+const CI_OBSERVATION_MAX_GAP_SECS: u64 = 300;
+const CI_MAX_SETTLED_RUNS: usize = 256;
+
+/// Return the publication's conservative CI state and its durable candidate.
+/// Only exact scoped observations may advance the candidate; no model calls.
+pub(super) fn observe_publication_ci(
+    report: &Value, previous: &Value, plan: &Value, sha: &str, now: Option<u64>,
+) -> (&'static str, Value) {
+    let pending = ("pending", Value::Null);
+    let Some(repository) = plan["repository"].as_str().filter(|s| !s.is_empty()) else { return pending; };
+    let Some(branch) = plan["branch"].as_str().filter(|s| !s.is_empty()) else { return pending; };
+    let Some(account_id) = plan["account_id"].as_u64().filter(|id| *id > 0) else { return pending; };
+    if report["sha"] != sha || sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return pending;
+    }
+    let Some(items) = report["items"].as_array() else { return pending; };
+    if items.iter().any(|r| r["head_sha"] != sha || r["head_branch"] != branch) {
+        return pending;
+    }
+    let observed = ci_state(report);
+    if observed != "success" {
+        return (observed, Value::Null);
+    }
+    let Some(now) = now.filter(|n| *n > 0) else { return pending; };
+    if items.len() > CI_MAX_SETTLED_RUNS {
+        return pending;
+    }
+    // The full canonical identity of each observed successful run, including
+    // rerun attempt and update timestamp. Bound this evidence below the
+    // journal's event size limit. No run names, logs or credentials.
+    let mut runs = Vec::with_capacity(items.len());
+    for r in items {
+        let Some(id) = r["id"].as_u64().filter(|id| *id > 0) else { return pending; };
+        let Some(attempt) = r["run_attempt"].as_u64().filter(|id| *id > 0) else { return pending; };
+        let Some(workflow) = r["workflow_id"].as_u64().filter(|id| *id > 0) else { return pending; };
+        let Some(updated) = r["updated_at"].as_str().filter(|s| {
+            (20..=40).contains(&s.len()) && s.ends_with('Z') && s.contains('T')
+                && s.bytes().all(|b| b.is_ascii_digit() || matches!(b,b'-'|b':'|b'.'|b'T'|b'Z'))
+        }) else {
+            return pending;
+        };
+        runs.push((id, attempt, workflow, updated));
+    }
+    runs.sort_unstable_by_key(|r| r.0);
+    if runs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return pending;
+    }
+    let scope = json!({"repository":repository,"branch":branch,"sha":sha,"account_id":account_id});
+    let runs = json!(runs);
+    let mut first = now;
+    let mut last = now;
+    let mut samples = 1u64;
+    if previous["scope"] == scope && previous["runs"] == runs {
+        if let (Some(a), Some(b), Some(n)) = (
+            previous["first_seen"].as_u64(), previous["last_seen"].as_u64(), previous["samples"].as_u64(),
+        ) {
+            // UTC survives process death. Clock rollback, stale evidence,
+            // or impossible counters cannot graduate an old observation.
+            if a > 0 && a <= b && b <= now && now - b <= CI_OBSERVATION_MAX_GAP_SECS
+                && (1..=3).contains(&n) && b - a >= (n - 1) * CI_SAMPLE_SECS
+            {
+                first = a;
+                last = b;
+                samples = n;
+                if now - b >= CI_SAMPLE_SECS {
+                    last = now;
+                    samples = (n + 1).min(3);
+                }
+            }
+        }
+    }
+    let state = if samples == 3 && last - first >= CI_SETTLE_SECS { "success" } else { "pending" };
+    (state, json!({"scope":scope,"runs":runs,"first_seen":first,"last_seen":last,"samples":samples}))
+}
+
+pub(super) fn save_ci(root:&Path,chat:&str,turn:&str,repo:&str,branch:&str,report:&Value,state:&str)->Result<(),String>{
+    if !matches!(state,"pending"|"success"|"failed"){return Err("github_invalid_response".into());}
+    record(root,chat,turn,ACTIVITY,&json!({"ci":{"sha":report["sha"],"repository":repo,"branch":branch,"state":state}}))
 }
 pub(super) fn activity(root: &Path, chat: &str, turn: &str, status: &str, elapsed: u64, calls: u64, steps: &[Value]) -> Result<(), String> {
     record(root,chat,turn,ACTIVITY,&json!({"state":status,"seconds":elapsed,"calls":calls,"steps":steps}))
@@ -337,6 +424,11 @@ pub(super) fn github(root: &Path, chat: &str, turn: &str, state: &str, plan: &Va
         if let Some(count)=result["verified_files"].as_u64().filter(|n|*n<=100){value["verified_files"]=json!(count);}
         if let Some(error)=result["verification_error"].as_str().filter(|s|safe_error(s)){value["verification_error"]=json!(error);}
         if let Some(state)=result["ci_state"].as_str().filter(|s|matches!(*s,"pending"|"success"|"failed")){value["ci_state"]=json!(state);}
+        // This is local observation evidence only. A null candidate explicitly
+        // clears a previous settling window when later runs change or fail.
+        if let Some(candidate)=result.get("ci_candidate").filter(|c|c.is_null()||c.is_object()&&c.to_string().len()<=32*1024){
+            value["ci_candidate"]=candidate.clone();
+        }
     }
     if state=="cancelled"{value["recoverable"]=json!(false);}
     record(root,chat,turn,GITHUB,&value)
@@ -409,7 +501,11 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
             }
             GITHUB=>{
                 let entry=outcomes.entry(turn).or_insert_with(||json!({}));
-                if let Some(fields)=data.as_object() {for (key,value) in fields {entry[key.as_str()]=value.clone();}}
+                if let Some(fields)=data.as_object() {
+                    for (key,value) in fields {
+                        if key!="ci_candidate"{entry[key.as_str()]=value.clone();}
+                    }
+                }
             }
             _=>{
                 let content=data["content"].as_str().ok_or("Missing message content")?;
@@ -483,7 +579,7 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
 pub(super) fn outcome_text(data: &Value) -> String {
     let state=match data["state"].as_str().unwrap_or("") {
         "published"=>match data["ci"].as_str(){
-            Some("success")=>"Commit и push выполнены. Все найденные проверки CI прошли.",
+            Some("success")=>"Commit и push выполнены. Наблюдаемые проверки CI успешны.",
             Some("failed")=>"Commit и push выполнены. Проверки CI не прошли.",
             _=>"Commit и push выполнены. Успех CI пока не подтверждён.",
         },
@@ -579,6 +675,102 @@ mod tests {
         github(root.path(),chat,"turn-2","publishing",&json!({"repository":"owner/repo","branch":"main"}),&Value::Null).unwrap();
         assert!(turn_activity(root.path(),chat,"turn-2").unwrap()["recover_prompt"].is_null());
     }
+    fn ci_fixture_run(sha:&str,id:u64,attempt:u64,status:&str,conclusion:&str)->Value{
+        json!({"head_sha":sha,"head_branch":"main","id":id,"workflow_id":id+100,
+            "run_attempt":attempt,"status":status,"conclusion":conclusion,"updated_at":"2026-12-24T05:10:22Z"})
+    }
+    fn ci_fixture_report(sha:&str,runs:Vec<Value>)->Value{
+        json!({"sha":sha,"total_count":runs.len(),"truncated":false,"items":runs})
+    }
+
+    #[test]
+    fn publication_ci_requires_spaced_matching_complete_observations(){
+        let sha="a".repeat(40);
+        let plan=json!({"repository":"owner/repo","branch":"main","account_id":12});
+        let first=ci_fixture_report(&sha,vec![ci_fixture_run(&sha,1,1,"completed","success")]);
+        let (state,candidate)=observe_publication_ci(&first,&Value::Null,&plan,&sha,Some(100));
+        assert_eq!(state,"pending");
+        let (state,duplicate)=observe_publication_ci(&first,&candidate,&plan,&sha,Some(101));
+        assert_eq!(state,"pending");
+        assert_eq!(duplicate,candidate);
+        // Initial green isn't terminal: the downstream workflow appears.
+        let running=ci_fixture_report(&sha,vec![first["items"][0].clone(),ci_fixture_run(&sha,2,1,"in_progress","")]);
+        assert_eq!(observe_publication_ci(&running,&candidate,&plan,&sha,Some(130)),("pending",Value::Null));
+        let green=ci_fixture_report(&sha,vec![first["items"][0].clone(),ci_fixture_run(&sha,2,1,"completed","success")]);
+        let (state,candidate)=observe_publication_ci(&green,&candidate,&plan,&sha,Some(150));
+        assert_eq!(state,"pending");
+        assert_eq!(candidate["first_seen"],150);
+        // Pagination reorder is not a new identity, but reruns are.
+        let reordered=ci_fixture_report(&sha,vec![green["items"][1].clone(),green["items"][0].clone()]);
+        let (state,candidate)=observe_publication_ci(&reordered,&candidate,&plan,&sha,Some(180));
+        assert_eq!(state,"pending");
+        assert_eq!(candidate["samples"],2);
+        let (state,settled)=observe_publication_ci(&green,&candidate,&plan,&sha,Some(210));
+        assert_eq!(state,"success");
+        assert_eq!(settled["samples"],3);
+        let changed=ci_fixture_report(&sha,vec![green["items"][0].clone(),ci_fixture_run(&sha,2,2,"completed","success")]);
+        let (state,candidate)=observe_publication_ci(&changed,&settled,&plan,&sha,Some(240));
+        assert_eq!(state,"pending");
+        assert_eq!(candidate["first_seen"],240);
+        let failed=ci_fixture_report(&sha,vec![green["items"][0].clone(),ci_fixture_run(&sha,2,2,"completed","failure")]);
+        assert_eq!(observe_publication_ci(&failed,&candidate,&plan,&sha,Some(270)),("failed",Value::Null));
+        let mut truncated=green.clone();truncated["truncated"]=json!(true);
+        let mut unknown=green.clone();unknown["items"][0]["conclusion"]=json!("skipped");
+        let mut mixed=green.clone();mixed["items"][0]["head_branch"]=json!("other");
+        let mut wrong_sha=green.clone();wrong_sha["items"][0]["head_sha"]=json!("b".repeat(40));
+        let duplicate=ci_fixture_report(&sha,vec![green["items"][0].clone(),green["items"][0].clone()]);
+        for report in [truncated,unknown,mixed,wrong_sha,duplicate,ci_fixture_report(&sha,vec![])] {
+            assert_eq!(observe_publication_ci(&report,&settled,&plan,&sha,Some(240)),("pending",Value::Null));
+        }
+        let mut different_account=plan.clone();different_account["account_id"]=json!(13);
+        let (state,reset)=observe_publication_ci(&green,&settled,&different_account,&sha,Some(240));
+        assert_eq!(state,"pending");assert_eq!(reset["first_seen"],240);
+        let (state,reset)=observe_publication_ci(&green,&settled,&plan,&sha,Some(209));
+        assert_eq!(state,"pending");assert_eq!(reset["first_seen"],209);
+        let (state,reset)=observe_publication_ci(&green,&settled,&plan,&sha,Some(600));
+        assert_eq!(state,"pending");assert_eq!(reset["first_seen"],600);
+        assert_eq!(observe_publication_ci(&green,&settled,&plan,&sha,None),("pending",Value::Null));
+    }
+
+    #[test]
+    fn publication_ci_candidate_is_scoped_and_survives_receipt_reopen(){
+        let root=tempfile::tempdir().unwrap();
+        let chat="android-eva-chat";
+        let turn="turn-settling";
+        let journal=evohime_core::EventJournal::open(root.path().join("evohime.db")).unwrap();
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(journal.accept_hive_agent_turn(chat,"android-local",turn,"publish and verify CI")).unwrap();
+        activity(root.path(),chat,turn,"prepared",10,2,&[]).unwrap();
+        let sha="a".repeat(40);
+        let plan=json!({"ready":true,"repository":"owner/repo","branch":"main","account_id":12,
+            "files":[{"path":"ci.yml","content":"verified"}]});
+        save_ready_plan(root.path(),chat,turn,&plan,"publish and verify CI").unwrap();
+        let report=ci_fixture_report(&sha,vec![ci_fixture_run(&sha,1,1,"completed","success")]);
+        let (state,candidate)=observe_publication_ci(&report,&Value::Null,&plan,&sha,Some(100));
+        let mut receipt=json!({"sha":sha,"readback_verified":true,"verified_files":1,"ci_state":state,"ci_candidate":candidate});
+        github(root.path(),chat,turn,"published",&plan,&receipt).unwrap();
+        save_ci(root.path(),chat,turn,"owner/repo","main",&report,state).unwrap();
+        let visible=rows(root.path(),chat,true).unwrap();
+        assert_eq!(visible[1]["data"]["state"],"partial");
+        assert!(visible.iter().filter(|r|r["role"]=="github").all(|r|r["data"]["ci_candidate"].is_null()));
+        assert!(load_ready_plan(root.path(),chat,turn).is_err());
+        assert!(published_plan(root.path(),chat,turn,"owner/repo","other",&sha).unwrap().is_none());
+        for (now,expected) in [(130,"pending"),(160,"success")] {
+            // published_plan opens the durable database each time rather
+            // than keeping any observation or task state in process memory.
+            let (frozen,_,stored)=published_plan(root.path(),chat,turn,"owner/repo","main",&sha).unwrap().unwrap();
+            assert_eq!(stored["ci_candidate"],receipt["ci_candidate"]);
+            let (state,candidate)=observe_publication_ci(&report,&stored["ci_candidate"],&frozen,&sha,Some(now));
+            assert_eq!(state,expected);
+            receipt["ci_state"]=json!(state);receipt["ci_candidate"]=candidate;
+            github(root.path(),chat,turn,"published",&frozen,&receipt).unwrap();
+            save_ci(root.path(),chat,turn,"owner/repo","main",&report,state).unwrap();
+        }
+        assert_eq!(published_receipt(root.path(),chat,turn).unwrap().unwrap()["ci_state"],"success");
+        // Even a stable observation does not reopen a published mutation.
+        assert!(load_ready_plan(root.path(),chat,turn).is_err());
+    }
+
     #[test]
     fn persisted_outcomes_are_turn_scoped_and_latest_wins(){
         let root=tempfile::tempdir().unwrap();
@@ -616,7 +808,7 @@ mod tests {
         assert_eq!(ci_state(&report),"pending");
         report["items"]=json!([{"status":"completed","conclusion":"success"}]);
         report["total_count"]=json!(1);
-        save_ci(root.path(),chat,"turn-1","owner/repo","main",&report).unwrap();
+        save_ci(root.path(),chat,"turn-1","owner/repo","main",&report,"pending").unwrap();
         assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"partial");
         report["truncated"]=json!(true);
         assert_eq!(ci_state(&report),"pending");

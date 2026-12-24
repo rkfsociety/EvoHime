@@ -283,6 +283,9 @@ fn publication_requires_ci(prompt:&str)->bool{
 async fn finish_published_verification(
     root:&Path,chat:&str,turn:&str,account:&mobile_github::Account,sha:&str,ci:Option<&serde_json::Value>,
 )->Result<Option<serde_json::Value>,String>{
+    // Timestamp the completed observation before any potentially slow
+    // independent file readback. The journal stores UTC across restarts.
+    let observed_at=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_secs());
     let Some((plan,prompt,mut receipt))=mobile_history::published_plan(root,chat,turn,&account.repository,&account.branch,sha)? else{return Ok(None);};
     if !mobile_github::publication_scope_matches(account,&plan){return Err("github_scope_changed".into());}
     if receipt["readback_verified"]!=true{
@@ -297,19 +300,25 @@ async fn finish_published_verification(
     }
     if let Some(report)=ci{
         if report["sha"]!=sha{return Err("github_invalid_ref".into());}
-        mobile_history::save_ci(root,chat,turn,&account.repository,&account.branch,report)?;
-        receipt["ci_state"]=serde_json::json!(mobile_history::ci_state(report));
+        let (state,candidate)=mobile_history::observe_publication_ci(report,&receipt["ci_candidate"],&plan,sha,observed_at);
+        receipt["ci_state"]=serde_json::json!(state);
+        receipt["ci_candidate"]=candidate;
     }
     let verified=receipt["readback_verified"]==true;
     let ci_state=receipt["ci_state"].as_str().unwrap_or("pending").to_owned();
     receipt["ci_state"]=serde_json::json!(ci_state);
+    // Persist the observation window before projecting it or finalizing the
+    // task. Restart/reopen reuses the same immutable receipt, never a write.
     mobile_history::github(root,chat,turn,"published",&plan,&receipt)?;
+    if let Some(report)=ci{
+        mobile_history::save_ci(root,chat,turn,&account.repository,&account.branch,report,&ci_state)?;
+    }
     // The existing blocked task receives a final durable result only after
     // exact published-file verification, and CI success if requested. No
     // claim that CI passed on pending/empty/truncated evidence.
     if verified&&(!publication_requires_ci(&prompt)||ci_state=="success"){
         let count=receipt["verified_files"].as_u64().unwrap_or(0);
-        let ci_text=match ci_state.as_str(){"success"=>"CI: все наблюдаемые проверки успешны.","failed"=>"CI: есть ошибки.",_=>"CI: результат ещё не подтверждён."};
+        let ci_text=match ci_state.as_str(){"success"=>"CI: наблюдаемые проверки устойчиво успешны; возможны более поздние запуски.","failed"=>"CI: есть ошибки.",_=>"CI: результат ещё не подтверждён."};
         let text=format!("Публикация подтверждена: коммит {sha}. Независимо проверены содержимое и состав изменений ({count} файлов по плану). {ci_text}");
         let journal=EventJournal::open(root.join("evohime.db")).map_err(|_|"storage_unavailable".to_owned())?;
         let registry=linked_registry()?;
@@ -385,10 +394,21 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
                                 Ok(Some(receipt))=>{
                                     report["readback_verified"]=receipt["readback_verified"].clone();
                                     report["verified_files"]=receipt["verified_files"].clone();
+                                    report["ci_state"]=receipt["ci_state"].clone();
+                                    report["ci_settling"]=serde_json::json!(receipt["ci_state"]=="pending"&&receipt["ci_candidate"].is_object());
                                     return Ok(report.to_string());
                                 }
-                                Ok(None)=>{},
-                                Err(_)=>{mobile_tools::diagnostic(Path::new(&root),"publication_lifecycle_save_failed",0);}
+                                Ok(None)=>{
+                                    report["ci_state"]=serde_json::json!("unavailable");
+                                    return Ok(report.to_string());
+                                },
+                                Err(error)=>{
+                                    mobile_tools::diagnostic(Path::new(&root),"publication_lifecycle_save_failed",0);
+                                    // A missing/frozen mismatching scope cannot be repaired
+                                    // by polling its receipt; transient storage errors can.
+                                    report["ci_state"]=serde_json::json!(if matches!(error.as_str(),"github_scope_changed"|"github_no_saved_plan"){"unavailable"}else{"pending"});
+                                    return Ok(report.to_string());
+                                }
                             }
                         }
                         Ok(response)
@@ -807,7 +827,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 // A pending verifier is resumed via the existing GitHub status action.
                 let hash=receipt["sha"].as_str().ok_or("github_invalid_ref")?;
                 let proof=if receipt["readback_verified"]==true{"Содержимое и состав изменений проверены."}else{"Независимая проверка содержимого ещё не подтверждена."};
-                let ci=match receipt["ci_state"].as_str(){Some("success")=>"CI: проверки успешны.",Some("failed")=>"CI: есть ошибки.",_=>"CI: результат не подтверждён."};
+                let ci=match receipt["ci_state"].as_str(){Some("success")=>"CI: наблюдаемые проверки успешны.",Some("failed")=>"CI: есть ошибки.",_=>"CI: результат не подтверждён."};
                 return Ok(format!("OK\nПубликация коммита {hash} подтверждена. {proof} {ci} Повторная публикация не требуется."));
             }
             let admission=task.begin(&journal,&registry,&prompt).await?;

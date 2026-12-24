@@ -80,8 +80,8 @@
         "en": "Staged recovery and publication verification"
       },
       "summary": {
-        "ru": "Core 910 / Android 199: локальная проверка staging, UTF-8 сообщение коммита, проверка полного состава и содержимого по SHA, долговечная квитанция без повторной записи. Сборка 198 не прошла E0004; исправлена в 199: CI зелёный, APK проверен, физическая приёмка ожидается. Произвольное возобновление агента после публикации остаётся открытым.",
-        "en": "Core 910 / Android 199: local staged revalidation, UTF-8 commit subject, immutable SHA scope/content readback, durable receipt without repeated mutation. Build 198 failed E0004; corrected in 199: CI green, APK verified, device acceptance pending. Arbitrary agent continuation after publication remains open."
+        "ru": "Core 910 / Android 199: локальная проверка staging, UTF-8 сообщение коммита, проверка полного состава и содержимого по SHA, долговечная квитанция без повторной записи. Сборка 198 не прошла E0004; исправлена в 199: CI зелёный, APK проверен, физическая приёмка ожидается. Android 204: стабильное подтверждение наблюдаемого CI по трём совпадающим снимкам, сохраняемым в квитанции; ограниченные повторы, пока readback или подтверждение CI ожидаются. Проверка нового изменения в CI и на устройстве ещё необходима. Произвольное возобновление агента после публикации остаётся открытым.",
+        "en": "Core 910 / Android 199: local staged revalidation, UTF-8 commit subject, immutable SHA scope/content readback, durable receipt without repeated mutation. Build 198 failed E0004; corrected in 199: CI green, APK verified, device acceptance pending. Android 204: observed CI settles across three matching snapshots stored in the receipt; bounded retries continue while readback or CI confirmation is pending. CI and device validation of the new change are still required. Arbitrary agent continuation after publication remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-195-196-github-recovery-2026-12-24.md"
     },

@@ -2558,7 +2558,7 @@ public final class MainActivity extends Activity {
                         JSONObject value=new JSONObject(result.substring(3));
                         if(!sha.equals(value.getString("sha")))throw new IllegalStateException();
                         JSONArray rows=value.getJSONArray("items");int total=value.getInt("total_count");
-                        if(total==0){if(GithubPicker.pollCi(total,0,retries[0])){retries[0]--;coreHandler.postDelayed(retry,30000);}status.setText("CI: запуски для этого коммита ещё не найдены.");return;}
+                        if(total==0){if(GithubPicker.pollCi(total,0,retries[0],true)){retries[0]--;coreHandler.postDelayed(retry,30000);}status.setText("CI: запуски для этого коммита ещё не найдены.");return;}
                         int passed=0,failed=0,active=0,other=0;
                         StringBuilder detail=new StringBuilder();
                         for(int i=0;i<rows.length();i++){
@@ -2571,11 +2571,16 @@ public final class MainActivity extends Activity {
                             if(i<10)detail.append("\n").append(visibleReviewText(run.optString("name"))).append(": ").append(visibleReviewText(state.equals("completed")?conclusion:state));
                         }
                         boolean truncated=value.optBoolean("truncated")||total!=rows.length();
+                        String ciState=value.optString("ci_state","pending");
+                        boolean verificationPending=!"unavailable".equals(ciState)&&(!value.optBoolean("readback_verified")||(!"success".equals(ciState)&&!"failed".equals(ciState)));
+                        String settling="success".equals(ciState)?"\nНаблюдаемые проверки устойчиво успешны; возможны более поздние запуски.":
+                            value.optBoolean("ci_settling")?"\nВсе наблюдаемые проверки успешны; ожидается повторное подтверждение.":
+                            "failed".equals(ciState)?"":"unavailable".equals(ciState)?"\nДолговечная квитанция проверки недоступна.":"\nИтог CI ещё не подтверждён.";
                         status.setText("CI · "+sha.substring(0,7)+" · "+total+" запуск(ов)\nУспех: "+passed+" · Ошибки: "+failed+" · Активные: "+active+" · Другие: "+other
-                            +(truncated?"\nПоказана только часть запусков; общий успех не подтверждён.":"")
-                            +(rows.length()>10?"\nПоказаны первые 10 названий.":"")+detail+
+                            +(truncated?"\nСписок запусков неполный или нестабильный; общий успех не подтверждён.":"")
+                            +(rows.length()>10?"\nПоказаны первые 10 названий.":"")+detail+settling+
                             (value.has("readback_verified")?(value.optBoolean("readback_verified")?"\nСостав и содержимое изменений подтверждены.":"\nПроверка содержимого не подтверждена."):""));
-                        if(GithubPicker.pollCi(total,active,retries[0])||((truncated||other>0)&&retries[0]>0)){retries[0]--;coreHandler.postDelayed(retry,30000);}
+                        if(GithubPicker.pollCi(total,active,retries[0],verificationPending||truncated||other>0)){retries[0]--;coreHandler.postDelayed(retry,30000);}
                         diagnose.setVisibility(failed>0?View.VISIBLE:View.GONE);
                     }catch(Exception e){
                         status.setText("CI: "+GithubPicker.error(result,"результат не удалось проверить."));

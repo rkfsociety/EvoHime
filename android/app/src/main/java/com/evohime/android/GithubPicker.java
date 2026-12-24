@@ -39,7 +39,7 @@ final class GithubPicker {
             default:return fallback;
         }
     }
-    static boolean pollCi(int total,int active,int remaining){
-        return remaining>0&&(total==0||active>0);
+    static boolean pollCi(int total,int active,int remaining,boolean verificationPending){
+        return remaining>0&&(total==0||active>0||verificationPending);
     }
 }

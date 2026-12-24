@@ -22,9 +22,13 @@ public class GithubPickerTest {
         assertEquals("Сохранённый план недоступен или уже закрыт.",GithubPicker.error("ERR\ngithub_no_saved_plan","fallback"));
     }
     @Test public void ciPollingWaitsForRunsAndStopsAtLimit(){
-        assertTrue(GithubPicker.pollCi(0,0,1));
-        assertTrue(GithubPicker.pollCi(3,1,1));
-        assertFalse(GithubPicker.pollCi(3,0,1));
-        assertFalse(GithubPicker.pollCi(3,1,0));
+        assertTrue(GithubPicker.pollCi(0,0,1,true));
+        assertTrue(GithubPicker.pollCi(3,1,1,false));
+        // Green runs aren't final while the native verifier is settling
+        // or published-file readback remains unconfirmed.
+        assertTrue(GithubPicker.pollCi(3,0,1,true));
+        assertFalse(GithubPicker.pollCi(3,0,1,false));
+        assertFalse(GithubPicker.pollCi(3,1,0,true));
+        assertFalse(GithubPicker.pollCi(3,0,0,true));
     }
 }

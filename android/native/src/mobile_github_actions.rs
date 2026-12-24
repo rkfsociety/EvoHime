@@ -215,6 +215,8 @@ pub(crate) async fn commit_status(account:&Account,hash:&str)->Result<String,Str
     if !sha(hash)||account.repository.is_empty(){return Err("github_invalid_ref".into());}
     let mut items=Vec::new();
     let mut total=0;
+    let mut expected_total=None;
+    let mut unstable=false;
     let mut seen=std::collections::HashSet::new();
     for page in 1..=10 {
         let mut url=repo_route(account,&["actions","runs"])?;
@@ -223,14 +225,16 @@ pub(crate) async fn commit_status(account:&Account,hash:&str)->Result<String,Str
         let value=get(account,url).await?;
         let rows=value["workflow_runs"].as_array().ok_or("github_invalid_response")?;
         total=value["total_count"].as_u64().ok_or("github_invalid_response")?;
+        if expected_total.is_some_and(|n|n!=total){unstable=true;}
+        expected_total=Some(total);
         for row in rows {
             if row["head_sha"]!=hash { return Err("github_invalid_response".into()); }
             let id=row["id"].as_u64().ok_or("github_invalid_response")?;
-            if seen.insert(id) { items.push(run(row)); }
+            if seen.insert(id) { items.push(run(row)); } else { unstable=true; }
         }
         if rows.len()<100||items.len() as u64>=total { break; }
     }
-    let result=json!({"sha":hash,"total_count":total,"items":items,"truncated":total>items.len() as u64});
+    let result=json!({"sha":hash,"total_count":total,"items":items,"truncated":unstable||total!=items.len() as u64});
     if result.to_string().len()>LIMIT{return Err("github_actions_output_too_large".into());}
     Ok(redact(&result.to_string(),&account.token))
 }
