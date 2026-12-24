@@ -296,15 +296,19 @@ mod native {
     fn unknown() -> Error {
         Error::unavailable("desktop_unknown_effect_do_not_retry")
     }
+    fn abort_requested() -> bool {
+        // SAFETY: these virtual-key queries do not capture global input.
+        [VK_ESCAPE, VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|k| unsafe { GetAsyncKeyState(i32::from(*k)) < 0 })
+    }
     fn guard(hwnd: HWND) -> Result<(), Error> {
-        // SAFETY: these queries take a current window handle or a virtual key, no borrowed pointers.
+        // SAFETY: these queries take a current window handle, no borrowed pointers.
         unsafe {
             if GetForegroundWindow() != hwnd
                 || IsWindowVisible(hwnd) == 0
                 || IsIconic(hwnd) != 0
-                || [VK_ESCAPE, VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
-                    .iter()
-                    .any(|k| GetAsyncKeyState(i32::from(*k)) < 0)
+                || abort_requested()
             {
                 return Err(changed());
             }
@@ -534,7 +538,20 @@ mod native {
                 "verified":matched, "file_text_matches":matched, "path":path
             }));
         }
+        if !crate::control_indicator::action_requires_indicator(op) {
+            return Err(invalid());
+        }
+        if op != "activate" {
+            guard(hwnd)?;
+        }
+        let _indicator = crate::control_indicator::ControlIndicator::begin(hwnd)?;
+        // The visual warning must not turn a previously valid target into
+        // stale authority. Recheck after the indicator is visible.
+        crate::windows_observation::revalidate_target(target)?;
         if op == "activate" {
+            if abort_requested() {
+                return Err(changed());
+            }
             if unsafe { SetForegroundWindow(hwnd) } == 0 {
                 return Err(changed());
             }

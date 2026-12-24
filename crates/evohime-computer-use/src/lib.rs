@@ -6,6 +6,8 @@
 
 //! Isolated `computer-use` service module implementing `evohime-service-contract`.
 
+#[cfg(any(windows, test))]
+mod control_indicator;
 pub mod cross_modal_ui_grounding;
 pub mod ide_companion_bridge;
 pub mod mobile_device_automation_runtime;

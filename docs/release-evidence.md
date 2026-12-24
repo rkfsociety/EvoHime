@@ -3875,3 +3875,33 @@ source-keyed caches restored; release cache 537934788 bytes, unit cache
 crates and took 9m56s (previous 7m25s). There is no demonstrated release
 compilation speedup; investigate Cargo freshness/cache behavior before
 changing more cache settings. No product modules republished.
+
+
+## Core 915 / Model Router 0.0.21 — managed-runtime migration (24.12.2026)
+
+Exact source `28a33d4ee9a647f36b9ec5886e5da0470c677bf1`. Core
+[51598808651](https://github.com/rkfsociety/EvoHime/actions/runs/51598808651):
+1277/1277 unit tests (155+1122), all integration, support, lint,
+Linux runtime and release checks passed. Model Router
+[51598813169](https://github.com/rkfsociety/EvoHime/actions/runs/51598813169):
+33 unit tests, 4 doctests, lint and release passed. Nine pure tests
+moved out of Core, one Core and two router regression tests added.
+Android APK build/native checks passed, with immutable 204 release retained.
+The new source-keyed cold release build took 15m24s (cache miss); release
+compilation acceleration is not established.
+
+Actual public assets downloaded and matched published sizes and SHA-256:
+Core 915 exe 70949888 bytes,
+`6d228ae6a0c9c26117c4e41f433a0d194bcd595f01b129b645e0c5a153e8be05`;
+manifest 756 bytes,
+`ac3855723349db276cd7c191e98f7923a907058a505219b2d665f12fa8e8ab0b`.
+Model Router 0.0.21 exe 3817984 bytes,
+`cbc1e85015c4f8d5f726d294cd05f7f5a61ff2a11ac27841fbef013264e89e78`;
+manifest 642 bytes,
+`7f34dda6b7c75402c7d42d41847ff22a891de5fe62c43c97360fa95454812257`.
+Compatibility
+[51601784373](https://github.com/rkfsociety/EvoHime/actions/runs/51601784373),
+actual version 0.0.1209, 19508 bytes,
+`0a9b49ed87340d9a22097f1dfa61ea87e92733110dc2a5b6553ba878f80c94d6`,
+exact generated_from, Core 915 and Model Router 0.0.21 entries matched
+their downloaded manifests. Computer Use 0.0.15 unchanged.

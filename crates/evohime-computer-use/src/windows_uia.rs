@@ -468,6 +468,20 @@ mod platform {
             return Err(stale());
         }
 
+        let _indicator = crate::control_indicator::ControlIndicator::begin(
+            live.target.handle() as windows_sys::Win32::Foundation::HWND
+        )?;
+        // Reconfirm the one-use observation after the visible warning.
+        if Instant::now() >= live.deadline
+            || !entry.matches_identity()
+            || toggle_state(&pattern) != Some(request.before)
+            || !inside_root(&live, &entry.element)
+            || !same_root(&live)
+            || !focus_unchanged(&live.automation, &before_focus)
+        {
+            return Err(stale());
+        }
+
         // Exactly one native call. No global input or automatic retry.
         if unsafe { pattern.Toggle() }.is_err() {
             return Ok(outcome("unknown_outcome", None));
