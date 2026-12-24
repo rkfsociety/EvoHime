@@ -85,3 +85,23 @@ read-only цикл 15 мин, закрыть Activity, фиксировать du
 модели требует явного выбора; никаких автоматических платных
 подстановок. Проверки доступа, публикации, pause/stop и durable
 runtime не изменены. CI и живой запуск расписания ещё ожидаются.
+
+### Android: вылет при старте Улья — 25.12.2026
+
+В 00:26 UTC+02 пользователь получил системный диалог о повторном сбое. На
+предоставленном снимке отчёта: `java.lang.SecurityException: android.permission.ACCESS_NETWORK_STATE required for jobs with a connectivity constraint`,
+`HiveJobService.schedule:28` → `MainActivity.renderHiveDashboard:3401`.
+У текущей ветки Android 206 манифест не содержит ACCESS_NETWORK_STATE,
+хотя оба задания требуют доступной сети. Версия со снимка отдельно не
+подтверждена. Android 207 объявляет обычное разрешение проверки состояния
+сети, сохраняет сетевое ограничение, делает отказ JobScheduler безопасным,
+записывает результат в закрытый журнал и показывает недоступность фонового
+планирования в Улье. Разрешение на публикации, ключи и доступ к сети не
+расширяются. Регрессии: контракт манифеста и SecurityException, отказ и
+успех планировщика. CI и живой запуск на эмуляторе ожидаются; снимки
+пользователя не входят в репозиторий.
+
+User-reported Android crash points to a missing normal network-state
+permission for constrained JobScheduler jobs. Android 207 adds the
+permission and guards scheduler failures; CI and live emulator acceptance
+remain pending.

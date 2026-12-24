@@ -9,6 +9,7 @@ import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /** Android supplies wake-ups; Core owns schedule, claims and durable outcomes. */
 public final class HiveJobService extends JobService {
@@ -20,6 +21,20 @@ public final class HiveJobService extends JobService {
     private Thread worker;
 
     static boolean schedule(Context context,boolean immediate){
+        return scheduleWithGuard(()->scheduleJobs(context,immediate));
+    }
+    // A platform denial must never escape into Activity rendering or a job callback.
+    static boolean scheduleWithGuard(BooleanSupplier operation){
+        try{
+            boolean ok=operation.getAsBoolean();
+            if(!ok)DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,7);
+            return ok;
+        }catch(RuntimeException refused){
+            DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,8);
+            return false;
+        }
+    }
+    private static boolean scheduleJobs(Context context,boolean immediate){
         JobScheduler scheduler=context.getSystemService(JobScheduler.class);
         if(scheduler==null)return false;
         ComponentName service=new ComponentName(context,HiveJobService.class);
@@ -49,8 +64,12 @@ public final class HiveJobService extends JobService {
         }
     }
     static void cancelWakeups(Context context){
-        JobScheduler scheduler=context.getSystemService(JobScheduler.class);
-        if(scheduler!=null){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);}
+        try{
+            JobScheduler scheduler=context.getSystemService(JobScheduler.class);
+            if(scheduler!=null){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);}
+        }catch(RuntimeException refused){
+            DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,9);
+        }
     }
     static void stopSchedule(String id){
         String run=currentRun;

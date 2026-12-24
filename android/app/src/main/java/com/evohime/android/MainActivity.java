@@ -3398,7 +3398,10 @@ public final class MainActivity extends Activity {
         hiveScheduleStatus.setText("Проект · "+(project==null?"—":project.name)+" · "+count+" расписаний");
         if(count==0)hiveScheduleRows.addView(label("Нет автономных циклов для выбранного проекта.",14,MUTED));
         getPreferences(0).edit().putBoolean("hive_wakeups",enabled>0).apply();
-        if(enabled>0)HiveJobService.schedule(this,false);else HiveJobService.cancelWakeups(this);
+        if(enabled>0){
+            if(!HiveJobService.schedule(this,false))hiveScheduleStatus.append("\n"+lr(
+                "Android не разрешил фоновый запуск","Android did not allow background scheduling"));
+        }else HiveJobService.cancelWakeups(this);
     }
 
     private void showHiveSchedules(){

@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android-hive-job-scheduler-crash-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Android",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/android-hive-background-audit-2026-12-22.md",
+      "note": {
+        "ru": "Системный отчёт пользователя: SecurityException в HiveJobService.schedule при сетевом ограничении; в Android 206 отсутствует ACCESS_NETWORK_STATE. Версия телефона не подтверждена отдельно. Фикс 207 и проверка CI/эмулятора ожидаются.",
+        "en": "User system report: SecurityException in HiveJobService.schedule for connectivity constraint; Android 206 manifest lacks ACCESS_NETWORK_STATE. Device version not separately verified. Fix 207 and CI/emulator verification pending."
+      }
+    },
+    {
       "id": "windows-hive-radial-labels-2026-12-25",
       "date": "2026-12-25",
       "platform": "Windows",
@@ -15,8 +33,8 @@
       "metrics": {},
       "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
       "note": {
-        "ru": "Стенд: 16 агентов и 240 модулей; радиальные подписи, стабильный размер резервируемого места. CI ожидается.",
-        "en": "Studio: 16 agents and 240 modules; radial labels, stable reserved clearance. CI pending."
+        "ru": "UI 505: семь CI успешны, ZIP и совместимый манифест сверены. Стенд: 16 агентов и 240 модулей, радиальные подписи. Установленный runtime ещё не проверен.",
+        "en": "UI 505: seven CI runs successful, ZIP and compatible manifest verified. 16-agent and 240-module studio; radial labels. Installed runtime remains unverified."
       }
     },
     {
