@@ -189,8 +189,12 @@ wait не тратит ни одного слота. Переполнение р
 для всех требуемых записей, без частичного резервирования. Существующий
 приоритет model-specific Manual над wildcard сохранён. Два теста
 моделируют длительный provider wait/повторную проверку общего окна и
-отсутствие места для двух маршрутов. Core 898, Hive 161 и Android 185:
-исходники изменены, CI и публикация ожидаются. Durable Auto и отдельные
+отсутствие места для двух маршрутов. Core 898, Hive 161 и Android 185 опубликованы;
+[Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51469603978),
+[Hive CI](https://github.com/rkfsociety/EvoHime/actions/runs/51469608871),
+[Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51469428981)
+и [compatible manifest 1181](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1181)
+подтверждены для одного SHA. Durable Auto и отдельные
 Chat/Hive caps ещё не подключены.
 
 ## Verification

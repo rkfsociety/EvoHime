@@ -23,6 +23,8 @@ pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// Maximum number of fixtures registered in one process-local runtime.
 pub const MAX_FIXTURES: usize = 256;
+/// Maximum completed results retained without evicting idempotency evidence.
+pub const MAX_COMPLETED_RESULTS: usize = 256;
 
 /// Execution mode requested for a simulated tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,11 +200,17 @@ pub fn fixture_for(tool_id: &str, input: &Value) -> FixtureDefinition {
     }
 }
 
-/// Process-local fixture registry and idempotent completed-result cache.
+#[derive(Debug)]
+struct CompletedSimulation {
+    request_hash: String,
+    result: SimulationResult,
+}
+
+/// Process-local fixture registry and run-scoped idempotent completed-result cache.
 #[derive(Debug, Default)]
 pub struct ToolSimulationRuntime {
     fixtures: BTreeMap<(String, String), FixtureDefinition>,
-    completed: BTreeMap<String, SimulationResult>,
+    completed: BTreeMap<(String, String), CompletedSimulation>,
 }
 
 impl ToolSimulationRuntime {
@@ -213,18 +221,27 @@ impl ToolSimulationRuntime {
         if fixture.schema_version != CONTRACT_VERSION {
             return Err(SimulationError::UnsupportedVersion(fixture.schema_version));
         }
-        let bytes = serde_json::to_vec(&fixture.output)
-            .map_err(|_| SimulationError::InvalidRequest("output"))?;
-        if bytes.len() > MAX_OUTPUT_BYTES {
-            return Err(SimulationError::Limit("output"));
+        if !valid_digest(&fixture.input_hash)
+            || fixture
+                .output_schema_hash
+                .as_deref()
+                .is_some_and(|hash| !valid_digest(hash))
+        {
+            return Err(SimulationError::InvalidRequest("fixture_hash"));
+        }
+        validate_output(&fixture.output)?;
+        let key = (fixture.tool_id.clone(), fixture.input_hash.clone());
+        if let Some(existing) = self.fixtures.get(&key) {
+            return if existing == &fixture {
+                Ok(())
+            } else {
+                Err(SimulationError::Duplicate)
+            };
         }
         if self.fixtures.len() >= MAX_FIXTURES {
             return Err(SimulationError::Limit("fixtures"));
         }
-        self.fixtures.insert(
-            (fixture.tool_id.clone(), fixture.input_hash.clone()),
-            fixture,
-        );
+        self.fixtures.insert(key, fixture);
         Ok(())
     }
 
@@ -235,11 +252,32 @@ impl ToolSimulationRuntime {
         contract: Option<&ResponseContract>,
     ) -> Result<SimulationResult, SimulationError> {
         validate_request(&request)?;
-        if let Some(previous) = self.completed.get(&request.idempotency_key) {
-            return Ok(previous.clone());
-        }
         if request.mode == ToolSimulationMode::Real {
             return Err(SimulationError::RealModeNotIntercepted);
+        }
+        let contract_hash = contract
+            .map(|contract| {
+                contract
+                    .validate_schema()
+                    .and_then(|_| contract.compute_hash())
+                    .map_err(|e| SimulationError::StructuredResponse(e.to_string()))
+            })
+            .transpose()?;
+        let key = (request.run_id.clone(), request.idempotency_key.clone());
+        // Bind duplicate delivery to the full bounded invocation and its
+        // actual validated response contract, not just a caller-supplied key.
+        let request_bytes = serde_json::to_vec(&(&request, &contract_hash))
+            .map_err(|_| SimulationError::InvalidRequest("request"))?;
+        let request_hash = hex::encode(Sha256::digest(request_bytes));
+        if let Some(previous) = self.completed.get(&key) {
+            return if previous.request_hash == request_hash {
+                Ok(previous.result.clone())
+            } else {
+                Err(SimulationError::Duplicate)
+            };
+        }
+        if self.completed.len() >= MAX_COMPLETED_RESULTS {
+            return Err(SimulationError::Limit("completed"));
         }
         let input_hash = value_hash(&request.input)?;
         let (output, provenance, fixture_id) = match request.mode {
@@ -248,6 +286,11 @@ impl ToolSimulationRuntime {
                     .fixtures
                     .get(&(request.tool_id.clone(), input_hash))
                     .ok_or(SimulationError::FixtureMissing)?;
+                if let Some(required_hash) = &fixture.output_schema_hash {
+                    if contract_hash.as_ref() != Some(required_hash) {
+                        return Err(SimulationError::InvalidRequest("fixture_contract_hash"));
+                    }
+                }
                 (
                     fixture.output.clone(),
                     SimulationProvenance::Fixture,
@@ -262,7 +305,7 @@ impl ToolSimulationRuntime {
                 SimulationProvenance::Synthetic,
                 None,
             ),
-            ToolSimulationMode::Real => unreachable!(),
+            ToolSimulationMode::Real => return Err(SimulationError::RealModeNotIntercepted),
         };
         if let Some(contract) = contract {
             contract
@@ -284,12 +327,17 @@ impl ToolSimulationRuntime {
             fixture_id,
             correlation_id: request.correlation_id,
             idempotency_key: request.idempotency_key.clone(),
-            contract_hash: contract.map(|v| v.contract_hash.clone()),
+            contract_hash,
             error_code: None,
             output,
         };
-        self.completed
-            .insert(request.idempotency_key, result.clone());
+        self.completed.insert(
+            key,
+            CompletedSimulation {
+                request_hash,
+                result: result.clone(),
+            },
+        );
         Ok(result)
     }
 
@@ -315,6 +363,21 @@ fn validate_id(value: &str) -> Result<(), SimulationError> {
     Ok(())
 }
 
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn validate_output(value: &Value) -> Result<(), SimulationError> {
+    let bytes = serde_json::to_vec(value).map_err(|_| SimulationError::InvalidRequest("output"))?;
+    if bytes.len() > MAX_OUTPUT_BYTES {
+        return Err(SimulationError::Limit("output"));
+    }
+    Ok(())
+}
+
 fn validate_request(request: &SimulationRequest) -> Result<(), SimulationError> {
     if request.schema_version != CONTRACT_VERSION {
         return Err(SimulationError::UnsupportedVersion(request.schema_version));
@@ -323,13 +386,19 @@ fn validate_request(request: &SimulationRequest) -> Result<(), SimulationError> 
     validate_id(&request.tool_id)?;
     validate_id(&request.correlation_id)?;
     validate_id(&request.idempotency_key)?;
-    if request.policy_hash.is_empty() || !request.capability_granted {
+    if request.policy_hash.is_empty()
+        || request.policy_hash.len() > MAX_ID_BYTES
+        || !request.capability_granted
+    {
         return Err(SimulationError::InvalidRequest("authority"));
     }
     let bytes =
         serde_json::to_vec(&request.input).map_err(|_| SimulationError::InvalidRequest("input"))?;
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(SimulationError::Limit("input"));
+    }
+    if let Some(output) = &request.emulated_output {
+        validate_output(output)?;
     }
     Ok(())
 }
@@ -401,5 +470,109 @@ mod tests {
             .unwrap();
         assert_eq!(result.provenance, Some(SimulationProvenance::Synthetic));
         assert_eq!(result.contract_hash, Some(contract.contract_hash));
+    }
+    #[test]
+    fn replay_is_run_scoped_and_conflicting_invocations_fail_closed() {
+        let mut runtime = ToolSimulationRuntime::default();
+        let mut req = request(ToolSimulationMode::Emulated);
+        req.emulated_output = Some(json!({"ok":true}));
+        runtime.simulate(req.clone(), None).unwrap();
+        let mut changed = req.clone();
+        changed.input = json!({"value":"different"});
+        assert_eq!(
+            runtime.simulate(changed, None),
+            Err(SimulationError::Duplicate)
+        );
+        let mut changed = req.clone();
+        changed.policy_hash = "different-policy".into();
+        assert_eq!(
+            runtime.simulate(changed, None),
+            Err(SimulationError::Duplicate)
+        );
+        let mut changed = req.clone();
+        changed.mode = ToolSimulationMode::Real;
+        assert_eq!(
+            runtime.simulate(changed, None),
+            Err(SimulationError::RealModeNotIntercepted)
+        );
+        let mut changed = req.clone();
+        changed.capability_granted = false;
+        assert_eq!(
+            runtime.simulate(changed, None),
+            Err(SimulationError::InvalidRequest("authority"))
+        );
+        let mut other = req;
+        other.run_id = "run-2".into();
+        other.emulated_output = Some(json!({"other":true}));
+        let result = runtime.simulate(other, None).unwrap();
+        assert_eq!(result.run_id, "run-2");
+        assert_eq!(result.output, json!({"other":true}));
+        assert_eq!(runtime.completed_count(), 2);
+    }
+
+    #[test]
+    fn fixture_contract_is_required_and_cannot_be_replaced() {
+        let contract = ResponseContract::new(
+            "one",
+            1,
+            json!({"type":"object"}),
+            crate::structured_response_contract::ResponseStrategy::SyntheticTool,
+        )
+        .unwrap();
+        let other = ResponseContract::new(
+            "two",
+            1,
+            json!({"type":"object"}),
+            crate::structured_response_contract::ResponseStrategy::SyntheticTool,
+        )
+        .unwrap();
+        let req = request(ToolSimulationMode::Fixture);
+        let mut runtime = ToolSimulationRuntime::default();
+        let mut fixture = fixture_for(&req.tool_id, &req.input);
+        fixture.output_schema_hash = Some(contract.contract_hash.clone());
+        runtime.register_fixture(fixture.clone()).unwrap();
+        runtime.register_fixture(fixture.clone()).unwrap();
+        fixture.output = json!({"changed": true});
+        assert_eq!(
+            runtime.register_fixture(fixture),
+            Err(SimulationError::Duplicate)
+        );
+        assert_eq!(
+            runtime.simulate(req.clone(), None),
+            Err(SimulationError::InvalidRequest("fixture_contract_hash"))
+        );
+        assert_eq!(
+            runtime.simulate(req.clone(), Some(&other)),
+            Err(SimulationError::InvalidRequest("fixture_contract_hash"))
+        );
+        runtime.simulate(req.clone(), Some(&contract)).unwrap();
+        assert_eq!(
+            runtime.simulate(req, Some(&other)),
+            Err(SimulationError::Duplicate)
+        );
+    }
+
+    #[test]
+    fn emulated_output_and_completed_cache_are_bounded_without_eviction() {
+        let mut runtime = ToolSimulationRuntime::default();
+        let mut req = request(ToolSimulationMode::Emulated);
+        req.emulated_output = Some(json!("x".repeat(MAX_OUTPUT_BYTES)));
+        assert_eq!(
+            runtime.simulate(req.clone(), None),
+            Err(SimulationError::Limit("output"))
+        );
+        req.emulated_output = Some(json!({"ok":true}));
+        for i in 0..MAX_COMPLETED_RESULTS {
+            req.idempotency_key = format!("idem-{i}");
+            runtime.simulate(req.clone(), None).unwrap();
+        }
+        req.idempotency_key = "over-limit".into();
+        assert_eq!(
+            runtime.simulate(req.clone(), None),
+            Err(SimulationError::Limit("completed"))
+        );
+        req.idempotency_key = "idem-0".into();
+        assert!(runtime.simulate(req, None).is_ok());
+        assert_eq!(runtime.completed_count(), MAX_COMPLETED_RESULTS);
     }
 }
