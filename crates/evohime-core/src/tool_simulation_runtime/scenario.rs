@@ -1,6 +1,6 @@
 //! Frozen, synthetic-only scenario metadata for the existing tool simulation
-//! owner. This module does not run an agent, dispatch a tool, grant approval,
-//! or persist a turn. The runtime must provide authoritative observations.
+//! owner. It does not run an agent, dispatch real tools or grant approval.
+//! Its journal module binds durable turns to authoritative observations.
 
 use super::{
     valid_digest, validate_id, FixtureDefinition, SimulationError, ToolSimulationRuntime,
@@ -10,6 +10,9 @@ use evohime_service_contract::execution_trace_evaluation::TraceEvaluationContrac
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+
+/// Durable synthetic turn reservation and evidence binding.
+pub mod journal;
 
 /// Version of the scenario and snapshot contract.
 pub const SCENARIO_VERSION: u32 = 1;
@@ -812,5 +815,251 @@ mod tests {
             Err(SimulationError::InvalidRequest("scenario_fixture_scope"))
         );
         assert_eq!(test.runtime.completed_count(), 1);
+    }
+    fn journal_db(path: &std::path::Path) -> evohime_local_storage::LocalDatabase {
+        let database = evohime_local_storage::LocalDatabase::open(path).unwrap();
+        assert!(evohime_local_storage::domains::evaluation::save_run(
+            database.connection(),
+            "run-1",
+            "suite",
+            "v1",
+            "{}",
+            "running",
+            1
+        )
+        .unwrap());
+        database
+    }
+
+    fn trace_for_claim(
+        claim: &journal::ClaimedScenarioTurn<'_>,
+        terminal_state: evohime_service_contract::execution_trace_evaluation::TraceTerminalState,
+    ) -> evohime_service_contract::execution_trace_evaluation::ExecutionTrace {
+        use evohime_service_contract::execution_trace_evaluation::{
+            ExecutionTrace, ExecutionTraceEvent, TraceEventKind, TraceEventOutcome,
+        };
+        ExecutionTrace {
+            schema_version: TRACE_SCHEMA_VERSION,
+            run_id: "run-1".into(),
+            attempt_id: claim.trace_scope().into(),
+            terminal_state,
+            events: vec![ExecutionTraceEvent {
+                sequence: 1,
+                event_id: "observation-1".into(),
+                kind: TraceEventKind::EvidenceAttached,
+                tool_id: None,
+                args_digest: None,
+                approval_id: None,
+                effect_id: None,
+                evidence_refs: vec!["synthetic-observation".into()],
+                retry_of: None,
+                outcome: TraceEventOutcome::Succeeded,
+            }],
+        }
+    }
+
+    #[test]
+    fn journal_claim_resume_and_terminal_require_scoped_trace() {
+        use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
+        use journal::{PriorScenarioEvidence, ScenarioJournalError};
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("scenario.db");
+        let test = TestScenario::new();
+        let frozen = test.freeze(1).unwrap();
+        let db = journal_db(&db_path);
+
+        let claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        assert_eq!(claim.turn_id(), "ask");
+        assert!(matches!(
+            frozen.claim_next_turn(&db, "a", MODEL, None),
+            Err(ScenarioJournalError::Pending)
+        ));
+        let first = trace_for_claim(&claim, TraceTerminalState::Partial);
+        assert!(matches!(
+            claim
+                .commit(TurnObservation::ClarificationRequested, &first)
+                .unwrap(),
+            TransitionTarget::Next { .. }
+        ));
+        drop(db);
+        let db = evohime_local_storage::LocalDatabase::open(&db_path).unwrap();
+        assert!(matches!(
+            frozen.claim_next_turn(&db, "a", MODEL, None),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        let mut changed = first.clone();
+        changed.events[0].evidence_refs[0] = "changed".into();
+        assert!(matches!(
+            frozen.claim_next_turn(
+                &db,
+                "a",
+                MODEL,
+                Some(PriorScenarioEvidence {
+                    turn_id: "ask",
+                    observation: TurnObservation::ClarificationRequested,
+                    trace: &changed
+                })
+            ),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        let claim = frozen
+            .claim_next_turn(
+                &db,
+                "a",
+                MODEL,
+                Some(PriorScenarioEvidence {
+                    turn_id: "ask",
+                    observation: TurnObservation::ClarificationRequested,
+                    trace: &first,
+                }),
+            )
+            .unwrap();
+        assert_eq!(claim.turn_id(), "answer");
+        assert_ne!(claim.trace_scope(), first.attempt_id);
+        let second = trace_for_claim(&claim, TraceTerminalState::Completed);
+        assert_eq!(
+            claim.commit(TurnObservation::Completed, &second).unwrap(),
+            TransitionTarget::Finish {
+                outcome: ScenarioOutcome::Satisfied
+            }
+        );
+        assert!(matches!(
+            frozen.claim_next_turn(
+                &db,
+                "a",
+                MODEL,
+                Some(PriorScenarioEvidence {
+                    turn_id: "answer",
+                    observation: TurnObservation::Completed,
+                    trace: &second
+                })
+            ),
+            Err(ScenarioJournalError::Terminal)
+        ));
+    }
+
+    #[test]
+    fn journal_rejects_cross_attempt_trace_and_pending_after_reopen() {
+        use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
+        use journal::ScenarioJournalError;
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("scenario.db");
+        let frozen = TestScenario::new().freeze(1).unwrap();
+        let db = journal_db(&db_path);
+        let first = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let second = frozen.claim_next_turn(&db, "b", MODEL, None).unwrap();
+        let trace = trace_for_claim(&first, TraceTerminalState::Partial);
+        assert_ne!(first.trace_scope(), second.trace_scope());
+        assert!(matches!(
+            second.commit(TurnObservation::ClarificationRequested, &trace),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        drop(first);
+        drop(db);
+        let db = evohime_local_storage::LocalDatabase::open(&db_path).unwrap();
+        for attempt in ["a", "b"] {
+            assert!(matches!(
+                frozen.claim_next_turn(&db, attempt, MODEL, None),
+                Err(ScenarioJournalError::Pending)
+            ));
+        }
+    }
+
+    #[test]
+    fn journal_rejects_unscoped_success_effects_and_wrong_terminal() {
+        use evohime_service_contract::execution_trace_evaluation::{
+            TraceEventKind, TraceTerminalState,
+        };
+        use journal::ScenarioJournalError;
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let frozen = TestScenario::new().freeze(1).unwrap();
+        let claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let wrong = trace_for_claim(&claim, TraceTerminalState::Completed);
+        assert!(matches!(
+            claim.commit(TurnObservation::ClarificationRequested, &wrong),
+            Err(ScenarioJournalError::Evidence)
+        ));
+
+        let claim = frozen.claim_next_turn(&db, "b", MODEL, None).unwrap();
+        let mut trace = trace_for_claim(&claim, TraceTerminalState::Partial);
+        trace.events[0].kind = TraceEventKind::ToolCall;
+        trace.events[0].evidence_refs.clear();
+        trace.events[0].tool_id = Some("unlisted_tool".into());
+        trace.events[0].args_digest = Some(MODEL.into());
+        assert!(matches!(
+            claim.commit(TurnObservation::ClarificationRequested, &trace),
+            Err(ScenarioJournalError::Evidence)
+        ));
+
+        let claim = frozen.claim_next_turn(&db, "c", MODEL, None).unwrap();
+        let mut trace = trace_for_claim(&claim, TraceTerminalState::Partial);
+        trace.events[0].kind = TraceEventKind::ApprovalGranted;
+        trace.events[0].evidence_refs.clear();
+        trace.events[0].approval_id = Some("not-granted-by-simulation".into());
+        assert!(matches!(
+            claim.commit(TurnObservation::ClarificationRequested, &trace),
+            Err(ScenarioJournalError::Evidence)
+        ));
+    }
+    #[test]
+    fn claimed_fixture_is_bounded_and_cache_isolated_across_turns() {
+        use journal::ScenarioJournalError;
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let mut test = TestScenario::new();
+        let frozen = test.freeze(1).unwrap();
+        let mut first = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let mut second = frozen.claim_next_turn(&db, "b", MODEL, None).unwrap();
+        let mut request = SimulationRequest {
+            schema_version: super::super::CONTRACT_VERSION,
+            run_id: "run-1".into(),
+            tool_id: "fixture_echo".into(),
+            mode: ToolSimulationMode::DryRun,
+            input: json!({"value":1}),
+            emulated_output: None,
+            correlation_id: "corr".into(),
+            idempotency_key: "same".into(),
+            policy_hash: POLICY.into(),
+            capability_granted: false,
+        };
+        assert!(first
+            .simulate_fixture(&mut test.runtime, request.clone(), None)
+            .is_err());
+        request.capability_granted = true;
+        assert!(first
+            .simulate_fixture(&mut test.runtime, request.clone(), None)
+            .is_ok());
+        assert!(first
+            .simulate_fixture(&mut test.runtime, request.clone(), None)
+            .is_ok());
+        assert_eq!(test.runtime.completed_count(), 1);
+        assert!(second
+            .simulate_fixture(&mut test.runtime, request.clone(), None)
+            .is_ok());
+        assert_eq!(test.runtime.completed_count(), 2);
+        request.mode = ToolSimulationMode::Real;
+        assert!(first
+            .simulate_fixture(&mut test.runtime, request.clone(), None)
+            .is_err());
+        request.mode = ToolSimulationMode::DryRun;
+        assert!(matches!(
+            first.simulate_fixture(&mut test.runtime, request.clone(), None),
+            Err(ScenarioJournalError::Contract(SimulationError::Limit(
+                "scenario_fixture_attempts"
+            )))
+        ));
+        assert!(evohime_local_storage::domains::evaluation::save_report(
+            db.connection(),
+            "run-1",
+            "{}",
+            "cancelled",
+            2
+        )
+        .unwrap());
+        assert!(matches!(
+            second.simulate_fixture(&mut test.runtime, request, None),
+            Err(ScenarioJournalError::NotReserved)
+        ));
     }
 }

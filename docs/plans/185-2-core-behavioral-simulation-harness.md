@@ -18,7 +18,7 @@
 
 ## Реализованный срез: durable turn journal
 
-Core 902 (исходники, CI ожидается) добавляет метаданные synthetic turns
+Core 902 / Android 189 (опубликованы: [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51488290663), [Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51488179924), [manifest 1185](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1185)) добавляет метаданные synthetic turns
 в существующий benchmark store и facade evaluation. Новая аддитивная
 таблица, не новый владелец задач: ключ run/attempt/position, SHA-256
 замороженного snapshot, узла и входа. Резервирование атомарно до dispatch,
@@ -39,6 +39,32 @@ digest типизированного перехода/trace и ожидаемо
 runtime: scoped synthetic approval, вычисление/проверка authoritative
 trace и transition, восстановление из committed checkpoint, интеграция
 Core и end-to-end испытания остаются открытыми.
+
+## Реализованный срез: Core turn claim и верификация evidence
+
+Core 903 (исходники, CI ожидается): journal внутри FrozenScenario
+использует существующий benchmark store. In-process claim не клонируется
+и создаётся только после нового durable reservation. Scope трейса
+включает run/attempt/позицию/snapshot/node/input; вход связывает actor
+message, owner input digest и предыдущий committed transition. Перед
+следующим шагом проверяются сохранённый snapshot, точный trace digest,
+типизированное наблюдение и переход заново, по реальному retained trace,
+а не одному сохранённому hash. Pending, отсутствующее/изменённое evidence,
+чужой trace, противоречивое terminal state и terminal predecessor
+останавливают продолжение. Вызов существующего fixture interceptor через
+claim ограничен числом попыток, перепроверяет running/pending и изолирует
+idempotency по turn scope; Real/Emulated и неподтверждённая capability
+не разрешаются. Нет принятия approval/effect событий до отдельного
+synthetic approval contract; scripted Satisfied не является вердиктом
+независимого trace evaluator. Никаких provider calls или нового scheduler.
+
+Четыре regression tests: восстановление подтверждённого перехода после
+reopen, недоверенный/изменённый/cross-attempt trace и pending,
+terminal/approval/unlisted fixture, bounded calls + cache isolation.
+Live owner capture/evidence retention, синтетические approvals, обработка
+cancellation races, модельные шаги и интеграция с existing matrix/CLI
+ещё не включены. Доказательство перехода передаёт доверенный Core owner,
+не actor/model text. Полный сценарий ещё не принят.
 
 ## Recovery и rollback
 
