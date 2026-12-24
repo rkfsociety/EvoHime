@@ -2,13 +2,13 @@
 
 use crate::config::{LimitResetSchedule, ModelRateLimitConfig};
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 use std::time::{Duration, Instant};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Notify;
 
 /// A request-count window explicitly identified by the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,22 +394,83 @@ fn reserve_routes(
 
 /// Largest effective concurrency cap accepted for one credential queue.
 const MAX_CONCURRENCY_LIMIT: u32 = 256;
-/// Effective concurrency cap learned from a provider "too many concurrent" reply.
-#[derive(Default)]
-struct ConcurrencyFeedback {
+const MAX_CONCURRENCY_QUEUES: usize = 256;
+
+/// One physical queue per endpoint/credential, irrespective of the selected
+/// model or a changed local limit. Active leases keep their own cap until
+/// they finish; new requests also honor the provider's learned cap.
+#[derive(Debug, Default)]
+struct ConcurrencyState {
+    active: BTreeMap<u32, u32>,
     learned_limit: Option<u32>,
     next_start: Option<Instant>,
-    last_seen: Option<Instant>,
 }
 
-fn concurrency_feedback() -> &'static Mutex<HashMap<String, ConcurrencyFeedback>> {
-    static FEEDBACK: OnceLock<Mutex<HashMap<String, ConcurrencyFeedback>>> = OnceLock::new();
-    FEEDBACK.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Debug, PartialEq, Eq)]
+enum ConcurrencyAdmission {
+    Reserved,
+    WaitForRelease,
+    WaitUntil(Instant),
 }
 
-fn concurrency_semaphores() -> &'static Mutex<HashMap<String, Arc<Semaphore>>> {
-    static SEMAPHORES: OnceLock<Mutex<HashMap<String, Arc<Semaphore>>>> = OnceLock::new();
-    SEMAPHORES.get_or_init(|| Mutex::new(HashMap::new()))
+impl ConcurrencyState {
+    fn reserve(&mut self, requested_limit: u32, now: Instant) -> ConcurrencyAdmission {
+        if let Some(deadline) = self.next_start.filter(|deadline| *deadline > now) {
+            return ConcurrencyAdmission::WaitUntil(deadline);
+        }
+        let limit = requested_limit
+            .min(self.learned_limit.unwrap_or(MAX_CONCURRENCY_LIMIT))
+            .min(
+                self.active
+                    .keys()
+                    .next()
+                    .copied()
+                    .unwrap_or(MAX_CONCURRENCY_LIMIT),
+            );
+        let in_flight = self.active.values().copied().sum::<u32>();
+        if in_flight >= limit {
+            return ConcurrencyAdmission::WaitForRelease;
+        }
+        *self.active.entry(requested_limit).or_default() += 1;
+        ConcurrencyAdmission::Reserved
+    }
+
+    fn release(&mut self, requested_limit: u32) {
+        if let Some(count) = self.active.get_mut(&requested_limit) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.active.remove(&requested_limit);
+            }
+        }
+    }
+
+    fn observe_error(&mut self, now: Instant, delay: Duration) {
+        self.learned_limit = Some(1);
+        if !delay.is_zero() {
+            let deadline = now
+                .checked_add(delay)
+                .unwrap_or_else(|| now + Duration::from_secs(86_400));
+            self.next_start = Some(
+                self.next_start
+                    .map_or(deadline, |current| current.max(deadline)),
+            );
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ConcurrencyQueue {
+    state: Mutex<ConcurrencyState>,
+    // Exactly one waiter evaluates admission, preserving FIFO across different
+    // requested caps. Notifications from lease drop cannot be lost: notify_one
+    // retains a permit even if the head has not started waiting yet.
+    head: tokio::sync::Mutex<()>,
+    changed: Notify,
+}
+
+fn concurrency_queues() -> &'static Mutex<HashMap<String, Arc<ConcurrencyQueue>>> {
+    static QUEUES: OnceLock<Mutex<HashMap<String, Arc<ConcurrencyQueue>>>> = OnceLock::new();
+    QUEUES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn concurrency_scope(base_url: &str, api_key: &str) -> String {
@@ -423,124 +484,122 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     }
 }
 
-fn concurrency_semaphore(scope: &str, limit: u32) -> Arc<Semaphore> {
-    let limit = limit.clamp(1, MAX_CONCURRENCY_LIMIT);
-    let key = format!("{scope}:{limit}");
-    let mut semaphores = lock_or_recover(concurrency_semaphores());
-    if let Some(semaphore) = semaphores.get(&key) {
-        return Arc::clone(semaphore);
+fn get_concurrency_queue(
+    queues: &mut HashMap<String, Arc<ConcurrencyQueue>>,
+    scope: &str,
+    now: Instant,
+) -> Option<Arc<ConcurrencyQueue>> {
+    if let Some(queue) = queues.get(scope) {
+        return Some(Arc::clone(queue));
     }
-    if semaphores.len() >= 256 {
-        semaphores.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
+    if queues.len() >= MAX_CONCURRENCY_QUEUES {
+        // A queue referenced by any lease or waiter, or holding a live
+        // provider pause, cannot be discarded to make room for a new key.
+        queues.retain(|_, queue| {
+            Arc::strong_count(queue) > 1
+                || lock_or_recover(&queue.state)
+                    .next_start
+                    .is_some_and(|deadline| deadline > now)
+        });
     }
-    if let Some(semaphore) = semaphores.get(&key) {
-        return Arc::clone(semaphore);
+    if queues.len() >= MAX_CONCURRENCY_QUEUES {
+        return None;
     }
-    let semaphore = Arc::new(Semaphore::new(limit as usize));
-    if semaphores.len() < 256 {
-        semaphores.insert(key, Arc::clone(&semaphore));
-    }
-    semaphore
+    let queue = Arc::new(ConcurrencyQueue::default());
+    queues.insert(scope.to_owned(), Arc::clone(&queue));
+    Some(queue)
 }
 
-/// Holds one shared provider concurrency slot until the response is consumed.
-///
-/// The permit is attached to the provider response, so streaming and
-/// non-streaming calls release the queue only after their body is finished or
-/// the request is cancelled. A dropped future never leaves a stale slot.
+/// Holds one physical provider slot until the response is consumed or dropped.
 #[derive(Debug)]
 pub(crate) struct ConcurrencyLease {
-    _permit: OwnedSemaphorePermit,
+    queue: Arc<ConcurrencyQueue>,
+    requested_limit: u32,
 }
 
-/// Waits in the shared FIFO queue for one in-flight request slot.
-///
-/// The queue is keyed by provider endpoint and credential and shared across
-/// every adapter and route in the process. `requested_limit` is the configured
-/// per-model cap; the provider adapter supplies its safe default when the user
-/// did not set one. A concurrency rejection lowers the learned cap to one.
+impl Drop for ConcurrencyLease {
+    fn drop(&mut self) {
+        lock_or_recover(&self.queue.state).release(self.requested_limit);
+        self.queue.changed.notify_one();
+    }
+}
+
+async fn admit_concurrency(
+    queue: &Arc<ConcurrencyQueue>,
+    requested_limit: u32,
+) -> ConcurrencyLease {
+    let requested_limit = requested_limit.clamp(1, MAX_CONCURRENCY_LIMIT);
+    let _head = queue.head.lock().await;
+    loop {
+        let admission = {
+            let mut state = lock_or_recover(&queue.state);
+            state.reserve(requested_limit, Instant::now())
+        };
+        match admission {
+            ConcurrencyAdmission::Reserved => {
+                return ConcurrencyLease {
+                    queue: Arc::clone(queue),
+                    requested_limit,
+                };
+            }
+            ConcurrencyAdmission::WaitForRelease => queue.changed.notified().await,
+            ConcurrencyAdmission::WaitUntil(deadline) => {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {}
+                    _ = queue.changed.notified() => {}
+                }
+            }
+        }
+    }
+}
+
+/// Waits in the shared FIFO queue for one in-flight request slot. The physical
+/// endpoint/credential key does not include model or cap. Cancellation while
+/// waiting cannot spend a slot; dropping the response returns exactly one.
 pub(crate) async fn acquire_concurrency(
     base_url: &str,
     api_key: &str,
     requested_limit: u32,
 ) -> ConcurrencyLease {
     let scope = concurrency_scope(base_url, api_key);
-    let requested_limit = requested_limit.max(1);
-    let effective_limit = {
-        let feedback = lock_or_recover(concurrency_feedback());
-        feedback
-            .get(&scope)
-            .and_then(|state| state.learned_limit)
-            .map_or(requested_limit, |learned| requested_limit.min(learned))
-            .clamp(1, MAX_CONCURRENCY_LIMIT)
-    };
-    let semaphore = concurrency_semaphore(&scope, effective_limit);
-    let permit = loop {
-        match Arc::clone(&semaphore).acquire_owned().await {
-            Ok(permit) => break permit,
-            Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
-        }
-    };
-    let lease = ConcurrencyLease { _permit: permit };
-    // Holding the permit while sleeping is cancellation-safe: dropping the
-    // future drops the lease and releases the slot.
-    loop {
-        let next_start = {
-            let feedback = lock_or_recover(concurrency_feedback());
-            feedback.get(&scope).and_then(|state| state.next_start)
+    let queue = loop {
+        let next = {
+            let mut queues = lock_or_recover(concurrency_queues());
+            get_concurrency_queue(&mut queues, &scope, Instant::now())
         };
-        let Some(deadline) = next_start else {
-            break;
-        };
-        let now = Instant::now();
-        if deadline <= now {
-            break;
+        if let Some(queue) = next {
+            break queue;
         }
-        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
-    }
-    lease
+        // Registry saturation never creates an unregistered parallel queue.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    admit_concurrency(&queue, requested_limit).await
 }
 
 /// Records a concurrency rejection and schedules an adaptive provider pause.
 pub(crate) fn record_concurrency_error(base_url: &str, api_key: &str, delay: Duration) {
     let scope = concurrency_scope(base_url, api_key);
-    let mut feedback = lock_or_recover(concurrency_feedback());
     let now = Instant::now();
-    if feedback.len() >= 256 && !feedback.contains_key(&scope) {
-        while feedback.len() >= 256 {
-            let Some(oldest) = feedback
-                .iter()
-                .min_by_key(|(_, state)| state.last_seen)
-                .map(|(key, _)| key.clone())
-            else {
-                break;
-            };
-            feedback.remove(&oldest);
-        }
-    }
-    let state = feedback.entry(scope).or_default();
-    state.last_seen = Some(now);
-    state.learned_limit = Some(1);
-    if !delay.is_zero() {
-        let deadline = now
-            .checked_add(delay)
-            .unwrap_or_else(|| now + Duration::from_secs(86_400));
-        state.next_start = Some(
-            state
-                .next_start
-                .map_or(deadline, |current| current.max(deadline)),
-        );
+    let queue = {
+        let mut queues = lock_or_recover(concurrency_queues());
+        get_concurrency_queue(&mut queues, &scope, now)
+    };
+    if let Some(queue) = queue {
+        lock_or_recover(&queue.state).observe_error(now, delay);
+        queue.changed.notify_one();
     }
 }
 
-/// Clears an expired adaptive pause after a successful provider request.
+/// Clears only an expired adaptive pause after a successful provider request.
 pub(crate) fn record_concurrency_success(base_url: &str, api_key: &str) {
     let scope = concurrency_scope(base_url, api_key);
-    let mut feedback = lock_or_recover(concurrency_feedback());
-    let now = Instant::now();
-    if let Some(state) = feedback.get_mut(&scope) {
-        state.last_seen = Some(now);
-        if state.next_start.is_some_and(|deadline| deadline <= now) {
+    let queue = lock_or_recover(concurrency_queues()).get(&scope).cloned();
+    if let Some(queue) = queue {
+        let mut state = lock_or_recover(&queue.state);
+        if state
+            .next_start
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
             state.next_start = None;
         }
     }
@@ -679,6 +738,85 @@ mod tests {
         assert_eq!(reset_duration("250ms"), Some(250));
         assert_eq!(reset_duration("2"), Some(2_000));
         assert_eq!(reset_duration("invalid"), None);
+    }
+
+    #[test]
+    fn concurrency_mixed_caps_and_learned_limit_share_one_active_count() {
+        let now = Instant::now();
+        let mut state = ConcurrencyState::default();
+        assert_eq!(state.reserve(3, now), ConcurrencyAdmission::Reserved);
+        assert_eq!(state.reserve(1, now), ConcurrencyAdmission::WaitForRelease);
+        assert_eq!(state.reserve(3, now), ConcurrencyAdmission::Reserved);
+        state.observe_error(now, Duration::from_secs(2));
+        assert_eq!(
+            state.reserve(3, now),
+            ConcurrencyAdmission::WaitUntil(now + Duration::from_secs(2))
+        );
+        let recovered = now + Duration::from_secs(2);
+        state.release(3);
+        assert_eq!(
+            state.reserve(3, recovered),
+            ConcurrencyAdmission::WaitForRelease
+        );
+        state.release(3);
+        assert_eq!(state.reserve(3, recovered), ConcurrencyAdmission::Reserved);
+        assert_eq!(
+            state.reserve(2, recovered),
+            ConcurrencyAdmission::WaitForRelease
+        );
+        state.release(3);
+        assert!(state.active.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mixed_cap_wait_cancellation_and_drop_do_not_lose_slots() {
+        let queue = Arc::new(ConcurrencyQueue::default());
+        let first = admit_concurrency(&queue, 1).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), admit_concurrency(&queue, 4))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            lock_or_recover(&queue.state).active.values().sum::<u32>(),
+            1
+        );
+        let waiting_queue = Arc::clone(&queue);
+        let mut waiting = tokio::spawn(async move { admit_concurrency(&waiting_queue, 4).await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut waiting)
+                .await
+                .is_err()
+        );
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("slot released")
+            .expect("waiter did not panic");
+        let third = tokio::time::timeout(Duration::from_secs(1), admit_concurrency(&queue, 4))
+            .await
+            .expect("same shared queue supports the remaining cap");
+        drop(second);
+        drop(third);
+        assert!(lock_or_recover(&queue.state).active.is_empty());
+    }
+
+    #[test]
+    fn concurrency_registry_never_creates_untracked_queue_under_pressure() {
+        let now = Instant::now();
+        let mut queues = HashMap::new();
+        let handles = (0..MAX_CONCURRENCY_QUEUES)
+            .map(|index| get_concurrency_queue(&mut queues, &index.to_string(), now).expect("room"))
+            .collect::<Vec<_>>();
+        assert!(get_concurrency_queue(&mut queues, "overflow", now).is_none());
+        let existing = get_concurrency_queue(&mut queues, "0", now).expect("existing");
+        assert!(Arc::ptr_eq(&existing, &handles[0]));
+        lock_or_recover(&existing.state).observe_error(now, Duration::from_secs(2));
+        drop(existing);
+        drop(handles);
+        assert!(get_concurrency_queue(&mut queues, "overflow", now).is_some());
+        assert!(queues.contains_key("0"));
+        assert_eq!(queues.len(), 2);
     }
 
     #[test]

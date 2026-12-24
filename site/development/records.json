@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "literouter-concurrency-queue-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Общая очередь параллельности LiteRouter",
+        "en": "Shared LiteRouter concurrency queue"
+      },
+      "summary": {
+        "ru": "Core 908 / Hive 162 / Android 196 (исходники): один физический счётчик endpoint/credential вместо отдельных семафоров по cap, ожидание после снижения лимита, отмена и насыщение registry без обхода. Добавлены три регрессии; CI ожидается. Реальные запросы не выполнялись.",
+        "en": "Core 908 / Hive 162 / Android 196 (source): one physical endpoint/credential counter instead of per-cap semaphores, wait after cap reduction, cancellation and bounded registry without bypass. Three regression tests added; CI pending. No live provider requests."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter.md"
+    },
+    {
       "id": "android-eva-dialog-style-2026-12-24",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Unified Android app-owned dialog style"
       },
       "summary": {
-        "ru": "Android 195 (исходники): Улей, LiteRouter и диагностика используют существующий диалог Евы; системные разрешения, установка APK и выбор файлов остаются у Android. Добавлена защита от возврата стандартных диалогов. CI и визуальная приёмка ожидаются.",
-        "en": "Android 195 (source): Hive, LiteRouter and diagnostics reuse the existing Eva dialog; Android still owns permission, APK installation and file picker prompts. Added a regression guard against platform dialog fallback. CI and device visual acceptance pending."
+        "ru": "Android 195 опубликован, CI зелёный: Улей, LiteRouter и диагностика используют существующий диалог Евы; системные разрешения, установка APK и выбор файлов остаются у Android. Добавлена защита от возврата стандартных диалогов. Визуальная приёмка на устройстве ожидается.",
+        "en": "Android 195 published, CI green: Hive, LiteRouter and diagnostics reuse the existing Eva dialog; Android still owns permission, APK installation and file picker prompts. Added a regression guard against platform dialog fallback. Device visual acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },

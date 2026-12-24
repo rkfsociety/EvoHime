@@ -18,7 +18,7 @@
 
 ## Реализованный срез: evaluation committed chain
 
-Core 907 (исходники; CI ожидается) использует existing Core journal и
+Core 907 / Android 194 (опубликованы; все 9 CI зелёные) использует existing Core journal и
 детерминированный evaluator плана 184: проверенная полностью committed
 terminal chain объединяется в один bounded redacted trace. Сохраняются
 порядок и outcomes реальных recorded events, sequence переиндексируется,

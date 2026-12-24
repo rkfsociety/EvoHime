@@ -149,7 +149,7 @@ per-turn budgets/cancellation, интеграция matrix/CLI и trace verdict
 
 ## Реализованный срез: full committed chain
 
-Core 907 (исходники; CI ожидается): один bounded query существующего
+Core 907 / Android 194 (опубликованы; все 9 CI зелёные): один bounded query существующего
 benchmark store читает не более 32 ordered checkpoints, проверяет
 отсутствие пропусков, snapshot каждого шага и предел evidence.
 Перед resume и recovery повторно проверяется вся committed chain,
