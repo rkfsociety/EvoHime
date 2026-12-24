@@ -125,6 +125,17 @@ def cache_inventory(root, profile, names):
             + sum(p.is_file() for p in (directory / "deps").glob(f"lib{crate}-*.rmeta"))
             for directory in profiles
         )
+        # Cargo's current unit-based layout groups outputs and fingerprints
+        # under build/<package>/<hash>/ instead of flattening them under deps.
+        # Count actual library artifacts in either layout without touching mtime.
+        for directory in profiles:
+            for unit in (directory / "build" / name).glob("*"):
+                if not unit.is_dir():
+                    continue
+                fingerprints += int((unit / "fingerprint").is_dir())
+                if (unit / "out").is_dir():
+                    libraries += sum(p.is_file() for p in (unit / "out").glob("*.rlib"))
+                    libraries += sum(p.is_file() for p in (unit / "out").glob("*.rmeta"))
         result[name] = {"fingerprints": fingerprints, "libraries": libraries}
     return result
 

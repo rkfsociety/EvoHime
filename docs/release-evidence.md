@@ -4137,3 +4137,15 @@ probes count local library and fingerprint artifacts after cache restore,
 after cleaning and after compilation, distinguishing missing artifacts from
 Cargo freshness decisions. No timestamp rewriting or local build/testing.
 The new key and probe are pending CI; no additional speedup is claimed.
+
+The first v2 validation unit job 159590660377 finished in 4m50s on a cold
+cache, but its built probe incorrectly showed zero local dependency artifacts.
+The actual harness path was `debug/build/evohime-core/<hash>/out/...`, confirming
+Cargo 1.101 uses the unit-based build-dir layout described in the
+[Cargo layout reference](https://doc.rust-lang.org/stable/nightly-rustc/cargo/compiler/layout/index.html).
+The probe now supports both legacy flat and current unit layouts. A zero from
+the old probe is not evidence that the workspace cache lacked artifacts.
+The router regression also expected the old workspace-v1 literal; update it
+to v2 and assert all six probe invocations, retaining every cache-isolation
+and publication gate. CI confirmation and an exact-key warm measurement remain
+pending.

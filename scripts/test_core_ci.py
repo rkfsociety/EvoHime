@@ -45,6 +45,22 @@ class CoreCiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.cache_inventory(root, "../escape", ["lib-a"])
 
+    def test_cache_inventory_supports_cargo_unit_based_layout(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            unit = root / "target" / "release" / "build" / "lib-a" / "ab123"
+            (unit / "fingerprint").mkdir(parents=True)
+            out = unit / "out"
+            out.mkdir()
+            lib = out / "liblib_a-ab123.rlib"
+            lib.write_bytes(b"fixture")
+            self.assertEqual(ci.cache_inventory(root, "release", ["lib-a"]), {
+                "lib-a": {"fingerprints": 1, "libraries": 1},
+            })
+            self.assertEqual(lib.read_bytes(), b"fixture")
+
     def test_partition_covers_every_test_and_fails_closed(self):
         full = ci.inventory([
             "ipc_bridge::tests::first: test",
