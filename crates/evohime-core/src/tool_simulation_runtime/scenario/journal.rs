@@ -3,7 +3,10 @@
 //! Trace and observation inputs must originate from the trusted capture owner,
 //! never from the scripted actor or model text.
 
-use super::{digest, valid_digest, validate_id, FrozenScenario, TransitionTarget, TurnObservation};
+use super::{
+    digest, valid_digest, validate_id, FrozenScenario, ScenarioOutcome, TransitionTarget,
+    TurnObservation,
+};
 use crate::tool_simulation_runtime::{
     ResponseContract, SimulationError, SimulationRequest, SimulationResult, ToolSimulationMode,
     ToolSimulationRuntime,
@@ -11,8 +14,8 @@ use crate::tool_simulation_runtime::{
 use evohime_local_storage::{
     domains::evaluation::{
         begin_scenario_turn, commit_scenario_turn_with_evidence, get_run, latest_scenario_turn,
-        ScenarioTurnCheckpoint, ScenarioTurnCommit, ScenarioTurnEvidence, ScenarioTurnKey,
-        MAX_SCENARIO_EVIDENCE_BYTES,
+        scenario_turn_history, ScenarioTurnCheckpoint, ScenarioTurnCommit, ScenarioTurnEvidence,
+        ScenarioTurnKey, MAX_SCENARIO_EVIDENCE_BYTES,
     },
     LocalDatabase, StorageError,
 };
@@ -20,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
 use evohime_service_contract::execution_trace_evaluation::{
-    ExecutionTrace, TraceEventKind, TraceEventOutcome, TraceTerminalState,
+    evaluate_trace, ExecutionTrace, TraceEvaluationContract, TraceEvaluationOutcome,
+    TraceEvaluationReport, TraceEventKind, TraceEventOutcome, TraceTerminalState, MAX_TRACE_EVENTS,
+    TRACE_SCHEMA_VERSION,
 };
 
 /// Errors for the durable synthetic turn owner. No raw trace or actor text is logged.
@@ -82,6 +87,9 @@ struct EvidenceDigests {
     next: Option<String>,
     retained_json: String,
     approval_gate: Option<SyntheticApprovalGate>,
+    approved_proof: Option<SyntheticApprovalProof>,
+    observation: TurnObservation,
+    trace_value: ExecutionTrace,
 }
 
 const RETAINED_EVIDENCE_VERSION: u32 = 1;
@@ -386,7 +394,27 @@ fn checked_evidence(
         next,
         retained_json,
         approval_gate,
+        approved_proof: approval.cloned(),
+        observation,
+        trace_value: trace.clone(),
     })
+}
+
+/// Result of the existing trace evaluator applied to a verified committed
+/// scenario chain. A scripted condition alone never constitutes acceptance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommittedScenarioEvaluation {
+    /// Scripted graph outcome, independently of trace assertions.
+    pub scenario_outcome: ScenarioOutcome,
+    /// Number of verified committed turns.
+    pub committed_turns: u32,
+    /// Existing plan 184 trace report, absent when terminal trace not completed.
+    pub trace_report: Option<TraceEvaluationReport>,
+    /// Both scripted condition and actual trace assertions passed.
+    pub accepted: bool,
+    /// Stable report digest bound to frozen snapshot and attempt identity.
+    pub report_hash: String,
 }
 
 impl FrozenScenario {
@@ -475,6 +503,160 @@ impl FrozenScenario {
         )
     }
 
+    fn verify_chain(
+        &self,
+        attempt_id: &str,
+        rows: &[ScenarioTurnCheckpoint],
+        mut prior: Option<PriorScenarioEvidence<'_>>,
+    ) -> Result<Vec<EvidenceDigests>, ScenarioJournalError> {
+        if rows.len() > self.bounds().max_turns as usize {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        let mut verified = Vec::<EvidenceDigests>::with_capacity(rows.len());
+        let mut expected = Some(digest(&self.first_turn())?);
+        for (index, row) in rows.iter().enumerate() {
+            if row.position as usize != index + 1
+                || expected.as_deref() != Some(row.turn_hash.as_str())
+            {
+                return Err(ScenarioJournalError::Evidence);
+            }
+            // Only the latest legacy digest-only row may use the caller's
+            // separately retained exact trace. Earlier missing proof is not
+            // silently replaced by the latest trace.
+            let supplied = if index + 1 == rows.len() {
+                prior.take()
+            } else {
+                None
+            };
+            let observed = self.resolve_checkpoint(attempt_id, row, supplied)?;
+            let previous_gate = verified
+                .last()
+                .and_then(|previous| previous.approval_gate.as_ref());
+            match (previous_gate, observed.approved_proof.as_ref()) {
+                (Some(gate), Some(proof)) => {
+                    if proof.gate_scope != gate.trace_scope
+                        || proof.tool_id != gate.tool_id
+                        || proof.input_hash != gate.input_hash
+                    {
+                        return Err(ScenarioJournalError::Evidence);
+                    }
+                }
+                (None, Some(_)) => return Err(ScenarioJournalError::Evidence),
+                (Some(_), None) => {
+                    if observed.observation == TurnObservation::Completed
+                        || observed.trace_value.events.iter().any(|e| {
+                            e.kind == TraceEventKind::ToolCall
+                                && e.outcome == TraceEventOutcome::Succeeded
+                        })
+                    {
+                        return Err(ScenarioJournalError::Evidence);
+                    }
+                }
+                (None, None) => {}
+            }
+            expected = observed.next.clone();
+            verified.push(observed);
+        }
+        Ok(verified)
+    }
+
+    fn load_chain(
+        &self,
+        database: &LocalDatabase,
+        attempt_id: &str,
+    ) -> Result<Vec<ScenarioTurnCheckpoint>, ScenarioJournalError> {
+        let snapshot_hash = digest(&self.snapshot)?;
+        Ok(scenario_turn_history(
+            database.connection(),
+            &self.snapshot.run_id,
+            attempt_id,
+            &snapshot_hash,
+        )?)
+    }
+
+    /// Evaluates a fully committed terminal scenario through the existing
+    /// deterministic trace evaluator (no second evaluation engine). Ordered
+    /// per-turn events are reindexed and their IDs namespaced by position.
+    /// No evidence or events are synthesized; incomplete terminal traces
+    /// remain unaccepted regardless of the scripted outcome.
+    pub fn evaluate_committed_scenario(
+        &self,
+        database: &LocalDatabase,
+        attempt_id: &str,
+        contract: &TraceEvaluationContract,
+    ) -> Result<CommittedScenarioEvaluation, ScenarioJournalError> {
+        if contract
+            .canonical_hash()
+            .map_err(|_| ScenarioJournalError::Evidence)?
+            != self.snapshot.trace_contract_hash
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        let rows = self.load_chain(database, attempt_id)?;
+        let verified = self.verify_chain(attempt_id, &rows, None)?;
+        let terminal = verified.last().ok_or(ScenarioJournalError::Evidence)?;
+        let scenario_outcome = match &terminal.target {
+            TransitionTarget::Finish { outcome } => *outcome,
+            TransitionTarget::Next { .. } => return Err(ScenarioJournalError::Evidence),
+        };
+        let committed_turns = verified.len() as u32;
+        let terminal_state = terminal.trace_value.terminal_state;
+        let mut events = Vec::new();
+        for (index, turn) in verified.into_iter().enumerate() {
+            let position = (index + 1) as u32;
+            if events.len() + turn.trace_value.events.len() > MAX_TRACE_EVENTS {
+                return Err(SimulationError::Limit("scenario_aggregate_events").into());
+            }
+            for mut event in turn.trace_value.events {
+                event.sequence = events.len() as u64 + 1;
+                event.event_id =
+                    digest(&("scenario-aggregate-event-v1", position, &event.event_id))?;
+                event.retry_of = event
+                    .retry_of
+                    .as_ref()
+                    .map(|original| digest(&("scenario-aggregate-event-v1", position, original)))
+                    .transpose()?;
+                events.push(event);
+            }
+        }
+        let trace = ExecutionTrace {
+            schema_version: TRACE_SCHEMA_VERSION,
+            run_id: self.snapshot.run_id.clone(),
+            attempt_id: attempt_id.into(),
+            terminal_state,
+            events,
+        };
+        let aggregate_hash = trace
+            .canonical_hash()
+            .map_err(|_| ScenarioJournalError::Evidence)?;
+        let trace_report = if terminal_state == TraceTerminalState::Completed {
+            Some(evaluate_trace(&trace, contract).map_err(|_| ScenarioJournalError::Evidence)?)
+        } else {
+            None
+        };
+        let accepted = scenario_outcome == ScenarioOutcome::Satisfied
+            && trace_report
+                .as_ref()
+                .is_some_and(|report| report.outcome == TraceEvaluationOutcome::Passed);
+        let report_hash = digest(&(
+            "scenario-evaluation-v1",
+            &self.snapshot,
+            attempt_id,
+            scenario_outcome,
+            committed_turns,
+            &aggregate_hash,
+            &trace_report,
+            accepted,
+        ))?;
+        Ok(CommittedScenarioEvaluation {
+            scenario_outcome,
+            committed_turns,
+            trace_report,
+            accepted,
+            report_hash,
+        })
+    }
+
     /// Reconstructs and validates the latest retained committed evidence.
     /// Legacy digest-only rows and pending rows cannot be recovered this way.
     pub fn recover_committed_turn(
@@ -482,15 +664,12 @@ impl FrozenScenario {
         database: &LocalDatabase,
         attempt_id: &str,
     ) -> Result<TransitionTarget, ScenarioJournalError> {
-        let snapshot_hash = digest(&self.snapshot)?;
-        let row = latest_scenario_turn(
-            database.connection(),
-            &self.snapshot.run_id,
-            attempt_id,
-            &snapshot_hash,
-        )?
-        .ok_or(ScenarioJournalError::Evidence)?;
-        Ok(self.resolve_checkpoint(attempt_id, &row, None)?.target)
+        let rows = self.load_chain(database, attempt_id)?;
+        Ok(self
+            .verify_chain(attempt_id, &rows, None)?
+            .pop()
+            .ok_or(ScenarioJournalError::Evidence)?
+            .target)
     }
 
     /// Verifies the latest committed transition against the actual retained
@@ -501,16 +680,11 @@ impl FrozenScenario {
         attempt_id: &str,
         prior: PriorScenarioEvidence<'_>,
     ) -> Result<TransitionTarget, ScenarioJournalError> {
-        let snapshot_hash = digest(&self.snapshot)?;
-        let row = latest_scenario_turn(
-            database.connection(),
-            &self.snapshot.run_id,
-            attempt_id,
-            &snapshot_hash,
-        )?
-        .ok_or(ScenarioJournalError::Evidence)?;
+        let rows = self.load_chain(database, attempt_id)?;
         Ok(self
-            .resolve_checkpoint(attempt_id, &row, Some(prior))?
+            .verify_chain(attempt_id, &rows, Some(prior))?
+            .pop()
+            .ok_or(ScenarioJournalError::Evidence)?
             .target)
     }
 
@@ -530,25 +704,23 @@ impl FrozenScenario {
             return Err(SimulationError::InvalidRequest("turn_input_digest").into());
         }
         let snapshot_hash = digest(&self.snapshot)?;
-        let latest = latest_scenario_turn(
-            database.connection(),
-            &self.snapshot.run_id,
-            attempt_id,
-            &snapshot_hash,
-        )?;
-        let (position, turn_id, predecessor, approval_gate) = match latest {
+        let history = self.load_chain(database, attempt_id)?;
+        let (position, turn_id, predecessor, approval_gate) = match history.last() {
             None if prior.is_none() => (1, self.first_turn().to_owned(), None, None),
             None => return Err(ScenarioJournalError::Evidence),
             Some(row) if row.transition_hash.is_none() => {
                 return Err(ScenarioJournalError::Pending)
             }
             Some(row) => {
-                let observed = self.resolve_checkpoint(attempt_id, &row, prior)?;
+                let observed = self
+                    .verify_chain(attempt_id, &history, prior)?
+                    .pop()
+                    .ok_or(ScenarioJournalError::Evidence)?;
                 match observed.target {
                     TransitionTarget::Next { turn_id } => (
                         row.position + 1,
                         turn_id,
-                        row.transition_hash,
+                        row.transition_hash.clone(),
                         observed.approval_gate,
                     ),
                     TransitionTarget::Finish { .. } => return Err(ScenarioJournalError::Terminal),

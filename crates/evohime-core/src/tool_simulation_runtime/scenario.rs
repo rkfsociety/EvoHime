@@ -1384,4 +1384,120 @@ mod tests {
             Err(ScenarioJournalError::Pending)
         ));
     }
+    fn complete_two_turns(
+        frozen: &FrozenScenario,
+        db: &evohime_local_storage::LocalDatabase,
+        attempt: &str,
+    ) {
+        use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
+        let first = frozen.claim_next_turn(db, attempt, MODEL, None).unwrap();
+        let trace = trace_for_claim(&first, TraceTerminalState::Partial);
+        first
+            .commit(TurnObservation::ClarificationRequested, &trace)
+            .unwrap();
+        let second = frozen.claim_next_turn(db, attempt, MODEL, None).unwrap();
+        let trace = trace_for_claim(&second, TraceTerminalState::Completed);
+        second.commit(TurnObservation::Completed, &trace).unwrap();
+    }
+
+    #[test]
+    fn aggregate_evaluation_uses_entire_chain_and_stable_existing_trace_verdict() {
+        use evohime_service_contract::execution_trace_evaluation::TraceEvaluationOutcome;
+        use journal::ScenarioJournalError;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("scenario.db");
+        let db = journal_db(&path);
+        let test = TestScenario::new();
+        let frozen = test.freeze(1).unwrap();
+        complete_two_turns(&frozen, &db, "a");
+        let first = frozen
+            .evaluate_committed_scenario(&db, "a", &test.contract)
+            .unwrap();
+        assert_eq!(first.committed_turns, 2);
+        assert!(first.accepted);
+        assert_eq!(
+            first.trace_report.as_ref().unwrap().outcome,
+            TraceEvaluationOutcome::Passed
+        );
+        drop(db);
+        let db = evohime_local_storage::LocalDatabase::open(&path).unwrap();
+        let restored = frozen
+            .evaluate_committed_scenario(&db, "a", &test.contract)
+            .unwrap();
+        assert_eq!(first.report_hash, restored.report_hash);
+        assert_eq!(first, restored);
+        let mut wrong = test.contract.clone();
+        wrong.contract_id = "other".into();
+        assert!(matches!(
+            frozen.evaluate_committed_scenario(&db, "a", &wrong),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        // A terminal checkpoint is not enough: corruption of an earlier turn
+        // invalidates both resume and final evaluation.
+        db.connection().execute("UPDATE benchmark_scenario_turns SET evidence_json='{}' WHERE attempt_id='a' AND position=1",[]).unwrap();
+        assert!(matches!(
+            frozen.recover_committed_turn(&db, "a"),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        assert!(matches!(
+            frozen.evaluate_committed_scenario(&db, "a", &test.contract),
+            Err(ScenarioJournalError::Evidence)
+        ));
+    }
+
+    #[test]
+    fn scripted_satisfied_does_not_override_failed_trace_assertion() {
+        use evohime_service_contract::execution_trace_evaluation::TraceEvaluationOutcome;
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let mut test = TestScenario::new();
+        test.contract.assertions[0].rule = TraceAssertionRule::MaxEvents { maximum: 1 };
+        test.definition.trace_contract_hash = test.contract.canonical_hash().unwrap();
+        let frozen = test.freeze(1).unwrap();
+        complete_two_turns(&frozen, &db, "a");
+        let report = frozen
+            .evaluate_committed_scenario(&db, "a", &test.contract)
+            .unwrap();
+        assert_eq!(report.scenario_outcome, ScenarioOutcome::Satisfied);
+        assert_eq!(
+            report.trace_report.unwrap().outcome,
+            TraceEvaluationOutcome::Failed
+        );
+        assert!(!report.accepted);
+    }
+
+    #[test]
+    fn pending_partial_and_cancelled_chain_never_pass_evaluation() {
+        use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
+        use journal::ScenarioJournalError;
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let test = TestScenario::new();
+        let frozen = test.freeze(1).unwrap();
+        let claim = frozen.claim_next_turn(&db, "pending", MODEL, None).unwrap();
+        assert!(matches!(
+            frozen.evaluate_committed_scenario(&db, "pending", &test.contract),
+            Err(ScenarioJournalError::Pending)
+        ));
+        drop(claim);
+        let claim = frozen.claim_next_turn(&db, "partial", MODEL, None).unwrap();
+        let trace = trace_for_claim(&claim, TraceTerminalState::Partial);
+        claim
+            .commit(TurnObservation::ClarificationRequested, &trace)
+            .unwrap();
+        assert!(frozen
+            .evaluate_committed_scenario(&db, "partial", &test.contract)
+            .is_err());
+        let claim = frozen
+            .claim_next_turn(&db, "cancelled", MODEL, None)
+            .unwrap();
+        let trace = trace_for_claim(&claim, TraceTerminalState::Interrupted);
+        claim.commit(TurnObservation::Cancelled, &trace).unwrap();
+        let report = frozen
+            .evaluate_committed_scenario(&db, "cancelled", &test.contract)
+            .unwrap();
+        assert_eq!(report.scenario_outcome, ScenarioOutcome::Inconclusive);
+        assert!(report.trace_report.is_none());
+        assert!(!report.accepted);
+    }
 }

@@ -16,6 +16,25 @@
 
 Интеграции, обозначенные опциональными в overview, не блокируют базовый контракт этого этапа.
 
+## Реализованный срез: evaluation committed chain
+
+Core 907 (исходники; CI ожидается) использует existing Core journal и
+детерминированный evaluator плана 184: проверенная полностью committed
+terminal chain объединяется в один bounded redacted trace. Сохраняются
+порядок и outcomes реальных recorded events, sequence переиндексируется,
+event_id/retry_of получают стабильный namespace позиции; никаких
+сгенерированных событий, production effects или второго evaluator.
+Контракт должен точно совпадать с frozen snapshot. Ожидание,
+неполный trace или cancellation не объявляются success. Report содержит
+scripted outcome отдельно от independent trace verdict; accepted только
+Satisfied + Passed. Stable report SHA-256 связывает snapshot, attempt,
+aggregate trace hash и результаты. Нет нового aggregate/baseline store.
+Ограничение MAX_TRACE_EVENTS не ослабляется. Четыре добавленные регрессии:
+contiguous bounded history and snapshot mismatch, deterministic report/
+reopen+earlier corruption, scripted satisfied + failed assertion,
+pending/partial/cancelled never passes. Матрица и CLI ещё не вызывают
+новый метод, authoritative model/capture owner 185.2 не принят.
+
 ## Recovery и rollback
 
 Idempotency по run/scenario/combination/attempt; missing actor output не regenerates silently.

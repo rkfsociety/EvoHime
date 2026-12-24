@@ -117,7 +117,7 @@ DDL, без собственного BEGIN/COMMIT; вне неё missing schema 
 
 ## Реализованный срез: exact synthetic approval
 
-Core 906 (исходники, CI ожидается) добавляет одноразовое решение trusted
+Core 906 / Android 193 (опубликованы: [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51506279009), [Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51506170827), [manifest 1189](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1189)) добавляет одноразовое решение trusted
 simulation owner в существующую claimed turn. Предшествующее committed
 наблюдение ApprovalRequired обязано иметь ровно один denied ToolCall
 с точным tool/input digest; неоднозначный gate не продолжает сценарий.
@@ -146,6 +146,23 @@ ambiguous gate. Это отдельный безопасный fixture-only cont
 готовая runtime модель реальных разрешений: authoritative capture,
 per-turn budgets/cancellation, интеграция matrix/CLI и trace verdict
 остаётся открытой.
+
+## Реализованный срез: full committed chain
+
+Core 907 (исходники; CI ожидается): один bounded query существующего
+benchmark store читает не более 32 ordered checkpoints, проверяет
+отсутствие пропусков, snapshot каждого шага и предел evidence.
+Перед resume и recovery повторно проверяется вся committed chain,
+а не только её последний узел: initial node, переходы, trace/receipt
+hashes, ожидаемый следующий узел, связь synthetic approval с точным
+предыдущим denied gate (scope/tool/input). Gated completion без
+receipt и approval без предыдущего gate отвергаются. Pending, missing
+or corrupted prior proof и terminal predecessor исключают dispatch.
+Legacy digest-only последний checkpoint требует externally retained
+точного proof; отсутствующие более ранние proof не подменяются.
+Owner input envelope остаётся trusted digest, raw model context не
+сохраняется. Ограничения модели/времени и actual capture owner остаются
+открытыми. Сценарий оценивается отдельно в существующем [плане 185.3](185-3-core-behavioral-simulation-harness.md).
 
 ## Recovery и rollback
 

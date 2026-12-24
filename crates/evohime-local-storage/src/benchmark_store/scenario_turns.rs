@@ -321,6 +321,52 @@ pub fn latest_scenario_turn(
     Ok(latest)
 }
 
+/// Reads one attempt's bounded, contiguous history in a single SQLite query.
+/// No row from another run/attempt is consulted, and a mismatched snapshot,
+/// gap or oversized payload fails closed rather than truncating the chain.
+pub fn scenario_turn_history(
+    connection: &Connection,
+    run_id: &str,
+    attempt_id: &str,
+    snapshot_hash: &str,
+) -> Result<Vec<ScenarioTurnCheckpoint>, StorageError> {
+    if !valid_id(run_id) || !valid_id(attempt_id) || !valid_digest(snapshot_hash) {
+        return Err(StorageError::InvalidInput("scenario_turn_identity".into()));
+    }
+    let mut statement = connection.prepare(
+        "SELECT position,snapshot_hash,turn_hash,input_hash,transition_hash,trace_hash,next_turn_hash,
+                CASE WHEN length(CAST(evidence_json AS BLOB)) <= 65536 THEN evidence_json END,
+                COALESCE(length(CAST(evidence_json AS BLOB)) > 65536,0)
+         FROM benchmark_scenario_turns WHERE run_id=?1 AND attempt_id=?2
+         ORDER BY position ASC LIMIT 33",
+    )?;
+    let mut rows = statement.query(params![run_id, attempt_id])?;
+    let mut history = Vec::new();
+    while let Some(row) = rows.next()? {
+        let checkpoint = ScenarioTurnCheckpoint {
+            position: row.get(0)?,
+            snapshot_hash: row.get(1)?,
+            turn_hash: row.get(2)?,
+            input_hash: row.get(3)?,
+            transition_hash: row.get(4)?,
+            trace_hash: row.get(5)?,
+            next_turn_hash: row.get(6)?,
+            evidence_json: row.get(7)?,
+        };
+        if history.len() >= MAX_TURNS as usize
+            || checkpoint.position as usize != history.len() + 1
+            || checkpoint.snapshot_hash != snapshot_hash
+            || row.get::<_, bool>(8)?
+        {
+            return Err(StorageError::InvalidRecovery(
+                "scenario_turn_history".into(),
+            ));
+        }
+        history.push(checkpoint);
+    }
+    Ok(history)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,5 +659,36 @@ mod tests {
             .unwrap();
         assert_eq!(row.transition_hash.as_deref(), Some(D));
         assert!(row.evidence_json.is_none());
+    }
+    #[test]
+    fn history_is_contiguous_and_checks_every_snapshot_not_only_latest() {
+        let connection = Connection::open_in_memory().unwrap();
+        setup(&connection);
+        assert!(begin_scenario_turn(&connection, key(1, B)).unwrap());
+        assert_eq!(
+            commit_scenario_turn(&connection, key(1, B), evidence(Some(C))).unwrap(),
+            ScenarioTurnCommit::Committed
+        );
+        assert!(begin_scenario_turn(&connection, key(2, C)).unwrap());
+        assert_eq!(
+            scenario_turn_history(&connection, "run", "attempt", A)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(scenario_turn_history(&connection, "run", "other", A)
+            .unwrap()
+            .is_empty());
+        connection
+            .execute(
+                "UPDATE benchmark_scenario_turns SET snapshot_hash=?1 WHERE position=1",
+                [D],
+            )
+            .unwrap();
+        assert!(scenario_turn_history(&connection, "run", "attempt", A).is_err());
+        connection
+            .execute("DELETE FROM benchmark_scenario_turns WHERE position=1", [])
+            .unwrap();
+        assert!(scenario_turn_history(&connection, "run", "attempt", A).is_err());
     }
 }
