@@ -3863,3 +3863,15 @@ cold release build 912s versus previous warm 445s, entire cold workflow 998s
 for new source key; unit cache saved 468239701 bytes and release cache saved
 537934788 bytes. The next validation is a same-source warm measurement,
 without changing module versions or modifying cache-key inputs.
+
+
+Warm validation [51595851022](https://github.com/rkfsociety/EvoHime/actions/runs/51595851022)
+on `1ca1c6648caafbf04a9f56f5fa81ce281fa804c4`: completed success,
+11m11s overall versus 12m09s baseline (58s shorter). Unit build 161s,
+heavy shard 155 passed in 163.86s, rest 1130 passed in 201.74s; no failed
+or ignored, critical path down 51.7% relative to 417.48s. Both exact
+source-keyed caches restored; release cache 537934788 bytes, unit cache
+468239701 bytes. However the release build recompiled the same 18 local
+crates and took 9m56s (previous 7m25s). There is no demonstrated release
+compilation speedup; investigate Cargo freshness/cache behavior before
+changing more cache settings. No product modules republished.

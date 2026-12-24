@@ -230,6 +230,10 @@ pub(crate) struct LocalModelRuntimeRequest {
     #[serde(default)]
     pub(crate) session: Option<crate::local_model_runtime_manager::LocalModelRuntimeSession>,
     #[serde(default)]
+    pub(crate) hardware: Option<crate::local_model_runtime_manager::LocalHardwareProfile>,
+    #[serde(default)]
+    pub(crate) stream_adapter_available: Option<bool>,
+    #[serde(default)]
     pub(crate) model: Option<crate::local_model_runtime_manager::LocalModelDescriptor>,
     #[serde(default)]
     pub(crate) runtime: Option<crate::local_model_runtime_manager::LocalInferenceRuntime>,

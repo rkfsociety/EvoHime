@@ -10,10 +10,24 @@
         "en": "Core build and test acceleration"
       },
       "summary": {
-        "ru": "База Core 914: 12:09 workflow, 7:25 сборка релиза, 3:11 компиляция и 6:59 выполнение 1285 unit-тестов. При совпавшем кэше 17 внутренних библиотек пересобирались. План 203.4: локальный кэш неизменных зависимостей, один проверенный тестовый бинарник и две полные непересекающиеся группы. Замеры ускорения и завершение декомпозиции ожидаются. Холодный контроль: все 1285 тестов прошли (155+1130), время выполнения самого медленного сегмента 2:34 вместо 6:59. Оба кэша сохранены; общий холодный прогон 16:38. Замер на прогретом кэше ожидается.",
-        "en": "Core 914 baseline: 12:09 workflow, release build 7:25, unit compilation 3:11 and 1285 tests in 6:59. Despite a cache hit, 17 internal libraries rebuilt. Plan 203.4: cache unchanged local dependencies, one verified test binary and two exhaustive disjoint shards. Timing and final migration still pending. Cold validation: all 1285 tests passed (155+1130), slowest shard 2:34 versus 6:59. Both caches saved; entire cold workflow 16:38. Warm-cache measurement pending."
+        "ru": "База Core 914: 12:09 workflow, 7:25 сборка релиза, 3:11 компиляция и 6:59 выполнение 1285 unit-тестов. При совпавшем кэше 17 внутренних библиотек пересобирались. План 203.4: локальный кэш неизменных зависимостей, один проверенный тестовый бинарник и две полные непересекающиеся группы. Замеры ускорения и завершение декомпозиции ожидаются. Холодный контроль: все 1285 тестов прошли (155+1130), время выполнения самого медленного сегмента 2:34 вместо 6:59. Оба кэша сохранены; общий холодный прогон 16:38. Тёплый контроль: 11:11 против 12:09, все 1285 тестов прошли. Критический путь тестов 3:22 (−51,7%); релизная компиляция 9:56 против 7:25, несмотря на точное совпадение кэша пересобраны 18 crates. Ускорение релизной сборки пока не подтверждено.",
+        "en": "Core 914 baseline: 12:09 workflow, release build 7:25, unit compilation 3:11 and 1285 tests in 6:59. Despite a cache hit, 17 internal libraries rebuilt. Plan 203.4: cache unchanged local dependencies, one verified test binary and two exhaustive disjoint shards. Timing and final migration still pending. Cold validation: all 1285 tests passed (155+1130), slowest shard 2:34 versus 6:59. Both caches saved; entire cold workflow 16:38. Warm validation: 11:11 versus 12:09, all 1285 tests passed. Test critical path 3:22 (−51.7%); release compilation 9:56 versus 7:25 and all 18 local crates rebuilt despite an exact cache hit. Release compilation speedup is not established."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
+    },
+    {
+      "id": "core-model-router-runtime-migration-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Перенос локальных моделей из ядра",
+        "en": "Local model runtime migration"
+      },
+      "summary": {
+        "ru": "Чистые контракты managed-runtime и калибровки перенесены в существующий Model Router; fit/admit/inspect делегируются через ModuleRegistry. Core сохраняет защищённые операции, журнал и supervisor. Исправлена потеря параметров IPC. CI и перенос адаптации/инструментальных операций ожидаются.",
+        "en": "Pure managed-runtime and calibration contracts moved into the existing Model Router; fit/admit/inspect delegate through ModuleRegistry. Core retains secure effects, journal and supervisor. Restored dropped IPC inputs. CI and adaptation/tool effects migration remain pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/203-4-core-service-migration-and-cleanup.md"
     },
     {
       "id": "windows913-desktop-input-2026-12-24",

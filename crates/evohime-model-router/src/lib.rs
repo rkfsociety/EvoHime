@@ -19,6 +19,11 @@ pub mod free_provider_reliability_routing;
 pub mod interactive_model_compare_workbench;
 pub mod local_inference_scheduler;
 pub mod local_model_compatibility_gateway;
+/// Metadata-only local inference calibration contracts.
+pub mod local_model_performance_calibration;
+/// Pure managed-runtime contracts; Core owns the host effects.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod local_model_runtime_manager;
 /// Core-owned model-call resilience contract (retry/compatible-profile decisions).
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 pub mod model_resilience_policy;
@@ -194,6 +199,52 @@ impl ServiceHandler for ModelRouterService {
                     supports_streaming: false,
                 },
                 ServiceCapabilityDescriptor {
+                    name: "model_router.local_model_fit".to_owned(),
+                    description: "Evaluates conservative local model fit from supplied metadata."
+                        .to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["hardware", "model"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "hardware": {"type": "object"},
+                            "model": {"type": "object"}
+                        }
+                    }),
+                    required_permissions: vec!["model.read".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "model_router.calibration_admit".to_owned(),
+                    description: "Checks calibration admission without starting inference."
+                        .to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["session", "model", "runtime", "stream_adapter_available"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "session": {"type": "object"},
+                            "model": {"type": "object"},
+                            "runtime": {"type": "object"},
+                            "stream_adapter_available": {"type": "boolean"}
+                        }
+                    }),
+                    required_permissions: vec!["model.read".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "model_router.calibration_inspect".to_owned(),
+                    description: "Reports actual calibration integration availability.".to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": [],
+                        "additionalProperties": false,
+                        "properties": {}
+                    }),
+                    required_permissions: vec!["model.read".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
                     name: "model_router.probe_accelerator".to_owned(),
                     description: "Probes host GPU/accelerator memory via platform DXGI.".to_owned(),
                     input_schema: serde_json::json!({ "type": "object", "properties": {} }),
@@ -333,6 +384,62 @@ impl ServiceHandler for ModelRouterService {
                     "redacted": true,
                 }))
             }
+            "model_router.local_model_fit" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct FitRequest {
+                    hardware: local_model_runtime_manager::LocalHardwareProfile,
+                    model: local_model_runtime_manager::LocalModelDescriptor,
+                }
+                let request: FitRequest = serde_json::from_value(payload)
+                    .map_err(|_| ServiceContractError::invalid_input("invalid_fit_request"))?;
+                let fit =
+                    local_model_runtime_manager::compute_fit(&request.hardware, &request.model)
+                        .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
+                serde_json::to_value(fit)
+                    .map_err(|e| ServiceContractError::unavailable(e.to_string()))
+            }
+            "model_router.calibration_admit" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct CalibrationRequest {
+                    session: local_model_runtime_manager::LocalModelRuntimeSession,
+                    model: local_model_runtime_manager::LocalModelDescriptor,
+                    runtime: local_model_runtime_manager::LocalInferenceRuntime,
+                    stream_adapter_available: bool,
+                }
+                let request: CalibrationRequest =
+                    serde_json::from_value(payload).map_err(|_| {
+                        ServiceContractError::invalid_input("invalid_calibration_request")
+                    })?;
+                let admission = local_model_performance_calibration::admit_calibration(
+                    &request.session,
+                    &request.model,
+                    &request.runtime,
+                    request.stream_adapter_available,
+                )
+                .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
+                Ok(serde_json::json!({
+                    "status": "admission_evaluated",
+                    "admission": format!("{admission:?}").to_ascii_lowercase(),
+                    "measured_profile_created": false,
+                    "redacted": true,
+                }))
+            }
+            "model_router.calibration_inspect" => {
+                if payload != serde_json::json!({}) {
+                    return Err(ServiceContractError::invalid_input(
+                        "invalid_calibration_inspect",
+                    ));
+                }
+                Ok(serde_json::json!({
+                    "contract_id": local_model_performance_calibration::CONTRACT_ID,
+                    "status": "unavailable_adapter",
+                    "measured_profile_created": false,
+                    "routing_integration": "unavailable_integration",
+                    "redacted": true,
+                }))
+            }
             "model_router.probe_accelerator" => Ok(serde_json::json!({
                 "accelerator_bytes": discover_accelerator_bytes(),
             })),
@@ -403,6 +510,81 @@ mod tests {
             }
             other => panic!("unexpected response: {other:?}"),
         }
+    }
+
+    #[test]
+    fn managed_fit_service_matches_pure_contract_and_rejects_unknown_fields() {
+        use local_model_runtime_manager::{
+            tests::{hw, model},
+            TrustLevel,
+        };
+        let service = ModelRouterService::new();
+        let hardware = hw();
+        let model = model(TrustLevel::ManagedVerified);
+        let expected = local_model_runtime_manager::compute_fit(&hardware, &model).unwrap();
+        let mut payload = serde_json::json!({"hardware": hardware, "model": model});
+        let actual = service
+            .invoke("model_router.local_model_fit", payload.clone(), None)
+            .unwrap();
+        assert_eq!(actual, serde_json::to_value(expected).unwrap());
+        payload["unexpected"] = serde_json::json!(true);
+        assert!(service
+            .invoke("model_router.local_model_fit", payload, None)
+            .is_err());
+    }
+
+    #[test]
+    fn calibration_service_reports_admission_without_inventing_measurements() {
+        use local_model_runtime_manager::{
+            tests::model, LocalInferenceRuntime, LocalModelRuntimeSession, RuntimeState, TrustLevel,
+        };
+        let service = ModelRouterService::new();
+        let descriptor = model(TrustLevel::ManagedVerified);
+        let runtime = LocalInferenceRuntime {
+            runtime_id: "r".into(),
+            revision: 1,
+            executable_hash: "c".repeat(64),
+            version: "1".into(),
+            protocol: "openai-compatible-loopback-v1".into(),
+            state: RuntimeState::Ready,
+        };
+        let session = LocalModelRuntimeSession {
+            session_id: "s".into(),
+            model_id: descriptor.model_id.clone(),
+            model_revision: descriptor.revision,
+            runtime_id: runtime.runtime_id.clone(),
+            runtime_revision: runtime.revision,
+            artifact_hash: descriptor.artifact_hash.clone(),
+            hardware_fingerprint: "d".repeat(64),
+            context_limit: 4096,
+            state: RuntimeState::Ready,
+        };
+        let mut payload = serde_json::json!({"session":session,"model":descriptor,"runtime":runtime,"stream_adapter_available":false});
+        let unavailable = service
+            .invoke("model_router.calibration_admit", payload.clone(), None)
+            .unwrap();
+        assert_eq!(unavailable["admission"], "unavailableadapter");
+        assert_eq!(unavailable["measured_profile_created"], false);
+        payload["stream_adapter_available"] = serde_json::json!(true);
+        let approved = service
+            .invoke("model_router.calibration_admit", payload.clone(), None)
+            .unwrap();
+        assert_eq!(approved["admission"], "approved");
+        assert_eq!(approved["measured_profile_created"], false);
+        payload["session"]["state"] = serde_json::json!("stopped");
+        let denied = service
+            .invoke("model_router.calibration_admit", payload, None)
+            .unwrap();
+        assert_eq!(denied["admission"], "deniedruntime");
+        let inspect = service
+            .invoke(
+                "model_router.calibration_inspect",
+                serde_json::json!({}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(inspect["status"], "unavailable_adapter");
+        assert_eq!(inspect["measured_profile_created"], false);
     }
 
     #[test]

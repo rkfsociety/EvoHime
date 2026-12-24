@@ -1,5 +1,29 @@
 use super::*;
 
+async fn invoke_local_model_read(
+    registry: &crate::module_registry::ModuleRegistry,
+    capability: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    registry
+        .invoke_if_ready(
+            format!("local-model-read-{}", uuid::Uuid::new_v4()),
+            capability,
+            payload,
+            None,
+            |permissions| {
+                if permissions == ["model.read"] {
+                    Ok(())
+                } else {
+                    Err("unexpected_local_model_permissions".into())
+                }
+            },
+        )
+        .await
+        .ok_or_else(|| format!("service_module_unavailable:{capability}"))?
+        .map_err(|error| error.to_string())
+}
+
 async fn transition_adaptation_job(
     state: &Arc<Mutex<CoordinatorState>>,
     mut job: crate::local_model_adaptation::AdaptationJob,
@@ -539,14 +563,30 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             .map_err(|_| "serialization_failed".to_string())
                         }
                         "calibration_admit" => {
-                            let session: crate::local_model_runtime_manager::LocalModelRuntimeSession = serde_json::from_value(value.get("session").cloned().ok_or_else(|| "session_required".to_string())?).map_err(|_| "invalid_session".to_string())?;
-                            let model: crate::local_model_runtime_manager::LocalModelDescriptor = serde_json::from_value(value.get("model").cloned().ok_or_else(|| "model_required".to_string())?).map_err(|_| "invalid_model".to_string())?;
-                            let runtime: crate::local_model_runtime_manager::LocalInferenceRuntime = serde_json::from_value(value.get("runtime").cloned().ok_or_else(|| "runtime_required".to_string())?).map_err(|_| "invalid_runtime".to_string())?;
-                            let adapter = value.get("stream_adapter_available").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                            let admission = crate::local_model_performance_calibration::admit_calibration(&session, &model, &runtime, adapter).map_err(|e| e.to_string())?;
-                            serde_json::to_vec(&serde_json::json!({"status":"admission_evaluated","admission":format!("{admission:?}").to_ascii_lowercase(),"measured_profile_created":false,"redacted":true})).map_err(|_| "serialization_failed".to_string())
+                            let session = request.session.as_ref().ok_or_else(|| "session_required".to_string())?;
+                            let model = request.model.as_ref().ok_or_else(|| "model_required".to_string())?;
+                            let runtime = request.runtime.as_ref().ok_or_else(|| "runtime_required".to_string())?;
+                            let registry = state.lock().await.module_registry.clone();
+                            let result = invoke_local_model_read(
+                                &registry, "model_router.calibration_admit",
+                                serde_json::json!({"session":session,"model":model,"runtime":runtime,"stream_adapter_available":request.stream_adapter_available.unwrap_or(false)}),
+                            ).await?;
+                            if result["status"] != "admission_evaluated"
+                                || !matches!(result["admission"].as_str(), Some("approved" | "unavailableadapter" | "deniedruntime"))
+                                || result["measured_profile_created"] != false || result["redacted"] != true
+                            {
+                                return Err("invalid_calibration_receipt".into());
+                            }
+                            serde_json::to_vec(&result).map_err(|_| "serialization_failed".to_string())
                         }
-                        "calibration_inspect" => serde_json::to_vec(&serde_json::json!({"contract_id":crate::local_model_performance_calibration::CONTRACT_ID,"status":"unavailable_adapter","measured_profile_created":false,"routing_integration":"unavailable_integration","redacted":true})).map_err(|_| "serialization_failed".to_string()),
+                        "calibration_inspect" => {
+                            let registry = state.lock().await.module_registry.clone();
+                            let result = invoke_local_model_read(&registry, "model_router.calibration_inspect", serde_json::json!({})).await?;
+                            if result != serde_json::json!({"contract_id":crate::local_model_performance_calibration::CONTRACT_ID,"status":"unavailable_adapter","measured_profile_created":false,"routing_integration":"unavailable_integration","redacted":true}) {
+                                return Err("invalid_calibration_receipt".into());
+                            }
+                            serde_json::to_vec(&result).map_err(|_| "serialization_failed".to_string())
+                        }
                         "hardware" => {
                             let profile = crate::local_model_runtime_manager::discover_hardware().map_err(|e| e.to_string())?;
                             serde_json::to_vec(&serde_json::json!({"status":"discovered","hardware":profile,"redacted":true})).map_err(|_| "serialization_failed".to_string())
@@ -2002,9 +2042,20 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         }
                         "inspect" => serde_json::to_vec(&serde_json::json!({"schema_version":1,"contract_id":crate::local_model_runtime_manager::CONTRACT_ID,"status":"metadata_only","runtime_execution":"supervisor_boundary_required","artifact_download":"not_started","redacted":true})).map_err(|_| "serialization_failed".to_string()),
                         "fit" => {
-                            let hardware: crate::local_model_runtime_manager::LocalHardwareProfile = serde_json::from_value(value.get("hardware").cloned().ok_or_else(|| "hardware_required".to_string())?).map_err(|_| "invalid_hardware".to_string())?;
-                            let model: crate::local_model_runtime_manager::LocalModelDescriptor = serde_json::from_value(value.get("model").cloned().ok_or_else(|| "model_required".to_string())?).map_err(|_| "invalid_model".to_string())?;
-                            let fit = crate::local_model_runtime_manager::compute_fit(&hardware, &model).map_err(|e| e.to_string())?;
+                            use crate::local_model_runtime_manager::{canonical_hash, LocalModelFit};
+                            let hardware = request.hardware.as_ref().ok_or_else(|| "hardware_required".to_string())?;
+                            let model = request.model.as_ref().ok_or_else(|| "model_required".to_string())?;
+                            let registry = state.lock().await.module_registry.clone();
+                            let result = invoke_local_model_read(
+                                &registry, "model_router.local_model_fit",
+                                serde_json::json!({"hardware":hardware,"model":model}),
+                            ).await?;
+                            let fit: LocalModelFit = serde_json::from_value(result).map_err(|_| "invalid_fit_receipt".to_string())?;
+                            if fit.model_id != model.model_id || fit.model_revision != model.revision
+                                || fit.hardware_revision != hardware.revision || fit.input_hash != canonical_hash(&(hardware, model))
+                            {
+                                return Err("invalid_fit_receipt".into());
+                            }
                             serde_json::to_vec(&fit).map_err(|_| "serialization_failed".to_string())
                         }
                         "get_policy" => {
@@ -2064,6 +2115,70 @@ fn ollama_pull_percent(completed: Option<u64>, total: Option<u64>) -> Option<u64
 #[cfg(test)]
 mod tests {
     use super::ollama_pull_percent;
+
+    #[tokio::test]
+    async fn local_model_reads_require_service_and_preserve_typed_inputs() {
+        use crate::core_prelude::LocalModelRuntimeRequest;
+        use crate::local_model_runtime_manager::{FitStatus, LocalModelFit};
+        use crate::module_registry::ModuleRegistry;
+        let payload = serde_json::json!({
+            "hardware": {
+                "schema_version":1,"revision":1,"cpu_threads":8,
+                "ram_bytes":17179869184u64,"accelerator_bytes":null,
+                "disk_free_bytes":107374182400u64,"runtime_candidates":["local"],
+                "fingerprint":"a".repeat(64)
+            },
+            "model": {
+                "model_id":"m","revision":1,"format":"gguf","quantization":"q4",
+                "artifact_size_bytes":1,"artifact_hash":"b".repeat(64),
+                "required_ram_bytes":2147483648u64,"required_accelerator_bytes":null,
+                "context_limit":8192,"capabilities":["chat"],"trust":"managed_verified"
+            },
+            "stream_adapter_available":true
+        });
+        let request: LocalModelRuntimeRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(request.stream_adapter_available, Some(true));
+        let hardware = request.hardware.unwrap();
+        let model = request.model.unwrap();
+        let service_payload = serde_json::json!({"hardware":hardware,"model":model});
+        let empty = ModuleRegistry::new();
+        let missing = super::invoke_local_model_read(
+            &empty,
+            "model_router.local_model_fit",
+            service_payload.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            missing,
+            "service_module_unavailable:model_router.local_model_fit"
+        );
+        let linked = ModuleRegistry::linked_portable().unwrap();
+        let result = super::invoke_local_model_read(
+            &linked,
+            "model_router.local_model_fit",
+            service_payload.clone(),
+        )
+        .await
+        .unwrap();
+        let fit: LocalModelFit = serde_json::from_value(result).unwrap();
+        assert_eq!(fit.status, FitStatus::Compatible);
+        assert_eq!(fit.model_id, "m");
+        let denied = linked
+            .invoke(
+                "deny-fit",
+                "model_router.local_model_fit",
+                service_payload,
+                None,
+                |_| Err("denied".into()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.code,
+            evohime_service_contract::ServiceErrorCode::PermissionDenied
+        );
+    }
 
     #[test]
     fn ollama_pull_percent_is_bounded_and_requires_total() {

@@ -1,4 +1,4 @@
-//! Core-owned, metadata-only local inference calibration contract.
+//! Model-router-owned, metadata-only local inference calibration contract.
 //!
 //! This module deliberately does not launch a process or invent telemetry.
 //! Runtime execution is an adapter boundary; absent verified adapter data is
