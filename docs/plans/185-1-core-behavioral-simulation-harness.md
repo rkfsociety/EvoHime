@@ -69,8 +69,11 @@ Typed observation выбирает единственный переход, unkn
 approval, не выполнение модели и не самостоятельный scheduler.
 Пять deterministic unit tests покрывают воспроизводимость, typed edges,
 лимиты/отмену/unknown, authority, fixture binding/no real fallback,
-версию и отсутствие fixture. Core 900 / Android 187 — исходники,
-CI и публикация ожидаются.
+версию и отсутствие fixture. Core 900 / Android 187 опубликованы:
+[Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51479165666),
+[Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51479047186),
+[compatible manifest 1183](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1183)
+подтверждены для одного SHA.
 
 Stage 185.2 всё ещё требует authoritative Core turn owner, фактического
 связывания synthetic approval с exact run/turn/tool/input, committed-turn

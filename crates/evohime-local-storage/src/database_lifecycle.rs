@@ -16,14 +16,15 @@ use crate::{
     invocation_presets_store, knowledge_source_registry_project_role_store,
     local_model_runtime_manager_store, memory_extraction_store, memory_store,
     memory_views_and_adaptive_recall_store, migrations, model_edit_protocol_registry_store,
-    model_provenance, model_purpose_routing_store, output_guardrail_pipeline_store,
-    persistent_agent_registry_store, policy_aware_tool_result_cache_store, privacy_telemetry_store,
-    prompt_cache_planner_store, reasoning_operator_library_store, refinement_store,
-    remote_conversation_channels_store, retained_child_store, skill_trust_pipeline_store,
-    standing_approval_profiles_store, task_checkpoint, team_coordination_policies_store,
-    team_sop_protocols_store, toolkit_store, visual_workflow_builder_store, workflow_package_store,
-    workflow_store, workspace_index_usage_store, workspace_state_checkpoint, LocalDatabase,
-    StorageError, SCHEMA_VERSION,
+    model_provenance, model_purpose_routing_store, model_rate_limit_estimates_store,
+    output_guardrail_pipeline_store, persistent_agent_registry_store,
+    policy_aware_tool_result_cache_store, privacy_telemetry_store, prompt_cache_planner_store,
+    reasoning_operator_library_store, refinement_store, remote_conversation_channels_store,
+    retained_child_store, skill_trust_pipeline_store, standing_approval_profiles_store,
+    task_checkpoint, team_coordination_policies_store, team_sop_protocols_store, toolkit_store,
+    visual_workflow_builder_store, workflow_package_store, workflow_store,
+    workspace_index_usage_store, workspace_state_checkpoint, LocalDatabase, StorageError,
+    SCHEMA_VERSION,
 };
 
 impl LocalDatabase {
@@ -108,6 +109,9 @@ impl LocalDatabase {
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         model_provenance::install_schema(&connection)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        // The estimate table is additive; existing current-version journals
+        // may predate it. Do not rely solely on older-version migrations.
+        model_rate_limit_estimates_store::install_schema(&connection)?;
         workflow_store::install_schema(&connection)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         automation_store::install_schema(&connection)?;

@@ -1111,6 +1111,13 @@ fn stage_restored_journal(
     output.get_ref().sync_all()?;
     drop(output);
     validate_sqlite(&staged.0, expected_schema)?;
+    // Older backups at the same schema version may lack this additive table.
+    // Repair only the validated staging image, never the source archive or live journal.
+    {
+        let connection = Connection::open(&staged.0)?;
+        crate::model_rate_limit_estimates_store::install_schema(&connection)?;
+    }
+    validate_sqlite(&staged.0, expected_schema)?;
     Ok(staged)
 }
 

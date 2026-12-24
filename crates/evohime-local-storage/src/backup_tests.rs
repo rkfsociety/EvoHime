@@ -299,6 +299,52 @@ fn checksum_failure_leaves_working_database_untouched() {
 }
 
 #[test]
+fn restore_repairs_older_same_version_estimate_schema_before_live_swap() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("events.db");
+    let backup = directory.path().join("old.evohime");
+    let safety = directory.path().join("safety.evohime");
+    let mut database = LocalDatabase::open(&path).expect("open database");
+    database
+        .append_event("task", "example", b"before backup")
+        .expect("event");
+    database
+        .connection()
+        .execute_batch("DROP TABLE model_rate_limit_estimates;")
+        .expect("simulate older backup");
+    database
+        .create_backup(&backup, "old", |_| {})
+        .expect("backup created");
+    let original = fs::read(&backup).expect("original backup");
+    crate::model_rate_limit_estimates_store::install_schema(database.connection())
+        .expect("current database");
+    database
+        .append_event("task", "example", b"after backup")
+        .expect("second event");
+    database
+        .restore_backup(&backup, &safety, "new", |_| {})
+        .expect("restore old archive");
+    assert_eq!(
+        database.latest_event_sequence().expect("restored journal"),
+        1
+    );
+    assert_eq!(
+        database.schema_version().expect("version"),
+        crate::SCHEMA_VERSION
+    );
+    assert!(safety.exists());
+    assert_eq!(fs::read(&backup).expect("unchanged archive"), original);
+    let estimates = crate::model_rate_limit_estimates_store::load_estimates(
+        database.connection(),
+        "profile",
+        "model",
+        "chat",
+    )
+    .expect("restored table ready");
+    assert!(estimates.is_empty());
+}
+
+#[test]
 fn restore_creates_safety_backup_and_replaces_database_state() {
     let paths = paths("restore");
     let mut database = LocalDatabase::open(&paths.0).expect("database opens");

@@ -5,17 +5,33 @@
 //! configuration stays authoritative and is never weakened here.
 
 use crate::model_provenance::{DispatchTrafficScope, ScopedDispatchBinding};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 const MAX_ROWS_PER_SCOPE: usize = 256;
 
-/// Creates the durable estimate table.
+/// Ensures the additive durable estimate table and index exist, including
+/// databases already at the current schema version. Ready schemas take no
+/// writer lock; missing objects are installed atomically.
 ///
 /// # Errors
 ///
 /// Returns the underlying SQLite schema error.
 pub fn install_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
-    connection.execute_batch(
+    let ready: bool = connection.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master
+         WHERE (type='table' AND name='model_rate_limit_estimates')
+            OR (type='index' AND name='idx_model_rate_limit_estimates_updated'
+                AND tbl_name='model_rate_limit_estimates')",
+        [],
+        |row| row.get(0),
+    )?;
+    if ready {
+        return Ok(());
+    }
+    // Acquire the writer slot before DDL rather than upgrading a deferred
+    // read transaction. IF NOT EXISTS handles a concurrent startup repair.
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS model_rate_limit_estimates (
             provider_profile_id TEXT NOT NULL,
             model TEXT NOT NULL,
@@ -29,7 +45,8 @@ pub fn install_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_model_rate_limit_estimates_updated
             ON model_rate_limit_estimates (updated_at_ms);",
-    )
+    )?;
+    transaction.commit()
 }
 
 /// A single learned limit estimate for one window of one route/scope.
@@ -238,6 +255,87 @@ mod tests {
             source: "observed".into(),
             updated_at_ms,
         }
+    }
+
+    #[test]
+    fn current_version_startup_repairs_missing_table_and_preserves_old_data() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("events.db");
+        {
+            let database = crate::LocalDatabase::open(&path).expect("initial database");
+            database
+                .append_event("existing-task", "example", b"existing event")
+                .expect("event");
+            database
+                .connection()
+                .execute_batch("DROP TABLE model_rate_limit_estimates;")
+                .expect("simulate old current-version database");
+            assert_eq!(
+                database.schema_version().expect("version"),
+                crate::SCHEMA_VERSION
+            );
+        }
+        let database = crate::LocalDatabase::open(&path).expect("startup repair");
+        assert_eq!(
+            database.latest_event_sequence().expect("existing events"),
+            1
+        );
+        assert!(
+            save_estimate(database.connection(), &estimate("rpm", 5, 100))
+                .expect("estimate stored")
+        );
+        drop(database);
+        let prepared = crate::LocalDatabase::open_prepared(&path).expect("prepared open");
+        let saved = load_estimates(
+            prepared.connection(),
+            "literouter",
+            "glm-5.3-flash:free",
+            "chat",
+        )
+        .expect("estimate readable");
+        assert_eq!(saved, vec![estimate("rpm", 5, 100)]);
+        prepared
+            .connection()
+            .execute_batch("DROP INDEX idx_model_rate_limit_estimates_updated;")
+            .expect("simulate missing index");
+        drop(prepared);
+        let reopened = crate::LocalDatabase::open(&path).expect("repeat startup");
+        assert_eq!(
+            load_estimates(
+                reopened.connection(),
+                "literouter",
+                "glm-5.3-flash:free",
+                "chat"
+            )
+            .expect("saved data"),
+            saved
+        );
+        assert_eq!(reopened.latest_event_sequence().expect("event retained"), 1);
+        let index_exists: bool = reopened.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_model_rate_limit_estimates_updated')",
+            [], |row| row.get(0),
+        ).expect("index query");
+        assert!(index_exists);
+    }
+
+    #[test]
+    fn ready_estimate_schema_does_not_need_writer_lock() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("limits.db");
+        let writer = Connection::open(&path).expect("writer");
+        writer
+            .pragma_update(None, "journal_mode", "WAL")
+            .expect("wal");
+        install_schema(&writer).expect("schema");
+        let other = Connection::open(&path).expect("reader");
+        other
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("no retry");
+        writer
+            .execute_batch("BEGIN IMMEDIATE;")
+            .expect("writer slot");
+        install_schema(&other).expect("ready schema read only");
+        writer.execute_batch("ROLLBACK;").expect("release writer");
     }
 
     #[test]
