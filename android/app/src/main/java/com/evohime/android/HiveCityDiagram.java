@@ -6,6 +6,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -19,10 +21,14 @@ import java.util.Collections;
 
 /** Mobile presentation of the existing Honeycomb map, never a dispatch simulator. */
 final class HiveCityDiagram extends View {
-    private static final int GOLD=0xffefc577, TEXT=0xffeeeaf5, MUTED=0xffb6aec5, PANEL=0xff1d1928;
+    private static final int GOLD=0xffefc577, TEXT=0xffeeeaf5, MUTED=0xffb6aec5, PANEL=0xff141728;
     private static final float MIN_ZOOM=1f,MAX_ZOOM=3.5f;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path=new Path();
+    private Shader backgroundGlow;
+    private View zoomControls,legend;
+    private int expandedHeight;
+    private final java.util.Set<Integer> orbitRings=new java.util.TreeSet<>();
     private final float[] moduleHsv={0f,.48f,.94f};
     private final ScaleGestureDetector pinch;
     private final int touchSlop;
@@ -65,6 +71,20 @@ final class HiveCityDiagram extends View {
         updateDetails();updateCaption();
     }
 
+    void bindChrome(View controls,View legendView,int heightDp){
+        zoomControls=controls;legend=legendView;expandedHeight=heightDp;updateChrome();
+    }
+    private void updateChrome(){
+        boolean compact=model==null||model.compactMap();
+        if(zoomControls!=null)zoomControls.setVisibility(compact?GONE:VISIBLE);
+        if(legend!=null)legend.setVisibility(compact?GONE:VISIBLE);
+        android.view.ViewGroup.LayoutParams lp=getLayoutParams();
+        if(lp!=null&&expandedHeight>0){
+            int h=Math.round(dp(compact?156:expandedHeight));
+            if(lp.height!=h){lp.height=h;setLayoutParams(lp);}
+        }
+    }
+
     private boolean fresh(){return model!=null&&SystemClock.elapsedRealtime()-modelAt<8000L;}
     private void updateCaption(){if(caption!=null&&model!=null){String text=model.caption(english);if(!fresh())text=tr("Последнее наблюдение · ожидается обновление","Last observation · awaiting update")+"\n"+text;if(!text.contentEquals(caption.getText()))caption.setText(text);}}
 
@@ -74,10 +94,15 @@ final class HiveCityDiagram extends View {
         }
         model=next;modelAt=SystemClock.elapsedRealtime();
         removeCallbacks(expireModel);if(next!=null)postDelayed(expireModel,8000L);
-        markers=next==null?Collections.emptyMap():next.markers();
+        markers=next==null?Collections.emptyMap():next.orbitalMarkers();
         bounds=HiveDiagramModel.bounds(markers);
+        orbitRings.clear();
+        for(HiveDiagramModel.Marker marker:markers.values())if(marker.kind==HiveDiagramModel.SECTOR||marker.kind==HiveDiagramModel.MODULE)
+            orbitRings.add(Math.round((float)Math.hypot(marker.x,marker.y)*100));
         if(!markers.containsKey(selectedId))selectedId="";
-        clampPan();
+        if(next!=null&&next.compactMap()&&markers.size()==1)
+            selectedId=markers.keySet().iterator().next();
+        updateChrome();clampPan();
         updateDetails();updateCaption();
         invalidate();
     }
@@ -108,7 +133,12 @@ final class HiveCityDiagram extends View {
         }
         clampPan();invalidate();
     }
-    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);clampPan();}
+    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+        super.onSizeChanged(w,h,oldw,oldh);
+        backgroundGlow=new RadialGradient(w/2f,h/2f,Math.max(1,Math.max(w,h)*.70f),
+                new int[]{0xff30304d,0xff1a1d32,PANEL},new float[]{0f,.52f,1f},Shader.TileMode.CLAMP);
+        clampPan();
+    }
 
     private void nextSelection(){
         ArrayList<String> ids=new ArrayList<>(markers.keySet());
@@ -129,9 +159,9 @@ final class HiveCityDiagram extends View {
     private void updateDetails(){
         if(details==null)return;
         HiveDiagramModel.Marker marker=markers.get(selectedId);
-        String next=tr("\nСледующий объект ›","\nNext object ›");
+        String next=markers.size()>1?tr("\nСледующий объект ›","\nNext object ›"):"";
         if(model==null){detailsText(tr("Карта пока недоступна","Map is not available yet"));details.setClickable(false);return;}
-        details.setClickable(!markers.isEmpty());
+        details.setClickable(markers.size()>1);
         if(marker==null){detailsText(markers.isEmpty()?tr("Нет наблюдаемых объектов","No observed objects"):
                 tr("Нажмите на объект карты, чтобы увидеть его состояние","Tap a map object to inspect its state")+next);return;}
         String text;
@@ -150,6 +180,7 @@ final class HiveCityDiagram extends View {
                         " · "+tr("Файлов ","Files ")+marker.files;
         }
         if(!fresh())text=tr("Последнее наблюдение","Last observation")+" · "+text;
+        if(model.compactMap())text+="\n"+tr("Агенты появятся, когда начнётся работа проекта.","Agents will appear when project work begins.");
         detailsText(text+next);
     }
 
@@ -209,6 +240,9 @@ final class HiveCityDiagram extends View {
     @Override protected void onDraw(Canvas canvas){
         super.onDraw(canvas);
         canvas.drawColor(PANEL);
+        paint.setStyle(Paint.Style.FILL);paint.setShader(backgroundGlow);
+        if(backgroundGlow!=null)canvas.drawRoundRect(0,0,getWidth(),getHeight(),dp(16),dp(16),paint);
+        paint.setShader(null);
         if(model==null||markers.isEmpty()){
             paint.setStyle(Paint.Style.FILL);paint.setColor(MUTED);paint.setTextSize(dp(14));paint.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(tr("Нет данных карты","No map data"),getWidth()/2f,getHeight()/2f,paint);
@@ -218,6 +252,7 @@ final class HiveCityDiagram extends View {
         canvas.save();
         canvas.translate(getWidth()/2f+panX,getHeight()/2f+panY);
         canvas.scale(factor,factor);canvas.translate(-centerX(),-centerY());
+        drawOrbits(canvas,factor);
         for(HiveDiagramModel.Link edge:model.edges())drawLink(canvas,edge,factor,false);
         for(HiveDiagramModel.Marker marker:markers.values())if(marker.kind!=HiveDiagramModel.AGENT)drawCell(canvas,marker,factor);
         if(fresh())for(HiveDiagramModel.Link pulse:model.dispatches())drawLink(canvas,pulse,factor,true);
@@ -226,12 +261,19 @@ final class HiveCityDiagram extends View {
         if(selected!=null){
             paint.setStyle(Paint.Style.STROKE);paint.setColor(TEXT);paint.setStrokeWidth(dp(2)/factor);
             if(selected.kind==HiveDiagramModel.AGENT)canvas.drawCircle(selected.x,selected.y,selected.radius+dp(4)/factor,paint);
+            else if(selected.kind==HiveDiagramModel.QUEEN)canvas.drawCircle(selected.x,selected.y,selected.radius+dp(3)/factor,paint);
             else hex(canvas,selected.x,selected.y,selected.radius+dp(3)/factor);
         }
         canvas.restore();
         // Pulses animate only while the native snapshot actually contains an active dispatch,
         // never as a percentage of delivery or in an inactive/paused city.
         if(isShown()&&fresh()&&!model.paused&&!model.dispatches().isEmpty()&&ValueAnimator.areAnimatorsEnabled())postInvalidateDelayed(33);
+    }
+    private void drawOrbits(Canvas canvas,float factor){
+        paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(.9f)/factor);paint.setColor(0x446e83b5);
+        for(int ring:orbitRings)canvas.drawCircle(0,0,ring/100f,paint);
+        paint.setColor(0x335da8cb);canvas.drawCircle(0,0,1.10f,paint);
+        paint.setColor(0x44efc577);canvas.drawCircle(0,0,.98f,paint);
     }
     private void drawLink(Canvas canvas,HiveDiagramModel.Link link,float factor,boolean pulse){
         HiveDiagramModel.Marker from=model.endpoint(markers,link,true),to=model.endpoint(markers,link,false);
@@ -241,10 +283,14 @@ final class HiveCityDiagram extends View {
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(pulse?1.8f:1f)/factor);
         paint.setColor(pulse?color:link.active&&fresh()?0x9980dfb4:0x506f7794);
-        canvas.drawLine(from.x,from.y,to.x,to.y,paint);
+        float dx=to.x-from.x,dy=to.y-from.y;
+        float bend=Math.min(.22f,1f/Math.max(1f,(float)Math.hypot(dx,dy)));
+        float cx=(from.x+to.x)/2f-dy*bend,cy=(from.y+to.y)/2f+dx*bend;
+        path.reset();path.moveTo(from.x,from.y);path.quadTo(cx,cy,to.x,to.y);canvas.drawPath(path,paint);
         if(pulse){
             float phase=ValueAnimator.areAnimatorsEnabled()?(SystemClock.uptimeMillis()%1500L)/1500f:.5f;
-            float x=from.x+(to.x-from.x)*phase,y=from.y+(to.y-from.y)*phase;
+            float t=1-phase;
+            float x=t*t*from.x+2*t*phase*cx+phase*phase*to.x,y=t*t*from.y+2*t*phase*cy+phase*phase*to.y;
             paint.setStyle(Paint.Style.FILL);paint.setColor(color);
             canvas.drawCircle(x,y,dp(3.2f)/factor,paint);
         }
@@ -252,19 +298,29 @@ final class HiveCityDiagram extends View {
     private void drawCell(Canvas canvas,HiveDiagramModel.Marker marker,float factor){
         int color=marker.color;
         if(marker.kind==HiveDiagramModel.MODULE){moduleHsv[0]=marker.hue;color=Color.HSVToColor(moduleHsv);}
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(marker.kind==HiveDiagramModel.QUEEN?0xff4a3828:(color&0x00ffffff)|0x2a000000);
-        hex(canvas,marker.x,marker.y,marker.radius);
-        paint.setStyle(Paint.Style.STROKE);paint.setColor(color);paint.setStrokeWidth(dp(marker.kind==HiveDiagramModel.QUEEN?2.3f:1.2f)/factor);
-        hex(canvas,marker.x,marker.y,marker.radius);
         if(marker.kind==HiveDiagramModel.QUEEN){
-            paint.setStyle(Paint.Style.FILL);paint.setColor(GOLD);
-            hex(canvas,marker.x,marker.y,.28f);
-            if(marker.busy&&fresh()){paint.setStyle(Paint.Style.STROKE);paint.setColor(0x99efc577);paint.setStrokeWidth(dp(1.3f)/factor);hex(canvas,marker.x,marker.y,marker.radius+.10f);}
-            drawLabel(canvas,tr("ЕВА","EVA"),marker.x,marker.y+.47f,marker.radius*1.35f,factor,GOLD);
-        }else if(marker.radius*factor>=dp(marker.kind==HiveDiagramModel.SECTOR?28:16)){
-            // Keep each label inside its own hex. Full names are shown in the native details.
-            drawLabel(canvas,marker.name,marker.x,marker.y+(marker.kind==HiveDiagramModel.SECTOR?.59f:0),marker.radius*(marker.kind==HiveDiagramModel.SECTOR?1.12f:1.4f),factor,TEXT);
+            paint.setStyle(Paint.Style.FILL);paint.setColor(0x28efc577);
+            canvas.drawCircle(marker.x,marker.y,marker.radius*.92f,paint);
+            paint.setColor(0xff211d30);canvas.drawCircle(marker.x,marker.y,marker.radius*.73f,paint);
+            paint.setStyle(Paint.Style.STROKE);paint.setColor(0xaaefc577);paint.setStrokeWidth(dp(1.3f)/factor);
+            canvas.drawCircle(marker.x,marker.y,marker.radius*.73f,paint);
+            paint.setStyle(Paint.Style.FILL);paint.setColor(0xffa66e3a);
+            hex(canvas,marker.x,marker.y+.07f,.43f);
+            paint.setColor(0xffffd990);hex(canvas,marker.x,marker.y-.06f,.43f);
+            paint.setColor(0xfffff1c8);hex(canvas,marker.x,marker.y-.06f,.25f);
+            if(marker.busy&&fresh()){paint.setStyle(Paint.Style.STROKE);paint.setColor(0xcc80dfb4);paint.setStrokeWidth(dp(1.3f)/factor);canvas.drawCircle(marker.x,marker.y,marker.radius,paint);}
+            drawLabel(canvas,tr("ЕВА","EVA"),marker.x,marker.y+1.24f,2.4f,factor,GOLD);
+            return;
+        }
+        paint.setStyle(Paint.Style.FILL);paint.setColor(0xff15192c);
+        hex(canvas,marker.x,marker.y+.12f,marker.radius);
+        paint.setColor((color&0x00ffffff)|0x2d000000);hex(canvas,marker.x,marker.y,marker.radius);
+        paint.setStyle(Paint.Style.STROKE);paint.setColor((color&0x00ffffff)|0xba000000);paint.setStrokeWidth(dp(1.1f)/factor);
+        hex(canvas,marker.x,marker.y,marker.radius);
+        paint.setStyle(Paint.Style.FILL);paint.setColor(color);
+        canvas.drawCircle(marker.x,marker.y,marker.kind==HiveDiagramModel.MODULE?.13f:.19f,paint);
+        if(marker.radius*factor>=dp(marker.kind==HiveDiagramModel.SECTOR?23:15)){
+            drawLabel(canvas,marker.name,marker.x,marker.y+marker.radius*.63f,marker.radius*1.4f,factor,TEXT);
         }
     }
     private void drawAgent(Canvas canvas,HiveDiagramModel.Marker marker,float factor){

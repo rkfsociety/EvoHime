@@ -78,18 +78,59 @@ final class HiveDiagramModel {
             edges.add(new Link(from,to,"","dependency","",active&&!paused));
     }
     void addDispatch(String from,String to,String agent,String kind,String access){
-        if(!paused&&dispatches.size()<64&&!from.equals(to)&&cells.containsKey(from)&&cells.containsKey(to)
+        from=canonicalEndpoint(from);to=canonicalEndpoint(to);
+        if(!paused&&dispatches.size()<64&&!from.equals(to)&&knownEndpoint(from)&&knownEndpoint(to)
                 &&(kind.equals("task")||kind.equals("report")||kind.equals("analysis")||kind.equals("decision")||kind.equals("file_access")))
             dispatches.add(new Link(from,to,agent,kind,access,true));
     }
 
+    private String canonicalEndpoint(String id){
+        return cityId.equals(id)&&cells.containsKey(cityId+":citadel")?cityId+":citadel":id;
+    }
+    private boolean knownEndpoint(String id){return cells.containsKey(id)||agents.containsKey(id);}
+
     /** Stable arrangement by native agent ID; changing busy state cannot move a marker. */
-    Map<String,Marker> markers(){
-        Map<String,Marker> result=new LinkedHashMap<>(cells);
+    Map<String,Marker> markers(){return markersAround(cells);}
+
+    /** A display-only orbital projection of existing nodes; no fabricated modules or links. */
+    Map<String,Marker> orbitalMarkers(){
+        Map<String,Marker> projected=new LinkedHashMap<>();
+        List<Marker> sectors=new ArrayList<>(),modules=new ArrayList<>();
+        for(Marker marker:cells.values()){
+            if(marker.kind==QUEEN)projected.put(marker.id,marker);
+            else if(marker.kind==SECTOR)sectors.add(marker);
+            else if(marker.kind==MODULE)modules.add(marker);
+        }
+        Comparator<Marker> order=Comparator.comparingDouble((Marker m)->Math.atan2(m.y,m.x)).thenComparing(m->m.id);
+        sectors.sort(order);modules.sort(order);
+        float radius=2.2f;
+        radius=placeRings(projected,sectors,radius,2.0f,1.9f,.74f);
+        placeRings(projected,modules,Math.max(3.9f,radius),1.5f,1.3f,.50f);
+        return markersAround(projected);
+    }
+    private static float placeRings(Map<String,Marker> target,List<Marker> items,float distance,float gap,float spacing,float size){
+        int offset=0;
+        while(offset<items.size()){
+            int count=Math.min(items.size()-offset,Math.max(1,(int)Math.floor(2*Math.PI*distance/spacing)));
+            for(int i=0;i<count;i++){
+                Marker m=items.get(offset+i);
+                double angle=-Math.PI/2+2*Math.PI*i/count;
+                target.put(m.id,new Marker(m.id,m.name,m.detail,m.kind,distance*(float)Math.cos(angle),
+                        distance*(float)Math.sin(angle),size,m.hue,m.color,m.busy,m.files));
+            }
+            offset+=count;distance+=gap;
+        }
+        return distance;
+    }
+    static boolean englishPage(String visibleTitle){return "Hive".equals(visibleTitle);}
+    boolean compactMap(){return visibleSectors()==0&&visibleModules()==0&&visibleAgents()==0;}
+
+    private Map<String,Marker> markersAround(Map<String,Marker> anchors){
+        Map<String,Marker> result=new LinkedHashMap<>(anchors);
         Map<String,List<Agent>> groups=new LinkedHashMap<>();
         for(Agent agent:agents.values())groups.computeIfAbsent(agent.sector,k->new ArrayList<>()).add(agent);
         for(Map.Entry<String,List<Agent>> entry:groups.entrySet()){
-            Marker owner=cells.get(entry.getKey());
+            Marker owner=anchors.get(entry.getKey());
             List<Agent> members=entry.getValue();
             members.sort(Comparator.comparing(agent->agent.id));
             int n=members.size();

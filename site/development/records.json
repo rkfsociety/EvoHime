@@ -10,8 +10,8 @@
         "en": "Hive map and active agents"
       },
       "summary": {
-        "ru": "UI 501 опубликован, семь CI зелёные. Прототип поворота кольца на стенде сократил один синтетический маршрут на 51,7%. UI 502 и нативная карта Android 205 ожидают CI; живой повтор ещё не проведён.",
-        "en": "UI 501 published; all seven CI runs green. The rotation prototype shortened one simulated route by 51.7%. UI 502 and Android 205 native map await CI; live replay remains pending."
+        "ru": "UI 501 опубликован, семь CI зелёные. Прототип поворота кольца на стенде сократил один синтетический маршрут на 51,7%. UI 502 и Android 205 опубликованы, девять CI зелёные. На эмуляторе подтверждены установка и открытие карты; найдены избыточный размер пустого состояния и смешанный язык. Android 206 готовит орбитальный интерфейс; заполненная карта требует проверки.",
+        "en": "UI 501 published; all seven CI runs green. The rotation prototype shortened one simulated route by 51.7%. UI 502 and Android 205 published, nine CI runs green. Emulator install and map opening confirmed; oversized empty state and mixed labels found. Android 206 prepares orbital presentation; populated map still needs verification."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

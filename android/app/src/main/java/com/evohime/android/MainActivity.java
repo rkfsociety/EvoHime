@@ -28,6 +28,7 @@ public final class MainActivity extends Activity {
     private TextView hiveMapProject,hiveMapCaption;
     private HiveCityDiagram hiveMap;
     private String hiveMapProjectId="";
+    private boolean hiveMapEnglish;
     private long hiveMapAt;
     private boolean hiveDashboardBusy;
     private long hiveDashboardAt;
@@ -3002,22 +3003,23 @@ public final class MainActivity extends Activity {
         LinearLayout content=vertical();content.setPadding(0,dp(8),0,dp(12));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
         addScreenHeading(content,title.equals("Улей")?"Структура и связи":"Команда Евы",title);
         TextView state=label("Подключение…",14,MUTED);state.setPadding(dp(2),dp(4),dp(2),dp(10));content.addView(state);
-        if(title.equals("Улей")){
-            // The real selected city is the main workspace; schedule controls remain immediately below.
-            LinearLayout mapPanel=section(content,lr("Карта Улья","Hive map"),18);
-            hiveMapProject=heading(lr("Выбранный проект","Selected project"),15);
+        if(title.equals("Улей")||title.equals("Hive")){
+            // Match the visible page language, not the phone's unrelated default locale.
+            hiveMapEnglish=HiveDiagramModel.englishPage(title);
+            LinearLayout mapPanel=section(content,hiveMapLabel("Карта Улья","Hive map"),1);
+            hiveMapProject=heading(hiveMapLabel("Выбранный проект","Selected project"),15);
             mapPanel.addView(hiveMapProject);
-            hiveMapCaption=label(lr("Получение карты…","Loading map…"),12,MUTED);
+            hiveMapCaption=label(hiveMapLabel("Получение карты…","Loading map…"),12,MUTED);
             mapPanel.addView(hiveMapCaption);
-            hiveMap=new HiveCityDiagram(this,"en".equals(java.util.Locale.getDefault().getLanguage()));
+            hiveMap=new HiveCityDiagram(this,hiveMapEnglish);
             android.content.res.Configuration mapConfig=getResources().getConfiguration();
             int mapHeight=Math.max(220,Math.min(420,Math.min(mapConfig.screenWidthDp-24,(int)(mapConfig.screenHeightDp*.66f))));
             mapPanel.addView(hiveMap,new LinearLayout.LayoutParams(-1,dp(mapHeight)));
             LinearLayout zoomTools=new LinearLayout(this);
-            Button zoomOut=action("−"),fitMap=action(lr("Вписать","Fit")),zoomIn=action("+");
-            zoomOut.setContentDescription(lr("Уменьшить карту","Zoom out map"));
-            zoomIn.setContentDescription(lr("Увеличить карту","Zoom in map"));
-            fitMap.setContentDescription(lr("Вписать карту","Fit map"));
+            Button zoomOut=action("−"),fitMap=action(hiveMapLabel("Вписать","Fit")),zoomIn=action("+");
+            zoomOut.setContentDescription(hiveMapLabel("Уменьшить карту","Zoom out map"));
+            zoomIn.setContentDescription(hiveMapLabel("Увеличить карту","Zoom in map"));
+            fitMap.setContentDescription(hiveMapLabel("Вписать карту","Fit map"));
             zoomTools.addView(zoomOut,new LinearLayout.LayoutParams(0,-2,1));
             zoomTools.addView(fitMap,new LinearLayout.LayoutParams(0,-2,2));
             zoomTools.addView(zoomIn,new LinearLayout.LayoutParams(0,-2,1));
@@ -3027,8 +3029,9 @@ public final class MainActivity extends Activity {
             fitMap.setOnClickListener(v->hiveMap.fit());
             TextView detail=label("",13,TEXT);detail.setPadding(dp(6),dp(8),dp(6),dp(8));detail.setBackground(compactGlass());
             mapPanel.addView(detail);hiveMap.bindDetails(detail,hiveMapCaption);
-            mapPanel.addView(label(lr("Золото — Королева · зелёный ободок — занятой агент","Gold — Queen · green ring — busy agent"),11,MUTED));
-            mapPanel.addView(label(lr("Щипок — масштаб. Импульсы показывают активные события, движение не подтверждает доставку.","Pinch to zoom. Pulses show active events; motion does not confirm delivery."),11,MUTED));
+            TextView legend=label(hiveMapLabel("Золото — Королева · зелёный ободок — занятой агент","Gold — Queen · green ring — busy agent"),11,MUTED);
+            mapPanel.addView(legend);
+            hiveMap.bindChrome(zoomTools,legend,mapHeight);
             styleSection(mapPanel);
             showHiveMapProject();
             LinearLayout controls=section(content,"Автономная работа",18);
@@ -3886,14 +3889,16 @@ public final class MainActivity extends Activity {
             moduleCard("Улей","Данные мира недоступны",false);moduleCard("Память","Состояние не подтверждено",false);
         }
     }
+    private String hiveMapLabel(String ru,String en){return hiveMapEnglish?en:ru;}
+
     private void showHiveMapProject(){
         if(hiveMap==null)return;
         ChatCatalog.Item selected=catalog.activeProject();
         String id=selected==null?"":selected.id;
-        hiveMapProject.setText(selected==null?lr("Проект не выбран","No project selected"):selected.name);
+        hiveMapProject.setText(selected==null?hiveMapLabel("Проект не выбран","No project selected"):selected.name);
         if(!id.equals(hiveMapProjectId)||android.os.SystemClock.elapsedRealtime()-hiveMapAt>6000L){
             hiveMapProjectId="";hiveMapAt=0;hiveMap.setModel(null);
-            hiveMapCaption.setText(lr("Получение карты выбранного проекта…","Loading selected project map…"));
+            hiveMapCaption.setText(hiveMapLabel("Получение карты выбранного проекта…","Loading selected project map…"));
         }
     }
 
@@ -3905,7 +3910,7 @@ public final class MainActivity extends Activity {
                 !selected.id.equals(visual.optString("project_id"))||
                 !("city-logical-"+selected.id).equals(visual.optString("city_id"))){
             hiveMapProjectId="";hiveMapAt=0;hiveMap.setModel(null);
-            hiveMapCaption.setText(lr("Карта выбранного проекта пока недоступна","Selected project map is not available yet"));
+            hiveMapCaption.setText(hiveMapLabel("Карта выбранного проекта пока недоступна","Selected project map is not available yet"));
             return;
         }
         try{
@@ -3942,7 +3947,7 @@ public final class MainActivity extends Activity {
             hiveMap.setModel(model);
         }catch(JSONException|RuntimeException invalid){
             hiveMapProjectId="";hiveMapAt=0;hiveMap.setModel(null);
-            hiveMapCaption.setText(lr("Карта недоступна: неполные данные","Map unavailable: incomplete data"));
+            hiveMapCaption.setText(hiveMapLabel("Карта недоступна: неполные данные","Map unavailable: incomplete data"));
         }
     }
 

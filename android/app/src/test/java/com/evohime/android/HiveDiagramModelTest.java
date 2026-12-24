@@ -68,4 +68,33 @@ public class HiveDiagramModelTest {
         model.addSector("invalid","Некорректный","executor",Integer.MAX_VALUE,0);
         assertFalse(model.markers().containsKey("invalid"));
     }
+
+    @Test public void russianPageKeepsMapRussianRegardlessOfDeviceLocale(){
+        assertFalse(HiveDiagramModel.englishPage("Улей"));
+        assertTrue(HiveDiagramModel.englishPage("Hive"));
+        assertTrue(city(false,0,0).caption(HiveDiagramModel.englishPage("Улей")).contains("Агентов"));
+    }
+
+    @Test public void orbitalProjectionContainsOnlyRealNodesAndSeparatesLanes(){
+        HiveDiagramModel model=city(false,24,2);
+        model.addSector("sector","Сектор","executor",1,0);
+        model.addAgent("agent","Агент","executor","sector",true);
+        for(int i=0;i<24;i++)model.addModule("m"+i,"Модуль "+i,"Район",i*10,i,2,1);
+        Map<String,HiveDiagramModel.Marker> map=model.orbitalMarkers();
+        assertEquals(model.markers().keySet(),map.keySet());
+        assertFalse(model.compactMap());
+        assertTrue(city(false,0,0).compactMap());
+        for(HiveDiagramModel.Marker a:map.values())for(HiveDiagramModel.Marker b:map.values()){
+            if(a.id.equals(b.id)||a.kind==HiveDiagramModel.AGENT||b.kind==HiveDiagramModel.AGENT)continue;
+            assertTrue(Math.hypot(a.x-b.x,a.y-b.y)>a.radius+b.radius);
+        }
+        model.addDispatch("city-logical-project","sector","agent","task","");
+        model.addDispatch("agent","m0","agent","file_access","read");
+        assertEquals(2,model.visibleDispatches());
+        assertEquals("agent",model.endpoint(map,model.dispatches().get(1),true).id);
+        assertEquals("city-logical-project:citadel",model.endpoint(map,model.dispatches().get(0),true).id);
+        Map<String,HiveDiagramModel.Marker> again=model.orbitalMarkers();
+        assertEquals(map.get("agent").x,again.get("agent").x,0.00001f);
+        assertEquals(map.get("agent").y,again.get("agent").y,0.00001f);
+    }
 }

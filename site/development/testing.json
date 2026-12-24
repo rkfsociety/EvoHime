@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android-hive-map-emulator-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Android",
+      "version": "0.0.205",
+      "model": null,
+      "provider": null,
+      "component": "android",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Pixel 7 / Android 15: APK из CI установлен, Core доступен, Улей открыт. Чистый проект без активных агентов и модулей. Найдены смешанный язык и слишком крупный пустой холст; заполненная карта не проверена.",
+        "en": "Pixel 7 / Android 15: CI APK installed, Core available, Hive opened. Fresh project has no active agents or modules. Mixed language and oversized empty canvas observed; populated map untested."
+      }
+    },
+    {
       "id": "windows-hive-holographic-routes-2026-12-24",
       "date": "2026-12-24",
       "platform": "Windows",
