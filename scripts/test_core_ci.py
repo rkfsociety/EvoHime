@@ -44,6 +44,24 @@ class CoreCiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.verify_result([wrong], 2, 4)
 
+    def test_cargo_layout_is_not_hard_coded_and_paths_are_bounded(self):
+        from pathlib import Path
+        root = Path("target")
+        for relative in (
+            "debug/deps/evohime_core-a1.exe",
+            "debug/build/evohime-core-123/evohime_core.exe",
+            "x86_64-pc-windows-msvc/debug/deps/evohime_core-f1.exe",
+        ):
+            self.assertEqual(ci.relative_harness_path(root / relative, [root]), relative)
+        for bad in (
+            "../evohime_core.exe", "/evohime_core.exe", "C:/evohime_core.exe",
+            "debug/../evohime_core.exe", "debug\\evohime_core.exe", "debug/other.exe",
+        ):
+            with self.assertRaises(ValueError):
+                ci.validate_harness_path(bad)
+        with self.assertRaises(ValueError):
+            ci.relative_harness_path(Path("other/evohime_core.exe"), [root])
+
     def test_uniquely_select_only_library_test_harness(self):
         record = {"reason": "compiler-artifact", "target": {"name": "evohime_core", "kind": ["lib"]},
                   "profile": {"test": True}, "executable": "evohime_core-ab123.exe"}

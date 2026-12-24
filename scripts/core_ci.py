@@ -7,7 +7,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -156,6 +156,33 @@ def find_executable(records):
     return candidates[0]
 
 
+def relative_harness_path(executable, roots):
+    for root in roots:
+        if root and executable.is_relative_to(root):
+            relative = executable.relative_to(root).as_posix()
+            return validate_harness_path(relative)
+    raise ValueError("Core harness is outside Cargo's reported build directories")
+
+
+def validate_harness_path(relative):
+    # Cargo's build-dir layout is not a stable interface. Use the actual
+    # compiler-artifact path, never guess target/debug/deps. Reject any path
+    # that could escape the receiving runner's target directory.
+    if not isinstance(relative, str):
+        raise ValueError("unexpected Core harness artifact path")
+    path = PurePosixPath(relative)
+    if (
+        "\\" in relative
+        or ":" in relative
+        or path.is_absolute()
+        or not path.parts
+        or ".." in path.parts
+        or not re.fullmatch(r"evohime_core(?:-[0-9a-f]+)?\.exe", path.name)
+    ):
+        raise ValueError("unexpected Core harness artifact path")
+    return path.as_posix()
+
+
 def build():
     command = [
         "cargo", "test", "--locked", "--no-run", "--lib",
@@ -167,9 +194,16 @@ def build():
     )
     records = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
     exe = Path(find_executable(records)).resolve(strict=True)
-    deps = (ROOT / "target" / "debug" / "deps").resolve(strict=True)
-    if exe.parent != deps or exe.suffix.lower() != ".exe":
-        raise ValueError("unexpected Core unit harness location")
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=ROOT, text=True, encoding="utf-8",
+    ))
+    roots = [
+        Path(metadata[name]).resolve()
+        for name in ("target_directory", "build_directory") if metadata.get(name)
+    ]
+    relative = relative_harness_path(exe, roots)
+    print(f"Core harness from Cargo artifact: {relative}")
     full = read_inventory(exe)
     shards = {name: read_inventory(exe, args) for name, args in SHARD_ARGS.items()}
     for name, names in shards.items():
@@ -183,6 +217,7 @@ def build():
         "sha": os.environ["GITHUB_SHA"],
         "run_id": os.environ["GITHUB_RUN_ID"],
         "executable": exe.name,
+        "relative_path": relative,
         "sha256": digest(target),
         "full": full,
         "shards": shards,
@@ -212,15 +247,18 @@ def run_shard(shard):
         or manifest["run_id"] != os.environ["GITHUB_RUN_ID"]
     ):
         raise ValueError("Core harness artifact belongs to another run or SHA")
+    relative = PurePosixPath(validate_harness_path(manifest["relative_path"]))
     name = manifest["executable"]
-    if not re.fullmatch(r"evohime_core-[0-9a-f]+\.exe", name):
-        raise ValueError("unexpected Core harness artifact name")
+    if name != relative.name:
+        raise ValueError("Core harness artifact name mismatch")
     source = ARTIFACT / name
     if digest(source) != manifest["sha256"]:
         raise ValueError("Core harness SHA-256 mismatch")
-    deps = ROOT / "target" / "debug" / "deps"
-    deps.mkdir(parents=True, exist_ok=True)
-    exe = deps / name
+    target = ROOT / "target"
+    exe = target.joinpath(*relative.parts)
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    if not exe.resolve().is_relative_to(target.resolve()):
+        raise ValueError("Core harness target escaped workspace")
     shutil.copyfile(source, exe)
     full = read_inventory(exe)
     if full != manifest["full"]:
@@ -233,7 +271,7 @@ def run_shard(shard):
     # Match Cargo's libtest cwd and dependency search location. The exact test
     # executable is built once, then invoked from the original target layout.
     env = os.environ.copy()
-    env["PATH"] = str(deps) + os.pathsep + env["PATH"]
+    env["PATH"] = str(exe.parent) + os.pathsep + env["PATH"]
     env["CARGO_MANIFEST_DIR"] = str(PACKAGE_DIR)
     lines = []
     with subprocess.Popen(

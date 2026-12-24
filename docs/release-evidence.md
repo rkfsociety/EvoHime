@@ -3839,3 +3839,13 @@ shards with verified inventory, artifact SHA and total results; retain the
 existing release/lint/integration/support/Linux checks. No published version
 change for this CI-only slice. Cold and warm cache timing, total runner time,
 test counts and cache size must be measured before claiming savings.
+
+Initial CI-only validation 51590373730 revealed two concrete integration
+problems before any shard ran: Cargo 1.100 returned a valid executable in a
+layout other than the assumed target/debug/deps, and rust-cache's shared-key
+overrides its additional key input (old key restored). The follow-up reads
+Cargo's actual artifact and reported build directories, validates its relative
+path and preserves it on the shard runner. The source fingerprint is included
+via rust-cache's supported env-vars input, so it actually affects the
+environment hash of the shared cache. No module was published by the failed
+validation; test parity and speed still require the corrected run.
