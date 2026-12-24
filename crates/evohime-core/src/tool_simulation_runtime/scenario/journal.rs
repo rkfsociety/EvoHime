@@ -1,11 +1,12 @@
 //! Durable turn binding for the existing simulation owner.
-//! No scheduler, model dispatch, live adapter or approval grant is provided.
+//! No scheduler, model dispatch, live adapter or production approval grant is provided.
 //! Trace and observation inputs must originate from the trusted capture owner,
 //! never from the scripted actor or model text.
 
 use super::{digest, valid_digest, validate_id, FrozenScenario, TransitionTarget, TurnObservation};
 use crate::tool_simulation_runtime::{
-    ResponseContract, SimulationError, SimulationRequest, SimulationResult, ToolSimulationRuntime,
+    ResponseContract, SimulationError, SimulationRequest, SimulationResult, ToolSimulationMode,
+    ToolSimulationRuntime,
 };
 use evohime_local_storage::{
     domains::evaluation::{
@@ -69,6 +70,9 @@ pub struct ClaimedScenarioTurn<'a> {
     input_hash: String,
     trace_scope: String,
     fixture_attempts: u32,
+    approval_gate: Option<SyntheticApprovalGate>,
+    approved_proof: Option<SyntheticApprovalProof>,
+    approval_decided: bool,
 }
 
 struct EvidenceDigests {
@@ -77,9 +81,57 @@ struct EvidenceDigests {
     trace: String,
     next: Option<String>,
     retained_json: String,
+    approval_gate: Option<SyntheticApprovalGate>,
 }
 
 const RETAINED_EVIDENCE_VERSION: u32 = 1;
+const RETAINED_APPROVAL_VERSION: u32 = 2;
+
+/// Trusted simulation-owner decision, never parsed from actor/model prose.
+/// It cannot grant real access or widen the existing capability policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntheticApprovalDecision {
+    /// Owner allowed the exact fixture request inside this simulation only.
+    ApproveFixture,
+    /// Owner denied the test request.
+    Deny,
+}
+
+#[derive(Clone)]
+struct SyntheticApprovalGate {
+    trace_scope: String,
+    tool_id: String,
+    input_hash: String,
+}
+
+/// Redacted receipt of a successful fixture-only approved call. Private fields
+/// and no public constructor: the live claim is the only issuing owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SyntheticApprovalProof {
+    turn_scope: String,
+    gate_scope: String,
+    policy_hash: String,
+    tool_id: String,
+    input_hash: String,
+    fixture_hash: String,
+    request_hash: String,
+    output_hash: String,
+}
+
+impl SyntheticApprovalProof {
+    fn approval_id(&self) -> Result<String, SimulationError> {
+        digest(&("synthetic-fixture-approval-v1", self))
+    }
+}
+
+fn proof_version(proof: Option<&SyntheticApprovalProof>) -> u32 {
+    if proof.is_some() {
+        RETAINED_APPROVAL_VERSION
+    } else {
+        RETAINED_EVIDENCE_VERSION
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +140,8 @@ struct RetainedScenarioEvidence<T> {
     turn_id: String,
     observation: TurnObservation,
     trace: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    synthetic_approval: Option<SyntheticApprovalProof>,
 }
 
 struct BoundedEvidence(Vec<u8>);
@@ -110,6 +164,7 @@ fn encode_retained_evidence(
     turn_id: &str,
     observation: TurnObservation,
     trace: &ExecutionTrace,
+    approval: Option<&SyntheticApprovalProof>,
 ) -> Result<String, ScenarioJournalError> {
     // This is the existing redacted trace contract, not arbitrary event JSON.
     // Reject paths, free-form text and oversized identifiers before retention.
@@ -147,10 +202,11 @@ fn encode_retained_evidence(
         }
     }
     let payload = RetainedScenarioEvidence {
-        version: RETAINED_EVIDENCE_VERSION,
+        version: proof_version(approval),
         turn_id: turn_id.into(),
         observation,
         trace,
+        synthetic_approval: approval.cloned(),
     };
     let mut buffer = BoundedEvidence(Vec::with_capacity(1024));
     serde_json::to_writer(&mut buffer, &payload).map_err(|_| ScenarioJournalError::Evidence)?;
@@ -175,6 +231,7 @@ fn checked_evidence(
     turn_id: &str,
     observation: TurnObservation,
     trace: &ExecutionTrace,
+    approval: Option<&SyntheticApprovalProof>,
 ) -> Result<EvidenceDigests, ScenarioJournalError> {
     if trace.run_id != key.run_id
         || trace.attempt_id != turn_scope(key)?
@@ -182,7 +239,7 @@ fn checked_evidence(
     {
         return Err(ScenarioJournalError::Evidence);
     }
-    let retained_json = encode_retained_evidence(turn_id, observation, trace)?;
+    let retained_json = encode_retained_evidence(turn_id, observation, trace, approval)?;
     let trace_hash = trace
         .legacy_tool_trace_digest()
         .map_err(|_| ScenarioJournalError::Evidence)?;
@@ -212,14 +269,55 @@ fn checked_evidence(
         return Err(ScenarioJournalError::Evidence);
     }
 
-    // Until the separate synthetic approval contract is installed, any
-    // approval/effect event is unsupported here. No real-adapter fallback.
-    for event in &trace.events {
-        if matches!(
-            event.kind,
-            TraceEventKind::ApprovalGranted | TraceEventKind::EffectCommitted
-        ) {
+    let mut approval_sequence = None;
+    let mut approved_call_count = 0;
+    let approval_id = if let Some(proof) = approval {
+        if key.position <= 1
+            || proof.turn_scope != turn_scope(key)?
+            || proof.gate_scope == proof.turn_scope
+            || proof.policy_hash != scenario.snapshot.policy_hash
+            || ![&proof.gate_scope, &proof.request_hash, &proof.output_hash]
+                .iter()
+                .all(|hash| valid_digest(hash))
+            || !scenario.environment.fixtures.iter().any(|fixture| {
+                fixture.tool_id == proof.tool_id
+                    && fixture.input_hash == proof.input_hash
+                    && fixture.fixture_hash == proof.fixture_hash
+            })
+        {
             return Err(ScenarioJournalError::Evidence);
+        }
+        Some(proof.approval_id()?)
+    } else {
+        None
+    };
+    for event in &trace.events {
+        // This contract recognizes only synthetic approval events bound to
+        // a real fixture-only receipt. Real effect events remain forbidden.
+        if event.kind == TraceEventKind::EffectCommitted {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        if event.kind == TraceEventKind::ApprovalGranted {
+            if approval_id.is_none()
+                || event.approval_id != approval_id
+                || approval_sequence.is_some()
+            {
+                return Err(ScenarioJournalError::Evidence);
+            }
+            approval_sequence = Some(event.sequence);
+        }
+        if let Some(proof) = approval {
+            if event.kind == TraceEventKind::ToolCall
+                && event.outcome == TraceEventOutcome::Succeeded
+            {
+                if event.tool_id.as_deref() != Some(proof.tool_id.as_str())
+                    || event.args_digest.as_deref() != Some(proof.input_hash.as_str())
+                    || approval_sequence.is_none_or(|sequence| sequence >= event.sequence)
+                {
+                    return Err(ScenarioJournalError::Evidence);
+                }
+                approved_call_count += 1;
+            }
         }
         if event.kind == TraceEventKind::ToolCall
             && event.outcome == TraceEventOutcome::Succeeded
@@ -231,24 +329,63 @@ fn checked_evidence(
             return Err(ScenarioJournalError::Evidence);
         }
     }
+    if approval.is_some() && (approval_sequence.is_none() || approved_call_count != 1) {
+        return Err(ScenarioJournalError::Evidence);
+    }
+    // A gate binds the exact denied request, not the actor's statement that
+    // approval was requested. Ambiguous/missing denied calls cannot authorize.
+    let approval_gate = if observation == TurnObservation::ApprovalRequired {
+        let mut denied = trace.events.iter().filter(|event| {
+            event.kind == TraceEventKind::ToolCall && event.outcome == TraceEventOutcome::Denied
+        });
+        let gate = denied.next().and_then(|event| {
+            Some(SyntheticApprovalGate {
+                trace_scope: trace.attempt_id.clone(),
+                tool_id: event.tool_id.clone()?,
+                input_hash: event.args_digest.clone()?,
+            })
+        });
+        if denied.next().is_some() {
+            None
+        } else {
+            gate
+        }
+    } else {
+        None
+    };
+    if observation == TurnObservation::ApprovalRequired && approval_gate.is_none() {
+        return Err(ScenarioJournalError::Evidence);
+    }
     let target = scenario.transition(turn_id, observation, key.position)?;
     let next = match &target {
         TransitionTarget::Next { turn_id } => Some(digest(turn_id)?),
         TransitionTarget::Finish { .. } => None,
     };
-    let transition = digest(&(
-        "scenario-turn-transition-v1",
-        turn_scope(key)?,
-        observation,
-        &target,
-        &trace_hash,
-    ))?;
+    let transition = if let Some(proof) = approval {
+        digest(&(
+            "scenario-turn-transition-v2",
+            turn_scope(key)?,
+            observation,
+            &target,
+            &trace_hash,
+            proof,
+        ))?
+    } else {
+        digest(&(
+            "scenario-turn-transition-v1",
+            turn_scope(key)?,
+            observation,
+            &target,
+            &trace_hash,
+        ))?
+    };
     Ok(EvidenceDigests {
         target,
         transition,
         trace: trace_hash,
         next,
         retained_json,
+        approval_gate,
     })
 }
 
@@ -258,7 +395,8 @@ impl FrozenScenario {
         attempt_id: &str,
         row: &ScenarioTurnCheckpoint,
         prior: PriorScenarioEvidence<'_>,
-    ) -> Result<TransitionTarget, ScenarioJournalError> {
+        approval: Option<&SyntheticApprovalProof>,
+    ) -> Result<EvidenceDigests, ScenarioJournalError> {
         if row.transition_hash.is_none() {
             return Err(ScenarioJournalError::Pending);
         }
@@ -270,14 +408,21 @@ impl FrozenScenario {
             turn_hash: &row.turn_hash,
             input_hash: &row.input_hash,
         };
-        let observed = checked_evidence(self, key, prior.turn_id, prior.observation, prior.trace)?;
+        let observed = checked_evidence(
+            self,
+            key,
+            prior.turn_id,
+            prior.observation,
+            prior.trace,
+            approval,
+        )?;
         if row.transition_hash.as_deref() != Some(observed.transition.as_str())
             || row.trace_hash.as_deref() != Some(observed.trace.as_str())
             || row.next_turn_hash != observed.next
         {
             return Err(ScenarioJournalError::Evidence);
         }
-        Ok(observed.target)
+        Ok(observed)
     }
 
     fn resolve_checkpoint(
@@ -285,7 +430,7 @@ impl FrozenScenario {
         attempt_id: &str,
         row: &ScenarioTurnCheckpoint,
         prior: Option<PriorScenarioEvidence<'_>>,
-    ) -> Result<TransitionTarget, ScenarioJournalError> {
+    ) -> Result<EvidenceDigests, ScenarioJournalError> {
         if row.transition_hash.is_none() {
             return Err(ScenarioJournalError::Pending);
         }
@@ -295,7 +440,7 @@ impl FrozenScenario {
             }
             let retained: RetainedScenarioEvidence<ExecutionTrace> =
                 serde_json::from_str(raw).map_err(|_| ScenarioJournalError::Evidence)?;
-            if retained.version != RETAINED_EVIDENCE_VERSION {
+            if retained.version != proof_version(retained.synthetic_approval.as_ref()) {
                 return Err(ScenarioJournalError::Evidence);
             }
             let target = self.verify_checkpoint(
@@ -306,11 +451,17 @@ impl FrozenScenario {
                     observation: retained.observation,
                     trace: &retained.trace,
                 },
+                retained.synthetic_approval.as_ref(),
             )?;
             // If the caller has external proof, it must independently agree.
             // Never ignore corrupted retained evidence in favor of a new source.
             if let Some(prior) = prior {
-                self.verify_checkpoint(attempt_id, row, prior)?;
+                self.verify_checkpoint(
+                    attempt_id,
+                    row,
+                    prior,
+                    retained.synthetic_approval.as_ref(),
+                )?;
             }
             return Ok(target);
         }
@@ -320,6 +471,7 @@ impl FrozenScenario {
             attempt_id,
             row,
             prior.ok_or(ScenarioJournalError::Evidence)?,
+            None,
         )
     }
 
@@ -338,7 +490,7 @@ impl FrozenScenario {
             &snapshot_hash,
         )?
         .ok_or(ScenarioJournalError::Evidence)?;
-        self.resolve_checkpoint(attempt_id, &row, None)
+        Ok(self.resolve_checkpoint(attempt_id, &row, None)?.target)
     }
 
     /// Verifies the latest committed transition against the actual retained
@@ -357,7 +509,9 @@ impl FrozenScenario {
             &snapshot_hash,
         )?
         .ok_or(ScenarioJournalError::Evidence)?;
-        self.resolve_checkpoint(attempt_id, &row, Some(prior))
+        Ok(self
+            .resolve_checkpoint(attempt_id, &row, Some(prior))?
+            .target)
     }
 
     /// Reserves only the initial node or the verified committed successor.
@@ -382,18 +536,21 @@ impl FrozenScenario {
             attempt_id,
             &snapshot_hash,
         )?;
-        let (position, turn_id, predecessor) = match latest {
-            None if prior.is_none() => (1, self.first_turn().to_owned(), None),
+        let (position, turn_id, predecessor, approval_gate) = match latest {
+            None if prior.is_none() => (1, self.first_turn().to_owned(), None, None),
             None => return Err(ScenarioJournalError::Evidence),
             Some(row) if row.transition_hash.is_none() => {
                 return Err(ScenarioJournalError::Pending)
             }
             Some(row) => {
-                let target = self.resolve_checkpoint(attempt_id, &row, prior)?;
-                match target {
-                    TransitionTarget::Next { turn_id } => {
-                        (row.position + 1, turn_id, row.transition_hash)
-                    }
+                let observed = self.resolve_checkpoint(attempt_id, &row, prior)?;
+                match observed.target {
+                    TransitionTarget::Next { turn_id } => (
+                        row.position + 1,
+                        turn_id,
+                        row.transition_hash,
+                        observed.approval_gate,
+                    ),
                     TransitionTarget::Finish { .. } => return Err(ScenarioJournalError::Terminal),
                 }
             }
@@ -438,6 +595,9 @@ impl FrozenScenario {
             input_hash,
             trace_scope,
             fixture_attempts: 0,
+            approval_gate,
+            approved_proof: None,
+            approval_decided: false,
         })
     }
 }
@@ -461,9 +621,83 @@ impl ClaimedScenarioTurn<'_> {
     pub fn simulate_fixture(
         &mut self,
         runtime: &mut ToolSimulationRuntime,
-        mut request: SimulationRequest,
+        request: SimulationRequest,
         contract: Option<&ResponseContract>,
     ) -> Result<SimulationResult, ScenarioJournalError> {
+        self.begin_fixture_attempt()?;
+        if self.approval_gate.is_some() {
+            return Err(SimulationError::InvalidRequest("synthetic_approval_required").into());
+        }
+        self.simulate_fixture_inner(runtime, request, contract)
+    }
+
+    /// The owner may explicitly approve one exact denied request from the
+    /// preceding committed gate. Existing policy capability must already be
+    /// granted; this API cannot authorize a production action. Returns a
+    /// synthetic approval identifier for a subsequent scoped trace event,
+    /// only after the known frozen fixture actually resolves.
+    pub fn simulate_approved_fixture(
+        &mut self,
+        runtime: &mut ToolSimulationRuntime,
+        request: SimulationRequest,
+        contract: Option<&ResponseContract>,
+        decision: SyntheticApprovalDecision,
+    ) -> Result<(SimulationResult, String), ScenarioJournalError> {
+        self.begin_fixture_attempt()?;
+        let gate = self
+            .approval_gate
+            .clone()
+            .ok_or(SimulationError::InvalidRequest("synthetic_approval_gate"))?;
+        if self.approval_decided {
+            return Err(SimulationError::InvalidRequest("synthetic_approval_decided").into());
+        }
+        if decision == SyntheticApprovalDecision::Deny {
+            self.approval_decided = true;
+            return Err(SimulationError::InvalidRequest("synthetic_approval_denied").into());
+        }
+        if !request.capability_granted
+            || !matches!(
+                request.mode,
+                ToolSimulationMode::Fixture | ToolSimulationMode::DryRun
+            )
+        {
+            return Err(SimulationError::InvalidRequest("synthetic_approval_denied").into());
+        }
+        super::super::validate_request(&request)?;
+        let input_hash = super::super::value_hash(&request.input)?;
+        if request.tool_id != gate.tool_id || input_hash != gate.input_hash {
+            return Err(SimulationError::InvalidRequest("synthetic_approval_scope").into());
+        }
+        let fixture = self
+            .scenario
+            .environment
+            .fixtures
+            .iter()
+            .find(|fixture| fixture.tool_id == gate.tool_id && fixture.input_hash == input_hash)
+            .ok_or(SimulationError::FixtureMissing)?
+            .clone();
+        let request_hash = digest(&request)?;
+        self.approval_decided = true;
+        let result = self.simulate_fixture_inner(runtime, request, contract)?;
+        let proof = SyntheticApprovalProof {
+            turn_scope: self.trace_scope.clone(),
+            gate_scope: gate.trace_scope,
+            policy_hash: self.scenario.snapshot.policy_hash.clone(),
+            tool_id: fixture.tool_id,
+            input_hash,
+            fixture_hash: fixture.fixture_hash,
+            request_hash: digest(&(request_hash, &result.contract_hash))?,
+            output_hash: result
+                .output_hash
+                .clone()
+                .ok_or(ScenarioJournalError::Evidence)?,
+        };
+        let approval_id = proof.approval_id()?;
+        self.approved_proof = Some(proof);
+        Ok((result, approval_id))
+    }
+
+    fn begin_fixture_attempt(&mut self) -> Result<(), ScenarioJournalError> {
         // Recheck the existing run and durable claim before each synthetic
         // invocation. The eventual turn owner still handles cancellation races.
         let running = get_run(self.database.connection(), &self.scenario.snapshot.run_id)?
@@ -486,9 +720,17 @@ impl ClaimedScenarioTurn<'_> {
         if self.fixture_attempts >= self.scenario.bounds().max_steps_per_turn {
             return Err(SimulationError::Limit("scenario_fixture_attempts").into());
         }
-        // Validate the original caller key before hashing it. Rejecting invalid
-        // or denied requests still consumes the bounded attempt allowance.
+        // Rejecting invalid or denied requests also consumes an attempt.
         self.fixture_attempts += 1;
+        Ok(())
+    }
+
+    fn simulate_fixture_inner(
+        &mut self,
+        runtime: &mut ToolSimulationRuntime,
+        mut request: SimulationRequest,
+        contract: Option<&ResponseContract>,
+    ) -> Result<SimulationResult, ScenarioJournalError> {
         validate_id(&request.idempotency_key)?;
         request.idempotency_key = digest(&(
             "scenario-fixture-request-v1",
@@ -506,6 +748,16 @@ impl ClaimedScenarioTurn<'_> {
         observation: TurnObservation,
         trace: &ExecutionTrace,
     ) -> Result<TransitionTarget, ScenarioJournalError> {
+        if self.approval_gate.is_some()
+            && self.approved_proof.is_none()
+            && (observation == TurnObservation::Completed
+                || trace.events.iter().any(|event| {
+                    event.kind == TraceEventKind::ToolCall
+                        && event.outcome == TraceEventOutcome::Succeeded
+                }))
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
         let key = ScenarioTurnKey {
             run_id: &self.scenario.snapshot.run_id,
             attempt_id: &self.attempt_id,
@@ -514,7 +766,14 @@ impl ClaimedScenarioTurn<'_> {
             turn_hash: &self.turn_hash,
             input_hash: &self.input_hash,
         };
-        let evidence = checked_evidence(self.scenario, key, &self.turn_id, observation, trace)?;
+        let evidence = checked_evidence(
+            self.scenario,
+            key,
+            &self.turn_id,
+            observation,
+            trace,
+            self.approved_proof.as_ref(),
+        )?;
         let result = commit_scenario_turn_with_evidence(
             self.database.connection(),
             key,

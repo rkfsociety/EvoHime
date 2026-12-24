@@ -1158,4 +1158,230 @@ mod tests {
             Err(ScenarioJournalError::Pending)
         ));
     }
+    fn approval_scenario() -> TestScenario {
+        let mut test = TestScenario::new();
+        test.definition.turns[0]
+            .transitions
+            .push(ScenarioTransition {
+                observation: TurnObservation::ApprovalRequired,
+                target: TransitionTarget::Next {
+                    turn_id: "answer".into(),
+                },
+            });
+        test
+    }
+
+    fn approval_fixture_request() -> SimulationRequest {
+        SimulationRequest {
+            schema_version: super::super::CONTRACT_VERSION,
+            run_id: "run-1".into(),
+            tool_id: "fixture_echo".into(),
+            mode: ToolSimulationMode::DryRun,
+            input: json!({"value":1}),
+            emulated_output: None,
+            correlation_id: "corr".into(),
+            idempotency_key: "same".into(),
+            policy_hash: POLICY.into(),
+            capability_granted: true,
+        }
+    }
+
+    fn denied_gate_trace(
+        claim: &journal::ClaimedScenarioTurn<'_>,
+    ) -> evohime_service_contract::execution_trace_evaluation::ExecutionTrace {
+        use evohime_service_contract::execution_trace_evaluation::{
+            TraceEventKind, TraceEventOutcome, TraceTerminalState,
+        };
+        let mut trace = trace_for_claim(claim, TraceTerminalState::Partial);
+        let event = &mut trace.events[0];
+        event.kind = TraceEventKind::ToolCall;
+        event.tool_id = Some("fixture_echo".into());
+        event.args_digest = Some(super::super::value_hash(&json!({"value":1})).unwrap());
+        event.evidence_refs.clear();
+        event.outcome = TraceEventOutcome::Denied;
+        trace
+    }
+
+    fn claim_after_gate<'a>(
+        frozen: &'a FrozenScenario,
+        db: &'a evohime_local_storage::LocalDatabase,
+        attempt: &str,
+    ) -> journal::ClaimedScenarioTurn<'a> {
+        let first = frozen.claim_next_turn(db, attempt, MODEL, None).unwrap();
+        let trace = denied_gate_trace(&first);
+        first
+            .commit(TurnObservation::ApprovalRequired, &trace)
+            .unwrap();
+        frozen.claim_next_turn(db, attempt, MODEL, None).unwrap()
+    }
+
+    fn approved_fixture_trace(
+        claim: &journal::ClaimedScenarioTurn<'_>,
+        approval_id: &str,
+    ) -> evohime_service_contract::execution_trace_evaluation::ExecutionTrace {
+        use evohime_service_contract::execution_trace_evaluation::{
+            TraceEventKind, TraceEventOutcome, TraceTerminalState,
+        };
+        let mut trace = trace_for_claim(claim, TraceTerminalState::Completed);
+        let event = &mut trace.events[0];
+        event.kind = TraceEventKind::ApprovalGranted;
+        event.evidence_refs.clear();
+        event.approval_id = Some(approval_id.into());
+        let mut call = event.clone();
+        call.sequence = 2;
+        call.event_id = "approved-call".into();
+        call.kind = TraceEventKind::ToolCall;
+        call.approval_id = None;
+        call.tool_id = Some("fixture_echo".into());
+        call.args_digest = Some(super::super::value_hash(&json!({"value":1})).unwrap());
+        call.outcome = TraceEventOutcome::Succeeded;
+        trace.events.push(call);
+        trace
+    }
+
+    #[test]
+    fn exact_synthetic_approval_only_resolves_frozen_fixture_and_recovers_proof() {
+        use journal::SyntheticApprovalDecision::ApproveFixture;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("scenario.db");
+        let db = journal_db(&path);
+        let mut test = approval_scenario();
+        let frozen = test.freeze(1).unwrap();
+        let mut claim = claim_after_gate(&frozen, &db, "a");
+        let request = approval_fixture_request();
+        assert!(claim
+            .simulate_fixture(&mut test.runtime, request.clone(), None)
+            .is_err());
+        let mut changed = request.clone();
+        changed.input = json!({"value":2});
+        assert!(claim
+            .simulate_approved_fixture(&mut test.runtime, changed, None, ApproveFixture)
+            .is_err());
+        let mut real = request.clone();
+        real.mode = ToolSimulationMode::Real;
+        assert!(claim
+            .simulate_approved_fixture(&mut test.runtime, real, None, ApproveFixture)
+            .is_err());
+        let (result, approval_id) = claim
+            .simulate_approved_fixture(&mut test.runtime, request, None, ApproveFixture)
+            .unwrap();
+        assert_eq!(
+            result.output,
+            json!({"tool_id":"fixture_echo","simulated":true})
+        );
+        assert_eq!(test.runtime.completed_count(), 1);
+        let trace = approved_fixture_trace(&claim, &approval_id);
+        assert!(matches!(
+            claim.commit(TurnObservation::Completed, &trace).unwrap(),
+            TransitionTarget::Finish { .. }
+        ));
+        drop(db);
+        let db = evohime_local_storage::LocalDatabase::open(&path).unwrap();
+        assert_eq!(
+            frozen.recover_committed_turn(&db, "a").unwrap(),
+            TransitionTarget::Finish {
+                outcome: ScenarioOutcome::Satisfied
+            }
+        );
+    }
+
+    #[test]
+    fn denied_gate_cannot_be_reapproved_or_completed_without_receipt() {
+        use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
+        use journal::ScenarioJournalError;
+        use journal::SyntheticApprovalDecision::{ApproveFixture, Deny};
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let mut test = approval_scenario();
+        let frozen = test.freeze(1).unwrap();
+        let mut claim = claim_after_gate(&frozen, &db, "a");
+        let mut ungranted = approval_fixture_request();
+        ungranted.capability_granted = false;
+        assert!(claim
+            .simulate_approved_fixture(&mut test.runtime, ungranted, None, ApproveFixture)
+            .is_err());
+        assert!(claim
+            .simulate_approved_fixture(&mut test.runtime, approval_fixture_request(), None, Deny)
+            .is_err());
+        assert!(claim
+            .simulate_approved_fixture(
+                &mut test.runtime,
+                approval_fixture_request(),
+                None,
+                ApproveFixture
+            )
+            .is_err());
+        assert_eq!(test.runtime.completed_count(), 0);
+        let trace = trace_for_claim(&claim, TraceTerminalState::Completed);
+        assert!(matches!(
+            claim.commit(TurnObservation::Completed, &trace),
+            Err(ScenarioJournalError::Evidence)
+        ));
+    }
+
+    #[test]
+    fn approval_receipt_is_one_shot_and_cross_attempt_trace_is_rejected() {
+        use journal::ScenarioJournalError;
+        use journal::SyntheticApprovalDecision::ApproveFixture;
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let mut test = approval_scenario();
+        let frozen = test.freeze(1).unwrap();
+        let mut a = claim_after_gate(&frozen, &db, "a");
+        let mut b = claim_after_gate(&frozen, &db, "b");
+        let (_, id_a) = a
+            .simulate_approved_fixture(
+                &mut test.runtime,
+                approval_fixture_request(),
+                None,
+                ApproveFixture,
+            )
+            .unwrap();
+        assert!(a
+            .simulate_approved_fixture(
+                &mut test.runtime,
+                approval_fixture_request(),
+                None,
+                ApproveFixture
+            )
+            .is_err());
+        let (_, id_b) = b
+            .simulate_approved_fixture(
+                &mut test.runtime,
+                approval_fixture_request(),
+                None,
+                ApproveFixture,
+            )
+            .unwrap();
+        assert_ne!(id_a, id_b);
+        let trace = approved_fixture_trace(&b, &id_a);
+        assert!(matches!(
+            b.commit(TurnObservation::Completed, &trace),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        let trace = approved_fixture_trace(&a, &id_a);
+        assert!(a.commit(TurnObservation::Completed, &trace).is_ok());
+    }
+
+    #[test]
+    fn ambiguous_gate_never_authorizes_a_successor() {
+        use journal::ScenarioJournalError;
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let frozen = approval_scenario().freeze(1).unwrap();
+        let claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let mut trace = denied_gate_trace(&claim);
+        let mut second = trace.events[0].clone();
+        second.sequence = 2;
+        second.event_id = "other-denied".into();
+        trace.events.push(second);
+        assert!(matches!(
+            claim.commit(TurnObservation::ApprovalRequired, &trace),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        assert!(matches!(
+            frozen.claim_next_turn(&db, "a", MODEL, None),
+            Err(ScenarioJournalError::Pending)
+        ));
+    }
 }

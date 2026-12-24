@@ -105,7 +105,7 @@ Legacy migration v042 вызывает существующий benchmark_store 
 не прошли; основной повторяющийся сбой — открытие БД. Core 904 и APK 191
 не опубликованы; manifest 1187 сохранил предыдущий Core 903.
 
-Core 905 / Android 192 (исходники; CI ожидается) сохраняют границу
+Core 905 / Android 192 (опубликованы: [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51501792176), [Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51501707654), [manifest 1188](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1188)) сохраняют границу
 владельца транзакции: при активной внешней транзакции выполняется только
 DDL, без собственного BEGIN/COMMIT; вне неё missing schema создаётся
 атомарно под immediate transaction, готовая по-прежнему проверяется чтением.
@@ -114,6 +114,38 @@ DDL, без собственного BEGIN/COMMIT; вне неё missing schema 
 транзакции с rollback и повторной установкой без потери старых строк.
 Не изменены данные пользователя, проверки целостности, версия схемы
 или условия доказательного восстановления сценариев.
+
+## Реализованный срез: exact synthetic approval
+
+Core 906 (исходники, CI ожидается) добавляет одноразовое решение trusted
+simulation owner в существующую claimed turn. Предшествующее committed
+наблюдение ApprovalRequired обязано иметь ровно один denied ToolCall
+с точным tool/input digest; неоднозначный gate не продолжает сценарий.
+Обычный fixture dispatch из gated successor запрещён. Explicit deny
+завершает решение, а approve допускает ровно matching frozen fixture
+при уже granted capability, matching run/policy, Fixture/DryRun only.
+Не повышает права, не использует production permission/adapter,
+Real/Emulated запрещены. Неудачные попытки расходуют bound.
+
+После успешной fixture resolution создаётся receipt digest c текущим
+turn scope, predecessor gate scope, policy, fixture, exact request,
+contract и output hashes. Trace ApprovalGranted допускается только
+с этим receipt и до ровно одного matching successful ToolCall; чужой
+или отсутствующий receipt, другие successful calls и EffectCommitted
+отвергаются. Gated turn без receipt не может сообщить Completed или
+успешный tool call. Version 2 retained proof + transition digest
+включают synthetic receipt; без approval сохраняется v1, старые
+совместимые доказательства остаются читаемыми. Отказ/pending/cancel
+не дают real fallback. При восстановлении receipt проверяется по
+frozen snapshot, scope, trace и immutable hashes; полный replay цепочки
+предшественников/независимая aggregate evaluation ещё впереди.
+
+Четыре регрессии: exact approval и восстановление proof после reopen,
+denial/no capability/no completion без receipt, one-shot и cross-attempt,
+ambiguous gate. Это отдельный безопасный fixture-only contract, не
+готовая runtime модель реальных разрешений: authoritative capture,
+per-turn budgets/cancellation, интеграция matrix/CLI и trace verdict
+остаётся открытой.
 
 ## Recovery и rollback
 
