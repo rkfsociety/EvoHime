@@ -1,21 +1,23 @@
 ﻿[CmdletBinding()]
 param(
     [switch]$GenerateOnly,
-    [switch]$PublishOnly
+    [switch]$PublishOnly,
+    [switch]$AllowIncomplete
 )
 
 $ErrorActionPreference = 'Stop'
 if ($GenerateOnly -and $PublishOnly) {
     throw 'Параметры -GenerateOnly и -PublishOnly нельзя использовать одновременно.'
 }
+if ($AllowIncomplete -and -not $GenerateOnly) { throw 'AllowIncomplete разрешён только при генерации.' }
 if (-not $env:GH_TOKEN) { throw 'GH_TOKEN is required.' }
 if (-not $env:GITHUB_REPOSITORY) { throw 'GITHUB_REPOSITORY is required.' }
 
 . (Join-Path $PSScriptRoot 'gh-retry.ps1')
+. (Join-Path $PSScriptRoot 'compatible-manifest-contract.ps1')
 
 $output = Join-Path $env:RUNNER_TEMP 'evohime.compatible.json'
 
-if (-not $PublishOnly) {
 $modulesManifestPath = Join-Path $PSScriptRoot '..\modules.manifest.json'
 if (-not (Test-Path -LiteralPath $modulesManifestPath -PathType Leaf)) {
     throw "Не найден modules.manifest.json: $modulesManifestPath"
@@ -25,6 +27,21 @@ $moduleIds = @($modulesManifest.modules | Where-Object { $_.id -ne 'installer' }
 if ($moduleIds.Count -eq 0) {
     throw 'В modules.manifest.json не найдено ни одного модуля.'
 }
+$expectedVersions = @{}
+foreach ($module in $moduleIds) {
+    if ($module -notmatch '^[a-z0-9-]+$' -or $expectedVersions.ContainsKey($module)) {
+        throw "Некорректный или дублирующийся модуль в modules.manifest.json: $module"
+    }
+    $versionFile = Join-Path $PSScriptRoot "..\release-versions\$module.txt"
+    if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) { throw "Не найден файл версии модуля: $module" }
+    $expected = (Get-Content -LiteralPath $versionFile -Raw -Encoding utf8).Trim()
+    if ($null -eq (Parse-Version $expected)) { throw "Некорректная ожидаемая версия ${module}: $expected" }
+    $expectedVersions[$module] = $expected
+}
+
+if (-not $PublishOnly) {
+# Never reuse a previous generation on a deferred automatic invocation.
+if (Test-Path -LiteralPath $output -PathType Leaf) { Remove-Item -LiteralPath $output -Force }
 $releasePages = Invoke-WithRetry -FailureMessage 'Не удалось получить список модульных релизов.' -Command {
     $rawPages = Invoke-GhRaw -Command {
         gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
@@ -46,44 +63,43 @@ function Flatten-ReleasePages($value) {
 }
 $releases = @(Flatten-ReleasePages $releasePages)
 
-function Parse-Version([string]$value) {
-    if ($value -notmatch '^\d+\.\d+\.\d+$') { return $null }
-    return [Version]::Parse($value)
+function Get-ModuleRelease([string]$module) {
+    $expected = [string]$expectedVersions[$module]
+    $selected = Select-ExactModuleRelease -Module $module -ExpectedVersion $expected -Releases $releases
+    if ($null -ne $selected) { return $selected }
+    # Publication may not yet be visible in the paginated list. Query only the
+    # exact tag; allow a genuine not-found response, not a network/API error.
+    $tag = "module-$module-v$expected"
+    $directJson = Invoke-GhWithRetry -AllowNotFound -FailureMessage "Не удалось проверить точную версию $tag." -Command {
+        gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
+    }
+    if ($null -eq $directJson) { $global:LASTEXITCODE = 0; return $null }
+    $directRelease = ($directJson | Out-String) | ConvertFrom-Json
+    if ($null -eq $directRelease -or [string]$directRelease.tag_name -cne $tag) {
+        throw "GitHub API вернул неверный релиз для $tag."
+    }
+    return (Select-ExactModuleRelease -Module $module -ExpectedVersion $expected -Releases @($directRelease))
 }
 
-function Get-ModuleRelease([string]$module) {
-    $prefix = "module-$module-v"
-    $candidates = @($releases | Where-Object {
-        $_.tag_name -is [string] -and
-        -not $_.draft -and
-        -not $_.prerelease -and
-        $_.tag_name.StartsWith($prefix) -and
-        $null -ne (Parse-Version $_.tag_name.Substring($prefix.Length))
-    } | Sort-Object @{ Expression = { Parse-Version $_.tag_name.Substring($prefix.Length) }; Descending = $true })
-    $versionFile = Join-Path $PSScriptRoot "..\release-versions\$module.txt"
-    if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
-        $expectedVersion = (Get-Content -LiteralPath $versionFile -Raw -Encoding utf8).Trim()
-        $parsedExpected = Parse-Version $expectedVersion
-        if ($null -ne $parsedExpected) {
-            $topVersion = if ($candidates.Count -gt 0) { Parse-Version $candidates[0].tag_name.Substring($prefix.Length) } else { $null }
-            if ($null -eq $topVersion -or $parsedExpected -gt $topVersion) {
-                $tag = "$prefix$expectedVersion"
-                try {
-                    $directJson = Invoke-GhRaw -Command {
-                        gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
-                    }
-                    $directRelease = ($directJson | Out-String) | ConvertFrom-Json
-                    if ($null -ne $directRelease -and -not $directRelease.draft -and -not $directRelease.prerelease) {
-                        return $directRelease
-                    }
-                } catch {
-                    $global:LASTEXITCODE = 0
-                }
-            }
-        }
+$selectedReleases = @{}
+$missing = [System.Collections.Generic.List[string]]::new()
+foreach ($module in $moduleIds) {
+    $exact = Get-ModuleRelease $module
+    if ($null -eq $exact) {
+        [void]$missing.Add("module-$module-v$($expectedVersions[$module])")
+    } else {
+        $selectedReleases[$module] = $exact
     }
-    if ($candidates.Count -eq 0) { throw "Не найден опубликованный релиз модуля: $module" }
-    return $candidates[0]
+}
+if ($missing.Count -gt 0) {
+    $reason = "Совместимый комплект ещё не готов: отсутствуют точные релизы $($missing -join ', '). Предыдущий комплект сохранён."
+    if ($AllowIncomplete) {
+        Write-Warning $reason
+        if ($env:GITHUB_OUTPUT) { 'ready=false' >> $env:GITHUB_OUTPUT }
+        $global:LASTEXITCODE = 0
+        return
+    }
+    throw $reason
 }
 
 function Get-Asset($release, [string]$name) {
@@ -123,11 +139,11 @@ function Normalize-StringArray($value, [string]$field, [string]$module) {
 }
 
 $components = foreach ($module in $moduleIds) {
-    $release = Get-ModuleRelease $module
+    $release = $selectedReleases[$module]
     $manifestAssetName = if ($module -eq 'listener-runtime') { 'listener-runtime.json' } else { "$module.manifest.json" }
     $manifestAsset = Get-Asset $release $manifestAssetName
     $moduleManifest = Read-AssetJson $manifestAsset
-    if ($moduleManifest.module -ne $module -or $null -eq (Parse-Version ([string]$moduleManifest.version))) {
+    if ($moduleManifest.module -ne $module -or [string]$moduleManifest.version -cne [string]$expectedVersions[$module] -or $null -eq (Parse-Version ([string]$moduleManifest.version))) {
         throw "Некорректный manifest модуля $module в релизе $($release.tag_name)."
     }
     if ($module -eq 'listener-runtime') {
@@ -223,7 +239,9 @@ foreach ($component in @($manifest.components)) {
         }
     }
 }
+Assert-ExpectedCompatibleSet -Manifest $manifest -ExpectedVersions $expectedVersions -SourceSha $env:GITHUB_SHA
 $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $output -Encoding utf8NoBOM
+if ($env:GITHUB_OUTPUT) { 'ready=true' >> $env:GITHUB_OUTPUT }
 Write-Host "Сформирован совместимый комплект: $output"
 }
 
@@ -231,6 +249,9 @@ if (-not $GenerateOnly) {
 if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
     throw "Не найден сформированный manifest для публикации: $output"
 }
+
+$fixedManifest = Get-Content -LiteralPath $output -Raw -Encoding utf8 | ConvertFrom-Json
+Assert-ExpectedCompatibleSet -Manifest $fixedManifest -ExpectedVersions $expectedVersions -SourceSha $env:GITHUB_SHA
 
 $tag = 'compatibility'
 $notes = Join-Path $env:RUNNER_TEMP 'compatible-manifest-notes.md'

@@ -46,19 +46,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Generate compatible manifest
+        id: generate
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/publish-compatible-manifest.ps1 -GenerateOnly
+        run: ./scripts/publish-compatible-manifest.ps1 -GenerateOnly -AllowIncomplete:($env:GITHUB_EVENT_NAME -eq 'workflow_run')
       - name: Validate manifest integrity
+        if: steps.generate.outputs.ready == 'true'
         shell: pwsh
         run: ./scripts/validate-manifest-integrity.ps1 -ManifestPath "$env:RUNNER_TEMP/evohime.compatible.json"
       - name: Validate manifest bootstrap compatibility
+        if: steps.generate.outputs.ready == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/validate-manifest-bootstrap.ps1 -ManifestPath "$env:RUNNER_TEMP/evohime.compatible.json"
       - name: Publish fixed compatible manifest
+        if: steps.generate.outputs.ready == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

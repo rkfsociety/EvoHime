@@ -189,6 +189,9 @@ jobs:
       - name: Регрессия module router
         shell: pwsh
         run: ./scripts/module-router.tests.ps1
+      - name: Регрессия точного совместимого комплекта
+        shell: pwsh
+        run: ./scripts/compatible-manifest.tests.ps1
       - name: Проверка контракта публикации модулей
         shell: pwsh
         run: ./scripts/module-release.tests.ps1
@@ -336,6 +339,10 @@ jobs:
             Write-Host "Workflow модуля $($run.Module) завершён успешно."
           }
 
+          if ($workflowFailures.Count -gt 0) {
+            throw "Ошибки дочерних workflow до публикации совместимого комплекта; предыдущий комплект сохранён:`n$($workflowFailures -join "`n")"
+          }
+
           $manifestItem = [PSCustomObject]@{ Module = 'compatible-manifest'; Workflow = 'compatible-manifest.yml' }
           $manifestBaselineRunId = Get-LatestWorkflowRunId $manifestItem
           Invoke-GhRetry -ErrorMessage 'Не удалось запустить публикацию compatibility-манифеста.' -Command {
@@ -351,7 +358,7 @@ jobs:
             if ($state.status -ne 'completed') { Start-Sleep -Seconds 15 }
           } while ($state.status -ne 'completed')
           if ($state.conclusion -ne 'success') { throw "Compatibility workflow, run $($manifestRun.RunId), завершился: $($state.conclusion)." }
-          Write-Host 'Совместимый комплект опубликован из всех доступных module releases.'
+          Write-Host 'Совместимый комплект опубликован из точных версий текущих release inputs.'
           # Web installer скачивает опубликованный self-contained updater module.
           # Сначала публикуем весь совместимый комплект, затем installer:
           # новый worker проверяется на реальном опубликованном наборе в smoke.

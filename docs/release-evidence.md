@@ -4009,3 +4009,41 @@ generated from 54128e9d7e02955838c06e98c52c500a0e73cdea, contained Core
 This is a partial set, not a released agent-controlled browser. The
 existing compatibility fallback when an expected module is missing
 needs a coordinated-release audit; do not claim Core 916 was published.
+
+
+## 2026-12-24 — Core 917 and coherent browser release
+
+Commit `86cc496eb7fff6e3ca33de6d87944328e9f90519` passed the
+module-router, Core, compatibility, Android, Pages and Rust documentation
+gates. Core unit tests: 1284/1284 (155 heavy in 118.17s; 1129 rest in
+156.16s), all seven new browser tests passed. Linux and integration,
+lint, and support checks passed. Core cold build 14m26s: no verified
+release-build speedup. Android APK 204 retained unchanged.
+
+Downloaded Core 917 executable: 71463424 bytes, SHA-256
+`1f3427b08599386a609586dcf23d4ac36caa4a43ed8ca2323b33e0f478342cfa`.
+Its manifest: 864 bytes, SHA-256
+`edfee39d4a27a575b7ab61fc3eb42693cacf43b788dd5c124846486b33ccd419`.
+Downloaded compatibility 1212: 19447 bytes, SHA-256
+`11c363a7066d5f3d74dee726c22438e77b69376e68e14eb9aca8572c2628964b`,
+source commit matches exactly, Core 917, Shell Host 231, UI 496,
+Computer Use 16 match published module and artifact metadata.
+Router [51607408693](https://github.com/rkfsociety/EvoHime/actions/runs/51607408693),
+Core [51607529443](https://github.com/rkfsociety/EvoHime/actions/runs/51607529443),
+compatibility [51610376814](https://github.com/rkfsociety/EvoHime/actions/runs/51610376814).
+Physical Windows browser acceptance is still pending.
+
+## 2026-12-24 — prevent incomplete compatibility publication
+
+The observed compatibility 1211 contained Core 915 even though its
+source commit expected Core 916. The publication contract now selects
+only exact public versions from the checked-out version files, defers
+incomplete automatic publication, and rejects incomplete explicit
+publication and stale checkouts. Router stops before publishing on any
+failed child workflow. The fixed manifest is checked again for exact
+component IDs, versions, tags and source SHA before mutation. Fixtures
+cover absent/older/draft/prerelease releases, rollback, duplicate
+components, mixed Core/Shell versions and incorrect source SHA. The
+existing integrity/bootstrap checks and verified alias retirement
+remain intact. CI evidence for this change is pending; no module
+versions changed.

@@ -180,9 +180,9 @@ if ($dispatchBlock -notmatch 'gh run view') { throw 'Router does not wait for di
 if ($dispatchBlock -notmatch 'conclusion -ne .success') { throw 'Router does not fail when a dispatched module workflow fails.' }
 if ($dispatchBlock -notmatch 'gh workflow run compatible-manifest\.yml') { throw 'Router does not publish the compatibility manifest after module workflows.' }
 $manifestDispatch = $dispatchBlock.IndexOf('gh workflow run compatible-manifest.yml', [StringComparison]::Ordinal)
-$finalFailure = $dispatchBlock.IndexOf('Ошибки дочерних workflow после публикации актуального совместимого комплекта', [StringComparison]::Ordinal)
-if ($manifestDispatch -lt 0 -or $finalFailure -lt $manifestDispatch) { throw 'Router does not publish compatibility metadata before reporting module failures.' }
-if ($dispatchBlock -notmatch 'workflowFailures = \[System\.Collections\.Generic\.List\[string\]\]::new\(\)') { throw 'Router does not retain child workflow failures while continuing to manifest publication.' }
+$moduleFailure = $dispatchBlock.IndexOf('Ошибки дочерних workflow до публикации совместимого комплекта', [StringComparison]::Ordinal)
+if ($manifestDispatch -lt 0 -or $moduleFailure -lt 0 -or $moduleFailure -gt $manifestDispatch) { throw 'Router must preserve the previous compatible set when a module workflow fails.' }
+if ($dispatchBlock -notmatch 'workflowFailures = \[System\.Collections\.Generic\.List\[string\]\]::new\(\)') { throw 'Router does not retain child workflow failures before deciding whether to publish a compatible set.' }
 if ($dispatchBlock -notmatch 'Resolve-DispatchedRun \$manifestItem \$manifestBaselineRunId') { throw 'Router does not wait for the compatibility manifest workflow.' }
 if ($dispatchBlock -notmatch 'workflowFailures\.Count -eq 0') { throw 'Router may publish the installer after a module workflow failure.' }
 foreach ($module in $manifestModules) {
