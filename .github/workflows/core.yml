@@ -124,6 +124,9 @@ jobs:
           else { python scripts/core_ci.py clean --all-local }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Core unit test build
+        # Report actual Cargo dirty reasons, not just cache restores.
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
         # The helper invokes cargo test --locked --no-run --lib -p evohime-core
         # once, verifies complete shard inventories, and binds the binary to SHA/run.
         run: python scripts/core_ci.py build
@@ -293,9 +296,12 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: 'true'
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: cargo build --locked --release -p evohime-core
       - name: Core release build (fallback)
         if: steps.sccache.outcome != 'success'
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: cargo build --locked --release -p evohime-core
       - name: Compiler cache statistics
         if: always() && steps.sccache.outcome == 'success'

@@ -4047,3 +4047,24 @@ components, mixed Core/Shell versions and incorrect source SHA. The
 existing integrity/bootstrap checks and verified alias retirement
 remain intact. CI evidence for this change is pending; no module
 versions changed.
+
+
+Exact publication gate: [11b778ea](https://github.com/rkfsociety/EvoHime/commit/11b778ea1a44f3e48fbf32b5f9b4e27dbd39fb0e),
+all six runs green, including router 51611879099 (new fixtures),
+manifest 51611993084, Rustdoc 51611879241, Pages 51611879147,
+cleanup 51612324828 and 51613049884. Compatibility 1213 alias and
+versioned release downloaded and compared byte-for-byte; 19447 bytes,
+SHA-256 `c64e192a32cbf7202f80914534df03fdf9b03c90a9b7376308c5fd6379ce73d6`.
+All 25 component IDs, versions, tags and source SHA match exactly.
+The previous compatibility version was retired after verification.
+
+## 2026-12-24 — measure Cargo fingerprint invalidation
+
+Cache restoration alone did not demonstrate faster compilation:
+the earlier warm build restored its workspace cache but rebuilt local
+dependencies. Add Cargo fingerprint INFO logging to the existing unit
+build and Windows release build steps only. No profile, cache key,
+input timestamps or module versions change in this diagnostic. The
+next validation-only Core run will identify concrete dirty reasons
+before modifying cache invalidation. Do not equate cache-hit with
+compiler reuse; measurement is pending.

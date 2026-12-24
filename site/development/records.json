@@ -4,14 +4,14 @@
     {
       "id": "compatible-exact-2026-12-24",
       "kind": "analysis",
-      "status": "partial",
+      "status": "done",
       "title": {
         "ru": "Точная публикация совместимого комплекта",
         "en": "Exact compatible-set publication"
       },
       "summary": {
-        "ru": "Compatibility 1211 содержал старый Core при новых UI/Shell. Исправлен выбор точных публичных тегов; при отсутствующих релизах автоматическая публикация откладывается, явная и незавершённый router блокируются. Добавлены регрессии смешанного набора, отсутствующих версий и неверного SHA. CI ожидается.",
-        "en": "Compatibility 1211 contained old Core alongside new UI/Shell. Exact public tag selection; incomplete auto publication defers, explicit publication and router with failed children block. Regression fixtures cover mixed versions, missing releases and wrong SHA. CI pending."
+        "ru": "Compatibility 1211 смешивал старый Core и новые UI/Shell. Теперь выбираются только точные публичные версии, неполная публикация откладывается или блокируется; router блокирует публикацию при ошибке дочерней сборки. CI зелёный, регрессии прошли. Скачаны alias и версионный compatibility 1213, байты и SHA-256 совпали, все 25 компонентов и исходный SHA подтверждены.",
+        "en": "Compatibility 1211 mixed old Core with new UI/Shell. Only exact public versions are selected, incomplete publication defers or fails; the router blocks publication after a failed child build. CI and regression fixtures passed. Compatibility 1213 alias and versioned downloads have identical bytes/SHA-256; all 25 components and source SHA match."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-publication.md"
     },
