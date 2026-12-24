@@ -173,7 +173,25 @@ mutex и отменяется при прекращении исходной fut
 Добавлены детерминированные регрессии границы, сниженного cap и сохранения
 provider окон. Это подготовка физического admission, а не применение durable
 Auto estimates; scoped admission, обучение и живой replay остаются открытыми.
-CI и публикация Core 897, Hive 160, Android 184 ожидаются.
+Core 897, Hive 160, Android 184 опубликованы; [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51464807971),
+[Hive CI](https://github.com/rkfsociety/EvoHime/actions/runs/51464812679),
+[Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51464641782)
+и [compatible manifest 1180](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1180)
+подтверждены для одного SHA.
+
+Дополнительный срез 2026-12-24: wildcard-local cap раньше резервировался
+до ожидания отдельного окна модели по ответу провайдера. При длительном
+ожидании запись могла истечь до отправки, а отмена оставляла фиктивный
+расход. Теперь существующий физический gate проверяет все применимые
+окна одной атомарной операцией под mutex и резервирует их только при
+общем допуске. Retry пересчитывает все окна, отмена во время admission
+wait не тратит ни одного слота. Переполнение реестра проверяется сразу
+для всех требуемых записей, без частичного резервирования. Существующий
+приоритет model-specific Manual над wildcard сохранён. Два теста
+моделируют длительный provider wait/повторную проверку общего окна и
+отсутствие места для двух маршрутов. Core 898, Hive 161 и Android 185:
+исходники изменены, CI и публикация ожидаются. Durable Auto и отдельные
+Chat/Hive caps ещё не подключены.
 
 ## Verification
 

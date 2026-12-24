@@ -198,11 +198,25 @@ fn route_state_is_active(state: &State, now: i64) -> bool {
             .any(|window| window.reset_at_ms.is_some_and(|reset| reset > now))
 }
 
-fn make_route_room(states: &mut HashMap<String, State>, route: &str, now: i64) -> bool {
-    if states.len() >= MAX_ROUTE_STATES && !states.contains_key(route) {
-        states.retain(|_, state| route_state_is_active(state, now));
+fn make_route_room(
+    states: &mut HashMap<String, State>,
+    routes: &[RouteAdmission<'_>],
+    now: i64,
+) -> bool {
+    let fits = |states: &HashMap<String, State>| {
+        states.len()
+            + routes
+                .iter()
+                .filter(|route| !states.contains_key(&route.key))
+                .count()
+            <= MAX_ROUTE_STATES
+    };
+    if !fits(states) {
+        states.retain(|key, state| {
+            routes.iter().any(|route| &route.key == key) || route_state_is_active(state, now)
+        });
     }
-    states.len() < MAX_ROUTE_STATES || states.contains_key(route)
+    fits(states)
 }
 
 pub(crate) fn route_key(base_url: &str, api_key: &str, model: &str) -> String {
@@ -252,6 +266,12 @@ pub(crate) fn response_reservation(response: &reqwest::Response) -> Option<Reser
     response.extensions().get::<Reservation>().cloned()
 }
 
+struct RouteAdmission<'a> {
+    key: String,
+    model: &'a str,
+    config: ModelRateLimitConfig,
+}
+
 pub(crate) async fn acquire_route(
     base_url: &str,
     api_key: &str,
@@ -261,123 +281,115 @@ pub(crate) async fn acquire_route(
 ) -> Reservation {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let mut keys = Vec::new();
     let model_key = route_key(base_url, api_key, model);
-    if let Some(config) = configs.get(model).filter(|config| config.enabled) {
-        acquire(&model_key, model, *config, estimated_tokens, id).await;
-    } else if let Some(config) = configs.get("*").filter(|config| config.enabled) {
-        let shared_key = route_key(base_url, api_key, "*");
-        acquire(&shared_key, "*", *config, estimated_tokens, id).await;
-        keys.push(shared_key);
-        acquire(
-            &model_key,
-            model,
-            ModelRateLimitConfig::default(),
-            estimated_tokens,
-            id,
-        )
-        .await;
-    } else {
-        acquire(
-            &model_key,
-            model,
-            ModelRateLimitConfig::default(),
-            estimated_tokens,
-            id,
-        )
-        .await;
+    let mut routes = Vec::new();
+    let model_config = configs.get(model).filter(|config| config.enabled).copied();
+    if model_config.is_none() {
+        if let Some(config) = configs.get("*").filter(|config| config.enabled) {
+            routes.push(RouteAdmission {
+                key: route_key(base_url, api_key, "*"),
+                model: "*",
+                config: *config,
+            });
+        }
     }
-    keys.push(model_key.clone());
+    routes.push(RouteAdmission {
+        key: model_key.clone(),
+        model,
+        config: model_config.unwrap_or_default(),
+    });
+    loop {
+        let delay = {
+            let mut states = lock_or_recover(states());
+            reserve_routes(&mut states, &routes, now_ms(), estimated_tokens, id)
+        };
+        match delay {
+            Some(delay) => tokio::time::sleep(delay).await,
+            None => break,
+        }
+    }
     Reservation {
         model_key,
-        keys,
+        keys: routes.into_iter().map(|route| route.key).collect(),
         id,
     }
 }
 
-/// Reserves one request and an estimated token count across all callers of a route.
-/// The caller waits and retries when a configured window is full.
-async fn acquire(
-    route: &str,
-    model: &str,
-    config: ModelRateLimitConfig,
+// Evaluate every applicable window under one lock before spending any of
+// them. In particular a wildcard cap is not charged while the model-specific
+// provider window still requires waiting. Cancellation during that wait
+// does not leave a phantom request in the wildcard window.
+fn reserve_routes(
+    states: &mut HashMap<String, State>,
+    routes: &[RouteAdmission<'_>],
+    now: i64,
     estimated_tokens: u64,
     id: u64,
-) {
-    loop {
-        let delay = {
-            let mut states = lock_or_recover(states());
-            let now = now_ms();
-            if !make_route_room(&mut states, route, now) {
-                // Release the mutex before waiting. A saturated registry is
-                // rare, but bypass would allow invisible unaccounted requests.
-                Some(Duration::from_secs(60))
-            } else {
-                let state = states.entry(route.to_owned()).or_default();
-                state.model = model.to_owned();
-                state.configured = windows(config);
-                state.schedule = config.reset_schedule();
-                while state
-                    .events
-                    .front()
-                    .is_some_and(|(at, _, _)| now.saturating_sub(*at) >= 86_400_000)
-                {
-                    state.events.pop_front();
-                }
-                let mut wait_until = now;
-                for reported in &mut state.reported {
-                    if let Some(reset) = reported.reset_at_ms {
-                        if reset <= now {
-                            reported.remaining = reported.limit;
-                            reported.reset_at_ms = None;
-                        } else {
-                            let needed = if reported.kind == "tokens" {
-                                estimated_tokens.min(reported.limit)
-                            } else {
-                                1
-                            };
-                            if reported.remaining < needed {
-                                wait_until = wait_until.max(reset);
-                            }
-                        }
-                    }
-                }
-                for (_, cap, ms, tokens) in &state.configured {
-                    // A single oversized request must be allowed through an empty window.
-                    let needed = if *tokens {
-                        estimated_tokens.min(*cap)
+) -> Option<Duration> {
+    if !make_route_room(states, routes, now) {
+        // Release the mutex before waiting; never bypass a full registry.
+        return Some(Duration::from_secs(60));
+    }
+    let mut wait_until = now;
+    for route in routes {
+        let state = states.entry(route.key.clone()).or_default();
+        state.model = route.model.to_owned();
+        state.configured = windows(route.config);
+        state.schedule = route.config.reset_schedule();
+        while state
+            .events
+            .front()
+            .is_some_and(|(at, _, _)| now.saturating_sub(*at) >= 86_400_000)
+        {
+            state.events.pop_front();
+        }
+        for reported in &mut state.reported {
+            if let Some(reset) = reported.reset_at_ms {
+                if reset <= now {
+                    reported.remaining = reported.limit;
+                    reported.reset_at_ms = None;
+                } else {
+                    let needed = if reported.kind == "tokens" {
+                        estimated_tokens.min(reported.limit)
                     } else {
                         1
                     };
-                    if let Some(expiry) =
-                        window_available_at(state, now, *cap, *ms, *tokens, needed)
-                    {
-                        wait_until = wait_until.max(expiry);
+                    if reported.remaining < needed {
+                        wait_until = wait_until.max(reset);
                     }
-                }
-                if wait_until <= now {
-                    if !state.configured.is_empty() {
-                        state.events.push_back((now, estimated_tokens, id));
-                    }
-                    for reported in &mut state.reported {
-                        let used = if reported.kind == "tokens" {
-                            estimated_tokens
-                        } else {
-                            1
-                        };
-                        reported.remaining = reported.remaining.saturating_sub(used);
-                    }
-                    None
-                } else {
-                    Some(Duration::from_millis(wait_until.saturating_sub(now) as u64))
                 }
             }
-        };
-        match delay {
-            Some(delay) => tokio::time::sleep(delay).await,
-            None => return,
+        }
+        for (_, cap, ms, tokens) in &state.configured {
+            // A single oversized request must be allowed through an empty window.
+            let needed = if *tokens {
+                estimated_tokens.min(*cap)
+            } else {
+                1
+            };
+            if let Some(expiry) = window_available_at(state, now, *cap, *ms, *tokens, needed) {
+                wait_until = wait_until.max(expiry);
+            }
         }
     }
+    if wait_until > now {
+        return Some(Duration::from_millis(wait_until.saturating_sub(now) as u64));
+    }
+    for route in routes {
+        let state = states.entry(route.key.clone()).or_default();
+        if !state.configured.is_empty() {
+            state.events.push_back((now, estimated_tokens, id));
+        }
+        for reported in &mut state.reported {
+            let used = if reported.kind == "tokens" {
+                estimated_tokens
+            } else {
+                1
+            };
+            reported.remaining = reported.remaining.saturating_sub(used);
+        }
+    }
+    None
 }
 
 /// Largest effective concurrency cap accepted for one credential queue.
@@ -752,10 +764,122 @@ mod tests {
                 },
             );
         }
-        assert!(!make_route_room(&mut states, "new", now));
+        let new = [RouteAdmission {
+            key: "new".into(),
+            model: "new",
+            config: ModelRateLimitConfig::default(),
+        }];
+        let existing = [RouteAdmission {
+            key: "0".into(),
+            model: "0",
+            config: ModelRateLimitConfig::default(),
+        }];
+        assert!(!make_route_room(&mut states, &new, now));
         assert_eq!(states.len(), MAX_ROUTE_STATES);
-        assert!(make_route_room(&mut states, "0", now));
-        assert!(make_route_room(&mut states, "new", now + 1000));
+        assert!(make_route_room(&mut states, &existing, now));
+        assert!(make_route_room(&mut states, &new, now + 1000));
         assert!(states.is_empty());
+    }
+
+    #[test]
+    fn registry_requires_room_for_all_routes_before_reservation() {
+        let now = 100_000;
+        let mut states = (0..MAX_ROUTE_STATES - 1)
+            .map(|i| {
+                (
+                    i.to_string(),
+                    State {
+                        events: VecDeque::from([(now, 1, i as u64)]),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let routes = [
+            RouteAdmission {
+                key: "shared".into(),
+                model: "*",
+                config: ModelRateLimitConfig::default(),
+            },
+            RouteAdmission {
+                key: "model".into(),
+                model: "test",
+                config: ModelRateLimitConfig::default(),
+            },
+        ];
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now, 10, 1000),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(states.len(), MAX_ROUTE_STATES - 1);
+        assert!(!states.contains_key("shared"));
+        assert!(!states.contains_key("model"));
+    }
+
+    #[test]
+    fn wildcard_and_provider_window_are_reserved_at_the_same_instant() {
+        let now = 100_000;
+        let mut states = HashMap::from([(
+            "model".into(),
+            State {
+                reported: vec![LimitWindow {
+                    kind: "requests".into(),
+                    limit: 1,
+                    remaining: 0,
+                    reset_at_ms: Some(now + 90_000),
+                    source: "provider".into(),
+                }],
+                ..Default::default()
+            },
+        )]);
+        let routes = [
+            RouteAdmission {
+                key: "shared".into(),
+                model: "*",
+                config: ModelRateLimitConfig {
+                    enabled: true,
+                    rpm: 1,
+                    ..Default::default()
+                },
+            },
+            RouteAdmission {
+                key: "model".into(),
+                model: "test",
+                config: ModelRateLimitConfig::default(),
+            },
+        ];
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now, 10, 1),
+            Some(Duration::from_secs(90))
+        );
+        // A cancelled or repeatedly polled admission leaves the common cap untouched.
+        assert!(states["shared"].events.is_empty());
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now + 60_000, 10, 1),
+            Some(Duration::from_secs(30))
+        );
+        assert!(states["shared"].events.is_empty());
+        let dispatch = now + 90_000;
+        assert_eq!(reserve_routes(&mut states, &routes, dispatch, 10, 1), None);
+        assert_eq!(states["shared"].events, VecDeque::from([(dispatch, 10, 1)]));
+        // A second model on the same wildcard must not use a slot that was
+        // consumed before the provider wait expired.
+        let other = [
+            RouteAdmission {
+                key: "shared".into(),
+                model: "*",
+                config: routes[0].config,
+            },
+            RouteAdmission {
+                key: "other".into(),
+                model: "other",
+                config: ModelRateLimitConfig::default(),
+            },
+        ];
+        assert_eq!(
+            reserve_routes(&mut states, &other, dispatch, 10, 2),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(states["shared"].events.len(), 1);
     }
 }
