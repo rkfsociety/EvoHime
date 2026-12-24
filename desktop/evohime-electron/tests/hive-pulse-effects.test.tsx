@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { activityFor, heatOpacity, moduleTouches, pulseColor } from '../src/renderer/src/components/hive/pulse-effects'
+import { activityFor, heatOpacity, moduleTouches, pulseColor, HIVE_PULSE_COLORS } from '../src/renderer/src/components/hive/pulse-effects'
 import { buildPulseLayout, PULSE_AGENT_RING_RADIUS } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld, STUDIO_STEPS } from '../src/renderer/src/hive-studio-simulation'
 
@@ -30,6 +30,8 @@ describe('индикация активности Улья', () => {
       expect(activityFor('failed', true, item)).toBe('error')
     }
     expect(new Set(world.activeDispatches.map((item) => pulseColor(item, ''))).size).toBe(2)
+    expect(new Set(world.activeDispatches.map((item) => pulseColor(item, ''))))
+      .toEqual(new Set([HIVE_PULSE_COLORS.read, HIVE_PULSE_COLORS.write]))
     expect(heatOpacity(0)).toBe(1)
     expect(heatOpacity(6000)).toBe(0.25)
     expect(heatOpacity(12001)).toBe(0)
@@ -49,5 +51,6 @@ describe('индикация активности Улья', () => {
       buildHoneycombStudioWorld({ ...base, scenario: 'cycle', step }).activeDispatches)
     expect(transfers.map((item) => item.accessKind ?? item.pulseKind)).toEqual(['task', 'read', 'write', 'report'])
     expect(new Set(transfers.map((item) => item.id)).size).toBe(4)
+    expect(pulseColor(transfers.find((item) => item.pulseKind === 'report'), '#000000')).toBe(HIVE_PULSE_COLORS.report)
   })
 })

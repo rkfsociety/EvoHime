@@ -30,8 +30,18 @@ export function activityFor(action: string, busy: boolean, dispatch?: HoneycombP
   }
 }
 
+/** Display palette shared by the map, travelling markers and its visible legend. */
+export const HIVE_PULSE_COLORS = {
+  read: '#58caff',
+  write: '#ffac47',
+  report: '#62efb0',
+  decision: '#ffc577',
+  analysis: '#c4a0ff'
+} as const
+
 const colors: Partial<Record<Activity, string>> = {
-  read: '#58caff', write: '#ffac47', wait: '#ffe066', verify: '#65efcf', done: '#56efa2', error: '#ff647c'
+  read: HIVE_PULSE_COLORS.read, write: HIVE_PULSE_COLORS.write, wait: '#ffe066',
+  verify: '#65efcf', done: '#56efa2', error: '#ff647c'
 }
 
 export function activityColor(activity: Activity, fallback: string): string {
@@ -39,9 +49,9 @@ export function activityColor(activity: Activity, fallback: string): string {
 }
 
 export function pulseColor(dispatch: HoneycombPulseDispatch | undefined, fallback: string): string {
-  if (dispatch?.pulseKind === 'report') return '#62efb0'
-  if (dispatch?.pulseKind === 'decision') return '#ffc577'
-  if (dispatch?.pulseKind === 'analysis') return '#c4a0ff'
+  if (dispatch?.pulseKind === 'report') return HIVE_PULSE_COLORS.report
+  if (dispatch?.pulseKind === 'decision') return HIVE_PULSE_COLORS.decision
+  if (dispatch?.pulseKind === 'analysis') return HIVE_PULSE_COLORS.analysis
   return activityColor(activityFor('', true, dispatch), fallback)
 }
 

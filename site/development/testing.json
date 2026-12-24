@@ -2,6 +2,29 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows920-hive-rpm-replay-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Windows",
+      "version": "0.0.000920",
+      "model": "Qwen 4 35B",
+      "provider": "Rout.my",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 210862,
+        "cachedTokens": 78336,
+        "modelRequests": 9,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Живой промежуточный повтор Core 920/Hive 166/UI 498: локальное окно RPM=9 подтверждено отдельно от сигнала провайдера. Девять успешных ответов, ещё два запроса незавершены; две роли исследователя работают параллельно. Полный цикл не завершён; не сравнивать напрямую с длительным тестом. Последующее ожидание провайдера при 0/9 RPM также подтверждено интерфейсом; HTTP-код неизвестен.",
+        "en": "Interim live replay Core 920/Hive 166/UI 498: configured RPM=9 window confirmed separately from provider signal. Nine successful responses, two unfinished requests; two researcher roles are running in parallel. Full cycle remains incomplete; not directly comparable to the long run. Subsequent provider wait at 0/9 RPM was also confirmed in the UI; HTTP code unknown."
+      }
+    },
+    {
       "id": "windows-hive-longrun-2026-12-24",
       "date": "2026-12-24",
       "platform": "Windows",
@@ -1759,11 +1782,15 @@
         "en": "Distinguishing Hive wait reasons"
       },
       "note": {
-        "ru": "При 9 RPM наблюдались паузы локального бюджета и сигналы провайдера; HTTP 429 в терминальных событиях не подтверждён. Нужна понятная причина в интерфейсе и повторный тест.",
-        "en": "At 9 RPM, local budget pauses and provider signals were observed; terminal events do not confirm HTTP 429. Explicit UI reason and replay required."
+        "ru": "При 9 RPM в старых логах причина не различалась. Core 920/Hive 166/UI 498: подтверждены отдельные configured_rpm_window и provider_rate_limited; интерфейс показывает сигнал провайдера при 0/9 RPM. HTTP-код неизвестен. Длительный полный цикл ещё не завершён.",
+        "en": "At 9 RPM old logs conflated wait reasons. Core 920/Hive 166/UI 498: distinct configured_rpm_window and provider_rate_limited confirmed; UI shows provider signal at 0/9 RPM. HTTP code unknown. Full long-run cycle pending."
       },
       "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
       "history": [
+        {
+          "date": "2026-12-24",
+          "status": "partial"
+        },
         {
           "date": "2026-12-24",
           "status": "partial"

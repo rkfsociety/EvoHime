@@ -155,10 +155,10 @@ body { background: var(--wallpaper, none) center / cover; }
   background: var(--wash), var(--canvas);
 }
 .hive-stage--dashboard .hive-stage__departments {
-  background: radial-gradient(ellipse, color-mix(in srgb, var(--tint) 21%, #100e1d), #100e1d);
-  color-scheme: dark;
-  --fg: #faf6ff;
-  --fg-muted: #c7bbd3;
+  background: var(--hive-map-background);
+  color-scheme: inherit;
+  --fg: var(--hive-map-text);
+  --fg-muted: var(--hive-map-muted);
 }
 @media (max-width: 900px) {
   .shell .settings-modal { padding-left: 0; }

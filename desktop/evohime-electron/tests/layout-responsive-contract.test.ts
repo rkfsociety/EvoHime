@@ -129,6 +129,21 @@ describe('responsive shell layout contract', () => {
     expect(compactHiveBlock).not.toContain('height: 580px;')
   })
 
+  it('prioritizes the Hive map horizontally and keeps the full roster accessible on narrow windows', () => {
+    const overview = stylesheet.slice(stylesheet.indexOf('/* Hive overview: map-first workspace'),
+      stylesheet.indexOf('/* Project summary gives task outcomes'))
+    expect(overview).toContain('"agents work"')
+    expect(overview).toContain('"map work"')
+    expect(overview).toContain('grid-auto-flow: column;')
+    expect(overview).toContain('overflow-x: auto;')
+    expect(overview).toContain('"toolbar" "alerts" "notices" "agents" "map" "work" "provider"')
+    expect(overview).toContain('grid-template-rows: auto minmax(0, 1fr);')
+    const mapTheme = workspaceTheme.match(/\.hive-stage--dashboard \.hive-stage__departments \{([^}]*)\}/)?.[1]
+    expect(mapTheme).toContain('background: var(--hive-map-background);')
+    expect(mapTheme).toContain('--fg: var(--hive-map-text);')
+    expect(mapTheme).not.toContain('color-scheme: dark;')
+  })
+
   it('keeps hive activity cards at full content height when the list scrolls', () => {
     const list = stylesheet.match(/^\.hive-activity-list\s*\{([^}]*)\}/m)?.[1]
     expect(list).toContain('grid-auto-rows: max-content;')

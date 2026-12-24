@@ -22,6 +22,7 @@ import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
 import { HivePulseScene } from './components/hive'
+import { HIVE_PULSE_COLORS } from './components/hive/pulse-effects'
 import { catalogErrorMessage, safeCatalogErrorCode } from './catalog-error'
 import { canonicalTool } from './tool-names'
 import { failureReasonText } from './recovery-state'
@@ -4643,6 +4644,9 @@ export function HiveDashboard({
     && (selectedHoneycombCity?.modules.length ?? 0) === 0
     ? selectedProjectMap
     : null
+  const minuteLimit = budget.historyAvailable && budget.limits.rpm > 0
+    ? { used: budget.requestsLastMinute, cap: budget.limits.rpm }
+    : null
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
@@ -4669,14 +4673,16 @@ export function HiveDashboard({
             </label>
           ) : null}
           <div className="hive-toolbar__status">
-            <span className={`hive-toolbar__indicator${queenWorking ? ' is-working' : ''}`}
+            <span className={`hive-toolbar__indicator${workingAgentCount > 0 && !paused && !waitingApproval
+                ? ' is-working'
+                : paused || observationStatus === 'waiting_for_limits' ? ' is-waiting' : queenWorking ? ' is-working' : ''}`}
               data-testid={workingAgentCount > 0 ? 'hive-active-work-status' : undefined}>
               {workingAgentCount > 0 && !paused && !waitingApproval
                 ? `${translate('Агенты работают')} · ${workingAgentCount}`
                 : translate(observationLimitLabel ?? (paused ? 'Ожидает (лимиты)' : observationStatusLabel))}
             </span>
             {workingAgentCount > 0 && !paused && !waitingApproval && observationStatus ? (
-              <span className="hive-toolbar__indicator">{translate(observationStatusLabel)}</span>
+              <span className={`hive-toolbar__indicator${observationStatus === 'waiting_for_limits' ? ' is-waiting' : ''}`}>{translate(observationStatusLabel)}</span>
             ) : null}
             <span className="hive-toolbar__workers" title={translate('Воркеры')}>
               <span>{workerSummaryLabel}</span> {translate('слотов')}
@@ -4788,8 +4794,11 @@ export function HiveDashboard({
                       aria-pressed={selectedActivityAgentId === agent.id}
                       onClick={() => selectActivityAgent(selectedActivityAgentId === agent.id ? null : agent.id)}
                     >
+                      <span className={`hive-agent-button__avatar hive-activity-row__agent--${hiveAgentColorIndex(agentName)}`} aria-hidden="true">
+                        {hiveAgentMonogram(agentName)}
+                      </span>
                       <span className="hive-agent-button__label">
-                        <strong>{agentName}</strong>
+                        <strong title={agentName}>{agentName}</strong>
                         {dispatch ? <small className="hive-agent-dispatch">{dispatchLabel(dispatch)}</small> : null}
                         {dispatch?.filePath ? <small className="hive-agent-path" title={dispatch.filePath}>{dispatch.filePath}</small> : null}
                         {agent.currentAction && !(dispatch && ['read', 'write', 'task', 'report'].includes(agent.currentAction))
@@ -4812,6 +4821,20 @@ export function HiveDashboard({
           )}
         </section>
         <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
+          <header className="hive-map-heading">
+            <h3><UiIcon name="workflow" size={16} />{translate('Карта проекта')}</h3>
+            <ul className="hive-map-legend" aria-label={translate('Цвета пульсов')}>
+              {([
+                [HIVE_PULSE_COLORS.read, 'Чтение'],
+                [HIVE_PULSE_COLORS.write, 'Запись'],
+                [HIVE_PULSE_COLORS.report, 'Отчёт'],
+                [HIVE_PULSE_COLORS.analysis, 'Анализ'],
+                [HIVE_PULSE_COLORS.decision, 'Решение']
+              ] as const).map(([color, label]) => (
+                <li key={label}><i aria-hidden="true" style={{ backgroundColor: color }} />{translate(label)}</li>
+              ))}
+            </ul>
+          </header>
           <HivePulseScene
             key={selectedHiveProject?.projectId}
             status={observationStatus}
@@ -5116,9 +5139,18 @@ export function HiveDashboard({
           <span title={budget.model}>{budget.model ? `${translate('Текущая модель:')} ${budget.model}` : translate('Модель ещё не известна')}</span>
           <details className="hive-provider-bar__details">
             <summary>
-              {budget.limits.rpm > 0 && budget.historyAvailable
-                ? `${translate('Лимит:')} ${budget.requestsLastMinute} / ${budget.limits.rpm} ${translate('за минуту')}`
-                : translate('Лимиты')}
+              {minuteLimit ? (
+                <>
+                  <span>{`${translate('Лимит:')} ${minuteLimit.used} / ${minuteLimit.cap} ${translate('за минуту')}`}</span>
+                  <span
+                    className={`hive-provider-bar__meter${minuteLimit.used >= minuteLimit.cap ? ' is-full' : ''}`}
+                    aria-hidden="true"
+                    data-testid="hive-rpm-meter"
+                  >
+                    <i style={{ width: `${Math.min(100, 100 * minuteLimit.used / minuteLimit.cap)}%` }} />
+                  </span>
+                </>
+              ) : translate('Лимиты')}
             </summary>
             <section className="hive-dock__card hive-dock__card--budget" aria-label={translate('Провайдер и лимиты')}>
               <div className="hive-budget-card">

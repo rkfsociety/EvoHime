@@ -21,3 +21,13 @@
 Повтор после публикации требуется: подтвердить непрерывную работу, реальную проверку конкретного коммита, корректное ожидание и восстановление, отсутствие повторных публикаций. Логи и приватные данные проекта не публикуются.
 
 A post-release replay is required to verify continuous operation, actual validation of a specific commit, correct waiting and resumption, and no duplicate publication. Raw logs and private project data are not published.
+
+## Первый повтор / First replay — Core 920, Hive 166, UI 498
+
+- 22:05–22:08 UTC+02: фактические бинарники Core/Hive совпали с опубликованными контрольными суммами, UI 498 активен. В журнале подтверждён `configured_rpm_window` при RPM=9: только минутное окно заполнено, сигнала провайдера и исчерпания токенов/квоты аккаунта нет.
+- 22:05–22:08 UTC+02: running Core/Hive binaries match published checksums, UI 498 is active. The log confirms `configured_rpm_window` with RPM=9: only the minute window is full, without a provider signal or exhausted token/account quota.
+- После ручного повторного запуска два исследователя работают параллельно; на промежуточной отметке 9 успешных ответов, два запроса ещё не завершены. 210 862 токена API, из них cache-read 78 336. Это короткий промежуточный снимок, не итог задачи или оценка стоимости. Проверка полного цикла публикации ещё выполняется.
+- After manual restart two researchers run in parallel; the interim observation shows nine successful responses and two unfinished requests. API usage is 210,862 tokens, including 78,336 cache-read. This is an interim observation, not a terminal task result or cost estimate. Full publication-cycle verification is pending.
+
+- В 22:09:08 наблюдение переключилось на `provider_rate_limited`: RPM уже не исчерпан, активен отдельный сигнал модели; account/token=false. Снимок интерфейса подтвердил одновременное отображение работающих агентов, причины ожидания провайдера и 0/9 RPM. HTTP-код сигнала неизвестен. Исходная карта при ширине окна 1282 px имела масштаб 45%; широкая карта и компактная полоса агентов подготовлены отдельно.
+- At 22:09:08 observation switched to `provider_rate_limited`: RPM was no longer exhausted and a separate model signal was present; account/token=false. The UI showed active agents, the provider wait reason, and 0/9 RPM simultaneously. The exact HTTP code is unknown. The previous map displayed 45% zoom in a 1282 px window; a wider map and compact team ribbon were prepared separately.

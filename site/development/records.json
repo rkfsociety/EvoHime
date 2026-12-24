@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "hive-map-first-visual-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: карта и активные агенты",
+        "en": "Hive map and active agents"
+      },
+      "summary": {
+        "ru": "Карта занимает основной экран, агенты в горизонтальной полосе, справа журнал. Легенда использует реальные цвета пульсов, индикатор минутного окна показывает только известные данные. CI и визуальная проверка новой сборки ожидаются; предыдущая диагностика RPM подтверждена живым логом.",
+        "en": "Map-first layout, horizontally arranged active agents, right-hand activity. Legend shares actual pulse colors; request meter displays only known observations. CI and visual acceptance pending; prior RPM diagnosis verified in live logs."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "windows-hive-longrun-2026-12-24",
       "kind": "analysis",
       "status": "partial",

@@ -1339,13 +1339,17 @@ export function HivePulseScene({
       const journeys = journeysRef.current.journeys
       const travelling = travellingAgentsRef.current
       travelling.clear()
+      const travellingColors = new Map<string, string>()
+      const journeyColor = (journey: { dispatchId: string; role: string }): string =>
+        pulseColor(visual.dispatches.get(journey.dispatchId), agentColor(journey.role))
       for (const journey of journeys.values()) {
         if (journey.pulseKind !== 'file_access' || travelling.has(journey.agentId)) continue
         const pose = journeyPulsePose(journey)
-        if (pose) travelling.set(journey.agentId, pose)
+        if (pose) {
+          travelling.set(journey.agentId, pose)
+          travellingColors.set(journey.agentId, journeyColor(journey))
+        }
       }
-      const journeyColor = (journey: { dispatchId: string; role: string }): string =>
-        pulseColor(visual.dispatches.get(journey.dispatchId), agentColor(journey.role))
       for (const journey of journeys.values()) {
         ctx.globalAlpha = dim * alphaFor(journey.agentId)
         // Статичная линия соединения: весь путь направления «туда».
@@ -1617,7 +1621,8 @@ export function HivePulseScene({
         for (const agent of cityLayout.agents) {
           const point = travelling.get(agent.id)
           if (!point) continue
-          const color = agentColor(agent.role)
+          // The moving marker uses the actual dispatch's read/write color, like its trail.
+          const color = travellingColors.get(agent.id) ?? agentColor(agent.role)
           const radius = Math.max(8, Math.min(17, 6 / cam.zoom))
           ctx.globalAlpha = dim * alphaFor(agent.id)
           drawPulseDot(ctx, point.x, point.y, color, radius)
@@ -1860,8 +1865,8 @@ export function HivePulseScene({
             <button type="button" onClick={() => applyZoom(cameraRef.current.zoom * 1.25)} aria-label={translate('Увеличить масштаб')}>+</button>
           </>
         ) : null}
-        <button type="button" onClick={() => fitCamera(true)} aria-label="Вписать карту">
-          Вписать
+        <button type="button" onClick={() => fitCamera(true)} aria-label={translate('Вписать карту')}>
+          {translate('Вписать')}
         </button>
         <button type="button" aria-pressed={expanded || overlay} onClick={() => void toggleView()}>
           {translate(expanded || overlay ? 'Свернуть карту' : 'На весь экран')}
@@ -1873,32 +1878,32 @@ export function HivePulseScene({
         <div className="hive-city-scene__status-badges" aria-live="polite">
           {mapAvailability === 'loading' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading">
-              Сканирование карты проекта…
+              {translate('Сканирование карты проекта…')}
             </span>
           ) : null}
           {mapAvailability === 'unavailable' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-map-unavailable">
-              {mapUnavailableText(mapUnavailableReason)}
+              {translate(mapUnavailableText(mapUnavailableReason))}
             </span>
           ) : null}
           {mapAvailability === 'project-not-found' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-project-map-missing">
-              Город выбранного проекта не найден
+              {translate('Город выбранного проекта не найден')}
             </span>
           ) : null}
           {hasAvailableWorld && world.paused ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--paused" data-testid="hive-pulse-paused">
-              Пульсы остановлены
+              {translate('Пульсы остановлены')}
             </span>
           ) : null}
           {!overview && visibleActiveAgentCount > 0 ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--active" data-testid="hive-active-work-status">
-              Агенты выполняют задачи · {visibleActiveAgentCount}
+              {translate('Агенты выполняют задачи')} · {visibleActiveAgentCount}
             </span>
           ) : null}
           {normalizedStatus === 'waiting_for_limits' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--observation" data-testid="hive-observation-waiting-status">
-              Фоновое наблюдение ждёт лимита
+              {translate('Фоновое наблюдение ждёт лимита')}
             </span>
           ) : null}
         </div>

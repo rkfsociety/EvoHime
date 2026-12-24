@@ -536,12 +536,18 @@ describe('hive dashboard', () => {
     // секции и сцены проверяет контракт отображения, а данные департаментов
     // участвуют в расчёте узлов и подписей карты.
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
+    const map = within(screen.getByRole('region', { name: 'Департаменты улья' }))
+    expect(map.getByRole('heading', { name: 'Карта проекта' })).toBeTruthy()
+    const legend = within(map.getByRole('list', { name: 'Цвета пульсов' }))
+    expect(legend.getAllByRole('listitem').map((item) => item.textContent))
+      .toEqual(['Чтение', 'Запись', 'Отчёт', 'Анализ', 'Решение'])
     expect(screen.getByText('2 / 16')).toBeTruthy()
     const agents = screen.getByRole('region', { name: 'Активные агенты' })
     expect(within(agents).getAllByRole('button')).toHaveLength(2)
     expect(within(agents).getAllByRole('listitem').map((row) => row.querySelector('strong')?.textContent))
       .toEqual(['Разработчик IPC · 1', 'Исследователь отчётов · 2'])
     expect(agents.querySelectorAll('.hive-agent__eq')).toHaveLength(2)
+    expect(agents.querySelectorAll('.hive-agent-button__avatar')).toHaveLength(2)
     expect(agents.textContent).not.toContain('Прогресс:')
     await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
     const summary = screen.getByRole('region', { name: 'Сводка работы Улья' })
@@ -1285,6 +1291,7 @@ describe('hive dashboard', () => {
     const agents = within(screen.getByRole('region', { name: 'Активные агенты' }))
     expect(await agents.findByRole('button', { name: /legacy-worker/ })).toBeTruthy()
     expect(screen.getByText('Модель ещё не известна')).toBeTruthy()
+    expect(screen.queryByTestId('hive-rpm-meter')).toBeNull()
     await userEvent.click(screen.getByText('Лимиты', { selector: 'summary' }))
     expect(screen.getByText('лимиты запросов не настроены')).toBeTruthy()
     expect(screen.getByText('история отправок недоступна')).toBeTruthy()
@@ -1315,6 +1322,20 @@ describe('hive dashboard', () => {
     expect(screen.getByText('Rout (Free)')).toBeTruthy()
     expect(screen.getByText(/Текущая модель: openai\/gpt-6-luna@std/)).toBeTruthy()
     expect(screen.getByText(/Лимит запросов провайдера:.*2 \/ 28 за минуту/)).toBeTruthy()
+    const meter = screen.getByTestId('hive-rpm-meter')
+    expect(meter.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.getByText('Лимит: 2 / 28 за минуту')).toBeTruthy()
+    expect(meter.classList.contains('is-full')).toBe(false)
+  })
+
+  it('показывает переполнение минутного окна без выдуманного остатка', () => {
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({
+      budget: { provider: 'rout', model: 'qwen/qwen4-35b', history_available: true, requests_last_minute: 11, minute_cap: 9 }
+    }))]} />)
+    const meter = screen.getByTestId('hive-rpm-meter')
+    expect(meter.querySelector('i')?.style.width).toBe('100%')
+    expect(screen.getByText('Лимит: 11 / 9 за минуту')).toBeTruthy()
+    expect(meter.classList.contains('is-full')).toBe(true)
   })
 
   it('игнорирует снимок с неизвестной версией схемы', async () => {
