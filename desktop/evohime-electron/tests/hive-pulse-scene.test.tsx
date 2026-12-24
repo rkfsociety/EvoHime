@@ -759,3 +759,22 @@ describe('overview traffic presentation', () => {
     expect(pulsePathPresentation(false, false, false, 16)).toBe('full')
   })
 })
+
+describe('radial overview labels', () => {
+  it('prefers the direction away from the city center', () => {
+    const anchor = { x: 200, y: 180, radius: 15 }
+    const size = { width: 100, height: 24 }
+    const viewport = { x: 0, y: 0, width: 500, height: 400 }
+    expect(placePulseLabel(anchor, size, viewport, [], { x: 1, y: 0 }))
+      .toEqual({ x: 220, y: 168, ...size })
+    expect(placePulseLabel(anchor, size, viewport, [], { x: -1, y: 0 }))
+      .toEqual({ x: 80, y: 168, ...size })
+    const occupied = [{ x: 220, y: 168, ...size }]
+    const fallback = placePulseLabel(anchor, size, viewport, occupied, { x: 1, y: 0 })!
+    expect(fallback).not.toEqual(occupied[0])
+    expect(fallback.x + fallback.width <= occupied[0]!.x ||
+      fallback.x >= occupied[0]!.x + occupied[0]!.width ||
+      fallback.y + fallback.height <= occupied[0]!.y ||
+      fallback.y >= occupied[0]!.y + occupied[0]!.height).toBe(true)
+  })
+})

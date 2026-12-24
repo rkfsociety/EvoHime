@@ -942,15 +942,19 @@ function drawOverviewLabels(
   const agents = cities.flatMap((city) => city.agents.map((agent) => {
     const isSelected = selected?.kind === 'agent' && selected.id === agent.id
     const isHovered = hovered?.kind === 'agent' && hovered.id === agent.id
-    const radius = agent.busy ? Math.max(10, 20 * camera.zoom) : (isSelected ? 20 : 15) * camera.zoom
-    return { agent, ...point(agent.x, agent.y), radius, priority: isSelected ? 3 : isHovered ? 2 : agent.busy ? 1 : 0 }
+    // Stable label clearance is independent of pulse animation and busy state.
+    const radius = Math.max(12, 21 * camera.zoom)
+    return { agent, ...point(agent.x, agent.y), radius,
+      outward: { x: agent.x - city.centerX, y: agent.y - city.centerY },
+      priority: isSelected ? 2 : isHovered ? 1 : 0 }
   })).filter(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height)
   for (const agent of agents) reserveNode(agent.x, agent.y, agent.radius)
   const moduleAnchors: Array<{
     readonly x: number; readonly y: number; readonly radius: number; readonly id: string;
     readonly label: string; readonly fileCount: number; readonly moduleCount: number;
     readonly accentHue: number; readonly active: boolean;
-    readonly accessAgentIds: readonly string[]; readonly priority: number
+    readonly accessAgentIds: readonly string[]; readonly priority: number;
+    readonly outward: { x: number; y: number }
   }> = []
 
   for (const city of cities) {
@@ -968,7 +972,8 @@ function drawOverviewLabels(
       reserveNode(center.x, center.y, radius)
       moduleAnchors.push({ ...center, radius, id: cluster.id, label: cluster.label, fileCount: cluster.fileCount, moduleCount: cluster.modules.length,
         accentHue: cluster.accentHue, active: cluster.accessAgentIds.length > 0, accessAgentIds: cluster.accessAgentIds,
-        priority: selected?.kind === 'cluster' && selected.id === cluster.id ? 3 : hovered?.kind === 'cluster' && hovered.id === cluster.id ? 2 : cluster.accessAgentIds.length > 0 ? 1 : 0 })
+        outward: { x: pose.x - city.centerX, y: pose.y - city.centerY },
+        priority: selected?.kind === 'cluster' && selected.id === cluster.id ? 2 : hovered?.kind === 'cluster' && hovered.id === cluster.id ? 1 : 0 })
     }
   }
 
@@ -983,7 +988,7 @@ function drawOverviewLabels(
       const lines = wrapPulseLabel(anchor.agent.name, width, measure)
       if (lines.length === 0) return []
       const size = { width: Math.max(...lines.map(measure)) + 16, height: lines.length * lineHeight + 6 }
-      const box = placePulseLabel(anchor, size, viewport, occupied)
+      const box = placePulseLabel(anchor, size, viewport, occupied, anchor.outward)
       if (box) {
         occupied.push(box)
         return [{ anchor, box, lines, color: agentColor(anchor.agent.role) }]
@@ -1004,7 +1009,7 @@ function drawOverviewLabels(
       return ctx.measureText(text).width
     }
     const placement = placePulseModuleLabel(anchor, anchor.label,
-      camera.zoom > 0.32 ? `${anchor.moduleCount} ${translate('мод.')} · ${anchor.fileCount} ${translate('файлов')}` : '', viewport, occupied, measureName, measureDetail)
+      camera.zoom > 0.32 ? `${anchor.moduleCount} ${translate('мод.')} · ${anchor.fileCount} ${translate('файлов')}` : '', viewport, occupied, measureName, measureDetail, anchor.outward)
     if (!placement) return []
     occupied.push(placement.box)
     return [{ anchor, ...placement }]
@@ -1056,7 +1061,7 @@ function drawOverviewLabels(
     ctx.fillStyle = palette.label
     ctx.fill()
     ctx.lineWidth = 1
-    ctx.strokeStyle = `${color}88`
+    ctx.strokeStyle = `${color}${anchor.priority > 0 ? 'c0' : '48'}`
     ctx.stroke()
     ctx.fillStyle = palette.text
     lines.forEach((line, index) => {

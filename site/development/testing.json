@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-radial-labels-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0505",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Стенд: 16 агентов и 240 модулей; радиальные подписи, стабильный размер резервируемого места. CI ожидается.",
+        "en": "Studio: 16 agents and 240 modules; radial labels, stable reserved clearance. CI pending."
+      }
+    },
+    {
       "id": "windows-hive-shared-transit-2026-12-25",
       "date": "2026-12-25",
       "platform": "Windows",
@@ -15,8 +33,8 @@
       "metrics": {},
       "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
       "note": {
-        "ru": "Стенд: 16 синтетических агентов, общая магистраль и фокус на выбранном агенте; 240 модулей помещаются при автоматическом масштабе 37%. CI ожидается.",
-        "en": "Studio: 16 synthetic agents, shared transit and selected-agent focus; 240 modules fit at 37% automatic zoom. CI pending."
+        "ru": "Стенд: 16 агентов, общая магистраль и фокус; 240 модулей при 37%. CI: ошибка импорта нового теста, ZIP не опубликован.",
+        "en": "Studio: 16 agents, shared transit and focus; 240 modules at 37%. CI: missing new test import, ZIP unpublished."
       }
     },
     {

@@ -38,7 +38,8 @@ export function placePulseLabel(
   anchor: { readonly x: number; readonly y: number; readonly radius: number },
   size: { readonly width: number; readonly height: number },
   viewport: LabelBox,
-  occupied: readonly LabelBox[]
+  occupied: readonly LabelBox[],
+  outward?: { readonly x: number; readonly y: number }
 ): LabelBox | null {
   const gap = 5
   const { width, height } = size
@@ -48,8 +49,8 @@ export function placePulseLabel(
   const clampX = (x: number): number => Math.max(viewport.x, Math.min(maxX, x))
   const clampY = (y: number): number => Math.max(viewport.y, Math.min(maxY, y))
   const put = (x: number, y: number): LabelBox => ({ x: clampX(x), y: clampY(y), width, height })
-  const preferredX = anchor.x - width / 2
-  const preferredY = anchor.y - anchor.radius - gap - height
+  let preferredX = anchor.x - width / 2
+  let preferredY = anchor.y - anchor.radius - gap - height
   const centerY = anchor.y - height / 2
   const candidates = [
     put(preferredX, preferredY),
@@ -57,6 +58,20 @@ export function placePulseLabel(
     put(anchor.x + anchor.radius + gap, centerY),
     put(anchor.x - anchor.radius - gap - width, centerY)
   ]
+  const outwardLength = outward ? Math.hypot(outward.x, outward.y) : 0
+  if (outward && outwardLength > 1e-6) {
+    const dx = outward.x / outwardLength, dy = outward.y / outwardLength
+    const extent = Math.abs(dx) * width / 2 + Math.abs(dy) * height / 2
+    const distance = anchor.radius + gap + extent
+    preferredX = anchor.x + dx * distance - width / 2
+    preferredY = anchor.y + dy * distance - height / 2
+    candidates.sort((a, b) => {
+      const score = (box: LabelBox): number =>
+        (box.x + width / 2 - anchor.x) * dx + (box.y + height / 2 - anchor.y) * dy
+      return score(b) - score(a)
+    })
+    candidates.unshift(put(preferredX, preferredY))
+  }
   const overlapsX = (x: number, box: LabelBox): boolean =>
     x < box.x + box.width + gap && x + width + gap > box.x
   const fits = (x: number, y: number): boolean => !occupied.some((box) =>
@@ -115,7 +130,8 @@ export function placePulseModuleLabel(
   viewport: LabelBox,
   occupied: readonly LabelBox[],
   measureName: (text: string) => number,
-  measureDetail: (text: string) => number
+  measureDetail: (text: string) => number,
+  outward?: { readonly x: number; readonly y: number }
 ): PulseModuleLabelPlacement | null {
   const maxWidth = Math.min(224, viewport.width - 16)
   if (maxWidth < 32) return null
@@ -129,7 +145,7 @@ export function placePulseModuleLabel(
       width: Math.max(detailWidth, ...lines.map(measureName)) + 12,
       height: lines.length * 14 + (detail ? 12 : 0) + 6
     }
-    const box = placePulseLabel(anchor, size, viewport, occupied)
+    const box = placePulseLabel(anchor, size, viewport, occupied, outward)
     if (box) return { box, lines, detail }
   }
   return null

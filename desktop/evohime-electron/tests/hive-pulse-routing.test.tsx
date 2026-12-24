@@ -11,7 +11,7 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { chooseOrbitAlignment, clusterAccessPath, journeyTrail } from '../src/renderer/src/components/hive/pulse-journeys'
+import { chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail } from '../src/renderer/src/components/hive/pulse-journeys'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
