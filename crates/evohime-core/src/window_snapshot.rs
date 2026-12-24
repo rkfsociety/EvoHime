@@ -1097,6 +1097,8 @@ mod tests {
         wrong = type_input.clone();
         wrong["filename"] = json!("another.txt");
         assert!(!prep.document_operation_allowed(prompt, &wrong));
+        wrong["filename"] = json!("report-1");
+        assert!(!prep.document_operation_allowed(prompt, &wrong));
         let path = "C:\\Users\\Test\\Desktop\\report-1.txt";
         let dispatched = json!({"operation":"type_document","status":"dispatched","verified":false,"retry_allowed":false,"document_text_matches":true,"destination":path});
         assert_eq!(

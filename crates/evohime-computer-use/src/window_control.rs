@@ -91,6 +91,35 @@ fn document_matches(observed: &str, expected: &str) -> bool {
     observed == expected || observed.strip_suffix('\n') == Some(expected)
 }
 
+// Keep Unicode scalars intact. Never dispatch another chunk if the exact
+// prefix could not be read back. A mismatch or missing observation is not
+// permission to retry the already dispatched portion.
+#[cfg(any(windows, test))]
+fn dispatch_document_chunks<E>(
+    text: &str,
+    mut dispatch: impl FnMut(&str) -> Result<(), E>,
+    mut compare: impl FnMut(&str) -> Result<&'static str, E>,
+) -> Result<(&'static str, usize), E> {
+    const CHUNK_SCALARS: usize = 16;
+    let ends = text
+        .char_indices()
+        .enumerate()
+        .filter_map(|(index, (offset, _))| {
+            (index > 0 && index.is_multiple_of(CHUNK_SCALARS)).then_some(offset)
+        })
+        .chain(std::iter::once(text.len()));
+    let mut start = 0;
+    for end in ends {
+        dispatch(&text[start..end])?;
+        let status = compare(&text[..end])?;
+        if status != "matched" {
+            return Ok((status, text[..end].chars().count()));
+        }
+        start = end;
+    }
+    Ok(("matched", text.chars().count()))
+}
+
 fn verify(payload: &Value, session: &str, secret: &str, now: u64) -> Result<Value, Error> {
     let body = payload["body"]
         .as_str()
@@ -332,8 +361,20 @@ mod native {
         }
     }
 
-    fn send_checked_text(hwnd: HWND, initial: HWND, text: &str) -> Result<(), Error> {
+    fn text_action_deadline() -> std::time::Instant {
+        std::time::Instant::now() + std::time::Duration::from_secs(10)
+    }
+
+    fn send_checked_text(
+        hwnd: HWND,
+        initial: HWND,
+        text: &str,
+        deadline: std::time::Instant,
+    ) -> Result<(), Error> {
         for ch in text.chars() {
+            if std::time::Instant::now() >= deadline {
+                return Err(unknown());
+            }
             guard(hwnd).map_err(|_| unknown())?;
             if focus(hwnd).map_err(|_| unknown())? != initial {
                 return Err(unknown());
@@ -357,8 +398,54 @@ mod native {
                     .collect::<Vec<_>>();
                 send(&events)?;
             }
+            // SendInput success only queues keys. Give the UI message loop
+            // time to consume each Unicode packet before queuing the next.
+            // Focus/foreground and the Escape/modifier checks still run
+            // before every scalar. No clipboard or repeated input.
+            std::thread::sleep(std::time::Duration::from_millis(if ch == '\n' {
+                60
+            } else {
+                30
+            }));
         }
         Ok(())
+    }
+
+    fn settle_readback(
+        hwnd: HWND,
+        initial: HWND,
+        deadline: std::time::Instant,
+        mut read: impl FnMut() -> Result<String, Error>,
+        matches: impl Fn(&str) -> bool,
+    ) -> Result<&'static str, Error> {
+        let mut observed = false;
+        // A slow application can report its previous value immediately after
+        // a queued key. Read only; never retry the input itself.
+        for _ in 0..3 {
+            if std::time::Instant::now() >= deadline {
+                return Ok("deadline");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            guard(hwnd).map_err(|_| unknown())?;
+            if focus(hwnd).map_err(|_| unknown())? != initial {
+                return Err(unknown());
+            }
+            let value = read();
+            guard(hwnd).map_err(|_| unknown())?;
+            if focus(hwnd).map_err(|_| unknown())? != initial {
+                return Err(unknown());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Ok("deadline");
+            }
+            if let Ok(value) = value {
+                observed = true;
+                if matches(&value) {
+                    return Ok("matched");
+                }
+            }
+        }
+        Ok(if observed { "mismatch" } else { "unavailable" })
     }
 
     fn focus(hwnd: HWND) -> Result<HWND, Error> {
@@ -572,20 +659,22 @@ mod native {
                         if focus(hwnd)? != initial {
                             return Err(changed());
                         }
-                        send_checked_text(hwnd, initial, text)?;
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        guard(hwnd).map_err(|_| unknown())?;
-                        if focus(hwnd).map_err(|_| unknown())? != initial {
-                            return Err(unknown());
-                        }
-                        let matched = crate::windows_uia::read_focused_save_edit(target)
-                            .is_ok_and(|value| Some(value.as_str()) == path.to_str());
+                        let deadline = text_action_deadline();
+                        send_checked_text(hwnd, initial, text, deadline)?;
+                        let readback = settle_readback(
+                            hwnd,
+                            initial,
+                            deadline,
+                            || crate::windows_uia::read_focused_save_edit(target),
+                            |value| Some(value) == path.to_str(),
+                        )?;
                         return Ok(serde_json::json!({
                             "operation":op,"status":"dispatched","verified":false,
-                            "retry_allowed":false,"save_path_matches":matched
+                            "retry_allowed":false,"save_path_matches":readback == "matched",
+                            "save_path_readback_status":readback
                         }));
                     }
-                    send_checked_text(hwnd, initial, text)?;
+                    send_checked_text(hwnd, initial, text, text_action_deadline())?;
                 }
                 "type_document" => {
                     let text = document_text(input)?;
@@ -600,19 +689,30 @@ mod native {
                     if focus(hwnd)? != initial {
                         return Err(changed());
                     }
-                    send_checked_text(hwnd, initial, &text)?;
-                    // A dispatch is never a successful file mutation. Read
-                    // back via the focused UIA Document; never return its text.
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    guard(hwnd).map_err(|_| unknown())?;
-                    if focus(hwnd).map_err(|_| unknown())? != initial {
-                        return Err(unknown());
-                    }
-                    let matched = crate::windows_uia::read_focused_document(target)
-                        .is_ok_and(|observed| document_matches(&observed, &text));
+                    // Verify each bounded prefix inside this one signed
+                    // operation. A bad prefix stops further typing; neither
+                    // the observed text nor its digest leaves the service.
+                    let deadline = text_action_deadline();
+                    let (readback, dispatched) = dispatch_document_chunks(
+                        &text,
+                        |chunk| send_checked_text(hwnd, initial, chunk, deadline),
+                        |prefix| {
+                            settle_readback(
+                                hwnd,
+                                initial,
+                                deadline,
+                                || crate::windows_uia::read_focused_document(target),
+                                |observed| document_matches(observed, prefix),
+                            )
+                        },
+                    )?;
                     return Ok(serde_json::json!({
                         "operation":op,"status":"dispatched","verified":false,
-                        "retry_allowed":false,"document_text_matches":matched,"destination":path
+                        "retry_allowed":false,"document_text_matches":readback == "matched",
+                        "document_readback_status":readback,
+                        "input_scalars_dispatched":dispatched,
+                        "document_input_complete":dispatched == text.chars().count(),
+                        "destination":path
                     }));
                 }
                 "save_as_document" => {
@@ -740,6 +840,58 @@ mod tests {
         ] {
             assert!(document_filename(&json!({"filename":name})).is_err());
         }
+    }
+
+    #[test]
+    fn document_chunks_stop_at_unconfirmed_prefix_and_preserve_unicode() {
+        let text = "123456789012345👍\nПривет 1234567890123456789";
+        let sent = std::cell::RefCell::new(String::new());
+        let observed = std::cell::Cell::new(0);
+        let result = dispatch_document_chunks(
+            text,
+            |chunk| {
+                sent.borrow_mut().push_str(chunk);
+                Ok::<_, ()>(())
+            },
+            |prefix| {
+                assert_eq!(&*sent.borrow(), prefix);
+                observed.set(observed.get() + 1);
+                Ok(if observed.get() == 1 {
+                    "mismatch"
+                } else {
+                    "matched"
+                })
+            },
+        );
+        assert_eq!(result, Ok(("mismatch", 16)));
+        assert_eq!(sent.into_inner(), "123456789012345👍");
+        assert_eq!(observed.get(), 1);
+
+        let sent = std::cell::RefCell::new(String::new());
+        let result = dispatch_document_chunks(
+            text,
+            |chunk| {
+                sent.borrow_mut().push_str(chunk);
+                Ok::<_, ()>(())
+            },
+            |prefix| {
+                assert_eq!(&*sent.borrow(), prefix);
+                Ok("matched")
+            },
+        );
+        assert_eq!(result, Ok(("matched", text.chars().count())));
+        assert_eq!(sent.into_inner(), text);
+        let sent = std::cell::Cell::new(0usize);
+        let result = dispatch_document_chunks(
+            text,
+            |chunk| {
+                sent.set(sent.get() + chunk.chars().count());
+                Ok::<_, ()>(())
+            },
+            |_| Ok("unavailable"),
+        );
+        assert_eq!(result, Ok(("unavailable", 16)));
+        assert_eq!(sent.get(), 16);
     }
 
     #[test]

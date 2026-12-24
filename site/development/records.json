@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "windows913-desktop-input-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Windows: корректность ввода текста",
+        "en": "Windows: accurate text input"
+      },
+      "summary": {
+        "ru": "Core 913: 314413 токенов, 13 запросов; подготовка окна успешна, скриншот подтвердил искажённый ввод. Core 914/Computer Use 0.0.15 добавляют паузы, сверку каждого фрагмента и точную ошибку имени. Файл не создан, CI и живой повтор необходимы.",
+        "en": "Core 913: 314413 tokens, 13 requests; window preparation passed, screenshot confirmed corrupted input. Core 914/Computer Use 0.0.15 pace input, check each prefix and clarify filename errors. No file; CI and live replay required."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-desktop-913-2026-12-24.md"
+    },
+    {
       "id": "windows912-desktop-baseline-2026-12-24",
       "kind": "analysis",
       "status": "partial",
