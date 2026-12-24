@@ -68,7 +68,7 @@ cancellation races, модельные шаги и интеграция с exist
 
 ## Реализованный срез: сохранение redacted proof material
 
-Core 904 (исходники, CI ожидается): один nullable столбец существующего
+Core 904 (не опубликован, CI выявил регрессию миграции; исправление в Core 905): один nullable столбец существующего
 benchmark turn journal хранит версионный envelope типизированного
 наблюдения, узла и redacted ExecutionTrace 184. Новый commit атомарно
 сохраняет proof вместе с digest перехода и трейса; точный повтор
@@ -92,6 +92,28 @@ tamper/legacy, path/oversize, atomic exact replay, additive migration
 и backup restore. Это durable storage + binding; authoritative
 model/capture owner, scoped synthetic approval, budgets, cancellation
 и независимая оценка/интеграция matrix остаются открытыми.
+
+## Регрессия установки схемы и исправление
+
+[Core 904 CI](https://github.com/rkfsociety/EvoHime/actions/runs/51497438245)
+и [Android 191 CI](https://github.com/rkfsociety/EvoHime/actions/runs/51497219741)
+выявили ошибку SQLite `cannot start a transaction within a transaction`.
+Legacy migration v042 вызывает существующий benchmark_store installer
+внутри общей migration transaction; новый аддитивный installer ошибочно
+открывал ещё одну immediate transaction. Подтверждено по логам:
+129 тестов local-storage, 253 Core unit tests и 9 Android native tests
+не прошли; основной повторяющийся сбой — открытие БД. Core 904 и APK 191
+не опубликованы; manifest 1187 сохранил предыдущий Core 903.
+
+Core 905 / Android 192 (исходники; CI ожидается) сохраняют границу
+владельца транзакции: при активной внешней транзакции выполняется только
+DDL, без собственного BEGIN/COMMIT; вне неё missing schema создаётся
+атомарно под immediate transaction, готовая по-прежнему проверяется чтением.
+Три регрессии: фактический путь v042 commit и rollback
+(включая schema user_version), добавление столбца внутри внешней
+транзакции с rollback и повторной установкой без потери старых строк.
+Не изменены данные пользователя, проверки целостности, версия схемы
+или условия доказательного восстановления сценариев.
 
 ## Recovery и rollback
 

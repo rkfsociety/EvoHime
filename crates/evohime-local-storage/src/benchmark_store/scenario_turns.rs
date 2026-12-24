@@ -132,8 +132,19 @@ pub(super) fn install_schema(connection: &Connection) -> Result<(), StorageError
     if evidence_column_ready(connection)? {
         return Ok(());
     }
+    // Historical migrations already own a transaction. Preserve that boundary:
+    // do not begin or commit a nested transaction on the same connection.
+    if !connection.is_autocommit() {
+        return install_missing_schema(connection);
+    }
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    transaction.execute_batch(
+    install_missing_schema(&transaction)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn install_missing_schema(connection: &Connection) -> Result<(), StorageError> {
+    connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS benchmark_scenario_turns (
             run_id TEXT NOT NULL REFERENCES benchmark_runs(run_id) ON DELETE CASCADE,
             attempt_id TEXT NOT NULL,
@@ -153,14 +164,13 @@ pub(super) fn install_schema(connection: &Connection) -> Result<(), StorageError
          );",
     )?;
     // Recheck under the writer lock: another startup may have installed it.
-    if !evidence_column_ready(&transaction)? {
-        transaction.execute_batch(
+    if !evidence_column_ready(connection)? {
+        connection.execute_batch(
             "ALTER TABLE benchmark_scenario_turns ADD COLUMN evidence_json TEXT
              CHECK(evidence_json IS NULL OR
                 (transition_hash IS NOT NULL AND length(CAST(evidence_json AS BLOB)) <= 65536));",
         )?;
     }
-    transaction.commit()?;
     Ok(())
 }
 
@@ -532,5 +542,76 @@ mod tests {
             ScenarioTurnCommit::Rejected
         );
         assert!(begin_scenario_turn(&connection, key(2, C)).unwrap());
+    }
+    #[test]
+    fn caller_owned_migration_transaction_can_install_new_schema_and_commit() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.pragma_update(None, "user_version", 41).unwrap();
+        let migration = connection.unchecked_transaction().unwrap();
+        crate::migrations::v042::apply(&migration, 41).unwrap();
+        assert!(!migration.is_autocommit());
+        assert!(save_run(&migration, "run", "suite", "v1", "{}", "running", 1).unwrap());
+        migration.commit().unwrap();
+        let version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 42);
+        assert!(evidence_column_ready(&connection).unwrap());
+        assert!(begin_scenario_turn(&connection, key(1, B)).unwrap());
+    }
+
+    #[test]
+    fn schema_install_respects_caller_rollback_instead_of_committing_it() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.pragma_update(None, "user_version", 41).unwrap();
+        {
+            let migration = connection.unchecked_transaction().unwrap();
+            crate::migrations::v042::apply(&migration, 41).unwrap();
+            assert!(evidence_column_ready(&migration).unwrap());
+            assert!(!migration.is_autocommit());
+            migration.rollback().unwrap();
+        }
+        let version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 41);
+        assert!(!evidence_column_ready(&connection).unwrap());
+        setup(&connection);
+        assert!(begin_scenario_turn(&connection, key(1, B)).unwrap());
+    }
+
+    #[test]
+    fn additive_column_in_caller_transaction_rolls_back_without_losing_old_rows() {
+        let connection = Connection::open_in_memory().unwrap();
+        setup(&connection);
+        connection
+            .execute_batch(
+                "DROP TABLE benchmark_scenario_turns;
+            CREATE TABLE benchmark_scenario_turns(
+              run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, position INTEGER NOT NULL,
+              snapshot_hash TEXT NOT NULL, turn_hash TEXT NOT NULL, input_hash TEXT NOT NULL,
+              transition_hash TEXT, trace_hash TEXT, next_turn_hash TEXT,
+              PRIMARY KEY(run_id,attempt_id,position));",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO benchmark_scenario_turns VALUES ('run','attempt',1,?1,?2,?3,?4,?3,?3)",
+                params![A, B, C, D],
+            )
+            .unwrap();
+        {
+            let migration = connection.unchecked_transaction().unwrap();
+            install_schema(&migration).unwrap();
+            assert!(evidence_column_ready(&migration).unwrap());
+            migration.rollback().unwrap();
+        }
+        assert!(!evidence_column_ready(&connection).unwrap());
+        install_schema(&connection).unwrap();
+        let row = latest_scenario_turn(&connection, "run", "attempt", A)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.transition_hash.as_deref(), Some(D));
+        assert!(row.evidence_json.is_none());
     }
 }
