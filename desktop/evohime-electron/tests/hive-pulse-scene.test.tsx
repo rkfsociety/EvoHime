@@ -172,7 +172,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
       for (const agent of primary.agents) {
         expect(Math.hypot(district.x - agent.x, district.y - agent.y)).toBeGreaterThan(district.radius + 20)
       }
-      if (district.modules.length === 1) expect(half).toBe(32)
+      if (district.modules.length === 1) expect(half).toBe(49)
       district.modules.forEach((_, moduleIndex) => {
         const offset = clusterModuleOffset(district, moduleIndex)
         expect(Math.max(Math.abs(offset.x), Math.abs(offset.y)) + PULSE_MODULE_RADIUS).toBeLessThan(half)

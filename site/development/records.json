@@ -10,8 +10,8 @@
         "en": "Hive map and active agents"
       },
       "summary": {
-        "ru": "UI 499 опубликован. На стенде новая карта: золотое ядро, стабильная орбита агентов, цветные соты модулей и отдельные импульсы. Проверены 16 агентов, 240 модулей, узкие окна; CI новой версии и живой повтор ожидаются.",
-        "en": "UI 499 was published. Source studio redesign: gold core, stable agent orbit, colored module honeycombs and separate pulses. Reviewed 16 agents, 240 modules and narrow windows; new-version CI and live replay pending."
+        "ru": "UI 499 опубликован; UI 500 не опубликован из-за ошибки типизации. На стенде улучшены голографические платформы, кольцевые трассы и короткие скруглённые маршруты. 5/16 агентов проверены; при высокой плотности возможен выход пути за кадр. CI UI 501 и живой повтор ожидаются.",
+        "en": "UI 499 published; UI 500 was not released because of a typecheck error. Source studio improved holographic platforms, circular dependency lanes, and shorter rounded paths. Reviewed 5/16 agents; dense layouts may still send paths outside the viewport. UI 501 CI and live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

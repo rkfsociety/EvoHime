@@ -11,7 +11,7 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { journeyTrail } from '../src/renderer/src/components/hive/pulse-journeys'
+import { clusterAccessPath, journeyTrail } from '../src/renderer/src/components/hive/pulse-journeys'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
 function pointSegmentDistance(
@@ -330,4 +330,33 @@ it('след огибает поворот, пропускает нулевой 
     { x: 15, y: 0, opacity: 0 }
   ])
   expect(journeyTrail(journey, head, 0)).toEqual([{ ...head, opacity: 1 }])
+})
+
+
+describe('constellation routes', () => {
+  const world = buildHoneycombStudioWorld({ stage: 'pipeline', paused: false,
+    primaryProjectConfigured: true, projectCount: 1, agentCount: 1, remodelSeed: 0 })
+  const base = buildPulseLayout(world, false, true, true).primary
+  const agent = { ...base.agents[0]!, x: 120, y: 0, angle: 0 }
+
+  it('uses the shorter straight lane when no actual obstacle exists', () => {
+    const cluster = { ...base.clusters[0]!, x: 260, y: 40, angle: Math.atan2(40, 260),
+      orbitRadius: Math.hypot(260, 40), radius: 45, modules: [] }
+    const layout = { ...base, agents: [agent], clusters: [cluster] }
+    expect(clusterAccessPath(layout, agent, cluster)).toEqual([{ x: 120, y: 0 }, { x: 260, y: 40 }])
+  })
+
+  it('takes a lane around the queen instead of crossing the core', () => {
+    const cluster = { ...base.clusters[0]!, x: -260, y: 0, angle: Math.PI,
+      orbitRadius: 260, radius: 45, modules: [] }
+    const layout = { ...base, agents: [agent], clusters: [cluster] }
+    const route = clusterAccessPath(layout, agent, cluster)
+    expect(route.length).toBeGreaterThan(2)
+    expect(route[0]).toEqual({ x: 120, y: 0 })
+    expect(route.at(-1)).toEqual({ x: -260, y: 0 })
+    for (let i = 1; i < route.length; i += 1) {
+      expect(pointSegmentDistance({ x: base.centerX, y: base.centerY }, route[i - 1]!, route[i]!))
+        .toBeGreaterThanOrEqual(base.queenRadius * 1.35 + 6 - 1e-6)
+    }
+  })
 })

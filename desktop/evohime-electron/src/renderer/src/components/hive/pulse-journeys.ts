@@ -131,14 +131,15 @@ export function clusterAccessPath(
   targetModuleId: string | null = null,
   routed: readonly (readonly { x: number; y: number }[])[] = []
 ): { x: number; y: number }[] {
-  const candidates: { x: number; y: number }[][] = []
+  const candidates: { x: number; y: number }[][] = [
+    [pointOf(agent.x, agent.y), pointOf(target.x, target.y)]
+  ]
   if (layout.cityBlocks) {
-    // Prefer orthogonal street routes. The existing clearance/obstacle
-    // scorer still owns the choice and the fallback if a street is blocked.
+    // Prefer the shortest unobstructed line. Orthogonal lanes are alternatives,
+    // not a reason to take a detour when the direct path is clear.
     candidates.push([pointOf(agent.x, agent.y), pointOf(agent.x, target.y), pointOf(target.x, target.y)])
     candidates.push([pointOf(agent.x, agent.y), pointOf(target.x, agent.y), pointOf(target.x, target.y)])
   }
-  candidates.push([pointOf(agent.x, agent.y), pointOf(target.x, target.y)])
 
   const dx = target.x - cluster.x
   const dy = target.y - cluster.y
@@ -211,24 +212,72 @@ export function clusterAccessPath(
 
   let best = candidates[0]!
   let bestPenalty = accessPenalty(layout, agent, cluster, targetModuleId, best, routed)
-  for (
-    let index = 1;
-    index < candidates.length && !isClearAccessPenalty(bestPenalty);
-    index += 1
-  ) {
+  let bestLength = routeLength(best)
+  // A clear direct segment is the shortest possible route. If it is blocked,
+  // choose the shortest equally clear candidate rather than the first detour.
+  const directClear = isClearAccessPenalty(bestPenalty)
+  for (let index = 1; index < candidates.length && !directClear; index += 1) {
+    if (!layout.cityBlocks && isClearAccessPenalty(bestPenalty)) break
     const candidate = candidates[index]!
+    const length = routeLength(candidate)
+    if (layout.cityBlocks && isClearAccessPenalty(bestPenalty) && length >= bestLength) continue
     const penalty = accessPenalty(layout, agent, cluster, targetModuleId, candidate, routed)
-    if (compareAccessPenalty(penalty, bestPenalty) < 0) {
+    const comparison = compareAccessPenalty(penalty, bestPenalty)
+    if (comparison < 0 || (layout.cityBlocks && comparison === 0 && length < bestLength)) {
       bestPenalty = penalty
       best = candidate
+      bestLength = length
     }
   }
   if (!isClearAccessPenalty(bestPenalty) && targetModuleId) {
     const clearPath = findClearAccessPath(layout, agent, cluster, target, targetModuleId, routed)
-    if (clearPath) return clearPath
+    if (clearPath) return layout.cityBlocks
+      ? smoothAccessPath(layout, agent, cluster, targetModuleId, clearPath, routed) : clearPath
   }
   // Линия заканчивается на краю кружка модуля, а не в его центре.
-  return targetModuleId ? trimPathEnd(best, PULSE_MODULE_RADIUS + 3) : best
+  const path = targetModuleId ? trimPathEnd(best, PULSE_MODULE_RADIUS + 3) : best
+  return layout.cityBlocks ? smoothAccessPath(layout, agent, cluster, targetModuleId, path, routed) : path
+}
+
+/** Actual arc length, used only to choose between equally safe routes. */
+function routeLength(points: readonly { x: number; y: number }[]): number {
+  let total = 0
+  for (let index = 1; index < points.length; index += 1) {
+    total += Math.hypot(points[index]!.x - points[index - 1]!.x, points[index]!.y - points[index - 1]!.y)
+  }
+  return total
+}
+
+/** Round sharp corners in the very same polyline used for rendering and pulse
+ * timing. Keep the original route if rounding would decrease clearance. */
+function smoothAccessPath(
+  layout: PulseCityLayout,
+  agent: { id: string },
+  cluster: { id: string },
+  targetModuleId: string | null,
+  path: { x: number; y: number }[],
+  routed: readonly (readonly { x: number; y: number }[])[]
+): { x: number; y: number }[] {
+  if (path.length <= 2 || path.length > 10) return path
+  const rounded = [path[0]!]
+  for (let i = 1; i < path.length - 1; i += 1) {
+    const prev = path[i - 1]!
+    const corner = path[i]!
+    const next = path[i + 1]!
+    const before = Math.hypot(corner.x - prev.x, corner.y - prev.y)
+    const after = Math.hypot(next.x - corner.x, next.y - corner.y)
+    if (before < 1e-4 || after < 1e-4) continue
+    const cut = Math.min(20, before / 3, after / 3)
+    const entry = pointOf(corner.x + (prev.x - corner.x) * cut / before,
+      corner.y + (prev.y - corner.y) * cut / before)
+    const exit = pointOf(corner.x + (next.x - corner.x) * cut / after,
+      corner.y + (next.y - corner.y) * cut / after)
+    rounded.push(...sampleQuadraticBezier(entry, corner, exit, 5))
+  }
+  rounded.push(path[path.length - 1]!)
+  const before = accessPenalty(layout, agent, cluster, targetModuleId, path, routed)
+  const after = accessPenalty(layout, agent, cluster, targetModuleId, rounded, routed)
+  return compareAccessPenalty(after, before) <= 0 ? rounded : path
 }
 
 /**
@@ -314,6 +363,9 @@ function accessPenalty(
   for (let i = 1; i < points.length; i += 1) {
     const from = points[i - 1]!
     const to = points[i]!
+    if (layout.cityBlocks) {
+      queenRays += Math.max(0, layout.queenRadius * 1.35 + 6 - pointSegmentDistance(queen, from, to))
+    }
     for (const other of layout.agents) {
       if (other.id === agent.id) continue
       if (segmentsCross(from, to, queen, pointOf(other.x, other.y))) queenRays += 1
@@ -387,6 +439,7 @@ function findClearAccessPath(
 
   const lineObstacles: { from: Point; to: Point }[] = []
   const queen = pointOf(layout.centerX, layout.centerY)
+  if (layout.cityBlocks) obstacles.push({ center: queen, radius: layout.queenRadius * 1.35 + 6, clusterId: 'queen', kind: 'cluster' })
   for (const other of layout.agents) {
     if (other.id !== agent.id) {
       lineObstacles.push({ from: queen, to: pointOf(other.x, other.y) })

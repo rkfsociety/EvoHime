@@ -93,24 +93,24 @@
 }
 
 :root {
-  --hive-map-background: #101522;
-  --hive-map-edge: #090d17;
-  --hive-map-grid: #28364a;
+  --hive-map-background: #080f20;
+  --hive-map-edge: #050914;
+  --hive-map-grid: #25344a;
   --hive-map-city: #272233;
   --hive-map-street: #1d1928;
   --hive-map-line: #43546f;
   --hive-map-cluster: #302a3d;
-  --hive-map-roof: #202b3e;
+  --hive-map-roof: #101b31;
   --hive-map-detail: #574b68;
-  --hive-map-label: #111827;
+  --hive-map-label: #0a1427;
   --hive-map-text: #e8e8ef;
   --hive-map-muted: #aaa3bb;
-  --hive-map-working: #ffc35c;
+  --hive-map-working: #ffce68;
   --hive-map-roof-inner: #332c42;
   --hive-map-queen-outer: #2e2832;
   --hive-map-queen-mid: #493932;
   --hive-map-queen-inner: #493b61;
-  --hive-map-queen-core: #3e2e25;
+  --hive-map-queen-core: #48301b;
 }
 
 :root[data-theme='light'] {

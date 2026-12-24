@@ -92,7 +92,7 @@ export interface PulseCityLayout {
   readonly centerX: number
   readonly centerY: number
   readonly queenRadius: number
-  /** Orthographic project blocks and streets instead of the legacy orbit view. */
+  /** Stable radial constellation used by the dashboard instead of the legacy layout. */
   readonly cityBlocks?: boolean
   readonly agents: readonly PulseAgentNode[]
   readonly clusters: readonly PulseClusterNode[]
@@ -409,12 +409,12 @@ export function buildPrimaryPulseLayout(
     // not by a file count that can create a huge empty rectangle.
     const stableAgents = [...agents].sort((a, b) =>
       (naturalOrder.get(a.id) ?? 0) - (naturalOrder.get(b.id) ?? 0))
-    const homeRadius = Math.max(104, stableAgents.length * 10)
+    const homeRadius = Math.max(120, stableAgents.length * 11)
     // Stretch only the long dimension; distances never shrink and modules
-    // retain their actual square cell size. No dispatch can change the aspect.
+    // retain their actual honeycomb cell spacing. No dispatch can change the aspect.
     const aspect = Number.isFinite(viewportAspect) ? Math.max(0.45, Math.min(2.4, viewportAspect)) : 1
-    const stretchX = Math.max(1, Math.sqrt(aspect))
-    const stretchY = Math.max(1, Math.sqrt(1 / aspect))
+    const stretchX = Math.max(1, aspect ** 0.82)
+    const stretchY = Math.max(1, (1 / aspect) ** 0.82)
     const homeStep = 2 * Math.PI / Math.max(1, stableAgents.length)
     const homeStart = stableAgents.length === 2 ? 0 : -Math.PI / 2
     const homes = stableAgents.map((agent, index) => {
@@ -425,7 +425,7 @@ export function buildPrimaryPulseLayout(
     })
     const sortedGroups = [...groups].sort((a, b) => a.id.localeCompare(b.id))
     const blockRadius = (group: ClusterGroup): number => {
-      let halfGrid = 32
+      let halfGrid = 49
       for (let index = 0; index < group.modules.length; index += 1) {
         const { x, y } = honeycombModulePosition(index)
         halfGrid = Math.max(halfGrid, Math.max(Math.abs(x), Math.abs(y)) + PULSE_MODULE_RADIUS + 14)
@@ -463,7 +463,7 @@ export function buildPrimaryPulseLayout(
       offset += chunk.length
       layer += 1
     }
-    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS, cityBlocks: true, agents: homes, clusters: cityClusters }
+    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, agents: homes, clusters: cityClusters }
   }
 
   const pulseNodeById = new Map(agents.map((node) => [node.id, node] as const))
