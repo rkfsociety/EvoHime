@@ -45,7 +45,8 @@ export function fitPulseLayoutCamera(
   viewportHeight: number,
   padding = 64,
   center?: { readonly x: number; readonly y: number; readonly minimumRadius: number },
-  viewportLabels = false
+  viewportLabels = false,
+  stableOrbit = false
 ): PulseCamera {
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
@@ -64,7 +65,16 @@ export function fitPulseLayoutCamera(
     for (const agent of city.agents) includeCircle(agent.x, agent.y, viewportLabels ? 32 : 72)
     for (const cluster of city.clusters) {
       // Overview labels are placed in screen space; reserve the actual platform and its shallow bevel.
-      includeCircle(cluster.x, cluster.y, viewportLabels ? cluster.radius * 1.03 + 16 : cluster.radius + 42)
+      const extent = viewportLabels ? cluster.radius * 1.03 + 16 : cluster.radius + 42
+      if (stableOrbit && city === layout.primary && city.cityBlocks && city.orbitStretch) {
+        // Reserve the entire ellipse, not just the current angular position.
+        const { x: sx, y: sy } = city.orbitStretch
+        const radial = Math.hypot((cluster.x - city.centerX) / sx, (cluster.y - city.centerY) / sy)
+        minX = Math.min(minX, city.centerX - radial * sx - extent)
+        maxX = Math.max(maxX, city.centerX + radial * sx + extent)
+        minY = Math.min(minY, city.centerY - radial * sy - extent)
+        maxY = Math.max(maxY, city.centerY + radial * sy + extent)
+      } else includeCircle(cluster.x, cluster.y, extent)
     }
   }
 
@@ -84,11 +94,27 @@ export function fitPulseLayoutCamera(
   return {
     x,
     y,
-    zoom: Number(zoom.toFixed(2))
+    zoom: stableOrbit ? Math.max(MIN_CAMERA_ZOOM, Math.floor(zoom * 100) / 100) : Number(zoom.toFixed(2))
   }
 }
 
-/** Длительность плавного перетекания линий при перестройке маршрутов, мс. */
+/** Keeps real curved routes inside an automatic viewport without moving its center. */
+export function limitPulseCameraToPaths(
+  camera: PulseCamera, viewportWidth: number, viewportHeight: number,
+  paths: Iterable<readonly { x: number; y: number }[]>, padding = 28
+): number {
+  let halfWidth = 0, halfHeight = 0
+  for (const path of paths) for (const point of path) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue
+    halfWidth = Math.max(halfWidth, Math.abs(point.x - camera.x))
+    halfHeight = Math.max(halfHeight, Math.abs(point.y - camera.y))
+  }
+  return Math.max(MIN_CAMERA_ZOOM, Math.min(camera.zoom,
+    Math.max(1, viewportWidth / 2 - padding) / Math.max(1, halfWidth),
+    Math.max(1, viewportHeight / 2 - padding) / Math.max(1, halfHeight)))
+}
+
+/** Duration of route transition in milliseconds. */
 const ACCESS_LINE_TRANSITION_MS = 600
 
 /**
@@ -1208,7 +1234,7 @@ export function HivePulseScene({
     const current = rendered?.primary.city.id === worldRef.current.primaryCityId &&
       rendered.primary.city.modules === layoutRef.current.primary.city.modules ? rendered : layoutRef.current
     // In overview, fit the actual node bounds; screen-space labels have their own bounded layout.
-    const next = fitPulseLayoutCamera(current, width, height, overview ? 30 : 64, undefined, overview)
+    const next = fitPulseLayoutCamera(current, width, height, overview ? 38 : 64, undefined, overview, overview)
     if (!force && fitted.current && overview && document.documentElement.dataset['reduceMotion'] !== 'true') {
       cameraTarget.current = next
     } else {
@@ -1390,9 +1416,10 @@ export function HivePulseScene({
           if (delta < -Math.PI) delta += tau
           if (reduceMotion) { orbitPhase = decision.phase; snapOrbit = true }
           else orientation = { from: orbitPhase, delta, target: decision.phase, start: time }
-          if (!cameraUserAdjustedRef.current && canvas.clientWidth > 0 && canvas.clientHeight > 0) {
+          // The overview already includes the whole orbit; rotating modules must not move its camera.
+          if (!overview && !cameraUserAdjustedRef.current && canvas.clientWidth > 0 && canvas.clientHeight > 0) {
             const finalLayout = { ...baseLayout, primary: rotatePulseCity(baseLayout.primary, decision.phase) }
-            cameraTarget.current = fitPulseLayoutCamera(finalLayout, canvas.clientWidth, canvas.clientHeight, overview ? 30 : 64, undefined, overview)
+            cameraTarget.current = fitPulseLayoutCamera(finalLayout, canvas.clientWidth, canvas.clientHeight, 64)
             setZoomUi(cameraTarget.current.zoom)
           }
         }
@@ -1628,6 +1655,19 @@ export function HivePulseScene({
         cam.zoom += (target.zoom - cam.zoom) * factor
         if (Math.abs(cam.zoom - target.zoom) < 0.0001 && Math.hypot(cam.x - target.x, cam.y - target.y) < 0.05) {
           cameraTarget.current = null
+        }
+      }
+      if (overview && !cameraUserAdjustedRef.current) {
+        // Genuine routes may extend past the ring when detouring. Widen immediately,
+        // never recenter or zoom back in after every pulse, and honor manual zoom.
+        const paths = [...activeRoutes.byDispatch.values(), ...Array.from(journeyState.journeys.values(), (j) => j.path)]
+        const safeZoom = limitPulseCameraToPaths(cam, width, height, paths)
+        if (safeZoom < cam.zoom - .002) {
+          cam.zoom = Math.max(MIN_CAMERA_ZOOM, Math.floor(safeZoom * 1000) / 1000)
+          if (cameraTarget.current && cameraTarget.current.zoom > cam.zoom) {
+            cameraTarget.current = { ...cameraTarget.current, zoom: cam.zoom }
+          }
+          setZoomUi(cam.zoom)
         }
       }
       ctx.translate(width / 2, height / 2)

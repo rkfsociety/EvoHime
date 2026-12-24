@@ -18,6 +18,8 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
+import { limitPulseCameraToPaths } from '../src/renderer/src/components/hive/HivePulseScene'
+import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
@@ -132,6 +134,41 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
       expect(y - extent).toBeGreaterThanOrEqual(0)
       expect(y + extent).toBeLessThanOrEqual(740)
     }
+  })
+
+  it('fits every angular position of the rotating ring with a stationary overview camera', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 16, remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world, true, true, true)
+    const camera = fitPulseLayoutCamera(layout, 1200, 800, 38, undefined, true, true)
+    for (let i = 0; i < 24; i += 1) {
+      const primary = rotatePulseCity(layout.primary, i * Math.PI / 12)
+      const other = fitPulseLayoutCamera({ ...layout, primary }, 1200, 800, 38, undefined, true, true)
+      expect(other.x).toBeCloseTo(camera.x, 6)
+      expect(other.y).toBeCloseTo(camera.y, 6)
+      expect(Math.abs(other.zoom - camera.zoom)).toBeLessThanOrEqual(0.011)
+      for (const cluster of primary.clusters) {
+        const extent = (cluster.radius * 1.03 + 16) * camera.zoom
+        const x = 600 + (cluster.x - camera.x) * camera.zoom
+        const y = 400 + (cluster.y - camera.y) * camera.zoom
+        expect(x - extent).toBeGreaterThanOrEqual(0)
+        expect(x + extent).toBeLessThanOrEqual(1200)
+        expect(y - extent).toBeGreaterThanOrEqual(0)
+        expect(y + extent).toBeLessThanOrEqual(800)
+      }
+    }
+  })
+
+  it('widens automatic framing for a long detour without altering the camera center', () => {
+    const camera = { x: 0, y: 0, zoom: 1 }
+    expect(limitPulseCameraToPaths(camera, 1000, 800, [])).toBe(1)
+    const path = [{ x: 0, y: 0 }, { x: 900, y: -500 }]
+    const zoom = limitPulseCameraToPaths(camera, 1000, 800, [path])
+    expect(zoom).toBeCloseTo(472 / 900, 6)
+    expect(camera).toEqual({ x: 0, y: 0, zoom: 1 })
+    expect(limitPulseCameraToPaths({ ...camera, zoom }, 1000, 800, [])).toBe(zoom)
   })
 
   it('puts two agents on opposite sides of the Queen on the overview map', () => {

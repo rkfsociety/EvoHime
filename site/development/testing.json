@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-orbit-camera-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Стенд с 16 агентами: прототип стабильной камеры, масштаб 69%, видимые длинные маршруты и модули помещались в обзор. CI и большой проект ещё не проверены.",
+        "en": "16-agent studio: stable-camera prototype, 69% zoom; observed long routes and modules fit the viewport. CI and large project remain untested."
+      }
+    },
+    {
       "id": "android-hive-map-emulator-2026-12-24",
       "date": "2026-12-24",
       "platform": "Android",
