@@ -500,6 +500,60 @@ function isClearAccessPenalty(penalty: AccessPenalty): boolean {
   )
 }
 
+interface AccessCircle {
+  readonly center: { readonly x: number; readonly y: number }
+  readonly radius: number
+  readonly clusterId: string
+  readonly id: string
+  readonly kind: 'cluster' | 'module'
+}
+
+interface AccessGeometry {
+  readonly groups: readonly { readonly cluster: AccessCircle; readonly modules: readonly AccessCircle[] }[]
+}
+
+// PulseCityLayout is immutable; an orbit rotation returns a different layout.
+// Keep expensive module-grid transforms out of every segment/candidate check.
+const accessGeometryCache = new WeakMap<PulseCityLayout, AccessGeometry>()
+
+export function routeObstacleGeometry(layout: PulseCityLayout): AccessGeometry {
+  const cached = accessGeometryCache.get(layout)
+  if (cached) return cached
+  const groups = layout.clusters.map((cluster) => ({
+    cluster: { id: cluster.id, clusterId: cluster.id,
+      center: pointOf(cluster.x, cluster.y), radius: cluster.radius + 12, kind: 'cluster' as const },
+    modules: cluster.modules.map((module, index) => {
+      const offset = clusterModuleOffset(cluster, index)
+      return { id: module.id, clusterId: cluster.id,
+        center: pointOf(cluster.x + offset.x, cluster.y + offset.y),
+        radius: PULSE_MODULE_RADIUS + 6, kind: 'module' as const }
+    })
+  }))
+  const geometry = { groups }
+  accessGeometryCache.set(layout, geometry)
+  return geometry
+}
+
+interface SegmentBounds { readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number }
+
+function segmentBounds(from: { x: number; y: number }, to: { x: number; y: number }): SegmentBounds {
+  return { minX: Math.min(from.x, to.x), maxX: Math.max(from.x, to.x),
+    minY: Math.min(from.y, to.y), maxY: Math.max(from.y, to.y) }
+}
+
+/** An obstacle outside the expanded segment box contributes exactly zero. */
+export function routeCirclePenetration(
+  circle: { center: { x: number; y: number }; radius: number },
+  from: { x: number; y: number }, to: { x: number; y: number },
+  bounds = segmentBounds(from, to)
+): number {
+  const { center, radius } = circle
+  const padding = radius + 1e-6
+  if (center.x < bounds.minX - padding || center.x > bounds.maxX + padding ||
+      center.y < bounds.minY - padding || center.y > bounds.maxY + padding) return 0
+  return Math.max(0, radius - pointSegmentDistance(center, from, to))
+}
+
 /** Measures module and cluster clearance before line crossings. */
 function accessPenalty(
   layout: PulseCityLayout,
@@ -514,9 +568,11 @@ function accessPenalty(
   let queenRays = 0
   let routedPaths = 0
   const queen = pointOf(layout.centerX, layout.centerY)
+  const geometry = routeObstacleGeometry(layout)
   for (let i = 1; i < points.length; i += 1) {
     const from = points[i - 1]!
     const to = points[i]!
+    const bounds = segmentBounds(from, to)
     if (layout.cityBlocks) {
       queenRays += Math.max(0, layout.queenRadius * 1.35 + 6 - pointSegmentDistance(queen, from, to))
     }
@@ -524,22 +580,14 @@ function accessPenalty(
       if (other.id === agent.id) continue
       if (segmentsCross(from, to, queen, pointOf(other.x, other.y))) queenRays += 1
     }
-    for (const otherCluster of layout.clusters) {
-      if (otherCluster.id === cluster.id) continue
-      const distance = pointSegmentDistance(pointOf(otherCluster.x, otherCluster.y), from, to)
-      clusters += Math.max(0, otherCluster.radius + 12 - distance)
+    for (const group of geometry.groups) {
+      if (group.cluster.id === cluster.id) continue
+      clusters += routeCirclePenetration(group.cluster, from, to, bounds)
     }
-    for (const otherCluster of layout.clusters) {
-      for (let index = 0; index < otherCluster.modules.length; index += 1) {
-        const module = otherCluster.modules[index]!
+    for (const group of geometry.groups) {
+      for (const module of group.modules) {
         if (module.id === targetModuleId && i === points.length - 1) continue
-        const offset = clusterModuleOffset(otherCluster, index)
-        const distance = pointSegmentDistance(
-          pointOf(otherCluster.x + offset.x, otherCluster.y + offset.y),
-          from,
-          to
-        )
-        modules += Math.max(0, PULSE_MODULE_RADIUS + 6 - distance)
+        modules += routeCirclePenetration(module, from, to, bounds)
       }
     }
     for (const otherPath of routed) {
@@ -569,25 +617,10 @@ function findClearAccessPath(
     clusterId: string
     kind: 'cluster' | 'module'
   }[] = []
-  for (const otherCluster of layout.clusters) {
-    if (otherCluster.id !== cluster.id) {
-      obstacles.push({
-        center: pointOf(otherCluster.x, otherCluster.y),
-        radius: otherCluster.radius + 12,
-        clusterId: otherCluster.id,
-        kind: 'cluster'
-      })
-    }
-    for (let index = 0; index < otherCluster.modules.length; index += 1) {
-      const module = otherCluster.modules[index]!
-      if (module.id === targetModuleId) continue
-      const offset = clusterModuleOffset(otherCluster, index)
-      obstacles.push({
-        center: pointOf(otherCluster.x + offset.x, otherCluster.y + offset.y),
-        radius: PULSE_MODULE_RADIUS + 6,
-        clusterId: otherCluster.id,
-        kind: 'module'
-      })
+  for (const group of routeObstacleGeometry(layout).groups) {
+    if (group.cluster.id !== cluster.id) obstacles.push(group.cluster)
+    for (const module of group.modules) {
+      if (module.id !== targetModuleId) obstacles.push(module)
     }
   }
 

@@ -105,3 +105,9 @@ User-reported Android crash points to a missing normal network-state
 permission for constrained JobScheduler jobs. Android 207 adds the
 permission and guards scheduler failures; CI and live emulator acceptance
 remain pending.
+
+### Проверка опубликованного Android 207 на эмуляторе
+
+Публикация `5908e372ff52857baabff5587163b897d5c426ad`, [Android CI 51680203198](https://github.com/rkfsociety/EvoHime/actions/runs/51680203198), все восемь связанных запусков успешны. Подписанный [APK 207](https://github.com/rkfsociety/EvoHime/releases/tag/android-v0.0.207) 46 356 395 байт, SHA-256 `14962d098ab089371804453c1ab2b7ac998bb870aaf617ad20188cb4ab9ea523`, сверены latest.json и source_commit. На изолированном Pixel 7 / Android 15 (AVD) обновление `adb install -r` выполнено, версия 0.0.207 target 35, `ACCESS_NETWORK_STATE: granted=true`. Холодный запуск MainActivity 511 мс, процесс оставался жив; в полученном журнале начиная с 00:53:45 локального времени нет строк с сигнатурами предыдущего сбоя. Полноценное задание Улья не запускалось: отдельный доступ к окну не подтверждён, данных о реальном устройстве пользователя после обновления ещё нет.
+
+CI and the installed emulator confirm the packaged permission and startup, not the complete scheduler/job lifecycle.

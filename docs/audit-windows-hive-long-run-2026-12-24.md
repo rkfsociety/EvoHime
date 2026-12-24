@@ -81,3 +81,9 @@ UI 505 (`be2929dc4589465f5e3184df45ca1dba17b87c7b`) опубликован по�
 Стенд 900×720: уменьшена высота карточек (48 px при пяти агентах, на широком экране 71 px с деталями), холст вырос примерно до 372 px вместо 290 px. 240 модулей: масштаб 14% вместо 10%; при 16 агентах используются короткие метки на малом масштабе, при выборе показываются полное имя, маршрут и файл. Широкое окно 2011×1261 проверено отдельно: полные карточки и подписи сохранены. Именованный контейнер устранил ошибку применения компактных правил из-за вложенных контейнеров карточек. Синтетический стенд, не установленный runtime. CI 506 ожидается.
 
 UI 506 isolated studio: 900×720 compact ribbon and short agent labels with full selected details. Large 240-module preset zoom 14% vs 10%; wider 2011×1261 retains full cards. Named workspace container prevents nested card queries from applying narrow styles incorrectly. CI pending.
+
+### Повторное использование геометрии маршрутов — UI 507
+
+При каждом сравнении кандидатов повторно вычислялись центры всех модулей, в том числе тригонометрия и шаги сот. UI 507 кеширует координаты по неизменяемой раскладке и исключает препятствия, заведомо лежащие вне расширенных границ отрезка. Точное расстояние сохраняется для потенциальных столкновений. На стенде снова наблюдались 16 синтетических агентов и переход к 240 модулям при масштабе 37%; FPS, время вычислений и установленный runtime не измерялись. Тесты равенства формулы и смены раскладки добавлены, CI ожидается.
+
+UI 507 caches immutable obstacle geometry and skips only circles safely outside the segment bounding box; accurate penetration scoring is unchanged. The 16-agent and 240-module presets rendered on the isolated studio. No measured FPS or routing-latency claim; CI pending.

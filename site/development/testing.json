@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-geometry-cache-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0507",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Стенд 16 агентов и 240 модулей отрисован с кешем геометрии; эквивалентность проверки препятствий покрыта тестами. CI ожидается, FPS не измерялся.",
+        "en": "16-agent and 240-module studio rendered with cached geometry; clearance equivalence has regression coverage. CI pending, FPS not measured."
+      }
+    },
+    {
+      "id": "android-hive-job-scheduler-emulator-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Android",
+      "version": "0.0.207",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/android-hive-background-audit-2026-12-22.md",
+      "note": {
+        "ru": "Android 207 CI зелёный, APK обновлён на Pixel 7 Android 15. ACCESS_NETWORK_STATE granted=true, холодный MainActivity запустился без прежней сигнатуры сбоя. Полный цикл Улья не запущен.",
+        "en": "Android 207 CI green, APK updated on Pixel 7 Android 15. ACCESS_NETWORK_STATE granted=true, cold MainActivity launch without the previous crash signature. Full Hive job cycle not exercised."
+      }
+    },
+    {
       "id": "windows-hive-compact-view-2026-12-25",
       "date": "2026-12-25",
       "platform": "Windows",

@@ -11,7 +11,7 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail } from '../src/renderer/src/components/hive/pulse-journeys'
+import { chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeObstacleGeometry } from '../src/renderer/src/components/hive/pulse-journeys'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
@@ -427,5 +427,54 @@ describe('shared ellipse transit lane', () => {
     }
     const narrow = { ...layout, clusters: [{ ...cluster, x: cx + 180 }] }
     expect(ellipticRelayPaths(narrow, a, narrow.clusters[0]!, cluster)).toEqual([])
+  })
+})
+
+describe('cached collision geometry', () => {
+  it('keeps the original circle clearance for diagonal, tangent and degenerate segments', () => {
+    const segments = [
+      [{ x: 0, y: 0 }, { x: 100, y: 100 }],
+      [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+      [{ x: -40, y: 80 }, { x: -40, y: 80 }],
+      [{ x: 71.2, y: -19.3 }, { x: -13.1, y: 111.5 }]
+    ] as const
+    for (const [from, to] of segments) {
+      for (let x = -80; x <= 180; x += 17) {
+        for (let y = -80; y <= 180; y += 13) {
+          const center = { x, y }
+          const radius = 18
+          expect(routeCirclePenetration({ center, radius }, from, to))
+            .toBeCloseTo(Math.max(0, radius - pointSegmentDistance(center, from, to)), 10)
+        }
+      }
+    }
+    expect(routeCirclePenetration({ center: { x: 10, y: 18 }, radius: 18 },
+      { x: 0, y: 0 }, { x: 20, y: 0 })).toBe(0)
+    expect(routeCirclePenetration({ center: { x: 10, y: 18 - 0.00001 }, radius: 18 },
+      { x: 0, y: 0 }, { x: 20, y: 0 })).toBeCloseTo(0.00001, 10)
+  })
+
+  it('reuses absolute module centers only for the same immutable layout', () => {
+    const world = buildHoneycombStudioWorld({ stage: 'pipeline', paused: false,
+      primaryProjectConfigured: true, projectCount: 1, agentCount: 5, remodelSeed: 0 })
+    const layout = buildPulseLayout(world, false, true, true).primary
+    const geometry = routeObstacleGeometry(layout)
+    expect(routeObstacleGeometry(layout)).toBe(geometry)
+    for (const [index, group] of geometry.groups.entries()) {
+      const cluster = layout.clusters[index]!
+      expect(group.cluster.center).toEqual({ x: cluster.x, y: cluster.y })
+      expect(group.cluster.radius).toBe(cluster.radius + 12)
+      for (const [moduleIndex, module] of group.modules.entries()) {
+        const offset = clusterModuleOffset(cluster, moduleIndex)
+        expect(module.id).toBe(cluster.modules[moduleIndex]!.id)
+        expect(module.center).toEqual({ x: cluster.x + offset.x, y: cluster.y + offset.y })
+        expect(module.radius).toBe(PULSE_MODULE_RADIUS + 6)
+      }
+    }
+    const turned = rotatePulseCity(layout, Math.PI / 3)
+    const next = routeObstacleGeometry(turned)
+    expect(next).not.toBe(geometry)
+    expect(next.groups[0]!.cluster.center).toEqual({ x: turned.clusters[0]!.x, y: turned.clusters[0]!.y })
+    expect(next.groups[0]!.cluster.center).not.toEqual(geometry.groups[0]!.cluster.center)
   })
 })
