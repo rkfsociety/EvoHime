@@ -9,11 +9,15 @@ use crate::tool_simulation_runtime::{
 };
 use evohime_local_storage::{
     domains::evaluation::{
-        begin_scenario_turn, commit_scenario_turn, get_run, latest_scenario_turn,
+        begin_scenario_turn, commit_scenario_turn_with_evidence, get_run, latest_scenario_turn,
         ScenarioTurnCheckpoint, ScenarioTurnCommit, ScenarioTurnEvidence, ScenarioTurnKey,
+        MAX_SCENARIO_EVIDENCE_BYTES,
     },
     LocalDatabase, StorageError,
 };
+use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
+
 use evohime_service_contract::execution_trace_evaluation::{
     ExecutionTrace, TraceEventKind, TraceEventOutcome, TraceTerminalState,
 };
@@ -72,6 +76,85 @@ struct EvidenceDigests {
     transition: String,
     trace: String,
     next: Option<String>,
+    retained_json: String,
+}
+
+const RETAINED_EVIDENCE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedScenarioEvidence<T> {
+    version: u32,
+    turn_id: String,
+    observation: TurnObservation,
+    trace: T,
+}
+
+struct BoundedEvidence(Vec<u8>);
+
+impl Write for BoundedEvidence {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > MAX_SCENARIO_EVIDENCE_BYTES.saturating_sub(self.0.len()) {
+            return Err(io::Error::other("scenario_evidence_limit"));
+        }
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_retained_evidence(
+    turn_id: &str,
+    observation: TurnObservation,
+    trace: &ExecutionTrace,
+) -> Result<String, ScenarioJournalError> {
+    // This is the existing redacted trace contract, not arbitrary event JSON.
+    // Reject paths, free-form text and oversized identifiers before retention.
+    validate_id(turn_id)?;
+    validate_id(&trace.run_id)?;
+    validate_id(&trace.attempt_id)?;
+    if trace.events.len() > evohime_service_contract::execution_trace_evaluation::MAX_TRACE_EVENTS {
+        return Err(ScenarioJournalError::Evidence);
+    }
+    for event in &trace.events {
+        validate_id(&event.event_id)?;
+        if event.evidence_refs.len()
+            > evohime_service_contract::execution_trace_evaluation::MAX_ASSERTION_ITEMS
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        for reference in event.evidence_refs.iter().map(String::as_str).chain(
+            [
+                event.tool_id.as_deref(),
+                event.approval_id.as_deref(),
+                event.effect_id.as_deref(),
+                event.retry_of.as_deref(),
+            ]
+            .into_iter()
+            .flatten(),
+        ) {
+            validate_id(reference)?;
+        }
+        if event
+            .args_digest
+            .as_deref()
+            .is_some_and(|hash| !valid_digest(hash))
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+    }
+    let payload = RetainedScenarioEvidence {
+        version: RETAINED_EVIDENCE_VERSION,
+        turn_id: turn_id.into(),
+        observation,
+        trace,
+    };
+    let mut buffer = BoundedEvidence(Vec::with_capacity(1024));
+    serde_json::to_writer(&mut buffer, &payload).map_err(|_| ScenarioJournalError::Evidence)?;
+    String::from_utf8(buffer.0).map_err(|_| ScenarioJournalError::Evidence)
 }
 
 fn turn_scope(key: ScenarioTurnKey<'_>) -> Result<String, SimulationError> {
@@ -99,6 +182,7 @@ fn checked_evidence(
     {
         return Err(ScenarioJournalError::Evidence);
     }
+    let retained_json = encode_retained_evidence(turn_id, observation, trace)?;
     let trace_hash = trace
         .legacy_tool_trace_digest()
         .map_err(|_| ScenarioJournalError::Evidence)?;
@@ -164,6 +248,7 @@ fn checked_evidence(
         transition,
         trace: trace_hash,
         next,
+        retained_json,
     })
 }
 
@@ -195,6 +280,67 @@ impl FrozenScenario {
         Ok(observed.target)
     }
 
+    fn resolve_checkpoint(
+        &self,
+        attempt_id: &str,
+        row: &ScenarioTurnCheckpoint,
+        prior: Option<PriorScenarioEvidence<'_>>,
+    ) -> Result<TransitionTarget, ScenarioJournalError> {
+        if row.transition_hash.is_none() {
+            return Err(ScenarioJournalError::Pending);
+        }
+        if let Some(raw) = &row.evidence_json {
+            if raw.len() > MAX_SCENARIO_EVIDENCE_BYTES {
+                return Err(ScenarioJournalError::Evidence);
+            }
+            let retained: RetainedScenarioEvidence<ExecutionTrace> =
+                serde_json::from_str(raw).map_err(|_| ScenarioJournalError::Evidence)?;
+            if retained.version != RETAINED_EVIDENCE_VERSION {
+                return Err(ScenarioJournalError::Evidence);
+            }
+            let target = self.verify_checkpoint(
+                attempt_id,
+                row,
+                PriorScenarioEvidence {
+                    turn_id: &retained.turn_id,
+                    observation: retained.observation,
+                    trace: &retained.trace,
+                },
+            )?;
+            // If the caller has external proof, it must independently agree.
+            // Never ignore corrupted retained evidence in favor of a new source.
+            if let Some(prior) = prior {
+                self.verify_checkpoint(attempt_id, row, prior)?;
+            }
+            return Ok(target);
+        }
+        // Older digest-only rows need actual separately retained proof, not a
+        // manufactured transition or a fresh dispatch.
+        self.verify_checkpoint(
+            attempt_id,
+            row,
+            prior.ok_or(ScenarioJournalError::Evidence)?,
+        )
+    }
+
+    /// Reconstructs and validates the latest retained committed evidence.
+    /// Legacy digest-only rows and pending rows cannot be recovered this way.
+    pub fn recover_committed_turn(
+        &self,
+        database: &LocalDatabase,
+        attempt_id: &str,
+    ) -> Result<TransitionTarget, ScenarioJournalError> {
+        let snapshot_hash = digest(&self.snapshot)?;
+        let row = latest_scenario_turn(
+            database.connection(),
+            &self.snapshot.run_id,
+            attempt_id,
+            &snapshot_hash,
+        )?
+        .ok_or(ScenarioJournalError::Evidence)?;
+        self.resolve_checkpoint(attempt_id, &row, None)
+    }
+
     /// Verifies the latest committed transition against the actual retained
     /// evidence. A hash alone is insufficient; pending checkpoints fail closed.
     pub fn verify_committed_turn(
@@ -211,7 +357,7 @@ impl FrozenScenario {
             &snapshot_hash,
         )?
         .ok_or(ScenarioJournalError::Evidence)?;
-        self.verify_checkpoint(attempt_id, &row, prior)
+        self.resolve_checkpoint(attempt_id, &row, Some(prior))
     }
 
     /// Reserves only the initial node or the verified committed successor.
@@ -243,11 +389,7 @@ impl FrozenScenario {
                 return Err(ScenarioJournalError::Pending)
             }
             Some(row) => {
-                let target = self.verify_checkpoint(
-                    attempt_id,
-                    &row,
-                    prior.ok_or(ScenarioJournalError::Evidence)?,
-                )?;
+                let target = self.resolve_checkpoint(attempt_id, &row, prior)?;
                 match target {
                     TransitionTarget::Next { turn_id } => {
                         (row.position + 1, turn_id, row.transition_hash)
@@ -373,7 +515,7 @@ impl ClaimedScenarioTurn<'_> {
             input_hash: &self.input_hash,
         };
         let evidence = checked_evidence(self.scenario, key, &self.turn_id, observation, trace)?;
-        let result = commit_scenario_turn(
+        let result = commit_scenario_turn_with_evidence(
             self.database.connection(),
             key,
             ScenarioTurnEvidence {
@@ -381,6 +523,7 @@ impl ClaimedScenarioTurn<'_> {
                 trace_hash: &evidence.trace,
                 next_turn_hash: evidence.next.as_deref(),
             },
+            &evidence.retained_json,
         )?;
         if result != ScenarioTurnCommit::Committed {
             return Err(ScenarioJournalError::NotReserved);

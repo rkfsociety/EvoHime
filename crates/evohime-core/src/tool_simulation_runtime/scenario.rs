@@ -884,8 +884,8 @@ mod tests {
         drop(db);
         let db = evohime_local_storage::LocalDatabase::open(&db_path).unwrap();
         assert!(matches!(
-            frozen.claim_next_turn(&db, "a", MODEL, None),
-            Err(ScenarioJournalError::Evidence)
+            frozen.recover_committed_turn(&db, "a").unwrap(),
+            TransitionTarget::Next { .. }
         ));
         let mut changed = first.clone();
         changed.events[0].evidence_refs[0] = "changed".into();
@@ -902,18 +902,8 @@ mod tests {
             ),
             Err(ScenarioJournalError::Evidence)
         ));
-        let claim = frozen
-            .claim_next_turn(
-                &db,
-                "a",
-                MODEL,
-                Some(PriorScenarioEvidence {
-                    turn_id: "ask",
-                    observation: TurnObservation::ClarificationRequested,
-                    trace: &first,
-                }),
-            )
-            .unwrap();
+        // A restart needs no caller-supplied trace when committed proof is retained.
+        let claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
         assert_eq!(claim.turn_id(), "answer");
         assert_ne!(claim.trace_scope(), first.attempt_id);
         let second = trace_for_claim(&claim, TraceTerminalState::Completed);
@@ -1060,6 +1050,112 @@ mod tests {
         assert!(matches!(
             second.simulate_fixture(&mut test.runtime, request, None),
             Err(ScenarioJournalError::NotReserved)
+        ));
+    }
+    #[test]
+    fn retained_evidence_corruption_and_legacy_rows_fail_closed() {
+        use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
+        use journal::{PriorScenarioEvidence, ScenarioJournalError};
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let frozen = TestScenario::new().freeze(1).unwrap();
+        let claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let trace = trace_for_claim(&claim, TraceTerminalState::Partial);
+        claim
+            .commit(TurnObservation::ClarificationRequested, &trace)
+            .unwrap();
+
+        // Simulate malformed persisted proof, not another runtime observation.
+        db.connection()
+            .execute(
+                "UPDATE benchmark_scenario_turns SET evidence_json='{}' WHERE attempt_id='a'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            frozen.recover_committed_turn(&db, "a"),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        assert!(matches!(
+            frozen.claim_next_turn(
+                &db,
+                "a",
+                MODEL,
+                Some(PriorScenarioEvidence {
+                    turn_id: "ask",
+                    observation: TurnObservation::ClarificationRequested,
+                    trace: &trace
+                })
+            ),
+            Err(ScenarioJournalError::Evidence)
+        ));
+
+        // A previous-version digest-only row may still be verified with the
+        // separately retained exact trace, but never by inventing proof.
+        db.connection()
+            .execute(
+                "UPDATE benchmark_scenario_turns SET evidence_json=NULL WHERE attempt_id='a'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            frozen.recover_committed_turn(&db, "a"),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        assert!(matches!(
+            frozen.claim_next_turn(&db, "a", MODEL, None),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        assert!(frozen
+            .claim_next_turn(
+                &db,
+                "a",
+                MODEL,
+                Some(PriorScenarioEvidence {
+                    turn_id: "ask",
+                    observation: TurnObservation::ClarificationRequested,
+                    trace: &trace
+                })
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn retained_proof_rejects_paths_and_oversized_trace_before_commit() {
+        use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
+        use journal::ScenarioJournalError;
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let frozen = TestScenario::new().freeze(1).unwrap();
+        let claim = frozen.claim_next_turn(&db, "path", MODEL, None).unwrap();
+        let mut trace = trace_for_claim(&claim, TraceTerminalState::Partial);
+        trace.events[0].evidence_refs[0] = "C:/private/file".into();
+        assert!(claim
+            .commit(TurnObservation::ClarificationRequested, &trace)
+            .is_err());
+        assert!(matches!(
+            frozen.recover_committed_turn(&db, "path"),
+            Err(ScenarioJournalError::Pending)
+        ));
+        let claim = frozen.claim_next_turn(&db, "large", MODEL, None).unwrap();
+        let mut trace = trace_for_claim(&claim, TraceTerminalState::Partial);
+        let event = trace.events[0].clone();
+        trace.events = (1..=600)
+            .map(|i| {
+                let mut item = event.clone();
+                item.sequence = i;
+                item.event_id = format!("event-{i}");
+                item.evidence_refs = vec!["a".repeat(128)];
+                item
+            })
+            .collect();
+        assert!(matches!(
+            claim.commit(TurnObservation::ClarificationRequested, &trace),
+            Err(ScenarioJournalError::Evidence)
+        ));
+        assert!(matches!(
+            frozen.recover_committed_turn(&db, "large"),
+            Err(ScenarioJournalError::Pending)
         ));
     }
 }

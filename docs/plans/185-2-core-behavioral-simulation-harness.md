@@ -42,7 +42,7 @@ Core и end-to-end испытания остаются открытыми.
 
 ## Реализованный срез: Core turn claim и верификация evidence
 
-Core 903 (исходники, CI ожидается): journal внутри FrozenScenario
+Core 903 / Android 190 (опубликованы: [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/51492925188), [Android CI](https://github.com/rkfsociety/EvoHime/actions/runs/51492816473), [manifest 1186](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1186)): journal внутри FrozenScenario
 использует существующий benchmark store. In-process claim не клонируется
 и создаётся только после нового durable reservation. Scope трейса
 включает run/attempt/позицию/snapshot/node/input; вход связывает actor
@@ -65,6 +65,33 @@ Live owner capture/evidence retention, синтетические approvals, о�
 cancellation races, модельные шаги и интеграция с existing matrix/CLI
 ещё не включены. Доказательство перехода передаёт доверенный Core owner,
 не actor/model text. Полный сценарий ещё не принят.
+
+## Реализованный срез: сохранение redacted proof material
+
+Core 904 (исходники, CI ожидается): один nullable столбец существующего
+benchmark turn journal хранит версионный envelope типизированного
+наблюдения, узла и redacted ExecutionTrace 184. Новый commit атомарно
+сохраняет proof вместе с digest перехода и трейса; точный повтор
+сравнивает и payload. Не сохраняются исходные сообщения, аргументы
+или результаты инструментов. Идентификаторы должны быть bounded opaque
+IDs, без путей и свободного текста; сериализация ограничена 64 KiB
+на один шаг (32 шага, максимум 2 MiB на попытку). Debug не печатает
+payload. Слишком большой или некорректный proof не превращается
+в committed checkpoint.
+
+После reopen Core восстанавливает только точный committed proof,
+повторно проверяет schema/version, run/attempt/позицию/snapshot/input,
+typed observation, trace digest, переход и следующий узел.
+Pending не повторяется. Устаревший digest-only checkpoint требует
+отдельный точный retained trace, иначе blocked; повреждённый новый
+proof не обходится внешним evidence. Новые поля добавляются в
+существующей startup/backup staging schema installation под writer lock;
+номер schema 189, старые записи и архивы сохраняются.
+Регрессии: автоматический resume с реальным retained proof,
+tamper/legacy, path/oversize, atomic exact replay, additive migration
+и backup restore. Это durable storage + binding; authoritative
+model/capture owner, scoped synthetic approval, budgets, cancellation
+и независимая оценка/интеграция matrix остаются открытыми.
 
 ## Recovery и rollback
 

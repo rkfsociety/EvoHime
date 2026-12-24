@@ -381,6 +381,46 @@ fn same_version_backup_without_scenario_turns_is_repaired_on_staging() {
 }
 
 #[test]
+fn old_scenario_turn_column_is_added_on_restore_without_losing_checkpoint() {
+    use crate::domains::evaluation::{latest_scenario_turn, save_run};
+    let paths = paths("scenario-proof-restore");
+    let mut database = LocalDatabase::open(&paths.0).unwrap();
+    let hash = "a".repeat(64);
+    assert!(save_run(database.connection(), "r", "s", "v1", "{}", "running", 1).unwrap());
+    database
+        .connection()
+        .execute_batch(
+            "DROP TABLE benchmark_scenario_turns;
+         CREATE TABLE benchmark_scenario_turns(
+            run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, position INTEGER NOT NULL,
+            snapshot_hash TEXT NOT NULL, turn_hash TEXT NOT NULL, input_hash TEXT NOT NULL,
+            transition_hash TEXT, trace_hash TEXT, next_turn_hash TEXT,
+            PRIMARY KEY(run_id,attempt_id,position));",
+        )
+        .unwrap();
+    database
+        .connection()
+        .execute(
+            "INSERT INTO benchmark_scenario_turns VALUES ('r','a',1,?1,?1,?1,?1,?1,NULL)",
+            [&hash],
+        )
+        .unwrap();
+    database.create_backup(&paths.1, "old", |_| {}).unwrap();
+    let original = fs::read(&paths.1).unwrap();
+    database
+        .restore_backup(&paths.1, &paths.2, "new", |_| {})
+        .unwrap();
+    let restored = latest_scenario_turn(database.connection(), "r", "a", &hash)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.transition_hash.as_deref(), Some(hash.as_str()));
+    assert!(restored.evidence_json.is_none());
+    assert_eq!(fs::read(&paths.1).unwrap(), original);
+    drop(database);
+    cleanup(&paths);
+}
+
+#[test]
 fn restore_creates_safety_backup_and_replaces_database_state() {
     let paths = paths("restore");
     let mut database = LocalDatabase::open(&paths.0).expect("database opens");

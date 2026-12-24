@@ -6,8 +6,9 @@ use crate::StorageError;
 
 mod scenario_turns;
 pub use scenario_turns::{
-    begin_scenario_turn, commit_scenario_turn, latest_scenario_turn, ScenarioTurnCheckpoint,
-    ScenarioTurnCommit, ScenarioTurnEvidence, ScenarioTurnKey,
+    begin_scenario_turn, commit_scenario_turn, commit_scenario_turn_with_evidence,
+    latest_scenario_turn, ScenarioTurnCheckpoint, ScenarioTurnCommit, ScenarioTurnEvidence,
+    ScenarioTurnKey, MAX_SCENARIO_EVIDENCE_BYTES,
 };
 
 pub(crate) fn install_scenario_turn_schema(connection: &Connection) -> Result<(), StorageError> {

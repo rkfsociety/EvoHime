@@ -1,12 +1,15 @@
-//! Metadata-only journal for bounded synthetic benchmark turns.
+//! Redacted metadata and bounded proof journal for synthetic benchmark turns.
 //! The existing Core execution owner computes observations and hashes;
 //! this store grants neither tool access nor permission to dispatch a turn.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::StorageError;
 
 const MAX_TURNS: u32 = 32;
+
+/// Maximum serialized redacted evidence retained per committed turn.
+pub const MAX_SCENARIO_EVIDENCE_BYTES: usize = 64 * 1024;
 
 /// Frozen identity of a synthetic turn. Only opaque IDs and digests are retained.
 #[derive(Debug, Clone, Copy)]
@@ -38,7 +41,7 @@ pub struct ScenarioTurnEvidence<'a> {
 
 /// Latest durable checkpoint for an attempt. A pending turn is ambiguous,
 /// not a retry invitation. A committed turn without a next node is terminal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ScenarioTurnCheckpoint {
     /// Position of the latest reserved turn.
     pub position: u32,
@@ -54,6 +57,27 @@ pub struct ScenarioTurnCheckpoint {
     pub trace_hash: Option<String>,
     /// Expected next node digest; usable only when committed.
     pub next_turn_hash: Option<String>,
+    /// Immutable, bounded redacted proof material; legacy rows may lack it.
+    pub evidence_json: Option<String>,
+}
+
+impl std::fmt::Debug for ScenarioTurnCheckpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ScenarioTurnCheckpoint")
+            .field("position", &self.position)
+            .field("snapshot_hash", &self.snapshot_hash)
+            .field("turn_hash", &self.turn_hash)
+            .field("input_hash", &self.input_hash)
+            .field("transition_hash", &self.transition_hash)
+            .field("trace_hash", &self.trace_hash)
+            .field("next_turn_hash", &self.next_turn_hash)
+            .field(
+                "evidence_bytes",
+                &self.evidence_json.as_ref().map(String::len),
+            )
+            .finish()
+    }
 }
 
 /// Outcome of an immutable completion write.
@@ -95,32 +119,48 @@ fn validate_key(key: ScenarioTurnKey<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
+fn evidence_column_ready(connection: &Connection) -> Result<bool, StorageError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('benchmark_scenario_turns') WHERE name='evidence_json')",
+        [], |row| row.get(0),
+    )?)
+}
+
 pub(super) fn install_schema(connection: &Connection) -> Result<(), StorageError> {
-    // A standalone additive table, also installed on validated old backup copies.
-    let ready: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='benchmark_scenario_turns')",
-        [],
-        |row| row.get(0),
+    // Ready schemas take no writer lock. Older current-version installations
+    // and validated backup copies gain one nullable column without rewriting rows.
+    if evidence_column_ready(connection)? {
+        return Ok(());
+    }
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS benchmark_scenario_turns (
+            run_id TEXT NOT NULL REFERENCES benchmark_runs(run_id) ON DELETE CASCADE,
+            attempt_id TEXT NOT NULL,
+            position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 32),
+            snapshot_hash TEXT NOT NULL,
+            turn_hash TEXT NOT NULL,
+            input_hash TEXT NOT NULL,
+            transition_hash TEXT,
+            trace_hash TEXT,
+            next_turn_hash TEXT,
+            evidence_json TEXT CHECK(evidence_json IS NULL OR
+                (transition_hash IS NOT NULL AND length(CAST(evidence_json AS BLOB)) <= 65536)),
+            CHECK((transition_hash IS NULL AND trace_hash IS NULL AND next_turn_hash IS NULL)
+               OR (transition_hash IS NOT NULL AND trace_hash IS NOT NULL)),
+            CHECK(position < 32 OR next_turn_hash IS NULL),
+            PRIMARY KEY(run_id, attempt_id, position)
+         );",
     )?;
-    if !ready {
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS benchmark_scenario_turns (
-                run_id TEXT NOT NULL REFERENCES benchmark_runs(run_id) ON DELETE CASCADE,
-                attempt_id TEXT NOT NULL,
-                position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 32),
-                snapshot_hash TEXT NOT NULL,
-                turn_hash TEXT NOT NULL,
-                input_hash TEXT NOT NULL,
-                transition_hash TEXT,
-                trace_hash TEXT,
-                next_turn_hash TEXT,
-                CHECK((transition_hash IS NULL AND trace_hash IS NULL AND next_turn_hash IS NULL)
-                   OR (transition_hash IS NOT NULL AND trace_hash IS NOT NULL)),
-                CHECK(position < 32 OR next_turn_hash IS NULL),
-                PRIMARY KEY(run_id, attempt_id, position)
-             );",
+    // Recheck under the writer lock: another startup may have installed it.
+    if !evidence_column_ready(&transaction)? {
+        transaction.execute_batch(
+            "ALTER TABLE benchmark_scenario_turns ADD COLUMN evidence_json TEXT
+             CHECK(evidence_json IS NULL OR
+                (transition_hash IS NOT NULL AND length(CAST(evidence_json AS BLOB)) <= 65536));",
         )?;
     }
+    transaction.commit()?;
     Ok(())
 }
 
@@ -155,6 +195,36 @@ pub fn commit_scenario_turn(
     key: ScenarioTurnKey<'_>,
     evidence: ScenarioTurnEvidence<'_>,
 ) -> Result<ScenarioTurnCommit, StorageError> {
+    commit_inner(connection, key, evidence, None)
+}
+
+/// Atomically commits redacted proof material with its immutable digests.
+/// The trusted Core owner validates the typed payload and provenance; this
+/// storage boundary limits bytes and rejects non-object JSON. Metadata-only
+/// legacy commits cannot be retroactively populated or replaced.
+pub fn commit_scenario_turn_with_evidence(
+    connection: &Connection,
+    key: ScenarioTurnKey<'_>,
+    evidence: ScenarioTurnEvidence<'_>,
+    evidence_json: &str,
+) -> Result<ScenarioTurnCommit, StorageError> {
+    if evidence_json.len() > MAX_SCENARIO_EVIDENCE_BYTES
+        || !serde_json::from_str::<serde_json::Value>(evidence_json)
+            .is_ok_and(|value| value.is_object())
+    {
+        return Err(StorageError::InvalidInput(
+            "scenario_evidence_payload".into(),
+        ));
+    }
+    commit_inner(connection, key, evidence, Some(evidence_json))
+}
+
+fn commit_inner(
+    connection: &Connection,
+    key: ScenarioTurnKey<'_>,
+    evidence: ScenarioTurnEvidence<'_>,
+    evidence_json: Option<&str>,
+) -> Result<ScenarioTurnCommit, StorageError> {
     validate_key(key)?;
     if !valid_digest(evidence.transition_hash)
         || !valid_digest(evidence.trace_hash)
@@ -174,12 +244,13 @@ pub fn commit_scenario_turn(
         key.input_hash,
         evidence.transition_hash,
         evidence.trace_hash,
-        evidence.next_turn_hash
+        evidence.next_turn_hash,
+        evidence_json
     ];
     if connection.execute(
-        "UPDATE benchmark_scenario_turns SET transition_hash=?7,trace_hash=?8,next_turn_hash=?9
+        "UPDATE benchmark_scenario_turns SET transition_hash=?7,trace_hash=?8,next_turn_hash=?9,evidence_json=?10
          WHERE run_id=?1 AND attempt_id=?2 AND position=?3 AND snapshot_hash=?4 AND turn_hash=?5 AND input_hash=?6
-           AND transition_hash IS NULL AND trace_hash IS NULL
+           AND transition_hash IS NULL AND trace_hash IS NULL AND evidence_json IS NULL
            AND EXISTS(SELECT 1 FROM benchmark_runs WHERE run_id=?1 AND state='running')
            AND NOT EXISTS(SELECT 1 FROM benchmark_attempts WHERE run_id=?1 AND attempt_id=?2)",
         bindings,
@@ -189,7 +260,7 @@ pub fn commit_scenario_turn(
     let exact: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM benchmark_scenario_turns
          WHERE run_id=?1 AND attempt_id=?2 AND position=?3 AND snapshot_hash=?4 AND turn_hash=?5 AND input_hash=?6
-           AND transition_hash=?7 AND trace_hash=?8 AND next_turn_hash IS ?9)",
+           AND transition_hash=?7 AND trace_hash=?8 AND next_turn_hash IS ?9 AND evidence_json IS ?10)",
         bindings,
         |row| row.get(0),
     )?;
@@ -212,14 +283,23 @@ pub fn latest_scenario_turn(
         return Err(StorageError::InvalidInput("scenario_turn_identity".into()));
     }
     let latest = connection.query_row(
-        "SELECT position,snapshot_hash,turn_hash,input_hash,transition_hash,trace_hash,next_turn_hash
+        "SELECT position,snapshot_hash,turn_hash,input_hash,transition_hash,trace_hash,next_turn_hash,
+                CASE WHEN length(CAST(evidence_json AS BLOB)) <= 65536 THEN evidence_json END,
+                COALESCE(length(CAST(evidence_json AS BLOB)) > 65536,0)
          FROM benchmark_scenario_turns WHERE run_id=?1 AND attempt_id=?2 ORDER BY position DESC LIMIT 1",
         params![run_id, attempt_id],
-        |row| Ok(ScenarioTurnCheckpoint {
+        |row| Ok((ScenarioTurnCheckpoint {
             position: row.get(0)?, snapshot_hash: row.get(1)?, turn_hash: row.get(2)?, input_hash: row.get(3)?,
             transition_hash: row.get(4)?, trace_hash: row.get(5)?, next_turn_hash: row.get(6)?,
-        }),
+            evidence_json: row.get(7)?,
+        }, row.get::<_, bool>(8)?)),
     ).optional()?;
+    if latest.as_ref().is_some_and(|(_, oversized)| *oversized) {
+        return Err(StorageError::InvalidRecovery(
+            "scenario_evidence_payload".into(),
+        ));
+    }
+    let latest = latest.map(|(row, _)| row);
     if latest
         .as_ref()
         .is_some_and(|row| row.snapshot_hash != snapshot_hash)
@@ -363,5 +443,94 @@ mod tests {
             }
         )
         .unwrap());
+    }
+    #[test]
+    fn retained_payload_commit_is_atomic_bounded_and_immutable() {
+        let connection = Connection::open_in_memory().unwrap();
+        setup(&connection);
+        assert!(begin_scenario_turn(&connection, key(1, B)).unwrap());
+        let too_large = format!(
+            "{{\"trace\":\"{}\"}}",
+            "x".repeat(MAX_SCENARIO_EVIDENCE_BYTES)
+        );
+        assert!(commit_scenario_turn_with_evidence(
+            &connection,
+            key(1, B),
+            evidence(Some(C)),
+            &too_large
+        )
+        .is_err());
+        let pending = latest_scenario_turn(&connection, "run", "attempt", A)
+            .unwrap()
+            .unwrap();
+        assert!(pending.transition_hash.is_none());
+        assert!(pending.evidence_json.is_none());
+        assert_eq!(
+            commit_scenario_turn_with_evidence(&connection, key(1, B), evidence(Some(C)), "{}")
+                .unwrap(),
+            ScenarioTurnCommit::Committed
+        );
+        assert_eq!(
+            commit_scenario_turn_with_evidence(&connection, key(1, B), evidence(Some(C)), "{}")
+                .unwrap(),
+            ScenarioTurnCommit::ExactReplay
+        );
+        assert_eq!(
+            commit_scenario_turn_with_evidence(
+                &connection,
+                key(1, B),
+                evidence(Some(C)),
+                "{\"changed\":true}"
+            )
+            .unwrap(),
+            ScenarioTurnCommit::Rejected
+        );
+        assert_eq!(
+            commit_scenario_turn(&connection, key(1, B), evidence(Some(C))).unwrap(),
+            ScenarioTurnCommit::Rejected
+        );
+        assert_eq!(
+            latest_scenario_turn(&connection, "run", "attempt", A)
+                .unwrap()
+                .unwrap()
+                .evidence_json
+                .as_deref(),
+            Some("{}")
+        );
+    }
+
+    #[test]
+    fn additive_column_migrates_existing_digest_only_rows_without_overwriting() {
+        let connection = Connection::open_in_memory().unwrap();
+        setup(&connection);
+        connection
+            .execute_batch(
+                "DROP TABLE benchmark_scenario_turns;
+            CREATE TABLE benchmark_scenario_turns(
+              run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, position INTEGER NOT NULL,
+              snapshot_hash TEXT NOT NULL, turn_hash TEXT NOT NULL, input_hash TEXT NOT NULL,
+              transition_hash TEXT, trace_hash TEXT, next_turn_hash TEXT,
+              PRIMARY KEY(run_id,attempt_id,position));",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO benchmark_scenario_turns VALUES ('run','attempt',1,?1,?2,?3,?4,?3,?3)",
+                params![A, B, C, D],
+            )
+            .unwrap();
+        install_schema(&connection).unwrap();
+        install_schema(&connection).unwrap();
+        let row = latest_scenario_turn(&connection, "run", "attempt", A)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.transition_hash.as_deref(), Some(D));
+        assert_eq!(row.evidence_json, None);
+        assert_eq!(
+            commit_scenario_turn_with_evidence(&connection, key(1, B), evidence(Some(C)), "{}")
+                .unwrap(),
+            ScenarioTurnCommit::Rejected
+        );
+        assert!(begin_scenario_turn(&connection, key(2, C)).unwrap());
     }
 }

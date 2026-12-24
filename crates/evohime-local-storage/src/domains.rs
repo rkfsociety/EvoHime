@@ -74,11 +74,12 @@ pub mod receipts {
 pub mod evaluation {
     //! Facade for persisted benchmark evaluation runs and reports.
     pub use crate::benchmark_store::{
-        begin_scenario_turn, commit_scenario_turn, get_baseline, get_baseline_approval,
-        get_baseline_approval_by_key, get_run, get_run_policy_json, get_run_with_update,
-        latest_baseline_revision, latest_scenario_turn, put_baseline, put_baseline_approval,
-        save_report, save_run, ScenarioTurnCheckpoint, ScenarioTurnCommit, ScenarioTurnEvidence,
-        ScenarioTurnKey, StoredBenchmarkBaseline, StoredBenchmarkRun,
+        begin_scenario_turn, commit_scenario_turn, commit_scenario_turn_with_evidence,
+        get_baseline, get_baseline_approval, get_baseline_approval_by_key, get_run,
+        get_run_policy_json, get_run_with_update, latest_baseline_revision, latest_scenario_turn,
+        put_baseline, put_baseline_approval, save_report, save_run, ScenarioTurnCheckpoint,
+        ScenarioTurnCommit, ScenarioTurnEvidence, ScenarioTurnKey, StoredBenchmarkBaseline,
+        StoredBenchmarkRun, MAX_SCENARIO_EVIDENCE_BYTES,
     };
 }
 
