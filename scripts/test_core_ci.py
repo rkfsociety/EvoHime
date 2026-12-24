@@ -14,6 +14,37 @@ class CoreCiTests(unittest.TestCase):
         ]}
         self.assertEqual(ci.local_dependencies(lock), {"evohime-core", "libA", "libB"})
 
+    def test_cache_paths_cover_contracts_without_publication_scripts(self):
+        paths = ci.cache_input_paths({"evohime-core": "crates/core", "libA": "crates/a"})
+        self.assertIn("contracts", paths)
+        self.assertIn("crates/a", paths)
+        self.assertIn("scripts/core_ci.py", paths)
+        self.assertNotIn("crates/core", paths)
+        self.assertNotIn("scripts", paths)
+        self.assertNotIn("scripts/publish-compatible-manifest.ps1", paths)
+
+    def test_cache_inventory_is_read_only_and_counts_only_local_artifacts(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            profile = root / "target" / "debug"
+            mark = profile / ".fingerprint" / "lib-a-123"
+            mark.mkdir(parents=True)
+            deps = profile / "deps"
+            deps.mkdir()
+            lib = deps / "liblib_a-123.rlib"
+            lib.write_bytes(b"fixture")
+            before = lib.stat().st_mtime_ns
+            self.assertEqual(ci.cache_inventory(root, "debug", ["lib-a", "lib-b"]), {
+                "lib-a": {"fingerprints": 1, "libraries": 1},
+                "lib-b": {"fingerprints": 0, "libraries": 0},
+            })
+            self.assertEqual(lib.stat().st_mtime_ns, before)
+            self.assertEqual(lib.read_bytes(), b"fixture")
+            with self.assertRaises(ValueError):
+                ci.cache_inventory(root, "../escape", ["lib-a"])
+
     def test_partition_covers_every_test_and_fails_closed(self):
         full = ci.inventory([
             "ipc_bridge::tests::first: test",

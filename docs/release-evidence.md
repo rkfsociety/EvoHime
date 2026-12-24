@@ -4106,3 +4106,34 @@ links/pulses, and renders settings in a viewport-bounded portal with
 responsive permission groups. Missing redacted autonomous goals are
 labeled as a started autonomous cycle, not an unavailable manual goal.
 Regression fixtures added; CI and physical acceptance pending.
+
+
+## 2026-12-24 — Core 919 release and measured cache follow-up
+
+Corrected CI commit `c6feb9be455e02ccdd981b44cdaeac9c4e501e78`: all ten
+blocking workflows succeeded. Compatibility 1215 alias and versioned asset
+match (19469 bytes, SHA-256
+`f4ffdf8f77ca14bdaef13158acfe01681b7610a7f62d614ad4f984465f4aa663`);
+all 25 versions match the source, and Core 919, Hive 165, Computer Use 18
+and UI bundle 497 manifest/artifact bytes independently matched published
+SHA-256 and sizes. Physical UI and hover acceptance remain separate.
+
+The first cold build [51623775542](https://github.com/rkfsociety/EvoHime/actions/runs/51623775542)
+compiled unit tests in 3m32s and release in 13m01s. Corrective build
+[51628625738](https://github.com/rkfsociety/EvoHime/actions/runs/51628625738)
+used the same dependency key `facb084d64e1`, exact cache hits in both Windows
+jobs, and took 3m03s and 6m03s respectively. This is a real observation of
+shorter build steps across related but different commits, not a controlled
+same-SHA comparison. All 18 local dependency crates compiled again; no
+Cargo INFO dirty reason appeared, so workspace artifact reuse is still
+unproved.
+
+The next cache contract includes `contracts/` (notably the receipts limits
+build-script input) and excludes unrelated release/maintenance scripts;
+only the cache helper and its regression test remain script inputs. The
+source-keyed dependency set, partial-hit cleaning, mandatory fresh Core build,
+two exhaustive test shards and release checks stay unchanged. New read-only
+probes count local library and fingerprint artifacts after cache restore,
+after cleaning and after compilation, distinguishing missing artifacts from
+Cargo freshness decisions. No timestamp rewriting or local build/testing.
+The new key and probe are pending CI; no additional speedup is claimed.

@@ -110,11 +110,13 @@ jobs:
         id: rust-cache
         uses: Swatinem/rust-cache@v2
         env:
-          EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v1-${{ steps.core-cache.outputs.key }}
+          EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v2-${{ steps.core-cache.outputs.key }}
         with:
           shared-key: rust-windows-core-test-unit-${{ runner.arch }}
           env-vars: EVOHIME_CORE_WORKSPACE_INPUT_HASH
           cache-workspace-crates: true
+      - name: Inspect restored local dependency artifacts
+        run: python scripts/core_ci.py cache-probe --profile debug --stage restored
       - name: Invalidate stale workspace artifacts
         shell: pwsh
         env:
@@ -123,6 +125,8 @@ jobs:
           if ($env:CACHE_HIT -eq 'true') { python scripts/core_ci.py clean }
           else { python scripts/core_ci.py clean --all-local }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Inspect cleaned local dependency artifacts
+        run: python scripts/core_ci.py cache-probe --profile debug --stage cleaned
       - name: Core unit test build
         # Report actual Cargo dirty reasons, not just cache restores.
         env:
@@ -130,6 +134,8 @@ jobs:
         # The helper invokes cargo test --locked --no-run --lib -p evohime-core
         # once, verifies complete shard inventories, and binds the binary to SHA/run.
         run: python scripts/core_ci.py build
+      - name: Inspect built local dependency artifacts
+        run: python scripts/core_ci.py cache-probe --profile debug --stage built
       - uses: actions/upload-artifact@v7
         with:
           name: core-unit-harness
@@ -270,11 +276,13 @@ jobs:
         id: rust-cache
         uses: Swatinem/rust-cache@v2
         env:
-          EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v1-${{ steps.core-cache.outputs.key }}
+          EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v2-${{ steps.core-cache.outputs.key }}
         with:
           shared-key: rust-windows-core-release-${{ runner.arch }}
           env-vars: EVOHIME_CORE_WORKSPACE_INPUT_HASH
           cache-workspace-crates: true
+      - name: Inspect restored local dependency artifacts
+        run: python scripts/core_ci.py cache-probe --profile release --stage restored
       - name: Invalidate stale workspace artifacts
         shell: pwsh
         env:
@@ -283,6 +291,8 @@ jobs:
           if ($env:CACHE_HIT -eq 'true') { python scripts/core_ci.py clean }
           else { python scripts/core_ci.py clean --all-local }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Inspect cleaned local dependency artifacts
+        run: python scripts/core_ci.py cache-probe --profile release --stage cleaned
       # Keep the compiler-cache pilot opt-in: the two measured runs had
       # zero hits (41 and 575 misses). Use the normal Cargo cache by default
       # and enable the pilot for controlled comparison on main.
@@ -307,6 +317,8 @@ jobs:
         if: always() && steps.sccache.outcome == 'success'
         continue-on-error: true
         run: sccache --show-stats
+      - name: Inspect built local dependency artifacts
+        run: python scripts/core_ci.py cache-probe --profile release --stage built
       - uses: actions/upload-artifact@v7
         with:
           name: evohime-core-module

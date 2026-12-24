@@ -67,14 +67,27 @@ def dependency_packages(root=ROOT):
     return dirs
 
 
+# Shared compile-time inputs are deliberately conservative. In particular,
+# evohime-receipts/build.rs reads contracts/receipts/v1/limits.json; omitting
+# contracts would reuse the wrong generated constants on an exact cache hit.
+# Release, packaging and maintenance scripts are not compilation inputs for
+# these dependencies. Keep the two scripts which define the cache contract.
+CACHE_SHARED_INPUTS = (
+    "Cargo.toml", "Cargo.lock", ".cargo", "assets", "tests", "contracts",
+    "scripts/core_ci.py", "scripts/test_core_ci.py",
+)
+
+
+def cache_input_paths(dirs):
+    # Core itself is always rebuilt, even on an exact dependency cache hit.
+    return sorted({path for name, path in dirs.items() if name != "evohime-core"}
+                  | set(CACHE_SHARED_INPUTS))
+
+
 def cache_key(root=ROOT):
     dirs = dependency_packages(root)
-    # Core itself is always compiled. Preserve only unchanged local dependency
-    # artifacts; include shared, tracked build/fixture inputs as well.
-    paths = sorted(path for name, path in dirs.items() if name != "evohime-core")
-    paths.extend(["Cargo.toml", "Cargo.lock", ".cargo", "assets", "tests", "scripts"])
     records = subprocess.check_output(
-        ["git", "ls-files", "-s", "-z", "--", *paths], cwd=root
+        ["git", "ls-files", "-s", "-z", "--", *cache_input_paths(dirs)], cwd=root
     )
     if not records:
         raise ValueError("empty tracked dependency inventory")
@@ -92,6 +105,37 @@ def clean(all_local):
     for name in names:
         command.extend(["-p", name])
     subprocess.run(command, cwd=ROOT, check=True)
+
+
+def cache_inventory(root, profile, names):
+    """Measure restored workspace artifacts without changing them or their timestamps."""
+    if profile not in {"debug", "release"}:
+        raise ValueError("unsupported cache profile")
+    target = root / "target"
+    profiles = [target / profile, *sorted(target.glob(f"*/{profile}"))]
+    result = {}
+    for name in sorted(names):
+        crate = name.replace("-", "_")
+        fingerprints = sum(
+            sum(p.is_dir() for p in (directory / ".fingerprint").glob(name + "-*"))
+            for directory in profiles
+        )
+        libraries = sum(
+            sum(p.is_file() for p in (directory / "deps").glob(f"lib{crate}-*.rlib"))
+            + sum(p.is_file() for p in (directory / "deps").glob(f"lib{crate}-*.rmeta"))
+            for directory in profiles
+        )
+        result[name] = {"fingerprints": fingerprints, "libraries": libraries}
+    return result
+
+
+def cache_probe(profile, stage):
+    names = dependency_packages()
+    result = cache_inventory(ROOT, profile, names)
+    dependencies = [v for k, v in result.items() if k != "evohime-core"]
+    present = sum(bool(v["fingerprints"] and v["libraries"]) for v in dependencies)
+    print(f"Core cache probe {stage}/{profile}: {present}/{len(dependencies)} local dependencies with fingerprints and libraries")
+    print(json.dumps(result, sort_keys=True))
 
 
 def inventory(lines):
@@ -290,12 +334,18 @@ def run_shard(shard):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["cache-key", "clean", "build", "run"])
+    parser.add_argument("command", choices=["cache-key", "cache-probe", "clean", "build", "run"])
     parser.add_argument("--all-local", action="store_true")
+    parser.add_argument("--profile", choices=["debug", "release"])
+    parser.add_argument("--stage", choices=["restored", "cleaned", "built"])
     parser.add_argument("--shard", choices=SHARD_ARGS)
     args = parser.parse_args()
     if args.command == "cache-key":
         cache_key()
+    elif args.command == "cache-probe":
+        if not args.profile or not args.stage:
+            parser.error("--profile and --stage required for cache-probe")
+        cache_probe(args.profile, args.stage)
     elif args.command == "clean":
         clean(args.all_local)
     elif args.command == "build":
