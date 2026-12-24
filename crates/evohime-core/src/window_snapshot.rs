@@ -161,6 +161,236 @@ pub(crate) fn progress_evidence(
     }
 }
 
+/// Only an explicit GUI-only document workflow gets a finite preparation grace.
+/// This does not classify the requested document as a completed file mutation.
+pub(crate) fn desktop_document_preparation_requested(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    let has = |markers: &[&str]| markers.iter().any(|marker| lower.contains(marker));
+    has(&["введи", "напечатай", "type "])
+        && has(&[
+            "сохрани документ",
+            "сохрани файл",
+            "save the document",
+            "save the file",
+        ])
+        && has(&[
+            "управления приложениями",
+            "через интерфейс",
+            "using the ui",
+            "through the ui",
+        ])
+        && has(&[
+            "не используй терминал или прямую запись файла",
+            "не используй терминал и прямую запись файла",
+            "do not use the terminal or direct file write",
+            "without using the terminal or writing files directly",
+        ])
+}
+
+/// One task-local sequence, never a permission, a completion receipt or an
+/// unbounded extension. Each preparation milestone is credited at most once.
+#[derive(Default)]
+pub(crate) struct DesktopPreparation {
+    baseline: Option<Vec<String>>,
+    launch_pid: Option<u64>,
+    target: Option<(String, u64)>,
+    fresh: bool,
+    activated: bool,
+    editor_identity: Option<Value>,
+    invalidated: bool,
+    focused_editor_observed: bool,
+    foreground_observed: bool,
+    pending_dispatch: Option<String>,
+    seen_dispatches: Vec<String>,
+}
+
+const MAX_DESKTOP_DISPATCH_CREDITS: usize = 8;
+
+impl DesktopPreparation {
+    pub(crate) fn dispatch_credit_count(&self) -> usize {
+        self.seen_dispatches.len()
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        prompt: &str,
+        tool: &str,
+        input: &Value,
+        result: &Value,
+    ) -> Option<&'static str> {
+        if self.invalidated {
+            return None;
+        }
+        match tool {
+            "app_open" => {
+                self.fresh = false;
+                if self.launch_pid.is_some() {
+                    self.invalidated = true;
+                    return None;
+                }
+                if !requested_app(prompt, input) {
+                    return None;
+                }
+                self.launch_pid = result["pid"].as_u64().filter(|pid| *pid > 0);
+                self.launch_pid.map(|_| "launch_accepted")
+            }
+            "local_observation" if input["operation"] == "windows" => {
+                self.fresh = false;
+                // A receipt only buys credit when the same target is observed
+                // in the foreground afterwards, never just on dispatch.
+                let pending = self.pending_dispatch.take();
+                let windows: Vec<_> = result["windows"]
+                    .as_array()?
+                    .iter()
+                    .filter(|window| requested_app(prompt, window))
+                    .filter_map(|window| {
+                        Some((
+                            window["window_id"].as_str()?,
+                            window["pid"].as_u64()?,
+                            window["foreground"].as_bool(),
+                        ))
+                    })
+                    .collect();
+                if self.launch_pid.is_none() {
+                    self.baseline = (result["truncated"] == false)
+                        .then(|| windows.iter().map(|(id, _, _)| (*id).to_owned()).collect());
+                    return None;
+                }
+                if let Some((id, pid)) = self.target.as_ref() {
+                    if result["truncated"] != false {
+                        return None;
+                    }
+                    let mut matches = windows.iter().filter(|(candidate, candidate_pid, _)| {
+                        *candidate == id.as_str() && candidate_pid == pid
+                    });
+                    if let Some((_, _, foreground)) = matches.next() {
+                        if matches.next().is_none() {
+                            self.fresh = true;
+                            if *foreground == Some(true) {
+                                if let Some(signature) = pending.filter(|signature| {
+                                    self.seen_dispatches.len() < MAX_DESKTOP_DISPATCH_CREDITS
+                                        && !self.seen_dispatches.contains(signature)
+                                }) {
+                                    self.seen_dispatches.push(signature);
+                                    return Some("dispatch_reobserved");
+                                }
+                            }
+                            if self.activated
+                                && !self.foreground_observed
+                                && *foreground == Some(true)
+                            {
+                                self.foreground_observed = true;
+                                return Some("foreground_reobserved");
+                            }
+                        }
+                    }
+                    return None;
+                }
+                let baseline = self.baseline.as_ref()?;
+                if result["truncated"] != false {
+                    return None;
+                }
+                let mut new_windows = windows
+                    .iter()
+                    .filter(|(id, _, _)| !baseline.iter().any(|old| old.as_str() == *id));
+                let (id, pid, _) = new_windows.next()?;
+                if new_windows.next().is_some() {
+                    return None;
+                }
+                self.target = Some(((*id).to_owned(), *pid));
+                self.fresh = true;
+                Some("named_new_window")
+            }
+            "app_control" => {
+                let fresh = std::mem::take(&mut self.fresh);
+                self.pending_dispatch = None;
+                let (id, pid) = self.target.as_ref()?;
+                if !fresh
+                    || !requested_operation(prompt, tool, input)
+                    || input["window_id"].as_str() != Some(id.as_str())
+                    || input["pid"].as_u64() != Some(*pid)
+                {
+                    return None;
+                }
+                if !self.activated
+                    && input["operation"] == "activate"
+                    && result["verified"] == true
+                    && result["status"] == "foreground_confirmed"
+                {
+                    self.activated = true;
+                    Some("activation_confirmed")
+                } else {
+                    let operation = input["operation"].as_str()?;
+                    if self.activated
+                        && self.focused_editor_observed
+                        && matches!(operation, "type" | "enter" | "click")
+                        && result["operation"].as_str() == Some(operation)
+                        && result["status"] == "dispatched"
+                        && result["verified"] == false
+                        && result["retry_allowed"] == false
+                        && self.seen_dispatches.len() < MAX_DESKTOP_DISPATCH_CREDITS
+                    {
+                        // Only the ephemeral signature is retained. The next
+                        // fresh, same-window foreground observation may credit
+                        // it once; this never establishes document contents.
+                        // Canonicalize only the actual operation fields: extra
+                        // JSON keys/aliases cannot make an identical input novel.
+                        let action = match operation {
+                            "type" => serde_json::json!([operation, input["text"].as_str()?]),
+                            "enter" => serde_json::json!([operation]),
+                            "click" => serde_json::json!([
+                                operation,
+                                input["x"].as_u64()?,
+                                input["y"].as_u64()?
+                            ]),
+                            _ => return None,
+                        };
+                        let signature = crate::sha256_hex(action.to_string().as_bytes());
+                        if !self.seen_dispatches.contains(&signature) {
+                            self.pending_dispatch = Some(signature);
+                        }
+                    }
+                    None
+                }
+            }
+            "app_inspect" if self.fresh => {
+                let (_, pid) = self.target.as_ref()?;
+                if input["pid"].as_u64() != Some(*pid)
+                    || result["pid"].as_u64() != Some(*pid)
+                    || result["status"] != "bounded_sample"
+                {
+                    return None;
+                }
+                let elements = result["elements"].as_array()?;
+                let mut writable = elements
+                    .iter()
+                    .filter(|e| e["text_input"]["state"] == "writable");
+                let editor = writable.next()?;
+                if writable.next().is_some() {
+                    return None;
+                }
+                let identity =
+                    serde_json::json!({"kind": editor["kind"], "bounds": editor["bounds"]});
+                let focused = editor["text_input"]["focused"] == true;
+                if self.editor_identity.is_none() {
+                    self.editor_identity = Some(identity);
+                    self.focused_editor_observed = focused;
+                    Some("writable_editor_observed")
+                } else if self.editor_identity.as_ref() == Some(&identity)
+                    && focused
+                    && !self.focused_editor_observed
+                {
+                    self.focused_editor_observed = true;
+                    Some("editor_focus_observed")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A text-entry + visual-check request is not a source-code mutation/test.
 pub(crate) fn text_and_visual_requested(prompt: &str) -> bool {
     let text = prompt.to_lowercase();

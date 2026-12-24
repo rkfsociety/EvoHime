@@ -2,6 +2,20 @@
   "updated": "2026-12-24",
   "items": [
     {
+      "id": "windows910-desktop-document-2026-12-24",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Windows: распознавание текстового редактора",
+        "en": "Windows: text editor detection"
+      },
+      "summary": {
+        "ru": "Core 910: 7 запросов, 143966 токенов, файл не создан. Core 911 и Computer Use 0.0.13 различают Edit/Document и признаки редактирования без чтения текста. Добавлены ограниченный кредит подготовки окна и код причины остановки. Точная причина раннего завершения исходного теста и повторное испытание остаются открытыми.",
+        "en": "Core 910: 7 requests, 143966 tokens, file not created. Core 911 and Computer Use 0.0.13 distinguish Edit/Document with content-free writability evidence. Bounded window preparation credit and guard reason added. Exact original termination cause and live replay remain open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-desktop-910-2026-12-24.md"
+    },
+    {
       "id": "android-update-singleflight-2026-12-24",
       "kind": "decision",
       "status": "partial",

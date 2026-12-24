@@ -1551,7 +1551,7 @@ impl ToolRegistry {
         });
         self.register(ToolDefinition {
             name: "app_inspect",
-            description: "Sample Windows UI control counts, types and absolute screen bounds by PID from local_observation windows",
+            description: "Sample Windows UI control counts, types, text writability/focus evidence and absolute bounds by PID; edit_fields counts UIA Edit only, not Document; bounded sample, unknown is not writable",
             permissions: tools::app::OPEN_PERMISSIONS,
             timeout: Duration::from_secs(12),
         });

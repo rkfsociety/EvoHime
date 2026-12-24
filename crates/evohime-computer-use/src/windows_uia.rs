@@ -71,9 +71,11 @@ mod platform {
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
     };
+    use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_BOOL};
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationTogglePattern,
-        IUIAutomationTreeWalker, UIA_TogglePatternId,
+        CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+        IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+        UIA_IsReadOnlyAttributeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     };
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
@@ -83,6 +85,76 @@ mod platform {
     const TRANSACTION_TIMEOUT_MS: u32 = 500;
     const OBSERVATION_BUDGET: Duration = Duration::from_secs(3);
     const ACTION_TTL: Duration = Duration::from_secs(30);
+
+    // Extract only an explicit boolean. UIA's mixed/not-supported sentinels
+    // are not evidence of writability; release every returned VARIANT.
+    fn readonly_attribute(mut value: VARIANT) -> Option<bool> {
+        let result = unsafe {
+            let inner = &*value.Anonymous.Anonymous;
+            if inner.vt == VT_BOOL {
+                match inner.Anonymous.boolVal.0 {
+                    0 => Some(false),
+                    -1 => Some(true),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        };
+        let _ = unsafe { VariantClear(&mut value) };
+        result
+    }
+
+    fn text_input_metadata(element: &IUIAutomationElement, deadline: Instant) -> Value {
+        let remaining = || Instant::now() < deadline;
+        let focusable = remaining()
+            .then(|| unsafe { element.CurrentIsKeyboardFocusable() }.ok())
+            .flatten()
+            .map(|flag| flag.as_bool());
+        let focused = remaining()
+            .then(|| unsafe { element.CurrentHasKeyboardFocus() }.ok())
+            .flatten()
+            .map(|flag| flag.as_bool());
+        let offscreen = remaining()
+            .then(|| unsafe { element.CurrentIsOffscreen() }.ok())
+            .flatten()
+            .map(|flag| flag.as_bool());
+        let mut value_read_only = None;
+        let mut text_read_only = None;
+        let mut text_read_only_ambiguous = false;
+        if focusable == Some(true) && offscreen == Some(false) && remaining() {
+            let value = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            }
+            .ok();
+            value_read_only = value
+                .filter(|_| remaining())
+                .and_then(|pattern| unsafe { pattern.CurrentIsReadOnly() }.ok())
+                .map(|flag| flag.as_bool());
+            let text = remaining()
+                .then(|| {
+                    unsafe {
+                        element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    }
+                    .ok()
+                })
+                .flatten();
+            let read_only_attribute = text
+                .filter(|_| remaining())
+                .and_then(|pattern| unsafe { pattern.DocumentRange() }.ok())
+                .filter(|_| remaining())
+                .and_then(|range| {
+                    unsafe { range.GetAttributeValue(UIA_IsReadOnlyAttributeId) }.ok()
+                });
+            if let Some(attribute) = read_only_attribute {
+                text_read_only = readonly_attribute(attribute);
+                text_read_only_ambiguous = text_read_only.is_none();
+            }
+        }
+        json!({"keyboard_focusable": focusable, "focused": focused, "offscreen": offscreen,
+            "value_read_only": value_read_only, "text_read_only": text_read_only,
+            "text_read_only_ambiguous": text_read_only_ambiguous})
+    }
 
     // COM references are apartment-affine; stdio requests run serially.
     thread_local! {
@@ -380,6 +452,16 @@ mod platform {
                     "right": rect.right, "bottom": rect.bottom
                 })
             });
+            let text_input = if matches!(control_type, Some(50004 | 50030))
+                && enabled == Some(true)
+                && rect
+                    .as_ref()
+                    .is_some_and(|r| r.left < r.right && r.top < r.bottom)
+            {
+                text_input_metadata(element, self.deadline)
+            } else {
+                Value::Null
+            };
             let id = self.nodes.len();
             // Derive authority from the exact sample, never from a second capture.
             let state = rect.and_then(|rect| {
@@ -399,7 +481,7 @@ mod platform {
             self.nodes.push(json!({
                 "index": id, "parent": parent, "depth": depth,
                 "control_type": control_type, "name": name, "enabled": enabled,
-                "physical_screen_bounds": bounds, "toggle_state": state
+                "physical_screen_bounds": bounds, "toggle_state": state, "text_input": text_input
             }));
             if depth >= MAX_DEPTH || self.exhausted() {
                 self.truncated = true;

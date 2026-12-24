@@ -526,6 +526,40 @@ fn select_app_window(candidates: &Value, pid: u32) -> Result<Value, String> {
     Ok(target)
 }
 
+fn summarize_text_input(node: &Value) -> Option<Value> {
+    if !matches!(node["control_type"].as_i64(), Some(50004 | 50030)) {
+        return None;
+    }
+    let evidence = &node["text_input"];
+    let bounds = &node["physical_screen_bounds"];
+    let has_area = matches!((bounds["left"].as_i64(), bounds["top"].as_i64(), bounds["right"].as_i64(), bounds["bottom"].as_i64()),
+        (Some(l), Some(t), Some(r), Some(b)) if l < r && t < b);
+    let focusable = evidence["keyboard_focusable"].as_bool();
+    let focused = evidence["focused"].as_bool();
+    let offscreen = evidence["offscreen"].as_bool();
+    let read_only = [
+        evidence["value_read_only"].as_bool(),
+        evidence["text_read_only"].as_bool(),
+    ];
+    let state = if read_only.contains(&Some(true)) {
+        "read_only"
+    } else if read_only.contains(&Some(false))
+        && evidence["text_read_only_ambiguous"].as_bool() != Some(true)
+        && node["enabled"].as_bool() == Some(true)
+        && has_area
+        && focusable == Some(true)
+        && offscreen == Some(false)
+    {
+        "writable"
+    } else {
+        "unknown"
+    };
+    Some(
+        serde_json::json!({"state": state, "keyboard_focusable": focusable,
+        "focused": focused, "offscreen": offscreen}),
+    )
+}
+
 fn summarize_app_window(sample: &Value, pid: u32) -> Result<Value, String> {
     let nodes = sample["nodes"].as_array().ok_or("desktop_no_controls")?;
     let count = |kind: i32| {
@@ -534,16 +568,31 @@ fn summarize_app_window(sample: &Value, pid: u32) -> Result<Value, String> {
             .filter(|node| node["control_type"] == kind)
             .count()
     };
+    let elements: Vec<_> = nodes.iter().take(96).map(|node| {
+        let b = &node["physical_screen_bounds"];
+        let mut entry = serde_json::json!({"kind":node["control_type"].as_i64(),"enabled":node["enabled"].as_bool(),
+            "bounds":[b["left"].as_i64(),b["top"].as_i64(),b["right"].as_i64(),b["bottom"].as_i64()]});
+        if let Some(input) = summarize_text_input(node) {
+            entry["text_input"] = input;
+        }
+        entry
+    }).collect();
+    let writable = |element: &&Value| element["text_input"]["state"] == "writable";
+    let writable_count = elements.iter().filter(writable).count();
+    let focused_count = elements
+        .iter()
+        .filter(writable)
+        .filter(|e| e["text_input"]["focused"].as_bool() == Some(true))
+        .count();
     Ok(serde_json::json!({
         "pid": pid,
         "status": "bounded_sample",
         "complete_tree": false,
         "controls": nodes.len(),
-        "elements":nodes.iter().take(96).map(|node| {
-            let b=&node["physical_screen_bounds"];
-            serde_json::json!({"kind":node["control_type"].as_i64(),"enabled":node["enabled"].as_bool(),
-                "bounds":[b["left"].as_i64(),b["top"].as_i64(),b["right"].as_i64(),b["bottom"].as_i64()]})
-        }).collect::<Vec<_>>(),
+        "elements": elements,
+        "document_controls": count(50030),
+        "writable_text_inputs": writable_count,
+        "focused_writable_text_inputs": focused_count,
         "buttons": count(50000),
         "checkboxes": count(50002),
         "edit_fields": count(50004),
@@ -1148,6 +1197,41 @@ mod tests {
         assert_eq!(summary["checked_checkboxes"], 1);
         assert_eq!(summary["edit_fields"], 1);
         assert_eq!(summary["buttons"], 1);
+        assert!(!summary.to_string().contains("private"));
+    }
+
+    #[test]
+    fn desktop_document_requires_explicit_readonly_and_focus_evidence() {
+        use serde_json::json;
+        let document = json!({"control_type": 50030, "enabled": true, "name": "private",
+            "physical_screen_bounds":{"left": 1,"top": 2,"right": 3,"bottom": 4},
+            "text_input":{"keyboard_focusable":true,"focused":true,"offscreen":false,
+                "text_read_only":false,"text":"private"}});
+        let mut conflict = document.clone();
+        conflict["text_input"]["value_read_only"] = json!(true);
+        let mut ambiguous = document.clone();
+        ambiguous["text_input"]["value_read_only"] = json!(false);
+        ambiguous["text_input"]["text_read_only"] = Value::Null;
+        ambiguous["text_input"]["text_read_only_ambiguous"] = json!(true);
+        let mut hidden = document.clone();
+        hidden["text_input"]["offscreen"] = json!(true);
+        let mut empty = document.clone();
+        empty["physical_screen_bounds"]["right"] = json!(1);
+        let mut unfocused = document.clone();
+        unfocused["text_input"]["focused"] = json!(false);
+        let summary = summarize_app_window(
+            &json!({"nodes":[document, conflict, hidden, empty, unfocused, ambiguous,
+            {"control_type":50030,"enabled":true}]}),
+            42,
+        )
+        .unwrap();
+        assert_eq!(summary["edit_fields"], 0);
+        assert_eq!(summary["document_controls"], 7);
+        assert_eq!(summary["writable_text_inputs"], 2);
+        assert_eq!(summary["focused_writable_text_inputs"], 1);
+        assert_eq!(summary["elements"][1]["text_input"]["state"], "read_only");
+        assert_eq!(summary["elements"][5]["text_input"]["state"], "unknown");
+        assert_eq!(summary["elements"][6]["text_input"]["state"], "unknown");
         assert!(!summary.to_string().contains("private"));
     }
 

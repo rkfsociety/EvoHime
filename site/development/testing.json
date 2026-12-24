@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows910-qwen35b-desktop-2026-12-24",
+      "date": "2026-12-24",
+      "platform": "Windows",
+      "version": "0.0.000910",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 143966,
+        "inputTokens": 142504,
+        "outputTokens": 1462,
+        "cachedTokens": 74880,
+        "durationSeconds": 98.808,
+        "modelRequests": 7,
+        "toolCalls": 7,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-windows-qwen35b-desktop-910-2026-12-24.md",
+      "note": {
+        "ru": "GUI: приложение открыто и активировано, отсутствие файла подтверждено независимо. 0 Edit, обнаружен Document без признаков редактирования. Ввод не отправлялся. budget_exhausted; конкретный ограничитель не установлен. Кеш сообщён 4/7.",
+        "en": "GUI: app opened and activated; target file independently confirmed absent. Zero Edit controls; Document found without writability evidence. No input dispatched. budget_exhausted; exact guard unknown. Cache reported 4/7."
+      }
+    },
+    {
       "id": "android196-qwen35b-two-file-github-2026-12-24",
       "date": "2026-12-24",
       "platform": "Android",
