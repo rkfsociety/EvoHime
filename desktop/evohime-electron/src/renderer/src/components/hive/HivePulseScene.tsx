@@ -11,6 +11,7 @@ import { anchorOrbitLabel, wrapPulseLabel, type LabelBox } from './pulse-label-l
 import {
   buildPulseLayout,
   clusterModuleOffset,
+  cosmicPlanetRadius,
   fileSatelliteOffset,
   resolveDispatchCluster,
   dispatchTargetModule,
@@ -22,13 +23,14 @@ import {
   type PulseLayout
 } from './pulse-layout'
 import {
-  buildClusterAccessRoutes,
+  buildCosmicFlightRoutes,
   createPulseJourneyState,
   journeyActiveLine,
   journeyPulsePose,
   roundRouteCorners,
   stepPulseJourneys,
   spaceFlightObstacles,
+  spaceFlightReachedLeg,
   smoothSpaceFlight,
   type SpaceFlightPose,
   type ClusterAccessRoutes,
@@ -1436,12 +1438,12 @@ export function HivePulseScene({
     const stationSprites = new Map<string, HTMLCanvasElement>()
     const labelOpacity = new Map<string, number>()
     let previousFlightRoutes: ClusterAccessRoutes | undefined
-    const shipVisuals = new Map<string, { pose: SpaceFlightPose; trail: { x: number; y: number; at: number }[] }>()
+    const shipVisuals = new Map<string, { pose: SpaceFlightPose; trail: { x: number; y: number; at: number }[]; visible: boolean }>()
     let rafId = 0
     let lastTs = performance.now()
     const heat = new Map<string, { at: number; color: string }>()
     const births = new Map<string, number>()
-    const waves = new Map<string, { at: number; point: { x: number; y: number }; color: string; radius: number }>()
+    const waves = new Map<string, { at: number; point: { x: number; y: number }; color: string; radius: number; durationMs?: number }>()
     let previousLayout: PulseLayout | undefined
     const lastAgents = new Map<string, { x: number; y: number; at: number }>()
     let observed = new Set<string>()
@@ -1564,7 +1566,7 @@ export function HivePulseScene({
       const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
       const byAgent = new Map<string, readonly { x: number; y: number }[]>()
       for (const cityLayout of allEffectiveCities) {
-        const bundle = buildClusterAccessRoutes(currentWorld, cityLayout, { direct: true, avoidObstacles: true, previous: previousFlightRoutes })
+        const bundle = buildCosmicFlightRoutes(currentWorld, cityLayout, previousFlightRoutes)
         for (const [id, path] of bundle.byDispatch) byDispatch.set(id, path)
         for (const [id, path] of bundle.byAgent) byAgent.set(id, path)
       }
@@ -1580,19 +1582,23 @@ export function HivePulseScene({
         {
           oneShot: oneShotRef.current,
           onArrived: (id) => onDispatchArrivedRef.current?.(id),
-          routes: activeRoutes
+          routes: activeRoutes,
+          canAdvanceLeg: (journey) => {
+            const ship = shipVisuals.get(journey.dispatchId)
+            return spaceFlightReachedLeg(journey, ship?.visible ? ship.pose : undefined)
+          }
         }
       )
       if (!animateActivity) waves.clear()
-      if (animateActivity) {
-        for (const id of arrivals) {
-          const item = visual.dispatches.get(id)
-          if (!item) continue
-          const agent = effectivePrimary.agents.find((entry) => entry.id === item.agentId)
-          if (!agent) continue
-          if (item.pulseKind !== 'task' && item.pulseKind !== 'file_access') continue
-          waves.set(id, { at: time, color: pulseColor(item, agentColor(item.role)), point: agent, radius: 15 })
+      for (const id of arrivals) {
+        const item = visual.dispatches.get(id)
+        const dock = shipVisuals.get(id)?.pose
+        if (animateActivity && item && dock) {
+          waves.set(id, { at: time, color: pulseColor(item, agentColor(item.role)), point: dock, radius: 8, durationMs: 380 })
         }
+        // Новый показ того же dispatch на стенде начинается у отправителя:
+        // не тянем старый корабль и его хвост через пустое пространство назад.
+        shipVisuals.delete(id)
       }
       for (const [id, moduleId] of visual.targets) {
         if (journeyState.journeys.has(id) || arrivals.includes(id)) {
@@ -1744,23 +1750,36 @@ export function HivePulseScene({
       for (const id of shipVisuals.keys()) if (!journeys.has(id)) shipVisuals.delete(id)
       for (const journey of [...journeys.values()].sort((a, b) => a.dispatchId.localeCompare(b.dispatchId))) {
         const previous = shipVisuals.get(journey.dispatchId)
-        const blocked = activeRoutes.byDispatch.get(journey.dispatchId)?.length === 0
+        const blocked = !activeRoutes.byDispatch.get(journey.dispatchId)?.length
+        // Первый кадр корабля всегда у реального отправителя, даже если
+        // порт был занят или прошёл длинный кадр при ускорении стенда.
+        if (!previous && !blocked) {
+          journey.legIndex = 0
+          journey.legElapsedSec = 0
+        }
         const desired = blocked ? previous?.pose : journeyPulsePose(journey)
         if (!desired) continue
+        const leg = journey.legs[journey.legIndex]
+        const docking = !previous || (!!leg && journey.legElapsedSec >= leg.durationSec - .001)
         const point = smoothSpaceFlight(desired, reduceMotion ? undefined : previous?.pose, dtSec, shipRadius,
-          flightObstacles, occupiedShips, currentScale)
-        if (!point) { shipVisuals.delete(journey.dispatchId); continue }
+          flightObstacles, occupiedShips, currentScale, docking)
+        // Если движущееся тело затеняет корабль, удерживаем его прежнее
+        // положение вместо телепортации на произвольную часть нового пути.
+        if (!point) {
+          if (previous) { previous.visible = false; previous.trail.length = 0 }
+          continue
+        }
         const trail = previous?.trail ?? []
         const last = trail[trail.length - 1]
         if (!last || Math.hypot(point.x - last.x, point.y - last.y) >= 1.5) trail.push({ x: point.x, y: point.y, at: time })
         while (trail.length > 32 || (trail.length > 1 && time - trail[0]!.at > 200)) trail.shift()
-        shipVisuals.set(journey.dispatchId, { pose: point, trail })
+        shipVisuals.set(journey.dispatchId, { pose: point, trail, visible: true })
         visibleShips.set(journey.dispatchId, point)
         occupiedShips.push(point)
         if (journey.pulseKind === 'file_access' && !travelling.has(journey.agentId)) travelling.set(journey.agentId, point)
       }
       for (const journey of journeys.values()) {
-        if (activeRoutes.byDispatch.get(journey.dispatchId)?.length === 0) continue
+        if (!activeRoutes.byDispatch.get(journey.dispatchId)?.length) continue
         if (pulsePathPresentation(overview, focus === journey.agentId, reduceMotion, activeTraffic) === 'guide') {
           quietGuides.push(journey.path)
         }
@@ -1817,7 +1836,7 @@ export function HivePulseScene({
       }
       ctx.globalAlpha = dim
       for (const [key, wave] of waves) {
-        const t = (time - wave.at) / 950
+        const t = (time - wave.at) / (wave.durationMs ?? 950)
         if (t >= 1) waves.delete(key)
         else {
           drawWave(ctx, wave.point, wave.radius, t, wave.color)
@@ -2007,7 +2026,7 @@ export function HivePulseScene({
           const tint = (alpha: number): string => districtTint(hue, alpha)
           // An orbital group of actual module satellites, not a sector box.
           // Routing still uses the conservative bounds from the layout.
-          const platformRadius = cluster.radius * 0.60
+          const platformRadius = cosmicPlanetRadius(cluster)
           // Rasterize planet surface once per visual state; only routes and events animate.
           const planetKey = `${cluster.id}:${platformRadius}:${hue}:${anchored}:${palette.background}:${dpr}`
           let planetSprite = planetSprites.get(planetKey)
@@ -2149,7 +2168,13 @@ export function HivePulseScene({
               ctx.fill()
               if (active) {
                 ctx.strokeStyle = palette.text
-                ctx.lineWidth = .75
+                ctx.lineWidth = .9
+                ctx.stroke()
+                // Файловый адресат заметен даже в общем виде системы.
+                ctx.beginPath()
+                ctx.arc(point.x, point.y, 7.5, 0, Math.PI * 2)
+                ctx.strokeStyle = tint(.85)
+                ctx.lineWidth = 1.25
                 ctx.stroke()
               }
             }
@@ -2183,9 +2208,36 @@ export function HivePulseScene({
         ctx.globalAlpha = dim * alphaFor(journey.agentId)
         const pose = visibleShips.get(journey.dispatchId)
         if (!pose) continue
-        const central = allCities.find(city => Math.hypot(pose.x - city.centerX, pose.y - city.centerY) < city.queenRadius * 1.26)
-        if (central && journey.pulseKind !== 'file_access') continue
         const color = journeyColor(journey)
+        // Подсвечиваем реальный порт текущего направления, а не случайную
+        // точку интерполяции: даже в масштабе обзора видно, куда летит корабль.
+        const currentLeg = journey.legs[journey.legIndex]
+        if (currentLeg && activeRoutes.byDispatch.get(journey.dispatchId)?.length) {
+          let finalIndex = journey.legIndex
+          while (journey.legs[finalIndex + 1]?.kind === currentLeg.kind) finalIndex++
+          const port = journey.legs[finalIndex]!.to
+          ctx.save()
+          ctx.strokeStyle = color + 'b0'
+          ctx.lineWidth = Math.max(.9, .8 / cam.zoom)
+          ctx.beginPath()
+          ctx.arc(port.x, port.y, Math.max(3, 2.4 / cam.zoom), 0, Math.PI * 2)
+          ctx.stroke()
+          // Тихий пунктир повторяет только ещё не пройденную часть
+          // маршрута. Сам корабль и его хвост остаются ярким акцентом.
+          const routePose = journeyPulsePose(journey)
+          if (routePose) {
+            ctx.beginPath()
+            ctx.moveTo(routePose.x, routePose.y)
+            for (let index = journey.legIndex; index <= finalIndex; index++) {
+              const end = journey.legs[index]!.to
+              ctx.lineTo(end.x, end.y)
+            }
+            ctx.setLineDash([2 / cam.zoom, 5 / cam.zoom])
+            ctx.strokeStyle = color + '36'
+            ctx.stroke()
+          }
+          ctx.restore()
+        }
         const history = shipVisuals.get(journey.dispatchId)?.trail ?? []
         const points = reduceMotion ? [] : [pose, ...[...history].reverse()].map((point, index) => ({
           x: point.x, y: point.y,

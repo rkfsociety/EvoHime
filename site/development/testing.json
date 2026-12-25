@@ -4,6 +4,26 @@
     {
       "date": "2026-12-25",
       "platform": "Windows",
+      "version": "0.0.0524",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "source": "docs/architecture/hive.md",
+      "id": "windows-hive-real-docking-524-2026-12-25",
+      "outcome": "partial",
+      "metrics": {
+        "activeAgents": 16
+      },
+      "note": {
+        "ru": "Синтетический Hive Studio: 60 кадров 47% (4,50 с) и 80 кадров 92% (6,40 с), проверены контактные листы движения к видимым портам. Частота захвата не FPS; сборка CI ожидается, установленная Ева не проверена.",
+        "en": "Synthetic Hive Studio: 60 frames at 47% (4.50 s) and 80 at 92% (6.40 s); contact sheets reviewed for motion toward visible ports. Capture cadence is not FPS; CI pending, installed Eva not tested."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
       "version": "0.0.0523",
       "model": null,
       "provider": null,
@@ -15,8 +35,8 @@
       "outcome": "partial",
       "metrics": { "activeAgents": 16 },
       "note": {
-        "ru": "Синтетический Hive Studio: записано 70 кадров при 47% (4,74 с) и 80 при 92% (5,41 с), проверены контактные листы движения станций и подписей; дополнительно осмотр на 143% до последней корректировки силуэта. Частота захвата не FPS. CI ожидается.",
-        "en": "Synthetic Hive Studio: captured 70 frames at 47% (4.74 s) and 80 at 92% (5.41 s); reviewed contact sheets of station and label motion; also inspected 143% before final silhouette adjustment. Capture cadence is not FPS. CI pending."
+        "ru": "Синтетический Hive Studio: записано 70 кадров при 47% (4,74 с) и 80 при 92% (5,41 с), проверены контактные листы движения станций и подписей; дополнительно осмотр на 143% до последней корректировки силуэта. Частота захвата не FPS. CI 51822733569 и комплект 1249 подтверждены.",
+        "en": "Synthetic Hive Studio: captured 70 frames at 47% (4.74 s) and 80 at 92% (5.41 s); reviewed contact sheets of station and label motion; also inspected 143% before final silhouette adjustment. Capture cadence is not FPS. CI 51822733569 and compatibility 1249 verified."
       }
     },
     {

@@ -11,8 +11,8 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry, roundRouteCorners, spaceFlightPath, separateSpaceFlight, smoothSpaceFlight } from '../src/renderer/src/components/hive/pulse-journeys'
-import { dispatchTargetModule, fileSatelliteOffset, orbitalModulePosition, resolveDispatchCluster, rotatePulseCity, rotatePulseAgents, rotateCosmicSectors } from '../src/renderer/src/components/hive/pulse-layout'
+import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry, roundRouteCorners, spaceFlightPath, separateSpaceFlight, smoothSpaceFlight, buildCosmicFlightRoutes, spaceFlightObstacles, spaceFlightReachedLeg, journeyPulsePose } from '../src/renderer/src/components/hive/pulse-journeys'
+import { cosmicPlanetRadius, dispatchTargetModule, fileSatelliteOffset, orbitalModulePosition, resolveDispatchCluster, rotatePulseCity, rotatePulseAgents, rotateCosmicSectors } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
 function pointSegmentDistance(
@@ -687,5 +687,101 @@ describe('Плавное движение в Солнечной системе',
     const angles = turned.clusters.map((node, index) =>
       Math.atan2(node.y / sy, node.x / sx) - Math.atan2(home.clusters[index]!.y / sy, home.clusters[index]!.x / sx))
     expect(new Set(angles.map(angle => Math.round(angle * 100))).size).toBeGreaterThan(1)
+  })
+})
+
+describe('Космическая стыковка с действительным адресатом', () => {
+  function fixture() {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true, projectCount: 1,
+      agentCount: 1, remodelSeed: 0
+    })
+    const base = buildPulseLayout(world, false, true, true, 1.8, true).primary
+    const agent = { ...base.agents[0]!, x: 300, y: 0 }
+    const original = base.clusters[0]!
+    const cluster = { ...original, x: 620, y: 0, radius: 90, modules: [original.modules[0]!],
+      modulePattern: 'orbital' as const, moduleRotation: 0 }
+    const layout = { ...base, centerX: 0, centerY: 0, agents: [agent], clusters: [cluster] }
+    const request = {
+      id: 'real-task-dock', cityId: layout.city.id, agentId: agent.id,
+      role: 'executor' as const, pulseKind: 'task' as const, fromNodeId: `${layout.city.id}:citadel`,
+      toNodeId: agent.sectorId, startedAtMs: 1
+    }
+    const file = {
+      ...request, id: 'file-dock', pulseKind: 'file_access' as const,
+      fromNodeId: agent.id, toNodeId: cluster.modules[0]!.id,
+      filePath: cluster.modules[0]!.fileHouses?.[0] ?? 'real-file.rs'
+    }
+    return { world, layout, agent, cluster, request, file }
+  }
+
+  it('поручение и ответ завершаются у видимого порта, а не в центре тела', () => {
+    const { world, layout, request, agent } = fixture()
+    const reply = { ...request, id: 'real-reply-dock', pulseKind: 'report' as const,
+      fromNodeId: agent.id, toNodeId: request.fromNodeId }
+    const snapshot = { ...world, activeDispatches: [request, reply] }
+    const routes = buildCosmicFlightRoutes(snapshot, layout)
+    const outbound = routes.byDispatch.get(request.id)!
+    const inbound = routes.byDispatch.get(reply.id)!
+    expect(outbound).toHaveLength(2)
+    expect(inbound).toHaveLength(2)
+    const bodies = spaceFlightObstacles(layout)
+    expect(Math.hypot(outbound[0]!.x, outbound[0]!.y)).toBeCloseTo(bodies[0]!.radius + 4)
+    expect(Math.hypot(outbound.at(-1)!.x - agent.x, outbound.at(-1)!.y - agent.y)).toBeCloseTo(bodies[1]!.radius + 4)
+    expect(inbound[0]).toEqual(outbound.at(-1))
+    expect(inbound.at(-1)).toEqual(outbound[0])
+    for (const body of bodies) for (const path of [outbound, inbound]) {
+      for (let i = 1; i < path.length; i++) expect(routeCirclePenetration(body, path[i - 1]!, path[i]!)).toBeLessThanOrEqual(.001)
+    }
+  })
+
+  it('файловый корабль летит к самому файловому спутнику и затем к своему порту', () => {
+    const { world, layout, file, cluster, agent } = fixture()
+    const snapshot = { ...world, activeDispatches: [file] }
+    const routes = buildCosmicFlightRoutes(snapshot, layout)
+    const path = routes.byDispatch.get(file.id)!
+    expect(path.length).toBeGreaterThanOrEqual(2)
+    const satellite = fileSatelliteOffset(cluster, 0, file.filePath)
+    expect(Math.hypot(path.at(-1)!.x - cluster.x - satellite.x, path.at(-1)!.y - cluster.y - satellite.y)).toBeCloseTo(5)
+    expect(Math.hypot(path[0]!.x - agent.x, path[0]!.y - agent.y)).toBeCloseTo(31)
+    for (const body of spaceFlightObstacles(layout)) {
+      for (let i = 1; i < path.length; i++) expect(routeCirclePenetration(body, path[i - 1]!, path[i]!)).toBeLessThanOrEqual(.001)
+    }
+    const moon = clusterModuleOffset(cluster, 0)
+    expect(cosmicPlanetRadius(cluster) + PULSE_MODULE_RADIUS).toBeLessThan(Math.hypot(moon.x, moon.y))
+    const journey = buildJourney(file, layout, routes)!
+    expect(journey.legs.filter(leg => leg.kind === 'agent_to_cluster').at(-1)?.to).toEqual(path.at(-1))
+    expect(journey.legs.at(-1)?.to).toEqual(path[0])
+  })
+
+  it('не сообщает прибытие по таймеру, пока корабль ещё далеко, и учитывает переместившийся порт', () => {
+    const { world, layout, request, agent } = fixture()
+    const snapshot = { ...world, activeDispatches: [request] }
+    const state = createPulseJourneyState()
+    let pose: { x: number; y: number } | undefined
+    const options = { oneShot: true, routes: buildCosmicFlightRoutes(snapshot, layout),
+      canAdvanceLeg: (journey: NonNullable<ReturnType<typeof buildJourney>>) => spaceFlightReachedLeg(journey, pose) }
+    expect(stepPulseJourneys(state, snapshot, layout, 4, 1, options)).toEqual([])
+    const waiting = state.journeys.get(request.id)!
+    expect(waiting.legElapsedSec).toBeCloseTo(waiting.legs[0]!.durationSec)
+    expect(state.completed.has(request.id)).toBe(false)
+    pose = journeyPulsePose(waiting)!
+    const moved = { ...layout, agents: [{ ...agent, y: 40 }] }
+    const nextOptions = { ...options, routes: buildCosmicFlightRoutes(snapshot, moved) }
+    expect(stepPulseJourneys(state, snapshot, moved, .1, 1, nextOptions)).toEqual([])
+    pose = journeyPulsePose(state.journeys.get(request.id)!)!
+    expect(stepPulseJourneys(state, snapshot, moved, .1, 1, nextOptions)).toEqual([request.id])
+    expect(stepPulseJourneys(state, snapshot, moved, .1, 1, nextOptions)).toEqual([])
+  })
+
+  it('удаляет визуальный маршрут, когда реальный адресат исчезает из снимка', () => {
+    const { world, layout, request } = fixture()
+    const snapshot = { ...world, activeDispatches: [request] }
+    const state = createPulseJourneyState()
+    stepPulseJourneys(state, snapshot, layout, .1, 1, { routes: buildCosmicFlightRoutes(snapshot, layout) })
+    expect(state.journeys.has(request.id)).toBe(true)
+    const noAgent = { ...layout, agents: [] }
+    expect(stepPulseJourneys(state, snapshot, noAgent, 4, 1, { routes: buildCosmicFlightRoutes(snapshot, noAgent) })).toEqual([])
+    expect(state.journeys.has(request.id)).toBe(false)
   })
 })

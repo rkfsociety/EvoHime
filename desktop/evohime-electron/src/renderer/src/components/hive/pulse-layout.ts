@@ -170,6 +170,13 @@ export function orbitalModulePosition(radius: number, index: number, count: numb
   const angle = -Math.PI / 2 + (slot + ring * .5) * 2 * Math.PI / Math.max(1, remaining)
   return { x: orbit * Math.cos(angle), y: orbit * Math.sin(angle) }
 }
+/** Радиус видимого тела: даже внутренние спутники должны оставаться снаружи. */
+export function cosmicPlanetRadius(cluster: PulseClusterNode): number {
+  const moon = clusterModuleOffset(cluster, 0)
+  const firstOrbit = cluster.modules.length ? Math.hypot(moon.x, moon.y) : cluster.radius
+  return Math.max(12, Math.min(cluster.radius * .60, firstOrbit - PULSE_MODULE_RADIUS - 5))
+}
+
 /** Real files use fixed local positions near their owning module moon. */
 export function fileSatelliteOffset(cluster: PulseClusterNode, moduleIndex: number, path: string): { x: number; y: number } {
   const moon = clusterModuleOffset(cluster, moduleIndex)

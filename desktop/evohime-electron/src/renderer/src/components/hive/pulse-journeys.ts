@@ -13,7 +13,7 @@
 
 import type { HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
 import type { PulseCityLayout, PulseClusterNode } from './pulse-layout'
-import { PULSE_MODULE_RADIUS, clusterModuleOffset, dispatchTargetModule, fileSatelliteOffset, resolveDispatchCluster, rotatePulseCity } from './pulse-layout'
+import { PULSE_MODULE_RADIUS, clusterModuleOffset, cosmicPlanetRadius, dispatchTargetModule, fileSatelliteOffset, resolveDispatchCluster, rotatePulseCity } from './pulse-layout'
 
 /** Минимальная длительность одного плеча пульса, секунд. */
 export const PULSE_LEG_SECONDS = 0.85
@@ -157,8 +157,83 @@ export function spaceFlightObstacles(layout: PulseCityLayout): SpaceFlightObstac
   return [
     { id: `${layout.city.id}:sun`, center: pointOf(layout.centerX, layout.centerY), radius: layout.queenRadius * 1.22 + 10 },
     ...layout.agents.map(agent => ({ id: agent.id, center: pointOf(agent.x, agent.y), radius: 27 })),
-    ...layout.clusters.map(cluster => ({ id: cluster.id, center: pointOf(cluster.x, cluster.y), radius: cluster.radius * .48 + 10 }))
+    ...layout.clusters.map(cluster => ({ id: cluster.id, center: pointOf(cluster.x, cluster.y), radius: cosmicPlanetRadius(cluster) + 6 }))
   ]
+}
+
+/** Точка стыковки снаружи тела, обращённая к другому концу маршрута. */
+function dockPoint(center: RoutePoint, towards: RoutePoint, radius: number): RoutePoint {
+  const dx = towards.x - center.x, dy = towards.y - center.y
+  const length = Math.hypot(dx, dy)
+  return length > .001 ? pointOf(center.x + dx / length * radius, center.y + dy / length * radius)
+    : pointOf(center.x + radius, center.y)
+}
+
+/** Реальные корабли идут от порта отправителя к порту адресата, не в центр препятствия. */
+export function buildCosmicFlightRoutes(
+  world: HoneycombWorldState,
+  layout: PulseCityLayout,
+  previous?: ClusterAccessRoutes
+): ClusterAccessRoutes {
+  const obstacles = spaceFlightObstacles(layout)
+  const queen = obstacles[0]!
+  const byDispatch = new Map<string, RoutePoint[]>()
+  const byAgent = new Map<string, RoutePoint[]>()
+  const routed: RoutePoint[][] = []
+  for (const dispatch of world.activeDispatches.filter(item => item.cityId === layout.city.id)
+    .sort((a, b) => a.id.localeCompare(b.id))) {
+    const agent = layout.agents.find(item => item.id === dispatch.agentId)
+    const station = agent && obstacles.find(item => item.id === agent.id)
+    if (!agent || !station) continue
+    const citadel = `${dispatch.cityId}:citadel`
+    const fromQueen = dispatch.fromNodeId === dispatch.cityId || dispatch.fromNodeId === citadel
+    const toQueen = dispatch.toNodeId === dispatch.cityId || dispatch.toNodeId === citadel
+    const fromAgent = dispatch.fromNodeId === agent.id || dispatch.fromNodeId === agent.sectorId
+    const toAgent = dispatch.toNodeId === agent.id || dispatch.toNodeId === agent.sectorId
+    let origin = station
+    let target: { center: RoutePoint; radius: number } | undefined
+    let outward: RoutePoint | undefined
+    if (dispatch.pulseKind === 'task' && fromQueen && toAgent) {
+      origin = queen
+      target = station
+    } else if (['report', 'analysis', 'decision'].includes(dispatch.pulseKind) && fromAgent && toQueen) {
+      target = queen
+    } else if (dispatch.pulseKind === 'file_access') {
+      if (toQueen) target = queen
+      else {
+        const cluster = resolveDispatchCluster(layout, dispatch)
+        if (!cluster) continue
+        const module = dispatchTargetModule(cluster, dispatch)
+        if (module) {
+          const index = cluster.modules.indexOf(module)
+          const offset = dispatch.filePath ? fileSatelliteOffset(cluster, index, dispatch.filePath) : clusterModuleOffset(cluster, index)
+          const center = pointOf(cluster.x + offset.x, cluster.y + offset.y)
+          target = { center, radius: dispatch.filePath ? 5 : PULSE_MODULE_RADIUS + 5 }
+          outward = pointOf(center.x + offset.x, center.y + offset.y)
+        } else if (!dispatch.filePath) {
+          target = obstacles.find(item => item.id === cluster.id)
+        }
+      }
+    }
+    if (!target) continue
+    const bodyTarget = obstacles.some(item => item === target)
+    const start = dockPoint(origin.center, target.center, origin.radius + 4)
+    const endRadius = target.radius + (bodyTarget ? 4 : 0)
+    // У спутника порт со стороны планеты может оказаться закрыт; пробуем внешний порт.
+    const candidates = [dockPoint(target.center, origin.center, endRadius)]
+    if (outward) candidates.push(dockPoint(target.center, outward, endRadius))
+    let path: RoutePoint[] = []
+    for (const end of candidates) {
+      path = spaceFlightPath(start, end, obstacles, routed, previous?.byDispatch.get(dispatch.id))
+      if (path.length >= 2) break
+    }
+    byDispatch.set(dispatch.id, path)
+    if (path.length > 1) {
+      routed.push(path)
+      if (dispatch.pulseKind === 'file_access' && !byAgent.has(agent.id)) byAgent.set(agent.id, path)
+    }
+  }
+  return { byDispatch, byAgent, spaceSpeed: 360 }
 }
 
 /** Кратчайший прямой сегмент по возможности; в помехе — ограниченный касательный обход. */
@@ -263,12 +338,13 @@ export function smoothSpaceFlight(
   radius: number,
   obstacles: readonly SpaceFlightObstacle[],
   occupied: readonly RoutePoint[],
-  timeScale = 1
+  timeScale = 1,
+  exactTarget = false
 ): SpaceFlightPose | undefined {
   const safe = (point: RoutePoint): boolean => obstacles.every(obstacle =>
     Math.hypot(point.x - obstacle.center.x, point.y - obstacle.center.y) >= obstacle.radius) &&
     occupied.every(other => Math.hypot(point.x - other.x, point.y - other.y) >= radius * 3.5)
-  const target = separateSpaceFlight(desired, radius, obstacles, occupied)
+  const target = exactTarget ? (safe(desired) ? desired : undefined) : separateSpaceFlight(desired, radius, obstacles, occupied)
   if (!previous) return target
   if (!target) return safe(previous) ? previous : undefined
   const dx = target.x - previous.x, dy = target.y - previous.y
@@ -1201,6 +1277,23 @@ export function buildJourney(
   const travelTime = (path: readonly RoutePoint[]): number => routes?.spaceSpeed && routes.spaceSpeed > 0
     ? Math.max(PULSE_LEG_SECONDS, routeLength(path) / routes.spaceSpeed) : PULSE_LEG_SECONDS
 
+  // На космической сцене маршруты уже содержат безопасные порты всех типов.
+  // Пустой маршрут означает, что полёт пока закрыт, а не повод лететь к центру.
+  if (routes?.spaceSpeed) {
+    const path = routes.byDispatch.get(dispatch.id)
+    if (!path || path.length < 2) return null
+    const toQueen = dispatch.toNodeId === dispatch.cityId || dispatch.toNodeId === `${dispatch.cityId}:citadel`
+    const kind = dispatch.pulseKind === 'task' ? 'queen_to_agent'
+      : dispatch.pulseKind === 'file_access' && !toQueen ? 'agent_to_cluster' : 'agent_to_queen'
+    const forward = legsFromPath(path, travelTime(path)).map(leg => ({ ...leg, kind } as const))
+    const reverse = [...path].reverse()
+    const backKind = toQueen ? 'queen_to_agent' : 'cluster_to_agent'
+    const backward = dispatch.pulseKind === 'file_access'
+      ? legsFromPath(reverse, travelTime(reverse)).map(leg => ({ ...leg, kind: backKind } as const)) : []
+    return { dispatchId: dispatch.id, agentId: agent.id, role: agent.role, pulseKind: dispatch.pulseKind,
+      path: [...path], legIndex: 0, legElapsedSec: 0, done: false, legs: [...forward, ...backward] }
+  }
+
   if (dispatch.pulseKind === 'file_access') {
     const agentPoint = pointOf(agent.x, agent.y)
     const citadelNodeId = `${dispatch.cityId}:citadel`
@@ -1325,6 +1418,8 @@ export function stepPulseJourneys(
   options: {
     readonly oneShot?: boolean;
     readonly onArrived?: (dispatchId: string) => void;
+    /** Визуальный корабль должен достигнуть текущего порта/точки обхода до перехода. */
+    readonly canAdvanceLeg?: (journey: PulseJourney) => boolean;
     /** Готовые маршруты (сцена строит их один раз на смену мира и передаёт сюда). */
     readonly routes?: ClusterAccessRoutes
     /** A ring is aligning before new file journeys begin; never discard completed IDs. */
@@ -1366,9 +1461,60 @@ export function stepPulseJourneys(
     routes = state.routes.bundle
   }
 
+  // Сначала обновляем движущиеся порты, затем проверяем физическое прибытие.
+  // При перестройке маршрута позиции плеч обновляются,
+  // прогресс плеча сохраняется (пульс «доезжает» до новой точки).
+  // Индекс плеча зажимается под новую длину: после смены раскладки плеч
+  // может стать меньше (дуга-обход сменилась прямой), иначе цикл падает.
+  const refreshJourneys = (routeBundle: ClusterAccessRoutes): void => {
+    for (const journey of state.journeys.values()) {
+      const dispatch = activeById.get(journey.dispatchId)
+      if (!dispatch || routeBundle.byDispatch.get(dispatch.id)?.length === 0 || (routeBundle.spaceSpeed && !routeBundle.byDispatch.has(dispatch.id))) continue
+      const targetLayout =
+        layouts.find((l) => l.city.id === dispatch.cityId) ??
+        layouts.find((l) => l.agents.some((a) => a.id === dispatch.agentId))
+      if (!targetLayout) continue
+      const rebuilt = buildJourney(dispatch, targetLayout, routeBundle)
+      if (rebuilt && rebuilt.legs.length > 0) {
+        // The number of tangent segments can change as a planet moves. Preserve
+        // normalized progress on the same outbound/return leg, rather than jumping.
+        const currentKind = journey.legs[journey.legIndex]?.kind
+        const oldLegs = journey.legs.filter(leg => leg.kind === currentKind)
+        const before = journey.legs.slice(0, journey.legIndex).filter(leg => leg.kind === currentKind)
+        const oldDuration = oldLegs.reduce((sum, leg) => sum + leg.durationSec, 0)
+        const progress = oldDuration > 0
+          ? Math.min(1, (before.reduce((sum, leg) => sum + leg.durationSec, 0) + journey.legElapsedSec) / oldDuration)
+          : 0
+        const newDuration = rebuilt.legs.filter(leg => leg.kind === currentKind).reduce((sum, leg) => sum + leg.durationSec, 0)
+        journey.legs = rebuilt.legs
+        journey.path = [...rebuilt.path]
+        if (newDuration > 0) {
+          let remaining = progress * newDuration
+          for (let i = 0; i < rebuilt.legs.length; i++) {
+            const leg = rebuilt.legs[i]!
+            if (leg.kind !== currentKind) continue
+            journey.legIndex = i
+            journey.legElapsedSec = Math.min(remaining, leg.durationSec)
+            if (remaining <= leg.durationSec) break
+            remaining -= leg.durationSec
+          }
+        } else {
+          journey.legIndex = 0
+          journey.legElapsedSec = 0
+        }
+      }
+    }
+  }
+  if (options.canAdvanceLeg) refreshJourneys(routes)
+
   const scale = Math.min(20, Math.max(1, timeScale))
   for (const dispatch of world.activeDispatches) {
     if (options.oneShot && state.completed.has(dispatch.id)) continue
+    if (routes.spaceSpeed && !routes.byDispatch.has(dispatch.id)) {
+      // Адресат больше не разрешается в текущем снимке мира.
+      state.journeys.delete(dispatch.id)
+      continue
+    }
     if (routes.byDispatch.get(dispatch.id)?.length === 0) continue
     let journey = state.journeys.get(dispatch.id)
     if (!journey) {
@@ -1388,6 +1534,10 @@ export function stepPulseJourneys(
 
     journey.legElapsedSec += dtSec * scale
     while (journey.legElapsedSec >= journey.legs[journey.legIndex]!.durationSec) {
+      if (options.canAdvanceLeg && !options.canAdvanceLeg(journey)) {
+        journey.legElapsedSec = journey.legs[journey.legIndex]!.durationSec
+        break
+      }
       journey.legElapsedSec -= journey.legs[journey.legIndex]!.durationSec
       if (journey.legIndex + 1 < journey.legs.length) {
         journey.legIndex += 1
@@ -1409,49 +1559,14 @@ export function stepPulseJourneys(
     }
   }
 
-  // Перестройка маршрута при миграции кластера: позиции плеч обновляются,
-  // прогресс плеча сохраняется (пульс «доезжает» до новой точки).
-  // Индекс плеча зажимается под новую длину: после смены раскладки плеч
-  // может стать меньше (дуга-обход сменилась прямой), иначе цикл падает.
-  for (const journey of state.journeys.values()) {
-    const dispatch = activeById.get(journey.dispatchId)
-    if (!dispatch || routes.byDispatch.get(dispatch.id)?.length === 0) continue
-    const targetLayout =
-      layouts.find((l) => l.city.id === dispatch.cityId) ??
-      layouts.find((l) => l.agents.some((a) => a.id === dispatch.agentId))
-    if (!targetLayout) continue
-    const rebuilt = buildJourney(dispatch, targetLayout, routes)
-    if (rebuilt && rebuilt.legs.length > 0) {
-      // The number of tangent segments can change as a planet moves. Preserve
-      // normalized progress on the same outbound/return leg, rather than jumping.
-      const currentKind = journey.legs[journey.legIndex]?.kind
-      const oldLegs = journey.legs.filter(leg => leg.kind === currentKind)
-      const before = journey.legs.slice(0, journey.legIndex).filter(leg => leg.kind === currentKind)
-      const oldDuration = oldLegs.reduce((sum, leg) => sum + leg.durationSec, 0)
-      const progress = oldDuration > 0
-        ? Math.min(1, (before.reduce((sum, leg) => sum + leg.durationSec, 0) + journey.legElapsedSec) / oldDuration)
-        : 0
-      const newDuration = rebuilt.legs.filter(leg => leg.kind === currentKind).reduce((sum, leg) => sum + leg.durationSec, 0)
-      journey.legs = rebuilt.legs
-      journey.path = [...rebuilt.path]
-      if (newDuration > 0) {
-        let remaining = progress * newDuration
-        for (let i = 0; i < rebuilt.legs.length; i++) {
-          const leg = rebuilt.legs[i]!
-          if (leg.kind !== currentKind) continue
-          journey.legIndex = i
-          journey.legElapsedSec = Math.min(remaining, leg.durationSec)
-          if (remaining <= leg.durationSec) break
-          remaining -= leg.durationSec
-        }
-      } else {
-        journey.legIndex = 0
-        journey.legElapsedSec = 0
-      }
-    }
-  }
-
+  if (!options.canAdvanceLeg) refreshJourneys(routes)
   return arrivals
+}
+
+/** Только видимая позиция рядом с концом текущего плеча считается прибытием. */
+export function spaceFlightReachedLeg(journey: PulseJourney, pose: RoutePoint | undefined): boolean {
+  const leg = journey.legs[journey.legIndex]
+  return !!leg && !!pose && Math.hypot(pose.x - leg.to.x, pose.y - leg.to.y) <= 5
 }
 
 /** Позиция пульса на текущем плече (0..1) для отрисовки. */
