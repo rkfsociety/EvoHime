@@ -422,6 +422,97 @@ pub async fn publication_receipt(
     Ok(())
 }
 
+fn publication_evidence(events: &[runs::AutomationRunEventRecord], sha: &str) -> Option<Value> {
+    events
+        .iter()
+        .rev()
+        .filter(|event| event.event_type == "android_hive.publish_verification")
+        .filter_map(|event| serde_json::from_str::<Value>(&event.payload_json).ok())
+        .find(|value| value["sha"].as_str() == Some(sha))
+}
+
+/// Records read-only verification against the immutable receipt for this
+/// occurrence. A known push is never replayed to obtain verification.
+pub async fn publication_verification(
+    journal: &EventJournal,
+    run_id: &str,
+    sha: &str,
+    verified_files: Option<usize>,
+    ci_state: &str,
+) -> Result<(), String> {
+    if !matches!(ci_state, "pending" | "failed" | "success")
+        || (ci_state != "pending" && verified_files.is_none())
+    {
+        return Err("publication_verification_invalid".into());
+    }
+    let mut db = journal.database.lock().await;
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
+    if run.owner_scope != SCOPE || run.state != "running" {
+        return Err("Задача остановлена".into());
+    }
+    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    let receipt = events
+        .iter()
+        .find(|event| event.event_type == "android_hive.publish_receipt")
+        .and_then(|event| serde_json::from_str::<Value>(&event.payload_json).ok());
+    let expected_count = events
+        .iter()
+        .find(|event| event.event_type == "android_hive.publish_intent")
+        .and_then(|event| serde_json::from_str::<Value>(&event.payload_json).ok())
+        .and_then(|value| value["plan"]["files"].as_array().map(Vec::len));
+    if receipt.as_ref().and_then(|value| value["sha"].as_str()) != Some(sha)
+        || verified_files.is_some_and(|count| count == 0 || Some(count) != expected_count)
+        || (verified_files.is_none()
+            && publication_evidence(&events, sha)
+                .is_some_and(|evidence| evidence["readback_verified"] == true))
+    {
+        return Err("publication_verification_invalid".into());
+    }
+    let payload = json!({
+        "sha": sha, "readback_verified": verified_files.is_some(),
+        "verified_files": verified_files, "ci_state": ci_state
+    })
+    .to_string();
+    if !runs::transition_run(
+        db.connection_mut(),
+        runs::RunTransition {
+            run_id,
+            from_state: "running",
+            to_state: "running",
+            generation: run.generation,
+            event_type: "android_hive.publish_verification",
+            payload_json: &payload,
+            now_ms: now(),
+        },
+    )
+    .map_err(failure)?
+    {
+        return Err("Задача остановлена".into());
+    }
+    Ok(())
+}
+
+fn confirmed_publication(events: &[runs::AutomationRunEventRecord]) -> Option<Value> {
+    let mut receipt = events
+        .iter()
+        .find(|event| event.event_type == "android_hive.publish_receipt")
+        .and_then(|event| serde_json::from_str::<Value>(&event.payload_json).ok())?;
+    let sha = receipt["sha"].as_str()?;
+    let evidence = publication_evidence(events, sha);
+    receipt["readback_verified"] = json!(evidence
+        .as_ref()
+        .is_some_and(|value| value["readback_verified"] == true));
+    receipt["verified_files"] = evidence
+        .as_ref()
+        .map_or(Value::Null, |value| value["verified_files"].clone());
+    receipt["ci_state"] = evidence
+        .as_ref()
+        .map_or(json!("pending"), |value| value["ci_state"].clone());
+    Some(receipt)
+}
+
 fn publication_uncertain(events: &[runs::AutomationRunEventRecord]) -> bool {
     events
         .iter()
@@ -489,6 +580,15 @@ async fn finish_with_partial(
         // checked the remote outcome of the interrupted write.
         pause_uncertain_schedule(db.connection_mut(), &run.definition_id)?;
     }
+    // A remote mutation receipt proves publication, not that the requested
+    // change or CI was independently verified. Keep an unverified outcome partial.
+    let partial = partial
+        || (events
+            .iter()
+            .any(|e| e.event_type == "android_hive.publish_intent")
+            && !confirmed_publication(&events).is_some_and(|receipt| {
+                receipt["readback_verified"] == true && receipt["ci_state"] == "success"
+            }));
     let (state, next, payload) = match result {
         Ok(text) if partial => (
             "blocked",
@@ -606,22 +706,42 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
         let intent = events
             .iter()
             .any(|e| e.event_type == "android_hive.publish_intent");
-        let receipt = events
-            .iter()
-            .find(|e| e.event_type == "android_hive.publish_receipt")
-            .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok());
-        let payload = if intent && run.state != "completed" {
-            Some(match receipt {
-                Some(receipt) => {
-                    json!({"error":"publication_confirmed_ci_pending","publication":receipt})
-                }
-                None => json!({"error":"publication_uncertain_check_github"}),
+        let mut payload = if intent {
+            events.iter().rev().find(|e| {
+                matches!(
+                    e.event_type.as_str(),
+                    "android_hive.result" | "android_hive.interrupted"
+                )
             })
         } else {
-            events
-                .last()
-                .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok())
-        };
+            events.last()
+        }
+        .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok());
+        if let Some(receipt) = confirmed_publication(&events) {
+            let value = payload.get_or_insert_with(|| json!({}));
+            if run.state != "completed" {
+                if let Some(error) = value["error"].as_str().map(str::to_owned) {
+                    value["execution_error"] = json!(error);
+                }
+                value["error"] = json!(if receipt["readback_verified"] != true {
+                    "publication_confirmed_readback_pending"
+                } else if receipt["ci_state"] == "failed" {
+                    "publication_confirmed_ci_failed"
+                } else if receipt["ci_state"] != "success" {
+                    "publication_confirmed_ci_pending"
+                } else {
+                    "publication_verified_cycle_incomplete"
+                });
+            }
+            value["publication"] = receipt;
+        } else if intent && run.state != "completed" {
+            let value = payload.get_or_insert_with(|| json!({}));
+            value["error"] = json!(if run.state == "running" {
+                "publication_in_progress"
+            } else {
+                "publication_uncertain_check_github"
+            });
+        }
         let started_at_ms = events
             .iter()
             .find(|e| e.event_type == "android_hive.transition")
@@ -750,6 +870,126 @@ mod tests {
         assert!(enable(&journal, &id, true, false).await.is_err());
         assert!(enable(&journal, &id, true, true).await.is_ok());
     }
+    #[tokio::test]
+    async fn publication_requires_readback_and_settled_ci_and_preserves_partial_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        let mut def = definition();
+        def.github_session = uuid::Uuid::new_v4().to_string();
+        def.repository = "owner/repo".into();
+        def.branch = "main".into();
+        def.publish = true;
+        create(&journal, def).await.unwrap();
+        let run = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &run).await.unwrap();
+        publication_intent(
+            &journal,
+            &run,
+            &json!({
+                "ready": true, "repository": "owner/repo", "branch": "main",
+                "files": [{"path":"test.txt","content":"verified"}]
+            }),
+        )
+        .await
+        .unwrap();
+        let sha = "a".repeat(40);
+        publication_receipt(&journal, &run, &json!({"sha":sha, "branch":"main"}))
+            .await
+            .unwrap();
+        assert!(
+            publication_verification(&journal, &run, &"b".repeat(40), Some(1), "pending")
+                .await
+                .is_err()
+        );
+        assert!(
+            publication_verification(&journal, &run, &sha, Some(2), "pending")
+                .await
+                .is_err()
+        );
+        assert!(
+            publication_verification(&journal, &run, &sha, None, "success")
+                .await
+                .is_err()
+        );
+        publication_verification(&journal, &run, &sha, Some(1), "failed")
+            .await
+            .unwrap();
+        assert!(
+            publication_verification(&journal, &run, &sha, None, "pending")
+                .await
+                .is_err()
+        );
+        finish(&journal, &run, Ok("readback confirmed; CI failed"))
+            .await
+            .unwrap();
+        let view = list(&journal).await.unwrap();
+        let latest = &view["runs"][0];
+        assert_eq!(latest["state"], "blocked");
+        assert_eq!(
+            latest["outcome"]["error"],
+            "publication_confirmed_ci_failed"
+        );
+        assert_eq!(latest["outcome"]["result"], "readback confirmed; CI failed");
+        assert_eq!(latest["outcome"]["publication"]["sha"], sha);
+        assert_eq!(latest["outcome"]["publication"]["verified_files"], 1);
+    }
+
+    #[tokio::test]
+    async fn verified_publication_can_complete_but_receipt_alone_cannot() {
+        for verified in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let journal = EventJournal::open(dir.path().join("db")).unwrap();
+            let mut def = definition();
+            def.github_session = uuid::Uuid::new_v4().to_string();
+            def.repository = "owner/repo".into();
+            def.branch = "main".into();
+            def.publish = true;
+            create(&journal, def).await.unwrap();
+            let run = due(&journal).await.unwrap().remove(0);
+            claim(&journal, &run).await.unwrap();
+            publication_intent(
+                &journal,
+                &run,
+                &json!({
+                    "ready": true, "repository":"owner/repo", "branch":"main",
+                    "files":[{"path":"test.txt","content":"verified"}]
+                }),
+            )
+            .await
+            .unwrap();
+            let sha = "a".repeat(40);
+            publication_receipt(&journal, &run, &json!({"sha":sha,"branch":"main"}))
+                .await
+                .unwrap();
+            if verified {
+                publication_verification(&journal, &run, &sha, Some(1), "pending")
+                    .await
+                    .unwrap();
+                publication_verification(&journal, &run, &sha, Some(1), "success")
+                    .await
+                    .unwrap();
+            }
+            finish(&journal, &run, Ok("result")).await.unwrap();
+            let view = list(&journal).await.unwrap();
+            let latest = &view["runs"][0];
+            assert_eq!(
+                latest["state"],
+                if verified { "completed" } else { "blocked" }
+            );
+            assert_eq!(latest["outcome"]["result"], "result");
+            assert_eq!(
+                latest["outcome"]["publication"]["readback_verified"],
+                verified
+            );
+            if !verified {
+                assert_eq!(
+                    latest["outcome"]["error"],
+                    "publication_confirmed_readback_pending"
+                );
+            }
+        }
+    }
+
     #[test]
     fn rejects_invalid_intervals_and_unbound_github() {
         let mut d = definition();

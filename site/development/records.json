@@ -1,6 +1,20 @@
 {
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "items": [
+    {
+      "id": "android-hive-publication-proof-2026-12-25",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Проверка публикации фонового Улья",
+        "en": "Background Hive publication verification"
+      },
+      "summary": {
+        "ru": "Core 921 / Android 208: найдены пропуск независимого чтения файлов и преждевременное подтверждение CI в фоне. Подготовлены исправления с сохранением результата и безопасным незавершённым состоянием; CI ожидается.",
+        "en": "Core 921 / Android 208: background file readback omission and premature CI success identified. Fixes preserve the receipt and explicit incomplete state; CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-background-audit-2026-12-22.md"
+    },
     {
       "id": "hive-map-first-visual-2026-12-24",
       "kind": "analysis",
@@ -10,8 +24,8 @@
         "en": "Hive map and active agents"
       },
       "summary": {
-        "ru": "UI 502 опубликован, Android 206 проверен на эмуляторе. Приоритет Windows: на стенде с 16 агентами прототип UI 503 удерживает орбиту и длинные маршруты в обзоре; CI и повтор на большом проекте ожидаются.",
-        "en": "UI 502 published, Android 206 checked on emulator. Windows priority: in a 16-agent studio scenario, UI 503 prototype keeps the orbit and long paths in view; CI and large-project replay pending."
+        "ru": "UI 509 опубликован; 7/7 CI, 1252 теста, пересечения синтетического сценария 24 → 23 → 23. Параллельные поручения сохраняют отдельные траектории. Android 207 установлен на эмуляторе и запущен; активный цикл ещё не проверен.",
+        "en": "UI 509 published; 7/7 CI, 1252 tests, synthetic crossings 24 → 23 → 23. Parallel dispatches preserve separate paths. Android 207 installed and launched on emulator; active cycle not yet verified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

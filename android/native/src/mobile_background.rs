@@ -49,6 +49,67 @@ fn register(run: &str) -> Result<(Registration, oneshot::Receiver<()>), String> 
     });
     Ok((Registration, rx))
 }
+fn set_phase(run: &str, phase: &'static str) {
+    if let Ok(mut active) = ACTIVE.lock() {
+        if let Some(active) = active.as_mut().filter(|active| active.run == run) {
+            active.phase = phase;
+        }
+    }
+}
+
+/// Read-only verification of the confirmed immutable SHA. The receipt is
+/// already durable before entering this function. Do not retry publication
+/// or allow a single green CI response to prove a complete cycle.
+async fn verify_hive_publication(
+    journal: &EventJournal,
+    run: &str,
+    account: &super::mobile_github::Account,
+    plan: &Value,
+    sha: &str,
+) -> Result<(bool, &'static str), String> {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    set_phase(run, "publication_readback");
+    let raw = plan.to_string();
+    let verified = match tokio::time::timeout(
+        Duration::from_secs(40),
+        super::mobile_github::verify_published_plan(account, &raw, sha),
+    ).await {
+        Ok(Ok(count)) => Some(count),
+        _ => None,
+    };
+    background::publication_verification(journal, run, sha, verified, "pending").await?;
+    if verified.is_none() {
+        return Ok((false, "pending"));
+    }
+
+    set_phase(run, "publication_ci");
+    let mut candidate = Value::Null;
+    let mut state = "pending";
+    // Only settle a seemingly green CI snapshot: running/unknown/failed
+    // workflows return promptly. At most three observations, no model calls.
+    for sample in 0..3 {
+        let report = match tokio::time::timeout(
+            Duration::from_secs(15),
+            super::mobile_github::commit_status(account, sha),
+        ).await {
+            Ok(Ok(raw)) => serde_json::from_str::<Value>(&raw).ok(),
+            _ => None,
+        };
+        let observed_at = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs());
+        let Some(report) = report else { break; };
+        let observation = super::mobile_history::observe_publication_ci(
+            &report, &candidate, plan, sha, observed_at,
+        );
+        state = observation.0;
+        candidate = observation.1;
+        background::publication_verification(journal, run, sha, verified, state).await?;
+        if state != "pending" || !candidate.is_object() || sample == 2 { break; }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+    Ok((true, state))
+}
+
 fn string(env: &mut JNIEnv, value: &JString) -> Result<String, String> {
     env.get_string(value)
         .map(|s| s.into())
@@ -248,13 +309,20 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                                 let published: Value=serde_json::from_str(&receipt).map_err(|_|"publication_receipt_invalid")?;
                                 let sha=published["sha"].as_str().ok_or("publication_receipt_invalid")?;
                                 background::publication_receipt(&journal,&run,&published).await?;
-                                let ci=match super::mobile_github::commit_status(account,sha).await {
-                                    Ok(raw)=>serde_json::from_str::<Value>(&raw).ok()
-                                        .map(|report|super::mobile_history::ci_state(&report)).unwrap_or("pending"),
-                                    Err(_)=>"pending",
+                                // Further work is read-only and bound to this immutable SHA;
+                                // don't hold the global publication lock across CI settling.
+                                drop(_publication);
+                                let (verified, ci) = verify_hive_publication(&journal, &run, account, plan, sha).await?;
+                                let proof = if verified { "Содержимое и состав изменений проверены." }
+                                    else { "Независимая проверка содержимого не подтверждена." };
+                                let checks = match ci {
+                                    "success" => "CI: наблюдаемые проверки устойчиво успешны.",
+                                    "failed" => "CI: есть ошибки.",
+                                    _ => "CI: результат ещё не подтверждён.",
                                 };
-                                return Ok((format!("{}\n\nПубликация подтверждена GitHub. {}\nCI: {}",
-                                    result.content, receipt, ci), ci!="success"));
+                                return Ok((format!("Публикация подтверждена: {}\n{} {}\n\n{}",
+                                    published["url"].as_str().unwrap_or(sha), proof, checks, result.content),
+                                    !verified || ci != "success"));
                             }
                         }
                     }

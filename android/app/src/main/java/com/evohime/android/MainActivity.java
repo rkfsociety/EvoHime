@@ -3340,6 +3340,8 @@ public final class MainActivity extends Activity {
                     case "tool_completed":phase="Получен результат инструмента";break;
                     case "tool_blocked":phase="Инструмент ограничен или вернул ошибку";break;
                     case "partial":phase="Частичный результат";break;
+                    case "publication_readback":phase=lr("Проверяем опубликованные файлы","Verifying published files");break;
+                    case "publication_ci":phase=lr("Проверяем результаты CI","Checking CI results");break;
                     default:phase="Подготовка";
                 }
                 card.addView(label(phase,12,0xffb6cadd));
@@ -3352,8 +3354,7 @@ public final class MainActivity extends Activity {
             if(on)card.addView(label("Следующая отметка · "+hiveTime(row.optLong("next_cycle_at_ms",0)),12,0xffb6cadd));
             JSONObject outcome=latest==null?null:latest.optJSONObject("outcome");
             String error=outcome==null?"":outcome.optString("error","");
-            if(!error.isEmpty())card.addView(label("publication_uncertain_check_github".equals(error)?
-                "Публикация не подтверждена. Проверьте GitHub перед возобновлением.":error,12,0xffffd18c));
+            if(!error.isEmpty())card.addView(label(ChatFailureText.describeHivePublication(error,"en".equals(java.util.Locale.getDefault().getLanguage())),12,0xffffd18c));
             if(outcome!=null&&!outcome.optString("result","").isEmpty()){
                 Button result=action("Последний результат");
                 card.addView(result);result.setOnClickListener(v->new EvaDialogBuilder().setTitle(lr("Результат цикла","Cycle result")).setMessage(outcome.optString("result")).setPositiveButton(lr("Закрыть","Close"),null).show());

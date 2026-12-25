@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android-hive-background-publication-verification-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Android",
+      "version": "0.0.208",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/android-hive-background-audit-2026-12-22.md",
+      "note": {
+        "ru": "Аудит исходников: фоновая публикация не проверяла точное содержимое и могла завершиться по одному зелёному снимку CI. Добавлены независимая проверка SHA, три разнесённых наблюдения CI и сохранение результата. CI ожидается, физический тест не выполнен.",
+        "en": "Source audit: background publication omitted exact file readback and could complete after one green CI snapshot. Added immutable-SHA readback, three spaced CI observations and durable result projection. CI and device acceptance pending."
+      }
+    },
+    {
       "id": "windows-hive-route-group-transition-2026-12-25",
       "date": "2026-12-25",
       "platform": "Windows",
@@ -15,8 +33,8 @@
       "metrics": {},
       "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
       "note": {
-        "ru": "Групповая перестройка до шести конфликтующих маршрутов; проверяется уменьшение строго пересекающихся отрезков без ухудшения препятствий. Анимация сохраняет идентификатор каждого поручения. CI ожидается.",
-        "en": "Bounded regrouping of up to six conflicting routes accepts only fewer strict intersections with no worse clearance. Transition identity is scoped to the real dispatch. CI pending."
+        "ru": "UI 509: семь CI успешны, 1252 теста прошли; строгие пересечения 24 → 23 → 23, дополнительный проход не улучшил этот сценарий. Новые проверки идентичности поручений прошли. ZIP и совместимый манифест сверены. FPS и живой Улей не измерены.",
+        "en": "UI 509: seven successful CI runs, 1252 tests passed; strict crossings 24 → 23 → 23, regrouping did not improve this fixture. New dispatch identity tests passed. ZIP and compatibility manifest verified; no FPS or live Hive measurement."
       }
     },
     {
