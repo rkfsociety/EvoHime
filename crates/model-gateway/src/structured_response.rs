@@ -276,6 +276,22 @@ impl ModelGateway {
         messages: &[ChatMessage],
         contract: &ResponseContract,
     ) -> Result<ResponseResult, ResponseError> {
+        self.structured_response_observed(route, model, messages, contract, |_| {})
+            .await
+    }
+
+    /// Like `structured_response`, with numeric usage observed for every returned
+    /// gateway attempt, including rejected output and errors. Missing usage is
+    /// reported as `None`; validation before a request does not emit an attempt.
+    /// Gateway attempts are not a count of internal HTTP retries.
+    pub async fn structured_response_observed(
+        &self,
+        route: &str,
+        model: Option<&str>,
+        messages: &[ChatMessage],
+        contract: &ResponseContract,
+        mut observe: impl FnMut(Option<crate::LlmUsage>),
+    ) -> Result<ResponseResult, ResponseError> {
         contract.validate_schema()?;
         let native_supported = self
             .route_supports_structured_output(route)
@@ -298,7 +314,9 @@ impl ModelGateway {
         for attempt in 1..=MAX_TOTAL_ATTEMPTS {
             let result = self
                 .chat_with_tools_for_route(route, model, messages, std::slice::from_ref(&tool))
-                .await
+                .await;
+            observe(result.as_ref().ok().and_then(|result| result.usage));
+            let result = result
                 .map_err(|error| ResponseError::Provider(provider_error_code(&error).into()))?;
             let calls = result
                 .tool_calls
@@ -450,5 +468,60 @@ mod tests {
         assert_eq!(result.content, r#"{"ok":true}"#);
         assert!(result.tool_calls.is_empty());
         assert_eq!(result.usage.expect("usage").total_tokens, 13);
+    }
+
+    #[tokio::test]
+    async fn review_observes_usage_before_validation_and_preserves_unknown_usage() {
+        let provider = crate::providers::mock::MockProvider::with_tool_call_sequence(
+            "mock-model",
+            vec![
+                crate::ChatResult {
+                    content: "{}".into(),
+                    thinking: None,
+                    tool_calls: Vec::new(),
+                    usage: Some(crate::LlmUsage::from_parts(10, 3)),
+                },
+                crate::ChatResult {
+                    content: r#"{"ok":true}"#.into(),
+                    thinking: None,
+                    tool_calls: Vec::new(),
+                    usage: None,
+                },
+                crate::ChatResult {
+                    content: "not json".into(),
+                    thinking: None,
+                    tool_calls: Vec::new(),
+                    usage: Some(crate::LlmUsage::from_parts(20, 4)),
+                },
+            ],
+        );
+        let gateway = ModelGateway::from_provider(std::sync::Arc::new(provider));
+        let contract = ResponseContract::new(
+            "demo",
+            1,
+            json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}),
+            ResponseStrategy::Auto,
+        )
+        .expect("contract");
+        let route = gateway.default_route_id().to_owned();
+        let mut observed = Vec::new();
+        let result = gateway
+            .structured_response_observed(&route, None, &[], &contract, |usage| {
+                observed.push(usage);
+            })
+            .await
+            .expect("valid second response");
+        assert_eq!(result.attempts, 2);
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].expect("usage").total_tokens, 13);
+        assert!(observed[1].is_none());
+        let result = gateway
+            .structured_response_observed(&route, None, &[], &contract, |usage| {
+                observed.push(usage);
+            })
+            .await;
+        assert!(matches!(result, Err(ResponseError::Parse)));
+        assert_eq!(observed.len(), 3);
+        assert_eq!(observed[2].expect("failed parse usage").total_tokens, 24);
     }
 }

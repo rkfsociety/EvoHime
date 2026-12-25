@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "core925-review-usage-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Учёт запросов независимой проверки",
+        "en": "Independent review usage accounting"
+      },
+      "summary": {
+        "ru": "Core 925: возвращённые запросы проверки результата и критериев цели учитываются в общем расходе и выделены отдельно в итоговой диагностике; неизвестный usage не заменяется нулём. Не меняет права, лимиты или правила проверки. CI и живой повтор ожидаются.",
+        "en": "Core 925 source: returned delivery and goal review attempts contribute to total usage with separate audit counters; missing usage is not treated as zero. Permissions, limits and review rules unchanged. CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/context-knowledge.md"
+    },
+    {
       "id": "windows-ui512-sidebar-history-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Resizable sidebar and history navigation"
       },
       "summary": {
-        "ru": "UI512: изменение ширины боковой панели с сохранением, пульсация только работающих индикаторов, отдельная отметка непрочитанного, прокрутка по всей области чата и метки загруженных запросов. CI и установленная версия ещё не подтверждены.",
-        "en": "UI512 source: persisted resizable sidebar, pulse only while running, distinct unread badge, full-width chat scroll and navigation to loaded user turns. CI and installed UI not yet verified."
+        "ru": "UI512: изменение ширины боковой панели с сохранением, пульсация только работающих индикаторов, отдельная отметка непрочитанного, прокрутка по всей области чата и метки загруженных запросов. UI512 опубликован, CI и артефакт сверены; визуальная приёмка установленной версии ожидается.",
+        "en": "UI512 source: persisted resizable sidebar, pulse only while running, distinct unread badge, full-width chat scroll and navigation to loaded user turns. UI512 published with CI and artifact verified; installed UI acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
     },
@@ -24,8 +38,8 @@
         "en": "Two local projects concurrently"
       },
       "summary": {
-        "ru": "71/71 тестов успешно и точные маркеры двух проектов не смешались. Подтверждено одновременное выполнение, в том числе запросов модели. A ошибочно partial из-за отсечения доказательства; 969927 токенов за два сложных задания, визуальная приёмка пока не выполнена. Core 924 исправляет отбор свидетельств в исходниках; CI и повтор ожидаются.",
-        "en": "71/71 tests pass and two project markers remain distinct. Concurrent tasks and model requests verified. A falsely partial due to evidence cutoff; 969927 tokens for two complex tasks, visual acceptance pending. Core 924 source fix improves evidence selection; CI and replay pending."
+        "ru": "71/71 тестов успешно и точные маркеры двух проектов не смешались. Подтверждено одновременное выполнение, в том числе запросов модели. A ошибочно partial из-за отсечения доказательства; 969927 подтверждённых токенов основного цикла за два сложных задания, визуальная приёмка пока не выполнена. Core 924 опубликован, CI и артефакт сверены; живой повтор ожидается.",
+        "en": "71/71 tests pass and two project markers remain distinct. Concurrent tasks and model requests verified. A falsely partial due to evidence cutoff; 969927 reported primary-loop tokens for two complex tasks, visual acceptance pending. Core 924 published with CI and artifact verified; live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-parallel-923-2026-12-25.md"
     },

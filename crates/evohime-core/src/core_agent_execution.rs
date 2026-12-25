@@ -5846,11 +5846,12 @@ impl ToolAgent {
                         }
                         let response = self
                             .gateway
-                            .structured_response(
+                            .structured_response_observed(
                                 &selected_route,
                                 Some(&effective_model),
                                 &review_messages,
                                 &contract,
+                                |usage| task_metrics.review_attempt(usage),
                             )
                             .await
                             .map_err(|_| "structured review request failed".to_owned())?;
@@ -7521,11 +7522,12 @@ impl ToolAgent {
                                 );
                                 let review = self
                                     .gateway
-                                    .structured_response(
+                                    .structured_response_observed(
                                         &selected_route,
                                         Some(&effective_model),
                                         &review_messages,
                                         &review_contract,
+                                        |usage| task_metrics.review_attempt(usage),
                                     )
                                     .await
                                     .map_err(|error| {

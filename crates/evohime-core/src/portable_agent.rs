@@ -996,6 +996,10 @@ async fn finish_at_budget(
 #[derive(Default, serde::Serialize)]
 pub(crate) struct EfficiencyMetrics {
     pub(crate) model_requests: u64,
+    pub(crate) review_requests: u64,
+    pub(crate) review_reported_usage: u64,
+    pub(crate) review_input_tokens: u64,
+    pub(crate) review_output_tokens: u64,
     pub(crate) tool_calls: u64,
     pub(crate) read_cache_hits: u64,
     pub(crate) reported_usage: u64,
@@ -1030,6 +1034,21 @@ impl EfficiencyMetrics {
         };
         format!("Метрики Core · {} мс · запросы модели: {} · вызовы инструментов: {} · попадания в кеш чтения: {} · {} · {}",
             self.elapsed_ms, self.model_requests, self.tool_calls, self.read_cache_hits, usage, cache)
+    }
+
+    pub(crate) fn review_attempt(&mut self, usage: Option<LlmUsage>) {
+        self.model_requests = self.model_requests.saturating_add(1);
+        self.review_requests = self.review_requests.saturating_add(1);
+        if let Some(usage) = usage {
+            self.review_reported_usage = self.review_reported_usage.saturating_add(1);
+            self.review_input_tokens = self
+                .review_input_tokens
+                .saturating_add(u64::from(usage.prompt_tokens));
+            self.review_output_tokens = self
+                .review_output_tokens
+                .saturating_add(u64::from(usage.completion_tokens));
+            self.usage(usage);
+        }
     }
 
     pub(crate) fn usage(&mut self, usage: LlmUsage) {
@@ -2438,6 +2457,29 @@ mod tests {
         metrics.usage(LlmUsage::from_parts(100, 10));
         assert!(metrics.report().contains("токены: 110"));
         assert!(metrics.report().contains("попадания в кеш чтения: 3"));
+    }
+
+    #[test]
+    fn review_attempts_are_included_once_and_missing_usage_is_not_zero() {
+        let mut metrics = EfficiencyMetrics {
+            model_requests: 1,
+            ..Default::default()
+        };
+        metrics.usage(LlmUsage::from_parts(100, 10));
+        let mut usage = LlmUsage::from_parts(20, 2);
+        usage.cache_read_input_tokens = Some(5);
+        metrics.review_attempt(Some(usage));
+        metrics.review_attempt(None);
+        assert_eq!(metrics.model_requests, 3);
+        assert_eq!(metrics.review_requests, 2);
+        assert_eq!(metrics.review_reported_usage, 1);
+        assert_eq!(metrics.review_input_tokens, 20);
+        assert_eq!(metrics.review_output_tokens, 2);
+        assert_eq!(metrics.reported_usage, 2);
+        assert_eq!(metrics.input_tokens, 120);
+        assert_eq!(metrics.output_tokens, 12);
+        assert_eq!(metrics.cache_reported, 1);
+        assert_eq!(metrics.cached_tokens, 5);
     }
 
     #[test]
