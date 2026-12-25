@@ -2,6 +2,34 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "android-project-create-211-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Создание проекта из репозитория",
+        "en": "Create a project from a repository"
+      },
+      "summary": {
+        "ru": "Android 0.0.211: в первом окне можно выбрать репозиторий без названия проекта. После проверки ветки используется имя репозитория. CI ожидается.",
+        "en": "Android 0.0.211: choose a repository directly in the first dialog without a project title. After branch verification the repository name is used. CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
+    },
+    {
+      "id": "android-personal-chat-211-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Личный чат Евы на Android",
+        "en": "Eva personal chat on Android"
+      },
+      "summary": {
+        "ru": "Android 0.0.211: постоянная беседа отдельно от проектов и голосовой истории. При открытии нет модельного запроса; нет проектного или GitHub-доступа. CI и живой тест ожидаются.",
+        "en": "Android 0.0.211: permanent conversation separate from projects and voice history. Opening sends no model request and grants no project or GitHub access. CI and live test pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "personal-chat-presentation-2026-12-25",
       "kind": "decision",
       "status": "partial",

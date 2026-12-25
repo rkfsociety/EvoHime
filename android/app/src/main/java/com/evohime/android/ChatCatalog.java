@@ -8,6 +8,10 @@ import java.util.UUID;
 
 /** UI labels, archive flags and selected IDs; conversation content remains in Rust storage. */
 final class ChatCatalog {
+    // Reserved local identity, compatible with the native UUID-based history key.
+    static final String PERSONAL_CHAT_ID="android-chat-a7740a0c-5810-4b13-8050-6f63726d17ec";
+    static final String PERSONAL_CHAT_TITLE="Личный чат Евы";
+    static boolean isPersonalChat(String id){return PERSONAL_CHAT_ID.equals(id);}
     static final class Item {
         final String id,name,project,repository,branch;
         final long githubAccountId;
@@ -42,19 +46,21 @@ final class ChatCatalog {
                 data=new JSONArray(prefs.getString("chat_catalog","[]"));
                 for(int i=0;i<data.length();i++){
                     JSONObject item=data.getJSONObject(i);String id=item.getString("id"),project=item.getString("project");
-                    if(find(chats,id)==null&&find(projects,project)!=null)
+                    if(isPersonalChat(id)){if(find(chats,id)==null)chats.add(personalItem());}
+                    else if(find(chats,id)==null&&find(projects,project)!=null)
                         chats.add(new Item(id,item.getString("name"),project,item.optBoolean("archived",false)));
                 }
             }
         }catch(JSONException ignored){}
         String savedProject=prefs.getString("active_project","local"),savedChat=prefs.getString("active_chat","android-eva-chat");
         if(find(projects,savedProject)!=null)projectId=savedProject;
-        chatId=chooseActiveId(chats,projectId,savedChat);
+        chatId=isPersonalChat(savedChat)&&find(chats,PERSONAL_CHAT_ID)!=null?PERSONAL_CHAT_ID:chooseActiveId(chats,projectId,savedChat);
     }
+    private static Item personalItem(){return new Item(PERSONAL_CHAT_ID,PERSONAL_CHAT_TITLE,"");}
     private static Item find(List<Item> items,String id){for(Item item:items)if(item.id.equals(id))return item;return null;}
     static ArrayList<Item> filtered(List<Item> items,String project,boolean archived){
         ArrayList<Item> result=new ArrayList<>();
-        for(Item item:items)if(item.project.equals(project)&&item.archived==archived)result.add(item);
+        for(Item item:items)if(!isPersonalChat(item.id)&&item.project.equals(project)&&item.archived==archived)result.add(item);
         return result;
     }
     static String chooseActiveId(List<Item> items,String project,String preferred){
@@ -64,7 +70,7 @@ final class ChatCatalog {
     }
     ArrayList<Item> projects(){return new ArrayList<>(projects);}
     static String projectForChat(List<Item> items,String chatId){
-        Item item=find(items,chatId);return item==null?"":item.project;
+        Item item=find(items,chatId);return item==null||isPersonalChat(chatId)?"":item.project;
     }
     String projectForChat(String chatId){return projectForChat(chats,chatId);}
     String hiveProjectsJson(){
@@ -78,7 +84,7 @@ final class ChatCatalog {
     ArrayList<Item> archivedChats(String project){return filtered(chats,project,true);}
     String projectName(){return find(projects,projectId).name;}
     String chatName(){Item item=find(chats,chatId);return ChatTitle.display(item==null?"":item.name);}
-    boolean needsTitle(String id){Item item=find(chats,id);return item!=null&&item.name.isEmpty();}
+    boolean needsTitle(String id){Item item=find(chats,id);return !isPersonalChat(id)&&item!=null&&item.name.isEmpty();}
     boolean applyGeneratedTitle(String id,String generated){
         if(!needsTitle(id))return false;
         String title=ChatTitle.clean(generated);if(title.isEmpty())return false;
@@ -86,12 +92,26 @@ final class ChatCatalog {
     }
     String chatId(){return chatId;}
     void selectProject(String id){if(find(projects,id)==null)return;projectId=id;chatId=chooseActiveId(chats,id,chatId);persist();}
-    void selectChat(String id){Item item=find(chats,id);if(item!=null&&!item.archived&&item.project.equals(projectId)){chatId=id;persist();}}
+    void selectChat(String id){if(isPersonalChat(id)){openPersonalChat();return;}Item item=find(chats,id);if(item!=null&&!item.archived&&item.project.equals(projectId)){chatId=id;persist();}}
     Item activeProject(){return find(projects,projectId);}
+    /** A personal turn has no repository, Hive city or project access grant. */
+    Item activeChatProject(){return isPersonalChat(chatId)?new Item("",PERSONAL_CHAT_TITLE,""):activeProject();}
+    boolean hasPersonalChat(){return find(chats,PERSONAL_CHAT_ID)!=null;}
+    /** On demand only, without selecting or changing a real project or sending a request. */
+    void openPersonalChat(){
+        if(!hasPersonalChat())chats.add(personalItem());
+        chatId=PERSONAL_CHAT_ID;persist();
+    }
     Item project(String id){return find(projects,id);}
+    static String newProjectName(String name,String repository){
+        String explicit=name==null?"":name.trim();
+        if(!explicit.isEmpty())return explicit;
+        return GithubPicker.validRepository(repository)?repository.substring(repository.lastIndexOf('/')+1):"";
+    }
     void addProject(String name){addProject(name,"","",0);}
     void addProject(String name,String repository,String branch,long accountId){
-        String id=UUID.randomUUID().toString();projects.add(new Item(id,name,"",false,repository,branch,accountId));projectId=id;addChat(id);
+        String resolved=newProjectName(name,repository);if(resolved.isEmpty())return;
+        String id=UUID.randomUUID().toString();projects.add(new Item(id,resolved,"",false,repository,branch,accountId));projectId=id;addChat(id);
     }
     void bindProject(String id,String repository,String branch,long accountId){
         for(int i=0;i<projects.size();i++){Item p=projects.get(i);if(p.id.equals(id)){
@@ -111,13 +131,15 @@ final class ChatCatalog {
     }
     void addChat(String project){if(find(projects,project)==null)return;projectId=project;chatId="android-chat-"+UUID.randomUUID();chats.add(new Item(chatId,"",projectId));persist();}
     void setArchived(String id,boolean value){
+        if(isPersonalChat(id))return;
         for(int i=0;i<chats.size();i++){
             Item item=chats.get(i);
-            if(item.id.equals(id)){chats.set(i,item.withArchived(value));chatId=chooseActiveId(chats,projectId,chatId);persist();return;}
+            if(item.id.equals(id)){chats.set(i,item.withArchived(value));if(!isPersonalChat(chatId))chatId=chooseActiveId(chats,projectId,chatId);persist();return;}
         }
     }
     void removeChat(String id){
-        if(chats.removeIf(item->item.id.equals(id))){chatId=chooseActiveId(chats,projectId,chatId);persist();}
+        if(isPersonalChat(id))return;
+        if(chats.removeIf(item->item.id.equals(id))){if(!isPersonalChat(chatId))chatId=chooseActiveId(chats,projectId,chatId);persist();}
     }
     private boolean replaceName(ArrayList<Item> items,String id,String name){
         String trimmed=name.trim();if(trimmed.isEmpty()||trimmed.length()>80)return false;
@@ -125,7 +147,7 @@ final class ChatCatalog {
         return false;
     }
     void renameProject(String id,String name){if(replaceName(projects,id,name))persist();}
-    void renameChat(String id,String name){if(replaceName(chats,id,name))persist();}
+    void renameChat(String id,String name){if(!isPersonalChat(id)&&replaceName(chats,id,name))persist();}
     private JSONArray encode(ArrayList<Item> items){
         JSONArray data=new JSONArray();
         for(Item item:items){try{data.put(new JSONObject().put("id",item.id).put("name",item.name).put("project",item.project).put("archived",item.archived).put("repository",item.repository).put("branch",item.branch).put("github_account_id",item.githubAccountId));}catch(JSONException e){throw new IllegalStateException(e);}}

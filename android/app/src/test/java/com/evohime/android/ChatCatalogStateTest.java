@@ -1,11 +1,86 @@
 package com.evohime.android;
 
 import org.junit.Test;
+import android.content.SharedPreferences;
+import java.lang.reflect.Proxy;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Arrays;
 import java.util.Collections;
 import static org.junit.Assert.*;
 
 public class ChatCatalogStateTest {
+    private static SharedPreferences memoryPrefs(Map<String,String> values){
+        return (SharedPreferences)Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(),
+            new Class<?>[]{SharedPreferences.class},(proxy,method,args)->{
+                switch(method.getName()){
+                    case "getString":return values.getOrDefault((String)args[0],(String)args[1]);
+                    case "contains":return values.containsKey((String)args[0]);
+                    case "edit":return Proxy.newProxyInstance(SharedPreferences.Editor.class.getClassLoader(),
+                        new Class<?>[]{SharedPreferences.Editor.class},(editor,operation,arguments)->{
+                            switch(operation.getName()){
+                                case "putString":values.put((String)arguments[0],(String)arguments[1]);return editor;
+                                case "apply":return null;
+                                default:throw new AssertionError(operation.getName());
+                            }
+                        });
+                    default:throw new AssertionError(method.getName());
+                }
+            });
+    }
+    @Test public void personalChatIsPermanentIndependentAndRestorable() throws Exception {
+        Map<String,String> values=new HashMap<>();
+        ChatCatalog catalog=new ChatCatalog(memoryPrefs(values));
+        assertFalse(catalog.hasPersonalChat());
+        catalog.addProject("Work","owner/repo","dev",123L);
+        String project=catalog.activeProject().id,ordinary=catalog.chatId();
+        int projectCount=catalog.projects().size();
+        catalog.openPersonalChat();
+        catalog.openPersonalChat();
+        assertEquals(ChatCatalog.PERSONAL_CHAT_ID,catalog.chatId());
+        assertEquals(ChatCatalog.PERSONAL_CHAT_TITLE,catalog.chatName());
+        assertEquals(project,catalog.activeProject().id);
+        assertEquals(projectCount,catalog.projects().size());
+        assertEquals("",catalog.projectForChat(catalog.chatId()));
+        assertEquals("",catalog.activeChatProject().repository);
+        assertEquals("",catalog.activeChatProject().branch);
+        assertEquals(0L,catalog.activeChatProject().githubAccountId);
+        assertTrue(catalog.chats("local").stream().noneMatch(item->ChatCatalog.isPersonalChat(item.id)));
+        assertFalse(catalog.hiveProjectsJson().contains(ChatCatalog.PERSONAL_CHAT_ID));
+        catalog.renameChat(ChatCatalog.PERSONAL_CHAT_ID,"Wrong");
+        catalog.setArchived(ChatCatalog.PERSONAL_CHAT_ID,true);
+        catalog.removeChat(ChatCatalog.PERSONAL_CHAT_ID);
+        assertFalse(catalog.needsTitle(ChatCatalog.PERSONAL_CHAT_ID));
+        assertEquals(ChatCatalog.PERSONAL_CHAT_TITLE,catalog.chatName());
+        ChatCatalog reopened=new ChatCatalog(memoryPrefs(values));
+        assertTrue(reopened.hasPersonalChat());
+        assertEquals(ChatCatalog.PERSONAL_CHAT_ID,reopened.chatId());
+        assertEquals(project,reopened.activeProject().id);
+        reopened.selectProject(project);
+        assertEquals(ordinary,reopened.chatId());
+        assertEquals("owner/repo",reopened.activeChatProject().repository);
+        reopened.openPersonalChat();
+        assertEquals(ChatCatalog.PERSONAL_CHAT_ID,reopened.chatId());
+        assertEquals("",reopened.activeChatProject().repository);
+        org.json.JSONArray saved=new org.json.JSONArray(values.get("chat_catalog"));
+        int reserved=0;for(int i=0;i<saved.length();i++)if(ChatCatalog.isPersonalChat(saved.getJSONObject(i).getString("id")))reserved++;
+        assertEquals(1,reserved);
+    }
+
+    @Test public void projectNameFallsBackOnlyToVerifiedRepositoryLeaf(){
+        assertEquals("EvoHime",ChatCatalog.newProjectName("  ","rkfsociety/EvoHime"));
+        assertEquals("My project",ChatCatalog.newProjectName(" My project ","rkfsociety/EvoHime"));
+        assertEquals("",ChatCatalog.newProjectName("",""));
+        assertEquals("",ChatCatalog.newProjectName("","invalid"));
+        ChatCatalog catalog=new ChatCatalog(memoryPrefs(new HashMap<>()));
+        int before=catalog.projects().size();
+        catalog.addProject("","rkfsociety/EvoHime","main",123L);
+        assertEquals(before+1,catalog.projects().size());
+        assertEquals("EvoHime",catalog.projectName());
+        assertEquals("rkfsociety/EvoHime",catalog.activeProject().repository);
+        catalog.addProject("","","",0L);
+        assertEquals(before+1,catalog.projects().size());
+    }
     @Test public void chatProjectLookupUsesImmutableIdentity(){
         ChatCatalog.Item item=new ChatCatalog.Item("a","Chat","project");
         assertEquals("project",ChatCatalog.projectForChat(Collections.singletonList(item.withName("New")),"a"));

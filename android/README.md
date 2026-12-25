@@ -1,5 +1,7 @@
 # Android bootstrap
 
+0.0.211 adds a permanent personal conversation from the chat list. Opening it uses the existing Android-local catalog and Rust history; no model request or project setup is required. The reserved conversation retains its identity and title across reopening and restart, stays outside project and voice history, and cannot inherit GitHub credentials or automatic publication access. Model selection, draft recovery and normal history export are unchanged. No cross-device synchronization or automatic work-chat delegation is claimed; CI and installed-app acceptance are still required. New project creation starts with an optional title and direct repository selection. After verifying the repository and branch, an omitted title uses the repository leaf; creating a project without GitHub still requires a name. Existing remote repository creation confirmation is unchanged.
+
 From 0.0.209, Personalization → Sound optionally selects the dedicated
 `eva_task_results_sound_v1` channel (normal Android notification sound,
 default importance). The existing quiet `eva_task_results` channel is the

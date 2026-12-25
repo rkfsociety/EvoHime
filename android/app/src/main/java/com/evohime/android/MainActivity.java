@@ -494,6 +494,7 @@ public final class MainActivity extends Activity {
         intent.removeExtra(EvaTaskNotice.EXTRA_CHAT);intent.setAction(Intent.ACTION_MAIN);
         if(chat==null||chat.isEmpty()||deletingChats.contains(chat))return;
         if(githubAccountBusy)return;
+        if(ChatCatalog.isPersonalChat(chat)&&catalog.hasPersonalChat()){openPersonalChat();return;}
         for(ChatCatalog.Item project:catalog.projects()){
             for(ChatCatalog.Item item:catalog.chats(project.id)){
                 if(!chat.equals(item.id))continue;
@@ -1261,7 +1262,7 @@ public final class MainActivity extends Activity {
         });
         task.setContentDescription("Создать задачу");
         Button projectShortcut=shortcut(shortcuts,companionText("Новый проект","New project"),5,v->{
-            if(!anyChatWork()&&!githubAccountBusy)askName("Новый проект",name->projectGithubOptions(null,name));
+            if(!anyChatWork()&&!githubAccountBusy)showNewProjectDialog();
         });
         projectShortcut.setContentDescription("Создать проект");
         homeActions.add(projectShortcut);
@@ -1782,7 +1783,7 @@ public final class MainActivity extends Activity {
     }
     private String chatAccessScope(){return chatAccessScope(ui);}
     private String chatAccessScope(ChatRuntime run){
-        if(catalog==null||AssistantPrompt.CHAT_ID.equals(run.id))return "";
+        if(catalog==null||AssistantPrompt.CHAT_ID.equals(run.id)||ChatCatalog.isPersonalChat(run.id))return "";
         ChatCatalog.Item project=catalog.project(catalog.projectForChat(run.id));
         if(project==null)return "";
         return ChatWorkMode.scope(run.id,project.id,project.githubAccountId,project.repository,project.branch,
@@ -1811,6 +1812,7 @@ public final class MainActivity extends Activity {
         accessPersistenceFailed.remove(chat);restoreChatAccess();
     }
     private void chooseComposerAccess(){
+        if(ChatCatalog.isPersonalChat(catalog.chatId()))return;
         restoreChatAccess();
         final String expectedScope=chatAccessScope();
         if(!beginComposerMenu(ComposerMenu.ACCESS,"Режим работы"))return;
@@ -1870,8 +1872,9 @@ public final class MainActivity extends Activity {
         while(homeActions.size()>homeHeaderActionCount)homeActions.remove(homeActions.size()-1);
         homeChatMenus.clear();homeChatOpens.clear();
         String query=homeSearch.getText().toString().trim();boolean searching=!query.isEmpty();
+        if(!searching||HomeChatIndex.matches(query,ChatCatalog.PERSONAL_CHAT_TITLE,"Eva personal chat"))addPersonalChatRow();
         for(ChatCatalog.Item project:catalog.projects()){
-            boolean current=project.id.equals(catalog.activeProject().id);
+            boolean current=!ChatCatalog.isPersonalChat(catalog.chatId())&&project.id.equals(catalog.activeProject().id);
             boolean returnToCurrent=false;
             for(ChatCatalog.Item chat:catalog.chats(project.id)){
                 ChatRuntime run=runtimeIfPresent(chat.id);
@@ -1935,13 +1938,33 @@ public final class MainActivity extends Activity {
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
         updateHomeAvailability();
     }
+    // Independent permanent entry: no project menu, history survives reopening.
+    private void addPersonalChatRow(){
+        LinearLayout card=vertical();card.setPadding(dp(6),dp(4),dp(6),dp(4));
+        card.setBackground(ChatCatalog.isPersonalChat(catalog.chatId())?gradient(new int[]{0x403faeea,0x336d78db},0x407ac7fa,14):compactGlass());
+        Button open=action(companionText(ChatCatalog.PERSONAL_CHAT_TITLE,"Eva personal chat"));
+        styleHomeRow(open);open.setMinHeight(dp(TOUCH_SIZE));open.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+        open.setTextSize(15);open.setPadding(dp(12),dp(8),dp(12),dp(8));
+        NavIcon icon=new NavIcon(6);icon.setBounds(0,0,dp(22),dp(22));open.setCompoundDrawables(icon,null,null,null);open.setCompoundDrawablePadding(dp(12));
+        open.setSelected(ChatCatalog.isPersonalChat(catalog.chatId()));
+        open.setContentDescription(companionText("Открыть личный чат Евы","Open Eva personal chat"));
+        card.addView(open);homeChatOpens.put(open,ChatCatalog.PERSONAL_CHAT_ID);
+        TextView activity=label("",12,0xff80dfb4);activity.setPadding(dp(45),0,dp(8),dp(6));activity.setVisibility(View.GONE);
+        homeChatStatuses.put(activity,ChatCatalog.PERSONAL_CHAT_ID);card.addView(activity);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);homeProjects.addView(card,lp);
+        open.setOnClickListener(v->openPersonalChat());
+    }
+    private void openPersonalChat(){
+        if(githubAccountBusy)return;
+        rememberDraft();catalog.openPersonalChat();restoreDraft();selectPage(0);showSelectedChat();
+    }
     private List<String> recentHomeIds(){
         ArrayList<String> ids=new ArrayList<>();
         try{JSONArray saved=new JSONArray(getPreferences(0).getString("home_recent_chats","[]"));for(int i=0;i<saved.length();i++)ids.add(saved.getString(i));}catch(JSONException ignored){}
         return ids;
     }
     private void recordHomeChat(){
-        String id=catalog.chatId();if(id.isEmpty())return;
+        String id=catalog.chatId();if(id.isEmpty()||ChatCatalog.isPersonalChat(id))return;
         List<String> previous=recentHomeIds();List<String> updated=HomeChatIndex.touch(previous,id);
         android.content.SharedPreferences.Editor edit=getPreferences(0).edit().putString("home_recent_chats",new JSONArray(updated).toString()).putLong("home_recent_at_"+id,System.currentTimeMillis());
         for(String old:previous)if(!updated.contains(old))edit.remove("home_recent_at_"+old);
@@ -2053,7 +2076,7 @@ public final class MainActivity extends Activity {
         });
     }
     private boolean canManageChat(String id){
-        if(githubAccountBusy||catalog.projectForChat(id).isEmpty()||deletingChats.contains(id))return false;
+        if(ChatCatalog.isPersonalChat(id)||githubAccountBusy||catalog.projectForChat(id).isEmpty()||deletingChats.contains(id))return false;
         if(AssistantPrompt.CHAT_ID.equals(id)&&AssistantConversation.state().busy())return false;
         ChatRuntime run=runtimeIfPresent(id);
         return run==null||!run.working();
@@ -2158,7 +2181,7 @@ public final class MainActivity extends Activity {
     }
     private void showSelectedChat(){
         activateRuntime();saveChatRoute();
-        expandedProjects.add(catalog.activeProject().id);persistHomeExpansion();recordHomeChat();
+        if(!ChatCatalog.isPersonalChat(catalog.chatId())){expandedProjects.add(catalog.activeProject().id);persistHomeExpansion();recordHomeChat();}
         closeHomeSearch();restoreChatAccess();
         updateChatTitles();homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);
         deactivateChatInput();updateChatChrome();updateQueueUi(ui);updateExportAvailability();
@@ -2274,8 +2297,11 @@ public final class MainActivity extends Activity {
 
     private void updateChatTitles(){
         ChatCatalog.Item project=catalog.activeProject();
-        projectTitle.setText(project.repository.isEmpty()?catalog.projectName()+" · без GitHub":project.repository+" / "+project.branch);
-        chatTitle.setText(catalog.chatName());
+        boolean personal=ChatCatalog.isPersonalChat(catalog.chatId());
+        projectTitle.setText(personal?companionText("Постоянная беседа без проекта","Permanent conversation without a project"):project.repository.isEmpty()?catalog.projectName()+" · без GitHub":project.repository+" / "+project.branch);
+        chatTitle.setText(personal?companionText(ChatCatalog.PERSONAL_CHAT_TITLE,"Eva personal chat"):catalog.chatName());
+        composer.setHint(personal?companionText("Напиши Еве…","Message Eva…"):companionText("Сообщение Еве","Message Eva"));
+        composerAccess.setVisibility(personal?View.GONE:View.VISIBLE);
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
     }
     private void setChatBusy(boolean value){ui.chatBusy=value;updateHomeAvailability();updateSendAvailability();renderUpdate();refreshEvaNavigation();syncChatLiteRouterQuota();}
@@ -2368,7 +2394,7 @@ public final class MainActivity extends Activity {
                     }
                     renderRecoveredDrafts(id,recovered);
                     if(ui.messages.getChildCount()==0){
-                        ui.emptyChat=label("Начните новый разговор с Евой",15,MUTED);
+                        ui.emptyChat=label(ChatCatalog.isPersonalChat(id)?companionText("Здесь можно общаться с Евой без проекта. История беседы сохраняется.","Talk to Eva without a project. This conversation keeps its history."):companionText("Начните новый разговор с Евой","Start a new conversation with Eva"),15,MUTED);
                         ui.emptyChat.setGravity(android.view.Gravity.CENTER);ui.emptyChat.setPadding(dp(12),dp(32),dp(12),dp(20));
                         android.graphics.drawable.Drawable emblem=getDrawable(R.drawable.icon_foreground);
                         if(emblem!=null){emblem.setBounds(0,0,dp(64),dp(64));ui.emptyChat.setCompoundDrawables(null,emblem,null,null);ui.emptyChat.setCompoundDrawablePadding(dp(12));}
@@ -2452,7 +2478,7 @@ public final class MainActivity extends Activity {
         if(model.trim().isEmpty()||!ProviderSecret.isSaved(this,route)){
             Toast.makeText(this,"Выберите модель и сохраните ключ.",Toast.LENGTH_LONG).show();return false;
         }
-        ChatCatalog.Item project=catalog.activeProject();
+        ChatCatalog.Item project=catalog.activeChatProject();
         java.util.List<ChatSendQueue.Item> batch=new ArrayList<>();
         try{
             java.util.List<String> ids=pendingDrafts.ids(chat);
@@ -2501,7 +2527,7 @@ public final class MainActivity extends Activity {
                 if(model.trim().isEmpty()||!ProviderSecret.isSaved(this,route)){
                     inline.setVisibility(View.VISIBLE);inline.setText("Выберите модель и сохраните ключ в настройках.");return;
                 }
-                ChatCatalog.Item project=catalog.activeProject();
+                ChatCatalog.Item project=catalog.activeChatProject();
                 ChatSendQueue.Item item=ChatSendQueue.Item.retryAccepted(catalog.chatId(),turn,route,model,recover,ui.effort,
                     automaticMemoryEnabled(),true,
                     true,chatGithubSession(catalog.chatId()),
@@ -2612,7 +2638,7 @@ public final class MainActivity extends Activity {
         check.setOnClickListener(v->inspect.run());
         diagnose.setOnClickListener(v->{
             if(!ui.historyReady||ui.chatBusy||ui.githubReview||githubAccountBusy||!ui.sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
-            ChatCatalog.Item project=catalog.activeProject();
+            ChatCatalog.Item project=catalog.activeChatProject();
             if(!repository.equalsIgnoreCase(project.repository)||!branch.equals(project.branch)||githubSession.isEmpty()
                 ||!getPreferences(0).getBoolean("use_github_account",false))return;
             if(composer.getText().length()!=0){Toast.makeText(this,"Сначала сохраните или очистите черновик.",Toast.LENGTH_SHORT).show();return;}
@@ -2648,7 +2674,7 @@ public final class MainActivity extends Activity {
             if(ui!=run||run.resumeCard!=card||!run.historyReady||run.chatBusy||run.githubReview||githubAccountBusy||!run.sendQueue.isEmpty()||!chat.equals(catalog.chatId())){
                 Toast.makeText(this,"Завершите текущую операцию перед продолжением.",Toast.LENGTH_SHORT).show();return;
             }
-            ChatCatalog.Item project=catalog.activeProject();
+            ChatCatalog.Item project=catalog.activeChatProject();
             if(!repository.equalsIgnoreCase(project.repository)||!branch.equals(project.branch)||githubSession.isEmpty()
                 ||!getPreferences(0).getBoolean("use_github_account",false)){
                 Toast.makeText(this,"Подключите прежний аккаунт и репозиторий GitHub.",Toast.LENGTH_LONG).show();return;
@@ -2669,11 +2695,11 @@ public final class MainActivity extends Activity {
         retry.setOnClickListener(v->retryGithub(chat,turn,card));
     }
     private void retryGithub(String chat,String turn,View anchor){
-        if(!ui.historyReady||ui.githubReview||githubAccountBusy||!ui.sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+        if(ChatCatalog.isPersonalChat(chat)||!ui.historyReady||ui.githubReview||githubAccountBusy||!ui.sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
         if(githubSession.isEmpty()||!getPreferences(0).getBoolean("use_github_account",false)){
             Toast.makeText(this,"Подключите прежний аккаунт GitHub и включите доступ в настройках.",Toast.LENGTH_LONG).show();return;
         }
-        ChatCatalog.Item project=catalog.activeProject();
+        ChatCatalog.Item project=catalog.activeChatProject();
         // Reopening never carries an automatic publication grant, even in Full mode.
         ChatSendQueue.Item item=ChatSendQueue.Item.recovery(chat,turn,githubSession,project.repository,project.branch,project.githubAccountId);
         setGithubBusy(true);setChatBusy(true);
@@ -2704,7 +2730,7 @@ public final class MainActivity extends Activity {
         catch(Exception|LinkageError e){return false;}
     }
     private String chatGithubSession(String chat){
-        return !AssistantPrompt.CHAT_ID.equals(chat)&&getPreferences(0).getBoolean("use_github_account",false)?githubSession:"";
+        return !ChatCatalog.isPersonalChat(chat)&&!AssistantPrompt.CHAT_ID.equals(chat)&&getPreferences(0).getBoolean("use_github_account",false)?githubSession:"";
     }
     private void submitChat(){submitChat(composer.getText().toString().trim());}
     private void submitChat(String prompt){
@@ -2720,8 +2746,8 @@ public final class MainActivity extends Activity {
         }
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
         restoreChatAccess();
-        ChatCatalog.Item project=catalog.activeProject();
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,ui.effort,automaticMemoryEnabled(),true,true,chatGithubSession(catalog.chatId()),project.repository,project.branch,project.githubAccountId,AssistantPrompt.CHAT_ID.equals(catalog.chatId())?0:ui.accessMode.grant());
+        ChatCatalog.Item project=catalog.activeChatProject();
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,ui.effort,automaticMemoryEnabled(),true,true,chatGithubSession(catalog.chatId()),project.repository,project.branch,project.githubAccountId,(ChatCatalog.isPersonalChat(catalog.chatId())||AssistantPrompt.CHAT_ID.equals(catalog.chatId()))?0:ui.accessMode.grant());
         if(!ui.sendQueue.canOffer(item))return;
         if(!"/continue".equals(prompt)){
             try{
@@ -4110,6 +4136,40 @@ public final class MainActivity extends Activity {
         githubConnect.setEnabled(true);
         if(!status.isEmpty())githubStatus.setText(status);
     }
+    /** Project creation starts from one form; a verified repository supplies the default title. */
+    private void showNewProjectDialog(){
+        LinearLayout form=vertical();form.setPadding(dp(16),dp(8),dp(16),dp(8));
+        EditText name=new EditText(this);name.setSingleLine(true);styleField(name);
+        name.setHint(companionText("Название проекта (необязательно)","Project name (optional)"));
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});form.addView(name);
+        TextView hint=label(companionText("Если оставишь название пустым, используем имя выбранного репозитория.","Leave the name empty to use the selected repository name."),13,MUTED);
+        hint.setPadding(0,dp(6),0,dp(10));form.addView(hint);
+        Button choose=action(companionText("Выбрать репозиторий","Choose repository"));stylePrimaryButton(choose);form.addView(choose);
+        Button local=action(companionText("Создать без GitHub","Create without GitHub"));form.addView(local);
+        Button create=action(companionText("Создать новый репозиторий","Create new repository"));form.addView(create);
+        boolean connected=!githubSession.isEmpty();
+        choose.setEnabled(connected);create.setEnabled(connected);
+        if(!connected)form.addView(label(companionText("Для выбора репозитория войдите в GitHub в настройках.","Sign in to GitHub in Settings to choose a repository."),12,MUTED));
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(companionText("Новый проект","New project")).setView(form)
+            .setNegativeButton(companionText("Отмена","Cancel"),null).create();
+        choose.setOnClickListener(v->{
+            if(anyChatWork()||githubAccountBusy||githubSession.isEmpty())return;
+            String value=name.getText().toString().trim();dialog.dismiss();
+            loadProjectRepositories(null,value,githubSession,1);
+        });
+        local.setOnClickListener(v->{
+            if(anyChatWork()||githubAccountBusy)return;
+            String value=name.getText().toString().trim();
+            if(value.isEmpty()){name.setError(companionText("Укажите название проекта без GitHub","Enter a name for a project without GitHub"));return;}
+            dialog.dismiss();finishProjectBinding(null,value,"","",0);
+        });
+        create.setOnClickListener(v->{
+            if(anyChatWork()||githubAccountBusy||githubSession.isEmpty())return;
+            String value=name.getText().toString().trim();dialog.dismiss();
+            createProjectRepository(null,value,githubSession);
+        });
+        dialog.show();
+    }
     private void projectGithubOptions(String projectId,String name){
         if(anyChatWork()||githubAccountBusy)return;
         if(githubSession.isEmpty()&&projectId==null){finishProjectBinding(null,name,"","",0);return;}
@@ -4126,7 +4186,11 @@ public final class MainActivity extends Activity {
     }
     private void finishProjectBinding(String projectId,String name,String repository,String branch,long accountId){
         rememberDraft();
-        if(projectId==null)catalog.addProject(name,repository,branch,accountId);
+        if(projectId==null){
+            String resolved=ChatCatalog.newProjectName(name,repository);
+            if(resolved.isEmpty()){projectGithubError(companionText("Укажите название проекта","Enter a project name"));return;}
+            catalog.addProject(resolved,repository,branch,accountId);
+        }
         else {
             ChatCatalog.Item previous=catalog.project(projectId);
             if(previous!=null&&(!previous.repository.equalsIgnoreCase(repository)||!previous.branch.equals(branch)||previous.githubAccountId!=accountId)){
