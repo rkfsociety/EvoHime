@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-eva-personal-conversation-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Личный диалог Евы",
+        "en": "Eva personal conversation"
+      },
+      "summary": {
+        "ru": "UI 515/Shell 235: отдельный постоянный личный чат без привязки к проекту, сохранение истории и переход через текущий IPC. Делегирование, внешний защищённый обмен и Android остаются запланированы. CI и живая приёмка ожидаются.",
+        "en": "UI 515/Shell 235 source: dedicated persistent personal conversation without a workspace, history retention and navigation through existing IPC. Delegation, secure external exchange and Android remain planned. CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "core927-report-intent-2026-12-25",
       "kind": "decision",
       "status": "partial",

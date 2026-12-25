@@ -22,6 +22,7 @@ import {
 export { HIVE_SYSTEM_CHAT_ID }
 
 import { normalizeWorkspacePath } from './workspace-store'
+import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
 
 /**
  * Conversations of the shell, grouped by workspace.
@@ -117,7 +118,7 @@ export class ChatStore {
     }
     await this.mutate(async () => {
       const current = (await this.read()).chats
-      const siblings = current.filter((item) => samePath(item.workspacePath, normalized))
+      const siblings = current.filter((item) => item.id !== PERSONAL_CHAT_ID && samePath(item.workspacePath, normalized))
       // Oldest chats of this workspace fall off rather than growing without end.
       const dropped =
         siblings.length >= MAX_CHATS_PER_WORKSPACE
@@ -136,6 +137,21 @@ export class ChatStore {
   async open(chatId: string): Promise<ChatRecord | null> {
     const existing = (await this.read()).chats.find((chat) => chat.id === chatId) ?? null
     if (existing) return existing
+    if (chatId === PERSONAL_CHAT_ID) {
+      return this.mutate(async () => {
+        const current = (await this.read()).chats
+        const found = current.find(chat => chat.id === PERSONAL_CHAT_ID)
+        if (found) return found
+        const stamp = this.now()
+        const personal: ChatRecord = {
+          id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE,
+          createdMs: stamp, updatedMs: stamp, taskIds: [], messages: [],
+          workbenchPresentation: DEFAULT_WORKBENCH
+        }
+        await this.write({ chats: [personal, ...current] })
+        return personal
+      })
+    }
     if (chatId !== HIVE_SYSTEM_CHAT_ID) return null
     return this.mutate(async () => {
       const current = (await this.read()).chats
@@ -187,7 +203,7 @@ export class ChatStore {
       }
       const next: ChatRecord = {
         ...chat,
-        title: chat.id === HIVE_SYSTEM_CHAT_ID ? chat.title : (chat.messages.length === 0 ? titleFromPrompt(text) : chat.title),
+        title: chat.id === HIVE_SYSTEM_CHAT_ID || chat.id === PERSONAL_CHAT_ID ? chat.title : (chat.messages.length === 0 ? titleFromPrompt(text) : chat.title),
         updatedMs: message.atMs,
         taskIds: [...new Set([...chat.taskIds, taskId])].slice(-MAX_MESSAGES_PER_CHAT),
         messages: [...chat.messages, message].slice(-MAX_MESSAGES_PER_CHAT)
@@ -225,6 +241,7 @@ export class ChatStore {
   }
 
   async renameChat(chatId: string, title: string): Promise<ChatRecord | null> {
+    if (chatId === PERSONAL_CHAT_ID) return null
     const trimmed = title.trim().slice(0, MAX_TITLE_CHARS)
     if (trimmed.length === 0) return null
     return this.mutate(async () => {
@@ -238,6 +255,7 @@ export class ChatStore {
   }
 
   async setArchived(chatId: string, archived: boolean): Promise<ChatRecord | null> {
+    if (chatId === PERSONAL_CHAT_ID) return null
     return this.mutate(async () => {
       const current = (await this.read()).chats
       const existing = current.find((chat) => chat.id === chatId)
@@ -254,6 +272,8 @@ export class ChatStore {
   }
 
   async remove(chatId: string): Promise<void> {
+    // Generic sidebar removal is not a history-erasure operation in Core.
+    if (chatId === PERSONAL_CHAT_ID) throw new ChatStoreError('write-failed', 'Личный чат Евы нельзя удалить через меню обычных чатов.')
     await this.mutate(async () => {
       const current = (await this.read()).chats
       await this.write({ chats: current.filter((chat) => chat.id !== chatId) })
@@ -513,8 +533,8 @@ function parseChat(value: unknown): ChatRecord | null {
   const session = parseSessionSettings(record['session'])
   return {
     id,
-    workspacePath,
-    title:
+    workspacePath: id === PERSONAL_CHAT_ID ? null : workspacePath,
+    title: id === PERSONAL_CHAT_ID ? PERSONAL_CHAT_TITLE :
       typeof record['title'] === 'string' && record['title'].length > 0
         ? record['title'].slice(0, MAX_TITLE_CHARS)
         : 'Без названия',
@@ -523,7 +543,7 @@ function parseChat(value: unknown): ChatRecord | null {
     taskIds: taskIds.slice(-MAX_MESSAGES_PER_CHAT),
     messages,
     workbenchPresentation: parseWorkbenchPresentation(record['workbenchPresentation']),
-    ...(record['archived'] === true ? { archived: true } : {}),
+    ...(record['archived'] === true && id !== PERSONAL_CHAT_ID ? { archived: true } : {}),
     ...(session !== undefined ? { session } : {}),
     ...(typeof record['automationScheduleId'] === 'string' ? { automationScheduleId: record['automationScheduleId'].slice(0, 256) } : {}),
     ...(typeof record['automationRunId'] === 'string' ? { automationRunId: record['automationRunId'].slice(0, 256) } : {})

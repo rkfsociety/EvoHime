@@ -8,6 +8,7 @@ import { useShellApi } from './shell-api'
 import { useT } from './i18n'
 import { UiIcon } from './UiIcon'
 import { ProjectSettingsDialog } from './ProjectSettingsDialog'
+import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
 
 /**
  * Chat workspace and its chats.
@@ -279,6 +280,19 @@ export function ProjectSidebar({
     [onChatChange, onWorkspaceChange, selectWorkspace, workspace]
   )
 
+  const openPersonalChat = useCallback(async () => {
+    if (!api) return
+    // Resolve the stable local identity before changing the current project.
+    const result = await api.invoke('chat.open', { chatId: PERSONAL_CHAT_ID })
+    if (!result.ok || !result.value) {
+      if (!result.ok) setError(result.message)
+      return
+    }
+    if (!(await selectWorkspace(null))) return
+    onChatChange(PERSONAL_CHAT_ID)
+    onChatsChanged?.()
+  }, [api, onChatChange, onChatsChanged, selectWorkspace])
+
   const removeChat = useCallback(
     async (id: string) => {
       if (!api) return
@@ -349,6 +363,13 @@ export function ProjectSidebar({
           <span className="chat-rail__action-icon" aria-hidden="true"><UiIcon name="plus" size={15} /></span>
           <span className="chat-rail__action-label">{t('Новый чат')}</span>
           <kbd>Ctrl K</kbd>
+        </button>
+        <button type="button" className="chat-rail__action"
+          aria-current={chatId === PERSONAL_CHAT_ID ? 'page' : undefined}
+          onClick={() => void openPersonalChat()}>
+          <span className="chat-rail__action-icon" aria-hidden="true"><UiIcon name="message" size={15} /></span>
+          <span className="chat-rail__action-label">{t(PERSONAL_CHAT_TITLE)}</span>
+          {hasUnreadResult(PERSONAL_CHAT_ID) && <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')}><UiIcon name="message" size={11} /></span>}
         </button>
       </div>
 
@@ -698,6 +719,7 @@ function buildChatGroups(projects: readonly WorkspaceOption[], chats: readonly C
   const byKey = new Map<string, ChatSummary[]>()
   const standalone: ChatSummary[] = []
   for (const chat of chats) {
+    if (chat.id === PERSONAL_CHAT_ID) continue // Permanent personal entry is rendered above the tree.
     if (chat.workspacePath === null) {
       standalone.push(chat)
       continue

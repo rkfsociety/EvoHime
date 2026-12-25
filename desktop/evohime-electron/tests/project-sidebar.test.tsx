@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatSummary, CommandOutcome, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
 import { ProjectSidebar } from '../src/renderer/src/ProjectSidebar'
+import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
 const calls: { command: string; payload: unknown }[] = []
 let chats: ChatSummary[] = []
@@ -32,6 +33,7 @@ beforeEach(() => {
         return ok({ selected: path, options: [option('C:\\work\\repo'), option('C:\\work\\other')] })
       }
       if (command === 'chat.listAll') return ok(chats)
+      if (command === 'chat.open') return ok({ id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE, createdMs: 1, updatedMs: 1, taskIds: [], messages: [] })
       if (command === 'chat.create') {
         const created = { id: 'chat-2', workspacePath: 'C:\\work\\repo', title: 'Новый чат', createdMs: 3, updatedMs: 3, taskIds: [], messages: [] }
         chats = [{ ...created, messageCount: 0 }, ...chats]
@@ -88,6 +90,18 @@ function activityPage(chatId: string, rows: readonly { taskId: string; kind: str
 }
 
 describe('project sidebar', () => {
+  it('opens the personal conversation through its permanent entry without creating a project chat', async () => {
+    const user = userEvent.setup()
+    chats.push({ id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE, updatedMs: 1, messageCount: 0 })
+    const { props } = renderSidebar()
+    await user.click(screen.getByRole('button', { name: PERSONAL_CHAT_TITLE }))
+    await waitFor(() => expect(props.onChatChange).toHaveBeenCalledWith(PERSONAL_CHAT_ID))
+    expect(props.onWorkspaceChange).toHaveBeenCalledWith(null)
+    expect(calls).toContainEqual({ command: 'chat.open', payload: { chatId: PERSONAL_CHAT_ID } })
+    expect(calls.some(call => call.command === 'chat.create')).toBe(false)
+    expect(screen.getAllByRole('button', { name: PERSONAL_CHAT_TITLE })).toHaveLength(1)
+  })
+
   it('opens project settings first, then picks a folder and saves only on explicit action', async () => {
     const user = userEvent.setup()
     const proto = HTMLDialogElement.prototype

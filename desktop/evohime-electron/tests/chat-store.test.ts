@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { ChatStore, MAX_CHATS_PER_WORKSPACE, titleFromPrompt } from '../src/main/chat-store'
+import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
 /**
  * Chats are a UI grouping owned by the shell: they remember which tasks were
@@ -38,6 +39,27 @@ afterEach(() => {
 })
 
 describe('chat store', () => {
+  it('keeps the explicit personal conversation through concurrent opens, restart and normal chat rotation', async () => {
+    const path = storePath()
+    const store = newStore(path)
+    expect(await store.listAll()).toHaveLength(0)
+    const [first, second] = await Promise.all([store.open(PERSONAL_CHAT_ID), store.open(PERSONAL_CHAT_ID)])
+    expect(first?.id).toBe(PERSONAL_CHAT_ID)
+    expect(first?.workspacePath).toBeNull()
+    expect(second).toEqual(first)
+    await store.appendPrompt(PERSONAL_CHAT_ID, 'personal-task', 'Личный вопрос')
+    for (let i = 0; i <= MAX_CHATS_PER_WORKSPACE; i += 1) await store.create(null)
+    const reopened = await newStore(path).open(PERSONAL_CHAT_ID)
+    expect(reopened?.title).toBe(PERSONAL_CHAT_TITLE)
+    expect(reopened?.messages.map(message => message.prompt)).toEqual(['Личный вопрос'])
+    expect(reopened?.taskIds).toEqual(['personal-task'])
+    expect((await store.listAll()).filter(chat => chat.id === PERSONAL_CHAT_ID)).toHaveLength(1)
+    expect(await store.renameChat(PERSONAL_CHAT_ID, 'Other title')).toBeNull()
+    expect(await store.setArchived(PERSONAL_CHAT_ID, true)).toBeNull()
+    await expect(store.remove(PERSONAL_CHAT_ID)).rejects.toThrow()
+    expect(await store.open(PERSONAL_CHAT_ID)).toEqual(reopened)
+  })
+
   it('keeps chats of different projects apart', async () => {
     const store = newStore()
     await store.create('C:\\work\\alpha')

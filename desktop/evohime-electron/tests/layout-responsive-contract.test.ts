@@ -10,6 +10,7 @@ const updaterSurface = readFileSync(resolve(testDirectory, '../src/renderer/src/
 const workspaceTheme = readFileSync(resolve(testDirectory, '../src/renderer/src/workspace-theme.css'), 'utf8')
 const interfaceFinish = readFileSync(resolve(testDirectory, '../src/renderer/src/interface-finish.css'), 'utf8')
 const projectSidebar = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSidebar.tsx'), 'utf8')
+const projectSettingsDialog = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSettingsDialog.tsx'), 'utf8')
 const taskTimeline = readFileSync(resolve(testDirectory, '../src/renderer/src/TaskTimeline.tsx'), 'utf8')
 const appSource = readFileSync(resolve(testDirectory, '../src/renderer/src/App.tsx'), 'utf8')
 const tracePanel = readFileSync(resolve(testDirectory, '../src/renderer/src/TracePanel.tsx'), 'utf8')
@@ -67,7 +68,10 @@ describe('responsive shell layout contract', () => {
 
   it('moves workspace selection into the context rail and removes duplicate composer controls', () => {
     expect(projectSidebar).toContain("api.invoke('workspace.select'")
-    expect(projectSidebar).toContain("api.invoke('workspace.pick'")
+    expect(projectSidebar).toContain('onClick={() => setProjectSettings({})}')
+    expect(projectSidebar).toContain('<ProjectSettingsDialog')
+    expect(projectSettingsDialog).toContain("api.invoke('workspace.projectDraft'")
+    expect(projectSettingsDialog).toContain("api.invoke('workspace.saveProject'")
     expect(projectSidebar).toContain('chat-rail__workspace-switcher')
     expect(taskTimeline).not.toContain('composer__scope')
     expect(taskTimeline).not.toContain('composer__control-group--project')
