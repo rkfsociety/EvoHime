@@ -390,8 +390,12 @@ pub enum CoreCommand {
         handoff_id: String,
         /// JSON-пакет передачи, проверяемый контрактом.
         packet_json: Vec<u8>,
-        /// Идентификатор инициатора операции.
-        actor: String,
+        /// Идентификатор контроллера из проверенной IPC-сессии, не JSON actor.
+        principal: String,
+        /// Проверенный идентификатор экземпляра Shell для provenance.
+        verified_actor: String,
+        /// Корреляционный идентификатор входящего IPC-запроса.
+        source_request_id: String,
         /// Причина передачи или отказа.
         reason: String,
         /// Ожидаемая версия записи передачи.

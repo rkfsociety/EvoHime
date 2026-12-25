@@ -181,9 +181,34 @@ pub enum ChannelError {
     /// Channel is revoked, expired, or lacks required approval.
     #[error("connection is revoked or expired")]
     Revoked,
+    /// An authenticated transport has not been configured or verified.
+    #[error("authenticated remote adapter unavailable")]
+    AdapterUnavailable,
     /// Queue or attachment limits have been exceeded.
     #[error("queue or attachment limit exceeded")]
     LimitExceeded,
+}
+
+
+/// Guards the local management route until an authenticated adapter is wired.
+///
+/// Desktop IPC can configure an inactive record, inspect metadata or revoke.
+/// Neither caller-supplied identity nor a JSON state is proof of pairing.
+pub fn authorize_local_management(operation: &str) -> Result<(), ChannelError> {
+    match operation {
+        "save" | "inspect" | "revoke" => Ok(()),
+        "pair" | "admit" | "hash_pairing" => Err(ChannelError::AdapterUnavailable),
+        _ => Err(ChannelError::Invalid("operation")),
+    }
+}
+
+/// Validates a locally configured channel without granting remote access.
+pub fn validate_pending_connection(connection: &ChannelConnection) -> Result<(), ChannelError> {
+    validate_connection(connection)?;
+    if connection.state != ConnectionState::Pairing {
+        return Err(ChannelError::AdapterUnavailable);
+    }
+    Ok(())
 }
 
 fn valid_text(v: &str, max: usize) -> bool {
@@ -231,7 +256,9 @@ pub fn consume_pairing(
     validate_connection(connection)?;
     if pairing.connection_id != connection.connection_id
         || pairing.consumed
-        || pairing.expires_at_ms < now_ms
+        || pairing.expires_at_ms <= now_ms
+        || connection.expires_at_ms <= now_ms
+        || matches!(connection.state, ConnectionState::Revoked | ConnectionState::Expired)
         || hash_pairing_code(code)? != pairing.code_hash
     {
         return Err(ChannelError::PairingInvalid);
@@ -331,6 +358,42 @@ mod tests {
             Err(ChannelError::Revoked)
         );
     }
+    #[test]
+    fn local_management_cannot_self_assert_pairing_or_admission() {
+        for operation in ["pair", "admit", "hash_pairing"] {
+            assert_eq!(authorize_local_management(operation), Err(ChannelError::AdapterUnavailable));
+        }
+        for operation in ["save", "inspect", "revoke"] {
+            assert!(authorize_local_management(operation).is_ok());
+        }
+        let mut connection = c();
+        assert_eq!(validate_pending_connection(&connection), Err(ChannelError::AdapterUnavailable));
+        connection.state = ConnectionState::Pairing;
+        assert!(validate_pending_connection(&connection).is_ok());
+        connection.state = ConnectionState::Revoked;
+        assert_eq!(validate_pending_connection(&connection), Err(ChannelError::AdapterUnavailable));
+    }
+
+    #[test]
+    fn pairing_rejects_wrong_identity_expiry_and_revocation_without_consuming() {
+        let connection = c();
+        let mut pairing = PairingCode {
+            connection_id: "c".into(),
+            code_hash: hash_pairing_code("secret").unwrap(),
+            expires_at_ms: 100,
+            consumed: false,
+        };
+        assert_eq!(consume_pairing(&connection, &mut pairing, "secret", 1, "other"),
+            Err(ChannelError::IdentityMismatch));
+        assert_eq!(consume_pairing(&connection, &mut pairing, "wrong", 1, "user"),
+            Err(ChannelError::PairingInvalid));
+        assert_eq!(consume_pairing(&connection, &mut pairing, "secret", 100, "user"),
+            Err(ChannelError::PairingInvalid));
+        assert_eq!(consume_pairing(&ChannelConnection { state: ConnectionState::Revoked, ..connection.clone() },
+            &mut pairing, "secret", 1, "user"), Err(ChannelError::PairingInvalid));
+        assert!(!pairing.consumed);
+    }
+
     #[test]
     fn high_risk_remote_approval_requires_desktop() {
         assert!(authorize_remote_approval(RemoteApprovalClass::HighRisk, false).is_err());

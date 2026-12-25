@@ -7,6 +7,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::io::Read;
+use std::time::{Duration, Instant};
+use evohime_tool_runtime::WorkspaceSandbox;
 use std::path::Path;
 use std::{fs, path::PathBuf};
 
@@ -137,6 +140,12 @@ pub enum WorkspaceSetError {
     DuplicateRootIdentity,
     #[error("workspace root path is not canonical and absolute")]
     InvalidRootPath,
+    #[error("workspace roots overlap or resolve to the same directory")]
+    OverlappingRoots,
+    #[error("workspace root is not granted read access")]
+    ReadNotGranted,
+    #[error("workspace set binding is invalid or stale")]
+    StaleBinding,
     #[error("workspace root path does not exist")]
     MissingRoot,
     #[error("workspace root grants exceed the limit")]
@@ -157,6 +166,8 @@ pub enum WorkspaceSetError {
     ResourcePathEscape,
     #[error("workspace search query or scope is invalid")]
     InvalidSearch,
+    #[error("workspace search exceeded its bounded scan budget")]
+    SearchBudget,
 }
 
 fn valid_identifier(value: &str) -> bool {
@@ -268,6 +279,17 @@ pub fn validate_workspace_set(
             return Err(WorkspaceSetError::UnknownDefaultRoot);
         }
     }
+    // Each root remains an independent authorization boundary.
+    let mut canonical_roots = Vec::<PathBuf>::new();
+    for root in &set.roots {
+        let path = Path::new(&root.canonical_path)
+            .canonicalize()
+            .map_err(|_| WorkspaceSetError::MissingRoot)?;
+        if canonical_roots.iter().any(|other| other.starts_with(&path) || path.starts_with(other)) {
+            return Err(WorkspaceSetError::OverlappingRoots);
+        }
+        canonical_roots.push(path);
+    }
     let bytes = serde_json::to_vec(set).map_err(|_| WorkspaceSetError::Serialization)?;
     if bytes.len() > policy.max_definition_bytes {
         return Err(WorkspaceSetError::DefinitionTooLarge);
@@ -305,6 +327,8 @@ pub fn validate_resource_ref(
         || !valid_identifier(&resource.root_id)
         || resource.logical_path.is_empty()
         || resource.logical_path.len() > MAX_PATH_HINT_BYTES
+        || resource.logical_path.contains(['\0', ':'])
+        || resource.logical_path.starts_with(['/', '\\'])
         || Path::new(&resource.logical_path).is_absolute()
         || resource
             .logical_path
@@ -318,6 +342,9 @@ pub fn validate_resource_ref(
         .iter()
         .find(|root| root.root_id == resource.root_id && root.enabled)
         .ok_or(WorkspaceSetError::InvalidResourceRef)?;
+    if !has_read_grant(root) {
+        return Err(WorkspaceSetError::ReadNotGranted);
+    }
     let candidate = Path::new(&root.canonical_path).join(&resource.logical_path);
     let canonical = candidate
         .canonicalize()
@@ -325,10 +352,191 @@ pub fn validate_resource_ref(
     let canonical_root = Path::new(&root.canonical_path)
         .canonicalize()
         .map_err(|_| WorkspaceSetError::MissingRoot)?;
-    if !canonical.starts_with(&canonical_root) {
+    if canonical_root != Path::new(&root.canonical_path) || !canonical.starts_with(&canonical_root) {
         return Err(WorkspaceSetError::ResourcePathEscape);
     }
     Ok(canonical)
+}
+
+fn has_read_grant(root: &WorkspaceRootBinding) -> bool {
+    let mut read = root.grants.iter().filter(|grant| grant.capability == "read");
+    read.next().is_some_and(|grant| matches!(grant.mode, GrantMode::ReadOnly | GrantMode::ReadWrite))
+        && read.next().is_none()
+}
+
+/// A task-qualified search request. The caller must supply its actual task id;
+/// this type must never be populated from model-supplied task identifiers.
+#[derive(Debug, Deserialize)]
+pub struct BoundSearchScope {
+    pub task_id: String,
+    pub scope: SearchScope,
+}
+
+#[derive(Debug, Deserialize)]
+struct RunBindingSnapshot {
+    schema_version: u32,
+    task_id: String,
+    set_id: String,
+    set_version: u64,
+    set_hash: String,
+    roots: Vec<PinnedRoot>,
+    pinned: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct PinnedRoot {
+    root_id: String,
+    canonical_path: String,
+    grants: Vec<RootGrant>,
+    kind: RootKind,
+}
+
+/// Resolves explicitly selected reference roots against both the pinned run and
+/// current set. Edits or revocations invalidate the old snapshot, and an empty
+/// root list cannot broaden a search to all roots.
+pub fn resolve_bound_reference_scope(
+    set: &WorkspaceSet,
+    binding_json: &[u8],
+    request: &BoundSearchScope,
+) -> Result<SearchScope, WorkspaceSetError> {
+    validate_workspace_set(set, &default_policy())?;
+    let snapshot: RunBindingSnapshot = serde_json::from_slice(binding_json)
+        .map_err(|_| WorkspaceSetError::StaleBinding)?;
+    if snapshot.schema_version != SCHEMA_VERSION || !snapshot.pinned
+        || snapshot.task_id != request.task_id || snapshot.set_id != set.id
+        || snapshot.set_version != set.version || snapshot.set_hash != set.content_hash
+        || content_hash(set)? != set.content_hash
+    {
+        return Err(WorkspaceSetError::StaleBinding);
+    }
+    if request.scope.root_ids.is_empty() || request.scope.root_ids.len() > MAX_ROOTS {
+        return Err(WorkspaceSetError::ReadNotGranted);
+    }
+    for id in &request.scope.root_ids {
+        let root = set.roots.iter().find(|root| root.enabled && root.root_id == *id)
+            .ok_or(WorkspaceSetError::ReadNotGranted)?;
+        let pinned = snapshot.roots.iter().find(|root| root.root_id == *id)
+            .ok_or(WorkspaceSetError::ReadNotGranted)?;
+        if root.kind != RootKind::ReadOnlyReferenceRoot || !has_read_grant(root)
+            || pinned.kind != root.kind || pinned.canonical_path != root.canonical_path
+            || pinned.grants != root.grants
+        {
+            return Err(WorkspaceSetError::ReadNotGranted);
+        }
+    }
+    Ok(request.scope.clone())
+}
+
+fn is_reparse(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Includes junctions and other reparse points, not only symlinks.
+        return metadata.file_attributes() & 0x400 != 0;
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+#[cfg(windows)]
+fn open_guarded(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Open reparse points themselves, and do not share delete/rename while
+    // the handle is held. Backup semantics permits directory handles too.
+    fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2)
+        .custom_flags(0x0200_0000 | 0x0020_0000).open(path)
+}
+
+#[cfg(target_os = "linux")]
+fn open_guarded(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NONBLOCK prevents a swapped FIFO from stalling a scan.
+    fs::OpenOptions::new().read(true).custom_flags(0x800).open(path)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn open_guarded(_path: &Path) -> std::io::Result<fs::File> {
+    // The safe final-handle path check is not implemented on this platform.
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "workspace search handle validation unsupported"))
+}
+
+#[cfg(windows)]
+fn opened_path(file: &fs::File) -> Option<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buffer = vec![0u16; 32768];
+    // SAFETY: File owns the live handle and buffer is writable for its length.
+    let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as _, buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len])))
+}
+
+#[cfg(target_os = "linux")]
+fn opened_path(file: &fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::canonicalize(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn opened_path(_file: &fs::File) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(windows)]
+fn single_link(file: &fs::File) -> bool {
+    use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: File owns the live handle and info points to writable storage.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) } == 0 {
+        return false;
+    }
+    // SAFETY: The successful API call initialized the structure.
+    let info = unsafe { info.assume_init() };
+    info.nNumberOfLinks == 1
+}
+
+#[cfg(unix)]
+fn single_link(file: &fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().is_ok_and(|metadata| metadata.nlink() == 1)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn single_link(_file: &fs::File) -> bool {
+    false
+}
+
+fn guarded_file(path: &Path, expected: &Path, directory: bool) -> Result<fs::File, WorkspaceSetError> {
+    let before = fs::symlink_metadata(path).map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
+    if is_reparse(&before) || (directory && !before.is_dir()) || (!directory && !before.is_file()) {
+        return Err(WorkspaceSetError::ResourcePathEscape);
+    }
+    let file = open_guarded(path).map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
+    let opened = file.metadata().map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
+    if is_reparse(&opened) || (directory && !opened.is_dir()) || (!directory && !opened.is_file())
+        || (!directory && !single_link(&file))
+        || opened_path(&file).as_deref() != Some(expected)
+    {
+        return Err(WorkspaceSetError::ResourcePathEscape);
+    }
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn directory_scan_path(file: &fs::File, _expected: &Path) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn directory_scan_path(_file: &fs::File, expected: &Path) -> PathBuf {
+    expected.to_path_buf()
 }
 
 pub fn search(
@@ -336,10 +544,15 @@ pub fn search(
     scope: &SearchScope,
     policy: &WorkspaceSetsPolicy,
 ) -> Result<Vec<SearchMatch>, WorkspaceSetError> {
-    validate_policy(policy)?;
+    validate_workspace_set(set, policy)?;
+    if scope.root_ids.iter().any(|id| !set.roots.iter().any(|root| root.enabled && root.root_id == *id && has_read_grant(root))) {
+        return Err(WorkspaceSetError::ReadNotGranted);
+    }
     if scope.query.is_empty()
         || scope.query.len() > MAX_ID_BYTES
         || scope.root_ids.len() > policy.max_roots
+        || scope.path_patterns.len() > 32
+        || scope.path_patterns.iter().any(|pattern| pattern.len() > MAX_PATH_HINT_BYTES)
     {
         return Err(WorkspaceSetError::InvalidSearch);
     }
@@ -358,35 +571,71 @@ pub fn search(
             .collect()
     };
     let mut matches = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut visited = 0usize;
+    let mut bytes_read = 0usize;
+    const MAX_VISITED: usize = 10_000;
+    const MAX_CONTENT_BYTES: usize = 8 * 1024 * 1024;
     for root in roots {
-        if !root
-            .grants
-            .iter()
-            .any(|grant| grant.mode != GrantMode::NotGranted)
-        {
+        if !has_read_grant(root) {
             continue;
         }
         let base = Path::new(&root.canonical_path);
-        let mut pending = vec![base.to_path_buf()];
+        let sandbox = WorkspaceSandbox::new(base).map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
+        if sandbox.root() != base {
+            return Err(WorkspaceSetError::ResourcePathEscape);
+        }
+        let root_guard = guarded_file(base, base, true)?;
+        // Keep parents alive during each child scan to prevent Windows
+        // directory rename/reparse substitution and use /proc/fd on Linux.
+        let mut pending = vec![(base.to_path_buf(), root_guard, Vec::<std::sync::Arc<fs::File>>::new())];
         let mut root_count = 0usize;
-        while let Some(path) = pending.pop() {
-            for entry in fs::read_dir(&path).map_err(|_| WorkspaceSetError::ResourcePathEscape)? {
+        while let Some((path, guard, mut parents)) = pending.pop() {
+            if Instant::now() >= deadline {
+                return Err(WorkspaceSetError::SearchBudget);
+            }
+            if opened_path(&guard).as_deref() != Some(path.as_path()) {
+                return Err(WorkspaceSetError::ResourcePathEscape);
+            }
+            let scan_path = directory_scan_path(&guard, &path);
+            parents.push(std::sync::Arc::new(guard));
+            for entry in fs::read_dir(&scan_path).map_err(|_| WorkspaceSetError::ResourcePathEscape)? {
+                visited += 1;
+                if visited > MAX_VISITED || Instant::now() >= deadline {
+                    return Err(WorkspaceSetError::SearchBudget);
+                }
                 let entry = entry.map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
                 let candidate = entry.path();
+                let expected = path.join(entry.file_name());
                 let metadata = fs::symlink_metadata(&candidate)
                     .map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
-                if metadata.file_type().is_symlink() {
+                if is_reparse(&metadata) {
+                    continue;
+                }
+                let Some(logical) = expected.strip_prefix(sandbox.root()).ok().and_then(Path::to_str) else {
+                    continue;
+                };
+                let logical = logical.replace('\\', "/");
+                if logical.len() > MAX_PATH_HINT_BYTES || logical.contains(':') {
+                    continue;
+                }
+                if expected.canonicalize().ok().as_deref() != Some(expected.as_path()) {
                     continue;
                 }
                 if metadata.is_dir() {
-                    pending.push(candidate);
+                    let child = guarded_file(&candidate, &expected, true)?;
+                    // Bound open handles and tree depth, separately from
+                    // the total number of visited entries.
+                    if pending.len() >= 128 || parents.len() >= 64 {
+                        return Err(WorkspaceSetError::SearchBudget);
+                    }
+                    pending.push((expected, child, parents.clone()));
                     continue;
                 }
-                let logical = candidate
-                    .strip_prefix(base)
-                    .map_err(|_| WorkspaceSetError::ResourcePathEscape)?
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                if !metadata.is_file() {
+                    continue;
+                }
+                let file = guarded_file(&candidate, &expected, false)?;
                 let normalized_logical = normalize_search_path(&logical);
                 if !normalized_patterns.is_empty()
                     && !normalized_patterns
@@ -396,15 +645,32 @@ pub fn search(
                     continue;
                 }
                 let name_match = normalized_logical.contains(&normalized_query);
-                let content_match = if !name_match && metadata.len() <= 64 * 1024 {
-                    fs::read(&candidate)
-                        .ok()
-                        .and_then(|bytes| String::from_utf8(bytes).ok())
-                        .is_some_and(|text| text.contains(&scope.query))
+                let content_hash = if !name_match && metadata.len() <= 64 * 1024 {
+                    let remaining = MAX_CONTENT_BYTES.saturating_sub(bytes_read);
+                    if remaining < 64 * 1024 + 1 {
+                        return Err(WorkspaceSetError::SearchBudget);
+                    }
+                    let mut bytes = Vec::new();
+                    (&file).take(64 * 1024 + 1).read_to_end(&mut bytes)
+                        .map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
+                    if opened_path(&file).as_deref() != Some(expected.as_path()) {
+                        return Err(WorkspaceSetError::ResourcePathEscape);
+                    }
+                    bytes_read += bytes.len();
+                    if bytes.len() <= 64 * 1024
+                        && std::str::from_utf8(&bytes).is_ok_and(|text| text.contains(&scope.query))
+                    {
+                        Some(hex::encode(Sha256::digest(&bytes)))
+                    } else {
+                        None
+                    }
                 } else {
-                    false
+                    None
                 };
-                if name_match || content_match {
+                if name_match || content_hash.is_some() {
+                    if Instant::now() >= deadline || opened_path(&file).as_deref() != Some(expected.as_path()) {
+                        return Err(WorkspaceSetError::ResourcePathEscape);
+                    }
                     root_count += 1;
                     if root_count > policy.max_search_matches_per_root
                         || matches.len() >= policy.max_search_matches_per_root * policy.max_roots
@@ -417,7 +683,7 @@ pub fn search(
                             root_id: root.root_id.clone(),
                             logical_path: logical,
                             revision: root.vcs.as_ref().map_or(0, |v| v.working_tree_revision),
-                            content_hash: None,
+                            content_hash,
                         },
                         match_kind: if name_match {
                             "path".into()
@@ -428,6 +694,9 @@ pub fn search(
                 }
             }
         }
+    }
+    if serde_json::to_vec(&matches).map_err(|_| WorkspaceSetError::Serialization)?.len() > policy.max_evidence_bytes {
+        return Err(WorkspaceSetError::SearchBudget);
     }
     Ok(matches)
 }
@@ -496,6 +765,102 @@ mod tests {
             validate_workspace_set(&set, &default_policy()),
             Err(WorkspaceSetError::AuthorityMetadata)
         );
+    }
+
+    #[test]
+    fn separate_roots_require_exact_read_grants_and_produce_distinct_refs() {
+        let first = tempdir().unwrap();
+        let second = tempdir().unwrap();
+        fs::write(first.path().join("needle.txt"), "first").unwrap();
+        fs::write(second.path().join("needle.txt"), "second").unwrap();
+        let mut set = fixture(first.path());
+        let mut reference = fixture(second.path()).roots.remove(0);
+        reference.root_id = "root-2".into();
+        reference.alias = "reference".into();
+        reference.kind = RootKind::ReadOnlyReferenceRoot;
+        set.roots.push(reference);
+        let mut set = canonicalize_and_hash(set, &default_policy()).unwrap();
+        let mut scope = SearchScope {
+            root_ids: vec!["root-1".into(), "root-2".into()],
+            query: "needle".into(),
+            path_patterns: vec![],
+        };
+        let matches = search(&set, &scope, &default_policy()).unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_ne!(matches[0].resource.root_id, matches[1].resource.root_id);
+        assert_ne!(validate_resource_ref(&set, &matches[0].resource).unwrap(),
+                   validate_resource_ref(&set, &matches[1].resource).unwrap());
+        set.roots[1].grants[0].capability = "write".into();
+        assert_eq!(search(&set, &scope, &default_policy()), Err(WorkspaceSetError::ReadNotGranted));
+        scope.root_ids.clear();
+        assert_eq!(search(&set, &scope, &default_policy()).unwrap().len(), 1);
+        scope.root_ids.push("unknown".into());
+        assert_eq!(search(&set, &scope, &default_policy()), Err(WorkspaceSetError::ReadNotGranted));
+    }
+
+    #[test]
+    fn bound_reference_search_denies_stale_wrong_task_or_unpinned_roots() {
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("notes.txt"), "needle").unwrap();
+        let mut set = fixture(directory.path());
+        set.roots[0].kind = RootKind::ReadOnlyReferenceRoot;
+        let mut set = canonicalize_and_hash(set, &default_policy()).unwrap();
+        let binding = serde_json::to_vec(&serde_json::json!({
+            "schema_version": SCHEMA_VERSION, "task_id": "task-1",
+            "set_id": set.id, "set_version": set.version, "set_hash": set.content_hash,
+            "roots": set.roots, "pinned": true
+        })).unwrap();
+        let mut request = BoundSearchScope {
+            task_id: "task-1".into(),
+            scope: SearchScope { root_ids: vec!["root-1".into()], query: "needle".into(), path_patterns: vec![] },
+        };
+        let scope = resolve_bound_reference_scope(&set, &binding, &request).unwrap();
+        let matches = search(&set, &scope, &default_policy()).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert!(matches[0].resource.content_hash.is_some());
+        request.task_id = "other-task".into();
+        assert_eq!(resolve_bound_reference_scope(&set, &binding, &request), Err(WorkspaceSetError::StaleBinding));
+        request.task_id = "task-1".into();
+        request.scope.root_ids = vec![];
+        assert_eq!(resolve_bound_reference_scope(&set, &binding, &request), Err(WorkspaceSetError::ReadNotGranted));
+        request.scope.root_ids = vec!["root-1".into()];
+        set.version += 1;
+        set.roots[0].grants.clear();
+        set.content_hash = content_hash(&set).unwrap();
+        assert_eq!(resolve_bound_reference_scope(&set, &binding, &request), Err(WorkspaceSetError::StaleBinding));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn search_never_follows_a_symlink_to_another_root() {
+        let first = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        fs::write(outside.path().join("needle.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(outside.path(), first.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("needle.txt"), first.path().join("needle.txt")).unwrap();
+        let set = canonicalize_and_hash(fixture(first.path()), &default_policy()).unwrap();
+        let result = search(&set, &SearchScope {
+            root_ids: vec!["root-1".into()], query: "needle".into(), path_patterns: vec![],
+        }, &default_policy()).unwrap();
+        assert!(result.is_empty());
+        fs::hard_link(outside.path().join("needle.txt"), first.path().join("hardlink.txt")).unwrap();
+        assert_eq!(search(&set, &SearchScope {
+            root_ids: vec!["root-1".into()], query: "needle".into(), path_patterns: vec![],
+        }, &default_policy()), Err(WorkspaceSetError::ResourcePathEscape));
+    }
+
+    #[test]
+    fn rejects_nested_and_duplicate_root_directories() {
+        let first = tempdir().unwrap();
+        fs::create_dir(first.path().join("nested")).unwrap();
+        let mut set = fixture(first.path());
+        let mut reference = fixture(&first.path().join("nested")).roots.remove(0);
+        reference.root_id = "root-2".into();
+        reference.alias = "reference".into();
+        set.roots.push(reference);
+        assert_eq!(canonicalize_and_hash(set.clone(), &default_policy()), Err(WorkspaceSetError::OverlappingRoots));
+        set.roots[1].canonical_path = set.roots[0].canonical_path.clone();
+        assert_eq!(canonicalize_and_hash(set, &default_policy()), Err(WorkspaceSetError::OverlappingRoots));
     }
 
     #[test]

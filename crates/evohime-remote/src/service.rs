@@ -37,12 +37,6 @@ impl RemoteA2aService {
 struct RemoteChannelPayload {
     #[serde(default)]
     connection: Option<channels::ChannelConnection>,
-    #[serde(default)]
-    code: Option<String>,
-    #[serde(default)]
-    external_identity: Option<String>,
-    #[serde(default)]
-    message: Option<channels::InboundMessage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,6 +203,9 @@ fn handle_channel_op(
         .and_then(|v| v.as_str())
         .ok_or_else(|| ServiceContractError::invalid_input("operation is required"))?;
 
+    channels::authorize_local_management(operation)
+        .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
+
     match operation {
         "save" => {
             let connection_id = payload
@@ -233,7 +230,7 @@ fn handle_channel_op(
                     "connection_id_mismatch",
                 ));
             }
-            channels::validate_connection(&connection)
+            channels::validate_pending_connection(&connection)
                 .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
             let content_hash = channels::canonical_hash(&connection)
                 .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
@@ -251,66 +248,6 @@ fn handle_channel_op(
                 "projection": projection,
             }))
         }
-        "hash_pairing" => {
-            let req_bytes = payload
-                .get("payload_bytes")
-                .and_then(|v| serde_json::from_value::<Vec<u8>>(v.clone()).ok())
-                .ok_or_else(|| {
-                    ServiceContractError::invalid_input("invalid_remote_channel_payload")
-                })?;
-            let request: RemoteChannelPayload =
-                serde_json::from_slice(&req_bytes).map_err(|_| {
-                    ServiceContractError::invalid_input("invalid_remote_channel_payload")
-                })?;
-            let code = request
-                .code
-                .as_deref()
-                .ok_or_else(|| ServiceContractError::invalid_input("pairing_code_required"))?;
-            let identity = request
-                .external_identity
-                .as_deref()
-                .ok_or_else(|| ServiceContractError::invalid_input("external_identity_required"))?;
-            let code_hash = channels::hash_pairing_code(code)
-                .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
-            Ok(serde_json::json!({
-                "code_hash": code_hash,
-                "external_identity": identity,
-            }))
-        }
-        "admit" => {
-            let existing: channels::ChannelConnection =
-                serde_json::from_value(payload.get("existing_connection").cloned().ok_or_else(
-                    || ServiceContractError::invalid_input("existing_connection is required"),
-                )?)
-                .map_err(|_| ServiceContractError::invalid_input("corrupt_channel"))?;
-            let req_bytes = payload
-                .get("payload_bytes")
-                .and_then(|v| serde_json::from_value::<Vec<u8>>(v.clone()).ok())
-                .ok_or_else(|| {
-                    ServiceContractError::invalid_input("invalid_remote_channel_payload")
-                })?;
-            let request: RemoteChannelPayload =
-                serde_json::from_slice(&req_bytes).map_err(|_| {
-                    ServiceContractError::invalid_input("invalid_remote_channel_payload")
-                })?;
-            let message = request
-                .message
-                .ok_or_else(|| ServiceContractError::invalid_input("message_required"))?;
-            let duplicate = payload
-                .get("duplicate")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let now_ms = payload.get("now_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-            channels::admit_message(&existing, &message, 0, duplicate, now_ms)
-                .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
-            Ok(serde_json::json!({
-                "projection": {
-                    "status": "admitted",
-                    "message_id": message.message_id,
-                    "redacted": true,
-                }
-            }))
-        }
         "revoke" => {
             let connection_id = payload
                 .get("connection_id")
@@ -321,6 +258,9 @@ fn handle_channel_op(
                     || ServiceContractError::invalid_input("existing_connection is required"),
                 )?)
                 .map_err(|_| ServiceContractError::invalid_input("corrupt_channel"))?;
+            if connection.connection_id != connection_id {
+                return Err(ServiceContractError::invalid_input("connection_id_mismatch"));
+            }
             connection.state = channels::ConnectionState::Revoked;
             connection.revision = connection.revision.saturating_add(1);
             let content_hash = channels::canonical_hash(&connection)
@@ -1178,5 +1118,73 @@ impl RemoteA2aService {
             "error_code": error_code,
             "projection_json": projection,
         }))
+    }
+}
+
+#[cfg(test)]
+mod channel_management_tests {
+    use super::*;
+
+    fn pending() -> channels::ChannelConnection {
+        channels::ChannelConnection {
+            schema_version: channels::SCHEMA_VERSION,
+            connection_id: "local-channel".into(),
+            owner_scope: "owner".into(),
+            provider: channels::Provider::Generic,
+            external_identity: "external-test".into(),
+            state: channels::ConnectionState::Pairing,
+            revision: 1,
+            queue_limit: 4,
+            attachment_limit_bytes: 0,
+            expires_at_ms: 1000,
+        }
+    }
+
+    fn save_payload(connection: &channels::ChannelConnection) -> serde_json::Value {
+        serde_json::json!({
+            "operation": "save",
+            "connection_id": connection.connection_id,
+            "payload_bytes": serde_json::to_vec(&serde_json::json!({"connection": connection})).unwrap(),
+        })
+    }
+
+    #[test]
+    fn raw_service_route_cannot_claim_pairing_or_message() {
+        for operation in ["pair", "hash_pairing", "admit"] {
+            assert!(handle_channel_op(&serde_json::json!({
+                "operation": operation,
+                "connection_id": "local-channel",
+                "existing_connection": pending(),
+                "external_identity": "external-test",
+                "duplicate": false,
+                "now_ms": 1
+            })).is_err());
+        }
+    }
+
+    #[test]
+    fn only_pending_save_and_matching_revoke_are_allowed() {
+        let connection = pending();
+        let saved = handle_channel_op(&save_payload(&connection)).unwrap();
+        assert_eq!(saved["projection"]["state"], "pairing");
+        assert!(saved["projection"].get("external_identity").is_none());
+        let forged_active = channels::ChannelConnection {
+            state: channels::ConnectionState::Active,
+            ..connection.clone()
+        };
+        assert!(handle_channel_op(&save_payload(&forged_active)).is_err());
+
+        let revoked = handle_channel_op(&serde_json::json!({
+            "operation": "revoke",
+            "connection_id": "local-channel",
+            "existing_connection": connection,
+        })).unwrap();
+        assert_eq!(revoked["connection"]["state"], "revoked");
+        assert!(revoked["projection"].get("external_identity").is_none());
+        assert!(handle_channel_op(&serde_json::json!({
+            "operation": "revoke",
+            "connection_id": "other-channel",
+            "existing_connection": pending(),
+        })).is_err());
     }
 }

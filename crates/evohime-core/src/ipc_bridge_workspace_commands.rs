@@ -324,6 +324,9 @@ impl IpcBridge {
         &self,
         operation: String,
         request: generated::TypedAgentHandoffContractCommand,
+        principal: String,
+        verified_actor: String,
+        source_request_id: String,
     ) -> Result<Vec<u8>, IpcBridgeError> {
         let coordinator = self
             .coordinator
@@ -335,7 +338,9 @@ impl IpcBridge {
                 operation,
                 handoff_id: request.handoff_id,
                 packet_json: request.packet_json,
-                actor: request.actor,
+                principal,
+                verified_actor,
+                source_request_id,
                 reason: request.reason,
                 expected_version: request.expected_version,
                 idempotency_key: request.idempotency_key,

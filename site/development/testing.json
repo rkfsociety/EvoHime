@@ -11,6 +11,32 @@
       "phase": "before",
       "series": null,
       "source": "docs/audit-windows-qwen35b-readonly-924-2026-12-25.md",
+      "id": "windows924-local-implement-recommendations-2026-12-25",
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 3214184,
+        "inputTokens": 3168624,
+        "outputTokens": 45560,
+        "cachedTokens": 504640,
+        "durationSeconds": 730.877,
+        "modelRequests": 44,
+        "toolCalls": 69
+      },
+      "note": {
+        "ru": "Явная реализация всех рекомендаций: локальный коммит, 40 проверок и сборка прошли после таймаута и исправлений. Пять рекомендаций не выполнены, поэтому partial обоснован; push не выполнялся. Не включены дочерние запросы.",
+        "en": "Explicit implementation of all recommendations: local commit, 40 checks and build passed after a timeout and fixes. Five recommendations remain incomplete, so partial is justified; no push. Child requests excluded."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000924",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-readonly-924-2026-12-25.md",
       "id": "windows924-local-git-pull-2026-12-25",
       "outcome": "success",
       "metrics": {

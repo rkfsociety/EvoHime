@@ -681,7 +681,22 @@ pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn requires_workspace_research_catalog(prompt: &str) -> bool {
+    let decision = evohime_context_budget::loadout::route_intent(
+        &crate::context_budget::default_intent_rules(),
+        prompt,
+        &[],
+    );
+    requires_workspace_research_catalog_for_intent(prompt, &decision)
+}
+
+/// Runtime calls this variant with the current task's already resolved routing
+/// decision rather than independently classifying the same natural language.
+pub(crate) fn requires_workspace_research_catalog_for_intent(
+    prompt: &str,
+    decision: &evohime_context_budget::loadout::IntentDecision,
+) -> bool {
     let prompt_lower = prompt.to_lowercase();
     let explicit = [
         "изучи",
@@ -698,16 +713,10 @@ pub(crate) fn requires_workspace_research_catalog(prompt: &str) -> bool {
     // Intent router и catalog query должны согласованно считать research
     // read-only исследованием: иначе модель получает research-intent без
     // list_dir/glob/search и вынуждена вызывать недоступные инструменты.
-    explicit
-        || evohime_context_budget::loadout::route_intent(
-            &crate::context_budget::default_intent_rules(),
-            prompt,
-            &[],
-        )
-        .intent
-            == "research"
+    explicit || decision.intent == "research"
 }
 
+#[cfg(test)]
 pub(crate) fn request_allows_mutation(prompt: &str) -> bool {
     evohime_context_budget::loadout::route_intent(
         &crate::context_budget::default_intent_rules(),
@@ -760,9 +769,22 @@ pub(crate) fn request_mentions_scripts(prompt: &str) -> bool {
     .any(|marker| prompt.contains(marker))
 }
 
+#[cfg(test)]
 pub(crate) fn adaptive_catalog_query(prompt: &str, mutation_intent: bool) -> String {
+    adaptive_catalog_query_for_intent(
+        prompt,
+        mutation_intent,
+        requires_workspace_research_catalog(prompt),
+    )
+}
+
+pub(crate) fn adaptive_catalog_query_for_intent(
+    prompt: &str,
+    mutation_intent: bool,
+    workspace_research: bool,
+) -> String {
     let mut query = prompt.to_owned();
-    if requires_workspace_research_catalog(prompt) {
+    if workspace_research {
         query.push_str(" glob grep read list_dir");
     }
     if request_mentions_workflow(prompt) {

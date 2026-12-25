@@ -2,6 +2,48 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "core928-typed-intent-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Контракт намерения текущей задачи",
+        "en": "Current-task intent contract"
+      },
+      "summary": {
+        "ru": "Core 928: одна типизированная классификация связывает каталог инструментов, ограничения выполнения, контекст и ожидаемый результат. Для неподдерживаемых сценариев сохранён legacy fallback. CI и живое тестирование ожидаются.",
+        "en": "Core 928 source: one typed current-task classification binds tool catalogue, execution limits, context and expected delivery. Legacy fallback remains for unsupported scenarios. CI and live testing pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-readonly-924-2026-12-25.md"
+    },
+    {
+      "id": "core928-workspace-read-boundaries-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Границы чтения нескольких корней",
+        "en": "Multi-root reference boundaries"
+      },
+      "summary": {
+        "ru": "Core 928: неизменяемая привязка задачи, ограниченный поиск с проверкой реальных корней и разрешений, версия повторно сверяется после чтения. Дополнительные папки в обычном чате ещё не подключены.",
+        "en": "Core 928 source: immutable task binding, bounded search with real root and grant checks, workspace revision revalidated after read. Additional folders are not yet connected to ordinary chats."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
+    },
+    {
+      "id": "core928-handoff-bridge-safety-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Безопасная передача предложений",
+        "en": "Safe proposal handoff"
+      },
+      "summary": {
+        "ru": "Core 928/UI 516/Remote 0.0.8: защита метаданных передачи, ревизии, дедупликация, срок действия и отзыв. Неподтверждённый внешний транспорт отклоняется. Это подготовка, не автоматический запуск дочерних задач и не действующая связь с Dot.",
+        "en": "Core 928/UI 516/Remote 0.0.8 source: handoff metadata, revisions, deduplication, expiry and revocation hardened. Unauthenticated external transport is denied. Foundation only, not automatic child execution or a live Dot bridge."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/local-assistant-bridge.md"
+    },
+    {
       "id": "windows-eva-personal-conversation-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +52,8 @@
         "en": "Eva personal conversation"
       },
       "summary": {
-        "ru": "UI 515/Shell 235: отдельный постоянный личный чат без привязки к проекту, сохранение истории и переход через текущий IPC. Делегирование, внешний защищённый обмен и Android остаются запланированы. CI и живая приёмка ожидаются.",
-        "en": "UI 515/Shell 235 source: dedicated persistent personal conversation without a workspace, history retention and navigation through existing IPC. Delegation, secure external exchange and Android remain planned. CI and live acceptance pending."
+        "ru": "UI 515/Shell 235: отдельный постоянный личный чат без привязки к проекту, сохранение истории и переход через текущий IPC. Делегирование, внешний защищённый обмен и Android остаются запланированы. CI и комплект 1243 подтверждены; живая приёмка ожидается.",
+        "en": "UI 515/Shell 235 source: dedicated persistent personal conversation without a workspace, history retention and navigation through existing IPC. Delegation, secure external exchange and Android remain planned. CI and compatibility 1243 verified; live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },
@@ -24,8 +66,8 @@
         "en": "Recommendations without mutations"
       },
       "summary": {
-        "ru": "Core 927: запрос изучения проекта с рекомендациями ограничивает текущую задачу инструментами чтения; предыдущие Git-операции и полный доступ не создают новую обязанность изменять файлы. Явная реализация или сохранение файла остаются отдельным намерением. CI и живой повтор ожидаются.",
-        "en": "Core 927 source: a project review with recommendations narrows the current task to read tools; previous Git operations and full-access permissions do not authorize a new mutation. Explicit implementation and file output remain separate intents. CI and live replay pending."
+        "ru": "Core 927: запрос изучения проекта с рекомендациями ограничивает текущую задачу инструментами чтения; предыдущие Git-операции и полный доступ не создают новую обязанность изменять файлы. Явная реализация или сохранение файла остаются отдельным намерением. CI и комплект 1243 подтверждены; живой повтор ожидается.",
+        "en": "Core 927 source: a project review with recommendations narrows the current task to read tools; previous Git operations and full-access permissions do not authorize a new mutation. Explicit implementation and file output remain separate intents. CI and compatibility 1243 verified; live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-readonly-924-2026-12-25.md"
     },
@@ -38,8 +80,8 @@
         "en": "Cosmic Hive visualization"
       },
       "summary": {
-        "ru": "UI 514: звезда Ева, сферы агентов, орбиты модулей, менее плотные декоративные линии. Реальные потоки, состояния и интерактивность сохранены. CI и живой Hive Studio ожидаются.",
-        "en": "UI 514 source: Eva star, spherical agents, module orbits and quieter decorative lines. Real flows, states and interaction preserved. CI and live Hive Studio acceptance pending."
+        "ru": "UI 514: звезда Ева, сферы агентов, орбиты модулей, менее плотные декоративные линии. Реальные потоки, состояния и интерактивность сохранены. CI и комплект 1243 подтверждены; живой Hive Studio ожидается.",
+        "en": "UI 514 source: Eva star, spherical agents, module orbits and quieter decorative lines. Real flows, states and interaction preserved. CI and compatibility 1243 verified; live Hive Studio acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
     },
@@ -52,8 +94,8 @@
         "en": "Project settings"
       },
       "summary": {
-        "ru": "UI 514/Shell 234: модальное окно создания и редактирования, имя, основная папка и управляемая инструкция через существующий стек правил Core. Дополнительные папки пока не подключены к чатам; следующим шагом безопасное связывание WorkspaceSet. CI ожидается.",
-        "en": "UI 514/Shell 234 source: create/edit project dialog, name, primary folder and managed instructions through the existing Core rule stack. Additional folders are not yet connected to chats; safe WorkspaceSet binding is next. CI pending."
+        "ru": "UI 514/Shell 234: модальное окно создания и редактирования, имя, основная папка и управляемая инструкция через существующий стек правил Core. Дополнительные папки пока не подключены к чатам; следующим шагом безопасное связывание WorkspaceSet. CI и комплект 1243 подтверждены.",
+        "en": "UI 514/Shell 234 source: create/edit project dialog, name, primary folder and managed instructions through the existing Core rule stack. Additional folders are not yet connected to chats; safe WorkspaceSet binding is next. CI and compatibility 1243 verified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
     },

@@ -52,20 +52,27 @@ pub fn install_schema(c: &Connection) -> rusqlite::Result<()> {
 }
 /// Inserts or updates a channel connection using the supplied expected version.
 ///
-/// Returns `false` for oversized payloads or a version conflict. Repeating the
-/// same version, payload, and idempotency key succeeds without incrementing it.
+/// Returns `false` for oversized payloads, a version conflict, or a changed
+/// request using the current record's idempotency key. Identical replay at the
+/// original or resulting version succeeds without incrementing the revision.
+/// Earlier keys are fenced by their original expected versions.
 pub fn save(c: &Connection, i: ConnectionInput<'_>) -> rusqlite::Result<bool> {
     if i.connection_json.len() > MAX_CONNECTION_JSON_BYTES {
         return Ok(false);
     }
-    let old:Option<(u64,Vec<u8>,String)>=c.query_row("SELECT version,connection_json,idempotency_key FROM remote_conversation_channels WHERE connection_id=?1",[i.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-    if let Some((v, j, k)) = old {
-        if v == i.expected_version && j == i.connection_json && k == i.idempotency_key {
-            return Ok(true);
-        };
-        if v != i.expected_version {
+    if let Some(old) = load(c, i.id)? {
+        if old.idempotency_key == i.idempotency_key {
+            return Ok(
+                (old.version == i.expected_version
+                    || i.expected_version.checked_add(1) == Some(old.version))
+                    && old.owner_scope == i.owner_scope
+                    && old.connection_json == i.connection_json
+                    && old.content_hash == i.content_hash,
+            );
+        }
+        if old.version != i.expected_version {
             return Ok(false);
-        };
+        }
         return Ok(c.execute("UPDATE remote_conversation_channels SET owner_scope=?1,connection_json=?2,content_hash=?3,version=version+1,idempotency_key=?4,updated_at_ms=?5 WHERE connection_id=?6 AND version=?7",params![i.owner_scope,i.connection_json,i.content_hash,i.idempotency_key,i.now_ms,i.id,i.expected_version as i64])?==1);
     }
     if i.expected_version != 0 {
@@ -87,6 +94,7 @@ pub fn claim_message(
 }
 
 /// Stored channel connection returned by [`load`].
+#[derive(PartialEq, Eq)]
 pub struct ConnectionRecord {
     /// Workspace or account scope that owns the connection.
     pub owner_scope: String,
@@ -96,11 +104,13 @@ pub struct ConnectionRecord {
     pub content_hash: String,
     /// Current optimistic-concurrency version.
     pub version: u64,
+    /// Key of the last successfully persisted management operation.
+    pub idempotency_key: String,
 }
 
 /// Loads a channel connection by identifier, if it exists.
 pub fn load(c: &Connection, id: &str) -> rusqlite::Result<Option<ConnectionRecord>> {
-    c.query_row("SELECT owner_scope,connection_json,content_hash,version FROM remote_conversation_channels WHERE connection_id=?1", [id], |r| Ok(ConnectionRecord { owner_scope: r.get(0)?, connection_json: r.get(1)?, content_hash: r.get(2)?, version: r.get::<_, i64>(3)? as u64 })).optional()
+    c.query_row("SELECT owner_scope,connection_json,content_hash,version,idempotency_key FROM remote_conversation_channels WHERE connection_id=?1", [id], |r| Ok(ConnectionRecord { owner_scope: r.get(0)?, connection_json: r.get(1)?, content_hash: r.get(2)?, version: r.get::<_, i64>(3)? as u64, idempotency_key: r.get(4)? })).optional()
 }
 
 /// Creates or replaces an unconsumed pairing claim for a channel.
@@ -157,6 +167,48 @@ mod tests {
         .unwrap());
         assert!(claim_message(&c, "c", "m", 1).unwrap());
         assert!(!claim_message(&c, "c", "m", 2).unwrap());
+    }
+
+    #[test]
+    fn replay_does_not_change_version_and_changed_payload_is_rejected() {
+        let c = Connection::open_in_memory().unwrap();
+        install_schema(&c).unwrap();
+        let initial = ConnectionInput {
+            id: "c",
+            owner_scope: "owner",
+            connection_json: br#"{"state":"pairing"}"#,
+            content_hash: "hash-pairing",
+            expected_version: 0,
+            idempotency_key: "create",
+            now_ms: 1,
+        };
+        assert!(save(&c, initial).unwrap());
+        let snapshot = load(&c, "c").unwrap().unwrap();
+        assert_eq!(snapshot.version, 1);
+        assert!(save(&c, initial).unwrap()); // replay original request
+        assert!(!save(&c, ConnectionInput {
+            expected_version: 1,
+            connection_json: br#"{"state":"revoked"}"#,
+            content_hash: "hash-revoked",
+            ..initial
+        }).unwrap());
+        assert!(!save(&c, ConnectionInput {
+            expected_version: 1,
+            owner_scope: "other",
+            ..initial
+        }).unwrap());
+        assert!(load(&c, "c").unwrap().unwrap() == snapshot);
+        let revoked = ConnectionInput {
+            expected_version: 1,
+            connection_json: br#"{"state":"revoked"}"#,
+            content_hash: "hash-revoked",
+            idempotency_key: "revoke",
+            ..initial
+        };
+        assert!(save(&c, revoked).unwrap());
+        assert!(save(&c, revoked).unwrap());
+        assert_eq!(load(&c, "c").unwrap().unwrap().version, 2);
+        assert!(!save(&c, initial).unwrap()); // stale original request
     }
 
     #[test]

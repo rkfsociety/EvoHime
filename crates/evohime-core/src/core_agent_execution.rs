@@ -164,6 +164,99 @@ fn restrict_project_review_delivery(requirements: &mut DeliveryRequirements) {
     requirements.commit = false;
 }
 
+/// The enforceable scope of the current task. Natural-language routing has
+/// not yet been replaced by a typed request for all actions; its historical
+/// behavior is deliberately labelled legacy instead of treating a keyword
+/// match (or full access) as proof of the user's intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskIntentScope {
+    WorkspaceReview,
+    LegacyNaturalLanguage,
+}
+
+/// Resolve once per task, before tool preflight. The catalog query, delivery
+/// obligations and context loadout consume this contract; later scratchpad
+/// questions or historical chat messages cannot reclassify its scope.
+/// Permission preflight remains authoritative for all tool effects.
+#[derive(Debug, Clone)]
+struct TaskIntentContract {
+    scope: TaskIntentScope,
+    routing: evohime_context_budget::loadout::IntentDecision,
+    legacy_route_mutation_hint: bool,
+    delivery: DeliveryRequirements,
+    workspace_research: bool,
+    desktop_push_requested: bool,
+}
+
+impl TaskIntentContract {
+    fn from_current_task(
+        prompt: &str,
+        assignment: &str,
+        direct_workspace_review_supported: bool,
+    ) -> Self {
+        let mut routing = evohime_context_budget::route_intent(
+            &crate::context_budget::default_intent_rules(),
+            prompt,
+            &[],
+        );
+        let legacy_route_mutation_hint = routing.allows_mutation;
+        let mut delivery = DeliveryRequirements::from_prompt(assignment);
+        let scope = if direct_workspace_review_supported && project_recommendations_only(assignment)
+        {
+            restrict_project_review_delivery(&mut delivery);
+            // The deterministic router's legacy substring matches are only
+            // hints. The explicit current review narrows their decision.
+            routing.intent = "research".to_string();
+            routing.allows_mutation = false;
+            routing.fallback = false;
+            routing
+                .matched_rules
+                .insert(0, "task-contract/workspace-review".to_string());
+            TaskIntentScope::WorkspaceReview
+        } else {
+            TaskIntentScope::LegacyNaturalLanguage
+        };
+        Self {
+            scope,
+            workspace_research: scope == TaskIntentScope::WorkspaceReview
+                || requires_workspace_research_catalog_for_intent(prompt, &routing),
+            desktop_push_requested: scope != TaskIntentScope::WorkspaceReview
+                && desktop_push_requested(prompt),
+            routing,
+            legacy_route_mutation_hint,
+            delivery,
+        }
+    }
+
+    fn is_workspace_review(&self) -> bool {
+        self.scope == TaskIntentScope::WorkspaceReview
+    }
+
+    fn scope_name(&self) -> &'static str {
+        match self.scope {
+            TaskIntentScope::WorkspaceReview => "workspace_review",
+            TaskIntentScope::LegacyNaturalLanguage => "legacy_natural_language",
+        }
+    }
+
+    fn allows_tool(&self, name: &str) -> bool {
+        !self.is_workspace_review() || project_review_tool_allowed(name)
+    }
+
+    fn effective_routing(
+        &self,
+        full_access_capability: bool,
+    ) -> evohime_context_budget::loadout::IntentDecision {
+        let mut decision = self.routing.clone();
+        // Keep legacy tasks compatible until typed action contracts cover all
+        // their effects (desktop/browser, CLI, Hive). A confirmed review can
+        // never be promoted by permission capability.
+        decision.allows_mutation = !self.is_workspace_review()
+            && (decision.allows_mutation || full_access_capability);
+        decision
+    }
+}
+
 /// Parses model-supplied tool-call arguments without failing the run.
 ///
 /// A malformed argument payload is a model input error, not a runtime failure:
@@ -3174,12 +3267,23 @@ impl ToolAgent {
         let self_development_intent = !is_hive_queen
             && eva_workspace_isolated
             && (prompt.contains("eva_workspace_") || prompt.contains("eva_self_development"));
-        let project_review_only = !hive_world
-            && agent_depth == 0
-            && !self_development_intent
-            && project_recommendations_only(&prompt);
+        // Role instructions are not requested deliverables. Preserve the
+        // existing legacy routing of Hive's trusted role + task prompt.
+        let assignment = if hive_world && child_role.is_some() {
+            prompt
+                .split_once("[Hive Task]\n")
+                .map_or(prompt.as_str(), |(_, task)| task)
+        } else {
+            &prompt
+        };
+        let task_intent = TaskIntentContract::from_current_task(
+            &prompt,
+            assignment,
+            !hive_world && agent_depth == 0 && !self_development_intent,
+        );
+        let project_review_only = task_intent.is_workspace_review();
         for tool in self.tools.list() {
-            if project_review_only && !project_review_tool_allowed(tool.name) {
+            if !task_intent.allows_tool(tool.name) {
                 continue;
             }
             // Retired tools remain registered so stored conversations get the
@@ -3336,16 +3440,25 @@ impl ToolAgent {
                     )
             })
         };
-        let router_mutation_intent = !project_review_only && request_allows_mutation(&prompt);
-        let mutation_intent = router_mutation_intent || mutation_authorized;
-        // Role instructions are not requested deliverables.
-        let assignment = if hive_world && child_role.is_some() {
-            prompt
-                .split_once("[Hive Task]\n")
-                .map_or(prompt.as_str(), |(_, task)| task)
-        } else {
-            &prompt
-        };
+        let effective_intent = task_intent.effective_routing(mutation_authorized);
+        let mutation_intent = effective_intent.allows_mutation;
+        write_model_trace(
+            "task.intent_contract",
+            serde_json::json!({
+                "task_id": task_id,
+                "contract_version": 1,
+                "provenance": "current_task",
+                "scope": task_intent.scope_name(),
+                "routing_rules_version": &effective_intent.rules_version,
+                "routing_matched_rules": &effective_intent.matched_rules,
+                "routing_intent": &effective_intent.intent,
+                "legacy_route_mutation_hint": task_intent.legacy_route_mutation_hint,
+                "preflight_write_capability": mutation_authorized,
+                "effective_mutation_loadout": mutation_intent,
+                "workspace_research": task_intent.workspace_research,
+                "desktop_push_requested": task_intent.desktop_push_requested
+            }),
+        );
         let browser_owner = if cfg!(windows)
             && agent_depth == 0
             && !hive_world
@@ -3422,10 +3535,7 @@ impl ToolAgent {
             adaptive_tool_catalog::desktop_tools(&prompt)
         };
         let source_report = SourceReportRequirements::from_request(assignment);
-        let mut delivery_requirements = DeliveryRequirements::from_prompt(assignment);
-        if project_review_only {
-            restrict_project_review_delivery(&mut delivery_requirements);
-        }
+        let mut delivery_requirements = task_intent.delivery;
         let standalone_text_visual = !desktop.is_empty()
             && agent_depth == 0
             && !hive_world
@@ -3550,7 +3660,11 @@ impl ToolAgent {
         )
         .map_err(|error| AgentRunError::Internal(error.to_string()))?;
         let selection_started = Instant::now();
-        let catalog_query = adaptive_catalog_query(&prompt, mutation_intent);
+        let catalog_query = adaptive_catalog_query_for_intent(
+            &prompt,
+            mutation_intent,
+            task_intent.workspace_research,
+        );
         let (selection, selection_cache_hit) = {
             let mut cache = self
                 .selection_cache
@@ -3602,7 +3716,7 @@ impl ToolAgent {
             && agent_depth == 0
             && child_role.is_none()
             && !self_development_intent
-            && desktop_push_requested(&prompt);
+            && task_intent.desktop_push_requested;
         if desktop_push {
             required_ids.push("git_push");
             required_ids.push("git_status");
@@ -3628,12 +3742,7 @@ impl ToolAgent {
                 "cargo_build",
             ]);
         }
-        let task_intent = evohime_context_budget::route_intent(
-            &crate::context_budget::default_intent_rules(),
-            &prompt,
-            &[],
-        );
-        if task_intent.intent == "image_generation" {
+        if effective_intent.intent == "image_generation" {
             required_ids.push(evohime_tool_runtime::image_generation::NAME);
         }
         if browser_available && browser_requested {
@@ -4442,6 +4551,7 @@ impl ToolAgent {
         // budget. Владелец состояния и политики — Core; наружу уходит только
         // bounded projection состава и причин сокращения.
         let mut context_runtime = context_budget::ContextRuntime::new(self.gateway.model_name());
+        context_runtime.set_task_intent_decision(effective_intent);
         // Окна моделей приходят из каталога провайдера и переживают сессию.
         // Пока их нет, планировщик считает по встроенному профилю — это
         // консервативная оценка, а не ошибка, поэтому пустая таблица молчит.
@@ -6942,7 +7052,7 @@ impl ToolAgent {
                         }),
                     );
                 }
-                let outcome = if project_review_only && !project_review_tool_allowed(&call.name) {
+                let outcome = if !task_intent.allows_tool(&call.name) {
                     recovery::ToolOutcome {
                         ok: false,
                         kind: Some(recovery::ToolFailureKind::InvalidInput),
@@ -11290,10 +11400,21 @@ mod tests {
             "Review notes.md and provide recommendations",
         ] {
             assert!(super::project_recommendations_only(prompt));
-            let mut requirements = super::DeliveryRequirements::from_prompt(prompt);
-            super::restrict_project_review_delivery(&mut requirements);
-            // Even full-access reconciliation cannot revive a mutation gate.
-            super::reconcile_delivery_requirements(&mut requirements, true);
+            let contract = super::TaskIntentContract::from_current_task(prompt, prompt, true);
+            assert!(contract.is_workspace_review());
+            assert!(contract.workspace_research);
+            assert!(!contract.desktop_push_requested);
+            let decision = contract.effective_routing(true);
+            assert_eq!(decision.intent, "research");
+            assert!(!decision.allows_mutation);
+            let query = super::adaptive_catalog_query_for_intent(
+                prompt,
+                decision.allows_mutation,
+                contract.workspace_research,
+            );
+            assert!(query.ends_with(" glob grep read list_dir"));
+            let mut requirements = contract.delivery;
+            super::reconcile_delivery_requirements(&mut requirements, decision.allows_mutation);
             assert!(requirements.research);
             assert!(!requirements.mutation);
             assert!(!requirements.commit);
@@ -11313,7 +11434,7 @@ mod tests {
                 "run_script",
                 "mcp_call",
             ] {
-                assert!(!super::project_review_tool_allowed(name), "{name}");
+                assert!(!contract.allows_tool(name), "{name}");
             }
             for name in [
                 "read",
@@ -11323,7 +11444,7 @@ mod tests {
                 "git_status",
                 "tool_search",
             ] {
-                assert!(super::project_review_tool_allowed(name), "{name}");
+                assert!(contract.allows_tool(name), "{name}");
             }
         }
         // Separate prior Git operations and a later implementation request
@@ -11340,11 +11461,15 @@ mod tests {
             "Review the project, give recommendations and implement them",
         ] {
             assert!(!super::project_recommendations_only(prompt), "{prompt}");
+            let contract = super::TaskIntentContract::from_current_task(prompt, prompt, true);
+            assert_eq!(contract.scope_name(), "legacy_natural_language");
+            assert!(contract.effective_routing(true).allows_mutation);
+            assert!(contract.allows_tool("write"));
         }
     }
 
     #[test]
-    fn full_access_keeps_mutation_delivery_requirement_regardless_of_router_intent() {
+    fn legacy_delivery_compatibility_keeps_mutation_when_preflight_allows_it() {
         let mut requirements = super::DeliveryRequirements {
             mutation: true,
             ..Default::default()

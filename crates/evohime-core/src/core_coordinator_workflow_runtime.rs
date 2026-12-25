@@ -1,5 +1,29 @@
 use super::*;
 
+/// A command response is scoped to the requesting authenticated Shell. The
+/// durable journal and shared event stream are not: never broadcast the
+/// packet, controller provenance, references, or any task text from get.
+fn handoff_event_projection(value: Option<&serde_json::Value>) -> String {
+    let mut projection = serde_json::Map::new();
+    if let Some(value) = value {
+        for key in ["handoff_id", "state", "status"] {
+            if let Some(text) = value.get(key).and_then(serde_json::Value::as_str)
+                .filter(|text| text.len() <= crate::typed_agent_handoff_contract::MAX_TEXT
+                    && !text.chars().any(char::is_control))
+            {
+                projection.insert(key.into(), serde_json::Value::String(text.to_owned()));
+            }
+        }
+        if let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) {
+            projection.insert("version".into(), serde_json::Value::from(version));
+        }
+        if let Some(idempotent) = value.get("idempotent").and_then(serde_json::Value::as_bool) {
+            projection.insert("idempotent".into(), serde_json::Value::Bool(idempotent));
+        }
+    }
+    serde_json::Value::Object(projection).to_string()
+}
+
 pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCommand) {
     match command {
         CoreCommand::WorkspaceBootstrapManifest {
@@ -299,48 +323,81 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             operation,
             handoff_id,
             packet_json,
-            actor,
+            principal,
+            verified_actor,
+            source_request_id,
             reason,
             expected_version,
-            idempotency_key: _,
+            idempotency_key,
             reply,
         } => {
+            use crate::typed_agent_handoff_contract as handoff;
+            use evohime_local_storage::typed_agent_handoff_contract_store as store;
             let event_operation = operation.clone();
             let event_handoff_id = handoff_id.clone();
             let result = async {
-                    if handoff_id.is_empty() || handoff_id.len() > crate::typed_agent_handoff_contract::MAX_TEXT {
-                        return Err("invalid handoff id".to_string());
+                if handoff_id.is_empty() || handoff_id.len() > handoff::MAX_TEXT {
+                    return Err("invalid handoff id".to_string());
+                }
+                let journal = state.lock().await.journal.clone().ok_or_else(|| "storage journal is not configured".to_string())?;
+                let connection = journal.database().lock().await;
+                let db = connection.connection();
+                let now = crate::task_memory::now_millis() as i64;
+                let stored = store::load(db, &handoff_id).map_err(|e| e.to_string())?;
+                if operation == "propose" && stored.is_none() {
+                    let packet: handoff::HandoffPacket = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff packet".to_string())?;
+                    if packet.handoff_id != handoff_id { return Err("handoff identity mismatch".to_string()); }
+                    let record = handoff::propose_authenticated(packet, &source_request_id, &principal, &verified_actor, &idempotency_key, expected_version, now).map_err(|e| e.to_string())?;
+                    let packet_bytes = serde_json::to_vec(&record.packet).map_err(|e| e.to_string())?;
+                    let state_bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+                    if !store::put(db, &handoff_id, &packet_bytes, &state_bytes, "proposed", now).map_err(|e| e.to_string())? {
+                        return Err("handoff_insert_conflict".to_string());
                     }
-                    let journal = state.lock().await.journal.clone().ok_or_else(|| "storage journal is not configured".to_string())?;
-                    let connection = journal.database().lock().await;
-                    match operation.as_str() {
-                        "propose" => {
-                            let packet: crate::typed_agent_handoff_contract::HandoffPacket = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff packet".to_string())?;
-                            if packet.handoff_id != handoff_id { return Err("handoff identity mismatch".to_string()); }
-                            let record = crate::typed_agent_handoff_contract::propose(packet, "ipc-request").map_err(|e| e.to_string())?;
-                            let packet_bytes = serde_json::to_vec(&record.packet).map_err(|e| e.to_string())?;
-                            let state_bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
-                            let saved = evohime_local_storage::typed_agent_handoff_contract_store::put(connection.connection(), &handoff_id, &packet_bytes, &state_bytes, "proposed", crate::task_memory::now_millis() as i64).map_err(|e| e.to_string())?;
-                            if !saved { return serde_json::to_vec(&serde_json::json!({"status":"duplicate","handoff_id":handoff_id,"version":1,"idempotent":true})).map_err(|e| e.to_string()); }
-                            serde_json::to_vec(&serde_json::json!({"status":"proposed","handoff_id":handoff_id,"version":record.version})).map_err(|e| e.to_string())
-                        }
-                        "transition" => {
-                            let (_, state_bytes, _, _) = evohime_local_storage::typed_agent_handoff_contract_store::load(connection.connection(), &handoff_id).map_err(|e| e.to_string())?.ok_or_else(|| "handoff_not_found".to_string())?;
-                            let mut record: crate::typed_agent_handoff_contract::HandoffRecord = serde_json::from_slice(&state_bytes).map_err(|_| "handoff_state_corrupt".to_string())?;
-                            let next: crate::typed_agent_handoff_contract::HandoffState = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff state".to_string())?;
-                            crate::typed_agent_handoff_contract::transition(&mut record, next, &actor, &reason, expected_version, crate::task_memory::now_millis() as i64).map_err(|e| e.to_string())?;
-                            let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
-                            if !evohime_local_storage::typed_agent_handoff_contract_store::transition(connection.connection(), &handoff_id, &bytes, &format!("{:?}", record.state).to_lowercase(), expected_version, crate::task_memory::now_millis() as i64).map_err(|e| e.to_string())? { return Err("stale_handoff".to_string()); }
-                            serde_json::to_vec(&serde_json::json!({"status":"transitioned","handoff_id":handoff_id,"state":record.state,"version":record.version})).map_err(|e| e.to_string())
-                        }
-                        "get" => {
-                            let (_, state_bytes, state, version) = evohime_local_storage::typed_agent_handoff_contract_store::load(connection.connection(), &handoff_id).map_err(|e| e.to_string())?.ok_or_else(|| "handoff_not_found".to_string())?;
-                            let record: serde_json::Value = serde_json::from_slice(&state_bytes).map_err(|_| "handoff_state_corrupt".to_string())?;
-                            serde_json::to_vec(&serde_json::json!({"status":state,"handoff_id":handoff_id,"version":version,"record":record})).map_err(|e| e.to_string())
-                        }
-                        _ => Err("unsupported handoff operation".to_string()),
+                    return serde_json::to_vec(&serde_json::json!({"status":"proposed","handoff_id":handoff_id,"state":record.state,"version":record.version})).map_err(|e| e.to_string());
+                }
+                let (packet_bytes, state_bytes, _, stored_version) = stored.ok_or_else(|| "handoff_not_found".to_string())?;
+                let mut record: handoff::HandoffRecord = serde_json::from_slice(&state_bytes).map_err(|_| "handoff_state_corrupt".to_string())?;
+                let original: handoff::HandoffPacket = serde_json::from_slice(&packet_bytes).map_err(|_| "handoff_packet_corrupt".to_string())?;
+                if record.packet != original || record.packet.handoff_id != handoff_id || record.version != stored_version {
+                    return Err("handoff_identity_or_revision_corrupt".to_string());
+                }
+                // Old records had no authenticated owner. An authenticated
+                // local Shell can inspect them but may not claim or mutate
+                // them through a proposal/transition. Deadline expiry is
+                // Core's own housekeeping, not an ownership transfer.
+                let legacy_read = operation == "get" && !record.provenance.contains_key("source_principal");
+                if !legacy_read {
+                    handoff::require_principal(&record, &principal).map_err(|e| e.to_string())?;
+                }
+                let persist = |record: &handoff::HandoffRecord, previous: u64| -> Result<(), String> {
+                    let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+                    if !store::transition(db, &handoff_id, &bytes, &format!("{:?}", record.state).to_lowercase(), previous, now).map_err(|e| e.to_string())? {
+                        return Err("stale_handoff".to_string());
                     }
-                }.await;
+                    Ok(())
+                };
+                // Materialize the deadline in durable storage before reporting
+                // the state. This is safe across process restart and replay.
+                if handoff::expire_if_due(&mut record, now) {
+                    persist(&record, stored_version)?;
+                }
+                match operation.as_str() {
+                    "propose" => {
+                        let packet: handoff::HandoffPacket = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff packet".to_string())?;
+                        handoff::check_proposal_replay(&record, &packet, &principal, &idempotency_key, expected_version).map_err(|e| e.to_string())?;
+                        serde_json::to_vec(&serde_json::json!({"status":"duplicate","handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":true})).map_err(|e| e.to_string())
+                    }
+                    "transition" => {
+                        let next: handoff::HandoffState = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff state".to_string())?;
+                        let previous = record.version;
+                        let applied = handoff::transition_authenticated(&mut record, next, &principal, &verified_actor, &reason, expected_version, &idempotency_key, now).map_err(|e| e.to_string())?;
+                        if applied { persist(&record, previous)?; }
+                        serde_json::to_vec(&serde_json::json!({"status":if applied {"transitioned"} else {"duplicate"},"handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":!applied})).map_err(|e| e.to_string())
+                    }
+                    "get" => serde_json::to_vec(&serde_json::json!({"status":record.state,"handoff_id":handoff_id,"version":record.version,"record":record})).map_err(|e| e.to_string()),
+                    _ => Err("unsupported handoff operation".to_string()),
+                }
+            }.await;
             let event_value = result
                 .as_ref()
                 .ok()
@@ -360,9 +417,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     .and_then(|value| value.get("version"))
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(0),
-                projection_json: event_value
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "{}".into()),
+                projection_json: handoff_event_projection(event_value.as_ref()),
             };
             let (journal, events) = {
                 let guard = state.lock().await;
@@ -544,5 +599,38 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let _ = reply.send(result);
         }
         _ => unreachable!("command routed to the wrong coordinator domain"),
+    }
+}
+
+#[cfg(test)]
+mod handoff_projection_tests {
+    use super::*;
+
+    #[test]
+    fn shared_handoff_event_never_copies_the_authenticated_get_record() {
+        let response = serde_json::json!({
+            "handoff_id": "handoff-1",
+            "state": "accepted",
+            "status": "accepted",
+            "version": 2,
+            "idempotent": true,
+            "record": {
+                "packet": {"objective": "private task", "summary": "private context"},
+                "provenance": {"source_actor": "ipc-shell:instance", "source_event": "request"},
+                "transitions": [{"reason": "private decision"}]
+            },
+            "reason": "private reason",
+            "actor": "private actor"
+        });
+        let projection: serde_json::Value =
+            serde_json::from_str(&handoff_event_projection(Some(&response))).unwrap();
+        assert_eq!(projection, serde_json::json!({
+            "handoff_id": "handoff-1",
+            "state": "accepted",
+            "status": "accepted",
+            "version": 2,
+            "idempotent": true
+        }));
+        assert_eq!(handoff_event_projection(None), "{}");
     }
 }

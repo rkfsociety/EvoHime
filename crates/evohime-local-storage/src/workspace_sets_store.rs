@@ -117,9 +117,17 @@ pub fn bind_run(
     now: i64,
 ) -> rusqlite::Result<()> {
     connection.execute(
-        "INSERT INTO workspace_set_run_bindings(task_id,set_id,set_version,binding_json,status,updated_at_ms) VALUES (?1,?2,?3,?4,'pinned',?5) ON CONFLICT(task_id) DO UPDATE SET set_id=excluded.set_id,set_version=excluded.set_version,binding_json=excluded.binding_json,status='pinned',updated_at_ms=excluded.updated_at_ms",
+        "INSERT OR IGNORE INTO workspace_set_run_bindings(task_id,set_id,set_version,binding_json,status,updated_at_ms) VALUES (?1,?2,?3,?4,'pinned',?5)",
         params![task_id, set_id, version as i64, binding_json, now],
     )?;
+    let matches: bool = connection.query_row(
+        "SELECT set_id=?2 AND set_version=?3 AND binding_json=?4 AND status='pinned' FROM workspace_set_run_bindings WHERE task_id=?1",
+        params![task_id, set_id, version as i64, binding_json],
+        |row| row.get(0),
+    )?;
+    if !matches {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     Ok(())
 }
 
@@ -138,6 +146,18 @@ pub fn get_run_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn run_binding_is_immutable_and_idempotent() {
+        let connection = Connection::open_in_memory().unwrap();
+        install_schema(&connection).unwrap();
+        bind_run(&connection, "task", "set", 1, b"one", 1).unwrap();
+        bind_run(&connection, "task", "set", 1, b"one", 2).unwrap();
+        assert!(bind_run(&connection, "task", "set", 2, b"two", 3).is_err());
+        assert!(bind_run(&connection, "task", "other", 1, b"one", 3).is_err());
+        assert!(bind_run(&connection, "task", "set", 1, b"two", 3).is_err());
+        assert_eq!(get_run_binding(&connection, "task").unwrap(), Some(b"one".to_vec()));
+    }
+
     #[test]
     fn create_is_duplicate_safe_and_update_is_version_fenced() {
         let connection = Connection::open_in_memory().unwrap();

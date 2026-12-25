@@ -437,7 +437,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     let database = journal.database().lock().await;
                     use crate::workspace_sets as sets;
                     use evohime_local_storage::workspace_sets_store as store;
-                    if !idempotency_key.is_empty() {
+                    if !idempotency_key.is_empty() && operation != "bind" && operation != "search" {
                         if let Some(cached) = store::get_idempotency(database.connection(), &idempotency_key)
                             .map_err(|_| "storage_failed".to_string())? {
                             return Ok(cached);
@@ -453,8 +453,26 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                 .map_err(|_| "corrupt_workspace_set".to_string())?;
                             let scope: sets::SearchScope = serde_json::from_slice(&payload)
                                 .map_err(|_| "invalid_workspace_search".to_string())?;
-                            let matches = sets::search(&set, &scope, &policy)
-                                .map_err(|error| error.to_string())?;
+                            if expected_version != 0 && expected_version != set.version {
+                                return Err("workspace_set_stale_version".into());
+                            }
+                            let set_id_for_check = set.id.clone();
+                            let definition = json.clone();
+                            drop(database);
+                            // Scanning a filesystem can block; the SQLite mutex is
+                            // not held and the exact definition is checked again.
+                            let (set, matches) = tokio::task::spawn_blocking(move || {
+                                let matches = sets::search(&set, &scope, &policy)?;
+                                Ok::<_, sets::WorkspaceSetError>((set, matches))
+                            })
+                            .await.map_err(|_| "workspace_search_failed".to_string())?
+                            .map_err(|error| error.to_string())?;
+                            let database = journal.database().lock().await;
+                            let current = store::get(database.connection(), &set_id_for_check)
+                                .map_err(|_| "storage_failed".to_string())?;
+                            if current.as_deref() != Some(definition.as_slice()) {
+                                return Err("workspace_set_stale_version".into());
+                            }
                             serde_json::to_vec(&serde_json::json!({"schema_version":1,"set_id":set.id,"match_count":matches.len(),"matches":matches,"redacted":true}))
                                 .map_err(|_| "serialization_failed".to_string())
                         }
@@ -476,6 +494,9 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             } else {
                                 set.roots.iter().filter(|root| requested_roots.iter().any(|id| id == &root.root_id) && root.enabled).collect()
                             };
+                            if !requested_roots.is_empty() && requested_roots.iter().any(|id| !roots.iter().any(|root| root.root_id == *id)) {
+                                return Err("workspace_set_unknown_or_disabled_root".into());
+                            }
                             if roots.is_empty() || roots.len() > sets::MAX_ROOTS {
                                 return Err("workspace_set_no_enabled_roots".into());
                             }
@@ -535,7 +556,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     }
                 }
                 .await;
-            if !idempotency_key.is_empty() {
+            if !idempotency_key.is_empty() && operation != "bind" && operation != "search" {
                 if let Ok(bytes) = &result {
                     if let Some(journal) = state.lock().await.journal.clone() {
                         let database = journal.database().lock().await;
@@ -547,11 +568,14 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     }
                 }
             }
-            let projection_json = result
-                .as_ref()
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes.clone()).ok())
-                .unwrap_or_else(|| "{}".to_owned());
+            // Search result paths and hashes are returned to the calling client,
+            // not copied into the shared activity event.
+            let projection_json = if operation == "search" {
+                "{}".to_owned()
+            } else {
+                result.as_ref().ok().and_then(|bytes| String::from_utf8(bytes.clone()).ok())
+                    .unwrap_or_else(|| "{}".to_owned())
+            };
             let event = CoreEvent::WorkspaceSets {
                 set_id,
                 operation,

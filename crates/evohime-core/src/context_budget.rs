@@ -20,7 +20,7 @@ use evohime_context_budget::{
     ladder::{OffloadOutcome, OffloadSink, Summarizer},
     ledger::{ContextLedgerEntry, LoadoutRecord},
     loadout::{
-        build_loadout, check_tool_call, route_intent, DenyRule, IntentRule, IntentRules,
+        build_loadout, check_tool_call, route_intent, DenyRule, IntentDecision, IntentRule, IntentRules,
         LoadoutLimits, LoadoutMiss, ToolGroup, ToolLoadout, ToolRegistryEntry,
         INTENT_RULES_VERSION,
     },
@@ -436,6 +436,9 @@ pub struct ModelContextOverrides {
 pub struct ContextRuntime {
     planner: ContextPlanner,
     rules: IntentRules,
+    /// The agent loop binds this once from the current task's intent contract.
+    /// No later scratchpad question or permission flag may widen it.
+    task_intent_decision: Option<IntentDecision>,
     summarizer_config: SummarizerConfig,
     artifact_quota: ArtifactQuota,
     /// Реальные окна моделей, как их сообщил провайдер. Пустая карта означает
@@ -462,8 +465,8 @@ pub struct ContextAssembleInput<'a> {
     /// понижать loadout текущего запроса до read-only.
     pub intent_prompt: &'a str,
     /// Permission preflight разрешил mutation-инструменты без approval (режим
-    /// полного доступа). Флаг поднимает `allows_mutation` в решении router, и
-    /// шаг получает write-инструменты независимо от формулировки prompt.
+    /// полного доступа). Флаг используется только при legacy-сборке без
+    /// фиксированного контракта задачи и никогда не расширяет связанный scope.
     pub mutation_authorized: bool,
     pub open_questions: &'a [String],
     pub scratchpad: &'a [ScratchpadEntry],
@@ -481,6 +484,7 @@ impl ContextRuntime {
                 Some(Arc::new(HeuristicEstimator::default_for(model))),
             ),
             rules: default_intent_rules(),
+            task_intent_decision: None,
             summarizer_config: SummarizerConfig::default(),
             artifact_quota: ArtifactQuota::default(),
             model_windows: HashMap::new(),
@@ -504,6 +508,10 @@ impl ContextRuntime {
 
     pub fn model_window(&self, model: &str) -> Option<u32> {
         self.model_windows.get(model).copied()
+    }
+
+    pub(crate) fn set_task_intent_decision(&mut self, decision: IntentDecision) {
+        self.task_intent_decision = Some(decision);
     }
 
     pub fn rules(&self) -> &IntentRules {
@@ -553,12 +561,16 @@ impl ContextRuntime {
         } = input;
         // 1. Tool loadout: только релевантный набор schemas, полный registry
         //    остаётся в Core. Intent берётся из текущей задачи, а не из истории.
-        let mut decision = route_intent(&self.rules, intent_prompt, open_questions);
-        // Полный доступ — это разрешение, а не повод угадывать намерение по
-        // словам: preflight уже подтвердил write-инструменты без approval.
-        if mutation_authorized {
-            decision.allows_mutation = true;
-        }
+        let decision = self.task_intent_decision.clone().unwrap_or_else(|| {
+            // Compatibility for callers without a task contract. The live
+            // agent loop always supplies its fixed decision; this fallback is
+            // not an authorization or evidence of user intent.
+            let mut decision = route_intent(&self.rules, intent_prompt, open_questions);
+            if mutation_authorized {
+                decision.allows_mutation = true;
+            }
+            decision
+        });
         let registry = registry_from_specs(specs, decision.allows_mutation)
             .into_iter()
             .filter(|tool| {
@@ -2136,7 +2148,7 @@ mod tests {
     }
 
     #[test]
-    fn full_access_admits_write_tools_for_a_research_prompt() {
+    fn legacy_unbound_runtime_admits_write_tools_with_full_access() {
         let mut runtime = runtime();
         let messages = vec![
             ChatMessage::text(ChatRole::System, "системная политика"),
@@ -2154,6 +2166,40 @@ mod tests {
             "полный доступ не должен зависеть от формулировки prompt"
         );
         assert!(assembled.check_tool_call("write").is_ok());
+    }
+
+    #[test]
+    fn bound_task_scope_cannot_be_widened_by_full_access_or_scratchpad() {
+        let mut runtime = runtime();
+        let decision = route_intent(runtime.rules(), "проверь репозиторий", &[]);
+        assert!(!decision.allows_mutation);
+        runtime.set_task_intent_decision(decision.clone());
+        let messages = vec![
+            ChatMessage::text(ChatRole::User, "гит пуш"),
+            ChatMessage::text(ChatRole::Assistant, "push complete"),
+            ChatMessage::text(ChatRole::User, "проверь репозиторий"),
+        ];
+        let assembled = runtime.assemble(ContextAssembleInput {
+            task_id: "task",
+            session_id: "session",
+            model_call_id: "call-1",
+            provider: "literouter",
+            model: "gpt-4o-mini",
+            now: 1_000_000,
+            messages: &messages,
+            specs: &[spec("read"), spec("write")],
+            intent_prompt: "проверь репозиторий",
+            mutation_authorized: true,
+            open_questions: &["срочно исправь файл".to_string()],
+            scratchpad: &[],
+            pinned_ids: &[],
+            force_reduction: false,
+            offload: &mut NoOffloadSink,
+            summarizer: &mut NoSummarizer,
+        });
+        assert_eq!(assembled.loadout.decision, decision);
+        assert!(assembled.check_tool_call("read").is_ok());
+        assert!(assembled.check_tool_call("write").is_err());
     }
 
     #[test]

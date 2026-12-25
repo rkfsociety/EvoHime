@@ -1,12 +1,23 @@
 use super::*;
 
+/// A declared packet actor or envelope client ID is not a principal. Only
+/// the authenticated local Shell connection controls handoff metadata.
+fn handoff_ipc_principal(client: Option<&AuthenticatedIpcClient>) -> Option<(&'static str, String)> {
+    // The local database and handshake are protected by the installation's
+    // local-user boundary. The Shell client ID can rotate on restart and is
+    // only provenance; it is not a durable identity or a project grant.
+    client.filter(|client| client.client_role == "shell")
+        .map(|client| ("local-shell-controller", format!("ipc-shell:{}", client.client_id)))
+}
+
 impl IpcBridge {
     pub(super) async fn dispatch_workspace_contracts<W: AsyncWrite + Unpin>(
         &self,
         writer: &mut W,
-        _request_id: String,
+        request_id: String,
         _client_id: String,
         _command_hash: String,
+        authenticated_client: Option<&AuthenticatedIpcClient>,
         command: Option<generated::command_envelope::Command>,
     ) -> Result<(), IpcBridgeError> {
         match command {
@@ -129,9 +140,20 @@ impl IpcBridge {
                 } else {
                     request.operation.clone()
                 };
-                let result = self
-                    .dispatch_typed_agent_handoff_contract(operation, request)
-                    .await?;
+                // The command's actor and client_id are declarations only.
+                // No metadata handoff may be read or changed without a
+                // handshake-authenticated local Shell controller.
+                let result = if let Some((principal, verified_actor)) = handoff_ipc_principal(authenticated_client) {
+                    self.dispatch_typed_agent_handoff_contract(
+                        operation,
+                        request,
+                        principal.to_owned(),
+                        verified_actor,
+                        request_id,
+                    ).await?
+                } else {
+                    serde_json::to_vec(&serde_json::json!({"status":"unauthorized"}))?
+                };
                 self.write_response(writer, "typed_agent_handoff_contract.result", result)
                     .await?;
             }
@@ -1034,5 +1056,26 @@ impl IpcBridge {
             })
             .unwrap_or(false);
         serde_json::json!({"schema_version":1,"status":if saved {"accepted"} else {"rejected"},"observation_id":id,"revision":request.expected_revision.max(1),"projection":projection(&value).ok(),"raw_payload":false,"external_upload":false})
+    }
+}
+
+#[cfg(test)]
+mod handoff_auth_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_handshake_authenticated_shell_has_a_handoff_principal() {
+        let client = |role: &str| AuthenticatedIpcClient {
+            client_id: "desktop".into(),
+            client_role: role.into(),
+            client_capabilities: Vec::new(),
+        };
+        assert_eq!(handoff_ipc_principal(None), None);
+        assert_eq!(handoff_ipc_principal(Some(&client("listener"))), None);
+        assert_eq!(handoff_ipc_principal(Some(&client("cli"))), None);
+        assert_eq!(
+            handoff_ipc_principal(Some(&client("shell"))),
+            Some(("local-shell-controller", "ipc-shell:desktop".to_owned()))
+        );
     }
 }
