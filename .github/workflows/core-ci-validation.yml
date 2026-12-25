@@ -7,7 +7,9 @@ name: Core CI validation
 # populated both workspace caches; this validation also measures a
 # source-identical warm-cache run before any dependency migration.
 # Profile-aware clean baseline: 51751677033 passed every active job on
-# cold caches. Revalidate without changing Core inputs to measure warm reuse.
+# cold caches. Source timestamp v3 cold run 51764786581 passed 1291/1291
+# unit tests and uploaded both caches with key 825d308f0acb.
+# Revalidate without changing dependency inputs to measure exact warm reuse.
 on:
   push:
     branches: [main]
