@@ -10,8 +10,8 @@
         "en": "Updater and readable release presentation"
       },
       "summary": {
-        "ru": "Подготовлен прозрачный фон нижних этапов, общие понятные названия модулей и описания с изменениями в начале. Технические теги и артефакты сохраняются; Android alias совместим со старыми клиентами. CI и визуальная приёмка ожидаются.",
-        "en": "Prepared transparent updater phase group and consistent human-readable release titles and change-first notes. Technical tags and assets remain unchanged; Android alias stays backward compatible. CI and visual acceptance pending."
+        "ru": "UI 510: 1254 теста и типизация прошли, скрытый стенд Electron завис. Подготовлен повтор на Chromium. Сайт и документация опубликованы, новый стандарт названий проверяется; живой UI ещё не подтверждён.",
+        "en": "UI 510: 1254 tests and typecheck passed, hidden Electron studio timed out. Chromium rerun prepared. Site and documentation are published; release presentation is being verified; live UI remains unconfirmed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/update-window-design.md"
     },

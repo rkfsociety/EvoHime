@@ -50,7 +50,13 @@ jobs:
         if: matrix.shard == 2
         shell: pwsh
         run: |
-          & .\node_modules\.bin\electron.cmd scripts/capture-desktop-studio.mjs
+          $browserDir = Join-Path $env:RUNNER_TEMP 'desktop-studio-browser'
+          npm install --prefix $browserDir --no-save --ignore-scripts playwright@1.55.0
+          if ($LASTEXITCODE -ne 0) { throw "Playwright install failed" }
+          & (Join-Path $browserDir 'node_modules\.bin\playwright.cmd') install chromium
+          if ($LASTEXITCODE -ne 0) { throw "Chromium install failed" }
+          $env:DESKTOP_STUDIO_PLAYWRIGHT_PATH = Join-Path $browserDir 'node_modules\playwright'
+          node scripts/capture-desktop-studio.mjs
           if ($LASTEXITCODE -ne 0) { throw "Desktop studio capture failed" }
       - uses: actions/upload-artifact@v7
         if: matrix.shard == 2
