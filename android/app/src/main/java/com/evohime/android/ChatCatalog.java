@@ -69,6 +69,7 @@ final class ChatCatalog {
         return active.isEmpty()?"":active.get(0).id;
     }
     ArrayList<Item> projects(){return new ArrayList<>(projects);}
+    boolean hasChat(String id){return id!=null&&!id.isEmpty()&&find(chats,id)!=null;}
     static String projectForChat(List<Item> items,String chatId){
         Item item=find(items,chatId);return item==null||isPersonalChat(chatId)?"":item.project;
     }

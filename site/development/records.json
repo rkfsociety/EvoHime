@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "android-chat-actions-212-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Ответы на сообщения и текстовые вложения",
+        "en": "Message replies and text attachments"
+      },
+      "summary": {
+        "ru": "Android 0.0.212: меню долгого нажатия, цитата и выбор текстовых файлов с отдельным черновиком на чат. CI и живая приёмка ожидаются; бинарные файлы и PDF не заявлены.",
+        "en": "Android 0.0.212: long-press menu, reply quote and text-document picker with isolated chat drafts. CI and live acceptance pending; binary files and PDFs are not claimed."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
+    },
+    {
       "id": "android-project-create-211-2026-12-25",
       "kind": "decision",
       "status": "partial",
