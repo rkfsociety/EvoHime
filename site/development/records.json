@@ -10,8 +10,8 @@
         "en": "Reference folders for Windows projects"
       },
       "summary": {
-        "ru": "Core 931 / Shell 236 / UI 518: отдельные папки, сохранённые в настройках проекта, явное чтение по root_id в рамках проверенной привязки. Только чтение; запись, команды, Git и полный поиск не расширены. CI и живая приёмка ожидаются.",
-        "en": "Core 931 / Shell 236 / UI 518 source: project reference folders and explicit root_id reads under a verified binding. Read-only; write, commands, Git and full search are not expanded. CI and live acceptance pending."
+        "ru": "Core 932 / Shell 237 / UI 519: исправления после первого CI; проверяются доступность инструмента чтения, изоляция доказательств, API и документация. Работа со вторичными папками остаётся только для чтения; живая приёмка ожидается.",
+        "en": "Core 932 / Shell 237 / UI 519 source: first CI follow-up, checking read availability, isolated evidence, API and documentation. Secondary folders remain read-only; CI and live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
     },
@@ -24,8 +24,8 @@
         "en": "Project handoff consent"
       },
       "summary": {
-        "ru": "Core 931 / Shell 236 / UI 518: отдельное согласие с точным предложением и зарегистрированной целью. Локальный receipt не запускает задачу и не открывает внешнее API; CI и живая приёмка ожидаются.",
-        "en": "Core 931 / Shell 236 / UI 518 source: explicit consent bound to an exact proposal and registered project. Local receipt does not launch a task or expose an external API; CI and live acceptance pending."
+        "ru": "Core 932 / Shell 237 / UI 519: согласованы типы отдельного подтверждения передачи и документация полей. Receipt не запускает рабочую задачу и не открывает внешнее API; повторный CI ожидается.",
+        "en": "Core 932 / Shell 237 / UI 519 source: explicit handoff consent types and field documentation aligned. Receipt does not launch a task or expose an external API; renewed CI pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },

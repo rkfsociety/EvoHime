@@ -2026,7 +2026,7 @@ export interface CommandPayloads {
   'core.declarativeRuntimeComponents': { operation: 'save' | 'inspect' | 'rehydrate' | 'transition'; componentId: string; payload: string; expectedVersion?: number; idempotencyKey: string }
   'core.guidedCalibrationSessions': { operation: 'create' | 'inspect' | 'replay' | 'iteration' | 'consolidate' | 'close'; sessionId: string; payload: string; expectedVersion?: number; idempotencyKey: string }
   'core.extensionConformanceKit': { operation: 'run' | 'register' | 'inspect'; subjectId: string; payload: string; expectedVersion?: number; idempotencyKey: string }
-  'core.typedAgentHandoffContract': { operation: 'propose' | 'transition' | 'get'; handoffId: string; packetJson: string; actor: string; reason: string; expectedVersion?: number; idempotencyKey: string }
+  'core.typedAgentHandoffContract': { operation: 'propose' | 'transition' | 'get' | 'prepare_project' | 'confirm_project'; handoffId: string; packetJson: string; actor: string; reason: string; expectedVersion?: number; idempotencyKey: string }
   'core.schemaDrivenAgentConfiguration': { operation: 'get_schema' | 'get_snapshot' | 'apply'; scope: string; payload: string; expectedRevision?: number; idempotencyKey: string }
   'core.experienceReplayLibrary': { operation: 'write' | 'list' | 'context'; scope: string; scopeId: string; payload: string; expectedRevision?: number; idempotencyKey: string }
   'core.runtimeInterventionPipeline': { operation: 'evaluate'; runId: string; payload: string; idempotencyKey: string }

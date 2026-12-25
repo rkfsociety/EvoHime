@@ -1997,7 +1997,7 @@ mod tests {
         )
         .with_journal(journal);
         let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
-        let _result = agent
+        let result = agent
             .execute_in_conversation(
                 task,
                 prompt.into(),
@@ -2017,12 +2017,14 @@ mod tests {
             .await;
         let mut reference_observed = false;
         let mut primary_observed = false;
+        let mut read_outputs = Vec::new();
         while let Ok(event) = rx.try_recv() {
             if let CoreEvent::ToolOutput {
                 tool_name, output, ..
             } = event
             {
                 if tool_name == "read" {
+                    read_outputs.push(output.clone());
                     assert!(
                         !output.contains("reference-marker"),
                         "reference body leaked to shared ToolOutput"
@@ -2039,11 +2041,11 @@ mod tests {
         }
         assert!(
             reference_observed,
-            "root-qualified reference receipt not observed"
+            "root-qualified reference receipt not observed: result={result:?}; outputs={read_outputs:?}"
         );
         assert!(
             primary_observed,
-            "same-name primary read was lost or replaced by reference evidence"
+            "same-name primary read was lost or replaced by reference evidence: result={result:?}; outputs={read_outputs:?}"
         );
     }
 

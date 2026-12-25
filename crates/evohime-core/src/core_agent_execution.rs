@@ -3771,6 +3771,11 @@ impl ToolAgent {
                         || delivery_requirements.commit)));
         let mut appended_tool_ids = Vec::new();
         let mut required_ids = delivery_required_tool_ids(delivery_requirements);
+        // Справочная папка объявляется только после проверки привязки и разрешений.
+        // Сохраняем read в каталоге, но не расширяем авторизованные инструменты.
+        if !reference_prompt_roots.is_empty() {
+            required_ids.push(TOOL_READ);
+        }
         let desktop_push = !hive_world
             && agent_depth == 0
             && child_role.is_none()
@@ -4616,6 +4621,7 @@ impl ToolAgent {
         // bounded projection состава и причин сокращения.
         let mut context_runtime = context_budget::ContextRuntime::new(self.gateway.model_name());
         context_runtime.set_task_intent_decision(effective_intent);
+        context_runtime.set_reference_read_pinned(!reference_prompt_roots.is_empty());
         // Окна моделей приходят из каталога провайдера и переживают сессию.
         // Пока их нет, планировщик считает по встроенному профилю — это
         // консервативная оценка, а не ошибка, поэтому пустая таблица молчит.
@@ -9270,7 +9276,9 @@ impl ToolAgent {
                 );
                 let (mut wrapped_output, envelope) =
                     evohime_context_budget::scratchpad::wrap_external_output(&model_output);
-                let evidence_ref = if transient_browser {
+                // Содержимое справочного корня зависит от разрешения этого сеанса.
+                // Не сохраняем его в долговременных находках, доступных после возобновления.
+                let evidence_ref = if transient_browser || reference_read_requested {
                     None
                 } else {
                     self.record_tool_finding(

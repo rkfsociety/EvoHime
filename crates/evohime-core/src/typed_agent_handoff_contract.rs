@@ -153,19 +153,28 @@ pub(crate) struct PrepareProjectHandoff {
 /// responses. The canonical workspace is never a model input or shared event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectHandoffIdentity {
+    /// ID проекта, разрешённый Core из реестра.
     pub project_id: String,
+    /// Название зарегистрированного проекта.
     pub project_title: String,
+    /// Ревизия записи проекта.
     pub project_version: i64,
+    /// Канонический рабочий каталог зарегистрированной цели.
     pub canonical_workspace: String,
+    /// Хеш точной идентичности проекта для повторной сверки.
     pub identity_digest: String,
 }
 
 /// Source task provenance resolved from the durable conversation binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonalTaskSource {
+    /// ID постоянной личной беседы.
     pub conversation_id: String,
+    /// ID исходной задачи, подтверждённый журналом Core.
     pub task_id: String,
+    /// ID принятого исходного сообщения.
     pub client_message_id: String,
+    /// Область исходной беседы; проектная область недопустима.
     pub workspace_id: String,
 }
 
@@ -173,10 +182,15 @@ pub struct PersonalTaskSource {
 /// source task, handoff packet and the fixed read-only scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectHandoffTarget {
+    /// Проверенная идентичность зарегистрированного проекта.
     pub project: ProjectHandoffIdentity,
+    /// Подтверждённое происхождение задачи из личной беседы.
     pub source: PersonalTaskSource,
+    /// Фиксированная область предлагаемого чтения.
     pub permission_mode: String,
+    /// Задача, привязанная к точному предложению.
     pub objective: String,
+    /// Хеш предложения, который требуется явно подтвердить.
     pub proposal_digest: String,
 }
 
@@ -184,11 +198,17 @@ pub struct ProjectHandoffTarget {
 /// a real permission grant, current identity and durable child dispatch claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectHandoffConsent {
+    /// Хеш точного подтверждённого предложения.
     pub proposal_digest: String,
+    /// Ревизия записи на момент подтверждения.
     pub confirmed_revision: u64,
+    /// Время подтверждения в миллисекундах Unix.
     pub confirmed_at_ms: i64,
+    /// Проверенная локальная область управляющей оболочки.
     pub controller_scope: String,
+    /// Проверенный идентификатор экземпляра оболочки.
     pub verified_actor: String,
+    /// Идентификатор запроса для корреляции подтверждения.
     pub request_id: String,
 }
 

@@ -439,6 +439,8 @@ pub struct ContextRuntime {
     /// The agent loop binds this once from the current task's intent contract.
     /// No later scratchpad question or permission flag may widen it.
     task_intent_decision: Option<IntentDecision>,
+    // Только подтверждённая привязка текущей задачи; разрешения реестра остаются обязательными.
+    reference_read_pinned: bool,
     summarizer_config: SummarizerConfig,
     artifact_quota: ArtifactQuota,
     /// Реальные окна моделей, как их сообщил провайдер. Пустая карта означает
@@ -485,6 +487,7 @@ impl ContextRuntime {
             ),
             rules: default_intent_rules(),
             task_intent_decision: None,
+            reference_read_pinned: false,
             summarizer_config: SummarizerConfig::default(),
             artifact_quota: ArtifactQuota::default(),
             model_windows: HashMap::new(),
@@ -512,6 +515,10 @@ impl ContextRuntime {
 
     pub(crate) fn set_task_intent_decision(&mut self, decision: IntentDecision) {
         self.task_intent_decision = Some(decision);
+    }
+
+    pub(crate) fn set_reference_read_pinned(&mut self, pinned: bool) {
+        self.reference_read_pinned = pinned;
     }
 
     pub fn rules(&self) -> &IntentRules {
@@ -571,11 +578,33 @@ impl ContextRuntime {
             }
             decision
         });
+        // Обязательная схема гарантирует, что доступное чтение справочной папки
+        // не вытеснится бюджетом. Не меняем фильтры намерения и запреты.
+        let reference_read_allowed = self.reference_read_pinned
+            && (decision.fallback
+                || self
+                    .rules
+                    .rules
+                    .iter()
+                    .find(|rule| rule.intent == decision.intent)
+                    .is_none_or(|rule| {
+                        rule.capabilities.is_empty()
+                            || rule
+                                .capabilities
+                                .iter()
+                                .any(|capability| capability == "filesystem")
+                    }));
         let registry = registry_from_specs(specs, decision.allows_mutation)
             .into_iter()
             .filter(|tool| {
                 tool.id != evohime_tool_runtime::image_generation::NAME
                     || decision.intent == "image_generation"
+            })
+            .map(|mut tool| {
+                if reference_read_allowed && tool.id == "read" {
+                    tool.mandatory_for_capability = true;
+                }
+                tool
             })
             .collect::<Vec<_>>();
         let schema_estimator = |schema: &str| (schema.len() as u32).div_ceil(3) + 16;
@@ -2166,6 +2195,39 @@ mod tests {
             "полный доступ не должен зависеть от формулировки prompt"
         );
         assert!(assembled.check_tool_call("write").is_ok());
+    }
+
+    #[test]
+    fn pinned_reference_read_preserves_authorization_and_intent_boundaries() {
+        let mut runtime = runtime();
+        runtime.set_reference_read_pinned(true);
+        let prompt = "Inspect the repository";
+        let decision = route_intent(runtime.rules(), prompt, &[]);
+        runtime.set_task_intent_decision(decision);
+        let messages = vec![ChatMessage::text(ChatRole::User, prompt)];
+        let assembled =
+            assemble_with_full_access(&mut runtime, &messages, &[spec("read"), spec("write")]);
+        assert!(assembled
+            .loadout
+            .tools
+            .iter()
+            .any(|tool| { tool.id == "read" && tool.mandatory_for_capability }));
+        assert!(assembled.check_tool_call("write").is_err());
+        let without_read =
+            assemble_with_full_access(&mut runtime, &messages, &[spec("task.status")]);
+        assert!(without_read.check_tool_call("read").is_err());
+
+        let prompt = "Generate an image";
+        let decision = route_intent(runtime.rules(), prompt, &[]);
+        assert_eq!(decision.intent, "image_generation");
+        runtime.set_task_intent_decision(decision);
+        let messages = vec![ChatMessage::text(ChatRole::User, prompt)];
+        let unrelated = assemble_with_full_access(
+            &mut runtime,
+            &messages,
+            &[spec("read"), spec("image_generate")],
+        );
+        assert!(unrelated.check_tool_call("read").is_err());
     }
 
     #[test]

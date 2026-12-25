@@ -530,7 +530,7 @@ public final class MainActivity extends Activity {
         model.setText(current.independent?current.model:"");panel.addView(model);
         Button load=action("Загрузить модели провайдера");panel.addView(load);
         Spinner effort=evaSpinner();ArrayList<String> efforts=new ArrayList<>();
-        for(ChatEffort option:ChatEffort.values())efforts.add(option.label);
+        for(ChatEffort option:ChatEffort.values())efforts.add(option.fullLabel);
         effort.setAdapter(pickerAdapter(efforts));effort.setSelection(current.effort.ordinal());panel.addView(effort);
         TextView routeHint=label("",12,MUTED);panel.addView(routeHint);
         final int[] previous={initial}, generation={0};
@@ -1567,10 +1567,10 @@ public final class MainActivity extends Activity {
         composerProvider.setCompoundDrawablePadding(dp(SMALL_SPACE));composerModel.setCompoundDrawablePadding(dp(SMALL_SPACE));composerEffort.setCompoundDrawablePadding(dp(SMALL_SPACE));
         composerProvider.setContentDescription("Провайдер: "+providerSelection.chat().title+(openMenu==ComposerMenu.PROVIDER?", свернуть":", раскрыть"));
         composerModel.setContentDescription("Модель: "+modelLabel+(openMenu==ComposerMenu.MODEL?", свернуть":", раскрыть"));
-        composerEffort.setContentDescription("Уровень размышления: "+ui.effort.label+(openMenu==ComposerMenu.EFFORT?", свернуть":", раскрыть"));
+        composerEffort.setContentDescription("Уровень размышления: "+ui.effort.fullLabel+(openMenu==ComposerMenu.EFFORT?", свернуть":", раскрыть"));
         composerProvider.setTooltipText(providerSelection.chat().title);
         composerModel.setTooltipText(modelLabel);
-        composerEffort.setTooltipText(ui.effort.label);
+        composerEffort.setTooltipText(ui.effort.fullLabel);
         styleComposerChip(composerProvider,openMenu==ComposerMenu.PROVIDER);
         styleComposerChip(composerModel,openMenu==ComposerMenu.MODEL);
         styleComposerChip(composerEffort,openMenu==ComposerMenu.EFFORT);
@@ -1771,7 +1771,7 @@ public final class MainActivity extends Activity {
         if(!beginComposerMenu(ComposerMenu.EFFORT,"Уровень размышления"))return;
         LinearLayout rows=menuScroll();
         for(ChatEffort effort:ChatEffort.values()){
-            appendMenuChoice(rows,effort.label,"",ui.effort==effort,()->{
+            appendMenuChoice(rows,effort.fullLabel,"",ui.effort==effort,()->{
                 ui.effort=effort;saveChatRoute();getPreferences(0).edit().putString("chat_reasoning_effort",effort.id).apply();closeComposerMenu();
             });
         }
