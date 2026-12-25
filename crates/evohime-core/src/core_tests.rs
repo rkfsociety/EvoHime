@@ -1260,6 +1260,19 @@ mod tests {
         assert!(read.contains("read") && read.contains("путь"));
         assert!(!read.contains("Cargo.toml"));
 
+        let locator_step = super::delivery_next_step(
+            requirements,
+            super::DeliveryProgress {
+                research_observations: 8,
+                research_has_content: true,
+                research_has_search: false,
+                research_has_overview: false,
+                ..progress
+            },
+        );
+        assert!(locator_step.contains("glob"));
+        assert!(locator_step.contains("не пиши отчёт"));
+
         let queen_step = super::delivery_next_step_for_agent(
             requirements,
             super::DeliveryProgress {

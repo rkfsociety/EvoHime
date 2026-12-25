@@ -326,6 +326,23 @@ async fn apply_read_only_subagent_modes(
     }
 }
 
+// A locator plus actual content is sufficient evidence. Merely advertising
+// grep must not make an otherwise complete direct workspace survey incomplete.
+fn research_delivery_done(
+    required: bool,
+    hive_world: bool,
+    observations: usize,
+    overview: bool,
+    content: bool,
+    search: bool,
+    answer: &str,
+) -> bool {
+    !required
+        || ((hive_world || observations >= 3)
+            && super::hive_delegation::HiveEvidence::research_satisfied(content, overview, search)
+            && !model_is_waiting_instead_of_reporting(answer))
+}
+
 fn model_tool_observation(
     tool_name: &str,
     succeeded: bool,
@@ -5429,19 +5446,15 @@ impl ToolAgent {
                         "Core: app_list показал только каталог программ. Для запрошенных действий проверь доступные инструменты через tool_search, для списка окон используй local_observation windows, если разрешено. Не повторяй отклонённые действия. Если запрошен только каталог программ, сразу дай ответ.".to_owned()));
                     continue;
                 }
-                let has_grep_tool = tool_names.iter().any(|name| name == TOOL_GREP);
-                let research_done = !delivery_requirements.research
-                    || ((if hive_world {
-                        super::hive_delegation::HiveEvidence::research_satisfied(
-                            research_has_content,
-                            research_has_overview,
-                            research_has_search,
-                        )
-                    } else {
-                        research_observations >= 3
-                            && research_has_content
-                            && (research_has_search || (!has_grep_tool && research_has_overview))
-                    }) && !model_is_waiting_instead_of_reporting(&result.content));
+                let research_done = research_delivery_done(
+                    delivery_requirements.research,
+                    hive_world,
+                    research_observations,
+                    research_has_overview,
+                    research_has_content,
+                    research_has_search,
+                    &result.content,
+                );
                 let mut missing = delivery_requirements.missing(
                     research_done,
                     mutation_done,
@@ -5576,7 +5589,7 @@ impl ToolAgent {
                                     research_observations,
                                     research_has_overview,
                                     research_has_content,
-                                    research_has_search: research_has_search || !has_grep_tool,
+                                    research_has_search,
                                 },
                                 is_hive_queen,
                             )
@@ -13014,6 +13027,32 @@ mod conversation_history_tests {
         ));
         assert!(!step_budget_is_unbounded(200, 1));
         assert!(!step_budget_is_unbounded(8, 1));
+    }
+
+    #[test]
+    fn delivery_research_accepts_direct_reads_without_an_unnecessary_grep() {
+        let requirements = super::DeliveryRequirements {
+            research: true,
+            mutation: true,
+            verification: true,
+            ..Default::default()
+        };
+        let answer = "Функция добавлена; проверка и 52 теста прошли.";
+        let done = super::research_delivery_done(true, false, 8, true, true, false, answer);
+        assert!(done);
+        assert!(requirements.missing(done, true, true, false).is_empty());
+        assert_eq!(
+            requirements.missing(done, true, false, false),
+            vec!["проверить результат"]
+        );
+        assert!(!super::research_delivery_done(true, false, 2, true, true, false, answer));
+        assert!(!super::research_delivery_done(true, false, 8, true, false, false, answer));
+        assert!(!super::research_delivery_done(true, false, 8, false, true, false, answer));
+        assert!(!super::research_delivery_done(
+            true, false, 8, true, true, false, "Ожидаю результата"
+        ));
+        assert!(super::research_delivery_done(true, false, 3, false, true, true, answer));
+        assert!(super::research_delivery_done(true, true, 1, true, true, false, answer));
     }
 
     #[test]

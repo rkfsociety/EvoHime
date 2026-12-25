@@ -1864,6 +1864,8 @@ pub(crate) fn delivery_next_step_for_agent(
             }
         } else if !progress.research_has_content {
             "НЕМЕДЛЕННО через read прочитай относящийся к задаче файл: возьми точный путь из результатов поиска. Не повторяй list_dir и уже прочитанное."
+        } else if !progress.research_has_search && !progress.research_has_overview {
+            "НЕМЕДЛЕННО подтверди расположение относящегося к задаче файла адресным glob или grep; если нужен обзор, используй list_dir. Не повторяй чтение и не пиши отчёт до получения этого подтверждения."
         } else if progress.research_observations < 3 {
             "НЕМЕДЛЕННО через read проверь ещё один относящийся к задаче файл по найденному пути или уточни адресный поиск. Не повторяй чтение."
         } else {

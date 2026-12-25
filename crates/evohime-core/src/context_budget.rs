@@ -877,6 +877,40 @@ fn plan_input_text(message: &ChatMessage) -> String {
     text
 }
 
+// Native read/write/edit evidence wraps the unchanged external output in a
+// JSON preview. Compare decoded bytes, not escaped JSON substrings. A clipped
+// preview deliberately does not suppress the full scratchpad record.
+fn structured_preview_contains_finding(
+    message: &ChatMessage,
+    reference: &str,
+    finding: &str,
+    tool_name: Option<&str>,
+) -> bool {
+    use evohime_context_budget::scratchpad::{DATA_NOT_INSTRUCTIONS_CLOSE, DATA_NOT_INSTRUCTIONS_OPEN};
+    if !matches!(tool_name, Some("read" | "write" | "edit")) {
+        return false;
+    }
+    let Some(body) = message
+        .content
+        .strip_suffix(reference)
+        .and_then(|body| body.strip_prefix(DATA_NOT_INSTRUCTIONS_OPEN))
+        .and_then(|body| body.strip_prefix('\n'))
+        .and_then(|body| body.strip_suffix(DATA_NOT_INSTRUCTIONS_CLOSE))
+        .and_then(|body| body.strip_suffix('\n'))
+    else {
+        return false;
+    };
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    payload.get("preview").and_then(serde_json::Value::as_str) == Some(finding)
+        && payload
+            .get("content_hash")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && payload.get("revision").and_then(serde_json::Value::as_u64).is_some()
+}
+
 /// Восстановление сообщений из плана. Порядок берётся из ledger, содержимое —
 /// из исходных сообщений; выгруженные item заменяются своим bounded summary.
 fn rebuild_messages(
@@ -950,6 +984,15 @@ fn rebuild_messages(
         .filter(|message| message.role == ChatRole::Tool)
         .map(|message| format!("[tool_findings] {}", message.content))
         .collect();
+    let selected_tool_names: HashMap<&str, &str> = result
+        .iter()
+        .flat_map(|message| {
+            message
+                .tool_calls
+                .iter()
+                .map(|call| (call.id.as_str(), call.name.as_str()))
+        })
+        .collect();
     selected_scratchpad.retain(|(id, text)| {
         if selected_tool_findings.contains(text) {
             return false;
@@ -964,7 +1007,16 @@ fn rebuild_messages(
         !result.iter().any(|message| {
             message.role == ChatRole::Tool
                 && message.content.ends_with(&reference)
-                && message.content.contains(finding)
+                && (message.content.contains(finding)
+                    || structured_preview_contains_finding(
+                        message,
+                        &reference,
+                        finding,
+                        message
+                            .tool_call_id
+                            .as_deref()
+                            .and_then(|id| selected_tool_names.get(id).copied()),
+                    ))
         })
     });
     if !selected_scratchpad.is_empty() {
@@ -1950,6 +2002,85 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn structured_file_preview_deduplicates_only_exact_retained_tool_evidence() {
+        let finding = "const path = \"C:\\temp\";\nстрока 2";
+        for (tool, preview, paired, dedup) in [
+            ("read", finding, true, true),
+            ("write", finding, true, true),
+            ("edit", finding, true, true),
+            ("read", "const path", true, false),
+            ("bash", finding, true, false),
+            ("read", finding, false, false),
+        ] {
+            let mut runtime = runtime();
+            let (wrapped, _) = evohime_context_budget::scratchpad::wrap_external_output(
+                &serde_json::json!({
+                    "preview": preview,
+                    "content_hash": "a".repeat(64),
+                    "revision": 7
+                })
+                .to_string(),
+            );
+            let reference = "\n\nCore-confirmed evidence reference: finding";
+            let observation = ChatMessage::tool_observation(
+                "call-1",
+                format!("{wrapped}{reference}"),
+            );
+            assert!(!observation.content.contains(finding));
+            let mut messages = vec![
+                ChatMessage::text(ChatRole::System, "policy"),
+                ChatMessage::text(ChatRole::User, "read the file"),
+            ];
+            if paired {
+                messages.push(ChatMessage::assistant_tool_calls(
+                    "",
+                    vec![NativeToolCall {
+                        id: "call-1".into(),
+                        name: tool.into(),
+                        arguments: "{}".into(),
+                    }],
+                ));
+            }
+            messages.push(observation);
+            let mut entry = scratchpad_entry("finding", ScratchpadCategory::ToolFindings, 10);
+            entry.content = finding.into();
+            let entries = vec![entry];
+            let mut offload = NoOffloadSink;
+            let assembled = runtime.assemble(ContextAssembleInput {
+                task_id: "task",
+                session_id: "session",
+                model_call_id: "call-1",
+                provider: "literouter",
+                model: "gpt-4o-mini",
+                now: 1_000_000,
+                messages: &messages,
+                specs: &[],
+                intent_prompt: task_prompt(&messages),
+                mutation_authorized: false,
+                open_questions: &[],
+                scratchpad: &entries,
+                pinned_ids: &[],
+                force_reduction: false,
+                offload: &mut offload,
+                summarizer: &mut NoSummarizer,
+            });
+            assert_eq!(
+                assembled.messages.iter().any(|message| {
+                    message.content.contains("[tool_findings] ") && message.content.contains(finding)
+                }),
+                !dedup,
+                "tool={tool}, paired={paired}, preview={preview}"
+            );
+            if dedup {
+                assert!(assembled.messages.iter().any(|message| {
+                    message.role == ChatRole::Tool
+                        && structured_preview_contains_finding(message, reference, finding, Some(tool))
+                }));
+            }
+        }
     }
 
     #[test]

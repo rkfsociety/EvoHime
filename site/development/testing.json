@@ -2,6 +2,57 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows921-qwen35b-local-extend-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000921",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-local-921-2026-12-25.md",
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 874117,
+        "inputTokens": 837955,
+        "outputTokens": 36162,
+        "durationSeconds": 269.406,
+        "modelRequests": 18,
+        "toolCalls": 22
+      },
+      "note": {
+        "ru": "Файлы изменены, повторные 52/52 функциональных тестов и статическая проверка PASS. Delivery gate дважды ложным образом требовал исследование, stalled при complete=true в review. Провайдер подтвердил 429 и ожидание; Core 922 ожидает CI и повтор.",
+        "en": "Files updated, 52/52 functional tests and static checks independently pass. Delivery gate falsely required research twice and stalled despite review complete=true. Provider confirmed 429 and waiting; Core 922 awaits CI and replay."
+      }
+    },
+    {
+      "id": "windows921-qwen35b-local-create-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000921",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-local-921-2026-12-25.md",
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 152145,
+        "inputTokens": 146572,
+        "outputTokens": 5573,
+        "durationSeconds": 99.748,
+        "modelRequests": 9,
+        "toolCalls": 11,
+        "completedTasks": 1
+      },
+      "note": {
+        "ru": "Созданы 3 рабочих файла и проверочный скрипт; независимый повтор 19/19 PASS, пользователь подтвердил работу в браузере. Финальный запрос 73,542 с. Сравнение с другой задачей недопустимо.",
+        "en": "Created three application files and a check script; independent replay 19/19 PASS, user confirmed browser operation. Final request 73.542 s. Not comparable to a different task."
+      }
+    },
+    {
       "id": "windows-updater-173-installer79-live-recovery-2026-12-25",
       "date": "2026-12-25",
       "platform": "Windows",
@@ -2484,8 +2535,8 @@
         "en": "Context growth and duplicate findings"
       },
       "note": {
-        "ru": "Контекст достиг 30 411 токенов; экономия не подтверждена. Оценка контекста Kimi выросла до 31676 токенов без правок; кеш неизвестен.",
-        "en": "Context reached 30,411 tokens; savings unverified. Kimi estimated context reached 31676 tokens without edits; cache unknown."
+        "ru": "Контекст достиг 30 411 токенов; экономия не подтверждена. Оценка контекста Kimi выросла до 31676 токенов без правок; кеш неизвестен. Core 921: JSON-экранированный многострочный preview мог повторяться в scratchpad; source fix 922 сравнивает декодированный preview и сохраняет запись при потере/усечении evidence. Повтор ожидается.",
+        "en": "Context reached 30,411 tokens; savings unverified. Kimi estimated context reached 31676 tokens without edits; cache unknown. Core 921: JSON-escaped multiline preview could duplicate scratchpad evidence; Core 922 source fix compares decoded preview and retains the record when evidence is lost/clipped. Replay pending."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
@@ -2495,6 +2546,10 @@
         },
         {
           "date": "2026-12-22",
+          "status": "partial"
+        },
+        {
+          "date": "2026-12-25",
           "status": "partial"
         }
       ]
@@ -2667,6 +2722,30 @@
         },
         {
           "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "core921-direct-research-false-delivery-gate",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Ложная блокировка отчёта после прямого чтения проекта",
+        "en": "False report gate after direct project inspection"
+      },
+      "note": {
+        "ru": "Core 921: 52/52 тестов успешны, но исследование ошибочно зависит от доступного grep, вызывая два лишних ответа и stalled. Source fix Core 922 сохраняет отдельные проверки и требует живого повтора.",
+        "en": "Core 921: all 52 tests pass, but research wrongly depends on an advertised grep, causing two extra responses and a stall. Core 922 source fix preserves independent verification; live replay required."
+      },
+      "source": "docs/audit-windows-qwen35b-local-921-2026-12-25.md",
+      "history": [
+        {
+          "date": "2026-12-25",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-25",
           "status": "partial"
         }
       ]
