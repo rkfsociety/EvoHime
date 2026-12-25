@@ -12,7 +12,7 @@ import {
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
 import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry, roundRouteCorners, spaceFlightPath, separateSpaceFlight, smoothSpaceFlight, buildCosmicFlightRoutes, spaceFlightObstacles, spaceFlightReachedLeg, journeyPulsePose } from '../src/renderer/src/components/hive/pulse-journeys'
-import { cosmicPlanetRadius, dispatchTargetModule, fileSatelliteOffset, orbitalModulePosition, resolveDispatchCluster, rotatePulseCity, rotatePulseAgents, rotateCosmicSectors } from '../src/renderer/src/components/hive/pulse-layout'
+import { agentOrbitRole, buildCosmicAgentOrbits, cosmicPlanetRadius, dispatchTargetModule, easeCosmicAgentPosition, fileSatelliteOffset, orbitalModulePosition, resolveDispatchCluster, rotatePulseCity, rotatePulseAgents, rotateCosmicSectors, type PulseAgentNode } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
 function pointSegmentDistance(
@@ -783,5 +783,66 @@ describe('Космическая стыковка с действительны�
     const noAgent = { ...layout, agents: [] }
     expect(stepPulseJourneys(state, snapshot, noAgent, 4, 1, { routes: buildCosmicFlightRoutes(snapshot, noAgent) })).toEqual([])
     expect(state.journeys.has(request.id)).toBe(false)
+  })
+})
+
+describe('Role-specific cosmic station orbits', () => {
+  const agent = (id: string, role: string): PulseAgentNode => ({
+    id, role, name: id, topic: '', sectorId: id, sectorLabel: role, busy: true,
+    x: 0, y: 0, angle: 0
+  })
+
+  it('uses only present roles, includes researcher and keeps unknown types separate', () => {
+    const nodes = [
+      agent('a', 'executor'), agent('b', 'researcher'), agent('c', 'external-reviewer'),
+      agent('d', 'custom-agent'), agent('e', 'RESEARCHER'), agent('f', 'analyst')
+    ]
+    const layout = buildCosmicAgentOrbits(nodes, 1.8, 1)
+    expect(layout.orbits.map(orbit => orbit.role)).toEqual([
+      'analyst', 'researcher', 'executor', 'custom-agent', 'external-reviewer'
+    ])
+    const radius = (node: PulseAgentNode): number => Math.hypot(node.x / 1.8, node.y)
+    for (const home of layout.homes) {
+      expect(radius(home)).toBeCloseTo(layout.orbits.find(orbit => orbit.role === agentOrbitRole(home.role))!.radius, 6)
+    }
+    const reversed = buildCosmicAgentOrbits([...nodes].reverse(), 1.8, 1)
+    expect(reversed.orbits).toEqual(layout.orbits)
+    for (const home of reversed.homes) expect(home).toEqual(layout.homes.find(node => node.id === home.id))
+    const small = buildCosmicAgentOrbits([nodes[0]!], 1, 1)
+    expect(small.orbits).toHaveLength(1)
+    expect(small.outerRadius).toBeLessThan(160)
+  })
+
+  it('keeps station clearance throughout the shared rotation and ignores dispatch changes', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true, projectCount: 1,
+      agentCount: 16, remodelSeed: 0
+    })
+    const home = buildPulseLayout(world, false, true, true, 1.8, true).primary
+    const noDispatch = buildPulseLayout({ ...world, activeDispatches: [] }, false, true, true, 1.8, true).primary
+    expect(home.agentOrbits).toEqual(noDispatch.agentOrbits)
+    expect(home.agents).toEqual(noDispatch.agents)
+    const stretch = home.orbitStretch!
+    for (const phase of [0, Math.PI / 3, Math.PI, Math.PI * 1.7]) {
+      const current = rotatePulseAgents(home, phase)
+      expect(current.agentOrbits).toEqual(home.agentOrbits)
+      for (let i = 0; i < current.agents.length; i++) {
+        const first = current.agents[i]!
+        const ring = current.agentOrbits!.find(orbit => orbit.role === agentOrbitRole(first.role))!
+        expect(Math.hypot(first.x / stretch.x, first.y / stretch.y)).toBeCloseTo(ring.radius, 6)
+        for (let j = i + 1; j < current.agents.length; j++) {
+          const second = current.agents[j]!
+          expect(Math.hypot(first.x - second.x, first.y - second.y)).toBeGreaterThanOrEqual(72 - .000001)
+        }
+      }
+    }
+  })
+
+  it('eases an antipodal station around its own ellipse, not through the star', () => {
+    const current = { x: 360, y: 0 }, target = { x: -360, y: 0 }
+    const halfway = easeCosmicAgentPosition(current, target, 0, 0, 1.8, 1, .5)
+    expect(Math.hypot(halfway.x / 1.8, halfway.y)).toBeCloseTo(200, 6)
+    expect(Math.abs(halfway.y)).toBeCloseTo(200, 6)
+    expect(easeCosmicAgentPosition(current, target, 0, 0, 1.8, 1, 1)).toEqual(target)
   })
 })

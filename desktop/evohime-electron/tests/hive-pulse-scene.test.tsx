@@ -18,9 +18,9 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments } from '../src/renderer/src/components/hive/HivePulseScene'
+import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
-import { stationArmAngles } from '../src/renderer/src/components/hive/cosmic-art'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles } from '../src/renderer/src/components/hive/cosmic-art'
 import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
@@ -42,6 +42,47 @@ function stepForSec(
   return arrivals
 }
 
+describe('decorative cosmic background', () => {
+  it('uses slow distinct depths and always keeps the cached image inside its overscan', () => {
+    const time = 15000
+    const nebula = cosmicLayerShift('nebula', 'x', time, 0)
+    const far = cosmicLayerShift('far', 'x', time, 0)
+    const near = cosmicLayerShift('near', 'x', time, 0)
+    expect(nebula).toBeGreaterThan(0)
+    expect(far).toBeGreaterThan(nebula)
+    expect(near).toBeGreaterThan(far)
+    expect(cosmicLayerShift('near', 'x', time, 1)).toBeLessThan(near)
+    for (const layer of ['nebula', 'far', 'near'] as const) {
+      for (const axis of ['x', 'y'] as const) {
+        expect(cosmicLayerShift(layer, axis, 0, 0)).toBe(0)
+        for (const ms of [1000, 15000, 30000, 90000, 600000]) {
+          for (const pan of [-10, -1, 0, 1, 10]) {
+            expect(Math.abs(cosmicLayerShift(layer, axis, ms, pan))).toBeLessThan(COSMIC_OVERSCAN)
+          }
+        }
+      }
+    }
+  })
+
+  it('freezes ambient time with motion disabled and resumes from the same phase', () => {
+    const before = advanceCosmicTime(5000, .1, true)
+    const frozen = advanceCosmicTime(before, 200, false)
+    expect(frozen).toBe(before)
+    expect(cosmicLayerShift('near', 'x', frozen, .2)).toBe(cosmicLayerShift('near', 'x', before, .2))
+    expect(advanceCosmicTime(frozen, .1, true)).toBe(before + 100)
+    expect(advanceCosmicTime(frozen, 200, true)).toBe(before + 120)
+  })
+
+  it('bounds cache allocation at high DPI while preserving aspect ratio', () => {
+    const small = cosmicTextureSize(300, 200, 1, 1000000)
+    expect(small).toEqual({ width: 300, height: 200 })
+    const large = cosmicTextureSize(8000, 4000, 3, 1400000)
+    expect(large.width * large.height).toBeLessThanOrEqual(1400000)
+    expect(large.width).toBeLessThanOrEqual(4096)
+    expect(large.width / large.height).toBeCloseTo(2, 2)
+  })
+})
+
 describe('cosmic station material', () => {
   it('uses stable, evenly spaced but distinct station silhouettes for agent roles', () => {
     const roles = ['executor', 'analyst', 'strategist', 'decision_coordinator']
@@ -55,6 +96,15 @@ describe('cosmic station material', () => {
       }
     }
     expect(stationArmAngles('unknown')).toEqual(shapes[0])
+  })
+})
+
+describe('contextual station names', () => {
+  it('does not render a permanent agent name; hover and selection retain access', () => {
+    expect(agentNameVisible(false, false)).toBe(false)
+    expect(agentNameVisible(true, false)).toBe(true)
+    expect(agentNameVisible(false, true)).toBe(true)
+    expect(agentNameVisible(true, true)).toBe(true)
   })
 })
 

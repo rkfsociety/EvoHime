@@ -18,6 +18,7 @@ import { useShellApi } from './shell-api'
 import { useProviderState } from './provider-state'
 import { ModelPicker } from './ModelPicker'
 import { HiveCatalogDropdown } from './HiveCatalogDropdown'
+import './hive-settings.css'
 import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
@@ -2603,6 +2604,11 @@ export function HiveDashboard({
   const [proactiveEvolutionError, setProactiveEvolutionError] = useState<string | null>(null)
   const [hiveSettingsOpen, setHiveSettingsOpen] = useState(false)
   const [hiveSettingsTab, setHiveSettingsTab] = useState<'projects' | 'providers' | 'limits'>('projects')
+  const hiveSettingsTriggerRef = useRef<HTMLButtonElement>(null)
+  const closeHiveSettings = useCallback(() => {
+    setHiveSettingsOpen(false)
+    requestAnimationFrame(() => hiveSettingsTriggerRef.current?.focus())
+  }, [])
   const [hiveChatOpen, setHiveChatOpen] = useState(false)
   const [observedAt, setObservedAt] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [observedAtMs, setObservedAtMs] = useState<ReadonlyMap<string, number>>(() => new Map())
@@ -4723,6 +4729,7 @@ export function HiveDashboard({
             <button
               type="button"
               className="hive-settings-trigger"
+              ref={hiveSettingsTriggerRef}
               aria-label={translate('Настройки улья')}
               title={translate('Настройки улья')}
               aria-expanded={hiveSettingsOpen}
@@ -4786,11 +4793,19 @@ export function HiveDashboard({
                 ) : []
                 const dispatch = dispatchByAgent.get(agent.id)
                   ?? (matches.length === 1 ? dispatchByAgent.get(matches[0]!.id) : undefined)
+                const dispatchText = dispatch ? dispatchLabel(dispatch) : ''
+                const actionText = agent.currentAction && !(dispatch && ['read', 'write', 'task', 'report'].includes(agent.currentAction))
+                  ? hiveAgentActionLabel(agent.currentAction) : ''
+                const primaryText = dispatchText || actionText
+                const secondaryText = dispatch?.filePath || (dispatchText ? actionText : '')
+                const cardLabel = [agentName, dispatchText, dispatch?.filePath, actionText].filter(Boolean).join(' · ')
                 return (
                   <li key={agent.id}>
                     <button
                       type="button"
                       className="hive-agent-button"
+                      aria-label={cardLabel}
+                      title={cardLabel}
                       aria-pressed={selectedActivityAgentId === agent.id}
                       onClick={() => selectActivityAgent(selectedActivityAgentId === agent.id ? null : agent.id)}
                     >
@@ -4799,14 +4814,16 @@ export function HiveDashboard({
                       </span>
                       <span className="hive-agent-button__label">
                         <strong title={agentName}>{agentName}</strong>
-                        {dispatch ? <small className="hive-agent-dispatch" title={dispatchLabel(dispatch)}>{dispatchLabel(dispatch)}</small> : null}
-                        {dispatch?.filePath ? <small className="hive-agent-path" title={dispatch.filePath}>{dispatch.filePath}</small> : null}
-                        {agent.currentAction && !(dispatch && ['read', 'write', 'task', 'report'].includes(agent.currentAction))
-                          ? <small title={hiveAgentActionLabel(agent.currentAction)}>{hiveAgentActionLabel(agent.currentAction)}</small> : null}
+                        <small className={`hive-agent-button__primary${dispatchText ? ' hive-agent-dispatch' : ''}`}
+                          title={primaryText || undefined} aria-hidden={!primaryText || undefined}>{primaryText}</small>
+                        <small className={`hive-agent-button__detail${dispatch?.filePath ? ' hive-agent-path' : ''}`}
+                          title={secondaryText || undefined} aria-hidden={!secondaryText || undefined}>{secondaryText}</small>
                       </span>
-                      {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) ? (
-                        <span className="hive-agent__eq" aria-hidden="true"><i /><i /><i /><i /></span>
-                      ) : null}
+                      <span className="hive-agent-button__activity" aria-hidden="true">
+                        {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) ? (
+                          <span className="hive-agent__eq"><i /><i /><i /><i /></span>
+                        ) : null}
+                      </span>
                     </button>
                   </li>
                 )
@@ -5359,169 +5376,235 @@ export function HiveDashboard({
           className="settings-modal hive-settings-overlay"
           role="presentation"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setHiveSettingsOpen(false)
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') setHiveSettingsOpen(false)
+            if (event.target === event.currentTarget) closeHiveSettings()
           }}
         >
-          <section className="settings-modal__window hive-settings-modal" role="dialog" aria-modal="true" aria-labelledby="hive-settings-title">
-            <header className="settings-modal__header">
-              <div>
-                <p className="settings-modal__eyebrow">Hive / Eva</p>
-                <h2 id="hive-settings-title">{translate('Настройки улья')}</h2>
+          <section
+            className="settings-modal__window hive-settings-modal hive-settings-redesign"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="hive-settings-title"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                closeHiveSettings()
+              } else if (event.key === 'Tab') {
+                const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+                  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex="0"]'
+                )).filter((element) => element.tabIndex >= 0
+                  && element.closest('[hidden]') === null
+                  && (element.tagName === 'SUMMARY' || element.closest('details:not([open])') === null))
+                const first = focusable[0]
+                const last = focusable.at(-1)
+                if (first && last && event.shiftKey && document.activeElement === first) {
+                  event.preventDefault()
+                  last.focus()
+                } else if (first && last && !event.shiftKey && document.activeElement === last) {
+                  event.preventDefault()
+                  first.focus()
+                }
+              }
+            }}
+          >
+            <header className="settings-modal__header hive-settings-header">
+              <div className="hive-settings-header__identity">
+                <span className="hive-settings-header__icon" aria-hidden="true"><UiIcon name="settings" size={23} /></span>
+                <div>
+                  <h2 id="hive-settings-title">{translate('Настройки улья')}</h2>
+                  <p>{translate('Проекты, модели и ресурсы одной системы')}</p>
+                </div>
               </div>
-              <div className="hive-console__controls">
-                <span
-                  className={`hive-badge ${hiveSelfToolsEnabled ? 'hive-badge--active' : 'hive-badge--inactive'}`}
-                  data-testid="hive-self-tools-status"
-                >
-                  {translate(hiveSelfToolsEnabled ? 'Self-Tools: включено' : 'Self-Tools: выключено')}
-                </span>
-                <span
-                  className={`hive-badge ${proactiveEvolutionEnabled ? 'hive-badge--active' : 'hive-badge--inactive'}`}
-                  data-testid="hive-global-autonomy-status"
-                >
-                  {translate(globalAutonomyLabel)}
-                </span>
-                <button
-                  type="button"
-                  className="settings-modal__close"
-                  aria-label={translate('Закрыть настройки')}
-                  autoFocus
-                  onClick={() => setHiveSettingsOpen(false)}
-                >
-                  <UiIcon name="x" size={18} />
-                </button>
-              </div>
+              <button
+                type="button"
+                className="settings-modal__close"
+                aria-label={translate('Закрыть настройки')}
+                autoFocus
+                onClick={closeHiveSettings}
+              >
+                <UiIcon name="x" size={18} />
+              </button>
             </header>
-            <nav className="hive-settings-tabs" role="tablist" aria-label={translate('Разделы настроек улья')}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={hiveSettingsTab === 'projects'}
-                className={`hive-settings-tab${hiveSettingsTab === 'projects' ? ' hive-settings-tab--active' : ''}`}
-                onClick={() => setHiveSettingsTab('projects')}
-              >
-                {translate('Проекты')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={hiveSettingsTab === 'providers'}
-                className={`hive-settings-tab${hiveSettingsTab === 'providers' ? ' hive-settings-tab--active' : ''}`}
-                onClick={() => setHiveSettingsTab('providers')}
-              >
-                {translate('Провайдеры')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={hiveSettingsTab === 'limits'}
-                className={`hive-settings-tab${hiveSettingsTab === 'limits' ? ' hive-settings-tab--active' : ''}`}
-                onClick={() => setHiveSettingsTab('limits')}
-              >
-                {translate('Лимиты и бюджет')}
-              </button>
+            <nav
+              className="hive-settings-tabs"
+              role="tablist"
+              aria-label={translate('Разделы настроек улья')}
+              onKeyDown={(event) => {
+                const tabs = ['projects', 'providers', 'limits'] as const
+                const index = tabs.indexOf(hiveSettingsTab)
+                const next = event.key === 'ArrowRight' ? tabs[(index + 1) % tabs.length]
+                  : event.key === 'ArrowLeft' ? tabs[(index + tabs.length - 1) % tabs.length]
+                    : event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : undefined
+                if (!next) return
+                event.preventDefault()
+                setHiveSettingsTab(next)
+                event.currentTarget.querySelector<HTMLButtonElement>(`[data-hive-settings-tab="${next}"]`)?.focus()
+              }}
+            >
+              {([
+                ['projects', 'Проекты', 'folder'],
+                ['providers', 'Провайдеры', 'globe'],
+                ['limits', 'Лимиты и бюджет', 'pie-chart']
+              ] as const).map(([id, label, icon]) => (
+                <button
+                  key={id}
+                  id={`hive-settings-tab-${id}`}
+                  data-hive-settings-tab={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={hiveSettingsTab === id}
+                  aria-controls="hive-settings-panel"
+                  tabIndex={hiveSettingsTab === id ? 0 : -1}
+                  className={`hive-settings-tab${hiveSettingsTab === id ? ' hive-settings-tab--active' : ''}`}
+                  onClick={() => setHiveSettingsTab(id)}
+                >
+                  <UiIcon name={icon} size={16} />
+                  <span>{translate(label)}</span>
+                </button>
+              ))}
             </nav>
-            <div className="settings-modal__content hive-settings-modal__body">
+            <div className="hive-settings-statusline" aria-label={translate('Состояние автономности')}>
+              <span className="hive-settings-statusline__item" data-active={hiveSelfToolsEnabled} data-testid="hive-self-tools-status">
+                <span className="hive-settings-statusline__dot" aria-hidden="true" />
+                {translate(!hive ? 'Инструменты развития: нет данных' : hiveSelfToolsEnabled ? 'Инструменты развития: включены' : 'Инструменты развития: выключены')}
+              </span>
+              <span className="hive-settings-statusline__item" data-active={Boolean(hive && proactiveEvolutionEnabled)} data-testid="hive-global-autonomy-status">
+                <span className="hive-settings-statusline__dot" aria-hidden="true" />
+                {translate(globalAutonomyLabel)}
+              </span>
+            </div>
+            <div
+              id="hive-settings-panel"
+              className="settings-modal__content hive-settings-modal__body"
+              role="tabpanel"
+              aria-labelledby={`hive-settings-tab-${hiveSettingsTab}`}
+              tabIndex={0}
+            >
               {hiveSettingsTab === 'projects' ? (
-                <>
-                  <p className="hive-settings-modal__lead">
-                    {translate('Улей изучает зарегистрированные проекты. Для автономного Pulse нужны разрешения Self-Tools и «Автономный Pulse» проекта, а также глобальная «Автономность Королевы». Установленный продукт не изменяется.')}
-                  </p>
-
-              <section className="hive-settings-section" data-testid="watched-repositories-section">
-                <div className="hive-provider">
-                  <span>{translate('Проекты Улья (watched_repositories)')}</span>
+                <section className="hive-settings-section hive-settings-projects" data-testid="watched-repositories-section">
+                  <div className="hive-settings-projects__header">
+                    <div className="hive-settings-projects__intro">
+                      <h3>{translate('Проекты Улья')} <span className="hive-settings-projects__count">{watchedRepositories.length}</span></h3>
+                      <p className="hive-settings-modal__lead">{translate('Выберите разрешённые действия для каждого проекта.')}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="hive-settings-btn--primary hive-settings-projects__add"
+                      disabled={!connected || watchedReposBusy}
+                      onClick={() => void addWatchedRepository()}
+                    >
+                      <UiIcon name="folder-plus" size={17} />
+                      {translate('Добавить проект')}
+                    </button>
+                  </div>
+                  <details className="hive-settings-disclosure">
+                    <summary>{translate('Как работают разрешения')}</summary>
+                    <p>{translate('Улей изучает зарегистрированные проекты. Для самостоятельной работы нужны «Инструменты развития» (Self-Tools / eva_workspace_*) и «Автономные циклы» (Pulse) проекта, а также глобальная «Автономность Королевы». Установленный продукт не изменяется.')}</p>
+                  </details>
                   {watchedRepositories.length > 0 ? (
                     <ul className="hive-watched-repos">
                       {watchedRepositories.map((repo) => {
                         const current = Object.entries(projectPermissions)
                           .find(([path]) => sameRepositoryPath(path, repo))?.[1]
                           ?? DEFAULT_HIVE_PROJECT_PERMISSIONS
+                        const registered = hiveProjects.find((project) => sameRepositoryPath(project.path, repo))
+                        const projectName = registered?.name?.trim() || repo.split(/[\\/]/).filter(Boolean).at(-1) || repo
+                        const groups = [
+                          ['Рабочая папка', 'folder', [
+                            ['read', 'Чтение'],
+                            ['edit', 'Редактирование'],
+                            ['run_commands', 'Команды и тесты']
+                          ]],
+                          ['Версии и публикация', 'git-branch', [
+                            ['commit', 'Коммиты'],
+                            ['push', 'Отправка в Git']
+                          ]],
+                          ['Самостоятельная работа', 'sparkles', [
+                            ['allow_self_tools', 'Инструменты развития'],
+                            ['allow_autonomous_pulse', 'Автономные циклы']
+                          ]]
+                        ] as const
                         return (
-                        <li key={repo} className="hive-watched-repos__item">
-                          <span className="hive-watched-repos__path" title={repo}>{repo}</span>
-                          <div className="hive-project-permissions" aria-label={`${translate('Разрешения проекта')} ${repo}`}>
-                            {([
-                              ['read', 'Чтение'],
-                              ['edit', 'Редактирование'],
-                              ['run_commands', 'Команды и тесты'],
-                              ['commit', 'Коммиты'],
-                              ['push', 'Push'],
-                              ['allow_self_tools', 'Self-Tools (eva_workspace_*)'],
-                              ['allow_autonomous_pulse', 'Автономный Pulse']
-                            ] as const).map(([permission, label]) => (
-                                <label key={permission}>
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`${translate(label)} — ${repo}`}
-                                    checked={current[permission]}
-                                    disabled={!connected || watchedReposBusy}
-                                    onChange={(event) => void updateProjectPermission(repo, permission, event.target.checked)}
-                                  />
-                                  {translate(label)}
-                                </label>
-                            ))}
-                          </div>
-                          <label className="hive-project-push-policy">
-                            <span>{translate('Публикация изменений в Git')}</span>
-                            <select
-                              aria-label={`${translate('Режим Git push')} — ${repo}`}
-                              value={current.git_push_policy}
-                              disabled={!connected || watchedReposBusy}
-                              onChange={(event) => void updateProjectPushPolicy(repo, event.target.value as HiveGitPushPolicyView)}
-                            >
-                              <option value="manual">{translate('Только вручную')}</option>
-                              <option value="after_each_commit">{translate('После каждого коммита')}</option>
-                              <option value="after_goal_completion">{translate('После завершения цели')}</option>
-                            </select>
-                            {current.git_push_policy !== 'manual' ? (
-                              <small className="hive-settings-hint">
-                                {translate('Автоматический режим включает разрешения Commit и Push.')}
-                              </small>
-                            ) : null}
-                            <small className="hive-settings-hint">
-                              {translate('Настройка Улья задаёт приоритет публикации и переопределяет противоречащие ей правила проекта.')}
-                            </small>
-                          </label>
-                          <button
-                            type="button"
-                            className="hive-watched-repos__remove"
-                            aria-label={`${translate('Удалить проект')} ${repo}`}
-                            disabled={!connected || watchedReposBusy}
-                            onClick={() => void removeWatchedRepository(repo)}
-                          >
-                            {translate('Удалить')}
-                          </button>
-                        </li>
+                          <li key={repo} className="hive-watched-repos__item">
+                            <header className="hive-project-card__header">
+                              <span className="hive-project-card__icon" aria-hidden="true"><UiIcon name="folder" size={22} /></span>
+                              <div className="hive-project-card__identity">
+                                <h4 title={projectName}>{projectName}</h4>
+                                <span className="hive-watched-repos__path" title={repo}>{repo}</span>
+                              </div>
+                              <button
+                                type="button"
+                                className="hive-watched-repos__remove"
+                                aria-label={`${translate('Удалить проект')} ${repo}`}
+                                disabled={!connected || watchedReposBusy}
+                                onClick={() => void removeWatchedRepository(repo)}
+                              >
+                                <UiIcon name="x" size={14} />
+                                {translate('Удалить')}
+                              </button>
+                            </header>
+                            <div className="hive-project-permissions" aria-label={`${translate('Разрешения проекта')} ${repo}`}>
+                              {groups.map(([group, icon, permissions]) => (
+                                <fieldset key={group} className="hive-project-permission-group">
+                                  <legend><UiIcon name={icon} size={14} />{translate(group)}</legend>
+                                  {permissions.map(([permission, label]) => (
+                                    <label key={permission} className="hive-project-permission" data-enabled={current[permission]}>
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`${translate(label)} — ${repo}`}
+                                        checked={current[permission]}
+                                        disabled={!connected || watchedReposBusy}
+                                        onChange={(event) => void updateProjectPermission(repo, permission, event.target.checked)}
+                                      />
+                                      <span>{translate(label)}</span>
+                                    </label>
+                                  ))}
+                                </fieldset>
+                              ))}
+                            </div>
+                            <div className="hive-project-card__publication">
+                              <label className="hive-project-push-policy">
+                                <span>{translate('Публикация изменений в Git')}</span>
+                                <select
+                                  aria-label={`${translate('Режим Git push')} — ${repo}`}
+                                  value={current.git_push_policy}
+                                  disabled={!connected || watchedReposBusy}
+                                  onChange={(event) => void updateProjectPushPolicy(repo, event.target.value as HiveGitPushPolicyView)}
+                                >
+                                  <option value="manual">{translate('Только вручную')}</option>
+                                  <option value="after_each_commit">{translate('После каждого коммита')}</option>
+                                  <option value="after_goal_completion">{translate('После завершения цели')}</option>
+                                </select>
+                              </label>
+                              {current.git_push_policy !== 'manual' ? (
+                                <p className="hive-project-card__notice"><UiIcon name="alert-triangle" size={15} />{translate('Автоматический режим включает разрешения Commit и Push.')}</p>
+                              ) : null}
+                              <details className="hive-settings-disclosure hive-settings-disclosure--compact">
+                                <summary>{translate('Правила публикации')}</summary>
+                                <p>{translate('Настройка Улья задаёт приоритет публикации и переопределяет противоречащие ей правила проекта.')}</p>
+                              </details>
+                            </div>
+                          </li>
                         )
                       })}
                     </ul>
                   ) : (
-                    <small className="hive-settings-hint">{translate('Список сторонних проектов пуст.')}</small>
+                    <div className="hive-settings-projects__empty">
+                      <UiIcon name="folder-plus" size={30} />
+                      <p>{translate('Список сторонних проектов пуст.')}</p>
+                      <small>{translate('Добавьте папку проекта, чтобы настроить разрешения.')}</small>
+                    </div>
                   )}
-                  <div className="hive-settings-modal__row">
-                    <button
-                      type="button"
-                      disabled={!connected || watchedReposBusy}
-                      onClick={() => void addWatchedRepository()}
-                    >
-                      {translate('Добавить проект')}
-                    </button>
-                  </div>
                   {watchedReposError ? (
                     <p role="alert" className="hive-console__error">{translate(watchedReposError)}</p>
                   ) : null}
-                </div>
-              </section>
-                </>
+                </section>
               ) : null}
 
               {hiveSettingsTab === 'providers' ? (
                 <div className="hive-settings-columns">
                   <section className="hive-settings-section">
+                    <h3 className="hive-settings-section__title"><UiIcon name="globe" size={17} />{translate('Основной маршрут')}</h3>
                 <div className={`hive-settings-modal__grid${(hiveProviderProfile.trim() === 'literouter' || hiveProviderProfile.trim() === 'unorouter') ? ' hive-settings-modal__grid--with-tier' : ''}`}>
                   <label className="hive-provider" htmlFor="hive-provider-profile-select">
                     <span>{translate('Провайдер Улья')}</span>
@@ -5685,6 +5768,7 @@ export function HiveDashboard({
               </section>
 
               <section className="hive-settings-section">
+                    <h3 className="hive-settings-section__title"><UiIcon name="repeat" size={17} />{translate('Резервный маршрут')}</h3>
                 <div className={`hive-settings-modal__grid${(hiveFallbackProviderProfile.trim() === 'literouter' || hiveFallbackProviderProfile.trim() === 'unorouter') ? ' hive-settings-modal__grid--with-tier' : ''}`}>
                   <label className="hive-provider" htmlFor="hive-fallback-provider-profile-select">
                     <span>{translate('Резервный провайдер Улья')}</span>
@@ -5947,6 +6031,7 @@ export function HiveDashboard({
               </section>
 
               <section className="hive-settings-section">
+                <h3 className="hive-settings-section__title"><UiIcon name="activity" size={17} />{translate('Бюджет и автономность')}</h3>
                 <div className="hive-settings-modal__grid hive-settings-modal__grid--balanced">
                   <label className="hive-provider" htmlFor="daily-budget-usd-input">
                     <span>{translate('Дневной лимит бюджета ($)')}</span>

@@ -11736,6 +11736,8 @@ body {
 }
 
 .hive-stage--dashboard .hive-hud-agents {
+  --hive-agent-card-height: 84px;
+  --hive-agent-scroll-space: 10px;
   grid-area: agents;
   width: auto;
   min-height: 0;
@@ -11757,8 +11759,17 @@ body {
 }
 
 .hive-stage--dashboard .hive-hud-agents .hive-agent-list {
+  /* One fixed-height horizontal row: transient agent text must not resize
+     the map viewport. The scrollbar allowance also prevents count changes
+     from changing the height when scrolling becomes necessary. */
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  block-size: calc(var(--hive-agent-card-height) + var(--hive-agent-scroll-space));
+  min-block-size: calc(var(--hive-agent-card-height) + var(--hive-agent-scroll-space));
   grid-auto-flow: column;
+  grid-template-rows: var(--hive-agent-card-height);
   grid-auto-columns: clamp(190px, 19vw, 212px);
+  align-content: start;
   align-items: stretch;
   overflow-x: auto;
   overflow-y: hidden;
@@ -11782,6 +11793,9 @@ body {
 }
 
 .hive-stage--dashboard .hive-agent-list li {
+  box-sizing: border-box;
+  block-size: var(--hive-agent-card-height);
+  min-height: 0;
   min-width: 0;
   padding: 0;
   border-color: var(--border);
@@ -11794,6 +11808,12 @@ body {
 }
 
 .hive-stage--dashboard .hive-hud-agents__empty {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  block-size: calc(var(--hive-agent-card-height) + var(--hive-agent-scroll-space));
+  display: grid;
+  align-content: center;
+  overflow: hidden;
   text-shadow: none;
   padding: 1px 0;
 }
@@ -11802,8 +11822,10 @@ body {
   display: flex;
   align-items: center;
   justify-content: flex-start;
+  box-sizing: border-box;
   width: 100%;
-  min-height: 64px;
+  height: 100%;
+  min-height: 0;
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid transparent;
@@ -11837,13 +11859,17 @@ body {
   display: grid;
   flex: 1 1 0;
   min-width: 0;
-  gap: 3px;
+  grid-template-rows: 32px 14px 13px;
+  gap: 2px;
   overflow-wrap: anywhere;
 }
 
-.hive-agent-button .hive-agent__eq {
-  flex: none;
-  margin-left: auto;
+.hive-agent-button__activity {
+  display: grid;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 11px;
+  place-items: center;
 }
 
 .hive-agent-button__label .hive-agent-path {
@@ -11861,6 +11887,7 @@ body {
 .hive-agent-button__label strong {
   font: inherit;
   font-size: 13px;
+  line-height: 16px;
   font-weight: 650;
   white-space: normal;
   display: -webkit-box;
@@ -11872,6 +11899,7 @@ body {
 .hive-agent-button__label small {
   color: var(--fg-muted);
   font-size: 11px;
+  line-height: 13px;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -12177,8 +12205,10 @@ body {
 }
 
 .hive-provider-bar {
+  --hive-provider-inline-inset: 10px;
   position: relative;
   grid-area: provider;
+  padding-inline: var(--hive-provider-inline-inset);
   margin-top: 10px;
   font-size: 12px;
 }
@@ -12189,11 +12219,14 @@ body {
 }
 
 .hive-provider-bar__details {
-  margin-inline-start: auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-start: 0;
 }
 
 .hive-provider-bar__details > summary {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 9px;
   padding: 3px 0;
@@ -12202,10 +12235,16 @@ body {
   list-style: none;
 }
 
+.hive-provider-bar__details > summary > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .hive-provider-bar__details > summary::-webkit-details-marker { display: none; }
 
 .hive-provider-bar__details > summary::after {
   content: '';
+  flex-shrink: 0;
   width: 6px;
   height: 6px;
   border-right: 1.5px solid currentColor;
@@ -12247,8 +12286,10 @@ body {
   position: absolute;
   z-index: 8;
   bottom: calc(100% + 6px);
-  left: 0;
-  width: min(460px, 100%);
+  /* Model and limit disclosure form a left-aligned group; on narrow windows
+     the flyout stays at the same left edge and fits inside the provider bar. */
+  inset-inline-start: var(--hive-provider-inline-inset);
+  width: min(460px, calc(100% - var(--hive-provider-inline-inset) - var(--hive-provider-inline-inset)));
   min-height: 0;
   max-height: 55vh;
   overflow-y: auto;
@@ -12269,6 +12310,7 @@ body {
 
   /* Keep the map central in a narrow desktop window; every agent remains selectable. */
   .hive-stage--dashboard .hive-hud-agents {
+    --hive-agent-card-height: 48px;
     min-height: max-content;
     padding: 6px 8px 5px;
     gap: 5px;
@@ -12285,7 +12327,6 @@ body {
   }
 
   .hive-stage--dashboard .hive-agent-button {
-    min-height: 48px;
     gap: 6px;
     padding: 5px 7px;
   }
@@ -12298,10 +12339,18 @@ body {
     border-radius: 7px;
   }
 
-  .hive-stage--dashboard .hive-agent-button__label { gap: 1px; }
-  .hive-stage--dashboard .hive-agent-button__label strong { font-size: 12px; line-height: 14px; }
+  .hive-stage--dashboard .hive-agent-button__label { grid-template-rows: 14px 13px; gap: 1px; }
+  .hive-stage--dashboard .hive-agent-button__label strong {
+    display: block;
+    font-size: 12px;
+    line-height: 14px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
   .hive-stage--dashboard .hive-agent-button__label small { font-size: 10px; line-height: 13px; }
-  .hive-stage--dashboard .hive-agent-button__label:has(.hive-agent-dispatch) small:not(.hive-agent-dispatch) { display: none; }
+  /* The compact card always has two lines. Details remain reachable via the
+     button's full label/tooltip instead of reserving a third line. */
+  .hive-stage--dashboard .hive-agent-button__detail { display: none; }
 
   .hive-work-panel {
     margin-top: 10px;
@@ -12316,7 +12365,6 @@ body {
     justify-content: flex-start;
   }
 
-  .hive-provider-bar__details { margin-inline-start: 0; }
 }
 
 @media (max-height: 600px) {

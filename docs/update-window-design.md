@@ -111,3 +111,15 @@ web installer остаётся запасным способом восстан�
 CI updater 174 остановился на Clippy needless_borrow (не на проверке
 восстановления). Updater 175/installer 81 исправляют предупреждение без
 изменения поведения; повторная проверка ожидается.
+
+
+Updater 175 и web installer 81 опубликованы с точного коммита
+`5f3b871dbd430dd8f0a27bfa6fe392c7145fc8df`. CI updater 51833317439,
+совместимость 51834142020, installer 51834302736 и router 51833210100
+завершились успешно. Манифест compatibility 1251 скачан и проверен:
+SHA-256 `6314c1bab1e2a2d6e0d924d621174ef3055d9ea9d02ba8e21933a95922f776fb`,
+update_first=true, minimum 175, updater.zip 168427709 байт с SHA-256
+`1099660d7bcbff1aac37829961735e8eb4c34710b31ce0cd1dd42b9a464e0c9c`.
+Latest installer 81 содержит EvoHime-Setup.exe (119043898 байт,
+SHA-256 по GitHub `2dcc4987a66b7156bf38ccae9cbed083f41fc518d0deaf5b6616c65ed9281e67`).
+Живой переход установленного updater 173 → 175 пока не проводился.

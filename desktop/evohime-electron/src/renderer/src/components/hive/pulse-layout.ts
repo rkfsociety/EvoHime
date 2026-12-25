@@ -40,7 +40,14 @@ export const ROLE_COLORS: Record<string, string> = {
   executor: '#38bdf8',
   analyst: '#a78bfa',
   strategist: '#fbbf24',
-  decision_coordinator: '#f472b6'
+  researcher: '#42cdb4',
+  decision_coordinator: '#f472b6',
+  // Live Hive roles are not the legacy visualization's role aliases.
+  architect: '#a3e635',
+  implementer: '#2dd4bf',
+  reviewer: '#c084fc',
+  tester: '#fb923c',
+  releaser: '#60a5fa'
 }
 
 export const PULSE_KIND_COLORS: Record<string, string> = {
@@ -87,6 +94,13 @@ export interface PulseClusterNode {
   readonly modulePattern?: 'honeycomb' | 'orbital'
 }
 
+/** Stable decorative station orbit derived from one actual role. */
+export interface PulseAgentOrbit {
+  readonly role: string
+  /** Radius in normalized ellipse coordinates, not screen pixels. */
+  readonly radius: number
+}
+
 export interface PulseCityLayout {
   readonly city: HoneycombCity
   readonly centerX: number
@@ -96,6 +110,8 @@ export interface PulseCityLayout {
   readonly cityBlocks?: boolean
   /** Ellipse projection preserves non-overlap when the module ring turns. */
   readonly orbitStretch?: { readonly x: number; readonly y: number }
+  /** Present only in the cosmic layout; no rings for absent roles. */
+  readonly agentOrbits?: readonly PulseAgentOrbit[]
   readonly agents: readonly PulseAgentNode[]
   readonly clusters: readonly PulseClusterNode[]
 }
@@ -356,6 +372,67 @@ function fileDispatchesOf(world: HoneycombWorldState): readonly HoneycombPulseDi
  * у них активные файловые поездки; кластеры — в промежутках посередине
  * дуги своей группы. Гарантирует непересечение линий (см. шапку файла).
  */
+const AGENT_ROLE_ORDER = ['decision_coordinator', 'strategist', 'analyst', 'researcher', 'executor'] as const
+const COSMIC_AGENT_HOME_RADIUS = 138
+const COSMIC_STATION_CLEARANCE = 72
+
+/** Canonical actual role; unknown roles remain distinct rather than becoming executors. */
+export function agentOrbitRole(role: string): string {
+  return role.trim().toLowerCase() || 'unknown'
+}
+
+function roleOrder(a: string, b: string): number {
+  const rank = (role: string): number => {
+    const index = (AGENT_ROLE_ORDER as readonly string[]).indexOf(role)
+    return index < 0 ? AGENT_ROLE_ORDER.length : index
+  }
+  return rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0)
+}
+
+/** Fixed angular phase by role; adding another role does not change it. */
+function roleStartAngle(role: string): number {
+  let hash = 2166136261
+  for (let i = 0; i < role.length; i++) hash = Math.imul(hash ^ role.charCodeAt(i), 16777619) >>> 0
+  return -Math.PI / 2 + (hash / 4294967296) * Math.PI * 2
+}
+
+/** Compact concentric stations. Distances are guaranteed in normalized
+ * coordinates; ellipse stretching only increases them. The visible agents
+ * determine how many rings actually exist, not the total number of roles.
+ */
+export function buildCosmicAgentOrbits(
+  agents: readonly PulseAgentNode[], stretchX: number, stretchY: number
+): { readonly homes: readonly PulseAgentNode[]; readonly orbits: readonly PulseAgentOrbit[]; readonly outerRadius: number } {
+  const byRole = new Map<string, PulseAgentNode[]>()
+  for (const agent of agents) {
+    const role = agentOrbitRole(agent.role)
+    const group = byRole.get(role) ?? []
+    group.push(agent)
+    byRole.set(role, group)
+  }
+  const orbits: PulseAgentOrbit[] = []
+  const byId = new Map<string, PulseAgentNode>()
+  let outerRadius = COSMIC_AGENT_HOME_RADIUS - COSMIC_STATION_CLEARANCE
+  for (const role of [...byRole.keys()].sort(roleOrder)) {
+    const group = byRole.get(role)!.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    // Chord length between adjacent stations is at least the station obstacle
+    // diameters plus a docking gap. Separate rings have the same radial gap.
+    const chordRadius = group.length > 1 ? COSMIC_STATION_CLEARANCE / (2 * Math.sin(Math.PI / group.length)) : 0
+    const radius = Math.max(COSMIC_AGENT_HOME_RADIUS, outerRadius + COSMIC_STATION_CLEARANCE, chordRadius)
+    orbits.push({ role, radius })
+    const start = roleStartAngle(role), step = Math.PI * 2 / group.length
+    group.forEach((agent, index) => {
+      const slot = start + step * index
+      const x = Math.cos(slot) * radius * stretchX
+      const y = Math.sin(slot) * radius * stretchY
+      byId.set(agent.id, { ...agent, x, y, angle: Math.atan2(y, x) })
+    })
+    outerRadius = radius
+  }
+  return { homes: agents.map(agent => byId.get(agent.id)!), orbits,
+    outerRadius: Math.max(COSMIC_AGENT_HOME_RADIUS, outerRadius) }
+}
+
 export function buildPrimaryPulseLayout(
   city: HoneycombCity,
   world: HoneycombWorldState,
@@ -452,7 +529,7 @@ export function buildPrimaryPulseLayout(
     // not by a file count that can create a huge empty rectangle.
     const stableAgents = [...agents].sort((a, b) =>
       (naturalOrder.get(a.id) ?? 0) - (naturalOrder.get(b.id) ?? 0))
-    const homeRadius = cosmicOrbits ? Math.max(155, stableAgents.length * 15) : Math.max(120, stableAgents.length * 11)
+    const homeRadius = Math.max(120, stableAgents.length * 11)
     // Stretch only the long dimension; distances never shrink and modules
     // retain their actual honeycomb cell spacing. No dispatch can change the aspect.
     const aspect = Number.isFinite(viewportAspect) ? Math.max(0.45, Math.min(2.4, viewportAspect)) : 1
@@ -460,7 +537,8 @@ export function buildPrimaryPulseLayout(
     const stretchY = Math.max(1, (1 / aspect) ** 0.82)
     const homeStep = 2 * Math.PI / Math.max(1, stableAgents.length)
     const homeStart = stableAgents.length === 2 ? 0 : -Math.PI / 2
-    const homes = stableAgents.map((agent, index) => {
+    const cosmicHomes = cosmicOrbits ? buildCosmicAgentOrbits(stableAgents, stretchX, stretchY) : null
+    const homes = cosmicHomes?.homes ?? stableAgents.map((agent, index) => {
       const slot = homeStart + index * homeStep
       const x = Math.cos(slot) * homeRadius * stretchX
       const y = Math.sin(slot) * homeRadius * stretchY
@@ -476,7 +554,7 @@ export function buildPrimaryPulseLayout(
       return Math.SQRT2 * halfGrid
     }
     const cityClusters: PulseClusterNode[] = []
-    let previousOuter = homeRadius + 36
+    let previousOuter = (cosmicHomes?.outerRadius ?? homeRadius) + 36
     let offset = 0
     let layer = 0
     while (offset < sortedGroups.length) {
@@ -508,7 +586,7 @@ export function buildPrimaryPulseLayout(
       offset += chunk.length
       layer += 1
     }
-    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, agents: homes, clusters: cityClusters }
+    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, ...(cosmicHomes ? { agentOrbits: cosmicHomes.orbits } : {}), agents: homes, clusters: cityClusters }
   }
 
   const pulseNodeById = new Map(agents.map((node) => [node.id, node] as const))
@@ -682,6 +760,29 @@ function shiftCityLayout(
       y: cluster.y + offsetY
     }))
   }
+}
+
+/** Ease a station along its ellipse instead of taking a chord through the
+ * inner rings when a role gains/loses members. Rendering and docking use
+ * this same position; the existing flight collision guard stays authoritative.
+ */
+export function easeCosmicAgentPosition(
+  current: { x: number; y: number }, target: { x: number; y: number },
+  centerX: number, centerY: number, stretchX: number, stretchY: number, factor: number
+): { x: number; y: number } {
+  if (factor >= 1) return { x: target.x, y: target.y }
+  const t = Math.max(0, Math.min(1, factor))
+  const cx = (current.x - centerX) / stretchX, cy = (current.y - centerY) / stretchY
+  const tx = (target.x - centerX) / stretchX, ty = (target.y - centerY) / stretchY
+  const currentRadius = Math.hypot(cx, cy), targetRadius = Math.hypot(tx, ty)
+  if (currentRadius < 1e-6 || targetRadius < 1e-6) {
+    return { x: current.x + (target.x - current.x) * t, y: current.y + (target.y - current.y) * t }
+  }
+  const currentAngle = Math.atan2(cy, cx), targetAngle = Math.atan2(ty, tx)
+  const delta = ((targetAngle - currentAngle + 3 * Math.PI) % (2 * Math.PI)) - Math.PI
+  const angle = currentAngle + delta * t
+  const radius = currentRadius + (targetRadius - currentRadius) * t
+  return { x: centerX + radius * Math.cos(angle) * stretchX, y: centerY + radius * Math.sin(angle) * stretchY }
 }
 
 /**

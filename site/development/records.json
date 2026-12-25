@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-hive-role-orbits-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Орбиты по ролям и устойчивый интерфейс",
+        "en": "Role orbits and stable interface"
+      },
+      "summary": {
+        "ru": "UI 525: кольца по ролям, контекстные имена, параллакс, фиксированная высота карточек и лимиты рядом с моделью. Стенд с 16 агентами и настройки проверены; CI ожидается.",
+        "en": "UI 525: role rings, contextual names, parallax, fixed card height and limits next to model. Reviewed 16-agent studio and settings; CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "windows-updater-interrupted-handoff-2026-12-25",
       "kind": "decision",
       "status": "partial",

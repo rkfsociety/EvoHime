@@ -572,9 +572,25 @@ describe('hive dashboard', () => {
     expect(names()).toEqual(['Исследователь зависимостей · 3', 'Исследователь отчётов · 4', 'Исследователь карты · 5'])
     expect(list.getByText('Исследователь зависимостей · 3').closest('li')?.querySelector('.hive-agent__eq')).toBeTruthy()
     expect(list.getByText('Исследователь карты · 5').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
+    // Idle/finished agents retain the same name, status, detail and activity
+    // slots as active agents; only text/animation changes between snapshots.
+    const slots = () => list.getAllByRole('listitem').map(row => ({
+      labelRows: row.querySelector('.hive-agent-button__label')?.children.length,
+      status: Boolean(row.querySelector('.hive-agent-button__primary')),
+      detail: Boolean(row.querySelector('.hive-agent-button__detail')),
+      activity: Boolean(row.querySelector('.hive-agent-button__activity'))
+    }))
+    const stableSlots = { labelRows: 3, status: true, detail: true, activity: true }
+    expect(slots()).toEqual([stableSlots, stableSlots, stableSlots])
 
-    rerender(dashboard([third, second]))
+    rerender(dashboard([third, { ...second, current_action: 'completed' }]))
     await waitFor(() => expect(names()).toEqual(['Исследователь карты · 5', 'Исследователь отчётов · 4']))
+    expect(slots()).toEqual([stableSlots, stableSlots])
+    expect(list.getByText('Исследователь отчётов · 4').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
+
+    rerender(dashboard([]))
+    await waitFor(() => expect(list.getByText('Активных агентов нет.')).toBeTruthy())
+    expect(list.queryByRole('listitem')).toBeNull()
   })
 
   it('shows only unanswered requests when Hive history lacks decision events', async () => {
@@ -948,9 +964,10 @@ describe('hive dashboard', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
     const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
 
-    expect(screen.getByTestId('hive-self-tools-status').textContent).toBe('Self-Tools: включено')
+    expect(screen.getByTestId('hive-self-tools-status').textContent).toBe('Инструменты развития: включены')
     expect(screen.getByTestId('hive-global-autonomy-status').textContent).toBe('Автономность Королевы: выключена')
-    expect(within(dialog).getByRole('checkbox', { name: 'Автономный Pulse — C:/github/TrayCharge' })).toHaveProperty('checked', true)
+    expect(within(dialog).getByRole('checkbox', { name: 'Автономные циклы — C:/github/TrayCharge' })).toHaveProperty('checked', true)
+    await userEvent.click(within(dialog).getByText('Как работают разрешения'))
     expect(within(dialog).getByText(/глобальная «Автономность Королевы»/)).toBeTruthy()
   })
 
@@ -2135,6 +2152,44 @@ describe('hive dashboard', () => {
         }
       })
     })
+  })
+
+  it('groups project permissions and keeps keyboard tabs and focus accessible', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({ watched_repositories: ['D:/repo-one'] }))]}
+      />
+    )
+    const trigger = await screen.findByRole('button', { name: 'Настройки улья' })
+    await userEvent.click(trigger)
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    const projectsTab = within(dialog).getByRole('tab', { name: 'Проекты' })
+    const providersTab = within(dialog).getByRole('tab', { name: 'Провайдеры' })
+    const limitsTab = within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' })
+    expect(within(dialog).getByRole('heading', { name: 'repo-one' })).toBeTruthy()
+    expect(within(dialog).getByRole('group', { name: 'Рабочая папка' })).toBeTruthy()
+    expect(within(dialog).getByRole('group', { name: 'Версии и публикация' })).toBeTruthy()
+    expect(within(dialog).getByRole('group', { name: 'Самостоятельная работа' })).toBeTruthy()
+    expect(within(dialog).getByRole('checkbox', { name: 'Инструменты развития — D:/repo-one' })).toHaveProperty('checked', false)
+    expect(within(dialog).getByRole('checkbox', { name: 'Автономные циклы — D:/repo-one' })).toHaveProperty('checked', false)
+    expect(projectsTab.getAttribute('tabindex')).toBe('0')
+    expect(providersTab.getAttribute('tabindex')).toBe('-1')
+    projectsTab.focus()
+    await userEvent.keyboard('{ArrowRight}')
+    expect(document.activeElement).toBe(providersTab)
+    expect(providersTab.getAttribute('aria-selected')).toBe('true')
+    expect(within(dialog).getByRole('tabpanel', { name: 'Провайдеры' })).toBeTruthy()
+    expect(within(dialog).getByRole('heading', { name: 'Основной маршрут' })).toBeTruthy()
+    expect(within(dialog).getByRole('heading', { name: 'Резервный маршрут' })).toBeTruthy()
+    await userEvent.keyboard('{End}')
+    expect(document.activeElement).toBe(limitsTab)
+    expect(limitsTab.getAttribute('aria-selected')).toBe('true')
+    await userEvent.keyboard('{Home}')
+    expect(document.activeElement).toBe(projectsTab)
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Настройки улья' })).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
   })
 
   it('ui_can_set_per_project_autonomy_permissions', async () => {

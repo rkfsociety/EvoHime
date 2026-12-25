@@ -1,0 +1,530 @@
+/* Windows Hive settings: intentionally scoped to the existing modal. */
+.settings-modal.hive-settings-overlay .hive-settings-redesign {
+  width: min(1000px, 100%);
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 20px;
+  border-color: color-mix(in srgb, var(--accent) 15%, var(--border-strong));
+  background: var(--bg-raised);
+  box-shadow: 0 30px 90px rgb(0 0 0 / 44%);
+}
+
+.hive-settings-redesign .hive-settings-header {
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 16px;
+  padding: clamp(14px, 2vw, 22px) clamp(16px, 2.5vw, 28px);
+  border-bottom: 0;
+  background: var(--bg-raised);
+}
+
+.hive-settings-redesign .hive-settings-header__identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.hive-settings-redesign .hive-settings-header__icon,
+.hive-settings-redesign .hive-project-card__icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: 13px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.hive-settings-redesign .hive-settings-header h2 {
+  margin: 0;
+  font-size: clamp(19px, 2vw, 23px);
+  font-weight: 650;
+  letter-spacing: -.035em;
+}
+
+.hive-settings-redesign .hive-settings-header p {
+  margin: 4px 0 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.hive-settings-redesign .settings-modal__close {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+}
+
+.hive-settings-redesign .hive-settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: 0 0 auto;
+  gap: 4px;
+  margin: 0 clamp(16px, 2.5vw, 28px);
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-sunken);
+}
+
+.hive-settings-redesign .hive-settings-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--fg-muted);
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  white-space: normal;
+}
+
+.hive-settings-redesign .hive-settings-tab > svg {
+  flex: 0 0 auto;
+}
+
+.hive-settings-redesign .hive-settings-tab--active {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-raised));
+  color: var(--fg);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 12%);
+}
+
+.hive-settings-redesign .hive-settings-tab--active > svg {
+  color: var(--accent);
+}
+
+.hive-settings-redesign .hive-settings-statusline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 20px;
+  flex: 0 0 auto;
+  padding: 9px clamp(16px, 2.5vw, 28px);
+  border-bottom: 1px solid var(--border);
+}
+
+.hive-settings-redesign .hive-settings-statusline__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.hive-settings-redesign .hive-settings-statusline__dot {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-faint);
+}
+
+.hive-settings-redesign .hive-settings-statusline__item[data-active='true'] .hive-settings-statusline__dot {
+  background: var(--success, #4ade80);
+}
+
+.hive-settings-redesign .hive-settings-modal__body {
+  min-height: 0;
+  gap: 14px;
+  padding: 18px clamp(16px, 2.5vw, 28px) 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.hive-settings-redesign .hive-settings-section {
+  gap: 13px;
+  min-width: 0;
+  padding: 18px;
+  border-radius: 14px;
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--bg-sunken) 45%, var(--bg-raised));
+}
+
+.hive-settings-redesign .hive-settings-section h3 {
+  margin: 0;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+
+.hive-settings-redesign .hive-settings-section__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid var(--border);
+}
+
+.hive-settings-redesign .hive-settings-section__title > svg {
+  color: var(--accent);
+}
+
+.hive-settings-redesign .hive-settings-projects {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.hive-settings-redesign .hive-settings-projects__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.hive-settings-redesign .hive-settings-projects__intro {
+  min-width: 0;
+}
+
+.hive-settings-redesign .hive-settings-projects__header h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.hive-settings-redesign .hive-settings-projects__count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 23px;
+  height: 23px;
+  padding: 0 6px;
+  border-radius: 7px;
+  background: var(--bg-sunken);
+  color: var(--fg-muted);
+  font: 600 12px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hive-settings-redesign .hive-settings-projects__add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.hive-settings-redesign .hive-watched-repos {
+  gap: 14px;
+  max-height: none;
+  overflow: visible;
+  scrollbar-width: auto;
+}
+
+.hive-settings-redesign .hive-watched-repos__item {
+  display: grid;
+  gap: 16px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--bg-sunken);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 8%);
+}
+
+.hive-settings-redesign .hive-project-card__header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.hive-settings-redesign .hive-project-card__identity {
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.hive-settings-redesign .hive-project-card__identity h4 {
+  margin: 0 0 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.hive-settings-redesign .hive-watched-repos__path {
+  display: block;
+  color: var(--fg-muted);
+  font: 11.5px/1.35 var(--mono);
+}
+
+.hive-settings-redesign .hive-watched-repos__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+.hive-settings-redesign .hive-watched-repos__remove:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #ef4444) 45%, var(--border));
+  color: var(--danger, #ef4444);
+}
+
+.hive-settings-redesign .hive-project-permissions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+.hive-settings-redesign .hive-project-permission-group {
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.hive-settings-redesign .hive-project-permission-group legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0 5px;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.hive-settings-redesign .hive-project-permission-group legend > svg {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.hive-settings-redesign .hive-project-permission {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--fg-muted);
+  background: transparent;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.hive-settings-redesign .hive-project-permission[data-enabled='true'] {
+  color: var(--fg);
+}
+
+.hive-settings-redesign .hive-project-permission:hover,
+.hive-settings-redesign .hive-project-permission:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--border));
+  background: var(--bg-hover);
+}
+
+.hive-settings-redesign .hive-project-permission input[type='checkbox'] {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.hive-settings-redesign .hive-project-permission:has(input:disabled) {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.hive-settings-redesign .hive-project-card__publication {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.hive-settings-redesign .hive-project-push-policy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(170px, 1fr);
+  gap: 8px 14px;
+  align-items: center;
+  min-width: 0;
+}
+
+.hive-settings-redesign .hive-project-push-policy > span {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.hive-settings-redesign .hive-project-push-policy select {
+  min-height: 38px;
+  border-radius: 9px;
+}
+
+.hive-settings-redesign .hive-project-card__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 10px;
+  border-left: 2px solid var(--warning, #f59e0b);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warning, #f59e0b) 8%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.hive-settings-redesign .hive-project-card__notice > svg {
+  flex: 0 0 auto;
+  color: var(--warning, #f59e0b);
+}
+
+.hive-settings-redesign .hive-settings-disclosure {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.hive-settings-redesign .hive-settings-disclosure--compact {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+}
+
+.hive-settings-redesign .hive-settings-disclosure summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+.hive-settings-redesign .hive-settings-disclosure p {
+  margin: 6px 0 0;
+  color: var(--fg-muted);
+}
+
+.hive-settings-redesign .hive-settings-projects__empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 32px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
+  color: var(--fg-muted);
+  text-align: center;
+}
+
+.hive-settings-redesign .hive-settings-projects__empty > svg {
+  color: var(--accent);
+}
+
+.hive-settings-redesign .hive-settings-projects__empty p,
+.hive-settings-redesign .hive-settings-projects__empty small {
+  margin: 0;
+}
+
+.hive-settings-redesign .hive-settings-modal__row input,
+.hive-settings-redesign .hive-settings-modal__row button,
+.hive-settings-redesign select {
+  min-height: 38px;
+  border-radius: 9px;
+}
+
+.hive-settings-redesign .hive-settings-hint {
+  color: var(--fg-muted);
+  line-height: 1.45;
+}
+
+.hive-settings-redesign .hive-settings-hint--success {
+  color: var(--success, #4ade80);
+}
+
+@media (max-width: 740px) {
+  .hive-settings-redesign .hive-project-permissions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hive-settings-redesign .hive-project-permission-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px 6px;
+  }
+
+  .hive-settings-redesign .hive-project-push-policy {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hive-settings-redesign .hive-settings-modal__row {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 500px) {
+  .hive-settings-redesign .hive-settings-header__icon,
+  .hive-settings-redesign .hive-project-card__icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+
+  .hive-settings-redesign .hive-settings-tab {
+    flex-direction: column;
+    gap: 4px;
+    min-height: 48px;
+    padding: 6px 4px;
+    font-size: 11px;
+  }
+
+  .hive-settings-redesign .hive-settings-section,
+  .hive-settings-redesign .hive-watched-repos__item {
+    padding: 12px;
+  }
+
+  .hive-settings-redesign .hive-settings-projects {
+    padding: 0;
+  }
+
+  .hive-settings-redesign .hive-project-permission-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hive-settings-redesign .hive-watched-repos__remove {
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hive-settings-redesign .hive-settings-tab {
+    transition: none;
+  }
+}

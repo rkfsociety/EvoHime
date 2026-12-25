@@ -79,6 +79,85 @@ export function paintNebula(ctx: CanvasRenderingContext2D, width: number, height
   ctx.restore()
 }
 
+/** Overscan in CSS pixels. Every decorative layer stays inside this margin. */
+export const COSMIC_OVERSCAN = 96
+
+type CosmicLayer = 'nebula' | 'far' | 'near'
+type CosmicAxis = 'x' | 'y'
+
+/** One bounded texture per layer; no allocation or noise generation per frame. */
+export function cosmicTextureSize(width: number, height: number, dpr: number, pixelBudget: number): {
+  width: number; height: number
+} {
+  const w = Number.isFinite(width) ? Math.max(1, width) : 1
+  const h = Number.isFinite(height) ? Math.max(1, height) : 1
+  const density = Number.isFinite(dpr) ? Math.max(0.1, dpr) : 1
+  const budget = Number.isFinite(pixelBudget) ? Math.max(1, pixelBudget) : 1
+  const scale = Math.min(density, Math.sqrt(budget / (w * h)), 4096 / w, 4096 / h)
+  let pixelWidth = Math.max(1, Math.floor(w * scale))
+  let pixelHeight = Math.max(1, Math.floor(h * scale))
+  if (pixelWidth * pixelHeight > budget) {
+    if (pixelWidth >= pixelHeight) pixelWidth = Math.max(1, Math.floor(budget / pixelHeight))
+    else pixelHeight = Math.max(1, Math.floor(budget / pixelWidth))
+  }
+  return { width: pixelWidth, height: pixelHeight }
+}
+
+/** Ambient motion is independent of task events and the simulation speed. */
+export function advanceCosmicTime(timeMs: number, dtSec: number, motionEnabled: boolean): number {
+  return motionEnabled && Number.isFinite(dtSec) ? timeMs + Math.max(0, Math.min(0.12, dtSec)) * 1000 : timeMs
+}
+
+/** Gentle differential drift. Positions, not opacity, change over time;
+ * the bounded pan component creates depth when the user moves the camera.
+ * The same time/pan is always the same image, including a frozen scene.
+ */
+export function cosmicLayerShift(layer: CosmicLayer, axis: CosmicAxis, timeMs: number, pan: number): number {
+  const phase = timeMs / 1000
+  const camera = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0
+  const span = layer === 'nebula' ? 18 : layer === 'far' ? 36 : 64
+  const period = layer === 'nebula' ? 180 : layer === 'far' ? 142 : 118
+  const depth = layer === 'nebula' ? 3 : layer === 'far' ? 7 : 12
+  const isX = axis === 'x'
+  const angle = phase * Math.PI * 2 / period * (isX ? 1 : .73)
+  const shift = Math.sin(angle) * span * (isX ? 1 : -.66) - camera * depth
+  return shift === 0 ? 0 : shift
+}
+
+/** Two stable seeded star layers. Their positions move together as a raster,
+ * neither individual stars nor their brightness are tied to agent activity.
+ */
+export function paintCosmicStars(ctx: CanvasRenderingContext2D, width: number, height: number, depth: 'far' | 'near'): void {
+  let seed = depth === 'far' ? 0x695a8f17 : 0x3e81c42d
+  const random = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+  const near = depth === 'near'
+  const density = Math.round(Math.min(1400, width * height / 1180) * (near ? .22 : .78))
+  ctx.save()
+  for (let i = 0; i < density; i += 1) {
+    const x = random() * width, y = random() * height, magnitude = random()
+    const color = i % 11 === 0 ? '#f5cb91' : i % 5 === 0 ? '#a9c5ff' : '#e4e9ff'
+    ctx.globalAlpha = (near ? .19 : .12) + magnitude ** 2 * (near ? .64 : .55)
+    ctx.fillStyle = color
+    const size = near ? (magnitude > .96 ? 1.65 : magnitude > .72 ? 1.1 : .75)
+      : (magnitude > .91 ? 1.15 : .65)
+    ctx.fillRect(x, y, size, size)
+    if (near && magnitude > .986) {
+      const sparkle = ctx.createRadialGradient(x, y, 0, x, y, 5)
+      sparkle.addColorStop(0, color + 'b0')
+      sparkle.addColorStop(1, 'transparent')
+      ctx.fillStyle = sparkle
+      ctx.fillRect(x - 5, y - 5, 10, 10)
+      ctx.fillStyle = color
+      ctx.fillRect(x - 2, y + .3, 5, .5)
+      ctx.fillRect(x + .3, y - 2, .5, 5)
+    }
+  }
+  ctx.restore()
+}
+
 /** Проекция процедурного материала на сферу, а не набор однотонных кругов. */
 export function paintPlanetTerrain(ctx: CanvasRenderingContext2D, radius: number, hue: number, seed: number, terrain: number): void {
   const size = 224

@@ -1,5 +1,5 @@
 import { UiIcon } from '../../UiIcon'
-import { paintAgentStation, paintNebula, paintPlanetTerrain, paintStellarSurface } from './cosmic-art'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetTerrain, paintStellarSurface } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -10,6 +10,8 @@ import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@sha
 import { anchorOrbitLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
 import {
   buildPulseLayout,
+  agentOrbitRole,
+  easeCosmicAgentPosition,
   clusterModuleOffset,
   cosmicPlanetRadius,
   fileSatelliteOffset,
@@ -442,7 +444,8 @@ function resolvePulseAccent(color: string, context: CanvasRenderingContext2D): s
 }
 
 function agentColor(role: string): string {
-  return ROLE_COLORS[role] ?? '#94a3b8'
+  const key = agentOrbitRole(role)
+  return Object.prototype.hasOwnProperty.call(ROLE_COLORS, key) ? ROLE_COLORS[key]! : '#94a3b8'
 }
 
 /** Static dependencies are topology, not traffic. Show only the inspected
@@ -769,7 +772,7 @@ function drawDistrictPlatform(
   ctx.restore()
 }
 
-/** Stable, display-only star field; cached by viewport and theme, no per-frame noise. */
+/** Stable opaque nebula texture; star layers are cached separately for depth. */
 function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number, palette: PulsePalette): void {
   const dark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
   const bg = ctx.createRadialGradient(width * .48, height * .44, 0, width * .50, height * .50, Math.max(width, height) * .78)
@@ -801,27 +804,6 @@ function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, heigh
     ctx.fillRect(x - extent, y - extent, extent * 2, extent * 2)
   }
   paintNebula(ctx, width, height)
-  const density = Math.min(1400, Math.round(width * height / 1180))
-  for (let i = 0; i < density; i += 1) {
-    const x = random() * width
-    const y = random() * height
-    const magnitude = random()
-    const color = i % 11 === 0 ? '#f5cb91' : i % 5 === 0 ? '#a9c5ff' : '#e4e9ff'
-    ctx.globalAlpha = .12 + magnitude ** 2 * .64
-    ctx.fillStyle = color
-    const size = magnitude > .98 ? 1.65 : magnitude > .75 ? 1 : .65
-    ctx.fillRect(x, y, size, size)
-    if (magnitude > .986) {
-      const sparkle = ctx.createRadialGradient(x, y, 0, x, y, 5)
-      sparkle.addColorStop(0, color + 'b0')
-      sparkle.addColorStop(1, 'transparent')
-      ctx.fillStyle = sparkle
-      ctx.fillRect(x - 5, y - 5, 10, 10)
-      ctx.fillStyle = color
-      ctx.fillRect(x - 2, y + .3, 5, .5)
-      ctx.fillRect(x + .3, y - 2, .5, 5)
-    }
-  }
   ctx.restore()
 }
 /** Small module glyphs describe the existing module kind, not its activity. */
@@ -956,6 +938,11 @@ function drawPulseDot(
 }
 
 /** Compact agent names keep the map legible; focus always reveals the full name. */
+/** Map names are contextual, not a persistent label wall. */
+export function agentNameVisible(hovered: boolean, selected: boolean): boolean {
+  return hovered || selected
+}
+
 export function overviewAgentLabel(name: string, compact: boolean, focused: boolean): string {
   if (!compact || focused) return name
   const numbered = name.match(/^(.*?)\s*[\u00b7#]\s*(\d+)$/u)
@@ -997,14 +984,15 @@ function drawOverviewLabels(
     occupiedLabels.push({ x: x - textWidth / 2, y: baseline - size, width: textWidth, height: size + 3 })
   }
 
-  const agents = cities.flatMap((city) => city.agents.map((agent) => {
+  const agents = cities.flatMap((city) => city.agents.flatMap((agent) => {
     const isSelected = selected?.kind === 'agent' && selected.id === agent.id
     const isHovered = hovered?.kind === 'agent' && hovered.id === agent.id
+    if (!agentNameVisible(isHovered, isSelected)) return []
     // Stable label clearance is independent of pulse animation and busy state.
     const radius = Math.max(12, 21 * camera.zoom)
-    return { agent, ...point(agent.x, agent.y), radius,
+    return [{ agent, ...point(agent.x, agent.y), radius,
       outward: { x: agent.x - city.centerX, y: agent.y - city.centerY },
-      priority: isSelected ? 2 : isHovered ? 1 : 0 }
+      priority: isSelected ? 2 : 1 }]
   })).filter(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height)
   const moduleAnchors: Array<{
     readonly x: number; readonly y: number; readonly radius: number; readonly id: string;
@@ -1040,7 +1028,6 @@ function drawOverviewLabels(
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const measure = (text: string): number => ctx.measureText(text).width
-  const compact = agents.length >= 9 && camera.zoom < 0.78
   const overlaps = (a: LabelBox, b: LabelBox): boolean =>
     a.x < b.x + b.width + 3 && a.x + a.width + 3 > b.x &&
     a.y < b.y + b.height + 3 && a.y + a.height + 3 > b.y
@@ -1053,14 +1040,7 @@ function drawOverviewLabels(
     return alpha
   }
   const labels = agents.sort((a, b) => b.priority - a.priority).flatMap(anchor => {
-    let name = anchor.agent.name
-    if (compact && anchor.priority === 0) {
-      const match = name.match(/^(.*?)\s*[·#]\s*(\d+)$/u)
-      const words = (match?.[1] ?? name).split(/\s+/u)
-      const callsign = words.find(word => /^[A-Za-z0-9_.-]+$/u.test(word)) ?? words[0] ?? name
-      name = (match ? callsign + ' · ' + match[2] : callsign)
-      if (measure(name) > 85) name = overviewAgentLabel(anchor.agent.name, true, false)
-    }
+    const name = anchor.agent.name
     const lines = wrapPulseLabel(name, Math.min(160, maxTextWidth), measure)
     if (lines.length === 0) return []
     const size = { width: Math.max(...lines.map(measure)) + 18, height: lines.length * lineHeight + 5 }
@@ -1431,8 +1411,17 @@ export function HivePulseScene({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
+    // Three bounded rasters, reused for the entire scene lifetime. Only
+    // CSS size, device scale or the background theme can invalidate them.
     const cosmicBackdrop = document.createElement('canvas')
-    let cosmicBackdropKey = ''
+    const farStars = document.createElement('canvas')
+    const nearStars = document.createElement('canvas')
+    const backdropContext = cosmicBackdrop.getContext('2d')
+    const farStarContext = farStars.getContext('2d')
+    const nearStarContext = nearStars.getContext('2d')
+    let backdropWidth = 0, backdropHeight = 0, backdropDpr = 0
+    let backdropBackground = '', backdropEdge = '', cosmicDark = false
+    let ambientTime = 0, ambientPanX = 0, ambientPanY = 0
     const planetSprites = new Map<string, readonly HTMLCanvasElement[]>()
     const stellarSprites = new Map<string, HTMLCanvasElement>()
     const stationSprites = new Map<string, HTMLCanvasElement>()
@@ -1525,8 +1514,15 @@ export function HivePulseScene({
             agentPoses.set(agent.id, { x: agent.x, y: agent.y, scale: 1 })
           } else {
             const lerp = reduceMotion ? 1 : 1 - Math.exp(-dtSec * 3.2)
-            existing.x += (agent.x - existing.x) * lerp
-            existing.y += (agent.y - existing.y) * lerp
+            const stretch = cityLayout.orbitStretch
+            if (cityLayout.agentOrbits && stretch) {
+              const next = easeCosmicAgentPosition(existing, agent, cityLayout.centerX, cityLayout.centerY, stretch.x, stretch.y, lerp)
+              existing.x = next.x
+              existing.y = next.y
+            } else {
+              existing.x += (agent.x - existing.x) * lerp
+              existing.y += (agent.y - existing.y) * lerp
+            }
           }
         }
       }
@@ -1619,21 +1615,65 @@ export function HivePulseScene({
       ctx.scale(dpr, dpr)
 
       const palette = paletteRef.current
-      // The backdrop is rasterized once per size/theme; live traffic is still rendered separately.
-      const backdropKey = `${canvas.width}:${canvas.height}:${palette.background}:${palette.edge}`
-      if (backdropKey !== cosmicBackdropKey) {
-        cosmicBackdrop.width = canvas.width
-        cosmicBackdrop.height = canvas.height
-        const backdropContext = cosmicBackdrop.getContext('2d')
-        if (backdropContext) {
-          backdropContext.scale(dpr, dpr)
-          paintCosmicBackdrop(backdropContext, width, height, palette)
-          cosmicBackdropKey = backdropKey
+      if (width !== backdropWidth || height !== backdropHeight || dpr !== backdropDpr ||
+          palette.background !== backdropBackground || palette.edge !== backdropEdge) {
+        backdropWidth = width; backdropHeight = height; backdropDpr = dpr
+        backdropBackground = palette.background; backdropEdge = palette.edge
+        cosmicDark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
+        const margin = cosmicDark ? COSMIC_OVERSCAN : 0
+        const textureWidth = width + margin * 2, textureHeight = height + margin * 2
+        // At most 3.8M cached pixels total, including on high-DPI displays.
+        const rasterize = (layer: HTMLCanvasElement, material: CanvasRenderingContext2D | null,
+          budget: number, paint: (context: CanvasRenderingContext2D) => void): void => {
+          if (!material) return
+          const size = cosmicTextureSize(textureWidth, textureHeight, dpr, budget)
+          layer.width = size.width
+          layer.height = size.height
+          material.scale(size.width / textureWidth, size.height / textureHeight)
+          paint(material)
+        }
+        rasterize(cosmicBackdrop, backdropContext, 1000000,
+          material => paintCosmicBackdrop(material, textureWidth, textureHeight, palette))
+        if (cosmicDark) {
+          rasterize(farStars, farStarContext, 1400000,
+            material => paintCosmicStars(material, textureWidth, textureHeight, 'far'))
+          rasterize(nearStars, nearStarContext, 1400000,
+            material => paintCosmicStars(material, textureWidth, textureHeight, 'near'))
+        } else {
+          // Light theme keeps its original quiet background and releases star textures.
+          farStars.width = farStars.height = nearStars.width = nearStars.height = 1
         }
       }
+
       ctx.clearRect(0, 0, width, height)
-      if (cosmicBackdropKey === backdropKey) ctx.drawImage(cosmicBackdrop, 0, 0, width, height)
-      else paintCosmicBackdrop(ctx, width, height, palette)
+      // Screen-space decoration only: the camera/world transform, hit tests,
+      // orbital geometry, labels and real dispatch timing below are untouched.
+      ambientTime = advanceCosmicTime(ambientTime, dtSec, animateActivity)
+      if (animateActivity) {
+        const camera = cameraRef.current
+        const ease = 1 - Math.exp(-dtSec * 2)
+        ambientPanX += (Math.tanh(camera.x / 480) - ambientPanX) * ease
+        ambientPanY += (Math.tanh(camera.y / 480) - ambientPanY) * ease
+      }
+      const margin = cosmicDark ? COSMIC_OVERSCAN : 0
+      const textureWidth = width + margin * 2, textureHeight = height + margin * 2
+      if (backdropContext) {
+        ctx.drawImage(cosmicBackdrop,
+          -margin + (cosmicDark ? cosmicLayerShift('nebula', 'x', ambientTime, ambientPanX) : 0),
+          -margin + (cosmicDark ? cosmicLayerShift('nebula', 'y', ambientTime, ambientPanY) : 0),
+          textureWidth, textureHeight)
+      } else {
+        ctx.fillStyle = palette.background
+        ctx.fillRect(0, 0, width, height)
+      }
+      if (cosmicDark && farStarContext) {
+        ctx.drawImage(farStars, -margin + cosmicLayerShift('far', 'x', ambientTime, ambientPanX),
+          -margin + cosmicLayerShift('far', 'y', ambientTime, ambientPanY), textureWidth, textureHeight)
+      }
+      if (cosmicDark && nearStarContext) {
+        ctx.drawImage(nearStars, -margin + cosmicLayerShift('near', 'x', ambientTime, ambientPanX),
+          -margin + cosmicLayerShift('near', 'y', ambientTime, ambientPanY), textureWidth, textureHeight)
+      }
       const cam = cameraRef.current
       if (cameraUserAdjustedRef.current) cameraTarget.current = null
       const target = cameraTarget.current
@@ -1682,15 +1722,19 @@ export function HivePulseScene({
         }
         // Use the stable, non-animated layout as the authoritative radius source.
         const initial = [baseLayout.primary, ...baseLayout.secondary].find(city => city.city.id === cityLayout.city.id) ?? cityLayout
-        for (const [nodes, alpha] of [[initial.agents, '4a'], [initial.clusters, '55']] as const) {
-          for (const radial of orbitRadii(nodes)) {
-            ctx.beginPath()
-            ctx.ellipse(0, 0, radial * sx, radial * sy, 0, 0, Math.PI * 2)
-            ctx.strokeStyle = palette.accent + alpha
-            ctx.lineWidth = 1.1
-            ctx.stroke()
-          }
+        const strokeOrbit = (radial: number, color: string): void => {
+          ctx.beginPath()
+          ctx.ellipse(0, 0, radial * sx, radial * sy, 0, 0, Math.PI * 2)
+          ctx.strokeStyle = color
+          ctx.lineWidth = 1.1
+          ctx.stroke()
         }
+        if (initial.agentOrbits) {
+          for (const orbit of initial.agentOrbits) strokeOrbit(orbit.radius, agentColor(orbit.role) + '66')
+        } else {
+          for (const radial of orbitRadii(initial.agents)) strokeOrbit(radial, palette.accent + '4a')
+        }
+        for (const radial of orbitRadii(initial.clusters)) strokeOrbit(radial, palette.accent + '55')
         ctx.restore()
       }
       for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses, hoveredRef.current, selectedRef.current, palette)
@@ -1859,7 +1903,9 @@ export function HivePulseScene({
           const dispatch = visual.byAgent.get(agent.id)
           const visibleDispatch = dispatch && !journeyState.completed.has(dispatch.id) ? dispatch : undefined
           const state = activityFor(action, agent.busy, visibleDispatch)
-          const color = activityColor(state, agentColor(agent.role))
+          // The station matches its role orbit; activity is a separate halo/status.
+          const roleColor = agentColor(agent.role)
+          const color = activityColor(state, roleColor)
           const opacity = dim * alphaFor(agent.id)
           ctx.globalAlpha = opacity * (state === 'idle' ? 0.45 : state === 'wait' ? 0.72 : 1)
           if (agent.busy && state !== 'wait') {
@@ -1872,7 +1918,7 @@ export function HivePulseScene({
             ctx.fill()
           }
           // Кешированный механический корпус вращается отдельно от читаемого индикатора.
-          const materialKey = `${agent.role}:${color}`
+          const materialKey = `${agent.role}:${roleColor}`
           let station = stationSprites.get(materialKey)
           if (!station) {
             if (stationSprites.size >= 48) stationSprites.clear()
@@ -1881,7 +1927,7 @@ export function HivePulseScene({
             const material = sprite.getContext('2d')
             if (material) {
               material.translate(96, 96); material.scale(4, 4)
-              paintAgentStation(material, color, agent.role)
+              paintAgentStation(material, roleColor, agent.role)
               stationSprites.set(materialKey, sprite)
               station = sprite
             }
@@ -1889,7 +1935,7 @@ export function HivePulseScene({
           ctx.save(); ctx.translate(agent.x, agent.y)
           ctx.rotate((reduceMotion ? 0 : time / 11000) + agent.angle)
           if (station) ctx.drawImage(station, -24, -24, 48, 48)
-          else paintAgentStation(ctx, color, agent.role)
+          else paintAgentStation(ctx, roleColor, agent.role)
           ctx.restore()
           if (state === 'work' || state === 'idle') {
             ctx.beginPath(); ctx.arc(agent.x, agent.y, 3.2, 0, Math.PI * 2)
@@ -1928,11 +1974,10 @@ export function HivePulseScene({
             ctx.stroke()
             if (animateActivity && state !== 'wait') drawWave(ctx, agent, 21, time % 1600 / 1600, color)
           }
-          const showLabels =
-            cityLayout.agents.length <= 8 ||
-            agent.busy ||
-            (hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id) ||
-            (selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id)
+          const showLabels = agentNameVisible(
+            hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id,
+            selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id
+          )
           if (!overview && showLabels) {
             drawAgentLabel(ctx, agent.x, agent.y - Math.max(25 / cam.zoom, 23 + 12 / cam.zoom), agent.name, cam.zoom, color, 'name', palette)
           }
