@@ -43,6 +43,8 @@ public class GithubCiActionsTest {
         assertTrue(block.contains("inspect(false)"));
         assertTrue(block.contains("if(manual){actions.consumeCheck();"));
         assertTrue(block.contains("ciChecksInFlight.contains(actionKey)"));
+        assertTrue(block.contains("GithubAccount.require(MainActivity.this,session)"));
+        assertFalse(block.contains("GithubAccount.require(this,session)"));
         assertTrue(block.contains("if(submitChat(repairPrompt,false,repairPrompt)){"));
         assertTrue(block.contains("actions.consumeDiagnosis();check.setVisibility(View.GONE);diagnose.setVisibility(View.GONE);"));
         assertFalse(block.contains("check.performClick()"));

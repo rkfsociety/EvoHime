@@ -2765,7 +2765,7 @@ public final class MainActivity extends Activity {
             new Thread(()->{
                 String response;
                 try{
-                    GithubAccount account=GithubAccount.require(this,session);
+                    GithubAccount account=GithubAccount.require(MainActivity.this,session);
                     if(new JSONObject(account.scope).getLong("id")!=accountId)throw new IllegalStateException();
                     response=NativeBridge.githubAccountRequestWithTurn(getFilesDir().getAbsolutePath(),"ci_status",account.token,
                         account.scopeFor(repository,branch),new JSONObject().put("sha",sha).toString(),chat,turn);

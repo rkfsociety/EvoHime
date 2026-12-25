@@ -15,8 +15,8 @@
       "outcome": "partial",
       "metrics": {},
       "note": {
-        "ru": "Публичный тестовый проект: 4 файла, commit/push и состав изменений подтверждены независимо. CI упал на двух типах Compose; карточка показала failure. Кнопка разбора создала задачу с точным SHA, Ева запушила исправление без повторного повышения версии. Второй CI запущен вручную, итог ожидается. Трейса, установленной версии и токенов нет.",
-        "en": "Public test project: four files, commit/push and changed contents independently verified. CI failed on two Compose overloads; the card showed failure. The repair action sent an exact-SHA task, Eva pushed a fix without incrementing the unpublished version. Second CI manually triggered, outcome pending. No trace, installed version or token counts."
+        "ru": "Публичный тестовый проект: 4 файла, commit/push и состав изменений подтверждены независимо. CI упал на двух типах Compose; карточка показала failure. Кнопка разбора создала задачу с точным SHA, Ева запушила исправление без повторного повышения версии. Второй CI запущен вручную, прошёл; подписанный релиз подтверждён. Живая приёмка игры и самостоятельный запуск CI не подтверждены. Трейса, установленной версии и токенов нет.",
+        "en": "Public test project: four files, commit/push and changed contents independently verified. CI failed on two Compose overloads; the card showed failure. The repair action sent an exact-SHA task, Eva pushed a fix without incrementing the unpublished version. Second CI manually triggered and passed; signed release verified. Live game acceptance and autonomous CI dispatch not verified. No trace, installed version or token counts."
       }
     },
     {

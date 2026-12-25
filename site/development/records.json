@@ -10,8 +10,8 @@
         "en": "One-shot CI card actions"
       },
       "summary": {
-        "ru": "Android 0.0.213 скрывает нажатые действия старой карточки; автоматическая проверка не зависит от кнопки. Разбор ошибок запускается один раз при принятии задачи. CI и живая приёмка ожидаются.",
-        "en": "Android 0.0.213 hides consumed actions on the old card; automatic checks are independent of the button. Repair starts once when the task is accepted. CI and live acceptance pending."
+        "ru": "Android 0.0.214 скрывает нажатые действия старой карточки; автоматическая проверка не зависит от кнопки. Разбор ошибок запускается один раз при принятии задачи. 213 не собрался, 214 исправляет ошибку Context; CI и живая приёмка ожидаются.",
+        "en": "Android 0.0.214 hides consumed actions on the old card; automatic checks are independent of the button. Repair starts once when the task is accepted. 213 failed to compile; 214 corrects the Context error. CI and live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
     },
