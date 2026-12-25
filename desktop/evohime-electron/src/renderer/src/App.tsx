@@ -11,6 +11,7 @@ import type {
   UserIdentity
 } from '@shared/api'
 import type { UpdateStatus } from '@shared/update'
+import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
 
 import { useShellApi } from './shell-api'
 import { UpdateIndicator } from './UpdateIndicator'
@@ -293,7 +294,8 @@ function AppContent(): React.JSX.Element {
     !everConnected && (COLD_START_PHASES.includes(connection) || connection === 'connected')
       ? 'starting'
       : connection
-  const title = view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
+  const personalChatOpen = view === 'chat' && chatId === PERSONAL_CHAT_ID
+  const title = personalChatOpen ? t(PERSONAL_CHAT_TITLE) : view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
   const showSidePanels = summaryVisible || workbenchVisible || browserVisible
 
   const showBootSplash = !everConnected && !bootBypassed
@@ -394,7 +396,7 @@ function AppContent(): React.JSX.Element {
           <h2 className="topbar__title">{translate(title)}</h2>
           {view === 'hive' ? (
             <span className="topbar__path" title={hiveHeaderProject?.path}>{hiveHeaderProject?.name ?? t('Проект не выбран')}</span>
-          ) : (
+          ) : personalChatOpen ? null : (
             <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
           )}
           <span className="topbar__spacer" />

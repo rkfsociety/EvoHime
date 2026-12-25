@@ -7,6 +7,24 @@
       "version": "0.0.0528",
       "model": null,
       "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "source": "docs/architecture/personal-conversation-handoff.md",
+      "id": "windows-personal-chat-528-live-2026-12-25",
+      "outcome": "partial",
+      "metrics": {},
+      "note": {
+        "ru": "В установленной оболочке личный чат выбирался, но пустой экран сохранял обычное приветствие, заголовок и подсказку. Запрос к модели не отправлялся; повторная проверка UI 530 ожидается.",
+        "en": "In the installed shell, the personal chat was selected but the empty screen retained the ordinary greeting, title and prompt hint. No model request was sent; UI 530 retest pending."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0528",
+      "model": null,
+      "provider": null,
       "component": "hive",
       "phase": "after",
       "series": null,

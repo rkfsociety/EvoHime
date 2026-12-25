@@ -9,6 +9,7 @@ import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
 import { ThinkingEffortPicker } from './ThinkingEffortPicker'
 import { HomeScreen, HomeSuggestions } from './HomeScreen'
+import { PERSONAL_CHAT_ID } from '@shared/personal-chat'
 import { ActivityLine } from './ActivityLine'
 import { AgentExecutionDetails } from './AgentExecutionDetails'
 import { buildTranscript } from './transcript'
@@ -1270,6 +1271,7 @@ export function TaskTimeline({
     [api, approval, onApprovalResolved]
   )
 
+  const personalChat = chatId === PERSONAL_CHAT_ID
   const connected = CONNECTED_STATES.includes(connection)
   const canStart = connected && !running && !busy && !stagingAttachments && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)
   // Запрос разрешения может прийти раньше любой другой записи ленты.
@@ -1312,6 +1314,7 @@ export function TaskTimeline({
               pendingApprovals={pendingApprovals}
               onOpenApprovals={onOpenApprovals}
               workspace={workspace}
+              personalChat={personalChat}
               identityName={identityName}
               onOpenChat={onChatOpened}
               onPickSuggestion={setPrompt}
@@ -1460,7 +1463,7 @@ export function TaskTimeline({
                 }}
                 placeholder={goalMode
                   ? translate("Опиши цель — Ева закрепит её и будет выполнять до конца…")
-                  : translate("Опиши задачу для агента или /goal <цель>…")}
+                  : translate(personalChat ? "Напиши Еве…" : "Опиши задачу для агента или /goal <цель>…")}
                 disabled={!connected || busy}
                 rows={1}
               />
@@ -1612,7 +1615,7 @@ export function TaskTimeline({
           {commandError ? <p role="alert" className="shell__reason">{translate(commandError)}</p> : null}
           </div>
         </div>
-        {empty && workspace !== null ? <HomeSuggestions onPickSuggestion={setPrompt} /> : null}
+        {empty && !personalChat && workspace !== null ? <HomeSuggestions onPickSuggestion={setPrompt} /> : null}
         {!connected ? <div className="composer__status composer__status--offline" role="status" aria-live="polite">
           <span className="composer__status-dot" aria-hidden="true" />
           <span>{translate('Core недоступен')}</span>

@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "personal-chat-presentation-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Отдельный интерфейс личного чата Евы",
+        "en": "Distinct Eva personal chat interface"
+      },
+      "summary": {
+        "ru": "На установленном UI 528 открыт постоянный чат, но экран не отличался от обычного. UI 530 выделяет личную беседу; CI и повторная живая проверка ожидаются.",
+        "en": "Installed UI 528 opened the persistent chat but rendered an ordinary conversation. UI 530 distinguishes it; CI and live retest pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "settings-gear-2026-12-25",
       "kind": "decision",
       "status": "partial",

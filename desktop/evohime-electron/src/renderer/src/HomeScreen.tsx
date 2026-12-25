@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import type { ChatSummary } from '@shared/api'
+import { PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
 
 import { BrandLotus } from './BrandLotus'
 import { useShellApi } from './shell-api'
@@ -30,6 +31,7 @@ const SUGGESTIONS: readonly HomeSuggestion[] = [
 
 export interface HomeScreenProps {
   readonly workspace: string | null
+  readonly personalChat?: boolean
   readonly pendingApprovals: number
   readonly onOpenApprovals: (() => void) | undefined
   readonly identityName: string | null
@@ -42,6 +44,7 @@ export interface HomeScreenProps {
 
 export function HomeScreen({
   workspace,
+  personalChat = false,
   identityName,
   pendingApprovals,
   onOpenApprovals,
@@ -56,13 +59,13 @@ export function HomeScreen({
   const [recent, setRecent] = useState<readonly ChatSummary[]>([])
 
   const load = useCallback(async () => {
-    if (!api || workspace === null) {
+    if (!api || personalChat || workspace === null) {
       setRecent([])
       return
     }
     const outcome = await api.invoke('chat.list', { workspacePath: workspace })
     if (outcome.ok) setRecent(outcome.value.slice(0, 5))
-  }, [api, workspace])
+  }, [api, workspace, personalChat])
 
   useEffect(() => {
     void load()
@@ -70,14 +73,22 @@ export function HomeScreen({
 
   return (
     <div className="home">
-      <span className="home__logo lotus-stage">
-        <BrandLotus size={160} className="hero-lotus" />
-      </span>
+      {personalChat ? (
+        <span className="home__logo home__personal-logo" aria-hidden="true">
+          <UiIcon name="message" size={44} />
+        </span>
+      ) : (
+        <span className="home__logo lotus-stage">
+          <BrandLotus size={160} className="hero-lotus" />
+        </span>
+      )}
       <h2 className="home__greeting">
-        {translate(identityName ? t('Чем займёмся, {name}?').replace('{name}', identityName) : t('Чем займёмся?'))}
+        {translate(personalChat ? t(PERSONAL_CHAT_TITLE) : identityName ? t('Чем займёмся, {name}?').replace('{name}', identityName) : t('Чем займёмся?'))}
       </h2>
       <p className="home__subtitle">
-        {translate(workspace === null
+        {translate(personalChat
+          ? t('Здесь можно общаться с Евой без проекта. История беседы сохраняется.')
+          : workspace === null
           ? t('Это обычный диалог без проекта. Выбранная модель ответит на твой вопрос.')
           : t('Проект {name}. Опиши задачу внизу — я создам чат и возьмусь за неё.').replace('{name}', projectName(workspace)))}
       </p>
@@ -89,7 +100,7 @@ export function HomeScreen({
         </button>
       )}
       <div className="home__cards">
-        {recent.length > 0 ? (
+        {!personalChat && recent.length > 0 ? (
           <section className="home__section" aria-label={t('Недавние чаты')}>
             <h3>{t('Продолжить')}</h3>
             <ul className="home__chats">
@@ -107,7 +118,7 @@ export function HomeScreen({
           </section>
         ) : null}
 
-        {workspace !== null && suggestionsPlacement === 'inside' ? (
+        {!personalChat && workspace !== null && suggestionsPlacement === 'inside' ? (
           <HomeSuggestions onPickSuggestion={onPickSuggestion} />
         ) : null}
       </div>

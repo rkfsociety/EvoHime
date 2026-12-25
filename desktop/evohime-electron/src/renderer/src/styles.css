@@ -13563,3 +13563,23 @@ button.eva-companion:focus-visible .eva-companion__state-dot { outline:2px solid
   font-size: 0.85em;
   opacity: 0.75;
 }
+
+/* Личный диалог: отдельный устойчивый визуальный контекст, без изменения прав. */
+.home .home__personal-logo {
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 96px;
+  padding: 0;
+  margin: 0 0 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 26px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: 0 8px 28px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.chat-rail__action[aria-current='page'] {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--accent-soft);
+  color: var(--fg);
+}

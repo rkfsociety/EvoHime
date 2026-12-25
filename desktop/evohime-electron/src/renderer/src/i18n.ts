@@ -583,6 +583,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Быстрые действия': 'Quick actions',
   'Новый чат': 'New chat',
   'Личный чат Евы': 'Eva personal chat',
+  'Здесь можно общаться с Евой без проекта. История беседы сохраняется.': 'Talk to Eva without a project. This conversation keeps its history.',
+  'Напиши Еве…': 'Message Eva…',
   'Личный чат Евы нельзя удалить через меню обычных чатов.': 'The personal Eva chat cannot be removed through the ordinary chat menu.',
   'Плагины': 'Plugins',
   'Чаты': 'Chats',

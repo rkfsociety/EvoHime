@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CommandOutcome, ConversationEventProjection, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
 import { TaskTimeline } from '../src/renderer/src/TaskTimeline'
+import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
 const calls: Array<{ command: string; payload: unknown }> = []
 let respond: (command: RendererCommand) => unknown
@@ -731,6 +732,23 @@ describe('task timeline', () => {
     await userEvent.click(screen.getByRole('button', { name: /Изучи проект и расскажи/ }))
 
     expect((screen.getByLabelText('Задача') as HTMLTextAreaElement).value).toMatch(/Изучи проект/)
+  })
+
+  it('distinguishes an empty personal chat from an ordinary standalone chat', async () => {
+    const chat = { id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE,
+      createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }
+    respond = command => command === 'chat.open' ? ok(chat) : ok([])
+    const props = { connection: 'connected' as const, events: [], workspace: null,
+      onChatTouched: () => {}, onChatOpened: () => {}, identityName: 'rkfsociety', chatRevision: 0 }
+    const { rerender } = render(<TaskTimeline {...props} chatId={PERSONAL_CHAT_ID} />)
+    expect(await screen.findByRole('heading', { name: PERSONAL_CHAT_TITLE })).toBeTruthy()
+    expect(screen.getByText('Здесь можно общаться с Евой без проекта. История беседы сохраняется.')).toBeTruthy()
+    expect(screen.getByPlaceholderText('Напиши Еве…')).toBeTruthy()
+    expect(screen.queryByText('Чем займёмся, rkfsociety?')).toBeNull()
+    expect(calls.some(call => call.command === 'core.startTask')).toBe(false)
+    rerender(<TaskTimeline {...props} chatId={null} />)
+    expect(await screen.findByText('Чем займёмся, rkfsociety?')).toBeTruthy()
+    expect(screen.getByPlaceholderText('Опиши задачу для агента или /goal <цель>…')).toBeTruthy()
   })
 
   it('shows message time and copies the message through the preload bridge', async () => {
