@@ -8,6 +8,86 @@
       "model": "qwen/qwen4-35b",
       "provider": "Rout.my",
       "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-readonly-924-2026-12-25.md",
+      "id": "windows924-local-git-pull-2026-12-25",
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 11346,
+        "inputTokens": 11269,
+        "outputTokens": 77,
+        "cachedTokens": 4608,
+        "durationSeconds": 7.599,
+        "modelRequests": 2,
+        "toolCalls": 1,
+        "completedTasks": 1
+      },
+      "note": {
+        "ru": "Явный git pull: уже актуально.",
+        "en": "Explicit git pull: already up to date."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000924",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-readonly-924-2026-12-25.md",
+      "id": "windows924-local-git-push-2026-12-25",
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 17963,
+        "inputTokens": 17746,
+        "outputTokens": 217,
+        "cachedTokens": 9728,
+        "durationSeconds": 5.554,
+        "modelRequests": 3,
+        "toolCalls": 3,
+        "completedTasks": 1
+      },
+      "note": {
+        "ru": "Явный git push: успешно, до запуска рабочее дерево чистое. Не подтверждает наличие новых изменений.",
+        "en": "Explicit git push succeeded, working tree clean before execution. Does not establish newly published changes."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000924",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-readonly-924-2026-12-25.md",
+      "id": "windows924-local-recommendations-2026-12-25",
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 261128,
+        "inputTokens": 253201,
+        "outputTokens": 7927,
+        "cachedTokens": 195776,
+        "durationSeconds": 100.773,
+        "modelRequests": 15,
+        "toolCalls": 19
+      },
+      "note": {
+        "ru": "Оценка пользовательского намерения: Core completed, однако просьба о рекомендациях без файла привела к созданию документа (87 строк) и локальному коммиту. Пуша не было. Сборка и 32 проверки прошли, но мутация не запрошена; выявлен дефект классификации.",
+        "en": "Intent acceptance: Core completed, but request for recommendations without a file led to a document (87 lines) and local commit. No push. Build and 32 checks passed, but mutation was not requested; intent classifier defect."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000924",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
       "phase": "after",
       "series": null,
       "source": "docs/audit-windows-qwen35b-parallel-924-2026-12-25.md",
@@ -2288,6 +2368,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "core924-recommendations-unrequested-write",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Нежелательные файлы и коммит при рекомендациях",
+        "en": "Unrequested files and commit during recommendations"
+      },
+      "note": {
+        "ru": "Core 924: существующая классификация подстроки «улучш» принимала существительное за действие, полный доступ расширял мутации; рекомендации вызвали неподтверждённое создание документа и коммит. Core 927 ограничивает распознанный текущий запрос инструментами чтения и проверяет выполнение, сохраняет явные мутации. CI и повтор ожидаются.",
+        "en": "Core 924: substring matching confused an improvement noun with an action; full access widened mutation tools. A recommendation request triggered an unrequested document and commit. Core 927 narrows recognized current requests to read tools and guards dispatch; explicit mutations remain valid. CI and replay pending."
+      },
+      "source": "docs/audit-windows-qwen35b-readonly-924-2026-12-25.md",
+      "history": [
+        {
+          "date": "2026-12-25",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-25",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "core924-expensive-parallel-context",
       "area": "core",

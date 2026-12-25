@@ -7,6 +7,7 @@ import { projectChatActivity } from './chat-activity'
 import { useShellApi } from './shell-api'
 import { useT } from './i18n'
 import { UiIcon } from './UiIcon'
+import { ProjectSettingsDialog } from './ProjectSettingsDialog'
 
 /**
  * Chat workspace and its chats.
@@ -115,6 +116,7 @@ export function ProjectSidebar({
 
   const [collapsedResults, setCollapsedResults] = useState<ReadonlySet<string>>(new Set())
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set())
+  const [projectSettings, setProjectSettings] = useState<{ path?: string } | null>(null)
   const projectsRef = useRef<HTMLElement | null>(null)
   const treeRef = useRef<HTMLUListElement | null>(null)
   const projectMenuRef = useRef<HTMLDivElement | null>(null)
@@ -221,18 +223,6 @@ export function ProjectSidebar({
     return false
   }, [api, onWorkspaceChange])
 
-  const pickWorkspace = useCallback(async () => {
-    if (!api) return
-    const outcome = await api.invoke('workspace.pick', {})
-    if (outcome.ok && !outcome.value.cancelled) {
-      setProjects(outcome.value.selection.options)
-      onWorkspaceChange(outcome.value.selection.selected)
-      setError(null)
-    } else if (!outcome.ok) {
-      setError(outcome.message)
-    }
-  }, [api, onWorkspaceChange])
-
   const forgetWorkspace = useCallback(async (path: string) => {
     if (!api) return
     const outcome = await api.invoke('workspace.forget', { path })
@@ -337,7 +327,7 @@ export function ProjectSidebar({
   const query = search.trim().toLowerCase()
   const chatGroups = useMemo(() => buildChatGroups(projects, chats), [projects, chats])
   const results = query ? chatGroups.flatMap(group => {
-    if ((group.path ?? t('Без проекта')).toLowerCase().includes(query)) return [group]
+    if (`${group.name ?? ''} ${group.path ?? t('Без проекта')}`.toLowerCase().includes(query)) return [group]
     const matching = group.chats.filter(chat => chat.title.toLowerCase().includes(query))
     return matching.length ? [{ ...group, chats: matching }] : []
   }) : chatGroups
@@ -379,9 +369,9 @@ export function ProjectSidebar({
           <button
             type="button"
             className="chat-rail__workspace-pick"
-            aria-label={t('Выбрать папку')}
-            title={t('Выбрать папку')}
-            onClick={() => void pickWorkspace()}
+            aria-label={t('Создать проект')}
+            title={t('Создать проект')}
+            onClick={() => setProjectSettings({})}
           >
             <UiIcon name="folder-plus" size={14} />
           </button>
@@ -410,7 +400,7 @@ export function ProjectSidebar({
             {results.map((group) => {
               const active = group.path === null ? workspace === null : workspace !== null && samePath(group.path, workspace)
               const expanded = query ? !collapsedResults.has(group.key) : expandedGroups.has(group.key)
-              const name = group.path === null ? t('Без проекта') : basename(group.path)
+              const name = group.path === null ? t('Без проекта') : group.name ?? basename(group.path)
               const menuOpen = openProjectMenu !== null && group.path !== null && samePath(openProjectMenu.key, group.path)
               const unread = group.chats.some(chat => hasUnreadResult(chat.id))
               return (
@@ -598,6 +588,7 @@ export function ProjectSidebar({
           </ul>
         )}
       </section>
+      {projectSettings !== null && <ProjectSettingsDialog {...projectSettings} onClose={() => setProjectSettings(null)} onSaved={selection => { setProjectSettings(null); setProjects(selection.options); onWorkspaceChange(selection.selected); setError(null) }} />}
       {openProjectMenu && openProjectTarget !== null && openProjectTarget.path !== null
         ? createPortal(
             <div
@@ -607,6 +598,7 @@ export function ProjectSidebar({
               aria-label={t('Действия с проектом {name}').replace('{name}', basename(openProjectTarget.path))}
               style={{ top: openProjectMenu.top, left: openProjectMenu.left }}
             >
+              {projects.some(project => samePath(project.path, openProjectTarget.path!)) && <button type="button" role="menuitem" onClick={() => { setOpenProjectMenu(null); setProjectSettings({ path: openProjectTarget.path! }) }}><span>{t('Настройки проекта')}</span></button>}
               <button
                 type="button"
                 role="menuitem"
@@ -690,6 +682,7 @@ interface ChatGroup {
   readonly key: string
   /** null — чаты без проекта; для таких чатов папка не выбирается. */
   readonly path: string | null
+  readonly name?: string
   readonly chats: readonly ChatSummary[]
   /** false — папка числится в списке, но недоступна на диске. */
   readonly available: boolean
@@ -718,6 +711,7 @@ function buildChatGroups(projects: readonly WorkspaceOption[], chats: readonly C
   const groups: ChatGroup[] = sortedProjects.map((project) => ({
     key: project.path.toLowerCase(),
     path: project.path,
+    ...(project.name ? { name: project.name } : {}),
     available: project.available,
     chats: byKey.get(project.path.toLowerCase()) ?? []
   }))

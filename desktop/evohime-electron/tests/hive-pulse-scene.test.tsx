@@ -18,7 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation } from '../src/renderer/src/components/hive/HivePulseScene'
+import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
@@ -42,6 +42,14 @@ function stepForSec(
 }
 
 describe('static Hive guides', () => {
+  it('only shows orbital membership spokes in close working views or when selected', () => {
+    expect(agentHomeLinkVisible(true, false, false)).toBe(false)
+    expect(agentHomeLinkVisible(true, false, true)).toBe(false)
+    expect(agentHomeLinkVisible(true, true, false)).toBe(true)
+    expect(agentHomeLinkVisible(false, false, true)).toBe(true)
+    expect(agentHomeLinkVisible(false, false, false)).toBe(false)
+  })
+
   it('uses exact dispatch routes without duplicates or completed journeys', () => {
     const world = buildHoneycombStudioWorld({ scenario: 'files', stage: 'pipeline', paused: false,
       primaryProjectConfigured: true, projectCount: 1, agentCount: 5, remodelSeed: 0 })

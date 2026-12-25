@@ -1534,6 +1534,8 @@ export const RENDERER_COMMANDS = [
   'shell.pickHiveProjectFolder',
   'workspace.list',
   'workspace.pick',
+  'workspace.projectDraft',
+  'workspace.saveProject',
   'workspace.select',
   'workspace.forget',
   'workspace.openFolder',
@@ -1924,7 +1926,10 @@ export const RENDERER_COMMANDS = [
 export type RendererCommand = (typeof RENDERER_COMMANDS)[number]
 
 /** One remembered workspace and whether it is still usable on this machine. */
+export interface ProjectSettingsDraft { token: string; path: string; name: string; instructions: string; revision: string }
+
 export interface WorkspaceOption {
+  readonly name?: string
   readonly path: string
   /** False when the directory is gone or unreadable; the UI says so. */
   readonly available: boolean
@@ -1981,6 +1986,8 @@ export interface CommandPayloads {
   'shell.pickHiveProjectFolder': Record<string, never>
   'workspace.list': Record<string, never>
   'workspace.pick': Record<string, never>
+  'workspace.projectDraft': { path?: string }
+  'workspace.saveProject': { token: string; name: string; instructions: string; revision: string }
   'workspace.select': { path: string | null }
   'workspace.forget': { path: string }
   'workspace.openFolder': { path: string }
@@ -2649,6 +2656,8 @@ export interface CommandResults {
   'workspace.list': WorkspaceSelection
   /** `cancelled` when the user closed the native folder dialog. */
   'workspace.pick': { cancelled: boolean; selection: WorkspaceSelection }
+  'workspace.projectDraft': ProjectSettingsDraft | null
+  'workspace.saveProject': WorkspaceSelection
   'workspace.select': WorkspaceSelection
   'workspace.forget': WorkspaceSelection
   'workspace.openFolder': { opened: boolean }

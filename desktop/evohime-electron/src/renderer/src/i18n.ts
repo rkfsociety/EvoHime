@@ -3,6 +3,16 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
+  "Настройки проекта": "Project settings",
+  "Создать проект": "Create project",
+  "Основная папка проекта": "Primary project folder",
+  "Название проекта": "Project name",
+  "Инструкции Еве для этого проекта": "Eva's instructions for this project",
+  "Инструкции сохраняются в отдельном файле .evohime/rules и не заменяют AGENTS.md. Права доступа не изменяются.": "Instructions are stored in a separate .evohime/rules file and do not replace AGENTS.md. Access permissions remain unchanged.",
+  "Сейчас чат работает с одной основной папкой. Поддержка нескольких папок ещё не подключена.": "A chat currently works with one primary folder. Multi-folder execution is not yet connected.",
+  "Не удалось прочитать настройки проекта.": "Could not read project settings.",
+  "Не удалось сохранить настройки. Проверьте папку и актуальность инструкции.": "Could not save settings. Check the folder and instruction revision.",
+
   'Браузер Евы': 'Eva browser',
   'Навигация пользователя': 'User navigation',
   'Управление у Евы': 'Eva has browser control',

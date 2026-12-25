@@ -23,6 +23,7 @@ export const STORE_VERSION = 1
 export interface WorkspaceEntry {
   readonly path: string
   readonly lastUsedMs: number
+  readonly name?: string
   readonly permissionMode?: PermissionMode
 }
 
@@ -102,6 +103,7 @@ export class WorkspaceStore {
         {
           path: normalized,
           lastUsedMs: this.now(),
+          ...(previous?.name ? { name: previous.name } : {}),
           ...(previous?.permissionMode === undefined
             ? {}
             : { permissionMode: previous.permissionMode })
@@ -109,6 +111,14 @@ export class WorkspaceStore {
         ...others
       ].slice(0, MAX_RECENT_WORKSPACES)
     }
+    this.write(next)
+    return next
+  }
+
+  setName(path: string, name: string): WorkspaceState {
+    const current = this.read()
+    const recent = current.recent.map(entry => samePath(entry.path, path) ? { ...entry, name: name.trim() } : entry)
+    const next = { ...current, recent }
     this.write(next)
     return next
   }
@@ -187,6 +197,7 @@ export class WorkspaceStore {
       recent.push({
         path,
         lastUsedMs: Number.isFinite(lastUsedMs) ? lastUsedMs : 0,
+        ...(typeof entry['name'] === 'string' && entry['name'].length <= 120 ? { name: entry['name'] } : {}),
         ...(permissionMode === 'ask' || permissionMode === 'read_only' || permissionMode === 'full'
           ? { permissionMode }
           : {})

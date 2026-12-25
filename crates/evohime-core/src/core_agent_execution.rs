@@ -42,6 +42,128 @@ fn subagent_tool_allowed(name: &str) -> bool {
     SUBAGENT_TOOL_ALLOWLIST.contains(&name)
 }
 
+/// A direct request for a project review and recommendations is a chat
+/// deliverable, not authority to change the project. Match the requested
+/// action, not the noun "improvement"; explicit implementation or artifact
+/// requests take precedence. Earlier conversation turns are not consulted.
+fn project_recommendations_only(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    let words = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let research = [
+        "изучи",
+        "исследуй",
+        "проанализируй",
+        "ознакомься",
+        "проверь",
+        "inspect",
+        "review",
+        "study",
+        "analyze",
+        "analyse",
+    ]
+    .iter()
+    .any(|verb| words.contains(verb));
+    let recommendations = [
+        "дай рекомендации",
+        "дай свои рекомендации",
+        "напиши рекомендации",
+        "подготовь рекомендации",
+        "предложи улучшения",
+        "recommendations",
+        "suggest improvements",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase));
+    let explicit_action = [
+        "реализуй",
+        "реализовать",
+        "внедри",
+        "исправь",
+        "изменяй",
+        "измени",
+        "улучши",
+        "улучшай",
+        "оптимизируй",
+        "добавь",
+        "удали",
+        "создай",
+        "сохрани",
+        "внеси",
+        "закоммить",
+        "закоммити",
+        "запушь",
+        "запусти",
+        "выполни",
+        "собери",
+        "implement",
+        "apply",
+        "fix",
+        "modify",
+        "create",
+        "save",
+        "commit",
+        "push",
+        "pull",
+        "execute",
+        "run",
+        "build",
+    ]
+    .iter()
+    .any(|verb| words.contains(verb))
+        || [
+            "в файл",
+            "в документ",
+            "to a file",
+            "in a file",
+            "into a file",
+            "write a file",
+            "write the report to",
+            "and improve",
+            "and optimize",
+            "и оптимизировать",
+            "и исправить",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase));
+    // A file named as the source of a review is not an output destination.
+    let artifact_destination = [
+        "рекомендации в ",
+        "recommendations to ",
+        "recommendations in ",
+        "recommendations into ",
+        "report to ",
+        "report in ",
+    ]
+    .iter()
+    .any(|prefix| {
+        lower.split(*prefix).skip(1).any(|tail| {
+            tail.split_whitespace().next().is_some_and(|word| {
+                let name = word.trim_matches(|c: char| {
+                    matches!(c, '"' | '\'' | '`' | ',' | ';' | ':' | '!' | '?' | '.')
+                });
+                name.ends_with(".md") || name.ends_with(".txt") || name.ends_with(".json")
+            })
+        })
+    });
+    research && recommendations && !explicit_action && !artifact_destination
+}
+
+fn project_review_tool_allowed(name: &str) -> bool {
+    subagent_tool_allowed(name) || matches!(name, "tool_search" | "tool_describe")
+}
+
+fn restrict_project_review_delivery(requirements: &mut DeliveryRequirements) {
+    requirements.research = true;
+    requirements.mutation = false;
+    requirements.verification = false;
+    requirements.verification_command = false;
+    requirements.diff_check = false;
+    requirements.commit = false;
+}
+
 /// Parses model-supplied tool-call arguments without failing the run.
 ///
 /// A malformed argument payload is a model input error, not a runtime failure:
@@ -3040,9 +3162,8 @@ impl ToolAgent {
         // Requirements are derived once: the adaptive catalog, the delivery
         // gate and the final eligibility check must agree on what the task
         // owes, otherwise the gate can demand a tool that was never offered.
-        // Permission preflight is the authority for mutation availability: in
-        // full access the write tools are allowed without approval, so the model
-        // must get them and keep mutation delivery regardless of prompt wording.
+        // Permission preflight bounds available authority; a direct review
+        // request narrows this task's tools without changing saved grants.
         let mut preflight = Vec::new();
         let eva_workspace_isolated = context.eva_workspace_root.as_deref().is_some_and(|path| {
             evohime_tool_runtime::self_development::workspace_roots_canonically_isolated(
@@ -3053,7 +3174,14 @@ impl ToolAgent {
         let self_development_intent = !is_hive_queen
             && eva_workspace_isolated
             && (prompt.contains("eva_workspace_") || prompt.contains("eva_self_development"));
+        let project_review_only = !hive_world
+            && agent_depth == 0
+            && !self_development_intent
+            && project_recommendations_only(&prompt);
         for tool in self.tools.list() {
+            if project_review_only && !project_review_tool_allowed(tool.name) {
+                continue;
+            }
             // Retired tools remain registered so stored conversations get the
             // typed `legacy_disabled` refusal, but they must never enter
             // preflight or be offered to the model: every dispatch would fail.
@@ -3208,7 +3336,7 @@ impl ToolAgent {
                     )
             })
         };
-        let router_mutation_intent = request_allows_mutation(&prompt);
+        let router_mutation_intent = !project_review_only && request_allows_mutation(&prompt);
         let mutation_intent = router_mutation_intent || mutation_authorized;
         // Role instructions are not requested deliverables.
         let assignment = if hive_world && child_role.is_some() {
@@ -3295,6 +3423,9 @@ impl ToolAgent {
         };
         let source_report = SourceReportRequirements::from_request(assignment);
         let mut delivery_requirements = DeliveryRequirements::from_prompt(assignment);
+        if project_review_only {
+            restrict_project_review_delivery(&mut delivery_requirements);
+        }
         let standalone_text_visual = !desktop.is_empty()
             && agent_depth == 0
             && !hive_world
@@ -3942,6 +4073,9 @@ impl ToolAgent {
                     temporary_paths.join(", ")
                 ));
             }
+        }
+        if project_review_only {
+            system_prompt.push_str("\n\nТекущая просьба — исследование и рекомендации в ответе чата. Не создавай и не меняй файлы, не запускай сборки, не делай коммиты и push. Правила проекта о проверках перед коммитом применяются только при запрошенных изменениях. Предыдущие действия Git не меняют цель нового запроса.");
         }
         if source_report.links {
             system_prompt.push_str("\n\nФормат отчёта: пользователь запросил ссылки. Приведи прямые проверенные URL для внешних источников, а для локальных документов — доступные ссылки/пути. Название команды или хеш без ссылки не заменяют запрошенную ссылку. Не выдумывай адреса.");
@@ -6808,7 +6942,14 @@ impl ToolAgent {
                         }),
                     );
                 }
-                let outcome = if !desktop.contains(&call.name.as_str())
+                let outcome = if project_review_only && !project_review_tool_allowed(&call.name) {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::InvalidInput),
+                        output: "Текущий запрос — исследование и рекомендации в чате. Используй инструменты чтения; изменения файлов, команды и публикация не запрошены.".into(),
+                        structured: serde_json::json!({"error_code":"project_review_read_only"}),
+                    }
+                } else if !desktop.contains(&call.name.as_str())
                     && (desktop_only_literal
                         || (desktop_gui_only
                             && !matches!(call.name.as_str(), "tool_search" | "tool_describe")))
@@ -11138,6 +11279,68 @@ mod tests {
         let query = adaptive_catalog_query(prompt, true);
         assert!(query.contains("edit"));
         assert!(query.contains("write"));
+    }
+
+    #[test]
+    fn project_recommendations_use_current_turn_and_read_only_tools() {
+        for prompt in [
+            "изучи проект. дай рекомендации по улучшению и оптимизации",
+            "Review the project and provide recommendations for improvement and optimization",
+            "изучи README.md и дай рекомендации",
+            "Review notes.md and provide recommendations",
+        ] {
+            assert!(super::project_recommendations_only(prompt));
+            let mut requirements = super::DeliveryRequirements::from_prompt(prompt);
+            super::restrict_project_review_delivery(&mut requirements);
+            // Even full-access reconciliation cannot revive a mutation gate.
+            super::reconcile_delivery_requirements(&mut requirements, true);
+            assert!(requirements.research);
+            assert!(!requirements.mutation);
+            assert!(!requirements.commit);
+            assert!(!requirements.verification);
+            assert!(!requirements.verification_command);
+            assert!(!requirements.diff_check);
+            // Full-access permissions do not widen the review's tool surface.
+            for name in [
+                "write",
+                "edit",
+                "file_delete",
+                "git_commit",
+                "git_push",
+                "git_pull",
+                "bash",
+                "shell",
+                "run_script",
+                "mcp_call",
+            ] {
+                assert!(!super::project_review_tool_allowed(name), "{name}");
+            }
+            for name in [
+                "read",
+                "list_dir",
+                "git_log",
+                "git_diff",
+                "git_status",
+                "tool_search",
+            ] {
+                assert!(super::project_review_tool_allowed(name), "{name}");
+            }
+        }
+        // Separate prior Git operations and a later implementation request
+        // are classified independently of the read-only review turn.
+        for prompt in [
+            "гит пул",
+            "гит пуш",
+            "реализуй все свои рекомендации",
+            "изучи проект и дай рекомендации, затем реализуй их",
+            "изучи проект и дай рекомендации в файл report.md",
+            "изучи проект и дай рекомендации в report.md",
+            "Review project and provide recommendations into report.md",
+            "Review the project and save recommendations to a file",
+            "Review the project, give recommendations and implement them",
+        ] {
+            assert!(!super::project_recommendations_only(prompt), "{prompt}");
+        }
     }
 
     #[test]

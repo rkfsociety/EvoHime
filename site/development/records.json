@@ -2,6 +2,48 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "core927-report-intent-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Запрос рекомендаций без мутаций",
+        "en": "Recommendations without mutations"
+      },
+      "summary": {
+        "ru": "Core 927: запрос изучения проекта с рекомендациями ограничивает текущую задачу инструментами чтения; предыдущие Git-операции и полный доступ не создают новую обязанность изменять файлы. Явная реализация или сохранение файла остаются отдельным намерением. CI и живой повтор ожидаются.",
+        "en": "Core 927 source: a project review with recommendations narrows the current task to read tools; previous Git operations and full-access permissions do not authorize a new mutation. Explicit implementation and file output remain separate intents. CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-readonly-924-2026-12-25.md"
+    },
+    {
+      "id": "windows-cosmic-hive-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Космическая визуализация Улья",
+        "en": "Cosmic Hive visualization"
+      },
+      "summary": {
+        "ru": "UI 514: звезда Ева, сферы агентов, орбиты модулей, менее плотные декоративные линии. Реальные потоки, состояния и интерактивность сохранены. CI и живой Hive Studio ожидаются.",
+        "en": "UI 514 source: Eva star, spherical agents, module orbits and quieter decorative lines. Real flows, states and interaction preserved. CI and live Hive Studio acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
+    },
+    {
+      "id": "windows-project-settings-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Настройки проекта",
+        "en": "Project settings"
+      },
+      "summary": {
+        "ru": "UI 514/Shell 234: модальное окно создания и редактирования, имя, основная папка и управляемая инструкция через существующий стек правил Core. Дополнительные папки пока не подключены к чатам; следующим шагом безопасное связывание WorkspaceSet. CI ожидается.",
+        "en": "UI 514/Shell 234 source: create/edit project dialog, name, primary folder and managed instructions through the existing Core rule stack. Additional folders are not yet connected to chats; safe WorkspaceSet binding is next. CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
+    },
+    {
       "id": "windows-browser-draft-handoff-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +52,8 @@
         "en": "Browser before conversation creation"
       },
       "summary": {
-        "ru": "Core 926/UI 513/Shell 233: отдельная ручная вкладка, затем явная передача той же живой сессии чату, без повторного открытия URL. Изоляция других чатов и права инструментов сохраняются. Исправлено скрытое меню общей папки. CI и живой сценарий ожидаются.",
-        "en": "Core 926/UI 513/Shell 233 source: a manual tab before chat creation, then explicit transfer of the same live session without reopening the URL. Other chat isolation and tool permissions preserved. Fixed hidden shared-folder picker. CI and live acceptance pending."
+        "ru": "Core 926/UI 513/Shell 233: отдельная ручная вкладка, затем явная передача той же живой сессии чату, без повторного открытия URL. Изоляция других чатов и права инструментов сохраняются. Исправлено скрытое меню общей папки. Core 926/UI 513/Shell 233 опубликованы; CI и артефакты сверены, живой сценарий ожидается.",
+        "en": "Core 926/UI 513/Shell 233 source: a manual tab before chat creation, then explicit transfer of the same live session without reopening the URL. Other chat isolation and tool permissions preserved. Fixed hidden shared-folder picker. Core 926/UI 513/Shell 233 published with CI and artifacts verified; live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/browser-handoff.md"
     },

@@ -298,6 +298,25 @@ function dispatch(
         return { ok: true, value }
       })
 
+    case 'workspace.projectDraft': {
+      const raw = asRecord(payload)['path']
+      const path = raw === undefined ? undefined : asBoundedString(raw)
+      if (path === null) return failure('invalid-payload', 'Некорректная папка проекта.')
+      return workspaces.projectDraft(path).then(value => ({ ok: true, value })).catch(() => failure('protocol-error', 'Не удалось прочитать настройки проекта.'))
+    }
+
+    case 'workspace.saveProject': {
+      const { token, name, instructions, revision } = asRecord(payload)
+      if (typeof token !== 'string' || typeof name !== 'string' || typeof instructions !== 'string' || typeof revision !== 'string') return failure('invalid-payload', 'Некорректные настройки проекта.')
+      try {
+        const value = workspaces.saveProject(token, name, instructions, revision)
+        applyWorkspacePermissionMode(client, value.permissionMode)
+        return { ok: true, value }
+      } catch {
+        return failure('protocol-error', 'Не удалось сохранить настройки. Проверьте папку и актуальность инструкции.')
+      }
+    }
+
     case 'workspace.select': {
       const requestedPath = asRecord(payload)['path']
       const path = requestedPath === null ? null : asBoundedString(requestedPath)

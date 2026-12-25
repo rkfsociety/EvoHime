@@ -25,6 +25,8 @@ beforeEach(() => {
     invoke: (async (command: RendererCommand, payload: unknown) => {
       calls.push({ command, payload })
       if (command === 'workspace.list') return ok({ selected: 'C:\\work\\repo', options: [option('C:\\work\\repo'), option('C:\\work\\other')] })
+      if (command === 'workspace.projectDraft') return ok({ token: 'draft', path: 'C:\\work\\new', name: 'new', instructions: '', revision: 'absent' })
+      if (command === 'workspace.saveProject') return ok({ selected: 'C:\\work\\new', options: [{ ...option('C:\\work\\new'), name: 'Custom project' }] })
       if (command === 'workspace.select') {
         const { path } = payload as { path: string | null }
         return ok({ selected: path, options: [option('C:\\work\\repo'), option('C:\\work\\other')] })
@@ -86,6 +88,35 @@ function activityPage(chatId: string, rows: readonly { taskId: string; kind: str
 }
 
 describe('project sidebar', () => {
+  it('opens project settings first, then picks a folder and saves only on explicit action', async () => {
+    const user = userEvent.setup()
+    const proto = HTMLDialogElement.prototype
+    const originalShow = Object.getOwnPropertyDescriptor(proto, 'showModal')
+    const originalClose = Object.getOwnPropertyDescriptor(proto, 'close')
+    Object.defineProperty(proto, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute('open', '') } })
+    Object.defineProperty(proto, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.removeAttribute('open') } })
+    try {
+      renderSidebar()
+      await user.click(await screen.findByRole('button', { name: 'Создать проект' }))
+      expect(calls.some(call => call.command === 'workspace.projectDraft')).toBe(false)
+      await user.click(screen.getByRole('button', { name: 'Выбрать папку' }))
+      const name = await screen.findByRole('textbox', { name: 'Название проекта' })
+      await user.clear(name)
+      await user.type(name, 'Custom project')
+      await user.type(screen.getByRole('textbox', { name: 'Инструкции Еве для этого проекта' }), 'Test instructions')
+      expect(calls.some(call => call.command === 'workspace.saveProject')).toBe(false)
+      await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+      await waitFor(() => expect(calls.find(call => call.command === 'workspace.saveProject')?.payload).toMatchObject({ name: 'Custom project', instructions: 'Test instructions', token: 'draft', revision: 'absent' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    } finally {
+      cleanup()
+      if (originalShow) Object.defineProperty(proto, 'showModal', originalShow)
+      else Reflect.deleteProperty(proto, 'showModal')
+      if (originalClose) Object.defineProperty(proto, 'close', originalClose)
+      else Reflect.deleteProperty(proto, 'close')
+    }
+  })
+
   it('marks actual running project/chat tasks without confusing queued or terminal statuses', async () => {
     const first = activityPage('chat-1', [
       { taskId: 'running', kind: 'task_started', sequence: 1 },
