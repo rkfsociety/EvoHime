@@ -10,8 +10,8 @@
         "en": "Windows local development: calculator and false gate"
       },
       "summary": {
-        "ru": "Создание успешно, 19/19 статических проверок и пользовательская проверка браузера. Расширение: 52/52 теста, но два ложных delivery_gate и stalled после 874117 токенов. Core 922: source fix прямого исследования и дублей preview; CI/повтор ожидаются.",
-        "en": "Creation succeeds, 19/19 static checks and user browser validation. Extension: 52/52 tests, but two false delivery gates and stall after 874117 trace tokens. Core 922 source fix for direct research and duplicated preview; CI/replay pending."
+        "ru": "Создание успешно, 19/19 статических проверок и пользовательская проверка браузера. Расширение: 52/52 теста, но два ложных delivery_gate и stalled после 874117 токенов. Core 923: source fix прямого исследования и дублей preview; CI/повтор ожидаются.",
+        "en": "Creation succeeds, 19/19 static checks and user browser validation. Extension: 52/52 tests, but two false delivery gates and stall after 874117 trace tokens. Core 923 source fix for direct research and duplicated preview; CI/replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-local-921-2026-12-25.md"
     },

@@ -13045,14 +13045,30 @@ mod conversation_history_tests {
             requirements.missing(done, true, false, false),
             vec!["проверить результат"]
         );
-        assert!(!super::research_delivery_done(true, false, 2, true, true, false, answer));
-        assert!(!super::research_delivery_done(true, false, 8, true, false, false, answer));
-        assert!(!super::research_delivery_done(true, false, 8, false, true, false, answer));
         assert!(!super::research_delivery_done(
-            true, false, 8, true, true, false, "Ожидаю результата"
+            true, false, 2, true, true, false, answer
         ));
-        assert!(super::research_delivery_done(true, false, 3, false, true, true, answer));
-        assert!(super::research_delivery_done(true, true, 1, true, true, false, answer));
+        assert!(!super::research_delivery_done(
+            true, false, 8, true, false, false, answer
+        ));
+        assert!(!super::research_delivery_done(
+            true, false, 8, false, true, false, answer
+        ));
+        assert!(!super::research_delivery_done(
+            true,
+            false,
+            8,
+            true,
+            true,
+            false,
+            "Ожидаю результата"
+        ));
+        assert!(super::research_delivery_done(
+            true, false, 3, false, true, true, answer
+        ));
+        assert!(super::research_delivery_done(
+            true, true, 1, true, true, false, answer
+        ));
     }
 
     #[test]

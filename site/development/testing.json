@@ -22,8 +22,8 @@
         "toolCalls": 22
       },
       "note": {
-        "ru": "Файлы изменены, повторные 52/52 функциональных тестов и статическая проверка PASS. Delivery gate дважды ложным образом требовал исследование, stalled при complete=true в review. Провайдер подтвердил 429 и ожидание; Core 922 ожидает CI и повтор.",
-        "en": "Files updated, 52/52 functional tests and static checks independently pass. Delivery gate falsely required research twice and stalled despite review complete=true. Provider confirmed 429 and waiting; Core 922 awaits CI and replay."
+        "ru": "Файлы изменены, повторные 52/52 функциональных тестов и статическая проверка PASS. Delivery gate дважды ложным образом требовал исследование, stalled при complete=true в review. Провайдер подтвердил 429 и ожидание; Core 923 ожидает CI и повтор.",
+        "en": "Files updated, 52/52 functional tests and static checks independently pass. Delivery gate falsely required research twice and stalled despite review complete=true. Provider confirmed 429 and waiting; Core 923 awaits CI and replay."
       }
     },
     {
@@ -2535,8 +2535,8 @@
         "en": "Context growth and duplicate findings"
       },
       "note": {
-        "ru": "Контекст достиг 30 411 токенов; экономия не подтверждена. Оценка контекста Kimi выросла до 31676 токенов без правок; кеш неизвестен. Core 921: JSON-экранированный многострочный preview мог повторяться в scratchpad; source fix 922 сравнивает декодированный preview и сохраняет запись при потере/усечении evidence. Повтор ожидается.",
-        "en": "Context reached 30,411 tokens; savings unverified. Kimi estimated context reached 31676 tokens without edits; cache unknown. Core 921: JSON-escaped multiline preview could duplicate scratchpad evidence; Core 922 source fix compares decoded preview and retains the record when evidence is lost/clipped. Replay pending."
+        "ru": "Контекст достиг 30 411 токенов; экономия не подтверждена. Оценка контекста Kimi выросла до 31676 токенов без правок; кеш неизвестен. Core 921: JSON-экранированный многострочный preview мог повторяться в scratchpad; source fix 923 сравнивает декодированный preview и сохраняет запись при потере/усечении evidence. Повтор ожидается.",
+        "en": "Context reached 30,411 tokens; savings unverified. Kimi estimated context reached 31676 tokens without edits; cache unknown. Core 921: JSON-escaped multiline preview could duplicate scratchpad evidence; Core 923 source fix compares decoded preview and retains the record when evidence is lost/clipped. Replay pending."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
@@ -2735,8 +2735,8 @@
         "en": "False report gate after direct project inspection"
       },
       "note": {
-        "ru": "Core 921: 52/52 тестов успешны, но исследование ошибочно зависит от доступного grep, вызывая два лишних ответа и stalled. Source fix Core 922 сохраняет отдельные проверки и требует живого повтора.",
-        "en": "Core 921: all 52 tests pass, but research wrongly depends on an advertised grep, causing two extra responses and a stall. Core 922 source fix preserves independent verification; live replay required."
+        "ru": "Core 921: 52/52 тестов успешны, но исследование ошибочно зависит от доступного grep, вызывая два лишних ответа и stalled. Source fix Core 923 сохраняет отдельные проверки и требует живого повтора.",
+        "en": "Core 921: all 52 tests pass, but research wrongly depends on an advertised grep, causing two extra responses and a stall. Core 923 source fix preserves independent verification; live replay required."
       },
       "source": "docs/audit-windows-qwen35b-local-921-2026-12-25.md",
       "history": [

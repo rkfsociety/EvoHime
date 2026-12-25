@@ -886,7 +886,9 @@ fn structured_preview_contains_finding(
     finding: &str,
     tool_name: Option<&str>,
 ) -> bool {
-    use evohime_context_budget::scratchpad::{DATA_NOT_INSTRUCTIONS_CLOSE, DATA_NOT_INSTRUCTIONS_OPEN};
+    use evohime_context_budget::scratchpad::{
+        DATA_NOT_INSTRUCTIONS_CLOSE, DATA_NOT_INSTRUCTIONS_OPEN,
+    };
     if !matches!(tool_name, Some("read" | "write" | "edit")) {
         return false;
     }
@@ -907,8 +909,13 @@ fn structured_preview_contains_finding(
         && payload
             .get("content_hash")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        && payload.get("revision").and_then(serde_json::Value::as_u64).is_some()
+            .is_some_and(|hash| {
+                hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        && payload
+            .get("revision")
+            .and_then(serde_json::Value::as_u64)
+            .is_some()
 }
 
 /// Восстановление сообщений из плана. Порядок берётся из ledger, содержимое —
@@ -2025,10 +2032,8 @@ mod tests {
                 .to_string(),
             );
             let reference = "\n\nCore-confirmed evidence reference: finding";
-            let observation = ChatMessage::tool_observation(
-                "call-1",
-                format!("{wrapped}{reference}"),
-            );
+            let observation =
+                ChatMessage::tool_observation("call-1", format!("{wrapped}{reference}"));
             assert!(!observation.content.contains(finding));
             let mut messages = vec![
                 ChatMessage::text(ChatRole::System, "policy"),
@@ -2069,7 +2074,8 @@ mod tests {
             });
             assert_eq!(
                 assembled.messages.iter().any(|message| {
-                    message.content.contains("[tool_findings] ") && message.content.contains(finding)
+                    message.content.contains("[tool_findings] ")
+                        && message.content.contains(finding)
                 }),
                 !dedup,
                 "tool={tool}, paired={paired}, preview={preview}"
@@ -2077,7 +2083,12 @@ mod tests {
             if dedup {
                 assert!(assembled.messages.iter().any(|message| {
                     message.role == ChatRole::Tool
-                        && structured_preview_contains_finding(message, reference, finding, Some(tool))
+                        && structured_preview_contains_finding(
+                            message,
+                            reference,
+                            finding,
+                            Some(tool),
+                        )
                 }));
             }
         }
