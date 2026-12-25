@@ -966,7 +966,7 @@ function drawOverviewLabels(
   canvas: { readonly width: number; readonly height: number },
   selected: SelectedTarget | null,
   hovered: SelectedTarget | null,
-  palette: PulsePalette, labelOpacity: Map<string, number>, dtSec: number
+  palette: PulsePalette, labelOpacity: Map<string, number>, dtSec: number, settleImmediately: boolean
 ): void {
   const { width, height } = canvas
   const viewport = { x: 8, y: 12, width: width - 16, height: height - 24 }
@@ -1034,7 +1034,7 @@ function drawOverviewLabels(
   const fade = (id: string, box: LabelBox, priority: number): number => {
     const target = priority > 0 || !occupiedLabels.some(other => overlaps(box, other)) ? 1 : .76
     const previous = labelOpacity.get(id) ?? target
-    const alpha = previous + (target - previous) * (1 - Math.exp(-dtSec * 9))
+    const alpha = settleImmediately ? target : previous + (target - previous) * (1 - Math.exp(-dtSec * 9))
     labelOpacity.set(id, alpha)
     occupiedLabels.push(box)
     return alpha
@@ -1122,6 +1122,39 @@ function drawOverviewLabels(
   }
 }
 
+/** Keep at most one frame pending; hidden documents never enqueue a frame. */
+export function createPulseFrameScheduler(
+  render: (now: number) => boolean,
+  request: (callback: FrameRequestCallback) => number = callback => requestAnimationFrame(callback),
+  cancel: (id: number) => void = id => cancelAnimationFrame(id),
+  visible: () => boolean = () => !document.hidden
+): { invalidate: () => void; visibilityChanged: () => void; dispose: () => void } {
+  let pending: number | null = null
+  let disposed = false
+  const stop = (): void => {
+    if (pending !== null) cancel(pending)
+    pending = null
+  }
+  const invalidate = (): void => {
+    if (disposed || pending !== null || !visible()) return
+    pending = request(now => {
+      pending = null
+      if (disposed || !visible()) return
+      if (render(now)) invalidate()
+    })
+  }
+  return {
+    invalidate,
+    visibilityChanged: () => { if (visible()) invalidate(); else stop() },
+    dispose: () => { disposed = true; stop() }
+  }
+}
+
+/** Reduced motion still advances real, visible journeys and their arrival receipts. */
+export function pulseNeedsContinuousFrames(paused: boolean, reduced: boolean, journeyCount: number): boolean {
+  return !paused && (!reduced || journeyCount > 0)
+}
+
 export function HivePulseScene({
   status,
   world: worldProp,
@@ -1179,6 +1212,7 @@ export function HivePulseScene({
   const visualRef = useRef(visuals)
   visualRef.current = visuals
 
+  const invalidateFrameRef = useRef<() => void>(() => {})
   const paletteRef = useRef(DEFAULT_PULSE_PALETTE)
   useEffect(() => {
     const root = document.documentElement
@@ -1194,10 +1228,11 @@ export function HivePulseScene({
         if (colorContext) accent = resolvePulseAccent(color, colorContext)
       }
       paletteRef.current = readPulsePalette(getComputedStyle(root), accent)
+      invalidateFrameRef.current()
     }
     sync()
     const observer = new MutationObserver(sync)
-    observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-accent', 'style', 'class'] })
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-accent', 'data-reduce-motion', 'style', 'class'] })
     const systemTheme = window.matchMedia?.('(prefers-color-scheme: light)')
     systemTheme?.addEventListener?.('change', sync)
     return () => {
@@ -1302,6 +1337,7 @@ export function HivePulseScene({
     }
     fitted.current = true
     setZoomUi(next.zoom)
+    invalidateFrameRef.current()
   }, [overview])
 
   useEffect(() => {
@@ -1321,6 +1357,7 @@ export function HivePulseScene({
         setViewportAspect((current) => current === measured ? current : measured)
       }
       fitCamera(false)
+      invalidateFrameRef.current()
     }
     fitWhenPristine()
     const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitWhenPristine)
@@ -1351,6 +1388,7 @@ export function HivePulseScene({
       }
       cameraUserAdjustedRef.current = true
       setZoomUi(Number(clamped.toFixed(2)))
+      invalidateFrameRef.current()
     },
     [clampZoom]
   )
@@ -1428,8 +1466,7 @@ export function HivePulseScene({
     const labelOpacity = new Map<string, number>()
     let previousFlightRoutes: ClusterAccessRoutes | undefined
     const shipVisuals = new Map<string, { pose: SpaceFlightPose; trail: { x: number; y: number; at: number }[]; visible: boolean }>()
-    let rafId = 0
-    let lastTs = performance.now()
+    let lastTs: number | null = null
     const heat = new Map<string, { at: number; color: string }>()
     const births = new Map<string, number>()
     const waves = new Map<string, { at: number; point: { x: number; y: number }; color: string; radius: number; durationMs?: number }>()
@@ -1439,8 +1476,9 @@ export function HivePulseScene({
     let previousOutcomes: HiveCitySceneProps['outcomes']
     let previousCity = ''
     let time = 0
-    const renderFrame = (now: number): void => {
-      const dtSec = Math.min(0.12, Math.max(0.001, (now - lastTs) / 1000))
+    const renderFrame = (now: number): boolean => {
+      // A stopped or hidden canvas resumes without replaying unseen time.
+      const dtSec = lastTs === null ? 0.001 : Math.min(0.12, Math.max(0.001, (now - lastTs) / 1000))
       lastTs = now
       const currentWorld = worldRef.current
       const baseLayout = layoutRef.current
@@ -1448,6 +1486,7 @@ export function HivePulseScene({
       const paused = currentWorld.paused
       const reduceMotion = document.documentElement.dataset['reduceMotion'] === 'true'
       const animateActivity = !paused && !reduceMotion
+      const settleImmediately = paused || reduceMotion
       if (!paused) time += dtSec * 1000
       const visual = visualRef.current
       const focus = selectedRef.current?.kind === 'agent' ? selectedRef.current.id : null
@@ -1502,7 +1541,7 @@ export function HivePulseScene({
           if (!existing) {
             poses.set(cluster.id, { x: cluster.x, y: cluster.y, scale: 1 })
           } else {
-            const lerp = reduceMotion ? 1 : 1 - Math.exp(-dtSec * 3.2)
+            const lerp = settleImmediately ? 1 : 1 - Math.exp(-dtSec * 3.2)
             existing.x += (cluster.x - existing.x) * lerp
             existing.y += (cluster.y - existing.y) * lerp
             existing.scale += (1 - existing.scale) * lerp
@@ -1513,7 +1552,7 @@ export function HivePulseScene({
           if (!existing) {
             agentPoses.set(agent.id, { x: agent.x, y: agent.y, scale: 1 })
           } else {
-            const lerp = reduceMotion ? 1 : 1 - Math.exp(-dtSec * 3.2)
+            const lerp = settleImmediately ? 1 : 1 - Math.exp(-dtSec * 3.2)
             const stretch = cityLayout.orbitStretch
             if (cityLayout.agentOrbits && stretch) {
               const next = easeCosmicAgentPosition(existing, agent, cityLayout.centerX, cityLayout.centerY, stretch.x, stretch.y, lerp)
@@ -1602,6 +1641,7 @@ export function HivePulseScene({
         }
       }
       for (const [id, touch] of heat) if (!heatOpacity(time - touch.at)) heat.delete(id)
+      if (reduceMotion && journeyState.journeys.size === 0) heat.clear()
 
       const dpr = window.devicePixelRatio || 1
       const width = canvas.clientWidth || 800
@@ -1678,7 +1718,7 @@ export function HivePulseScene({
       if (cameraUserAdjustedRef.current) cameraTarget.current = null
       const target = cameraTarget.current
       if (target) {
-        const factor = reduceMotion ? 1 : 1 - Math.exp(-dtSec * 6)
+        const factor = settleImmediately ? 1 : 1 - Math.exp(-dtSec * 6)
         cam.x += (target.x - cam.x) * factor
         cam.y += (target.y - cam.y) * factor
         cam.zoom += (target.zoom - cam.zoom) * factor
@@ -2073,15 +2113,25 @@ export function HivePulseScene({
           // Routing still uses the conservative bounds from the layout.
           const platformRadius = cosmicPlanetRadius(cluster)
           // Rasterize planet surface once per visual state; only routes and events animate.
-          const planetKey = `${cluster.id}:${platformRadius}:${hue}:${anchored}:${palette.background}:${dpr}`
+          const planetKeyFor = (active: boolean): string =>
+            `${cluster.id}:${platformRadius}:${hue}:${active}:${palette.background}:${dpr}`
+          const planetKey = planetKeyFor(anchored)
           let planetSprite = planetSprites.get(planetKey)
           const extent = platformRadius * 1.12
           const layers = ['base', 'surface', 'shade', 'front'] as const
           if (!planetSprite) {
+            // Terrain/shade are identical between anchored and idle variants.
+            // Reuse those costly rasters instead of repainting every material layer.
+            const opposite = planetSprites.get(planetKeyFor(!anchored))
             if (planetSprites.size >= 32) planetSprites.clear()
             const sprites: HTMLCanvasElement[] = []
             const pixels = Math.min(768, Math.max(32, Math.ceil(extent * 4 * dpr)))
-            for (const layer of layers) {
+            for (const [index, layer] of layers.entries()) {
+              const shared = layer === 'surface' || layer === 'shade' ? opposite?.[index] : undefined
+              if (shared) {
+                sprites.push(shared)
+                continue
+              }
               const sprite = document.createElement('canvas')
               sprite.width = sprite.height = pixels
               const spriteCtx = sprite.getContext('2d')
@@ -2372,16 +2422,34 @@ export function HivePulseScene({
       if (overview) {
         ctx.save()
         ctx.scale(dpr, dpr)
-        drawOverviewLabels(ctx, allCities, poses, cam, { width, height }, selectedRef.current, hoveredRef.current, palette, labelOpacity, dtSec)
+        drawOverviewLabels(ctx, allCities, poses, cam, { width, height }, selectedRef.current, hoveredRef.current, palette, labelOpacity, dtSec, settleImmediately)
         ctx.restore()
       }
 
-      rafId = requestAnimationFrame(renderFrame)
+      const continuous = pulseNeedsContinuousFrames(paused, reduceMotion, journeyState.journeys.size)
+      if (!continuous) lastTs = null
+      return continuous
     }
 
-    rafId = requestAnimationFrame(renderFrame)
-    return () => cancelAnimationFrame(rafId)
+    const scheduler = createPulseFrameScheduler(renderFrame)
+    invalidateFrameRef.current = scheduler.invalidate
+    const onVisibilityChange = (): void => {
+      lastTs = null
+      scheduler.visibilityChanged()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    scheduler.invalidate()
+    return () => {
+      scheduler.dispose()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      invalidateFrameRef.current = () => {}
+    }
   }, [overview])
+
+  // A static canvas is repainted when its inputs change, not on a timer.
+  useEffect(() => {
+    invalidateFrameRef.current()
+  }, [world, layout, visuals, selected, timeScale, oneShotDispatches, expanded, overlay])
 
   // Пауза: прятать пульсы — journeys очищаются в stepPulseJourneys при paused.
 
@@ -2505,11 +2573,13 @@ export function HivePulseScene({
             cam.y -= (event.clientY - panDragRef.current.lastY) / cam.zoom
             panDragRef.current.lastX = event.clientX
             panDragRef.current.lastY = event.clientY
+            invalidateFrameRef.current()
             return
           }
           const worldPoint = toWorldCoords(event.clientX, event.clientY)
           const hovered = hitTest(worldPoint.x, worldPoint.y)
           hoveredRef.current = hovered
+          invalidateFrameRef.current()
           event.currentTarget.style.cursor = hovered ? 'pointer' : 'grab'
         }}
         onPointerUp={() => {
@@ -2520,6 +2590,7 @@ export function HivePulseScene({
           panDragRef.current.active = false
           setMmbPanning(false)
           hoveredRef.current = null
+          invalidateFrameRef.current()
           event.currentTarget.style.cursor = 'grab'
         }}
         onContextMenu={(event) => event.preventDefault()}

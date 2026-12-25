@@ -4,6 +4,44 @@
     {
       "date": "2026-12-25",
       "platform": "Windows",
+      "version": "0.0.0527",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "source": "docs/architecture/hive.md",
+      "id": "windows-hive-visual-performance-527-2026-12-25",
+      "outcome": "partial",
+      "metrics": {
+        "activeAgents": 16
+      },
+      "note": {
+        "ru": "Тот же синтетический стенд: пауза 677→0 renderFrame/8 с, зум и возобновление проверены; максимум при 5→16 148,5→6,2 мс, 16→5 162→3,9 мс. Перестройка новых планет max 145,1 мс. CI и production замер ожидаются.",
+        "en": "Same synthetic studio: pause 677→0 renderFrame calls/8s; zoom and resume verified. 5→16 max 148.5→6.2 ms, 16→5 162→3.9 ms. New planet remodel max 145.1 ms. CI and production measurement pending."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0175",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "after",
+      "series": null,
+      "source": "docs/update-window-design.md",
+      "id": "windows-updater-173-175-live-2026-12-25",
+      "outcome": "success",
+      "metrics": {},
+      "note": {
+        "ru": "Штатно установлены updater 175/Core 933/Hive 168/Shell 239/UI 526; recovery committed, marker отсутствует, health=true и совпали хеши updater/Core/Hive. Принудительное прерывание 175 не тестировалось.",
+        "en": "Standard update installed updater 175/Core 933/Hive 168/Shell 239/UI 526; recovery committed, marker absent, health=true, updater/Core/Hive hashes match. Forced interruption of 175 was not tested."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
       "version": "0.0.0525",
       "model": null,
       "provider": null,
@@ -3217,8 +3255,8 @@
         "en": "Delivery review omits earlier confirmed tool evidence"
       },
       "note": {
-        "ru": "Core 923: A 37/37 тестов, подтверждения сохранены, но ревью берёт только 12 ToolFindings и пропускает 13-й успешный тест, выдаёт partial. Требуется приоритетная ограниченная выборка без ослабления проверки. Core 924: исправление выборки и регрессионные проверки в исходниках, CI и живой повтор ожидаются. Core 924 опубликован, CI зелёный. Более сложный A завершён 73/73 с completed; B корректно partial по реально пропущенным требованиям. Идентичный повтор прежнего A не проводился.",
-        "en": "Core 923: A passes 37/37 with evidence retained, but reviewer takes only 12 ToolFindings, missing the 13th successful test and returning partial. Prioritize bounded evidence without weakening verification. Core 924 adds the source selection fix and regression checks; CI and live replay pending. Core 924 shipped with green CI. Harder A completed at 73/73; B was correctly partial for genuinely missing requirements. An identical prior A replay was not performed."
+        "ru": "Core 923: A 37/37 тестов, подтверждения сохранены, но ревью берёт только 12 ToolFindings и пропускает 13-й успешный тест, выдаёт partial. Требуется приоритетная ограниченная выборка без ослабления проверки. Core 924: исправление выборки и регрессионные проверки в исходниках, CI 51836388377 и комплект 1253 подтверждены; живой повтор задач ожидается. Core 924 опубликован, CI зелёный. Более сложный A завершён 73/73 с completed; B корректно partial по реально пропущенным требованиям. Идентичный повтор прежнего A не проводился.",
+        "en": "Core 923: A passes 37/37 with evidence retained, but reviewer takes only 12 ToolFindings, missing the 13th successful test and returning partial. Prioritize bounded evidence without weakening verification. Core 924 adds the source selection fix and regression checks; CI 51836388377 and compatibility 1253 verified; live task replay pending. Core 924 shipped with green CI. Harder A completed at 73/73; B was correctly partial for genuinely missing requirements. An identical prior A replay was not performed."
       },
       "source": "docs/audit-windows-qwen35b-parallel-923-2026-12-25.md",
       "history": [

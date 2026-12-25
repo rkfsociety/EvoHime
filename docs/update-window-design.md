@@ -123,3 +123,13 @@ update_first=true, minimum 175, updater.zip 168427709 байт с SHA-256
 Latest installer 81 содержит EvoHime-Setup.exe (119043898 байт,
 SHA-256 по GitHub `2dcc4987a66b7156bf38ccae9cbed083f41fc518d0deaf5b6616c65ed9281e67`).
 Живой переход установленного updater 173 → 175 пока не проводился.
+
+
+Вечером 25.12 при обычном запуске установленной Евы повторно проверён
+переход 173 → 175 без ручного вмешательства: 21:45 startup gate,
+21:47 startup gate после перезапуска, startup_connected 21:47:07,
+health healthy=true PID5500, updater marker отсутствует, recovery
+committed и status ready. Установлены Core 933/Hive 168/Shell 239/UI
+526 из совместимого комплекта 1253. Хеши updater.zip, Core и Hive
+совпадают с манифестом, все CI комплекта зелёные. Это подтверждает
+штатную самозамену, но не полный тест аварийного прерывания 175.

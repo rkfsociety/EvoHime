@@ -18,7 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible } from '../src/renderer/src/components/hive/HivePulseScene'
+import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles } from '../src/renderer/src/components/hive/cosmic-art'
 import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
@@ -41,6 +41,71 @@ function stepForSec(
   }
   return arrivals
 }
+
+describe('pulse frame scheduler', () => {
+  it('coalesces repaint requests, stops when static, and cancels while hidden', () => {
+    let nextId = 0
+    let visible = true
+    let animate = false
+    const frames: number[] = []
+    const pending = new Map<number, FrameRequestCallback>()
+    const scheduler = createPulseFrameScheduler(now => {
+      frames.push(now)
+      return animate
+    }, callback => {
+      const id = ++nextId
+      pending.set(id, callback)
+      return id
+    }, id => { pending.delete(id) }, () => visible)
+    const flush = (now: number): void => {
+      const callbacks = [...pending.values()]
+      pending.clear()
+      for (const callback of callbacks) callback(now)
+    }
+
+    scheduler.invalidate()
+    scheduler.invalidate()
+    expect(pending.size).toBe(1)
+    flush(10)
+    expect(frames).toEqual([10])
+    expect(pending.size).toBe(0)
+    // An input change wakes a static canvas on the next available frame.
+    scheduler.invalidate()
+    flush(20)
+    expect(frames).toEqual([10, 20])
+    expect(pending.size).toBe(0)
+
+    animate = true
+    scheduler.invalidate()
+    flush(30)
+    expect(pending.size).toBe(1)
+    visible = false
+    scheduler.visibilityChanged()
+    scheduler.invalidate()
+    expect(pending.size).toBe(0)
+    flush(40)
+    expect(frames).toEqual([10, 20, 30])
+    visible = true
+    scheduler.visibilityChanged()
+    expect(pending.size).toBe(1)
+    animate = false
+    flush(50)
+    expect(frames).toEqual([10, 20, 30, 50])
+    expect(pending.size).toBe(0)
+    scheduler.invalidate()
+    scheduler.dispose()
+    scheduler.invalidate()
+    expect(pending.size).toBe(0)
+  })
+
+  it('keeps visible journeys progressing with reduced motion but stops paused scenes', () => {
+    expect(pulseNeedsContinuousFrames(true, false, 5)).toBe(false)
+    expect(pulseNeedsContinuousFrames(true, true, 5)).toBe(false)
+    expect(pulseNeedsContinuousFrames(false, false, 0)).toBe(true)
+    expect(pulseNeedsContinuousFrames(false, true, 0)).toBe(false)
+    expect(pulseNeedsContinuousFrames(false, true, 1)).toBe(true)
+  })
+})
 
 describe('decorative cosmic background', () => {
   it('uses slow distinct depths and always keeps the cached image inside its overscan', () => {

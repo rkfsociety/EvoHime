@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "hive-visual-render-profiler-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Отрисовка по требованию и кэш текстур",
+        "en": "Demand rendering and terrain caching"
+      },
+      "summary": {
+        "ru": "UI 527: на паузе 677→0 отрисовок, смена 5→16 агентов 148,5→6,2 мс max callback; холодная генерация не устранена. Стенд проверен, CI ожидается.",
+        "en": "UI 527: pause 677→0 renders; 5→16 agents max callback 148.5→6.2 ms. Cold generation remains. Studio verified, CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "hive-project-pause-deadline-evidence-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Project pause and role-specific evidence"
       },
       "summary": {
-        "ru": "Core 933/Hive 168/Shell 239/UI 526: авторитетная пауза, перепроверка после лимита и фактические условия доставки ролей. CI и живой повтор ожидаются.",
-        "en": "Core 933/Hive 168/Shell 239/UI 526: authoritative pause, deadline-aware observation and role-specific evidence. CI and live replay pending."
+        "ru": "Core 933/Hive 168/Shell 239/UI 526: авторитетная пауза, перепроверка после лимита и фактические условия доставки ролей. CI 51836388377 и комплект 1253 подтверждены; живой повтор задач ожидается.",
+        "en": "Core 933/Hive 168/Shell 239/UI 526: authoritative pause, deadline-aware observation and role-specific evidence. CI 51836388377 and compatibility 1253 verified; live task replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

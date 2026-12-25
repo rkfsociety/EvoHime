@@ -158,13 +158,14 @@ export function paintCosmicStars(ctx: CanvasRenderingContext2D, width: number, h
   ctx.restore()
 }
 
-/** Проекция процедурного материала на сферу, а не набор однотонных кругов. */
-export function paintPlanetTerrain(ctx: CanvasRenderingContext2D, radius: number, hue: number, seed: number, terrain: number): void {
+const MAX_PLANET_TERRAIN_TEXTURES = 64
+
+function rasterizePlanetTerrain(hue: number, seed: number, terrain: number): HTMLCanvasElement | null {
   const size = 224
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = size
   const material = canvas.getContext('2d')
-  if (!material) return
+  if (!material) return null
   const image = material.createImageData(size, size)
   const base = hueRgb(hue, .54, .43)
   const ice = hueRgb(hue + 29, .32, .76)
@@ -191,7 +192,51 @@ export function paintPlanetTerrain(ctx: CanvasRenderingContext2D, radius: number
     image.data[i + 3] = Math.round(clamp((1 - rr) * 64) * 202)
   }
   material.putImageData(image, 0, 0)
-  ctx.drawImage(canvas, -radius, -radius, radius * 2, radius * 2)
+  return canvas
+}
+
+type PlanetTerrainPainter = (
+  ctx: CanvasRenderingContext2D, radius: number, hue: number, seed: number, terrain: number
+) => void
+
+/**
+ * Cache the original material, not the scaled planet sprite. Its pixels depend
+ * only on hue, seed and terrain; changes to radius, DPR or activity cannot
+ * invalidate this texture. At most 64 × 224 × 224 × 4 bytes of nominal RGBA
+ * backing (~12.25 MiB), even across scene remounts or project switches.
+ */
+export function createPlanetTerrainPainter(
+  rasterize: (hue: number, seed: number, terrain: number) => HTMLCanvasElement | null = rasterizePlanetTerrain,
+  maxEntries = MAX_PLANET_TERRAIN_TEXTURES
+): PlanetTerrainPainter {
+  const capacity = Number.isFinite(maxEntries)
+    ? Math.max(1, Math.min(MAX_PLANET_TERRAIN_TEXTURES, Math.floor(maxEntries)))
+    : MAX_PLANET_TERRAIN_TEXTURES
+  const cache = new Map<string, HTMLCanvasElement>()
+  return (ctx, radius, hue, seed, terrain) => {
+    const key = `${hue}:${seed}:${terrain}`
+    let texture = cache.get(key)
+    if (texture) {
+      cache.delete(key)
+    } else {
+      const generated = rasterize(hue, seed, terrain)
+      if (!generated) return
+      texture = generated
+      if (cache.size >= capacity) {
+        const oldest = cache.keys().next()
+        if (!oldest.done) cache.delete(oldest.value)
+      }
+    }
+    cache.set(key, texture)
+    ctx.drawImage(texture, -radius, -radius, radius * 2, radius * 2)
+  }
+}
+
+const paintCachedPlanetTerrain = createPlanetTerrainPainter()
+
+/** Проекция процедурного материала на сферу, а не набор однотонных кругов. */
+export function paintPlanetTerrain(ctx: CanvasRenderingContext2D, radius: number, hue: number, seed: number, terrain: number): void {
+  paintCachedPlanetTerrain(ctx, radius, hue, seed, terrain)
 }
 
 /** Тонкая грануляция звезды без мерцания и ложных вспышек активности. */
