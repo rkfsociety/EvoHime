@@ -124,29 +124,51 @@ export function drawActivity(ctx: CanvasRenderingContext2D, point: Point, state:
   ctx.restore()
 }
 
-export function drawPacket(ctx: CanvasRenderingContext2D, point: Point, target: Point, kind: string, radius: number): void {
+/** Узнаваемый силуэт корабля с корпусом, кабиной и подсветкой двигателя. */
+export function drawPacket(ctx: CanvasRenderingContext2D, point: Point, target: Point, kind: string, radius: number, color = '#bdeaff'): void {
   ctx.save()
   ctx.translate(point.x, point.y)
   ctx.rotate(Math.atan2(target.y, target.x))
   ctx.scale(radius, radius)
-  ctx.fillStyle = '#ffffff'
+  const cargo = kind === 'file_access'
+  const wing = cargo ? .86 : 1.04
+  const exhaust = ctx.createLinearGradient(-1.7, 0, -.62, 0)
+  exhaust.addColorStop(0, 'transparent')
+  exhaust.addColorStop(.64, color + '88')
+  exhaust.addColorStop(1, '#ffffff')
+  ctx.fillStyle = exhaust
   ctx.beginPath()
-  ctx.moveTo(1.7, 0)
-  ctx.lineTo(-0.2, -1.05)
-  if (kind === 'file_access') {
-    ctx.lineTo(-1.3, -1.05)
-    ctx.lineTo(-1.3, 1.05)
-  } else if (kind === 'report') {
-    ctx.lineTo(-1.6, 0)
-  } else if (kind === 'decision' || kind === 'analysis') {
-    ctx.arc(-0.3, 0, 1.05, -Math.PI / 2, Math.PI / 2, true)
-  } else {
-    ctx.lineTo(-1, -1.3)
-    ctx.lineTo(-0.55, 0)
-    ctx.lineTo(-1, 1.3)
-  }
-  ctx.lineTo(-0.2, 1.05)
+  ctx.moveTo(-1.7, 0); ctx.lineTo(-.62, -.28); ctx.lineTo(-.62, .28); ctx.closePath(); ctx.fill()
+  const hull = ctx.createLinearGradient(0, -wing, 0, wing)
+  hull.addColorStop(0, '#d7eaff')
+  hull.addColorStop(.42, '#72869e')
+  hull.addColorStop(.55, '#dfedff')
+  hull.addColorStop(1, '#53687e')
+  ctx.fillStyle = hull
+  ctx.beginPath()
+  ctx.moveTo(1.38, 0)
+  ctx.lineTo(.18, -.35)
+  ctx.lineTo(-.53, -wing)
+  ctx.lineTo(-.91, -wing * .72)
+  ctx.lineTo(-.69, -.24)
+  ctx.lineTo(-1.05, -.17)
+  ctx.lineTo(-1.05, .17)
+  ctx.lineTo(-.69, .24)
+  ctx.lineTo(-.91, wing * .72)
+  ctx.lineTo(-.53, wing)
+  ctx.lineTo(.18, .35)
   ctx.closePath()
   ctx.fill()
+  ctx.strokeStyle = '#d9e8ff'
+  ctx.lineWidth = .075
+  ctx.stroke()
+  ctx.fillStyle = '#091728'
+  ctx.beginPath()
+  ctx.ellipse(.45, 0, .35, .18, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = color
+  ctx.fillRect(-.98, -.13, .32, .26)
+  ctx.fillRect(-.62, -wing * .83, .20, .14)
+  ctx.fillRect(-.62, wing * .69, .20, .14)
   ctx.restore()
 }

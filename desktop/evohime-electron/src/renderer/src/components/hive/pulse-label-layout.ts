@@ -39,7 +39,8 @@ export function placePulseLabel(
   size: { readonly width: number; readonly height: number },
   viewport: LabelBox,
   occupied: readonly LabelBox[],
-  outward?: { readonly x: number; readonly y: number }
+  outward?: { readonly x: number; readonly y: number },
+  previousOffset?: { readonly x: number; readonly y: number }
 ): LabelBox | null {
   const gap = 5
   const { width, height } = size
@@ -77,6 +78,11 @@ export function placePulseLabel(
   const fits = (x: number, y: number): boolean => !occupied.some((box) =>
     overlapsX(x, box) && y < box.y + box.height + gap && y + height + gap > box.y
   )
+  // Подпись движется вместе со своим узлом; меняем сторону только при конфликте.
+  if (previousOffset && Number.isFinite(previousOffset.x) && Number.isFinite(previousOffset.y)) {
+    const previous = put(anchor.x + previousOffset.x, anchor.y + previousOffset.y)
+    if (fits(previous.x, previous.y)) return previous
+  }
   const adjacent = candidates.find(({ x, y }) => fits(x, y))
   if (adjacent) return adjacent
 

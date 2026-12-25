@@ -2,6 +2,17 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-hive-cosmic-orbits-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": { "ru": "Звёздная система Улья на ПК", "en": "Windows Hive star system" },
+      "summary": {
+        "ru": "UI 520: материалы планет и звезды, орбиты агентов и модулей, маршруты к конкретным файлам, касательные обходы и компактные подписи. На Hive Studio визуально проверены 5 и 16 агентов; CI и установленная версия ожидаются. Android не усложняется.",
+        "en": "UI 520 source: planet and star materials, agent and module orbits, actual file destinations, tangent detours and compact labels. Hive Studio visually checked with 5 and 16 agents; CI and installed-version acceptance pending. Android remains lightweight."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "windows-multi-root-read-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +21,8 @@
         "en": "Reference folders for Windows projects"
       },
       "summary": {
-        "ru": "Core 932 / Shell 237 / UI 519: исправления после первого CI; проверяются доступность инструмента чтения, изоляция доказательств, API и документация. Работа со вторичными папками остаётся только для чтения; живая приёмка ожидается.",
-        "en": "Core 932 / Shell 237 / UI 519 source: first CI follow-up, checking read availability, isolated evidence, API and documentation. Secondary folders remain read-only; CI and live acceptance pending."
+        "ru": "Core 932 / Shell 237 / UI 519: исправления после первого CI; проверяются доступность инструмента чтения, изоляция доказательств, API и документация. CI подписанного теста пройден; работа со вторичными папками остаётся только для чтения, живая приёмка ожидается.",
+        "en": "Core 932 / Shell 237 / UI 519 source: first CI follow-up, checking read availability, isolated evidence, API and documentation. Signed fixture CI passed; secondary folders remain read-only and live acceptance is pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
     },
@@ -24,8 +35,8 @@
         "en": "Project handoff consent"
       },
       "summary": {
-        "ru": "Core 932 / Shell 237 / UI 519: согласованы типы отдельного подтверждения передачи и документация полей. Receipt не запускает рабочую задачу и не открывает внешнее API; повторный CI ожидается.",
-        "en": "Core 932 / Shell 237 / UI 519 source: explicit handoff consent types and field documentation aligned. Receipt does not launch a task or expose an external API; renewed CI pending."
+        "ru": "Core 932 / Shell 237 / UI 519: согласованы типы отдельного подтверждения передачи и документация полей. Receipt не запускает рабочую задачу и не открывает внешнее API; повторный CI пройден; живая приёмка ожидается.",
+        "en": "Core 932 / Shell 237 / UI 519 source: explicit handoff consent types and field documentation aligned. Receipt does not launch a task or expose an external API; renewed CI passed; live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },

@@ -4,6 +4,24 @@
     {
       "date": "2026-12-25",
       "platform": "Windows",
+      "version": "0.0.0520",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "source": "docs/architecture/hive.md",
+      "id": "windows-hive-studio-cosmic-520-2026-12-25",
+      "outcome": "partial",
+      "metrics": { "activeAgents": 16 },
+      "note": {
+        "ru": "Визуальная проверка локального Hive Studio на 5 и 16 симулированных агентах, отдельно сценарий 240 модулей: движение орбит, спутники и прямые/обходные пути. Модель не вызывалась; FPS и математическое отсутствие всех пересечений не измерялись, CI ожидается.",
+        "en": "Local Hive Studio visual check with 5 and 16 simulated agents, plus the 240-module scenario: moving orbits, satellites and direct/detour flight paths. No model invocation; FPS and mathematical absence of all path crossings were not measured; CI pending."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
       "version": "0.0.000924",
       "model": "qwen/qwen4-35b",
       "provider": "Rout.my",

@@ -84,7 +84,7 @@ export interface PulseClusterNode {
   /** Поворот сетки модулей к агентам с активными файловыми запросами. */
   moduleRotation: number
   /** Geometry of the real module cells; the same coordinates are used for routing and hit tests. */
-  readonly modulePattern?: 'honeycomb'
+  readonly modulePattern?: 'honeycomb' | 'orbital'
 }
 
 export interface PulseCityLayout {
@@ -131,14 +131,16 @@ export function clusterModuleOffset(
     readonly modules: readonly unknown[]
     readonly radius: number
     readonly moduleRotation?: number
-    readonly modulePattern?: 'honeycomb'
+    readonly modulePattern?: 'honeycomb' | 'orbital'
   },
   moduleIndex: number
 ): { x: number; y: number } {
   const moduleCount = Math.max(1, cluster.modules.length)
-  const { x, y } = cluster.modulePattern === 'honeycomb'
-    ? honeycombModulePosition(moduleIndex)
-    : moduleGridPosition(moduleCount, moduleIndex)
+  const { x, y } = cluster.modulePattern === 'orbital'
+    ? orbitalModulePosition(cluster.radius, moduleIndex, moduleCount)
+    : cluster.modulePattern === 'honeycomb'
+      ? honeycombModulePosition(moduleIndex)
+      : moduleGridPosition(moduleCount, moduleIndex)
   const angle = cluster.moduleRotation ?? DEFAULT_MODULE_ROTATION
   return {
     x: x * Math.cos(angle) - y * Math.sin(angle),
@@ -146,6 +148,37 @@ export function clusterModuleOffset(
   }
 }
 
+/** The central planet is surrounded by actual modules, laid out on local moon orbits. */
+export function orbitalModulePosition(radius: number, index: number, count: number): { x: number; y: number } {
+  const maxRadius = Math.max(1, radius - PULSE_MODULE_RADIUS - 4)
+  let orbit = Math.min(maxRadius, Math.max(radius * 0.48 + 20, 32))
+  let remaining = Math.max(1, count)
+  let slot = Math.max(0, index)
+  let ring = 0
+  while (orbit < maxRadius) {
+    const capacity = Math.max(1, Math.floor(Math.PI / Math.asin(Math.min(1, 17 / orbit))))
+    const slots = Math.min(remaining, capacity)
+    if (slot < slots) {
+      const angle = -Math.PI / 2 + (slot + ring * .5) * 2 * Math.PI / slots
+      return { x: orbit * Math.cos(angle), y: orbit * Math.sin(angle) }
+    }
+    remaining -= slots
+    slot -= slots
+    orbit = Math.min(maxRadius, orbit + 34)
+    ring += 1
+  }
+  const angle = -Math.PI / 2 + (slot + ring * .5) * 2 * Math.PI / Math.max(1, remaining)
+  return { x: orbit * Math.cos(angle), y: orbit * Math.sin(angle) }
+}
+/** Real files use fixed local positions near their owning module moon. */
+export function fileSatelliteOffset(cluster: PulseClusterNode, moduleIndex: number, path: string): { x: number; y: number } {
+  const moon = clusterModuleOffset(cluster, moduleIndex)
+  let hash = 2166136261
+  for (const char of path) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
+  const radial = Math.atan2(moon.y, moon.x)
+  const angle = radial + ((hash % 257) / 256 - 0.5) * Math.PI
+  return { x: moon.x + Math.cos(angle) * 19, y: moon.y + Math.sin(angle) * 19 }
+}
 /** Deterministic axial spiral; existing module indices never move when a dispatch changes. */
 function honeycombModulePosition(moduleIndex: number): { x: number; y: number } {
   if (moduleIndex <= 0) return { x: 0, y: 0 }
@@ -728,6 +761,17 @@ export function rotatePulseCity(layout: PulseCityLayout, phase: number): PulseCi
   }) }
 }
 
+/** Агентские корабли движутся в собственном кольце; идентификаторы и задачи неизменны. */
+export function rotatePulseAgents(layout: PulseCityLayout, phase: number): PulseCityLayout {
+  if (!layout.cityBlocks || !layout.orbitStretch || !Number.isFinite(phase) || Math.abs(phase) < 1e-8) return layout
+  const { x: sx, y: sy } = layout.orbitStretch
+  const c = Math.cos(phase), s = Math.sin(phase)
+  return { ...layout, agents: layout.agents.map(agent => {
+    const x = (agent.x - layout.centerX) / sx, y = (agent.y - layout.centerY) / sy
+    const rx = (x * c - y * s) * sx, ry = (x * s + y * c) * sy
+    return { ...agent, x: layout.centerX + rx, y: layout.centerY + ry, angle: Math.atan2(ry, rx) }
+  }) }
+}
 /** Модуль кластера, к которому относится файловая поездка (для линии «агент → кластер»). */
 export function resolveDispatchCluster(
   layout: PulseCityLayout,

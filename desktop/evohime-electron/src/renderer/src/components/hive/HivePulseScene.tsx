@@ -1,4 +1,5 @@
 import { UiIcon } from '../../UiIcon'
+import { paintNebula, paintPlanetTerrain, paintStellarSurface } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -10,7 +11,11 @@ import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel, type LabelBox }
 import {
   buildPulseLayout,
   clusterModuleOffset,
+  fileSatelliteOffset,
+  resolveDispatchCluster,
+  dispatchTargetModule,
   rotatePulseCity,
+  rotatePulseAgents,
   PULSE_MODULE_RADIUS,
   ROLE_COLORS,
   type PulseCityLayout,
@@ -18,12 +23,14 @@ import {
 } from './pulse-layout'
 import {
   buildClusterAccessRoutes,
-  chooseOrbitAlignment,
   createPulseJourneyState,
   journeyActiveLine,
   journeyPulsePose,
   journeyTrail,
+  roundRouteCorners,
   stepPulseJourneys,
+  spaceFlightObstacles,
+  separateSpaceFlight,
   type ClusterAccessRoutes,
   type PulseJourneyState
 } from './pulse-journeys'
@@ -65,7 +72,7 @@ export function fitPulseLayoutCamera(
     for (const cluster of city.clusters) {
       // Overview labels are placed in screen space; reserve the actual platform and its shallow bevel.
       const extent = viewportLabels ? cluster.radius * 1.03 + 16 : cluster.radius + 42
-      if (stableOrbit && city === layout.primary && city.cityBlocks && city.orbitStretch) {
+      if (stableOrbit && city.cityBlocks && city.orbitStretch) {
         // Reserve the entire ellipse, not just the current angular position.
         const { x: sx, y: sy } = city.orbitStretch
         const radial = Math.hypot((cluster.x - city.centerX) / sx, (cluster.y - city.centerY) / sy)
@@ -114,7 +121,6 @@ export function limitPulseCameraToPaths(
 }
 
 /** Duration of route transition in milliseconds. */
-const ACCESS_LINE_TRANSITION_MS = 600
 
 /** Dense traffic is shown by moving packets, not by painting a full web of overlapping paths. */
 export function pulsePathPresentation(overview: boolean, selected: boolean, reduceMotion: boolean, activeCount: number): 'full' | 'guide' | 'trail' {
@@ -437,135 +443,135 @@ function agentColor(role: string): string {
   return ROLE_COLORS[role] ?? '#94a3b8'
 }
 
+/** Static dependencies are topology, not traffic. Show only the inspected
+ * department's relationships, merging reciprocal links into one connection. */
+export function focusedSectorConnections(
+  clusters: readonly { readonly id: string; readonly modules: readonly { readonly id: string }[] }[],
+  edges: readonly { readonly fromId: string; readonly toId: string }[],
+  focus: string | null
+): readonly { readonly fromId: string; readonly toId: string; readonly forward: number; readonly reverse: number }[] {
+  if (!focus) return []
+  const byModule = new Map<string, string>()
+  for (const cluster of clusters) for (const module of cluster.modules) byModule.set(module.id, cluster.id)
+  const pairs = new Map<string, { fromId: string; toId: string; forward: number; reverse: number }>()
+  for (const edge of edges) {
+    const source = byModule.get(edge.fromId)
+    const target = byModule.get(edge.toId)
+    if (!source || !target || source === target || (source !== focus && target !== focus)) continue
+    const [fromId, toId] = source < target ? [source, target] : [target, source]
+    const key = JSON.stringify([fromId, toId])
+    const pair = pairs.get(key) ?? { fromId, toId, forward: 0, reverse: 0 }
+    if (source === fromId) pair.forward += 1
+    else pair.reverse += 1
+    pairs.set(key, pair)
+  }
+  return [...pairs.values()].sort((a, b) => a.fromId.localeCompare(b.fromId) || a.toId.localeCompare(b.toId))
+}
+
+/** Exact shared orbital segments are one guide, regardless of which real
+ * dispatch uses them or in which direction. Pulses keep their own journeys. */
+export function uniqueGuideSegments(
+  paths: readonly (readonly { x: number; y: number }[])[]
+): readonly { from: { x: number; y: number }; to: { x: number; y: number } }[] {
+  const segments: { from: { x: number; y: number }; to: { x: number; y: number } }[] = []
+  const seen = new Set<string>()
+  for (const path of paths) {
+    for (let i = 1; i < path.length; i += 1) {
+      const from = path[i - 1]!, to = path[i]!
+      if (![from.x, from.y, to.x, to.y].every(Number.isFinite)) continue
+      const first = `${from.x},${from.y}`, second = `${to.x},${to.y}`
+      if (first === second) continue
+      const key = first < second ? `${first};${second}` : `${second};${first}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      segments.push({ from, to })
+    }
+  }
+  return segments
+}
+
 function drawSectorConnections(
   ctx: CanvasRenderingContext2D,
   cityLayout: PulseCityLayout,
   poses: ReadonlyMap<string, AnimatedPose>,
   hover: SelectedTarget | null,
+  selected: SelectedTarget | null,
   palette: PulsePalette
 ): void {
-  const clusterByModuleId = new Map<string, (typeof cityLayout.clusters)[number]>()
-  for (const cluster of cityLayout.clusters) {
-    for (const module of cluster.modules) clusterByModuleId.set(module.id, cluster)
+  const clusterFor = (target: SelectedTarget | null): string | null => {
+    if (target?.kind === 'cluster') return cityLayout.clusters.find(cluster => cluster.id === target.id)?.id ?? null
+    if (target?.kind === 'module') return cityLayout.clusters.find(cluster => cluster.modules.some(module => module.id === target.id))?.id ?? null
+    return null
   }
-
-  const highlighted = hover?.kind === 'cluster' ? hover.id
-    : hover?.kind === 'module' ? clusterByModuleId.get(hover.id)?.id : undefined
-  const connections = new Map<string, Map<string, number>>()
-  for (const edge of cityLayout.city.edges) {
-    const from = clusterByModuleId.get(edge.fromId)
-    const to = clusterByModuleId.get(edge.toId)
-    if (!from || !to || from.id === to.id) continue
-    const targets = connections.get(from.id) ?? new Map<string, number>()
-    targets.set(to.id, (targets.get(to.id) ?? 0) + 1)
-    connections.set(from.id, targets)
-  }
-
+  const highlighted = clusterFor(hover) ?? clusterFor(selected)
+  if (!highlighted) return
+  const connections = focusedSectorConnections(cityLayout.clusters, cityLayout.city.edges, highlighted)
+  if (!connections.length) return
+  const { centerX, centerY } = cityLayout
+  const extentX = Math.max(1, ...cityLayout.clusters.map(cluster => Math.abs(cluster.x - centerX)))
+  const extentY = Math.max(1, ...cityLayout.clusters.map(cluster => Math.abs(cluster.y - centerY)))
+  const arrows: { point: { x: number; y: number }; from: { x: number; y: number } }[] = []
   ctx.save()
-  const baseAlpha = ctx.globalAlpha
-  const centerX = cityLayout.centerX
-  const centerY = cityLayout.centerY
-  const extentX = Math.max(1, ...cityLayout.clusters.map((cluster) => Math.abs(cluster.x - centerX)))
-  const extentY = Math.max(1, ...cityLayout.clusters.map((cluster) => Math.abs(cluster.y - centerY)))
-  let laneIndex = 0
-  for (const [fromId, targets] of connections) {
-    const from = cityLayout.clusters.find((cluster) => cluster.id === fromId)
-    const fromPose = poses.get(fromId)
-    if (!from || !fromPose) continue
-    for (const [toId, count] of targets) {
-      const to = cityLayout.clusters.find((cluster) => cluster.id === toId)
-      const toPose = poses.get(toId)
-      if (!to || !toPose) continue
-
-      const dx = toPose.x - fromPose.x
-      const dy = toPose.y - fromPose.y
-      const distance = Math.hypot(dx, dy)
-      if (distance <= 0) continue
-      const unitX = dx / distance
-      const unitY = dy / distance
-      const fromRadius = from.radius * 0.86 * fromPose.scale
-      const toRadius = to.radius * 0.86 * toPose.scale
-      if (distance <= fromRadius + toRadius) continue
-
-      let startX = fromPose.x + unitX * fromRadius
-      let startY = fromPose.y + unitY * fromRadius
-      let endX = toPose.x - unitX * toRadius
-      let endY = toPose.y - unitY * toRadius
-      let approachX = startX
-      let approachY = startY
-      ctx.beginPath()
-      if (cityLayout.cityBlocks && cityLayout.clusters.length > 2) {
-        // Static dependency links use separate concentric cable trays rather
-        // than cutting through the Queen and the live agent orbit.
-        const fx = fromPose.x - centerX
-        const fy = fromPose.y - centerY
-        const tx = toPose.x - centerX
-        const ty = toPose.y - centerY
-        const fr = Math.max(1, Math.hypot(fx, fy))
-        const tr = Math.max(1, Math.hypot(tx, ty))
-        const a = Math.atan2(fy / extentY, fx / extentX)
-        const b = Math.atan2(ty / extentY, tx / extentX)
-        const tau = Math.PI * 2
-        let delta = (b - a) % tau
-        if (delta > Math.PI) delta -= tau
-        if (delta < -Math.PI) delta += tau
-        const inner = Math.min(Math.hypot(fx / extentX, fy / extentY), Math.hypot(tx / extentX, ty / extentY))
-        const lane = Math.max(0.35, inner * (0.66 + (laneIndex % 3) * 0.045))
-        laneIndex += 1
-        startX = fromPose.x - fx / fr * fromRadius
-        startY = fromPose.y - fy / fr * fromRadius
-        endX = toPose.x - tx / tr * toRadius
-        endY = toPose.y - ty / tr * toRadius
-        const ax = centerX + Math.cos(a) * extentX * lane
-        const ay = centerY + Math.sin(a) * extentY * lane
-        approachX = centerX + Math.cos(a + delta) * extentX * lane
-        approachY = centerY + Math.sin(a + delta) * extentY * lane
-        ctx.moveTo(startX, startY)
-        ctx.lineTo(ax, ay)
-        const steps = Math.max(3, Math.ceil(Math.abs(delta) / 0.075))
-        for (let i = 1; i <= steps; i += 1) {
-          const angle = a + delta * i / steps
-          ctx.lineTo(centerX + Math.cos(angle) * extentX * lane, centerY + Math.sin(angle) * extentY * lane)
-        }
-        ctx.lineTo(endX, endY)
-      } else {
-        ctx.moveTo(startX, startY)
-        ctx.lineTo(endX, endY)
+  ctx.beginPath()
+  for (const { fromId, toId, forward, reverse } of connections) {
+    const from = cityLayout.clusters.find(cluster => cluster.id === fromId)
+    const to = cityLayout.clusters.find(cluster => cluster.id === toId)
+    const fromPose = poses.get(fromId), toPose = poses.get(toId)
+    if (!from || !to || !fromPose || !toPose) continue
+    const dx = toPose.x - fromPose.x, dy = toPose.y - fromPose.y
+    const distance = Math.hypot(dx, dy)
+    const fromRadius = from.radius * fromPose.scale + 2
+    const toRadius = to.radius * toPose.scale + 2
+    if (distance <= fromRadius + toRadius) continue
+    let points = [
+      { x: fromPose.x + dx / distance * fromRadius, y: fromPose.y + dy / distance * fromRadius },
+      { x: toPose.x - dx / distance * toRadius, y: toPose.y - dy / distance * toRadius }
+    ]
+    if (cityLayout.cityBlocks && cityLayout.clusters.length > 2) {
+      // A single, quiet contextual orbital lane, not three artificial
+      // parallel motorways. It never substitutes for the live dispatch path.
+      const fx = fromPose.x - centerX, fy = fromPose.y - centerY
+      const tx = toPose.x - centerX, ty = toPose.y - centerY
+      const fr = Math.max(1, Math.hypot(fx, fy)), tr = Math.max(1, Math.hypot(tx, ty))
+      const a = Math.atan2(fy / extentY, fx / extentX)
+      const b = Math.atan2(ty / extentY, tx / extentX)
+      const tau = Math.PI * 2
+      let delta = (b - a) % tau
+      if (delta > Math.PI) delta -= tau
+      if (delta < -Math.PI) delta += tau
+      const inner = Math.min(Math.hypot(fx / extentX, fy / extentY), Math.hypot(tx / extentX, ty / extentY))
+      const lane = Math.max(0.35, inner * 0.70)
+      points = [{ x: fromPose.x - fx / fr * fromRadius, y: fromPose.y - fy / fr * fromRadius }]
+      const steps = Math.max(3, Math.ceil(Math.abs(delta) / 0.075))
+      for (let i = 0; i <= steps; i += 1) {
+        const angle = a + delta * i / steps
+        points.push({ x: centerX + Math.cos(angle) * extentX * lane, y: centerY + Math.sin(angle) * extentY * lane })
       }
-      const related = highlighted === fromId || highlighted === toId
-      ctx.globalAlpha = baseAlpha * (related ? 1 : 0.88)
-      const gradient = ctx.createLinearGradient(startX, startY, endX, endY)
-      gradient.addColorStop(0, districtTint(from.accentHue, 0.35))
-      gradient.addColorStop(0.5, districtTint(from.accentHue, 0.13))
-      gradient.addColorStop(1, districtTint(to.accentHue, 0.40))
-      ctx.strokeStyle = gradient
-      ctx.lineWidth = related ? 5 : 3.2
-      ctx.stroke()
-      ctx.strokeStyle = related ? palette.accent : gradient
-      ctx.lineWidth = related ? 2.5 : 1.1 + Math.min(count, 4) * 0.18
-      ctx.setLineDash(related ? [] : [2, 6])
-      ctx.stroke()
-      ctx.setLineDash([])
-
-      const angle = Math.atan2(endY - approachY, endX - approachX)
-      const arrowLength = 8
-      const arrowHalfWidth = 4
-      const baseX = endX - Math.cos(angle) * arrowLength
-      const baseY = endY - Math.sin(angle) * arrowLength
-      ctx.beginPath()
-      ctx.moveTo(endX, endY)
-      ctx.lineTo(
-        baseX + Math.cos(angle + Math.PI / 2) * arrowHalfWidth,
-        baseY + Math.sin(angle + Math.PI / 2) * arrowHalfWidth
-      )
-      ctx.lineTo(
-        baseX + Math.cos(angle - Math.PI / 2) * arrowHalfWidth,
-        baseY + Math.sin(angle - Math.PI / 2) * arrowHalfWidth
-      )
-      ctx.closePath()
-      ctx.fillStyle = `hsla(${from.accentHue}, 50%, 76%, 0.48)`
-      ctx.fill()
+      points.push({ x: toPose.x - tx / tr * toRadius, y: toPose.y - ty / tr * toRadius })
+      points = roundRouteCorners(points)
     }
+    ctx.moveTo(points[0]!.x, points[0]!.y)
+    for (const point of points.slice(1)) ctx.lineTo(point.x, point.y)
+    if (forward) arrows.push({ point: points.at(-1)!, from: points.at(-2)! })
+    if (reverse) arrows.push({ point: points[0]!, from: points[1]! })
+  }
+  ctx.strokeStyle = palette.muted + '65'
+  ctx.lineWidth = 1.15
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.setLineDash([3, 5])
+  ctx.stroke()
+  ctx.setLineDash([])
+  ctx.fillStyle = palette.muted + '85'
+  for (const { point, from } of arrows) {
+    const angle = Math.atan2(point.y - from.y, point.x - from.x)
+    const baseX = point.x - Math.cos(angle) * 6, baseY = point.y - Math.sin(angle) * 6
+    ctx.beginPath()
+    ctx.moveTo(point.x, point.y)
+    ctx.lineTo(baseX + Math.cos(angle + Math.PI / 2) * 2.8, baseY + Math.sin(angle + Math.PI / 2) * 2.8)
+    ctx.lineTo(baseX + Math.cos(angle - Math.PI / 2) * 2.8, baseY + Math.sin(angle - Math.PI / 2) * 2.8)
+    ctx.closePath()
+    ctx.fill()
   }
   ctx.restore()
 }
@@ -636,7 +642,7 @@ function drawAgentLabel(
 
   const textWidth = Math.min(ctx.measureText(text).width, maxTextWidth)
   const width = Math.min(maxWidth, textWidth + paddingX * 2 + dotSpace)
-  roundedRectPath(ctx, x - width / 2, y - height / 2, width, height, height / 2)
+  roundedRectPath(ctx, x - width / 2, y - height / 2, width, height, 3 / scale)
   ctx.fillStyle = palette.label
   ctx.fill()
   ctx.lineWidth = 1 / scale
@@ -657,18 +663,6 @@ function drawAgentLabel(
   ctx.restore()
 }
 
-function diamond(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number): void {
-  ctx.beginPath()
-  for (let i = 0; i < 4; i++) {
-    const angle = i * Math.PI / 2 - Math.PI / 2
-    const px = x + radius * Math.cos(angle)
-    const py = y + radius * Math.sin(angle)
-    if (i === 0) ctx.moveTo(px, py)
-    else ctx.lineTo(px, py)
-  }
-  ctx.closePath()
-}
-
 /** Screen-space silhouettes use the existing node bounds, not a second map geometry. */
 function districtTint(hue: number, opacity: number): string {
   return `hsla(${hue}, 72%, 69%, ${opacity})`
@@ -679,39 +673,155 @@ function districtInk(hue: number, palette: PulsePalette): string {
   return `hsl(${hue}, ${dark ? 92 : 72}%, ${dark ? 70 : 30}%)`
 }
 
-/** Decorative orbital field; individual satellites retain their real module positions. */
+/** A department is a planet; its real module positions remain clickable surface stations. */
 function drawDistrictPlatform(
   ctx: CanvasRenderingContext2D,
   radius: number,
   hue: number,
   anchored: boolean,
-  palette: PulsePalette
+  palette: PulsePalette,
+  identity: string,
+  layer: 'base' | 'surface' | 'shade' | 'front'
 ): void {
+  const dark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
+  const planet = radius * 0.80
+  // Visual variety is tied to the department identity, not to transient activity.
+  let hash = 2166136261
+  for (const char of identity) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
+  const terrain = hash % 3
+  const ringed = terrain === 0 || radius > 75
   const tint = (alpha: number): string => districtTint(hue, alpha)
-  const atmosphere = ctx.createRadialGradient(0, 0, 0, 0, 0, radius)
-  atmosphere.addColorStop(0, tint(anchored ? 0.18 : 0.09))
-  atmosphere.addColorStop(0.74, tint(anchored ? 0.08 : 0.04))
-  atmosphere.addColorStop(1, tint(0))
-  ctx.beginPath()
-  ctx.arc(0, 0, radius, 0, Math.PI * 2)
-  ctx.fillStyle = atmosphere
-  ctx.fill()
-
-  // Quiet survey rings, not additional nodes or traffic.
-  for (const [factor, alpha] of [[0.38, 0.12], [0.66, 0.20], [0.96, anchored ? 0.65 : 0.34]] as const) {
+  const tilt = -0.37 + Math.sin(hue * 0.017) * 0.34
+  if (layer === 'base') {
+  ctx.save()
+  // The ring is a decorative silhouette, never a dispatch route.
+  ctx.rotate(tilt)
+  if (ringed) for (const [factor, width, opacity] of [[1.12, 4.1, 0.24], [1.24, 2.8, 0.48], [1.34, 1, 0.35]] as const) {
     ctx.beginPath()
-    ctx.arc(0, 0, radius * factor, 0, Math.PI * 2)
-    ctx.strokeStyle = tint(alpha)
-    ctx.lineWidth = factor === 0.96 ? 1.65 : 0.75
+    ctx.ellipse(0, 0, planet * factor, planet * factor * 0.32, 0, Math.PI, Math.PI * 2)
+    ctx.strokeStyle = tint(opacity)
+    ctx.lineWidth = width
     ctx.stroke()
   }
+  ctx.restore()
+
+  const halo = ctx.createRadialGradient(0, 0, planet * 0.78, 0, 0, radius * 1.08)
+  halo.addColorStop(0, tint(0))
+  halo.addColorStop(0.52, tint(anchored ? 0.24 : 0.13))
+  halo.addColorStop(1, tint(0))
+  ctx.fillStyle = halo
+  ctx.fillRect(-radius * 1.08, -radius * 1.08, radius * 2.16, radius * 2.16)
+  }
+
+  ctx.save()
   ctx.beginPath()
-  ctx.arc(0, 0, radius, -Math.PI * 0.81, -Math.PI * 0.29)
-  ctx.strokeStyle = anchored ? tint(0.85) : palette.line
-  ctx.lineWidth = 2.3
+  ctx.arc(0, 0, planet, 0, Math.PI * 2)
+  ctx.clip()
+  if (layer === 'base') {
+  const surface = ctx.createLinearGradient(-planet, -planet, planet, planet)
+  surface.addColorStop(0, `hsl(${hue}, 72%, ${dark ? 64 : 57}%)`)
+  surface.addColorStop(0.36, `hsl(${hue}, 61%, ${dark ? 39 : 52}%)`)
+  surface.addColorStop(1, `hsl(${hue + 16}, 65%, ${dark ? 13 : 33}%)`)
+  ctx.fillStyle = surface
+  ctx.fillRect(-planet, -planet, planet * 2, planet * 2)
+  }
+  if (layer === 'surface') {
+  // Проекционный материал с облаками, пылью и рельефом (кешированный слой).
+  ctx.rotate(tilt)
+  paintPlanetTerrain(ctx, planet, hue, hash, terrain)
+  ctx.rotate(-tilt)
+  }
+  if (layer === 'shade') {
+  const shade = ctx.createRadialGradient(-planet * .42, -planet * .48, planet * .10, planet * .19, planet * .20, planet * 1.27)
+  shade.addColorStop(0, 'rgba(255,255,255,.28)')
+  shade.addColorStop(.46, 'rgba(0,0,0,0)')
+  shade.addColorStop(.67, 'rgba(5,9,24,.24)')
+  shade.addColorStop(.85, 'rgba(3,6,17,.63)')
+  shade.addColorStop(1, 'rgba(3,6,17,.88)')
+  ctx.fillStyle = shade
+  ctx.fillRect(-planet, -planet, planet * 2, planet * 2)
+  }
+  ctx.restore()
+  if (layer !== 'front') return
+
+  ctx.beginPath()
+  ctx.arc(0, 0, planet, 0, Math.PI * 2)
+  ctx.strokeStyle = tint(anchored ? .8 : .50)
+  ctx.lineWidth = 1.2
   ctx.stroke()
+  ctx.beginPath()
+  ctx.arc(0, 0, planet * .985, -Math.PI * .99, -Math.PI * .29)
+  ctx.strokeStyle = tint(.85)
+  ctx.lineWidth = 2.5
+  ctx.stroke()
+
+  ctx.save()
+  ctx.rotate(tilt)
+  if (ringed) for (const [factor, width, opacity] of [[1.12, 4.1, 0.22], [1.24, 2.8, 0.53], [1.34, 1, 0.37]] as const) {
+    ctx.beginPath()
+    ctx.ellipse(0, 0, planet * factor, planet * factor * .32, 0, 0, Math.PI)
+    ctx.strokeStyle = tint(opacity)
+    ctx.lineWidth = width
+    ctx.stroke()
+  }
+  ctx.restore()
 }
 
+/** Stable, display-only star field; cached by viewport and theme, no per-frame noise. */
+function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number, palette: PulsePalette): void {
+  const dark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
+  const bg = ctx.createRadialGradient(width * .48, height * .44, 0, width * .50, height * .50, Math.max(width, height) * .78)
+  bg.addColorStop(0, dark ? '#11182d' : palette.background)
+  bg.addColorStop(.55, dark ? '#090d20' : palette.background)
+  bg.addColorStop(1, dark ? '#03050e' : palette.edge)
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, width, height)
+  if (!dark) return
+  let seed = 0x695a8f17
+  const random = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+  const span = Math.max(width, height)
+  // Diffuse, diagonal dust lane, made of overlapping soft clouds.
+  ctx.save()
+  for (let i = 0; i < 42; i += 1) {
+    const along = random()
+    const x = width * (along * 1.18 - .09)
+    const y = height * (.77 - along * .53 + (random() - .5) * .35)
+    const extent = span * (.075 + random() * .16)
+    const tint = i % 4 === 0 ? '#9954a1' : i % 3 === 0 ? '#306db7' : '#303569'
+    const cloud = ctx.createRadialGradient(x, y, 0, x, y, extent)
+    cloud.addColorStop(0, tint + (i % 3 === 0 ? '32' : '22'))
+    cloud.addColorStop(.42, tint + '11')
+    cloud.addColorStop(1, 'transparent')
+    ctx.fillStyle = cloud
+    ctx.fillRect(x - extent, y - extent, extent * 2, extent * 2)
+  }
+  paintNebula(ctx, width, height)
+  const density = Math.min(1400, Math.round(width * height / 1180))
+  for (let i = 0; i < density; i += 1) {
+    const x = random() * width
+    const y = random() * height
+    const magnitude = random()
+    const color = i % 11 === 0 ? '#f5cb91' : i % 5 === 0 ? '#a9c5ff' : '#e4e9ff'
+    ctx.globalAlpha = .12 + magnitude ** 2 * .64
+    ctx.fillStyle = color
+    const size = magnitude > .98 ? 1.65 : magnitude > .75 ? 1 : .65
+    ctx.fillRect(x, y, size, size)
+    if (magnitude > .986) {
+      const sparkle = ctx.createRadialGradient(x, y, 0, x, y, 5)
+      sparkle.addColorStop(0, color + 'b0')
+      sparkle.addColorStop(1, 'transparent')
+      ctx.fillStyle = sparkle
+      ctx.fillRect(x - 5, y - 5, 10, 10)
+      ctx.fillStyle = color
+      ctx.fillRect(x - 2, y + .3, 5, .5)
+      ctx.fillRect(x + .3, y - 2, .5, 5)
+    }
+  }
+  ctx.restore()
+}
 /** A shaded world with an illuminated limb. The radius is fixed regardless of activity. */
 function drawPlanet(
   ctx: CanvasRenderingContext2D,
@@ -783,19 +893,17 @@ function drawModuleGlyph(ctx: CanvasRenderingContext2D, x: number, y: number, ki
 }
 
 /** Eva at the center: a warm stellar photosphere with the existing lotus identity. */
-function drawQueen(ctx: CanvasRenderingContext2D, radius: number, working: boolean, now: number, load: number, palette: PulsePalette): void {
-  const root = document.documentElement
-  const motion = root.dataset['reduceMotion'] !== 'true' && root.dataset['lotus'] !== 'still'
+function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: PulsePalette): void {
   const color = palette.working
   const starRadius = radius * 1.22
-  const strength = working && motion ? 0.46 + 0.045 * Math.sin(now / 940) : 0.29
+  const strength = 0.66
   const corona = ctx.createRadialGradient(0, 0, starRadius * 0.55, 0, 0, radius * 2.45)
   corona.addColorStop(0, color + 'c0')
-  corona.addColorStop(0.30, color + '68')
-  corona.addColorStop(0.65, color + '22')
+  corona.addColorStop(0.30, '#ffb75988')
+  corona.addColorStop(0.65, '#d877342a')
   corona.addColorStop(1, 'transparent')
   ctx.save()
-  ctx.globalAlpha *= strength + Math.min(load, 8) * 0.014
+  ctx.globalAlpha *= strength
   ctx.fillStyle = corona
   ctx.fillRect(-radius * 2.45, -radius * 2.45, radius * 4.9, radius * 4.9)
   ctx.restore()
@@ -807,6 +915,20 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, working: boole
     ctx.lineWidth = 0.9
     ctx.stroke()
   }
+  // Subtle stellar flares behind the real star, fixed in world coordinates.
+  ctx.save()
+  ctx.rotate(-0.31)
+  const flare = ctx.createLinearGradient(-radius * 2.8, 0, radius * 2.8, 0)
+  flare.addColorStop(0, 'transparent')
+  flare.addColorStop(.39, '#fcbc6c44')
+  flare.addColorStop(.50, '#fff0b4e0')
+  flare.addColorStop(.61, '#fcbc6c44')
+  flare.addColorStop(1, 'transparent')
+  ctx.fillStyle = flare
+  ctx.beginPath()
+  ctx.ellipse(0, 0, radius * 2.8, radius * .14, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
   const photosphere = ctx.createRadialGradient(-radius * 0.23, -radius * 0.29, 0, 0, 0, starRadius)
   photosphere.addColorStop(0, '#fff3d4')
   photosphere.addColorStop(0.38, '#f4d28c')
@@ -816,6 +938,9 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, working: boole
   ctx.arc(0, 0, starRadius, 0, Math.PI * 2)
   ctx.fillStyle = photosphere
   ctx.fill()
+  paintStellarSurface(ctx, starRadius)
+  ctx.beginPath()
+  ctx.arc(0, 0, starRadius, 0, Math.PI * 2)
   ctx.strokeStyle = '#ffe4ab'
   ctx.lineWidth = 1.7
   ctx.stroke()
@@ -888,7 +1013,7 @@ function drawOverviewLabels(
   canvas: { readonly width: number; readonly height: number },
   selected: SelectedTarget | null,
   hovered: SelectedTarget | null,
-  palette: PulsePalette
+  palette: PulsePalette, labelOffsets: Map<string, { x: number; y: number }>
 ): void {
   const { width, height } = canvas
   const viewport = { x: 8, y: 12, width: width - 16, height: height - 24 }
@@ -950,8 +1075,8 @@ function drawOverviewLabels(
     }
   }
 
-  const lineHeight = 15
-  ctx.font = screenFont(12, 1, 600)
+  const lineHeight = 14
+  ctx.font = screenFont(11, 1, 600)
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const widths = maxTextWidth > 160 ? [maxTextWidth, 160] : [maxTextWidth]
@@ -962,10 +1087,11 @@ function drawOverviewLabels(
     for (const width of widths) {
       const lines = wrapPulseLabel(name, width, measure)
       if (lines.length === 0) return []
-      const size = { width: Math.max(...lines.map(measure)) + 16, height: lines.length * lineHeight + 6 }
-      const box = placePulseLabel(anchor, size, viewport, occupied, anchor.outward)
+      const size = { width: Math.max(...lines.map(measure)) + 18, height: lines.length * lineHeight + 5 }
+      const box = placePulseLabel(anchor, size, viewport, occupied, anchor.outward, labelOffsets.get(anchor.agent.id))
       if (box) {
         occupied.push(box)
+        labelOffsets.set(anchor.agent.id, { x: box.x - anchor.x, y: box.y - anchor.y })
         return [{ anchor, box, lines, color: agentColor(anchor.agent.role) }]
       }
     }
@@ -1032,16 +1158,20 @@ function drawOverviewLabels(
   }
   for (const { anchor, box, lines, color } of labels) {
     ctx.globalAlpha = selected?.kind === 'agent' && selected.id !== anchor.agent.id ? 0.36 : 1
-    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 8)
+    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 3)
     ctx.fillStyle = palette.label
     ctx.fill()
-    ctx.lineWidth = 1
-    ctx.strokeStyle = `${color}${anchor.priority > 0 ? 'c0' : '48'}`
-    ctx.stroke()
+    ctx.fillStyle = color
+    ctx.fillRect(box.x, box.y + 3, 2, Math.max(1, box.height - 6))
+    if (anchor.priority > 0) {
+      ctx.strokeStyle = `${color}c0`
+      ctx.lineWidth = 1
+      ctx.stroke()
+    }
+    ctx.font = screenFont(11, 1, 600)
     ctx.fillStyle = palette.text
-    lines.forEach((line, index) => {
-      ctx.fillText(line, box.x + box.width / 2, box.y + 3 + lineHeight * (index + 0.5))
-    })
+    lines.forEach((line, index) =>
+      ctx.fillText(line, box.x + box.width / 2 + 1, box.y + 2.5 + lineHeight * (index + 0.5)))
   }
 }
 
@@ -1142,13 +1272,6 @@ export function HivePulseScene({
   const agentPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
   const journeysRef = useRef<PulseJourneyState>(createPulseJourneyState())
   const travellingAgentsRef = useRef(new Map<string, { x: number; y: number }>())
-  const accessRoutesRef = useRef<{
-    world: HoneycombWorldState
-    layout: PulseCityLayout
-    bundle: ClusterAccessRoutes
-    prevBundle: ClusterAccessRoutes | null
-    transitionUntil: number
-  } | null>(null)
   const worldRef = useRef(world)
   const effectiveRef = useRef<PulseLayout | null>(null)
   const layoutRef = useRef(layout)
@@ -1297,7 +1420,7 @@ export function HivePulseScene({
       for (const cityLayout of [currentLayout.primary, ...currentLayout.secondary]) {
         for (const cluster of cityLayout.clusters) {
           const scale = clusterPosesRef.current.get(cluster.id)?.scale ?? 1
-          if (Math.max(Math.abs(worldX - cluster.x), Math.abs(worldY - cluster.y)) <= cluster.radius * scale / Math.SQRT2) {
+          if (Math.hypot(worldX - cluster.x, worldY - cluster.y) <= cluster.radius * scale) {
             let nearest: string | null = null
             let distance = 22
             for (const [index, module] of cluster.modules.entries()) {
@@ -1341,6 +1464,11 @@ export function HivePulseScene({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
+    const cosmicBackdrop = document.createElement('canvas')
+    let cosmicBackdropKey = ''
+    const planetSprites = new Map<string, readonly HTMLCanvasElement[]>()
+    const stellarSprites = new Map<string, HTMLCanvasElement>()
+    const labelOffsets = new Map<string, { x: number; y: number }>()
     let rafId = 0
     let lastTs = performance.now()
     const heat = new Map<string, { at: number; color: string }>()
@@ -1352,14 +1480,8 @@ export function HivePulseScene({
     let previousOutcomes: HiveCitySceneProps['outcomes']
     let previousCity = ''
     let time = 0
-    let orbitPhase = 0
-    let lastAlignmentBatch = ''
-    let orientation: { from: number; delta: number; target: number; start: number } | null = null
-    let rotatedCache: { base: PulseLayout; phase: number; value: PulseLayout } | null = null
-    const emptyRoutes: ClusterAccessRoutes = { byDispatch: new Map(), byAgent: new Map() }
-
     const renderFrame = (now: number): void => {
-      const dtSec = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000))
+      const dtSec = Math.min(0.12, Math.max(0.001, (now - lastTs) / 1000))
       lastTs = now
       const currentWorld = worldRef.current
       const baseLayout = layoutRef.current
@@ -1374,57 +1496,21 @@ export function HivePulseScene({
       if (previousCity !== currentWorld.primaryCityId) {
         previousCity = currentWorld.primaryCityId
         lastAgents.clear()
+        labelOffsets.clear()
         travellingAgentsRef.current.clear()
         observed = new Set(visual.outcomes?.map((event) => event.id))
         births.clear()
         heat.clear()
         waves.clear()
         previousLayout = undefined
-        orbitPhase = 0
-        orientation = null
-        lastAlignmentBatch = ''
-        rotatedCache = null
       }
-      // The visual ring can align before a new batch, never during an existing
-      // file pulse. This does not change any actual task or event timestamp.
-      const activeIds = new Set(currentWorld.activeDispatches.map((dispatch) => dispatch.id))
-      const inFlightFile = [...journeysRef.current.journeys.values()].some((journey) =>
-        journey.pulseKind === 'file_access' && !journey.done && activeIds.has(journey.dispatchId))
-      const pendingFiles = currentWorld.activeDispatches.filter((dispatch) =>
-        dispatch.pulseKind === 'file_access' && dispatch.cityId === currentWorld.primaryCityId &&
-        !journeysRef.current.completed.has(dispatch.id))
-      const batch = pendingFiles.map((dispatch) => dispatch.id).sort().join('|')
-      let snapOrbit = false
-      if (!paused && !orientation && !inFlightFile && batch && batch !== lastAlignmentBatch) {
-        lastAlignmentBatch = batch
-        const decision = chooseOrbitAlignment(baseLayout.primary, { ...currentWorld, activeDispatches: pendingFiles }, orbitPhase)
-        if (decision) {
-          const tau = Math.PI * 2
-          let delta = (decision.phase - orbitPhase) % tau
-          if (delta > Math.PI) delta -= tau
-          if (delta < -Math.PI) delta += tau
-          if (reduceMotion) { orbitPhase = decision.phase; snapOrbit = true }
-          else orientation = { from: orbitPhase, delta, target: decision.phase, start: time }
-          // The overview already includes the whole orbit; rotating modules must not move its camera.
-          if (!overview && !cameraUserAdjustedRef.current && canvas.clientWidth > 0 && canvas.clientHeight > 0) {
-            const finalLayout = { ...baseLayout, primary: rotatePulseCity(baseLayout.primary, decision.phase) }
-            cameraTarget.current = fitPulseLayoutCamera(finalLayout, canvas.clientWidth, canvas.clientHeight, 64)
-            setZoomUi(cameraTarget.current.zoom)
-          }
-        }
-      } else if (!batch && !orientation) lastAlignmentBatch = ''
-      if (orientation) {
-        const t = reduceMotion ? 1 : Math.min(1, (time - orientation.start) / 720)
-        const eased = t * t * (3 - 2 * t)
-        orbitPhase = orientation.from + orientation.delta * eased
-        if (t >= 1) { orbitPhase = orientation.target; orientation = null; snapOrbit = true }
-      }
-      const aligningOrbit = orientation !== null
-      if (orbitPhase === 0) rotatedCache = null
-      else if (!rotatedCache || rotatedCache.base !== baseLayout || rotatedCache.phase !== orbitPhase) {
-        rotatedCache = { base: baseLayout, phase: orbitPhase, value: { ...baseLayout, primary: rotatePulseCity(baseLayout.primary, orbitPhase) } }
-      }
-      const currentLayout = rotatedCache?.value ?? baseLayout
+      // The whole stable constellation follows a slow orbit around the sun.
+      // Moon motion is independent of task events; reduced motion freezes both.
+      const orbitPhase = reduceMotion ? 0 : (time / 60000) * Math.PI * 2
+      const agentPhase = reduceMotion ? 0 : -(time / 48000) * Math.PI * 2
+      const turnCity = (city: PulseCityLayout): PulseCityLayout =>
+        rotatePulseAgents(rotatePulseCity(city, orbitPhase), agentPhase)
+      const currentLayout = { ...baseLayout, primary: turnCity(baseLayout.primary), secondary: baseLayout.secondary.map(turnCity) }
       for (const [id, point] of lastAgents) {
         if (time - point.at > 5000) lastAgents.delete(id)
       }
@@ -1438,11 +1524,11 @@ export function HivePulseScene({
         }
         observed = new Set(visual.outcomes.map((item) => item.id))
       }
-      if (currentLayout !== previousLayout) {
+      if (baseLayout !== previousLayout) {
         const ids = new Set(currentLayout.primary.city.modules.map((m) => m.id))
         for (const id of births.keys()) if (!ids.has(id)) births.delete(id)
         for (const id of ids) if (!births.has(id)) births.set(id, previousLayout && animateActivity ? time : -1000)
-        previousLayout = currentLayout
+        previousLayout = baseLayout
       }
 
       // Плавная анимация: миграция кластеров и перестановка агентов.
@@ -1453,17 +1539,11 @@ export function HivePulseScene({
         for (const cluster of cityLayout.clusters) {
           const existing = poses.get(cluster.id)
           if (!existing) {
-            poses.set(cluster.id, { x: cluster.x, y: cluster.y, scale: reduceMotion ? 1 : 0.05 })
+            poses.set(cluster.id, { x: cluster.x, y: cluster.y, scale: 1 })
           } else {
             const lerp = reduceMotion ? 1 : 1 - Math.exp(-dtSec * 3.2)
-            if (cityLayout.city.id === currentWorld.primaryCityId && (aligningOrbit || snapOrbit)) {
-              // Exact orbital motion, rather than a chord through the core.
-              existing.x = cluster.x
-              existing.y = cluster.y
-            } else {
-              existing.x += (cluster.x - existing.x) * lerp
-              existing.y += (cluster.y - existing.y) * lerp
-            }
+            existing.x += (cluster.x - existing.x) * lerp
+            existing.y += (cluster.y - existing.y) * lerp
             existing.scale += (1 - existing.scale) * lerp
           }
         }
@@ -1496,52 +1576,30 @@ export function HivePulseScene({
         }),
         clusters: cityLayout.clusters.map((cluster) => {
           const pose = poses.get(cluster.id)
-          return pose ? { ...cluster, x: pose.x, y: pose.y } : cluster
+          const moonPhase = reduceMotion ? 0 : time / 5600
+          return { ...cluster, x: pose?.x ?? cluster.x, y: pose?.y ?? cluster.y,
+            modulePattern: 'orbital' as const, moduleRotation: cluster.moduleRotation + moonPhase }
         })
       })
+      for (const id of labelOffsets.keys()) {
+        if (!agentPoses.has(id)) labelOffsets.delete(id)
+      }
       const effectivePrimary = withPoses(currentLayout.primary)
       const effectiveSecondary = currentLayout.secondary.map(withPoses)
       effectiveRef.current = { primary: effectivePrimary, secondary: effectiveSecondary }
 
-      // Пульсы.
-      // Маршруты «агент → модуль»: строятся один раз на смену мира по
-      // статической раскладке всех городов-песочниц;
-      // при перестройке линии плавно перетекают из старых в новые.
-      const allStaticCities = [currentLayout.primary, ...currentLayout.secondary]
+      // Direct visual beams follow the current animated endpoints. No orbital
+      // alignment, obstacle search, or delayed start is necessary for information.
       const allEffectiveCities = [effectivePrimary, ...effectiveSecondary]
-      let access = accessRoutesRef.current
-      if (aligningOrbit) {
-        // Static dependency geometry follows the turning platforms; new active
-        // file lines wait until alignment finishes, avoiding a stale route.
-        access = { world: currentWorld, layout: currentLayout.primary, bundle: emptyRoutes, prevBundle: null, transitionUntil: now }
-        accessRoutesRef.current = null
-      } else if (!access || access.world !== currentWorld || access.layout !== currentLayout.primary) {
-        const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
-        const byAgent = new Map<string, readonly { x: number; y: number }[]>()
-        for (const cityLayout of allStaticCities) {
-          const bundle = buildClusterAccessRoutes(currentWorld, cityLayout)
-          for (const [k, v] of bundle.byDispatch) byDispatch.set(k, v)
-          for (const [k, v] of bundle.byAgent) byAgent.set(k, v)
-        }
-        access = {
-          world: currentWorld,
-          layout: currentLayout.primary,
-          bundle: { byDispatch, byAgent },
-          prevBundle: access?.bundle ?? null,
-          transitionUntil: now + ACCESS_LINE_TRANSITION_MS
-        }
-        accessRoutesRef.current = access
+      const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
+      const byAgent = new Map<string, readonly { x: number; y: number }[]>()
+      for (const cityLayout of allEffectiveCities) {
+        const bundle = buildClusterAccessRoutes(currentWorld, cityLayout, { direct: true, avoidObstacles: true })
+        for (const [id, path] of bundle.byDispatch) byDispatch.set(id, path)
+        for (const [id, path] of bundle.byAgent) byAgent.set(id, path)
       }
-      const transitioning = access.prevBundle !== null && now < access.transitionUntil
-      const transitionT = transitioning
-        ? Math.min(1, Math.max(0, 1 - (access.transitionUntil - now) / ACCESS_LINE_TRANSITION_MS))
-        : 1
-      const activeRoutes: ClusterAccessRoutes = transitioning && access.prevBundle
-        ? interpolateAccessRoutes(access.prevBundle, access.bundle, transitionT)
-        : access.bundle
+      const activeRoutes: ClusterAccessRoutes = { byDispatch, byAgent }
       const journeyState = journeysRef.current
-      const sending = animateActivity && currentWorld.activeDispatches.find((item) =>
-        item.pulseKind === 'task' && !journeyState.journeys.has(item.id) && !journeyState.completed.has(item.id))
       const arrivals = stepPulseJourneys(
         journeysRef.current,
         currentWorld,
@@ -1551,25 +1609,18 @@ export function HivePulseScene({
         {
           oneShot: oneShotRef.current,
           onArrived: (id) => onDispatchArrivedRef.current?.(id),
-          routes: activeRoutes,
-          deferFileAccessCityId: aligningOrbit ? currentWorld.primaryCityId : undefined
+          routes: activeRoutes
         }
       )
       if (!animateActivity) waves.clear()
       if (animateActivity) {
-        if (sending && journeyState.journeys.has(sending.id)) {
-          waves.set('queen', { at: time, point: { x: effectivePrimary.centerX, y: effectivePrimary.centerY },
-            radius: effectivePrimary.queenRadius, color: '#ffd88a' })
-        }
         for (const id of arrivals) {
           const item = visual.dispatches.get(id)
           if (!item) continue
           const agent = effectivePrimary.agents.find((entry) => entry.id === item.agentId)
           if (!agent) continue
-          const toQueen = item.pulseKind !== 'task' && item.pulseKind !== 'file_access'
-          waves.set(id, { at: time, color: pulseColor(item, agentColor(item.role)),
-            point: toQueen ? { x: effectivePrimary.centerX, y: effectivePrimary.centerY } : agent,
-            radius: toQueen ? effectivePrimary.queenRadius : 15 })
+          if (item.pulseKind !== 'task' && item.pulseKind !== 'file_access') continue
+          waves.set(id, { at: time, color: pulseColor(item, agentColor(item.role)), point: agent, radius: 15 })
         }
       }
       for (const [id, moduleId] of visual.targets) {
@@ -1591,42 +1642,21 @@ export function HivePulseScene({
       ctx.scale(dpr, dpr)
 
       const palette = paletteRef.current
-      // Deep-space backdrop is static decoration; theme foreground stays authoritative.
-      ctx.clearRect(0, 0, width, height)
-      const darkMap = Number.parseInt(palette.background.slice(1, 3), 16) < 100
-      const bgGrad = ctx.createRadialGradient(width * 0.48, height * 0.43, 0,
-        width * 0.50, height * 0.50, Math.max(width, height) * 0.78)
-      bgGrad.addColorStop(0, darkMap ? '#182238' : palette.background)
-      bgGrad.addColorStop(0.58, darkMap ? '#10182b' : palette.background)
-      bgGrad.addColorStop(1, darkMap ? '#080d19' : palette.edge)
-      ctx.fillStyle = bgGrad
-      ctx.fillRect(0, 0, width, height)
-      if (darkMap) {
-        ctx.save()
-        for (const [x, y, extent, tint] of [
-          [0.24, 0.78, 0.62, '#7959a5'],
-          [0.78, 0.19, 0.55, '#4b85ae']
-        ] as const) {
-          const haze = ctx.createRadialGradient(width * x, height * y, 0,
-            width * x, height * y, Math.max(width, height) * extent)
-          haze.addColorStop(0, tint + '23')
-          haze.addColorStop(0.45, tint + '0b')
-          haze.addColorStop(1, 'transparent')
-          ctx.fillStyle = haze
-          ctx.fillRect(0, 0, width, height)
+      // The backdrop is rasterized once per size/theme; live traffic is still rendered separately.
+      const backdropKey = `${canvas.width}:${canvas.height}:${palette.background}:${palette.edge}`
+      if (backdropKey !== cosmicBackdropKey) {
+        cosmicBackdrop.width = canvas.width
+        cosmicBackdrop.height = canvas.height
+        const backdropContext = cosmicBackdrop.getContext('2d')
+        if (backdropContext) {
+          backdropContext.scale(dpr, dpr)
+          paintCosmicBackdrop(backdropContext, width, height, palette)
+          cosmicBackdropKey = backdropKey
         }
-        // Repeatable star field, never animated or data-driven.
-        const density = Math.min(420, Math.round(width * height / 4200))
-        for (let i = 0; i < density; i += 1) {
-          const x = (i * 179.32 + 47) % width
-          const y = (i * i * 19.73 + i * 83.3 + 17) % height
-          ctx.globalAlpha = i % 17 === 0 ? 0.46 : 0.14
-          ctx.fillStyle = i % 7 === 0 ? '#b5c9e8' : '#cdd5e6'
-          ctx.fillRect(x, y, i % 17 === 0 ? 1.6 : 1, i % 17 === 0 ? 1.6 : 1)
-        }
-        ctx.restore()
       }
-
+      ctx.clearRect(0, 0, width, height)
+      if (cosmicBackdropKey === backdropKey) ctx.drawImage(cosmicBackdrop, 0, 0, width, height)
+      else paintCosmicBackdrop(ctx, width, height, palette)
       const cam = cameraRef.current
       if (cameraUserAdjustedRef.current) cameraTarget.current = null
       const target = cameraTarget.current
@@ -1661,38 +1691,32 @@ export function HivePulseScene({
 
       const allCities = [effectivePrimary, ...effectiveSecondary]
 
-      // A restrained orbital instrument grid behind the real topology.
-      // Ellipse is derived from the stable homes, rather than animated pulses.
+      // The guide geometry is derived from the invariant orbit radii, never
+      // from the changing extrema of the moving planets and agent ships.
       for (const cityLayout of allCities) {
-        if (!cityLayout.cityBlocks || !cityLayout.agents.length) continue
+        if (!cityLayout.cityBlocks || !cityLayout.orbitStretch) continue
         ctx.save()
-        const minHome = cityLayout.agents.reduce((minimum, a) =>
-          Math.min(minimum, Math.hypot(a.x - cityLayout.centerX, a.y - cityLayout.centerY)), Infinity)
-        const maxX = Math.max(minHome, ...cityLayout.agents.map((a) => Math.abs(a.x - cityLayout.centerX)))
-        const maxY = Math.max(minHome, ...cityLayout.agents.map((a) => Math.abs(a.y - cityLayout.centerY)))
+        const { x: sx, y: sy } = cityLayout.orbitStretch
         ctx.translate(cityLayout.centerX, cityLayout.centerY)
-        for (const [factor, opacity] of [[0.76, '18'], [1, '65'], [1.13, '26']] as const) {
-          ctx.beginPath()
-          ctx.ellipse(0, 0, maxX * factor, maxY * factor, 0, 0, Math.PI * 2)
-          ctx.strokeStyle = palette.accent + opacity
-          ctx.lineWidth = factor === 1 ? 1.3 : 0.8
-          ctx.stroke()
+        const orbitRadii = (nodes: readonly { x: number; y: number }[]): number[] => {
+          const radii = nodes.map(node => Math.hypot((node.x - cityLayout.centerX) / sx, (node.y - cityLayout.centerY) / sy))
+          // Small easing differences must not create additional fictitious orbital rings.
+          return radii.sort((a, b) => a - b).filter((value, index, list) => index === 0 || value - list[index - 1]! > 9)
         }
-        if (cityLayout.clusters.length > 2) {
-          const outer = cityLayout.clusters.reduce((largest, cluster) =>
-            Math.max(largest, Math.hypot((cluster.x - cityLayout.centerX) / maxX,
-              (cluster.y - cityLayout.centerY) / maxY)), 0)
-          for (const [factor, opacity] of [[0.94, '16'], [1, '48']] as const) {
+        // Use the stable, non-animated layout as the authoritative radius source.
+        const initial = [baseLayout.primary, ...baseLayout.secondary].find(city => city.city.id === cityLayout.city.id) ?? cityLayout
+        for (const [nodes, alpha] of [[initial.agents, '4a'], [initial.clusters, '55']] as const) {
+          for (const radial of orbitRadii(nodes)) {
             ctx.beginPath()
-            ctx.ellipse(0, 0, maxX * outer * factor, maxY * outer * factor, 0, 0, Math.PI * 2)
-            ctx.strokeStyle = palette.accent + opacity
-            ctx.lineWidth = factor === 1 ? 1.1 : 0.7
+            ctx.ellipse(0, 0, radial * sx, radial * sy, 0, 0, Math.PI * 2)
+            ctx.strokeStyle = palette.accent + alpha
+            ctx.lineWidth = 1.1
             ctx.stroke()
           }
         }
         ctx.restore()
       }
-      for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses, hoveredRef.current, palette)
+      for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses, hoveredRef.current, selectedRef.current, palette)
       const activeTraffic = currentWorld.activeDispatches.length
       // Линии «королева ↔ агент».
       for (const cityLayout of allCities) {
@@ -1714,13 +1738,18 @@ export function HivePulseScene({
 
       }
 
-      // Draw a quiet guide only for a real dispatch without its own journey.
+      // Quiet overview guides from real pending and rendered dispatches share
+      // one stroke layer. A shared segment must not turn into a neon highway.
+      const quietGuides: (readonly { x: number; y: number }[])[] = []
       // No by-agent fallback: parallel requests can target different modules.
-      if (!aligningOrbit) for (const { dispatch, path } of pendingFileGuides(
+      for (const { dispatch, path } of pendingFileGuides(
         currentWorld.activeDispatches, activeRoutes, journeyState.journeys, journeyState.completed
       )) {
         const agent = allCities.find(city => city.city.id === dispatch.cityId)?.agents.find(a => a.id === dispatch.agentId)
-        if (!agent || pulsePathPresentation(overview, focus === agent.id, reduceMotion, activeTraffic) === 'trail') continue
+        if (!agent) continue
+        const presentation = pulsePathPresentation(overview, focus === agent.id, reduceMotion, activeTraffic)
+        if (presentation === 'trail') continue
+        if (presentation === 'guide') { quietGuides.push(path); continue }
         ctx.globalAlpha = dim * alphaFor(agent.id)
         ctx.beginPath()
         ctx.moveTo(path[0]!.x, path[0]!.y)
@@ -1734,22 +1763,49 @@ export function HivePulseScene({
       const journeys = journeysRef.current.journeys
       const travelling = travellingAgentsRef.current
       travelling.clear()
-      const travellingColors = new Map<string, string>()
       const journeyColor = (journey: { dispatchId: string; role: string }): string =>
         pulseColor(visual.dispatches.get(journey.dispatchId), agentColor(journey.role))
-      for (const journey of journeys.values()) {
-        if (journey.pulseKind !== 'file_access' || travelling.has(journey.agentId)) continue
+      // Separate visible spacecraft at crossings/docks, without altering backend events.
+      const flightObstacles = allCities.flatMap(spaceFlightObstacles)
+      const occupiedShips: { x: number; y: number }[] = []
+      const visibleShips = new Map<string, NonNullable<ReturnType<typeof journeyPulsePose>>>()
+      const shipRadius = Math.max(5, Math.min(8, 4 / cam.zoom))
+      for (const journey of [...journeys.values()].sort((a, b) => a.dispatchId.localeCompare(b.dispatchId))) {
+        if (activeRoutes.byDispatch.get(journey.dispatchId)?.length === 0) continue
         const pose = journeyPulsePose(journey)
-        if (pose) {
-          travelling.set(journey.agentId, pose)
-          travellingColors.set(journey.agentId, journeyColor(journey))
+        if (!pose) continue
+        const point = separateSpaceFlight(pose, shipRadius, flightObstacles, occupiedShips)
+        if (!point) continue
+        visibleShips.set(journey.dispatchId, point)
+        occupiedShips.push(point)
+        if (journey.pulseKind === 'file_access' && !travelling.has(journey.agentId)) travelling.set(journey.agentId, point)
+      }
+      for (const journey of journeys.values()) {
+        if (activeRoutes.byDispatch.get(journey.dispatchId)?.length === 0) continue
+        if (pulsePathPresentation(overview, focus === journey.agentId, reduceMotion, activeTraffic) === 'guide') {
+          quietGuides.push(journey.path)
         }
+      }
+      if (quietGuides.length) {
+        ctx.save()
+        ctx.globalAlpha = dim * (focus ? 0.22 : 1)
+        ctx.beginPath()
+        for (const { from, to } of uniqueGuideSegments(quietGuides)) {
+          ctx.moveTo(from.x, from.y)
+          ctx.lineTo(to.x, to.y)
+        }
+        ctx.strokeStyle = palette.muted + '48'
+        ctx.lineWidth = 1.15
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        ctx.stroke()
+        ctx.restore()
       }
       for (const journey of journeys.values()) {
         ctx.globalAlpha = dim * alphaFor(journey.agentId)
         // Статичная линия соединения: весь путь направления «туда».
         const presentation = pulsePathPresentation(overview, focus === journey.agentId, reduceMotion, activeTraffic)
-        if (journey.path.length >= 2 && presentation !== 'trail') {
+        if (journey.path.length >= 2 && presentation === 'full') {
           ctx.beginPath()
           ctx.moveTo(journey.path[0]!.x, journey.path[0]!.y)
           for (let i = 1; i < journey.path.length; i += 1) {
@@ -1757,7 +1813,7 @@ export function HivePulseScene({
           }
           ctx.save()
           const color = journeyColor(journey)
-          const emphasize = presentation === 'full'
+          const emphasize = focus === journey.agentId
           ctx.lineCap = 'round'
           ctx.lineJoin = 'round'
           if (emphasize) {
@@ -1770,43 +1826,15 @@ export function HivePulseScene({
           }
           // Quiet guide across the complete route. The moving packet and its local
           // trail convey activity; full-length neon strokes compete at intersections.
-          ctx.strokeStyle = color + (emphasize ? 'e0' : '48')
+          ctx.strokeStyle = color + (emphasize ? 'e0' : '66')
           ctx.lineWidth = emphasize ? 1.5 : 1.25
           ctx.stroke()
           ctx.restore()
         }
         const line = journeyActiveLine(journey)
         if (line && presentation === 'full') {
-          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${journeyColor(journey)}ac`, 2.4)
+          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${journeyColor(journey)}${focus === journey.agentId ? 'ac' : '65'}`, focus === journey.agentId ? 2.4 : 1.6)
         }
-      }
-      for (const journey of journeys.values()) {
-        ctx.globalAlpha = dim * alphaFor(journey.agentId)
-        const pose = journeyPulsePose(journey)
-        if (!pose) continue
-        const color = journeyColor(journey)
-        const points = reduceMotion ? [] : journeyTrail(journey, pose, 48)
-        for (let i = 1; i < points.length; i += 1) {
-          const a = points[i - 1]!
-          const b = points[i]!
-          const trail = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
-          trail.addColorStop(0, color + Math.round(a.opacity * 255).toString(16).padStart(2, '0'))
-          trail.addColorStop(1, color + Math.round(b.opacity * 255).toString(16).padStart(2, '0'))
-          drawLine(ctx, a.x, a.y, b.x, b.y, trail, 4)
-          if (animateActivity) {
-            for (const tail of [0.68, 0.36, 0.12]) {
-              if (tail >= a.opacity || tail < b.opacity) continue
-              const t = (a.opacity - tail) / (a.opacity - b.opacity)
-              drawPulseDot(ctx, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, color, 1 + tail * 2)
-            }
-          }
-        }
-        if (journey.pulseKind === 'file_access') continue
-        const radius = Math.max(5, Math.min(14, 4 / cam.zoom))
-        drawPulseDot(ctx, pose.x, pose.y, color, radius)
-        const dx = pose.to.x - pose.from.x
-        const dy = pose.to.y - pose.from.y
-        if (dx || dy) drawPacket(ctx, pose, { x: dx, y: dy }, journey.pulseKind, radius)
       }
       ctx.globalAlpha = dim
       for (const [key, wave] of waves) {
@@ -1848,21 +1876,22 @@ export function HivePulseScene({
           drawPlanet(ctx, agent.x, agent.y, 17, color, palette,
             agent.busy && state !== 'wait')
           if (state === 'work' || state === 'idle') {
-            // Stylized holographic person, distinct from a moving data packet.
+            // Small research satellites, not additional moving objects.
             ctx.save()
             ctx.translate(agent.x, agent.y)
-            ctx.shadowColor = color
-            ctx.shadowBlur = 7
+            ctx.strokeStyle = color
             ctx.fillStyle = palette.text
-            ctx.beginPath()
-            ctx.arc(0, -4.4, 3.2, 0, Math.PI * 2)
-            ctx.fill()
-            ctx.beginPath()
-            ctx.moveTo(-7, 7)
-            ctx.quadraticCurveTo(-6, 0, 0, 0)
-            ctx.quadraticCurveTo(6, 0, 7, 7)
-            ctx.closePath()
-            ctx.fill()
+            ctx.lineWidth = 1.05
+            ctx.fillRect(-3, -6.5, 6, 13)
+            for (const side of [-1, 1]) {
+              ctx.beginPath()
+              ctx.moveTo(side * 3, 0)
+              ctx.lineTo(side * 7, 0)
+              ctx.stroke()
+              ctx.fillStyle = color
+              ctx.fillRect(side < 0 ? -11 : 7, -4.5, 4, 9)
+              ctx.strokeRect(side < 0 ? -11 : 7, -4.5, 4, 9)
+            }
             ctx.restore()
           } else {
             drawActivity(ctx, agent, state, color, animateActivity ? time : 0)
@@ -1911,11 +1940,27 @@ export function HivePulseScene({
         // Королева в центре своей песочницы.
         if (cityLayout.city.hasQueenCitadel) {
           const q = { x: cityLayout.centerX, y: cityLayout.centerY }
-          const cityQueenWorking = cityLayout.city.queenWorking ?? currentWorld.queenWorking
           ctx.save()
           ctx.translate(q.x, q.y)
-          drawQueen(ctx, cityLayout.queenRadius, cityQueenWorking && !paused, time,
-            cityLayout.agents.filter((agent) => agent.busy).length, palette)
+          const starKey = `${cityLayout.queenRadius}:${palette.working}:${dpr}`
+          let star = stellarSprites.get(starKey)
+          const extent = cityLayout.queenRadius * 2.85
+          if (!star) {
+            if (stellarSprites.size >= 12) stellarSprites.clear()
+            const sprite = document.createElement('canvas')
+            const pixels = Math.min(1024, Math.max(128, Math.ceil(extent * 4 * dpr)))
+            sprite.width = sprite.height = pixels
+            const spriteCtx = sprite.getContext('2d')
+            if (spriteCtx) {
+              spriteCtx.translate(pixels / 2, pixels / 2)
+              spriteCtx.scale(pixels / (extent * 2), pixels / (extent * 2))
+              drawQueen(spriteCtx, cityLayout.queenRadius, palette)
+              stellarSprites.set(starKey, sprite)
+              star = sprite
+            }
+          }
+          if (star) ctx.drawImage(star, -extent, -extent, extent * 2, extent * 2)
+          else drawQueen(ctx, cityLayout.queenRadius, palette)
           ctx.restore()
           ctx.font = screenFont(13, cam.zoom, 600)
           ctx.textAlign = 'center'
@@ -1944,6 +1989,17 @@ export function HivePulseScene({
         }
 
         // Кластеры.
+        // Individual file satellites are based only on indexed paths or real file-access events.
+        const activeFilesByModule = new Map<string, Set<string>>()
+        for (const dispatch of currentWorld.activeDispatches) {
+          if (dispatch.cityId !== cityLayout.city.id || dispatch.pulseKind !== 'file_access' || !dispatch.filePath) continue
+          const owner = resolveDispatchCluster(cityLayout, dispatch)
+          const module = owner && dispatchTargetModule(owner, dispatch)
+          if (!module) continue
+          const files = activeFilesByModule.get(module.id) ?? new Set<string>()
+          files.add(dispatch.filePath)
+          activeFilesByModule.set(module.id, files)
+        }
         // Index actual module dependencies once per city for the district renderer.
         const edgesFrom = new Map<string, string[]>()
         for (const edge of cityLayout.city.edges) {
@@ -1968,8 +2024,42 @@ export function HivePulseScene({
           const tint = (alpha: number): string => districtTint(hue, alpha)
           // An orbital group of actual module satellites, not a sector box.
           // Routing still uses the conservative bounds from the layout.
-          const platformRadius = cluster.radius * 0.94
-          drawDistrictPlatform(ctx, platformRadius, hue, anchored, palette)
+          const platformRadius = cluster.radius * 0.60
+          // Rasterize planet surface once per visual state; only routes and events animate.
+          const planetKey = `${cluster.id}:${platformRadius}:${hue}:${anchored}:${palette.background}:${dpr}`
+          let planetSprite = planetSprites.get(planetKey)
+          const extent = platformRadius * 1.12
+          const layers = ['base', 'surface', 'shade', 'front'] as const
+          if (!planetSprite) {
+            if (planetSprites.size >= 32) planetSprites.clear()
+            const sprites: HTMLCanvasElement[] = []
+            const pixels = Math.min(768, Math.max(32, Math.ceil(extent * 4 * dpr)))
+            for (const layer of layers) {
+              const sprite = document.createElement('canvas')
+              sprite.width = sprite.height = pixels
+              const spriteCtx = sprite.getContext('2d')
+              if (!spriteCtx) break
+              spriteCtx.translate(pixels / 2, pixels / 2)
+              spriteCtx.scale(pixels / (extent * 2), pixels / (extent * 2))
+              drawDistrictPlatform(spriteCtx, platformRadius, hue, anchored, palette, cluster.id, layer)
+              sprites.push(sprite)
+            }
+            if (sprites.length === layers.length) {
+              planetSprites.set(planetKey, sprites)
+              planetSprite = sprites
+            }
+          }
+          // Spin the surface only, keeping the illumination and planetary rings stable.
+          const spin = reduceMotion ? 0 : (time / (3700 + hue * 12)) % (Math.PI * 2)
+          for (const [index, layer] of layers.entries()) {
+            ctx.save()
+            if (layer === 'surface') ctx.rotate(spin)
+            if (layer === 'shade') ctx.rotate(Math.atan2(cityLayout.centerY - cy, cityLayout.centerX - cx) + Math.PI * .74)
+            const sprite = planetSprite?.[index]
+            if (sprite) ctx.drawImage(sprite, -extent, -extent, extent * 2, extent * 2)
+            else drawDistrictPlatform(ctx, platformRadius, hue, anchored, palette, cluster.id, layer)
+            ctx.restore()
+          }
           const selectedCluster = selectedRef.current?.kind === 'cluster' && selectedRef.current.id === cluster.id
           const hoveredCluster = hoveredRef.current?.kind === 'cluster' && hoveredRef.current.id === cluster.id
           if (selectedCluster || hoveredCluster) {
@@ -1985,7 +2075,15 @@ export function HivePulseScene({
           // Draw only actual intra-district dependencies, never invented links.
           const localOffsets = new Map(modules.map((module, index) =>
             [module.id, clusterModuleOffset(cluster, index)] as const))
-          if (cam.zoom * scale > 0.32) {
+          const orbitRadii = [...new Set([...localOffsets.values()].map(point => Math.round(Math.hypot(point.x, point.y))))]
+          for (const orbitRadius of orbitRadii) {
+            ctx.beginPath()
+            ctx.arc(0, 0, orbitRadius, 0, Math.PI * 2)
+            ctx.strokeStyle = tint(.22)
+            ctx.lineWidth = .9
+            ctx.stroke()
+          }
+          if ((selectedCluster || hoveredCluster) && cam.zoom * scale > 0.32) {
             ctx.beginPath()
             for (const [moduleId, from] of localOffsets) {
               for (const target of edgesFrom.get(moduleId) ?? []) {
@@ -2015,7 +2113,13 @@ export function HivePulseScene({
               ctx.translate(-mx, -my)
             }
             const satelliteRadius = 13
-            drawPlanet(ctx, mx, my, satelliteRadius, districtInk(hue, palette), palette, related)
+            ctx.beginPath()
+            ctx.arc(mx, my, satelliteRadius, 0, Math.PI * 2)
+            ctx.fillStyle = palette.background + 'e8'
+            ctx.fill()
+            ctx.strokeStyle = tint(related ? .98 : .69)
+            ctx.lineWidth = related ? 2 : 1.2
+            ctx.stroke()
             if (cam.zoom * scale > 1.15) {
               const text = String(module.fileCount)
               ctx.font = screenFont(text.length > 2 ? 9 : 11, cam.zoom * scale, 600)
@@ -2045,6 +2149,27 @@ export function HivePulseScene({
               ctx.stroke()
               ctx.restore()
             }
+            const activeFiles = activeFilesByModule.get(module.id) ?? new Set<string>()
+            const inspecting = (selectedRef.current?.kind === 'module' && selectedRef.current.id === module.id) ||
+              (hoveredRef.current?.kind === 'module' && hoveredRef.current.id === module.id)
+            // Indexed individual files are shown on inspection, rather than inventing thousands of dots.
+            const visibleFiles = new Set(activeFiles)
+            if (inspecting && cam.zoom * scale > .7) {
+              for (const file of module.fileHouses?.slice(0, 24) ?? []) visibleFiles.add(file)
+            }
+            for (const file of visibleFiles) {
+              const point = fileSatelliteOffset(cluster, index, file)
+              const active = activeFiles.has(file)
+              ctx.beginPath()
+              ctx.arc(point.x, point.y, active ? 4.2 : 2.4, 0, Math.PI * 2)
+              ctx.fillStyle = active ? districtInk(hue, palette) : tint(.57)
+              ctx.fill()
+              if (active) {
+                ctx.strokeStyle = palette.text
+                ctx.lineWidth = .75
+                ctx.stroke()
+              }
+            }
             if (growth < 1) ctx.restore()
           })
 
@@ -2053,7 +2178,7 @@ export function HivePulseScene({
             ctx.textAlign = 'center'
             ctx.textBaseline = 'alphabetic'
             ctx.fillStyle = districtInk(hue, palette)
-            ctx.fillText(String(cluster.fileCount), 0, platformRadius * 0.56)
+            ctx.fillText(String(cluster.fileCount), 0, 0)
           }
           if (!overview) {
             const labelZoom = cam.zoom * scale
@@ -2071,24 +2196,34 @@ export function HivePulseScene({
         }
       }
 
-      // Travelling markers sit above satellites and follow the real dispatch.
-      for (const cityLayout of allCities) {
-        for (const agent of cityLayout.agents) {
-          const point = travelling.get(agent.id)
-          if (!point) continue
-          // The moving marker uses the actual dispatch's read/write color, like its trail.
-          const color = travellingColors.get(agent.id) ?? agentColor(agent.role)
-          const radius = Math.max(8, Math.min(17, 6 / cam.zoom))
-          ctx.globalAlpha = dim * alphaFor(agent.id)
-          drawPulseDot(ctx, point.x, point.y, color, radius)
-          diamond(ctx, point.x, point.y, radius)
-          ctx.fillStyle = color
-          ctx.fill()
-          ctx.strokeStyle = palette.text
-          ctx.lineWidth = 1.2
-          ctx.stroke()
-          // The travelling pulse has no agent name; labels remain attached to home nodes.
+      for (const journey of journeys.values()) {
+        ctx.globalAlpha = dim * alphaFor(journey.agentId)
+        const pose = visibleShips.get(journey.dispatchId)
+        if (!pose) continue
+        const central = allCities.find(city => Math.hypot(pose.x - city.centerX, pose.y - city.centerY) < city.queenRadius * 1.26)
+        if (central && journey.pulseKind !== 'file_access') continue
+        const color = journeyColor(journey)
+        const points = reduceMotion ? [] : journeyTrail(journey, pose, 48)
+        for (let i = 1; i < points.length; i += 1) {
+          const a = points[i - 1]!
+          const b = points[i]!
+          const trail = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
+          trail.addColorStop(0, color + Math.round(a.opacity * 255).toString(16).padStart(2, '0'))
+          trail.addColorStop(1, color + Math.round(b.opacity * 255).toString(16).padStart(2, '0'))
+          drawLine(ctx, a.x, a.y, b.x, b.y, trail, 4)
+          if (animateActivity) {
+            for (const tail of [0.68, 0.36, 0.12]) {
+              if (tail >= a.opacity || tail < b.opacity) continue
+              const t = (a.opacity - tail) / (a.opacity - b.opacity)
+              drawPulseDot(ctx, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, color, 1 + tail * 2)
+            }
+          }
         }
+        const radius = shipRadius
+        drawPulseDot(ctx, pose.x, pose.y, color, radius)
+        const dx = pose.to.x - pose.from.x
+        const dy = pose.to.y - pose.from.y
+        if (dx || dy) drawPacket(ctx, pose, { x: dx, y: dy }, journey.pulseKind, radius, color)
       }
       ctx.globalAlpha = dim
 
@@ -2153,7 +2288,7 @@ export function HivePulseScene({
       if (overview) {
         ctx.save()
         ctx.scale(dpr, dpr)
-        drawOverviewLabels(ctx, allCities, poses, cam, { width, height }, selectedRef.current, hoveredRef.current, palette)
+        drawOverviewLabels(ctx, allCities, poses, cam, { width, height }, selectedRef.current, hoveredRef.current, palette, labelOffsets)
         ctx.restore()
       }
 
@@ -2402,7 +2537,9 @@ function moduleDetails(module: HoneycombModuleNode): {
       `Язык: ${module.language}`,
       `Тип: ${module.kind}`,
       `Район: ${module.sectorLabel}`,
-      `Кольцо: ${module.ring}`
+      `Кольцо: ${module.ring}`,
+      ...(module.fileHouses?.slice(0, 24) ?? []),
+      ...(module.fileHouses && module.fileHouses.length > 24 ? [`Ещё файлов: ${module.fileHouses.length - 24}`] : [])
     ]
   }
 }

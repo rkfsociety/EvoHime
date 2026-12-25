@@ -6,17 +6,17 @@
  * - ответ (`report`, `analysis`, `decision`): агент → Королева;
  * - файловый доступ: агент → кластер или Цитадель, затем обратно к агенту.
  *
- * Минимальное время одного плеча — ровно 1 секунда. Live-маршрут повторяет
+ * Время одного прямого плеча задаёт PULSE_LEG_SECONDS. Live-маршрут повторяет
  * направление реального dispatch; файловый вызов содержит оба плеча, потому
  * что Core ждёт возвращения результата. При паузе пульсы замирают.
  */
 
 import type { HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
 import type { PulseCityLayout, PulseClusterNode } from './pulse-layout'
-import { PULSE_MODULE_RADIUS, clusterModuleOffset, dispatchTargetModule, resolveDispatchCluster, rotatePulseCity } from './pulse-layout'
+import { PULSE_MODULE_RADIUS, clusterModuleOffset, dispatchTargetModule, fileSatelliteOffset, resolveDispatchCluster, rotatePulseCity } from './pulse-layout'
 
 /** Минимальная длительность одного плеча пульса, секунд. */
-export const PULSE_LEG_SECONDS = 1
+export const PULSE_LEG_SECONDS = 0.55
 
 export type PulseLegKind = 'queen_to_agent' | 'agent_to_queen' | 'agent_to_cluster' | 'cluster_to_agent'
 
@@ -92,10 +92,11 @@ const MAX_GROUP_REROUTES = 6
 export function buildClusterAccessRoutes(
   world: HoneycombWorldState,
   layout: PulseCityLayout,
-  options: { readonly refineCrossings?: boolean; readonly regroupCrossings?: boolean } = {}
+  options: { readonly refineCrossings?: boolean; readonly regroupCrossings?: boolean; readonly direct?: boolean; readonly avoidObstacles?: boolean } = {}
 ): ClusterAccessRoutes {
   const planned: PlannedAccessRoute[] = []
   const routed: RoutePoint[][] = []
+  const spaceObstacles = options.avoidObstacles ? spaceFlightObstacles(layout) : []
 
   const agentOrder = new Map(layout.agents.map((agent, index) => [agent.id, index] as const))
   const fileDispatches = world.activeDispatches
@@ -109,18 +110,26 @@ export function buildClusterAccessRoutes(
     const agent = layout.agents.find((candidate) => candidate.id === dispatch.agentId)
     if (!cluster || !agent) continue
     const module = dispatchTargetModule(cluster, dispatch)
+    const filePath = options.direct && cluster.modulePattern === 'orbital' ? dispatch.filePath : undefined
     const offset = module
-      ? clusterModuleOffset(cluster, cluster.modules.indexOf(module))
+      ? filePath
+        ? fileSatelliteOffset(cluster, cluster.modules.indexOf(module), filePath)
+        : clusterModuleOffset(cluster, cluster.modules.indexOf(module))
       : { x: 0, y: 0 }
     const target = { x: cluster.x + offset.x, y: cluster.y + offset.y }
     const targetModuleId = module?.id ?? null
-    const path = clusterAccessPath(layout, agent, cluster, target, targetModuleId, routed)
+    const direct = options.avoidObstacles
+      ? spaceFlightPath(pointOf(agent.x, agent.y), target, spaceObstacles.filter(obstacle => obstacle.id !== agent.id), routed)
+      : [pointOf(agent.x, agent.y), target]
+    const path = options.direct
+      ? trimPathEnd(direct, targetModuleId ? filePath ? 5 : PULSE_MODULE_RADIUS + 3 : 0)
+      : clusterAccessPath(layout, agent, cluster, target, targetModuleId, routed)
     routed.push(path)
     planned.push({ dispatchId: dispatch.id, agent, cluster, target, targetModuleId, path })
   }
 
   const moduleCount = layout.clusters.reduce((sum, cluster) => sum + cluster.modules.length, 0)
-  if (options.refineCrossings !== false && layout.cityBlocks && planned.length > 1 &&
+  if (!options.direct && options.refineCrossings !== false && layout.cityBlocks && planned.length > 1 &&
       planned.length <= 16 && moduleCount <= 180) {
     refineAccessCrossings(layout, planned)
     if (options.regroupCrossings !== false) regroupAccessCrossings(layout, planned)
@@ -135,6 +144,101 @@ export function buildClusterAccessRoutes(
   return { byDispatch, byAgent }
 }
 
+export interface SpaceFlightObstacle {
+  readonly id: string
+  readonly center: RoutePoint
+  readonly radius: number
+}
+
+/** Реальные видимые тела; орбитальные линии не являются препятствиями. */
+export function spaceFlightObstacles(layout: PulseCityLayout): SpaceFlightObstacle[] {
+  return [
+    { id: `${layout.city.id}:sun`, center: pointOf(layout.centerX, layout.centerY), radius: layout.queenRadius * 1.22 + 10 },
+    ...layout.agents.map(agent => ({ id: agent.id, center: pointOf(agent.x, agent.y), radius: 27 })),
+    ...layout.clusters.map(cluster => ({ id: cluster.id, center: pointOf(cluster.x, cluster.y), radius: cluster.radius * .48 + 10 }))
+  ]
+}
+
+/** Кратчайший прямой сегмент по возможности; в помехе — ограниченный касательный обход. */
+export function spaceFlightPath(from: RoutePoint, to: RoutePoint, obstacles: readonly SpaceFlightObstacle[],
+  peers: readonly (readonly RoutePoint[])[] = []): RoutePoint[] {
+  let path = [from, to]
+  const clearance = (route: readonly RoutePoint[]): number => {
+    let penetration = 0
+    for (let i = 1; i < route.length; i++) {
+      const a = route[i - 1]!, b = route[i]!
+      const box = segmentBounds(a, b)
+      for (const obstacle of obstacles) penetration += routeCirclePenetration(obstacle, a, b, box)
+    }
+    return penetration
+  }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let blocked: { index: number; obstacle: SpaceFlightObstacle } | undefined
+    for (let i = 1; i < path.length && !blocked; i++) {
+      const a = path[i - 1]!, b = path[i]!
+      const box = segmentBounds(a, b)
+      const hits = obstacles.filter(obstacle => routeCirclePenetration(obstacle, a, b, box) > .001)
+      if (hits.length) {
+        hits.sort((one, two) => Math.hypot(one.center.x - a.x, one.center.y - a.y) -
+          Math.hypot(two.center.x - a.x, two.center.y - a.y))
+        blocked = { index: i, obstacle: hits[0]! }
+      }
+    }
+    if (!blocked) return path
+    const a = path[blocked.index - 1]!, b = path[blocked.index]!, o = blocked.obstacle
+    const r = o.radius + 3.5
+    const da = Math.hypot(a.x - o.center.x, a.y - o.center.y)
+    const db = Math.hypot(b.x - o.center.x, b.y - o.center.y)
+    if (da <= r || db <= r) return []
+    const aa = Math.atan2(a.y - o.center.y, a.x - o.center.x)
+    const ab = Math.atan2(b.y - o.center.y, b.x - o.center.x)
+    let best: RoutePoint[] | undefined
+    let bestViolation = Infinity, bestCost = Infinity
+    for (const sideFrom of [-1, 1]) for (const sideTo of [-1, 1]) {
+      const start = aa + sideFrom * Math.acos(r / da)
+      const end = ab + sideTo * Math.acos(r / db)
+      for (const direction of [-1, 1]) {
+        const tau = Math.PI * 2
+        const positive = (angle: number): number => ((angle % tau) + tau) % tau
+        const angular = direction > 0 ? positive(end - start) : -positive(start - end)
+        if (Math.abs(angular) > Math.PI * 1.6) continue
+        const steps = Math.max(1, Math.ceil(Math.abs(angular) / .20))
+        const arc = Array.from({ length: steps + 1 }, (_, index) => {
+          const angle = start + angular * index / steps
+          return pointOf(o.center.x + r * Math.cos(angle), o.center.y + r * Math.sin(angle))
+        })
+        const segment = [a, ...arc, b]
+        if (segment.some((p, index) => index > 0 && routeCirclePenetration(o, segment[index - 1]!, p) > .001)) continue
+        const candidate = [...path.slice(0, blocked.index), ...arc, ...path.slice(blocked.index)]
+        const violation = clearance(candidate)
+        const cost = routeLength(candidate) + peers.reduce((sum, peer) => sum + pairCrossings(candidate, peer) * 24, 0)
+        if (violation < bestViolation - .001 || (Math.abs(violation - bestViolation) <= .001 && cost < bestCost)) {
+          best = candidate; bestViolation = violation; bestCost = cost
+        }
+      }
+    }
+    if (!best) return []
+    path = best
+  }
+  // Никакой корабль не изображается внутри препятствия, даже если свободный путь пока отсутствует.
+  return clearance(path) <= .001 ? path : []
+}
+/** Визуальная диспетчеризация: безопасный соседний эшелон либо отсутствие видимого корабля. */
+export function separateSpaceFlight(
+  pose: { x: number; y: number; from: RoutePoint; to: RoutePoint },
+  radius: number,
+  obstacles: readonly SpaceFlightObstacle[],
+  occupied: readonly RoutePoint[]
+): typeof pose | undefined {
+  const dx = pose.to.x - pose.from.x, dy = pose.to.y - pose.from.y
+  const length = Math.max(1, Math.hypot(dx, dy))
+  const offsets = [0, radius * 2.4, -radius * 2.4, radius * 4.8, -radius * 4.8]
+  return offsets.map(offset => ({
+    ...pose, x: pose.x - dy / length * offset, y: pose.y + dx / length * offset
+  })).find(candidate => obstacles.every(obstacle =>
+    Math.hypot(candidate.x - obstacle.center.x, candidate.y - obstacle.center.y) >= obstacle.radius) &&
+    occupied.every(other => Math.hypot(candidate.x - other.x, candidate.y - other.y) >= radius * 3.5))
+}
 /** Counts strict intersections only. Shared transit junctions are not crossings. */
 export function routeCrossingCount(
   paths: readonly (readonly RoutePoint[])[]
@@ -463,18 +567,16 @@ function routeLength(points: readonly { x: number; y: number }[]): number {
   return total
 }
 
-/** Round sharp corners in the very same polyline used for rendering and pulse
- * timing. Keep the original route if rounding would decrease clearance. */
-function smoothAccessPath(
-  layout: PulseCityLayout,
-  agent: { id: string },
-  cluster: { id: string },
-  targetModuleId: string | null,
-  path: { x: number; y: number }[],
-  routed: readonly (readonly { x: number; y: number }[])[]
-): { x: number; y: number }[] {
-  if (path.length <= 2 || path.length > 10) return path
+/**
+ * Round only substantial direction changes. A shared sampled orbital arc stays
+ * exact, even when it contains dozens of points; its tangent entry and exit may
+ * be softened without resampling the rest of the route.
+ */
+export function roundRouteCorners(path: readonly RoutePoint[]): RoutePoint[] {
+  if (path.length <= 2 || path.length > 96) return [...path]
   const rounded = [path[0]!]
+  const maxCorners = 6
+  let corners = 0
   for (let i = 1; i < path.length - 1; i += 1) {
     const prev = path[i - 1]!
     const corner = path[i]!
@@ -482,14 +584,38 @@ function smoothAccessPath(
     const before = Math.hypot(corner.x - prev.x, corner.y - prev.y)
     const after = Math.hypot(next.x - corner.x, next.y - corner.y)
     if (before < 1e-4 || after < 1e-4) continue
+    const cosine = ((corner.x - prev.x) * (next.x - corner.x) +
+      (corner.y - prev.y) * (next.y - corner.y)) / (before * after)
+    // Keep gentle arc samples and straight runs unchanged. Avoid doubling
+    // back through both adjacent segments of a reversing route.
+    if (corners >= maxCorners || cosine > Math.cos(Math.PI / 7) || cosine < -0.98) {
+      rounded.push(corner)
+      continue
+    }
     const cut = Math.min(20, before / 3, after / 3)
     const entry = pointOf(corner.x + (prev.x - corner.x) * cut / before,
       corner.y + (prev.y - corner.y) * cut / before)
     const exit = pointOf(corner.x + (next.x - corner.x) * cut / after,
       corner.y + (next.y - corner.y) * cut / after)
     rounded.push(...sampleQuadraticBezier(entry, corner, exit, 5))
+    corners += 1
   }
   rounded.push(path[path.length - 1]!)
+  return rounded
+}
+
+/** Use the same rounded route for rendering and pulse timing. Reject any
+ * transition that worsens module, cluster, Queen or peer-route clearance. */
+function smoothAccessPath(
+  layout: PulseCityLayout,
+  agent: { id: string },
+  cluster: { id: string },
+  targetModuleId: string | null,
+  path: RoutePoint[],
+  routed: readonly (readonly RoutePoint[])[]
+): RoutePoint[] {
+  const rounded = roundRouteCorners(path)
+  if (rounded.length === path.length && rounded.every((point, index) => point === path[index])) return path
   const before = accessPenalty(layout, agent, cluster, targetModuleId, path, routed)
   const after = accessPenalty(layout, agent, cluster, targetModuleId, rounded, routed)
   return noWorseAccessPenalty(after, before) ? rounded : path
@@ -1135,7 +1261,7 @@ function oneWayJourney(
  * - пульс существует только для активных dispatch мира;
  * - при паузе время не движется;
  * - маршрут сохраняет направление backend dispatch;
- * - минимальная длительность плеча — PULSE_LEG_SECONDS (1 секунда);
+ * - минимальная длительность плеча — PULSE_LEG_SECONDS;
  * - маршрут перестраивается, если кластер мигрировал.
  */
 export function stepPulseJourneys(
@@ -1191,6 +1317,7 @@ export function stepPulseJourneys(
   const scale = Math.min(20, Math.max(1, timeScale))
   for (const dispatch of world.activeDispatches) {
     if (options.oneShot && state.completed.has(dispatch.id)) continue
+    if (routes.byDispatch.get(dispatch.id)?.length === 0) continue
     let journey = state.journeys.get(dispatch.id)
     if (!journey) {
       if (options.deferFileAccessCityId === dispatch.cityId && dispatch.pulseKind === 'file_access') continue
@@ -1236,17 +1363,37 @@ export function stepPulseJourneys(
   // может стать меньше (дуга-обход сменилась прямой), иначе цикл падает.
   for (const journey of state.journeys.values()) {
     const dispatch = activeById.get(journey.dispatchId)
-    if (!dispatch) continue
+    if (!dispatch || routes.byDispatch.get(dispatch.id)?.length === 0) continue
     const targetLayout =
       layouts.find((l) => l.city.id === dispatch.cityId) ??
       layouts.find((l) => l.agents.some((a) => a.id === dispatch.agentId))
     if (!targetLayout) continue
     const rebuilt = buildJourney(dispatch, targetLayout, routes)
     if (rebuilt && rebuilt.legs.length > 0) {
+      // The number of tangent segments can change as a planet moves. Preserve
+      // normalized progress on the same outbound/return leg, rather than jumping.
+      const currentKind = journey.legs[journey.legIndex]?.kind
+      const oldLegs = journey.legs.filter(leg => leg.kind === currentKind)
+      const before = journey.legs.slice(0, journey.legIndex).filter(leg => leg.kind === currentKind)
+      const oldDuration = oldLegs.reduce((sum, leg) => sum + leg.durationSec, 0)
+      const progress = oldDuration > 0
+        ? Math.min(1, (before.reduce((sum, leg) => sum + leg.durationSec, 0) + journey.legElapsedSec) / oldDuration)
+        : 0
+      const newDuration = rebuilt.legs.filter(leg => leg.kind === currentKind).reduce((sum, leg) => sum + leg.durationSec, 0)
       journey.legs = rebuilt.legs
       journey.path = [...rebuilt.path]
-      if (journey.legIndex >= rebuilt.legs.length) {
-        journey.legIndex = rebuilt.legs.length - 1
+      if (newDuration > 0) {
+        let remaining = progress * newDuration
+        for (let i = 0; i < rebuilt.legs.length; i++) {
+          const leg = rebuilt.legs[i]!
+          if (leg.kind !== currentKind) continue
+          journey.legIndex = i
+          journey.legElapsedSec = Math.min(remaining, leg.durationSec)
+          if (remaining <= leg.durationSec) break
+          remaining -= leg.durationSec
+        }
+      } else {
+        journey.legIndex = 0
         journey.legElapsedSec = 0
       }
     }

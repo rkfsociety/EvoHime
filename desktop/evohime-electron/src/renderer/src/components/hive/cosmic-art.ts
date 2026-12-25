@@ -1,0 +1,141 @@
+/** Детерминированные растровые материалы космической карты.
+ * Генерируются только при создании/изменении размера кешированного спрайта.
+ * Ни одна частица фона не означает событие или скрытый узел проекта.
+ */
+
+type Rgb = readonly [number, number, number]
+
+const clamp = (value: number): number => Math.max(0, Math.min(1, value))
+const smooth = (value: number): number => value * value * (3 - 2 * value)
+const mix = (a: number, b: number, t: number): number => a + (b - a) * t
+
+function hash2(x: number, y: number, seed: number): number {
+  let n = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ seed
+  n = Math.imul(n ^ (n >>> 13), 1274126177)
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295
+}
+
+function noise(x: number, y: number, seed: number): number {
+  const ix = Math.floor(x), iy = Math.floor(y)
+  const fx = smooth(x - ix), fy = smooth(y - iy)
+  return mix(mix(hash2(ix, iy, seed), hash2(ix + 1, iy, seed), fx),
+    mix(hash2(ix, iy + 1, seed), hash2(ix + 1, iy + 1, seed), fx), fy)
+}
+
+function fbm(x: number, y: number, seed: number, octaves = 4): number {
+  let value = 0, amplitude = .54, total = 0
+  for (let i = 0; i < octaves; i++) {
+    value += noise(x, y, seed + i * 17389) * amplitude
+    total += amplitude
+    x = x * 2.03 + 13.7
+    y = y * 2.03 - 7.3
+    amplitude *= .5
+  }
+  return value / total
+}
+
+function hueRgb(hue: number, saturation: number, light: number): Rgb {
+  const h = ((hue % 360) + 360) % 360 / 60
+  const c = (1 - Math.abs(2 * light - 1)) * saturation
+  const v = c * (1 - Math.abs(h % 2 - 1)), m = light - c / 2
+  const rgb: Rgb = h < 1 ? [c, v, 0] : h < 2 ? [v, c, 0] : h < 3 ? [0, c, v] :
+    h < 4 ? [0, v, c] : h < 5 ? [v, 0, c] : [c, 0, v]
+  return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255]
+}
+
+/** Статичная многослойная туманность: доменная деформация создаёт пылевые нити. */
+export function paintNebula(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  const canvas = document.createElement('canvas')
+  const w = Math.max(128, Math.min(640, Math.round(width / 2.4)))
+  const h = Math.max(96, Math.min(400, Math.round(w * height / Math.max(1, width))))
+  canvas.width = w; canvas.height = h
+  const material = canvas.getContext('2d')
+  if (!material) return
+  const image = material.createImageData(w, h)
+  const seed = 0x3169bdb
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const u = x / w, v = y / h
+    const px = u * 7.2, py = v * 5.2
+    const warpX = fbm(px * .71 + 6, py * .71, seed + 3) - .5
+    const warpY = fbm(px * .71, py * .71 + 9, seed + 17) - .5
+    const dust = fbm(px + warpX * 5.5, py + warpY * 4.5, seed, 5)
+    const filament = Math.pow(clamp((dust - .37) * 2.5), 2.4)
+    const darkRift = .30 + .70 * smooth(clamp((fbm(px * 2 + warpY * 4, py * 1.4, seed + 29) - .24) * 1.65))
+    const band = Math.exp(-Math.pow((v - (.18 + .63 * u + .10 * Math.sin(u * 7))) / .24, 2))
+    const opposite = Math.exp(-Math.pow((v - (.85 - .61 * u)) / .36, 2)) * .27
+    const edge = clamp(Math.hypot((u - .5) * 1.5, (v - .5) * 1.25) * 1.4 + .25)
+    const glow = filament * darkRift * (band + opposite) * edge
+    const cold = clamp(fbm(px * .4 + 19, py * .9, seed + 65) * 1.65 - .28)
+    const i = (y * w + x) * 4
+    image.data[i] = Math.round(mix(31, 110, cold) + glow * 44)
+    image.data[i + 1] = Math.round(mix(93, 34, cold) + glow * 64)
+    image.data[i + 2] = Math.round(147 + glow * 85)
+    image.data[i + 3] = Math.round(clamp(glow * .58) * 255)
+  }
+  material.putImageData(image, 0, 0)
+  ctx.save()
+  ctx.imageSmoothingEnabled = true
+  ctx.drawImage(canvas, 0, 0, width, height)
+  ctx.restore()
+}
+
+/** Проекция процедурного материала на сферу, а не набор однотонных кругов. */
+export function paintPlanetTerrain(ctx: CanvasRenderingContext2D, radius: number, hue: number, seed: number, terrain: number): void {
+  const size = 224
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const material = canvas.getContext('2d')
+  if (!material) return
+  const image = material.createImageData(size, size)
+  const base = hueRgb(hue, .54, .43)
+  const ice = hueRgb(hue + 29, .32, .76)
+  const rock = hueRgb(hue - 23, .45, .19)
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const nx = (x + .5 - size / 2) / (size / 2), ny = (y + .5 - size / 2) / (size / 2)
+    const rr = nx * nx + ny * ny
+    if (rr >= 1) continue
+    const z = Math.sqrt(1 - rr)
+    const lon = Math.atan2(nx, z) / Math.PI
+    const lat = Math.asin(ny) / Math.PI
+    const px = lon * 10, py = lat * 12
+    const warp = fbm(px * .6 + 4, py * .7, seed + 83) - .5
+    const fractal = fbm(px + warp * 1.5, py + warp * 1.8, seed, 5)
+    const ridged = 1 - Math.abs(2 * fbm(px * 2.7 + 7, py * 2.7 - 3, seed + 7, 3) - 1)
+    const cloud = Math.pow(clamp((fbm(px * 1.9 + warp * 4, py * 1.4 - warp * 2, seed + 145) - .49) * 3.2), 1.45)
+    const band = .5 + .5 * Math.sin(lat * 50 + warp * 3 + fractal * 1.4)
+    const land = terrain === 0 ? clamp(band * .78 + ridged * .22) : smooth(clamp((fractal - .33) * 2.4))
+    const i = (y * size + x) * 4
+    for (let channel = 0; channel < 3; channel++) {
+      const ground = mix(rock[channel]!, base[channel]!, land)
+      image.data[i + channel] = Math.round(mix(ground, ice[channel]!, clamp(cloud * .70 + (terrain === 1 ? Math.abs(ny) ** 4 * .42 : 0))) * (.90 + ridged * .15))
+    }
+    image.data[i + 3] = Math.round(clamp((1 - rr) * 64) * 202)
+  }
+  material.putImageData(image, 0, 0)
+  ctx.drawImage(canvas, -radius, -radius, radius * 2, radius * 2)
+}
+
+/** Тонкая грануляция звезды без мерцания и ложных вспышек активности. */
+export function paintStellarSurface(ctx: CanvasRenderingContext2D, radius: number): void {
+  const size = 192
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const material = canvas.getContext('2d')
+  if (!material) return
+  const image = material.createImageData(size, size)
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const nx = (x + .5 - size / 2) / (size / 2), ny = (y + .5 - size / 2) / (size / 2)
+    const rr = nx * nx + ny * ny
+    if (rr >= 1) continue
+    const granular = fbm(nx * 24, ny * 24, 816, 4)
+    const filament = Math.pow(clamp((granular - .23) * 1.8), 1.5)
+    const limb = Math.sqrt(1 - rr)
+    const i = (y * size + x) * 4
+    image.data[i] = 255
+    image.data[i + 1] = Math.round(115 + filament * 117 + limb * 14)
+    image.data[i + 2] = Math.round(46 + filament * 120 + limb * 32)
+    image.data[i + 3] = Math.round(clamp((1 - rr) * 48) * 154)
+  }
+  material.putImageData(image, 0, 0)
+  ctx.drawImage(canvas, -radius, -radius, radius * 2, radius * 2)
+}

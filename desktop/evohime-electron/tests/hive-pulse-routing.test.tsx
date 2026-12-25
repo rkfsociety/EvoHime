@@ -11,8 +11,8 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry } from '../src/renderer/src/components/hive/pulse-journeys'
-import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
+import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry, roundRouteCorners, spaceFlightPath, separateSpaceFlight } from '../src/renderer/src/components/hive/pulse-journeys'
+import { dispatchTargetModule, fileSatelliteOffset, orbitalModulePosition, resolveDispatchCluster, rotatePulseCity, rotatePulseAgents } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
 function pointSegmentDistance(
@@ -532,4 +532,119 @@ describe('bounded crossing refinement for the overview', () => {
       expect(path.every(point => Number.isFinite(point.x) && Number.isFinite(point.y))).toBe(true)
     }
   }, 30_000)
+})
+
+describe('orbital junction smoothing', () => {
+  it('softens long transit entrances and exits without resampling the shared arc', () => {
+    const arc = Array.from({ length: 19 }, (_, i) => {
+      const angle = i * Math.PI / 36
+      return { x: Math.cos(angle) * 100, y: Math.sin(angle) * 100 }
+    })
+    const start = { x: 40, y: 0 }, end = { x: 0, y: 160 }
+    const points = [start, ...arc, end]
+    const rounded = roundRouteCorners(points)
+    expect(rounded[0]).toBe(start)
+    expect(rounded.at(-1)).toBe(end)
+    expect(rounded.length).toBeGreaterThan(points.length)
+    expect(rounded.length).toBeLessThanOrEqual(points.length + 30)
+    expect(rounded).not.toContain(arc[0])
+    expect(rounded).not.toContain(arc.at(-1))
+    for (const point of arc.slice(1, -1)) expect(rounded).toContain(point)
+  })
+
+  it('keeps already-straight guide points unchanged', () => {
+    const points = Array.from({ length: 40 }, (_, i) => ({ x: i * 10, y: i * 2 }))
+    expect(roundRouteCorners(points)).toEqual(points)
+  })
+})
+
+describe('Космическая карта: прямые лучи и спутники', () => {
+  it('держит спутники за пределами поверхности планеты, включая один модуль', () => {
+    for (const [radius, count] of [[70, 1], [92, 3], [180, 18], [460, 110]] as const) {
+      const points = Array.from({ length: count }, (_, index) => orbitalModulePosition(radius, index, count))
+      for (const point of points) {
+        expect(Math.hypot(point.x, point.y)).toBeGreaterThan(radius * .48 + 10)
+        expect(Math.hypot(point.x, point.y)).toBeLessThanOrEqual(radius - PULSE_MODULE_RADIUS + .001)
+      }
+      for (let i = 0; i < points.length; i++) {
+        for (let j = i + 1; j < points.length; j++) {
+          expect(Math.hypot(points[i]!.x - points[j]!.x, points[i]!.y - points[j]!.y)).toBeGreaterThanOrEqual(PULSE_MODULE_RADIUS * 2)
+        }
+      }
+    }
+  })
+
+  it('отправляет информацию прямо к реальному файловому спутнику на движущейся орбите', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true, projectCount: 1,
+      agentCount: 16, remodelSeed: 0
+    })
+    const base = buildPulseLayout(world, false, true, true, 1.8).primary
+    const rotated = rotatePulseCity(base, Math.PI / 3)
+    const layout = { ...rotated, clusters: rotated.clusters.map(cluster => ({
+      ...cluster, modulePattern: 'orbital' as const, moduleRotation: cluster.moduleRotation + .7
+    })) }
+    const routes = buildClusterAccessRoutes(world, layout, { direct: true })
+    let checked = 0
+    for (const dispatch of world.activeDispatches) {
+      if (dispatch.pulseKind !== 'file_access' || !dispatch.filePath) continue
+      const cluster = resolveDispatchCluster(layout, dispatch)
+      const module = cluster && dispatchTargetModule(cluster, dispatch)
+      const path = routes.byDispatch.get(dispatch.id)
+      if (!cluster || !module || !path) continue
+      const agent = layout.agents.find(item => item.id === dispatch.agentId)!
+      const offset = fileSatelliteOffset(cluster, cluster.modules.indexOf(module), dispatch.filePath)
+      expect(path).toHaveLength(2)
+      expect(path[0]).toEqual({ x: agent.x, y: agent.y })
+      expect(Math.hypot(path[1]!.x - cluster.x - offset.x, path[1]!.y - cluster.y - offset.y)).toBeLessThanOrEqual(5.001)
+      const journey = buildJourney(dispatch, layout, routes)!
+      expect(journey.legs).toHaveLength(2)
+      expect(journey.legs[0]!.kind).toBe('agent_to_cluster')
+      expect(journey.legs[1]!.kind).toBe('cluster_to_agent')
+      expect(journey.legs[0]!.durationSec).toBeLessThan(1)
+      checked++
+    }
+    expect(checked).toBeGreaterThan(0)
+  })
+})
+describe('Космическое движение: безопасность отображения', () => {
+  it('летит непосредственно при отсутствии препятствий и коротко огибает видимое тело', () => {
+    const from = { x: -90, y: 0 }, to = { x: 90, y: 0 }
+    const planet = { id: 'planet', center: { x: 0, y: 0 }, radius: 25 }
+    expect(spaceFlightPath(from, to, [])).toEqual([from, to])
+    const detour = spaceFlightPath(from, to, [planet])
+    expect(detour.length).toBeGreaterThan(2)
+    expect(detour[0]).toEqual(from)
+    expect(detour.at(-1)).toEqual(to)
+    let length = 0
+    for (let i = 1; i < detour.length; i++) {
+      expect(routeCirclePenetration(planet, detour[i - 1]!, detour[i]!)).toBeLessThanOrEqual(.001)
+      length += Math.hypot(detour[i]!.x - detour[i - 1]!.x, detour[i]!.y - detour[i - 1]!.y)
+    }
+    expect(length).toBeLessThan(220)
+    expect(spaceFlightPath({ x: 0, y: 0 }, to, [planet])).toEqual([])
+  })
+
+  it('не рисует два корабля в одной точке и не размещает корабль внутри сектора', () => {
+    const pose = { x: 0, y: 0, from: { x: -30, y: 0 }, to: { x: 30, y: 0 } }
+    expect(separateSpaceFlight(pose, 6, [], [])).toEqual(pose)
+    const other = separateSpaceFlight(pose, 6, [], [pose])!
+    expect(Math.hypot(other.x - pose.x, other.y - pose.y)).toBeGreaterThanOrEqual(21)
+    expect(separateSpaceFlight(pose, 6, [{ id: 'sun', center: pose, radius: 100 }], [])).toBeUndefined()
+  })
+
+  it('вращает агентов вокруг ядра независимо от сектора, сохраняя идентификаторы', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true, projectCount: 1,
+      agentCount: 16, remodelSeed: 0
+    })
+    const base = buildPulseLayout(world, false, true, true, 1.8).primary
+    const rotated = rotatePulseAgents(base, Math.PI / 3)
+    expect(rotated.agents.map(agent => agent.id)).toEqual(base.agents.map(agent => agent.id))
+    expect(rotated.clusters).toBe(base.clusters)
+    expect(rotated.agents[0]!.x).not.toBe(base.agents[0]!.x)
+    const sx = base.orbitStretch!.x, sy = base.orbitStretch!.y
+    expect(Math.hypot(rotated.agents[0]!.x / sx, rotated.agents[0]!.y / sy))
+      .toBeCloseTo(Math.hypot(base.agents[0]!.x / sx, base.agents[0]!.y / sy), 6)
+  })
 })

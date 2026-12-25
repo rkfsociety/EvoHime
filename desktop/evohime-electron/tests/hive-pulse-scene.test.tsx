@@ -18,7 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible } from '../src/renderer/src/components/hive/HivePulseScene'
+import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
@@ -48,6 +48,37 @@ describe('static Hive guides', () => {
     expect(agentHomeLinkVisible(true, true, false)).toBe(true)
     expect(agentHomeLinkVisible(false, false, true)).toBe(true)
     expect(agentHomeLinkVisible(false, false, false)).toBe(false)
+  })
+
+
+  it('only shows inspected department topology and merges reciprocal dependencies', () => {
+    const clusters = [
+      { id: 'a', modules: [{ id: 'a1' }, { id: 'a2' }] },
+      { id: 'b', modules: [{ id: 'b1' }] },
+      { id: 'c', modules: [{ id: 'c1' }] }
+    ]
+    const edges = [
+      { fromId: 'a1', toId: 'b1' }, { fromId: 'b1', toId: 'a1' },
+      { fromId: 'a2', toId: 'b1' }, { fromId: 'a1', toId: 'a2' },
+      { fromId: 'b1', toId: 'c1' }, { fromId: 'missing', toId: 'a1' }
+    ]
+    expect(focusedSectorConnections(clusters, edges, null)).toEqual([])
+    expect(focusedSectorConnections(clusters, edges, 'a')).toEqual([
+      { fromId: 'a', toId: 'b', forward: 2, reverse: 1 }
+    ])
+    expect(focusedSectorConnections(clusters, edges, 'c')).toEqual([
+      { fromId: 'b', toId: 'c', forward: 1, reverse: 0 }
+    ])
+  })
+
+  it('renders shared overview segments once without removing separate branches', () => {
+    const a = { x: 0, y: 0 }, b = { x: 10, y: 0 }, c = { x: 10, y: 10 }, d = { x: 20, y: 0 }
+    const paths = [[a, b, c], [c, b, d], [b, a], [d, d]]
+    expect(uniqueGuideSegments(paths)).toEqual([
+      { from: a, to: b }, { from: b, to: c }, { from: b, to: d }
+    ])
+    // The animation still uses all original per-dispatch paths.
+    expect(paths[1]).toEqual([c, b, d])
   })
 
   it('uses exact dispatch routes without duplicates or completed journeys', () => {
@@ -749,7 +780,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     let partial = stepForSec(state, world, PULSE_LEG_SECONDS - 0.2)
     expect(partial).toHaveLength(0)
 
-    // Маршрут вызова занимает 1 секунду, файловая поездка — 2 секунды.
+    // Файловая поездка состоит из двух плеч PULSE_LEG_SECONDS.
     const layout = buildPulseLayout(world)
     let elapsed = PULSE_LEG_SECONDS - 0.2
     while (elapsed < PULSE_LEG_SECONDS * 2 + 0.05) {
@@ -844,4 +875,17 @@ describe('compact overview agent labels', () => {
     expect(overviewAgentLabel('Индексатор · 1', true, true)).toBe('Индексатор · 1')
     expect(overviewAgentLabel('Индексатор · 1', false, false)).toBe('Индексатор · 1')
   })
+})
+
+it('сохраняет относительное положение имени движущегося агента до реального конфликта', () => {
+  const viewport = { x: 0, y: 0, width: 800, height: 600 }
+  const size = { width: 90, height: 18 }
+  const anchor = { x: 300, y: 250, radius: 15 }
+  const previous = { x: -45, y: -40 }
+  expect(placePulseLabel(anchor, size, viewport, [], undefined, previous))
+    .toEqual({ x: 255, y: 210, width: 90, height: 18 })
+  const occupied = [{ x: 250, y: 200, width: 110, height: 40 }]
+  const next = placePulseLabel(anchor, size, viewport, occupied, undefined, previous)
+  expect(next).not.toEqual({ x: 255, y: 210, width: 90, height: 18 })
+  expect(next).not.toBeNull()
 })
