@@ -4,7 +4,7 @@ import type { CoreEvent } from '../src/shared/api'
 import { notificationDelivery, TaskNoticeTracker } from '../src/main/task-notice'
 
 function event(sequenceId: number, eventType: string, taskId = 'task-1', data: Record<string, unknown> = {}, sessionEpoch = 1): CoreEvent {
-  return { sequenceId, eventType, taskId, coreInstanceId: 'core-a', sessionEpoch, payload: JSON.stringify(data) }
+  return { sequenceId, eventType, taskId, coreInstanceId: 'core-a', sessionEpoch, payload: JSON.stringify(data), executionEvent: null }
 }
 
 describe('native task notices', () => {
