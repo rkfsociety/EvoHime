@@ -38,8 +38,9 @@ describe('клики по сцене', () => {
       agentCount: 3,
       remodelSeed: 0
     })
-    const layout = buildPulseLayout(world, false, false, true)
+    const layout = buildPulseLayout(world, false, false, true, 1, true)
     const agent = layout.primary.agents[0]!
+    // Используем ту же геометрию космических орбит, что и сцена до первого кадра.
     // Камера: (0,0), zoom 0.5 → экранные = мировые * 0.5 относительно центра.
     // jsdom: rect.left=0, rect.width=0 → screen = world*0.5.
     render(
@@ -52,6 +53,7 @@ describe('клики по сцене', () => {
       clientY: agent.y * 0.5
     })
     expect(screen.getByTestId('hive-scene-details')).toBeTruthy()
+    expect(screen.getByTestId('hive-scene-details').querySelector('h3')?.textContent).toContain(agent.name)
   })
 
   it('связывает выбранный узел с задачей агента по её идентификатору', () => {
@@ -63,7 +65,7 @@ describe('клики по сцене', () => {
       agentCount: 3,
       remodelSeed: 0
     })
-    const agent = buildPulseLayout(world, false, true, true).primary.agents[0]!
+    const agent = buildPulseLayout(world, false, true, true, 1, true).primary.agents[0]!
     const activeAgents = [{ id: 'live-task', displayName: agent.name, role: agent.role, currentAction: 'executing' }]
     const onAgentSelectionChange = vi.fn()
     const scene = (selectedAgentId: string | null) => (

@@ -15,8 +15,8 @@
       "outcome": "partial",
       "metrics": { "activeAgents": 16 },
       "note": {
-        "ru": "Локальный Hive Studio: записаны 80 кадров общего вида (~5,2 с) и 100 кадров при масштабе 92% (~6,9 с). По контактным листам проверены положение подписей и движение орбит. Это частота захвата, не измерение FPS. CI и установленная версия ожидаются.",
-        "en": "Local Hive Studio: captured 80 overview frames (~5.2 s) and 100 close-up frames at 92% zoom (~6.9 s). Reviewed label positions and orbit motion with contact sheets. Capture cadence is not rendering FPS. CI and installed-version acceptance pending."
+        "ru": "Локальный Hive Studio: записаны 80 кадров общего вида (~5,2 с) и 100 кадров при масштабе 92% (~6,9 с). По контактным листам проверены положение подписей и движение орбит. Это частота захвата, не измерение FPS. Первый CI 51814461222 выявил устаревшие координаты в тесте клика по агенту; тест приведён к новой геометрии, повторный CI и установленная версия ожидаются.",
+        "en": "Local Hive Studio: captured 80 overview frames (~5.2 s) and 100 close-up frames at 92% zoom (~6.9 s). Reviewed label positions and orbit motion with contact sheets. Capture cadence is not rendering FPS. Initial CI 51814461222 found outdated coordinates in the agent-click test; updated the fixture to the new geometry; repeat CI and installed-version acceptance pending."
       }
     },
     {
