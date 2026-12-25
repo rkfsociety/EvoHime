@@ -478,6 +478,77 @@ describe('task timeline', () => {
     expect(screen.queryByText('Вопрос 120')).toBeNull()
   })
 
+  it('navigates to loaded user turns outside the rendered window without loading extra history', async () => {
+    const chat = {
+      id: 'chat-1', workspacePath: 'C:\\work\\repo', title: 'Чат', createdMs: 1, updatedMs: 1,
+      taskIds: Array.from({ length: 120 }, (_, index) => `task-${index + 1}`),
+      messages: Array.from({ length: 120 }, (_, index) => ({
+        taskId: `task-${index + 1}`, prompt: `Запрос ${index + 1}`, atMs: index + 1
+      }))
+    }
+    respond = (command) => command === 'chat.open' ? ok(chat) : ok([])
+    const props = { connection: 'connected' as const, workspace: chat.workspacePath, chatId: chat.id,
+      onChatTouched: () => {}, onChatOpened: () => {}, identityName: null, chatRevision: 0 }
+    const view = render(<TaskTimeline {...props} events={[]} />)
+    const first = await screen.findByRole('button', { name: '1. Запрос 1' })
+    const last = screen.getByRole('button', { name: '120. Запрос 120' })
+    expect(screen.queryByText('Запрос 1')).toBeNull()
+    // The marker strip has native keyboard focus and chronologically moves focus.
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '2. Запрос 2' }))
+    const fetchesBefore = calls.filter((call) => call.command === 'core.getConversationEvents').length
+    await userEvent.click(first)
+    await waitFor(() => expect(screen.getByText('Запрос 1')).toBeTruthy())
+    expect(document.querySelectorAll('.chat__stream > .message').length).toBeLessThanOrEqual(80)
+    expect(screen.queryByText('Запрос 120')).toBeNull()
+    expect(calls.filter((call) => call.command === 'core.getConversationEvents')).toHaveLength(fetchesBefore)
+    const scroll = document.querySelector('.chat__scroll') as HTMLDivElement
+    Object.defineProperty(scroll, 'clientHeight', { configurable: true, value: 400 })
+    Object.defineProperty(scroll, 'scrollHeight', { configurable: true, value: 9000 })
+    // Programmatic scrolling must not run the estimated-window handler again.
+    fireEvent.scroll(scroll)
+    const readingPosition = scroll.scrollTop
+    view.rerender(<TaskTimeline {...props} events={[event('agent.message.delta', { content: 'Новый ответ' }, 'task-120')]} />)
+    await waitFor(() => expect(screen.getByText('Запрос 1')).toBeTruthy())
+    expect(scroll.scrollTop).toBe(readingPosition)
+    await userEvent.click(last)
+    await waitFor(() => expect(screen.getByText('Запрос 120')).toBeTruthy())
+    expect(screen.queryByText('Запрос 1')).toBeNull()
+  })
+
+  it('marks only loaded user messages and uses existing pagination for earlier history', async () => {
+    const history = conversationPage('history', conversationProjection(4, 'user-4', 'user_message_accepted', 'task-1', { content: 'Загруженный запрос' }))
+    const live = conversationPage('live', conversationProjection(5, 'reply-5', 'assistant_message_delta', 'task-1', { content: 'Ответ агента' }))
+    render(<TaskTimeline connection="connected" events={[history, live]} workspace="C:\\work\\repo" chatId="chat-1"
+      onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
+    await screen.findByRole('button', { name: '1. Загруженный запрос' })
+    expect(document.querySelectorAll('[data-history-marker]')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /Ответ агента/ })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Загрузить предыдущие сообщения' }))
+    expect(calls).toContainEqual({
+      command: 'core.getConversationEvents',
+      payload: { conversationId: 'chat-1', beforeSequence: 4, limit: 200 }
+    })
+  })
+
+  it('replaces navigation markers on switching chats', async () => {
+    const chat = (id: string, prompt: string) => ({
+      id, title: id, workspacePath: 'C:\\work\\repo', createdMs: 1, updatedMs: 1,
+      taskIds: [id], messages: [{ taskId: id, prompt, atMs: 1 }]
+    })
+    let selected = chat('chat-1', 'Первый чат')
+    respond = (command) => command === 'chat.open' ? ok(selected) : ok([])
+    const props = { connection: 'connected' as const, workspace: selected.workspacePath,
+      onChatTouched: () => {}, onChatOpened: () => {}, identityName: null, chatRevision: 0, events: [] }
+    const view = render(<TaskTimeline {...props} chatId="chat-1" />)
+    await screen.findByRole('button', { name: '1. Первый чат' })
+    selected = chat('chat-2', 'Второй чат')
+    view.rerender(<TaskTimeline {...props} chatId="chat-2" />)
+    await screen.findByRole('button', { name: '1. Второй чат' })
+    expect(screen.queryByRole('button', { name: '1. Первый чат' })).toBeNull()
+  })
+
   it('keeps the reading position when a live conversation event arrives', async () => {
     const chat = {
       id: 'chat-1',

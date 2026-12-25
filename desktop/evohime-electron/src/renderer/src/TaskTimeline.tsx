@@ -23,6 +23,7 @@ import { LiteRouterChatQuota } from './LiteRouterAccount'
 import { PinnedGoalBar } from './PinnedGoalBar'
 import { HumanChatQuestions } from './HumanWorkItemsPanel'
 import { UiIcon } from './UiIcon'
+import './chat-history-navigation.css'
 import { collectResolvedApprovalIds } from './approval-state'
 import {
   addOptimisticMessage,
@@ -224,6 +225,7 @@ export function TaskTimeline({
   onApprovalResolved
 }: TaskTimelineProps): React.JSX.Element {
   const api = useShellApi()
+  const locale = useAppLocale()
   const [chat, setChat] = useState<ChatRecord | null>(null)
   const [prompt, setPrompt] = useState('')
   const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([])
@@ -263,6 +265,9 @@ export function TaskTimeline({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const loadingOlderHistoryRef = useRef(false)
+  const pendingHistoryJumpRef = useRef<{ key: string; scope: string } | null>(null)
+  const historyJumpScrollTopRef = useRef<number | null>(null)
+  const [historyJumpRevision, setHistoryJumpRevision] = useState(0)
   const [timelineWindowStart, setTimelineWindowStart] = useState(0)
   const followLiveRef = useRef(true)
   const previousTimelineRef = useRef<{ firstKey: string | null; length: number; scrollHeight: number }>({
@@ -452,6 +457,8 @@ export function TaskTimeline({
     setSentPromptAtMs(null)
     setCommandError(null)
     setTimelineWindowStart(0)
+    pendingHistoryJumpRef.current = null
+    historyJumpScrollTopRef.current = null
     followLiveRef.current = true
     previousTimelineRef.current = { firstKey: null, length: 0, scrollHeight: 0 }
     eventCursorRef.current.firstKey = null
@@ -860,6 +867,15 @@ export function TaskTimeline({
     () => timelineItems.map((item) => item.key),
     [timelineItems]
   )
+  const historyScope = JSON.stringify([workspace, chatId])
+  // Index only the user turns already present in the scoped history. The
+  // virtual message window stays bounded; markers contain no transcript DOM.
+  const historyMarkers = useMemo(() => timelineItems.flatMap((item, index) => {
+    if (item.kind !== 'user') return []
+    const text = displayUserPrompt(item.message.prompt).replace(/\s+/g, ' ').trim()
+    const preview = text.length > 100 ? `${text.slice(0, 100)}…` : text
+    return [{ key: item.key, index, time: formatTime(item.message.atMs), preview }]
+  }), [locale, timelineItems])
   const maxTimelineWindowStart = Math.max(0, timelineItems.length - MAX_RENDERED_ITEMS)
   const renderedTimelineStart = Math.min(timelineWindowStart, maxTimelineWindowStart)
   const renderedTimelineDescriptors = timelineItems.slice(renderedTimelineStart, renderedTimelineStart + MAX_RENDERED_ITEMS)
@@ -887,7 +903,7 @@ export function TaskTimeline({
       const messageAttachments = message.prompt === sentPrompt ? sentAttachments : attachmentCardsFromPrompt(message.prompt)
       const visiblePrompt = displayUserPrompt(message.prompt) || (messageAttachments.length > 0 ? translate('Прикреплённые файлы') : '')
       return (
-        <li key={messageId} className="message message--user">
+        <li key={messageId} className="message message--user" data-history-message-key={messageId}>
           {messageAttachments.length > 0 ? <AttachmentCards attachments={messageAttachments} /> : null}
           {visiblePrompt ? <div className="message__bubble">{visiblePrompt}</div> : null}
           {delivery ? (
@@ -921,6 +937,12 @@ export function TaskTimeline({
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     const element = event.currentTarget
+    // Do not feed a measured jump back through the approximate window
+    // estimator, which can move a tall target out of the rendered range.
+    if (pendingHistoryJumpRef.current) return
+    const jumpedTo = historyJumpScrollTopRef.current
+    historyJumpScrollTopRef.current = null
+    if (jumpedTo !== null && Math.abs(element.scrollTop - jumpedTo) <= 1) return
     if (element.scrollTop <= 96) loadOlderHistory()
     const maxStart = Math.max(0, timelineItems.length - MAX_RENDERED_ITEMS)
     const estimatedFirstVisible = Math.floor(element.scrollTop / TIMELINE_ITEM_HEIGHT_ESTIMATE_PX)
@@ -940,7 +962,9 @@ export function TaskTimeline({
       const prependedCount = previous.firstKey !== null && previousFirstIndex >= 0
         ? previousFirstIndex
         : previous.firstKey !== null ? Math.max(0, timelineItems.length - previous.length) : 0
-      if (prependedCount > 0) {
+      if (pendingHistoryJumpRef.current?.scope === historyScope) {
+        // The layout effect below restores the selected turn after rendering.
+      } else if (prependedCount > 0) {
         setTimelineWindowStart((start) => Math.min(maxTimelineWindowStart, start + prependedCount))
         element.scrollTop += Math.max(0, element.scrollHeight - previous.scrollHeight)
       } else if (previous.length === 0 || followLiveRef.current) {
@@ -951,7 +975,42 @@ export function TaskTimeline({
     } else {
       previousTimelineRef.current = { firstKey, length: timelineItems.length, scrollHeight: element?.scrollHeight ?? 0 }
     }
-  }, [maxTimelineWindowStart, timelineItemKeys, timelineItems.length])
+  }, [historyScope, maxTimelineWindowStart, timelineItemKeys, timelineItems.length])
+
+  const jumpToHistoryMessage = useCallback((key: string) => {
+    const index = timelineItemKeys.indexOf(key)
+    if (index < 0) return
+    followLiveRef.current = false
+    pendingHistoryJumpRef.current = { key, scope: historyScope }
+    setTimelineWindowStart(Math.min(maxTimelineWindowStart, Math.max(0, index - TIMELINE_WINDOW_OVERSCAN)))
+    setHistoryJumpRevision((revision) => revision + 1)
+  }, [historyScope, maxTimelineWindowStart, timelineItemKeys])
+
+  useLayoutEffect(() => {
+    const pending = pendingHistoryJumpRef.current
+    const element = scrollRef.current
+    if (!pending || !element) return
+    const index = timelineItemKeys.indexOf(pending.key)
+    if (pending.scope !== historyScope || index < 0) {
+      pendingHistoryJumpRef.current = null
+      return
+    }
+    const target = Array.from(element.querySelectorAll<HTMLElement>('[data-history-message-key]'))
+      .find((message) => message.dataset.historyMessageKey === pending.key)
+    if (!target) {
+      // An older page may have been prepended while the window was changing.
+      // Re-resolve the stable key against the new index, not its old ordinal.
+      const start = Math.min(maxTimelineWindowStart, Math.max(0, index - TIMELINE_WINDOW_OVERSCAN))
+      if (start !== renderedTimelineStart) setTimelineWindowStart(start)
+      else pendingHistoryJumpRef.current = null
+      return
+    }
+    const top = element.scrollTop + target.getBoundingClientRect().top - element.getBoundingClientRect().top - 8
+    element.scrollTop = Math.max(0, top)
+    historyJumpScrollTopRef.current = element.scrollTop
+    pendingHistoryJumpRef.current = null
+    followLiveRef.current = false
+  }, [historyJumpRevision, historyScope, maxTimelineWindowStart, renderedTimelineStart, timelineItemKeys])
 
   const launchTask = useCallback(async (text: string, goalId?: string, chatIdOverride?: string): Promise<boolean> => {
     if (!api || text.trim().length === 0) return false
@@ -1216,6 +1275,10 @@ export function TaskTimeline({
   // Запрос разрешения может прийти раньше любой другой записи ленты.
   const empty =
     entries.length === 0 && sentPrompt === null && visibleApproval === null && conversation.length === 0
+  const scopedHistory = chatId === null ? chat === null : chat?.id === chatId || conversationLog?.conversationId === chatId
+  const showHistoryMarkers = !empty && scopedHistory && historyMarkers.length > 0
+  const beforeSequence = projectedConversationEvents[0]?.sequence
+  const hasOlderHistory = scopedHistory && beforeSequence !== undefined && beforeSequence > 1
 
   return (
     <section className={`chat${empty ? ' chat--empty' : ''}`} aria-label={translate("Ход задачи")}>
@@ -1241,6 +1304,7 @@ export function TaskTimeline({
       {conversationLog?.sync.state === 'cursor-expired' ? (
         <p role="alert" className="shell__reason">{translate("Старая часть истории свёрнута; загружаю доступный диапазон…")}</p>
       ) : null}
+      <div className={`chat-history-viewport${empty ? ' chat-history-viewport--empty' : ''}${showHistoryMarkers ? ' chat-history-viewport--marked' : ''}`}>
       <div ref={scrollRef} className="chat__scroll" onScroll={handleTimelineScroll}>
         {empty ? (
           <>
@@ -1286,6 +1350,48 @@ export function TaskTimeline({
             </ol>
           </>
         )}
+      </div>
+      {showHistoryMarkers ? (
+        <nav className="chat-history-rail" aria-label={locale === 'en' ? 'Navigate loaded messages' : 'Навигация по загруженным сообщениям'}
+          onKeyDown={(event) => {
+            if (!(event.target instanceof HTMLButtonElement)) return
+            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+            const index = buttons.indexOf(event.target)
+            if (index < 0) return
+            const next = event.key === 'ArrowUp' ? Math.max(0, index - 1)
+              : event.key === 'ArrowDown' ? Math.min(buttons.length - 1, index + 1)
+              : event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : -1
+            if (next < 0) return
+            event.preventDefault()
+            buttons[next]?.focus()
+          }}>
+          {hasOlderHistory ? (
+            <button type="button" className="chat-history-rail__older" disabled={loadingOlderHistory}
+              title={locale === 'en' ? 'Load earlier messages' : 'Загрузить предыдущие сообщения'}
+              aria-label={locale === 'en' ? 'Load earlier messages' : 'Загрузить предыдущие сообщения'}
+              onClick={() => { followLiveRef.current = false; loadOlderHistory() }}>
+              <span aria-hidden="true">↑</span>
+            </button>
+          ) : null}
+          <div className="chat-history-rail__track">
+            {historyMarkers.map((marker, index) => {
+              const previousIndex = index === 0 ? 0 : historyMarkers[index - 1]!.index
+              const preview = marker.preview || (locale === 'en' ? 'Attachments' : 'Вложения')
+              const label = `${index + 1}. ${preview}`
+              return (
+                <div key={marker.key} className="chat-history-rail__slot" style={{ flexGrow: Math.max(0, marker.index - previousIndex) }}>
+                  <button type="button" className="chat-history-rail__marker" data-history-marker
+                    aria-label={label}
+                    title={`${marker.time} · ${label}`}
+                    onClick={() => jumpToHistoryMessage(marker.key)} />
+                </div>
+              )
+            })}
+            <span className="chat-history-rail__tail" aria-hidden="true"
+              style={{ flexGrow: Math.max(0, timelineItems.length - 1 - historyMarkers.at(-1)!.index) }} />
+          </div>
+        </nav>
+      ) : null}
       </div>
 
       <HumanChatQuestions connection={connection} />

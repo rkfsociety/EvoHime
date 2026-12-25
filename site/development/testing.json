@@ -2,6 +2,111 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000923",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-parallel-923-2026-12-25.md",
+      "id": "windows923-parallel-warehouse-2026-12-25",
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 651629,
+        "inputTokens": 621951,
+        "outputTokens": 29678,
+        "cachedTokens": 541440,
+        "durationSeconds": 281.433,
+        "modelRequests": 20,
+        "toolCalls": 30
+      },
+      "note": {
+        "ru": "Склад: первоначально 33/37, после правок и независимого повтора 37/37, точный маркер сохранён. Ложный partial из-за отбора только 12 свидетельств; запуск тестов был 13-м. Живой UI не проверен.",
+        "en": "Warehouse: initially 33/37, after fixes and independent replay 37/37, marker intact. False partial because review selected only 12 evidence entries; the test receipt was 13th. Live UI unverified."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000923",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-parallel-923-2026-12-25.md",
+      "id": "windows923-parallel-planner-2026-12-25",
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 318298,
+        "inputTokens": 297956,
+        "outputTokens": 20342,
+        "cachedTokens": 259731,
+        "durationSeconds": 195.617,
+        "modelRequests": 13,
+        "toolCalls": 18,
+        "completedTasks": 1
+      },
+      "note": {
+        "ru": "Планировщик: 34/34, повтор независимо пройден, точный маркер сохранён. 195,633 с пересечения задач по событиям, подтверждено 27,163 с пересечения запросов модели. Живой UI не проверен.",
+        "en": "Planner: 34/34, independent replay passes, marker intact. Task intervals overlap 195.633 s, a model request overlap of 27.163 s confirmed. Live UI unverified."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000923",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-parallel-923-2026-12-25.md",
+      "id": "windows923-parallel-marker-a-2026-12-25",
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 18753,
+        "inputTokens": 18197,
+        "outputTokens": 556,
+        "durationSeconds": 10.222,
+        "modelRequests": 3,
+        "toolCalls": 3,
+        "completedTasks": 1
+      },
+      "note": {
+        "ru": "Маркер A: файлы в отдельном проекте, точное содержимое и успешный запуск проверки. 5,509 с одновременных задач, запросы модели не пересекались.",
+        "en": "Marker A: files in distinct project, exact content and successful verification. Tasks overlap for 5.509 s; model request intervals did not overlap."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000923",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-parallel-923-2026-12-25.md",
+      "id": "windows923-parallel-marker-b-2026-12-25",
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 18785,
+        "inputTokens": 18231,
+        "outputTokens": 554,
+        "durationSeconds": 9.244,
+        "modelRequests": 3,
+        "toolCalls": 3,
+        "completedTasks": 1
+      },
+      "note": {
+        "ru": "Маркер B: точное отличающееся содержимое подтверждено, смешивания проектов нет. Короткий тест не заменяет длительную нагрузку.",
+        "en": "Marker B: exact distinct content verified without project mixing. Short test does not replace sustained concurrency."
+      }
+    },
+    {
       "id": "windows921-qwen35b-local-extend-2026-12-25",
       "date": "2026-12-25",
       "platform": "Windows",
@@ -2739,6 +2844,30 @@
         "en": "Core 921: all 52 tests pass, but research wrongly depends on an advertised grep, causing two extra responses and a stall. Core 923 source fix preserves independent verification; live replay required."
       },
       "source": "docs/audit-windows-qwen35b-local-921-2026-12-25.md",
+      "history": [
+        {
+          "date": "2026-12-25",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-25",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "core923-delivery-review-evidence-cutoff",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Финальная проверка теряет ранние подтверждённые результаты",
+        "en": "Delivery review omits earlier confirmed tool evidence"
+      },
+      "note": {
+        "ru": "Core 923: A 37/37 тестов, подтверждения сохранены, но ревью берёт только 12 ToolFindings и пропускает 13-й успешный тест, выдаёт partial. Требуется приоритетная ограниченная выборка без ослабления проверки. Core 924: исправление выборки и регрессионные проверки в исходниках, CI и живой повтор ожидаются.",
+        "en": "Core 923: A passes 37/37 with evidence retained, but reviewer takes only 12 ToolFindings, missing the 13th successful test and returning partial. Prioritize bounded evidence without weakening verification. Core 924 adds the source selection fix and regression checks; CI and live replay pending."
+      },
+      "source": "docs/audit-windows-qwen35b-parallel-923-2026-12-25.md",
       "history": [
         {
           "date": "2026-12-25",

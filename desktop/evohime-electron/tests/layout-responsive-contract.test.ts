@@ -32,6 +32,39 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('.sidebar__nav .nav-item__label')
   })
 
+  it('resizes only the expanded sidebar and preserves the fixed icon rail', () => {
+    expect(appSource).toContain('style={sidebar.style}')
+    expect(appSource).toContain("!sidebarCollapsed && view === 'chat' ? (")
+    expect(appSource).toContain('<SidebarResizeHandle width={sidebar.width}')
+    expect(stylesheet).toContain('clamp(220px, var(--sidebar-user-width, var(--sidebar-width)), min(560px, max(var(--sidebar-width), calc(100vw - 480px)))) minmax(0, 1fr)')
+    expect(stylesheet).toContain('grid-template-columns: 68px minmax(0, 1fr);')
+    expect(stylesheet).toMatch(/\.sidebar__resize \{[^}]*cursor: col-resize;[^}]*touch-action: none;[^}]*-webkit-app-region: no-drag;/)
+    expect(stylesheet).toMatch(/\.shell--sidebar-collapsed \.sidebar__resize \{[^}]*display: none;/)
+  })
+
+  it('animates only the running marker when both motion preferences permit it', () => {
+    expect(interfaceFinish).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*:root\[data-reduce-motion='false'\] \.chat-rail__state--running \{\s*animation: chat-rail-running-pulse/)
+    expect(interfaceFinish).toMatch(/\.chat-rail__state--queued \{ background: var\(--warning\); \}/)
+    expect(interfaceFinish).toMatch(/\.chat-rail__state--failed \{ background: var\(--danger\); \}/)
+    expect(interfaceFinish).toMatch(/\.chat-rail__state--completed \{ background: var\(--success\); \}/)
+    const pulse = interfaceFinish.match(/@keyframes chat-rail-running-pulse \{[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(pulse).toContain('box-shadow:')
+    expect(pulse).not.toMatch(/transform:|width:|height:|margin:|padding:/)
+    expect(interfaceFinish).toMatch(/\.chat-rail__unread \{[^}]*flex: 0 0 14px;[^}]*background: var\(--fg\);/)
+    expect(interfaceFinish).toMatch(/\.chats__item--unread \.chats__item-title \{[^}]*font-weight: 650;/)
+  })
+
+  it('keeps scrolling native across the whole chat grid cell while preserving reading width', () => {
+    expect(interfaceFinish).toMatch(/\.conversation-chat-column \{[^}]*width: 100%;[^}]*min-width: 0;/)
+    expect(interfaceFinish).toMatch(/\.chat__scroll \{[^}]*width: 100%;[^}]*min-width: 0;/)
+    expect(interfaceFinish).not.toMatch(/\.conversation-layout--chat-only \.conversation-chat-column \{[^}]*max-width:/)
+    expect(stylesheet).toMatch(/\.chat__scroll \{[^}]*overflow-y: auto;/)
+    expect(stylesheet).toMatch(/\.chat__stream \{[^}]*max-width: calc\(var\(--chat-column-max\) \+ 2 \* var\(--chat-gutter\)\);/)
+    expect(stylesheet).toMatch(/\.composer__inner \{[^}]*max-width: var\(--chat-column-max\);/)
+    expect(stylesheet).toMatch(/\.conversation-layout--chat-only \{[^}]*grid-template-columns: minmax\(0, 1fr\);/)
+    expect(stylesheet).toMatch(/\.conversation-side-panels \{[^}]*overflow: auto;/)
+  })
+
   it('moves workspace selection into the context rail and removes duplicate composer controls', () => {
     expect(projectSidebar).toContain("api.invoke('workspace.select'")
     expect(projectSidebar).toContain("api.invoke('workspace.pick'")

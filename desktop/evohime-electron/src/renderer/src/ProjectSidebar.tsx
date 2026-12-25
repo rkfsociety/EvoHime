@@ -101,6 +101,9 @@ export function ProjectSidebar({
     [...activityEvents].map(([id, entries]) => [id, projectChatActivity(entries)])
   ), [activityEvents])
 
+  const hasUnreadResult = (id: string): boolean =>
+    (activity.get(id)?.latestResult ?? 0) > (readResults[id] ?? 0) && viewingChatId !== id
+
   useEffect(() => {
     if (!viewingChatId) return
     const latest = activity.get(viewingChatId)?.latestResult ?? 0
@@ -409,6 +412,7 @@ export function ProjectSidebar({
               const expanded = query ? !collapsedResults.has(group.key) : expandedGroups.has(group.key)
               const name = group.path === null ? t('Без проекта') : basename(group.path)
               const menuOpen = openProjectMenu !== null && group.path !== null && samePath(openProjectMenu.key, group.path)
+              const unread = group.chats.some(chat => hasUnreadResult(chat.id))
               return (
                 <li key={group.key} className="chat-rail__tree-group">
                   <div
@@ -426,7 +430,7 @@ export function ProjectSidebar({
                     </button>
                     <button
                       type="button"
-                      className="chat-rail__project-btn"
+                      className={`chat-rail__project-btn${unread ? ' chat-rail__project-btn--unread' : ''}`}
                       aria-current={active ? 'true' : undefined}
                       title={group.path ?? undefined}
                       onClick={() => {
@@ -441,8 +445,10 @@ export function ProjectSidebar({
                       {group.chats.some(chat => (activity.get(chat.id)?.running ?? 0) > 0) && (
                         <span role="img" className="chat-rail__state chat-rail__state--running" title={t('Агент работает')} aria-label={t('Агент работает')} />
                       )}
-                      {group.chats.some(chat => (activity.get(chat.id)?.latestResult ?? 0) > (readResults[chat.id] ?? 0) && viewingChatId !== chat.id) && (
-                        <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')} />
+                      {unread && (
+                        <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')}>
+                          <UiIcon name="message" size={11} />
+                        </span>
                       )}
                       {group.chats.length > 0 ? (
                         <span className="chat-rail__project-count" aria-hidden="true">{group.chats.length}</span>
@@ -497,6 +503,7 @@ export function ProjectSidebar({
                         {group.chats.map((chat) => {
                           const chatMenuOpen = openChatMenu?.key === chat.id
                           const isRenaming = renamingChatId === chat.id
+                          const chatUnread = hasUnreadResult(chat.id)
                           return (
                             <li key={chat.id} className="chats__row">
                               {isRenaming ? (
@@ -522,7 +529,7 @@ export function ProjectSidebar({
                                 <>
                                   <button
                                     type="button"
-                                    className="chats__item"
+                                    className={`chats__item${chatUnread ? ' chats__item--unread' : ''}`}
                                     aria-current={chat.id === chatId ? 'true' : undefined}
                                     onClick={() => void openChat(chat)}
                                     title={chat.title}
@@ -534,7 +541,9 @@ export function ProjectSidebar({
                                       {((activity.get(chat.id)?.queued ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--queued" title={t('В очереди')} aria-label={t('В очереди')} />}
                                       {((activity.get(chat.id)?.failed ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--failed" title={t('Ошибка')} aria-label={t('Ошибка')} />}
                                       {((activity.get(chat.id)?.completed ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--completed" title={t('Есть завершённые задачи')} aria-label={t('Есть завершённые задачи')} />}
-                                      {(activity.get(chat.id)?.latestResult ?? 0) > (readResults[chat.id] ?? 0) && viewingChatId !== chat.id && <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')} />}
+                                      {chatUnread && <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')}>
+                                        <UiIcon name="message" size={11} />
+                                      </span>}
                                     </span>
                                   </button>
                                   <div className="chat-rail__project-actions chat-rail__chat-actions">

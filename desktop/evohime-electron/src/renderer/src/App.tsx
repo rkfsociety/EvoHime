@@ -15,6 +15,7 @@ import type { UpdateStatus } from '@shared/update'
 import { useShellApi } from './shell-api'
 import { UpdateIndicator } from './UpdateIndicator'
 import { ProjectSidebar } from './ProjectSidebar'
+import { SidebarResizeHandle, useSidebarWidth } from './SidebarResizeHandle'
 import { TaskTimeline } from './TaskTimeline'
 import { ActivityIndicator } from './ActivityObservationPanel'
 import { ContextIndicator } from './ContextIndicator'
@@ -127,6 +128,7 @@ function AppContent(): React.JSX.Element {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('provider')
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const sidebar = useSidebarWidth()
   // Дополнительные панели не должны конкурировать с чатом при первом запуске.
   // Пользователь открывает их явно из верхней панели.
   const [auxPanel, setAuxPanel] = useState<'summary' | 'workbench' | 'browser' | 'context' | null>(null)
@@ -343,7 +345,7 @@ function AppContent(): React.JSX.Element {
         </div>
       </div>
     ) : null}
-    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${accountMenuOpen ? ' shell--account-menu-open' : ''}${showBootSplash ? ' shell--booting' : ''}`}>
+    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${accountMenuOpen ? ' shell--account-menu-open' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
       <nav inert={settingsOpen} className="sidebar" aria-label={t('Чаты и навигация')}>
         <div className="sidebar__brand">
           <button
@@ -386,7 +388,7 @@ function AppContent(): React.JSX.Element {
           </button>
         </nav>
 
-        <div className="sidebar__projects">
+        <div className="sidebar__projects" id="sidebar-projects">
           <ProjectSidebar
             connection={connection}
             events={events}
@@ -443,6 +445,9 @@ function AppContent(): React.JSX.Element {
             </div>
           ) : null}
         </div>
+        {!sidebarCollapsed && view === 'chat' ? (
+          <SidebarResizeHandle width={sidebar.width} maxWidth={sidebar.maxWidth} onWidthChange={sidebar.changeWidth} />
+        ) : null}
       </nav>
 
       <main className="main" inert={settingsOpen}>

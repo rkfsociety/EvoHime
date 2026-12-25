@@ -483,16 +483,22 @@ impl EventJournal {
         )
     }
 
-    /// Loads the newest confirmed scratchpad entries first.
-    pub async fn recent_confirmed_scratchpad(
+    /// Loads the newest confirmed tool findings for the delivery reviewer.
+    pub async fn recent_confirmed_tool_findings(
         &self,
         task_id: &str,
         limit: usize,
     ) -> Result<Vec<evohime_context_budget::scratchpad::ScratchpadEntry>, StorageError> {
         use evohime_context_budget::item::ScratchpadStatus;
+        use evohime_context_budget::scratchpad::ScratchpadCategory;
         let database = self.database.lock().await;
         evohime_local_storage::scratchpad_store::ScratchpadStore::new(database.connection())
-            .list_recent(task_id, None, Some(ScratchpadStatus::Confirmed), limit)
+            .list_recent(
+                task_id,
+                Some(ScratchpadCategory::ToolFindings),
+                Some(ScratchpadStatus::Confirmed),
+                limit,
+            )
     }
 
     /// Восстановление scratchpad после restart: `confirmed` возвращаются в

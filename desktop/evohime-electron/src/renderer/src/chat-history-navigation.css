@@ -1,0 +1,106 @@
+/* The scroll surface still fills its chat cell. Only the small marker strip
+   overlays its inner right gutter, next to the native scrollbar. */
+.chat-history-viewport {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.chat-history-viewport--empty {
+  display: contents;
+}
+
+.chat-history-viewport > .chat__scroll {
+  min-width: 0;
+}
+
+.chat-history-viewport--marked > .chat__scroll {
+  padding-inline: 16px;
+}
+
+.chat-history-rail {
+  position: absolute;
+  z-index: 1;
+  inset-block: 18px 14px;
+  inset-inline-end: 10px;
+  width: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  overflow-y: auto;
+  scrollbar-width: none;
+  pointer-events: none;
+}
+
+.chat-history-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.chat-history-rail__track {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.chat-history-rail__slot {
+  flex: 0 0 14px;
+  display: flex;
+  align-items: flex-end;
+}
+
+.chat-history-rail__tail {
+  flex: 0 0 0px;
+}
+
+.chat-history-rail__marker,
+.chat-history-rail__older {
+  width: 100%;
+  flex: 0 0 auto;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+  color: var(--fg-muted);
+  border-radius: 4px;
+}
+
+.chat-history-rail__marker {
+  height: 14px;
+  display: grid;
+  place-items: center;
+}
+
+.chat-history-rail__marker::before {
+  content: '';
+  width: 7px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--fg-faint);
+}
+
+.chat-history-rail__marker:hover::before,
+.chat-history-rail__marker:focus-visible::before {
+  width: 12px;
+  background: var(--accent);
+}
+
+.chat-history-rail__older {
+  height: 22px;
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.chat-history-rail__older:disabled {
+  opacity: .4;
+  cursor: default;
+}
+
+.chat-history-rail button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}

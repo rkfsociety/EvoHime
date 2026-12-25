@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ChatSummary, CommandOutcome, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
+import type { ChatSummary, CommandOutcome, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
 import { ProjectSidebar } from '../src/renderer/src/ProjectSidebar'
 
 const calls: { command: string; payload: unknown }[] = []
@@ -68,7 +68,76 @@ function renderSidebar(overrides: Partial<Parameters<typeof ProjectSidebar>[0]> 
   return { props, ...render(<ProjectSidebar {...props} />) }
 }
 
+function activityPage(chatId: string, rows: readonly { taskId: string; kind: string; sequence: number }[]): CoreEvent {
+  return {
+    sequenceId: rows.at(-1)?.sequence ?? 1, taskId: '', eventType: 'conversation.events', payload: '{}',
+    executionEvent: null,
+    conversationEventLog: {
+      schemaVersion: 1, operation: 'live', conversationId: chatId,
+      events: rows.map(({ taskId, kind, sequence }) => ({
+        schemaVersion: 1, conversationId: chatId, eventId: `${chatId}-${sequence}`, sequence,
+        timestampMs: sequence, kind, category: 'task', payload: {}, correlationId: '', causationId: '',
+        taskId, runId: '', turnId: '', clientMessageId: '', persistenceClass: 'durable', sensitivity: 'internal'
+      })),
+      oldestSequence: rows[0]?.sequence ?? 1, newestSequence: rows.at(-1)?.sequence ?? 1,
+      hasOlder: false, hasNewer: false, earliestAvailableSequence: 1, errorCode: ''
+    }
+  }
+}
+
 describe('project sidebar', () => {
+  it('marks actual running project/chat tasks without confusing queued or terminal statuses', async () => {
+    const first = activityPage('chat-1', [
+      { taskId: 'running', kind: 'task_started', sequence: 1 },
+      { taskId: 'queued', kind: 'task_queued', sequence: 2 },
+      { taskId: 'failed', kind: 'task_failed', sequence: 3 },
+      { taskId: 'done', kind: 'task_completed', sequence: 4 }
+    ])
+    const { props, container, rerender } = renderSidebar({ events: [first], viewingChatId: 'chat-1' })
+    await waitFor(() => {
+      expect(container.querySelectorAll('.chat-rail__project-btn .chat-rail__state--running')).toHaveLength(1)
+      expect(container.querySelectorAll('.chats__item .chat-rail__state--running')).toHaveLength(1)
+    })
+    expect(container.querySelectorAll('.chats__item .chat-rail__state--queued')).toHaveLength(1)
+    expect(container.querySelectorAll('.chats__item .chat-rail__state--failed')).toHaveLength(1)
+    expect(container.querySelectorAll('.chats__item .chat-rail__state--completed')).toHaveLength(1)
+    const done = activityPage('chat-1', [{ taskId: 'running', kind: 'task_completed', sequence: 5 }])
+    rerender(<ProjectSidebar {...props} events={[first, done]} />)
+    await waitFor(() => expect(container.querySelectorAll('.chat-rail__state--running')).toHaveLength(0))
+    expect(container.querySelectorAll('.chats__item .chat-rail__state--queued')).toHaveLength(1)
+  })
+
+  it('shows unread results as separate badges on the project and chat until opened', async () => {
+    const key = 'evohime.chat-read-results'
+    const original = window.localStorage.getItem(key)
+    try {
+      window.localStorage.removeItem(key)
+      chats = [{ id: 'chat-unread', workspacePath: 'C:\\work\\repo', title: 'Готовый результат', updatedMs: 2, messageCount: 1 }]
+      const progress = activityPage('chat-unread', [
+        { taskId: 'a', kind: 'assistant_message_delta', sequence: 1 },
+        { taskId: 'a', kind: 'tool_completed', sequence: 2 }
+      ])
+      const { props, container, rerender } = renderSidebar({ events: [progress] })
+      await screen.findByRole('button', { name: 'Готовый результат' })
+      expect(screen.queryAllByRole('img', { name: 'Непрочитанный результат' })).toHaveLength(0)
+      const done = activityPage('chat-unread', [{ taskId: 'a', kind: 'task_completed', sequence: 3 }])
+      rerender(<ProjectSidebar {...props} events={[progress, done]} />)
+      await waitFor(() => expect(screen.getAllByRole('img', { name: 'Непрочитанный результат' })).toHaveLength(2))
+      expect(container.querySelector('.chat-rail__project-btn--unread .chat-rail__unread svg')).toBeTruthy()
+      expect(container.querySelector('.chats__item--unread .chat-rail__unread svg')).toBeTruthy()
+      await userEvent.click(screen.getByRole('button', { name: 'Свернуть чаты проекта repo' }))
+      expect(screen.getAllByRole('img', { name: 'Непрочитанный результат' })).toHaveLength(1)
+      rerender(<ProjectSidebar {...props} events={[progress, done]} viewingChatId="chat-unread" />)
+      await waitFor(() => expect(screen.queryAllByRole('img', { name: 'Непрочитанный результат' })).toHaveLength(0))
+      expect(JSON.parse(window.localStorage.getItem(key) ?? '{}')['chat-unread']).toBe(3)
+      rerender(<ProjectSidebar {...props} events={[progress, done]} viewingChatId={null} />)
+      expect(screen.queryAllByRole('img', { name: 'Непрочитанный результат' })).toHaveLength(0)
+    } finally {
+      if (original === null) window.localStorage.removeItem(key)
+      else window.localStorage.setItem(key, original)
+    }
+  })
+
   it('opens an empty standalone chat without creating it yet', async () => {
     const { props } = renderSidebar({ workspace: null })
     await userEvent.click(await screen.findByRole('button', { name: /Новый чат/ }))

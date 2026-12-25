@@ -27,13 +27,19 @@
   letter-spacing: -.025em;
 }
 .chat__scroll {
+  width: 100%;
+  min-width: 0;
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
 .chat__scroll pre {
   overflow-wrap: normal;
 }
+/* The chat owns its full grid cell, including the empty side gutters.
+ * Reading width is bounded inside .chat__stream and .composer__inner instead. */
 .conversation-chat-column {
+  width: 100%;
+  min-width: 0;
   justify-content: center;
 }
 .conversation-chat-column > .chat {
@@ -51,13 +57,6 @@
   border-color: var(--border-strong);
   box-shadow: 0 8px 26px rgb(12 7 24 / 14%), inset 0 1px 0 rgb(220 200 255 / 8%);
   backdrop-filter: blur(18px) saturate(1.15);
-}
-@media (min-width: 1800px) {
-  .conversation-layout--chat-only .conversation-chat-column {
-    width: 100%;
-    max-width: 76rem;
-    margin-inline: auto;
-  }
 }
 @media (max-width: 760px) {
   .topbar {
@@ -137,12 +136,37 @@
 .execution-details pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 
 .chat-rail__activity { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
-.chat-rail__state, .chat-rail__unread { width: 7px; height: 7px; border-radius: 50%; }
+.chat-rail__state { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; }
 .chat-rail__state--running { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .chat-rail__state--queued { background: var(--warning); }
 .chat-rail__state--failed { background: var(--danger); }
 .chat-rail__state--completed { background: var(--success); }
-.chat-rail__unread { width: 8px; height: 8px; background: var(--fg); }
+/* Pulse the ring, never the dot's geometry or the adjacent title. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-reduce-motion='false'] .chat-rail__state--running {
+    animation: chat-rail-running-pulse 1.8s ease-in-out infinite;
+  }
+}
+@keyframes chat-rail-running-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--accent-soft); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 15%, transparent); }
+}
+/* A message glyph is distinct from the lifecycle status dots, even without color. */
+.chat-rail__unread {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  border-radius: 4px;
+  background: var(--fg);
+  color: var(--bg);
+}
+.chat-rail__project-btn--unread .chat-rail__project-name,
+.chat-rail .chats__item--unread .chats__item-title {
+  color: var(--fg);
+  font-weight: 650;
+}
 .chat-rail__project-btn { font-weight: 650; letter-spacing: -.01em; }
 .chats__item { border-radius: 8px; }
 .chats__item[aria-current='true'] { background: var(--accent-soft); }

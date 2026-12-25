@@ -2,6 +2,34 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-ui512-sidebar-history-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Настраиваемая боковая панель и навигация истории",
+        "en": "Resizable sidebar and history navigation"
+      },
+      "summary": {
+        "ru": "UI512: изменение ширины боковой панели с сохранением, пульсация только работающих индикаторов, отдельная отметка непрочитанного, прокрутка по всей области чата и метки загруженных запросов. CI и установленная версия ещё не подтверждены.",
+        "en": "UI512 source: persisted resizable sidebar, pulse only while running, distinct unread badge, full-width chat scroll and navigation to loaded user turns. CI and installed UI not yet verified."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
+    },
+    {
+      "id": "windows923-parallel-local-2026-12-25",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Два локальных проекта одновременно",
+        "en": "Two local projects concurrently"
+      },
+      "summary": {
+        "ru": "71/71 тестов успешно и точные маркеры двух проектов не смешались. Подтверждено одновременное выполнение, в том числе запросов модели. A ошибочно partial из-за отсечения доказательства; 969927 токенов за два сложных задания, визуальная приёмка пока не выполнена. Core 924 исправляет отбор свидетельств в исходниках; CI и повтор ожидаются.",
+        "en": "71/71 tests pass and two project markers remain distinct. Concurrent tasks and model requests verified. A falsely partial due to evidence cutoff; 969927 tokens for two complex tasks, visual acceptance pending. Core 924 source fix improves evidence selection; CI and replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-parallel-923-2026-12-25.md"
+    },
+    {
       "id": "terminal-notices-and-home-layout-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +38,8 @@
         "en": "Important event sounds and compact chat"
       },
       "summary": {
-        "ru": "Windows: итог, ошибки, неполный результат и подтверждения, без звука на инструментах и восстановлении истории; компактнее промежуточные сообщения. Android: опциональный системный звук, старый тихий канал сохранён. Лишний отступ главной с недавними чатами устранён в исходниках. CI и проверка установленной версии ожидаются.",
-        "en": "Windows: sound for completed, failed, partial and approval events only, not tools or history replay; denser interim chat fragments. Android: opt-in system sound preserves the quiet channel. Source fix removes unused space below recent chats. CI and installed UI verification pending."
+        "ru": "Windows: итог, ошибки, неполный результат и подтверждения, без звука на инструментах и восстановлении истории; компактнее промежуточные сообщения. Android: опциональный системный звук, старый тихий канал сохранён. Лишний отступ главной с недавними чатами устранён в исходниках. UI 511, Shell-host 232 и Android 209 опубликованы; CI и артефакты сверены, проверка установленной версии ожидается.",
+        "en": "Windows: sound for completed, failed, partial and approval events only, not tools or history replay; denser interim chat fragments. Android: opt-in system sound preserves the quiet channel. Source fix removes unused space below recent chats. UI 511, Shell-host 232 and Android 209 published; CI and artifacts verified, installed UI verification pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
     },
