@@ -7,6 +7,44 @@
       "version": null,
       "model": "qwen/qwen4-35b",
       "provider": "rout.my",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
+      "id": "android-hive-first-cycle-2026-12-26",
+      "outcome": "failed",
+      "metrics": {
+        "durationSeconds": 11
+      },
+      "note": {
+        "ru": "Расписание включено, первый цикл завершён за 11 секунд с publication_not_performed; явных наблюдений лимита нет, следующий старт указан через 15 минут. История доступна как краткий итог, полный трейс не предоставлен. Причина ещё не доказана.",
+        "en": "Schedule enabled; first cycle ended after 11 seconds with publication_not_performed. No unambiguous limit observation, next start shown in 15 minutes. Only summary UI available; no full trace or proven root cause."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Android",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": "rout.my",
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
+      "id": "android-ci-trigger-repair-live-2026-12-26",
+      "outcome": "success",
+      "metrics": {},
+      "note": {
+        "ru": "Ева самостоятельно улучшила три файла настройки CI и добавила тесты. Commit/push и зелёный запуск подтверждены независимо; публикация корректно пропущена при неизменной версии. Трейса, версии приложения и метрик нет.",
+        "en": "Eva independently improved three CI configuration files and added tests. Commit/push and successful workflow verified independently; publication correctly skipped for unchanged version. No trace, installed version or usage metrics."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Android",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": "rout.my",
       "component": "ui",
       "phase": "after",
       "series": null,

@@ -1181,7 +1181,7 @@ mod tests {
     fn native_shell_registration_does_not_duplicate_a_legacy_project() {
         let directory = tempfile::tempdir().unwrap();
         let db = evohime_local_storage::LocalDatabase::open(
-            &directory.path().join("registration.sqlite"),
+            directory.path().join("registration.sqlite"),
         )
         .unwrap();
         let workspace_path = directory.path().to_str().unwrap().to_owned();
