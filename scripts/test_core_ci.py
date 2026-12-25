@@ -61,6 +61,52 @@ class CoreCiTests(unittest.TestCase):
             })
             self.assertEqual(lib.read_bytes(), b"fixture")
 
+    def test_clean_command_selects_the_requested_profile(self):
+        names = ["evohime-core", "lib-a"]
+        self.assertEqual(ci.clean_command(names, "release"),
+                         ["cargo", "clean", "--locked", "--release",
+                          "-p", "evohime-core", "-p", "lib-a"])
+        self.assertEqual(ci.clean_command(names, "debug"),
+                         ["cargo", "clean", "--locked", "--profile", "dev",
+                          "-p", "evohime-core", "-p", "lib-a"])
+        for bad in ("", "test", "../escape"):
+            with self.assertRaises(ValueError):
+                ci.clean_command(names, bad)
+        with self.assertRaises(ValueError):
+            ci.clean_command([], "release")
+
+    def test_clean_verification_rejects_stale_profile_outputs(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            release = root / "target" / "release"
+            release.mkdir(parents=True)
+            binary = release / "evohime-core.exe"
+            binary.write_bytes(b"old core")
+            # Cleaning debug must not be confused with cleaning release.
+            ci.assert_cleaned(root, "debug", ["evohime-core"])
+            with self.assertRaisesRegex(ValueError, "stale release"):
+                ci.assert_cleaned(root, "release", ["evohime-core"])
+            self.assertEqual(binary.read_bytes(), b"old core")
+            binary.unlink()
+            unit = release / "build" / "evohime-core" / "ab123" / "out"
+            unit.mkdir(parents=True)
+            exe = unit / "evohime_core-a1.exe"
+            exe.write_bytes(b"old test")
+            with self.assertRaisesRegex(ValueError, "evohime-core"):
+                ci.assert_cleaned(root, "release", ["evohime-core"])
+            exe.unlink()
+            deps = release / "deps"
+            deps.mkdir()
+            lib = deps / "liblib_a-123.rlib"
+            lib.write_bytes(b"old dependency")
+            ci.assert_cleaned(root, "release", ["evohime-core"])
+            with self.assertRaisesRegex(ValueError, "lib-a"):
+                ci.assert_cleaned(root, "release", ["evohime-core", "lib-a"])
+            lib.unlink()
+            ci.assert_cleaned(root, "release", ["evohime-core", "lib-a"])
+
     def test_partition_covers_every_test_and_fails_closed(self):
         full = ci.inventory([
             "ipc_bridge::tests::first: test",

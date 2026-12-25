@@ -122,8 +122,8 @@ jobs:
         env:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: |
-          if ($env:CACHE_HIT -eq 'true') { python scripts/core_ci.py clean }
-          else { python scripts/core_ci.py clean --all-local }
+          if ($env:CACHE_HIT -eq 'true') { python scripts/core_ci.py clean --profile debug }
+          else { python scripts/core_ci.py clean --profile debug --all-local }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Inspect cleaned local dependency artifacts
         run: python scripts/core_ci.py cache-probe --profile debug --stage cleaned
@@ -146,7 +146,7 @@ jobs:
           overwrite: true
       # Don't cache the frequently changing Core test executable itself.
       - name: Keep only local dependency build artifacts
-        run: python scripts/core_ci.py clean
+        run: python scripts/core_ci.py clean --profile debug
 
   core-unit:
     name: Core — unit tests (${{ matrix.shard }})
@@ -288,8 +288,8 @@ jobs:
         env:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: |
-          if ($env:CACHE_HIT -eq 'true') { python scripts/core_ci.py clean }
-          else { python scripts/core_ci.py clean --all-local }
+          if ($env:CACHE_HIT -eq 'true') { python scripts/core_ci.py clean --profile release }
+          else { python scripts/core_ci.py clean --profile release --all-local }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Inspect cleaned local dependency artifacts
         run: python scripts/core_ci.py cache-probe --profile release --stage cleaned
@@ -307,12 +307,12 @@ jobs:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: 'true'
           CARGO_LOG: cargo::core::compiler::fingerprint=info
-        run: cargo build --locked --release -p evohime-core
+        run: cargo build --locked --release --verbose -p evohime-core
       - name: Core release build (fallback)
         if: steps.sccache.outcome != 'success'
         env:
           CARGO_LOG: cargo::core::compiler::fingerprint=info
-        run: cargo build --locked --release -p evohime-core
+        run: cargo build --locked --release --verbose -p evohime-core
       - name: Compiler cache statistics
         if: always() && steps.sccache.outcome == 'success'
         continue-on-error: true
@@ -325,7 +325,7 @@ jobs:
           path: target/release/evohime-core.exe
           if-no-files-found: error
       - name: Keep only local dependency build artifacts
-        run: python scripts/core_ci.py clean
+        run: python scripts/core_ci.py clean --profile release
 
   publish:
     name: Core — stable module release

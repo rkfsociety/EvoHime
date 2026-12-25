@@ -97,22 +97,35 @@ def cache_key(root=ROOT):
     print(f"Core cache: {len(dirs) - 1} local dependency packages; key {key[:12]}")
 
 
-def clean(all_local):
+def clean_command(names, profile):
+    """Select the actual Cargo output profile instead of its default debug one."""
+    if profile not in {"debug", "release"} or not names:
+        raise ValueError("unsupported or empty cache clean request")
+    command = ["cargo", "clean", "--locked"]
+    command.extend(["--release"] if profile == "release" else ["--profile", "dev"])
+    for name in names:
+        command.extend(["-p", name])
+    return command
+
+
+def clean(all_local, profile):
     # The cache can restore an older source generation. Rebuild every local
     # package on a partial/missing hit, and always rebuild Core even on a hit.
     names = sorted(dependency_packages()) if all_local else ["evohime-core"]
-    command = ["cargo", "clean", "--locked"]
-    for name in names:
-        command.extend(["-p", name])
-    subprocess.run(command, cwd=ROOT, check=True)
+    subprocess.run(clean_command(names, profile), cwd=ROOT, check=True)
+    assert_cleaned(ROOT, profile, names)
+
+
+def profile_directories(root, profile):
+    if profile not in {"debug", "release"}:
+        raise ValueError("unsupported cache profile")
+    target = root / "target"
+    return [target / profile, *sorted(target.glob(f"*/{profile}"))]
 
 
 def cache_inventory(root, profile, names):
     """Measure restored workspace artifacts without changing them or their timestamps."""
-    if profile not in {"debug", "release"}:
-        raise ValueError("unsupported cache profile")
-    target = root / "target"
-    profiles = [target / profile, *sorted(target.glob(f"*/{profile}"))]
+    profiles = profile_directories(root, profile)
     result = {}
     for name in sorted(names):
         crate = name.replace("-", "_")
@@ -138,6 +151,33 @@ def cache_inventory(root, profile, names):
                     libraries += sum(p.is_file() for p in (unit / "out").glob("*.rmeta"))
         result[name] = {"fingerprints": fingerprints, "libraries": libraries}
     return result
+
+
+def core_executables(root, profile):
+    """Find Core binaries in the flat and unit-based Cargo output layouts."""
+    executable = re.compile(r"evohime[-_]core(?:-[0-9a-f]+)?\.exe")
+    outputs = []
+    for directory in profile_directories(root, profile):
+        paths = [directory, directory / "deps"]
+        for unit in (directory / "build" / "evohime-core").glob("*"):
+            if unit.is_dir():
+                paths.extend([unit, unit / "out"])
+        for path in paths:
+            outputs.extend(p for p in path.glob("*.exe")
+                           if p.is_file() and executable.fullmatch(p.name))
+    return outputs
+
+
+def assert_cleaned(root, profile, names):
+    """Fail closed if selected local compilation outputs survive Cargo clean."""
+    remaining = cache_inventory(root, profile, names)
+    stale = sorted(name for name, result in remaining.items() if result["libraries"])
+    if "evohime-core" in names and core_executables(root, profile):
+        if "evohime-core" not in stale:
+            stale.append("evohime-core")
+    if stale:
+        raise ValueError(f"stale {profile} local build outputs after clean: {', '.join(stale)}")
+    print(f"Core cache clean verified ({profile}): {len(names)} local packages")
 
 
 def cache_probe(profile, stage):
@@ -240,7 +280,7 @@ def validate_harness_path(relative):
 
 def build():
     command = [
-        "cargo", "test", "--locked", "--no-run", "--lib",
+        "cargo", "test", "--locked", "--no-run", "--lib", "--verbose",
         "-p", "evohime-core", "--message-format=json-render-diagnostics",
     ]
     completed = subprocess.run(
@@ -358,7 +398,9 @@ def main():
             parser.error("--profile and --stage required for cache-probe")
         cache_probe(args.profile, args.stage)
     elif args.command == "clean":
-        clean(args.all_local)
+        if not args.profile:
+            parser.error("--profile required for clean")
+        clean(args.all_local, args.profile)
     elif args.command == "build":
         build()
     elif args.shard:
