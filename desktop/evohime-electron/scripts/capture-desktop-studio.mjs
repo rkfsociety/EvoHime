@@ -72,7 +72,7 @@ async function captureHive(page, name, width, height) {
 async function captureHiveSettings(page, width, height) {
   stage = `Hive settings ${width}x${height}`
   await page.setViewportSize({ width, height })
-  await page.locator('.hive-settings-trigger').click()
+  await page.getByRole('button', { name: 'Настройки улья', exact: true }).click()
   const dialog = page.locator('.hive-settings-redesign')
   await dialog.waitFor({ state: 'visible' })
   let baseline
