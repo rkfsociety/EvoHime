@@ -17,6 +17,7 @@ import {
   INVOKE_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
   SET_LOCALE_CHANNEL,
+  SET_NOTIFICATION_SOUNDS_CHANNEL,
   SET_THEME_CHANNEL
 } from '@shared/channels'
 
@@ -58,6 +59,10 @@ const api: EvoHimeApiV1 = {
 
   setLocale(locale: AppLocale): void {
     ipcRenderer.send(SET_LOCALE_CHANNEL, locale)
+  },
+
+  setNotificationSounds(enabled: boolean): void {
+    ipcRenderer.send(SET_NOTIFICATION_SOUNDS_CHANNEL, enabled)
   },
 
   setTheme(theme: AppTheme, palette?: import('@shared/window-theme').WindowPalette): void {

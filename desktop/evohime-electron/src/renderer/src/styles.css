@@ -722,6 +722,7 @@ body {
 .appearance-settings__motion { display: flex; align-items: center; gap: 9px; margin-top: 26px; }
 .appearance-settings__motion input { accent-color: var(--accent); }
 .appearance-settings__note { margin-top: 24px; font-size: 12px; }
+.appearance-settings__sound-hint { margin: 0 0 8px; color: var(--fg-muted); font-size: 12px; line-height: 1.4; }
 
 .settings-info p {
   margin: 10px 0 22px;
@@ -6246,6 +6247,36 @@ body {
 
 .message--agent .message__bubble {
   padding: 1px 0;
+}
+
+/* Intermediate fragments of a single response should not reserve a whole
+   invisible action row. The same accessible copy/time controls appear on
+   hover or keyboard focus; final answers and distinct turns keep their row. */
+.chat__stream .message--compact-fragment {
+  position: relative;
+  gap: 0;
+}
+
+.chat__stream .message--compact-fragment > .message__actions {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  padding: 1px 3px;
+  background: var(--bg-raised);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.chat__stream .message--compact-fragment:hover > .message__actions,
+.chat__stream .message--compact-fragment:focus-within > .message__actions {
+  pointer-events: auto;
+}
+
+/* Keep ordinary paragraph rhythm compact without altering lists, headings,
+   code blocks, line-height, or spacing outside the conversation. */
+.chat__stream .message--agent .markdown-message > p:has(+ p) {
+  margin-bottom: 2px;
 }
 
 .message__actions {

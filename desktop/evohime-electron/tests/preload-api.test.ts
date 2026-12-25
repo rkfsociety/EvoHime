@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { API_NAMESPACE, API_VERSION } from '../src/shared/api'
-import { EVENT_CHANNEL, INVOKE_CHANNEL } from '../src/shared/channels'
+import { EVENT_CHANNEL, INVOKE_CHANNEL, SET_NOTIFICATION_SOUNDS_CHANNEL } from '../src/shared/channels'
 
 /**
  * The preload bridge is the entire renderer-visible attack surface, so its
@@ -11,6 +11,7 @@ import { EVENT_CHANNEL, INVOKE_CHANNEL } from '../src/shared/channels'
 
 const exposed: Array<{ key: string; value: unknown }> = []
 const invocations: unknown[][] = []
+const sends: unknown[][] = []
 const listeners = new Map<string, (...args: unknown[]) => void>()
 let removed = 0
 
@@ -23,6 +24,7 @@ vi.mock('electron', () => ({
       invocations.push(args)
       return { ok: true, value: null }
     },
+    send: (...args: unknown[]) => sends.push(args),
     on: (channel: string, handler: (...args: unknown[]) => void) =>
       listeners.set(channel, handler),
     removeListener: () => {
@@ -60,6 +62,7 @@ describe('preload bridge', () => {
       'openExternal',
       'pathForFile',
       'setLocale',
+      'setNotificationSounds',
       'setTheme',
       'subscribe',
       'writeClipboardText'
@@ -93,6 +96,12 @@ describe('preload bridge', () => {
     const invokeFn = api().v1['invoke'] as (command: string, payload: unknown) => Promise<unknown>
     await invokeFn('shell.getState', {})
     expect(invocations).toEqual([[INVOKE_CHANNEL, 'shell.getState', {}]])
+  })
+
+  it('sends the sound preference through its dedicated channel', () => {
+    const setSounds = api().v1['setNotificationSounds'] as (enabled: boolean) => void
+    setSounds(false)
+    expect(sends).toEqual([[SET_NOTIFICATION_SOUNDS_CHANNEL, false]])
   })
 
   it('hands back an unsubscribe function instead of an emitter', () => {

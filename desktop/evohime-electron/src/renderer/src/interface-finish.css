@@ -322,13 +322,14 @@
    tactile send action. */
 :root { --chat-column-max: clamp(40rem, 72vw, 70rem); }
 
-/* Empty chat: logo, greeting, composer and suggestions form one group kept
-   slightly above the middle of the workspace. Active chats keep the composer
-   docked to the bottom through the default column layout. */
+/* Empty chat: auto margins center the whole group only in available space.
+   Never reserve viewport-height padding below it: recent chats add content
+   and that invisible reserve alone can create a scrollbar. Short windows
+   must still scroll to reach every control; active chats are unchanged. */
 .chat--empty {
   justify-content: flex-start;
   overflow-y: auto;
-  padding-bottom: clamp(32px, 10vh, 112px);
+  padding-bottom: 8px;
 }
 .chat--empty .chat__scroll {
   flex: 0 0 auto;
@@ -342,6 +343,7 @@
   padding: 0 var(--chat-gutter) 4px;
 }
 .chat--empty > .composer {
+  flex: 0 0 auto;
   width: 100%;
   margin-bottom: auto;
   padding-top: 10px;
@@ -624,7 +626,7 @@
 
 @media (max-width: 760px) {
   :root { --chat-column-max: min(100%, 70rem); }
-  .chat--empty { padding-bottom: clamp(20px, 6vh, 64px); }
+  .chat--empty { padding-bottom: 4px; }
   .composer { padding-top: 6px; padding-bottom: 8px; }
   .chat--empty > .composer { padding-top: 8px; padding-bottom: 2px; }
   .composer__inner { padding: 12px; border-radius: 18px; }

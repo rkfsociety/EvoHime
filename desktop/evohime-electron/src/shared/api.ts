@@ -3086,6 +3086,8 @@ export interface EvoHimeApiV1 {
   openExternal(url: string): Promise<boolean>
   /** Updates the native tray language using a validated locale value. */
   setLocale(locale: AppLocale): void
+  /** Optional for compatibility with an older installed shell. Only changes the preference. */
+  setNotificationSounds?(enabled: boolean): void
   /** Updates the native window theme and titlebar overlay colors. */
   setTheme(theme: AppTheme, palette?: import('./window-theme').WindowPalette): void
   /**

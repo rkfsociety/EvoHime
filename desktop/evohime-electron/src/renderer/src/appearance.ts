@@ -25,6 +25,8 @@ export interface ThemeStyle {
 export interface AppearanceSettings extends ThemeStyle {
   readonly presets: readonly { name: string; style: ThemeStyle }[]
   readonly locale: AppLocale
+  /** Global preference, intentionally not part of a saved theme preset. */
+  readonly notificationSounds?: boolean
 }
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
@@ -42,7 +44,8 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   companionEnabled: true,
   companionSize: 72,
   companionIntensity: 50,
-  locale: 'ru'
+  locale: 'ru',
+  notificationSounds: true
 }
 
 const STORAGE_KEY = 'evohime.appearance.v1'
@@ -89,6 +92,7 @@ export function loadAppearance(): AppearanceSettings {
     return {
       ...themeStyle({ ...DEFAULT_APPEARANCE, ...stored }),
       presets,
+      notificationSounds: typeof stored.notificationSounds === 'boolean' ? stored.notificationSounds : true,
       locale: LOCALES.includes(stored['locale'] as AppLocale) ? stored['locale'] as AppLocale : DEFAULT_APPEARANCE.locale
     }
   } catch {

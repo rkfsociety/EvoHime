@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SettingsModal } from '../src/renderer/src/SettingsModal'
-import { DEFAULT_APPEARANCE } from '../src/renderer/src/appearance'
+import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance } from '../src/renderer/src/appearance'
 import { setAppLocale } from '../src/renderer/src/i18n'
 
 afterEach(() => {
@@ -54,6 +54,35 @@ describe('settings modal', () => {
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(selected)
     expect(screen.getByRole('switch', { name: 'Уменьшить анимацию' })).toBeTruthy()
+  })
+
+  it('finds and persists notification sounds without altering theme presets', async () => {
+    const key = 'evohime.appearance.v1'
+    const original = window.localStorage.getItem(key)
+    try {
+      window.localStorage.removeItem(key)
+      expect(loadAppearance().notificationSounds).toBe(true)
+      const onAppearanceChange = vi.fn()
+      render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
+        appearance={DEFAULT_APPEARANCE} onAppearanceChange={onAppearanceChange} />)
+      await userEvent.type(screen.getByRole('searchbox', { name: 'Поиск настроек' }), 'Звуковые уведомления{Enter}')
+      const toggle = screen.getByRole('switch', { name: 'Звуковые уведомления' })
+      await userEvent.click(toggle)
+      expect(onAppearanceChange).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, notificationSounds: false })
+      expect(saveAppearance({ ...DEFAULT_APPEARANCE, notificationSounds: false })).toBe(true)
+      expect(loadAppearance().notificationSounds).toBe(false)
+    } finally {
+      if (original === null) window.localStorage.removeItem(key)
+      else window.localStorage.setItem(key, original)
+    }
+  })
+
+  it('localizes sound preferences in English', () => {
+    setAppLocale('en')
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
+      initialTab="appearance" appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    expect(screen.getByRole('switch', { name: 'Notification sounds' })).toBeTruthy()
+    expect(screen.getByText('Final reply, error and approval request. Volume follows Windows sound settings.')).toBeTruthy()
   })
 
   it('stores the selected interface language in appearance settings', async () => {

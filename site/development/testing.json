@@ -22,8 +22,8 @@
         "toolCalls": 22
       },
       "note": {
-        "ru": "Файлы изменены, повторные 52/52 функциональных тестов и статическая проверка PASS. Delivery gate дважды ложным образом требовал исследование, stalled при complete=true в review. Провайдер подтвердил 429 и ожидание; Core 923 ожидает CI и повтор.",
-        "en": "Files updated, 52/52 functional tests and static checks independently pass. Delivery gate falsely required research twice and stalled despite review complete=true. Provider confirmed 429 and waiting; Core 923 awaits CI and replay."
+        "ru": "Файлы изменены, повторные 52/52 функциональных тестов и статическая проверка PASS. Delivery gate дважды ложным образом требовал исследование, stalled при complete=true в review. Провайдер подтвердил 429 и ожидание; Core 923 опубликован после зелёного CI; живой повтор ожидается.",
+        "en": "Files updated, 52/52 functional tests and static checks independently pass. Delivery gate falsely required research twice and stalled despite review complete=true. Provider confirmed 429 and waiting; Core 923 published after green CI; live replay pending."
       }
     },
     {

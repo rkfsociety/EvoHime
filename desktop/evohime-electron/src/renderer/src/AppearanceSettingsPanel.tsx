@@ -115,6 +115,11 @@ export function AppearanceSettingsPanel({ settings, onChange }: Props): React.JS
           <option value="ru">{t('Русский')}</option><option value="en">{t('Английский')}</option>
         </select>
       </label>
+      <h4>{t('Звук')}</h4>
+      <label className="theme-row">{t('Звуковые уведомления')}
+        <input type="checkbox" role="switch" checked={settings.notificationSounds !== false} onChange={event => patch({ notificationSounds: event.target.checked })} />
+      </label>
+      <p className="appearance-settings__sound-hint">{t('Готовый ответ, ошибка и запрос разрешения. Громкость зависит от настроек Windows.')}</p>
       <h4>{t('Живая Ева')}</h4>
       <label className="theme-row">{t('Показывать Еву')}
         <input type="checkbox" role="switch" checked={settings.companionEnabled !== false} onChange={event => patch({ companionEnabled: event.target.checked })} />

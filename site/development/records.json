@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "terminal-notices-and-home-layout-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Звуки важных событий и компактный чат",
+        "en": "Important event sounds and compact chat"
+      },
+      "summary": {
+        "ru": "Windows: итог, ошибки, неполный результат и подтверждения, без звука на инструментах и восстановлении истории; компактнее промежуточные сообщения. Android: опциональный системный звук, старый тихий канал сохранён. Лишний отступ главной с недавними чатами устранён в исходниках. CI и проверка установленной версии ожидаются.",
+        "en": "Windows: sound for completed, failed, partial and approval events only, not tools or history replay; denser interim chat fragments. Android: opt-in system sound preserves the quiet channel. Source fix removes unused space below recent chats. CI and installed UI verification pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
+    },
+    {
       "id": "windows921-local-calculator-2026-12-25",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Windows local development: calculator and false gate"
       },
       "summary": {
-        "ru": "Создание успешно, 19/19 статических проверок и пользовательская проверка браузера. Расширение: 52/52 теста, но два ложных delivery_gate и stalled после 874117 токенов. Core 923: source fix прямого исследования и дублей preview; CI/повтор ожидаются.",
-        "en": "Creation succeeds, 19/19 static checks and user browser validation. Extension: 52/52 tests, but two false delivery gates and stall after 874117 trace tokens. Core 923 source fix for direct research and duplicated preview; CI/replay pending."
+        "ru": "Создание успешно, 19/19 статических проверок и пользовательская проверка браузера. Расширение: 52/52 теста, но два ложных delivery_gate и stalled после 874117 токенов. Core 923 опубликован, CI и совместимый манифест 1238 подтверждены; живой повтор ожидается.",
+        "en": "Creation succeeds, 19/19 static checks and user browser validation. Extension: 52/52 tests, but two false delivery gates and stall after 874117 trace tokens. Core 923 published; CI and compatible manifest 1238 verified. Live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-local-921-2026-12-25.md"
     },

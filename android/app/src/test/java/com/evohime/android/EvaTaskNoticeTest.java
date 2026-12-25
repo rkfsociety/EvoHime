@@ -15,9 +15,18 @@ public class EvaTaskNoticeTest {
         assertFalse(EvaTaskNotice.belongsToChat("other","a"));
         assertFalse(EvaTaskNotice.belongsToChat("eva::old",""));
     }
+    @Test public void soundIsOptInAndCannotBypassTheBlockedQuietChannel(){
+        assertEquals("eva_task_results",EvaTaskNotice.channelFor(false,false));
+        assertEquals("eva_task_results_sound_v1",EvaTaskNotice.channelFor(true,false));
+        assertNull(EvaTaskNotice.channelFor(false,true));
+        assertNull(EvaTaskNotice.channelFor(true,true));
+    }
     @Test public void answersAndApprovalAreNotClaimedAsPublished(){
         assertEquals("Ева ответила",EvaTaskNotice.Kind.REPLY.title);
         assertEquals("Еве нужно ваше решение",EvaTaskNotice.Kind.REVIEW.title);
         assertNotEquals(EvaTaskNotice.Kind.PUBLISHED.title,EvaTaskNotice.Kind.REPLY.title);
+        assertEquals("Eva replied",EvaTaskNotice.Kind.REPLY.title(true));
+        assertEquals("Eva needs your decision",EvaTaskNotice.Kind.REVIEW.title(true));
+        assertNotEquals(EvaTaskNotice.Kind.PUBLISHED.title(true),EvaTaskNotice.Kind.REPLY.title(true));
     }
 }

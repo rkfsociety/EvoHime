@@ -141,6 +141,38 @@ describe('task timeline', () => {
     }
   })
 
+  it('compacts only sequential fragments of the same task, preserving final and user actions', async () => {
+    const chat = {
+      id: 'chat-1', workspacePath: 'C:\\work\\repo', title: 'Чат', createdMs: 1, updatedMs: 2,
+      taskIds: ['task-1', 'task-2'],
+      messages: [
+        { taskId: 'task-1', prompt: 'Первый вопрос', atMs: 1 },
+        { taskId: 'task-2', prompt: 'Второй вопрос', atMs: 2 }
+      ]
+    }
+    respond = (command) => command === 'chat.open' ? ok(chat) : ok([])
+    const events = [
+      { ...event('agent.message.delta', { content: 'Следующий ответ.' }, 'task-2'), sequenceId: 6 },
+      { ...event('task.completed', { final_message: 'Готовый результат.' }), sequenceId: 5 },
+      { ...event('agent.message.delta', { content: 'Второй этап.' }), sequenceId: 4 },
+      { ...event('tool.output', { tool_name: 'read', output: 'ok' }), sequenceId: 3 },
+      { ...event('tool.started', { tool_name: 'read' }), sequenceId: 2 },
+      { ...event('agent.message.delta', { content: 'Первый этап.' }), sequenceId: 1 }
+    ]
+    render(<TaskTimeline connection="connected" events={events} workspace={chat.workspacePath} chatId="chat-1"
+      onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
+    const first = await screen.findByText('Первый этап.')
+    const second = await screen.findByText('Второй этап.')
+    const final = await screen.findByText('Готовый результат.')
+    const next = await screen.findByText('Следующий ответ.')
+    expect(first.closest('li')?.classList.contains('message--compact-fragment')).toBe(true)
+    expect(second.closest('li')?.classList.contains('message--compact-fragment')).toBe(true)
+    expect(final.closest('li')?.classList.contains('message--compact-fragment')).toBe(false)
+    expect(next.closest('li')?.classList.contains('message--compact-fragment')).toBe(false)
+    expect(first.closest('li')?.querySelector('.message__copy')).toBeTruthy()
+    expect(screen.getByText('Первый вопрос').closest('li')?.classList.contains('message--compact-fragment')).toBe(false)
+  })
+
   it('re-renders only the streamed message Markdown when another answer arrives', async () => {
     const chat = {
       id: 'chat-1',

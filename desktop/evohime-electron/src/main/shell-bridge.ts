@@ -31,6 +31,7 @@ import {
   INVOKE_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
   SET_LOCALE_CHANNEL,
+  SET_NOTIFICATION_SOUNDS_CHANNEL,
   SET_THEME_CHANNEL
 } from '@shared/channels'
 
@@ -123,6 +124,8 @@ export interface ShellBridgeOptions {
   readonly setLocale: (locale: AppLocale) => void
   /** Applies the renderer's validated theme mode to the native window chrome. */
   readonly setTheme?: (theme: AppTheme, palette?: WindowPalette) => void
+  /** Enables native task sounds without exposing an audio or shell primitive. */
+  readonly setNotificationSounds?: (enabled: boolean) => void
   readonly exportDiagnostics: () => Promise<{ cancelled: boolean; path: string }>
   readonly submitDiagnostics?: () => Promise<{ url: string }>
   readonly submitTraceIssue?: (input: import('@shared/task-issue-report').TaskIssueInput) => Promise<{ url: string }>
@@ -163,6 +166,14 @@ export function registerShellBridge(options: ShellBridgeOptions): void {
       return
     }
     options.setLocale(locale)
+  })
+
+  ipcMain.on(SET_NOTIFICATION_SOUNDS_CHANNEL, (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') {
+      log('warn', 'shell.invalid_notification_sounds', {})
+      return
+    }
+    options.setNotificationSounds?.(enabled)
   })
 
   ipcMain.on(SET_THEME_CHANNEL, (_event, theme: unknown, palette: unknown) => {

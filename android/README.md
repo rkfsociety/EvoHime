@@ -1,5 +1,15 @@
 # Android bootstrap
 
+From 0.0.209, Personalization → Sound optionally selects the dedicated
+`eva_task_results_sound_v1` channel (normal Android notification sound,
+default importance). The existing quiet `eva_task_results` channel is the
+default, including upgrades. Existing channel settings are never replaced;
+a blocked legacy channel keeps task notifications disabled. The setting
+applies only to new task notices, not restored history. Android notification
+permission, channel sound/importance, device volume and Do Not Disturb remain
+authoritative; the app does not force sound or change global audio settings.
+The existing permission/settings action remains available.
+
 From 0.0.148, Settings → Diagnostics can share or save a single Markdown system log for the last hour, day, week, or all retained events. The export includes UI and Core events, HTTP failure codes, model usage and timing, agent and tool activity, and recorded Java exception types and stack frames. Credentials, exception messages, prompts, tool arguments and results are excluded. Logs are bounded and older events may have been discarded. Native crashes cannot be reconstructed from these logs.
 
 From 0.0.147, update checks download and verify the official GitHub APK

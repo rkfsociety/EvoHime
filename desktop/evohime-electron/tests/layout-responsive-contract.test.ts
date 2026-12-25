@@ -52,12 +52,19 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('@media (max-width: 460px)')
   })
 
-  it('centers one new-chat block slightly above the middle and keeps controls readable', () => {
+  it('centers one new-chat block using available space and keeps controls readable', () => {
     expect(interfaceFinish).toContain('.chat--empty .chat__scroll')
     expect(interfaceFinish).toContain('margin-top: auto;')
     expect(interfaceFinish).toContain('.chat--empty > .composer')
     expect(interfaceFinish).toContain('margin-bottom: auto;')
-    expect(interfaceFinish).toContain('padding-bottom: clamp(32px, 10vh, 112px);')
+    const home = interfaceFinish.match(/^\.chat--empty \{([^}]*)\}/m)?.[1] ?? ''
+    const composer = interfaceFinish.match(/^\.chat--empty > \.composer \{([^}]*)\}/m)?.[1] ?? ''
+    expect(home).toContain('padding-bottom: 8px;')
+    expect(home).toContain('overflow-y: auto;')
+    expect(home).not.toMatch(/padding[^;]*vh/)
+    expect(composer).toContain('flex: 0 0 auto;')
+    expect(interfaceFinish).toContain('.chat--empty { padding-bottom: 4px; }')
+    expect(interfaceFinish).not.toMatch(/\.chat--empty\s*\{[^}]*padding[^;]*vh/)
     expect(interfaceFinish).toContain('flex-direction: row;')
     expect(interfaceFinish).toContain('.composer__control-group .permission-picker__button > span:nth-child(2)')
     expect(interfaceFinish).toContain('font-size: 13px;')

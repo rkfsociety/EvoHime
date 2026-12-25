@@ -193,6 +193,7 @@ function AppContent(): React.JSX.Element {
     applyAppearance(appearance)
     setSaveFailed(!saveAppearance(appearance))
     setAppLocale(appearance.locale)
+    window.evohime?.v1.setNotificationSounds?.(appearance.notificationSounds !== false)
   }, [appearance])
 
   useEffect(() => {

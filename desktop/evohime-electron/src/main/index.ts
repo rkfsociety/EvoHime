@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, Notification, powerMonitor, safeStorage, session } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
 import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
@@ -15,6 +15,7 @@ import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from
 import { confirmCoreRestart, missingSupervisorContext, SupervisorRecovery } from './ipc/supervisor-recovery'
 import { CorePipeClient } from './ipc/pipe-client'
 import { CoreTaskActivity } from './task-activity'
+import { TaskNoticeTracker, notificationDelivery, type TaskNoticeKind } from './task-notice'
 import { createHiveDaemonClient } from './hive-daemon-client'
 import { scheduleHiveAutonomyRestore } from './hive-autonomy-session'
 import { dataDirectory, logDirectory } from './paths'
@@ -101,6 +102,9 @@ const diagnosticSnapshotWaiters = new Set<{
 const claimedAutomaticSupportReports = new Set<string>()
 let lastShellState: ShellState | null = null
 let shellLocale: AppLocale = 'ru'
+// The renderer restores the saved preference; remain quiet until then.
+let notificationSounds = false
+const taskNotices = new TaskNoticeTracker()
 let lastRepairStatus: import('@shared/api').RepairStatus | null = null
 let lastUpdateStatus: import('@shared/update').UpdateStatus | null = null
 const activeCoreTaskIds = new CoreTaskActivity()
@@ -252,7 +256,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
       broadcast({ kind: 'core-event', event })
       observeAmbientEvent(event.eventType, event.payload)
       observeAutomationChatEvent(event)
-      notifyWhenHidden(event.eventType)
+      const notice = taskNotices.observe(event, lastShellState?.connection === 'connected')
+      if (notice) notifyTask(notice)
       // Индикатор поверх всех окон коротко вспыхивает, когда ядро распознало
       // обращение «Ева, …» — тот же сигнал, что панель показывает карточкой.
       if (event.eventType === 'ambient.voice_command') {
@@ -406,6 +411,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
         shellLocale = locale
         tray?.setLocale(locale)
       },
+      setNotificationSounds: (enabled) => { notificationSounds = enabled },
       setTheme: (theme, palette) => {
         applyWindowTheme(theme)
         if (!palette) return
@@ -1077,18 +1083,27 @@ function packagedSibling(name: string): string | null {
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0] ?? null
 }
 
-function notifyWhenHidden(eventType: string): void {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isVisible() || !Notification.isSupported()) {
-    return
+function notifyTask(kind: TaskNoticeKind): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const messages: Record<TaskNoticeKind, readonly [string, string]> = {
+    completed: ['Задача завершена', 'Task completed'],
+    failed: ['Задача завершилась с ошибкой', 'Task failed'],
+    attention: ['Задача требует внимания', 'Task needs attention'],
+    approval: ['Задаче требуется разрешение', 'Task requires approval']
   }
-  const message = eventType === 'task.completed'
-    ? (shellLocale === 'en' ? 'Task completed' : 'Задача завершена')
-    : eventType === 'task.failed'
-      ? (shellLocale === 'en' ? 'Task failed' : 'Задача завершилась с ошибкой')
-      : eventType === 'approval.required'
-        ? (shellLocale === 'en' ? 'Task requires approval' : 'Задаче требуется разрешение')
-        : null
-  if (message) new Notification({ title: 'EvoHime', body: message }).show()
+  try {
+    const delivery = notificationDelivery(!mainWindow.isVisible() || mainWindow.isMinimized(), Notification.isSupported(), notificationSounds)
+    if (delivery === 'toast' || delivery === 'silent-toast') {
+      // The OS notification owns its sound. Do not play a second beep as well.
+      new Notification({ title: 'EvoHime', body: messages[kind][shellLocale === 'en' ? 1 : 0], silent: delivery === 'silent-toast' }).show()
+    } else if (delivery === 'beep') {
+      // Use the system sound/volume without changing Windows audio settings.
+      shell.beep()
+    }
+  } catch {
+    // Sound/notification errors must never affect task processing.
+    log('warn', 'shell.task_notice_failed', {})
+  }
 }
 
 function handleRendererFailure(reason: string): void {

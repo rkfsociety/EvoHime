@@ -864,15 +864,22 @@ export function TaskTimeline({
   const renderedTimelineStart = Math.min(timelineWindowStart, maxTimelineWindowStart)
   const renderedTimelineDescriptors = timelineItems.slice(renderedTimelineStart, renderedTimelineStart + MAX_RENDERED_ITEMS)
   const renderedTimelineItems = useMemo(
-    () => renderedTimelineDescriptors.map((item) => {
+    () => renderedTimelineDescriptors.map((item, index) => {
       if (item.kind === 'transcript') {
+        const next = timelineItems[renderedTimelineStart + index + 1]
+        // Only a progress fragment immediately followed by the same task's text
+        // is compact. Final results, user turns and approvals keep their spacing.
+        const compact = item.entry.kind === 'agent' && item.taskId !== undefined &&
+          next?.kind === 'transcript' && item.taskId === next.taskId &&
+          (next.entry.kind === 'agent' || next.entry.kind === 'result')
         return renderTranscriptEntry(
           item.entry,
           item.keySuffix,
           entryTimes,
           copiedMessageId,
           setCopiedMessageId,
-          item.taskId && onReportError ? () => onReportError(item.taskId!) : undefined
+          item.taskId && onReportError ? () => onReportError(item.taskId!) : undefined,
+          compact
         )
       }
       const messageId = item.key
@@ -909,7 +916,7 @@ export function TaskTimeline({
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
@@ -1613,7 +1620,8 @@ function renderTranscriptEntry(
   entryTimes: React.MutableRefObject<Map<string, number>>,
   copiedMessageId: string | null,
   onCopy: (id: string) => void,
-  onReportError?: () => void
+  onReportError?: () => void,
+  compact = false
 ): React.JSX.Element | null {
   if (entry.kind === 'approval') {
     return (
@@ -1639,6 +1647,7 @@ function renderTranscriptEntry(
       id={messageId}
       text={entry.text}
       failed={entry.kind === 'result' && entry.failed}
+      compact={compact}
       terminalStatus={entry.kind === 'result' ? entry.terminalStatus : undefined}
       entryTimes={entryTimes}
       copied={copiedMessageId === messageId}
@@ -1653,6 +1662,7 @@ interface TranscriptMessageProps {
   readonly id: string
   readonly text: string
   readonly failed: boolean
+  readonly compact: boolean
   readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted' | undefined
   readonly entryTimes: React.MutableRefObject<Map<string, number>>
   readonly copied: boolean
@@ -1665,6 +1675,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
   id,
   text,
   failed,
+  compact,
   terminalStatus,
   entryTimes,
   copied,
@@ -1674,7 +1685,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
   useAppLocale()
   return (
     <li
-      className={`message message--agent${kind === 'result' && failed ? ' message--error' : ''}`}
+      className={`message message--agent${compact ? ' message--compact-fragment' : ''}${kind === 'result' && failed ? ' message--error' : ''}`}
     >
       <div className="message__bubble">
         {terminalStatus === 'partial' ? <strong className="message__note">{translate('Частичный результат')}</strong> : null}
@@ -1698,6 +1709,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
   && previous.id === next.id
   && previous.text === next.text
   && previous.failed === next.failed
+  && previous.compact === next.compact
   && previous.terminalStatus === next.terminalStatus
   && previous.entryTimes === next.entryTimes
   && previous.copied === next.copied

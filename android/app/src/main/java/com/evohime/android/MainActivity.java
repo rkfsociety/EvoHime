@@ -397,7 +397,7 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         buildGithubPanel(settingsContent);
-        addGroupHeading(settingsContent,"Персонализация");buildCompanionSettings(settingsContent);buildMemoryPanel(settingsContent);
+        addGroupHeading(settingsContent,"Персонализация");buildCompanionSettings(settingsContent);buildNotificationSettings(settingsContent);buildMemoryPanel(settingsContent);
         developerContent=vertical();
         LinearLayout advanced=developerContent;
         LinearLayout corePanel=section(advanced,"Ядро и компоненты",8);
@@ -2255,6 +2255,21 @@ public final class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(android.widget.SeekBar bar){}
         });
         visibility.run();styleSection(panel);foldSection(panel,false);
+    }
+
+    private void buildNotificationSettings(LinearLayout parent){
+        LinearLayout panel=section(parent,companionText("Звук","Sound"),2);
+        android.widget.Switch enabled=new android.widget.Switch(this);
+        enabled.setText(companionText("Звуковые уведомления","Notification sounds"));
+        enabled.setChecked(EvaTaskNotice.soundsEnabled(getApplicationContext()));
+        panel.addView(enabled);
+        enabled.setOnCheckedChangeListener((v,on)->EvaTaskNotice.setSoundsEnabled(getApplicationContext(),on));
+        panel.addView(label(companionText(
+            "Готовый ответ, ошибка и запрос подтверждения. Выключено — прежний тихий канал. Громкость, звук и разрешения определяются настройками Android.",
+            "Final reply, error and approval request. Off uses the existing quiet channel. Volume, sound and permissions follow Android settings."),12,MUTED));
+        Button system=action(companionText("Настройки уведомлений Android","Android notification settings"));
+        panel.addView(system);system.setOnClickListener(v->requestTaskNotices(true));
+        styleSection(panel);foldSection(panel,false);
     }
 
     private void updateChatTitles(){

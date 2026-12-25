@@ -15,6 +15,7 @@ import {
   INVOKE_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
   SET_LOCALE_CHANNEL,
+  SET_NOTIFICATION_SOUNDS_CHANNEL,
   SET_THEME_CHANNEL
 } from '../src/shared/channels'
 
@@ -431,8 +432,20 @@ describe('renderer command surface', () => {
 
   it('exposes only the documented channels', () => {
     expect([...handlers.keys()].sort()).toEqual(
-      [CLIPBOARD_CHANNEL, INVOKE_CHANNEL, OPEN_EXTERNAL_CHANNEL, SET_LOCALE_CHANNEL, SET_THEME_CHANNEL].sort()
+      [CLIPBOARD_CHANNEL, INVOKE_CHANNEL, OPEN_EXTERNAL_CHANNEL, SET_LOCALE_CHANNEL, SET_NOTIFICATION_SOUNDS_CHANNEL, SET_THEME_CHANNEL].sort()
     )
+  })
+
+  it('accepts only a boolean notification preference without invoking Core', () => {
+    const setNotificationSounds = vi.fn()
+    registerShellBridge(shellBridgeOptions({ setNotificationSounds }) as unknown as ShellBridgeOptions)
+    const handler = handlers.get(SET_NOTIFICATION_SOUNDS_CHANNEL)!
+    handler(null, false)
+    handler(null, true)
+    handler(null, 'true')
+    handler(null, { enabled: true })
+    expect(setNotificationSounds.mock.calls).toEqual([[false], [true]])
+    expect(sent).toHaveLength(0)
   })
 
   it('returns the shell state without touching Core', () => {
