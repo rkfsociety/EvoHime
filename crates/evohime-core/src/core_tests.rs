@@ -1991,11 +1991,22 @@ mod tests {
                 },
             ],
         );
+        // Инициализируем тот же подписыватель квитанций, который подключает production Core.
+        let receipt_keys = Arc::new(evohime_receipts::key_lifecycle::ReceiptKeyManager::new(
+            temp.path(),
+        ));
+        {
+            let mut db = journal.database().lock().await;
+            receipt_keys
+                .startup_with_database(db.connection_mut())
+                .expect("receipt keys initialize");
+        }
         let agent = ToolAgent::new(
             Arc::new(ModelGateway::from_provider(Arc::new(provider))),
             Arc::new(ToolRegistry::bootstrap()),
         )
-        .with_journal(journal);
+        .with_journal(journal)
+        .with_receipt_keys(receipt_keys);
         let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
         let result = agent
             .execute_in_conversation(
