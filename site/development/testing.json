@@ -4,6 +4,24 @@
     {
       "date": "2026-12-25",
       "platform": "Windows",
+      "version": "0.0.0523",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "source": "docs/architecture/hive.md",
+      "id": "windows-hive-orbital-stations-523-2026-12-25",
+      "outcome": "partial",
+      "metrics": { "activeAgents": 16 },
+      "note": {
+        "ru": "Синтетический Hive Studio: записано 70 кадров при 47% (4,74 с) и 80 при 92% (5,41 с), проверены контактные листы движения станций и подписей; дополнительно осмотр на 143% до последней корректировки силуэта. Частота захвата не FPS. CI ожидается.",
+        "en": "Synthetic Hive Studio: captured 70 frames at 47% (4.74 s) and 80 at 92% (5.41 s); reviewed contact sheets of station and label motion; also inspected 143% before final silhouette adjustment. Capture cadence is not FPS. CI pending."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
       "version": "0.0.0522",
       "model": null,
       "provider": null,
@@ -15,8 +33,8 @@
       "outcome": "partial",
       "metrics": { "activeAgents": 16 },
       "note": {
-        "ru": "Синтетический Hive Studio, масштаб 92%: при паузе data-paused=true и 0 активных агентов, после снятия false и 16; карточка района docs по клику на карту, карточка Координатора по выбору агента открылись. CI ожидается.",
-        "en": "Synthetic Hive Studio at 92% zoom: pause produced data-paused=true and 0 active agents; resumed false and 16. Clicking the docs planet and selecting the Coordinator agent opened the correct details. CI pending."
+        "ru": "Синтетический Hive Studio, масштаб 92%: при паузе data-paused=true и 0 активных агентов, после снятия false и 16; карточка района docs по клику на карту, карточка Координатора по выбору агента открылись. CI 51818842229 и комплект 1248 подтверждены.",
+        "en": "Synthetic Hive Studio at 92% zoom: pause produced data-paused=true and 0 active agents; resumed false and 16. Clicking the docs planet and selecting the Coordinator agent opened the correct details. CI 51818842229 and compatibility 1248 verified."
       }
     },
     {

@@ -2,13 +2,24 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-hive-orbital-stations-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": { "ru": "Орбитальные станции агентов", "en": "Agent orbital stations" },
+      "summary": {
+        "ru": "UI 523: станции с металлическими корпусами и солнечными панелями, отличающимися по ролям. Кеш материалов ограничен, индикаторы состояния и имена стабильны. Проверена анимация 16 агентов в общем и крупном масштабе, CI ожидается.",
+        "en": "UI 523 source: metallic orbital stations with role-specific solar panels. Bounded material cache, stable status indicators and names. Reviewed 16-agent animation at overview and close zoom; CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "windows-hive-studio-pause-2026-12-25",
       "kind": "decision",
       "status": "partial",
       "title": { "ru": "Пауза симуляции Улья", "en": "Hive simulation pause" },
       "summary": {
-        "ru": "UI 522: исправлена зависимость снимка мира от паузы на стенде. Проверены 16 → 0 → 16 агентов и карточки объектов при масштабе 92%, новый CI ожидается.",
-        "en": "UI 522 source: fixed the studio world dependency on pause. Verified 16 → 0 → 16 agents and object details at 92% zoom; new CI pending."
+        "ru": "UI 522: исправлена зависимость снимка мира от паузы на стенде. Проверены 16 → 0 → 16 агентов и карточки объектов при масштабе 92%, CI и комплект 1248 подтверждены.",
+        "en": "UI 522 source: fixed the studio world dependency on pause. Verified 16 → 0 → 16 agents and object details at 92% zoom; CI and compatibility 1248 verified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

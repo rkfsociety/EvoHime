@@ -20,6 +20,7 @@ import {
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
+import { stationArmAngles } from '../src/renderer/src/components/hive/cosmic-art'
 import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
@@ -40,6 +41,22 @@ function stepForSec(
   }
   return arrivals
 }
+
+describe('cosmic station material', () => {
+  it('uses stable, evenly spaced but distinct station silhouettes for agent roles', () => {
+    const roles = ['executor', 'analyst', 'strategist', 'decision_coordinator']
+    const shapes = roles.map(stationArmAngles)
+    expect(shapes.map(angles => angles.length)).toEqual([2, 3, 4, 5])
+    expect(new Set(shapes.map(angles => JSON.stringify(angles))).size).toBe(4)
+    for (const [index, angles] of shapes.entries()) {
+      expect(stationArmAngles(roles[index]!)).toEqual(angles)
+      for (let arm = 1; arm < angles.length; arm++) {
+        expect(angles[arm]! - angles[arm - 1]!).toBeCloseTo(2 * Math.PI / angles.length)
+      }
+    }
+    expect(stationArmAngles('unknown')).toEqual(shapes[0])
+  })
+})
 
 describe('static Hive guides', () => {
   it('only shows orbital membership spokes in close working views or when selected', () => {

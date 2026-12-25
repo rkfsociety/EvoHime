@@ -1,5 +1,5 @@
 import { UiIcon } from '../../UiIcon'
-import { paintNebula, paintPlanetTerrain, paintStellarSurface } from './cosmic-art'
+import { paintAgentStation, paintNebula, paintPlanetTerrain, paintStellarSurface } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -822,42 +822,6 @@ function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, heigh
   }
   ctx.restore()
 }
-/** A shaded world with an illuminated limb. The radius is fixed regardless of activity. */
-function drawPlanet(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  radius: number,
-  color: string,
-  palette: PulsePalette,
-  illuminated: boolean
-): void {
-  const surface = ctx.createRadialGradient(
-    x - radius * 0.36, y - radius * 0.42, 0, x, y, radius
-  )
-  surface.addColorStop(0, color)
-  surface.addColorStop(0.43, illuminated ? palette.roof : palette.cluster)
-  surface.addColorStop(1, palette.edge)
-  ctx.beginPath()
-  ctx.arc(x, y, radius, 0, Math.PI * 2)
-  ctx.fillStyle = surface
-  ctx.fill()
-  ctx.save()
-  ctx.strokeStyle = color
-  ctx.globalAlpha *= illuminated ? 0.86 : 0.40
-  ctx.lineWidth = 1.15
-  ctx.stroke()
-  ctx.restore()
-  ctx.beginPath()
-  ctx.arc(x, y, radius * 0.91, -Math.PI * 0.96, -Math.PI * 0.33)
-  ctx.save()
-  ctx.strokeStyle = color
-  ctx.globalAlpha *= illuminated ? 0.91 : 0.54
-  ctx.lineWidth = 1.8
-  ctx.stroke()
-  ctx.restore()
-}
-
 /** Small module glyphs describe the existing module kind, not its activity. */
 function drawModuleGlyph(ctx: CanvasRenderingContext2D, x: number, y: number, kind: string, color: string): void {
   ctx.save()
@@ -1469,6 +1433,7 @@ export function HivePulseScene({
     let cosmicBackdropKey = ''
     const planetSprites = new Map<string, readonly HTMLCanvasElement[]>()
     const stellarSprites = new Map<string, HTMLCanvasElement>()
+    const stationSprites = new Map<string, HTMLCanvasElement>()
     const labelOpacity = new Map<string, number>()
     let previousFlightRoutes: ClusterAccessRoutes | undefined
     const shipVisuals = new Map<string, { pose: SpaceFlightPose; trail: { x: number; y: number; at: number }[] }>()
@@ -1880,47 +1845,51 @@ export function HivePulseScene({
           ctx.globalAlpha = opacity * (state === 'idle' ? 0.45 : state === 'wait' ? 0.72 : 1)
           if (agent.busy && state !== 'wait') {
             const glow = ctx.createRadialGradient(agent.x, agent.y, 0, agent.x, agent.y, 34)
-            glow.addColorStop(0, `${color}44`)
+            glow.addColorStop(0, `${color}27`)
             glow.addColorStop(1, 'transparent')
             ctx.fillStyle = glow
             ctx.beginPath()
             ctx.arc(agent.x, agent.y, 34, 0, Math.PI * 2)
             ctx.fill()
           }
-          drawPlanet(ctx, agent.x, agent.y, 17, color, palette,
-            agent.busy && state !== 'wait')
-          if (state === 'work' || state === 'idle') {
-            // Small research satellites, not additional moving objects.
-            ctx.save()
-            ctx.translate(agent.x, agent.y)
-            ctx.strokeStyle = color
-            ctx.fillStyle = palette.text
-            ctx.lineWidth = 1.05
-            ctx.fillRect(-3, -6.5, 6, 13)
-            for (const side of [-1, 1]) {
-              ctx.beginPath()
-              ctx.moveTo(side * 3, 0)
-              ctx.lineTo(side * 7, 0)
-              ctx.stroke()
-              ctx.fillStyle = color
-              ctx.fillRect(side < 0 ? -11 : 7, -4.5, 4, 9)
-              ctx.strokeRect(side < 0 ? -11 : 7, -4.5, 4, 9)
+          // Кешированный механический корпус вращается отдельно от читаемого индикатора.
+          const materialKey = `${agent.role}:${color}`
+          let station = stationSprites.get(materialKey)
+          if (!station) {
+            if (stationSprites.size >= 48) stationSprites.clear()
+            const sprite = document.createElement('canvas')
+            sprite.width = sprite.height = 192
+            const material = sprite.getContext('2d')
+            if (material) {
+              material.translate(96, 96); material.scale(4, 4)
+              paintAgentStation(material, color, agent.role)
+              stationSprites.set(materialKey, sprite)
+              station = sprite
             }
-            ctx.restore()
+          }
+          ctx.save(); ctx.translate(agent.x, agent.y)
+          ctx.rotate((reduceMotion ? 0 : time / 11000) + agent.angle)
+          if (station) ctx.drawImage(station, -24, -24, 48, 48)
+          else paintAgentStation(ctx, color, agent.role)
+          ctx.restore()
+          if (state === 'work' || state === 'idle') {
+            ctx.beginPath(); ctx.arc(agent.x, agent.y, 3.2, 0, Math.PI * 2)
+            ctx.fillStyle = state === 'work' ? color : palette.text
+            ctx.fill()
           } else {
             drawActivity(ctx, agent, state, color, animateActivity ? time : 0)
           }
 
           if (agent.busy && state !== 'idle' && state !== 'wait' && state !== 'done' && state !== 'error') {
-            const angle = animateActivity ? now * Math.PI / 1400 : 0
+            const angle = animateActivity ? time * Math.PI / 2400 : 0
             const ring = Math.max(20, Math.min(30, 10 / cam.zoom))
             ctx.strokeStyle = color + 'b8'
             ctx.lineWidth = 1.2
             if (animateActivity) {
-              const t = (now % 2400) / 2400
+              const t = (time % 3600) / 3600
               ctx.beginPath()
-              ctx.arc(agent.x, agent.y, ring * (1 + t * 0.85), 0, Math.PI * 2)
-              ctx.globalAlpha = opacity * (1 - t) ** 2 * 0.65
+              ctx.arc(agent.x, agent.y, ring * (1 + t * 0.35), 0, Math.PI * 2)
+              ctx.globalAlpha = opacity * (1 - t) ** 2 * 0.34
               ctx.stroke()
               ctx.globalAlpha = opacity
             }

@@ -139,3 +139,56 @@ export function paintStellarSurface(ctx: CanvasRenderingContext2D, radius: numbe
   material.putImageData(image, 0, 0)
   ctx.drawImage(canvas, -radius, -radius, radius * 2, radius * 2)
 }
+/** Стабильная геометрия станции роли; не зависит от задачи или кадров. */
+export function stationArmAngles(role: string): readonly number[] {
+  const count = role === 'analyst' ? 3 : role === 'strategist' ? 4 : role === 'decision_coordinator' ? 5 : 2
+  const offset = role === 'decision_coordinator' ? Math.PI / 4 : role === 'analyst' ? -Math.PI / 2 : 0
+  return Array.from({ length: count }, (_, index) => offset + index * 2 * Math.PI / count)
+}
+
+/** Металлический корпус, солнечные панели и огни одной существующей станции агента.
+ * Неподвижный материал рисуется один раз в спрайт; орбита и статус отдельно.
+ * Геометрия укладывается в прежнюю зону выбора радиусом 24 мировых единицы.
+ */
+export function paintAgentStation(ctx: CanvasRenderingContext2D, color: string, role: string): void {
+  ctx.save()
+  const metal = ctx.createLinearGradient(-14, -17, 15, 17)
+  metal.addColorStop(0, '#e8f1ff')
+  metal.addColorStop(.24, '#748da7')
+  metal.addColorStop(.48, '#26374c')
+  metal.addColorStop(.68, '#a0b6cb')
+  metal.addColorStop(1, '#283747')
+  for (const angle of stationArmAngles(role)) {
+    ctx.save(); ctx.rotate(angle)
+    // Соединительный ферменный узел и тонкий край двухслойной батареи.
+    ctx.fillStyle = '#12233a'; ctx.fillRect(10, -3.1, 8, 6.2)
+    ctx.fillStyle = metal; ctx.fillRect(10, -1.5, 6.5, 3)
+    const panel = ctx.createLinearGradient(13, -5, 20, 5)
+    panel.addColorStop(0, '#385f86'); panel.addColorStop(.5, '#183754'); panel.addColorStop(1, '#09192b')
+    ctx.fillStyle = panel
+    ctx.beginPath(); ctx.moveTo(13.5, -5.8); ctx.lineTo(19.2, -4.5); ctx.lineTo(20, 4.5); ctx.lineTo(13.5, 5.8); ctx.closePath(); ctx.fill()
+    ctx.lineWidth = .65; ctx.strokeStyle = '#a4bfd7'; ctx.stroke()
+    ctx.strokeStyle = '#6084a0'; ctx.beginPath(); ctx.moveTo(16.5, -5); ctx.lineTo(16.5, 5); ctx.moveTo(13.8, 0); ctx.lineTo(19.5, 0); ctx.stroke()
+    ctx.fillStyle = color; ctx.fillRect(18, -1.15, 1.65, 2.3)
+    ctx.restore()
+  }
+  // Фасетированное кольцо с тёмным иллюминатором для индикатора состояния.
+  ctx.beginPath()
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6 - Math.PI / 12
+    const x = Math.cos(a) * 14.2, y = Math.sin(a) * 14.2
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+  }
+  ctx.closePath(); ctx.fillStyle = metal; ctx.fill(); ctx.strokeStyle = '#152235'; ctx.lineWidth = .8; ctx.stroke()
+  ctx.beginPath(); ctx.arc(0, 0, 11.6, 0, Math.PI * 2); ctx.fillStyle = '#101b2c'; ctx.fill()
+  const glass = ctx.createRadialGradient(-3.8, -4.8, 0, 0, 0, 11.2)
+  glass.addColorStop(0, color + '60'); glass.addColorStop(.55, '#172638'); glass.addColorStop(1, '#070f1c')
+  ctx.beginPath(); ctx.arc(0, 0, 10.9, 0, Math.PI * 2); ctx.fillStyle = glass; ctx.fill()
+  ctx.strokeStyle = color + 'd0'; ctx.lineWidth = 1.15; ctx.stroke()
+  // Прерывистые габаритные огни отделены от настоящих пульсов-поручений.
+  for (let i = 0; i < 6; i++) {
+    const a = i * Math.PI / 3
+    ctx.beginPath(); ctx.arc(0, 0, 13, a + .04, a + .17); ctx.strokeStyle = i % 2 ? '#f0f7ff' : color; ctx.lineWidth = .95; ctx.stroke()
+  }
+  ctx.restore()
+}
