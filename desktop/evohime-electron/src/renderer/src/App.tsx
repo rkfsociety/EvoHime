@@ -15,6 +15,7 @@ import type { UpdateStatus } from '@shared/update'
 import { useShellApi } from './shell-api'
 import { UpdateIndicator } from './UpdateIndicator'
 import { ProjectSidebar } from './ProjectSidebar'
+import { SidebarAccount } from './SidebarAccount'
 import { SidebarResizeHandle, useSidebarWidth } from './SidebarResizeHandle'
 import { TaskTimeline } from './TaskTimeline'
 import { ActivityIndicator } from './ActivityObservationPanel'
@@ -90,8 +91,6 @@ const USER_VIEWS: readonly ViewDescriptor[] = [
 
 const VIEWS: readonly ViewDescriptor[] = [{ id: 'scheduled', label: 'Запланировано', icon: 'history' }, ...USER_VIEWS]
 const PRIMARY_VIEWS: readonly ViewDescriptor[] = [{ id: 'chat', label: 'Чат', icon: 'chat' }, ...VIEWS]
-
-const SETTINGS_LABEL = 'Настройки'
 
 export function App(): React.JSX.Element {
   return (
@@ -379,27 +378,12 @@ function AppContent(): React.JSX.Element {
           />
         </div>
 
-        <div className="account">
-          <button
-            type="button"
-            className="account__user"
-            aria-label={t(SETTINGS_LABEL)}
-            title={t(SETTINGS_LABEL)}
-            aria-haspopup="dialog"
-            aria-current={settingsOpen ? 'page' : undefined}
-            onClick={() => { setSettingsTab('provider'); setSettingsOpen(true) }}
-          >
-            <span className="account__avatar" aria-hidden="true">
-              {(identity?.name ?? '?').slice(0, 1).toUpperCase()}
-            </span>
-            <span className="account__copy">
-              <span className="account__name" title={identityTitle(identity, t)}>
-                {identity?.name ?? '…'}
-              </span>
-              <small>{t(SETTINGS_LABEL)}</small>
-            </span>
-          </button>
-        </div>
+        <SidebarAccount
+          name={identity?.name ?? null}
+          identityTooltip={identityTitle(identity, t)}
+          settingsOpen={settingsOpen}
+          onOpenSettings={() => { setSettingsTab('provider'); setSettingsOpen(true) }}
+        />
         {!sidebarCollapsed && view === 'chat' ? (
           <SidebarResizeHandle width={sidebar.width} maxWidth={sidebar.maxWidth} onWidthChange={sidebar.changeWidth} />
         ) : null}

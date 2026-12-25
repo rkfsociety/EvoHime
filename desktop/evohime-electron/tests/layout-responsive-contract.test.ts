@@ -14,6 +14,7 @@ const projectSidebar = readFileSync(resolve(testDirectory, '../src/renderer/src/
 const projectSettingsDialog = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSettingsDialog.tsx'), 'utf8')
 const taskTimeline = readFileSync(resolve(testDirectory, '../src/renderer/src/TaskTimeline.tsx'), 'utf8')
 const appSource = readFileSync(resolve(testDirectory, '../src/renderer/src/App.tsx'), 'utf8')
+const sidebarAccount = readFileSync(resolve(testDirectory, '../src/renderer/src/SidebarAccount.tsx'), 'utf8')
 const tracePanel = readFileSync(resolve(testDirectory, '../src/renderer/src/TracePanel.tsx'), 'utf8')
 
 describe('updater phase surface contract', () => {
@@ -297,19 +298,25 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('--header-height: 48px;')
   })
 
-  it('uses the single profile button to open Settings directly in expanded and compact navigation', () => {
-    const profileButton = appSource.match(/className="account__user"([\s\S]*?)<\/button>/)?.[1]
-    expect(profileButton).toContain('aria-label={t(SETTINGS_LABEL)}')
-    expect(profileButton).toContain('title={t(SETTINGS_LABEL)}')
-    expect(profileButton).toContain('aria-haspopup="dialog"')
-    expect(profileButton).toContain("setSettingsTab('provider'); setSettingsOpen(true)")
-    expect(profileButton).toContain('<small>{t(SETTINGS_LABEL)}</small>')
+  it('uses one dedicated Settings gear in expanded and compact navigation', () => {
+    const settingsButton = sidebarAccount.match(/className="account__settings"([\s\S]*?)<\/button>/)?.[1]
+    expect(settingsButton).toContain('aria-label={label}')
+    expect(settingsButton).toContain('title={label}')
+    expect(settingsButton).toContain('aria-haspopup="dialog"')
+    expect(settingsButton).toContain('<UiIcon name="settings" size={22} />')
+    expect(settingsButton).toContain('onClick={onOpenSettings}')
+    expect(sidebarAccount).toContain('<div className="account__identity">')
+    expect(sidebarAccount.match(/<button\b/g)).toHaveLength(1)
+    expect(appSource).toContain('<SidebarAccount')
+    expect(appSource).toContain("onOpenSettings={() => { setSettingsTab('provider'); setSettingsOpen(true) }}")
     expect(appSource).not.toContain('nav-item nav-settings')
     expect(appSource).not.toContain('account__menu')
     expect(appSource).not.toContain('accountMenuOpen')
     expect(stylesheet).toMatch(/\.shell--sidebar-collapsed \.account \{[^}]*display: flex;/)
-    expect(stylesheet).toMatch(/\.shell--sidebar-collapsed \.account__user \{[^}]*width: 44px;/)
+    expect(stylesheet).toMatch(/\.shell--sidebar-collapsed \.account__settings \{[^}]*width: 44px;/)
+    expect(stylesheet).toMatch(/\.shell--sidebar-collapsed \.account__identity \{[^}]*display: none;/)
     expect(stylesheet).toMatch(/\.shell--hive \.account \{[^}]*display: flex;/)
+    expect(stylesheet).toMatch(/\.shell--hive \.account__settings \{[^}]*width: 44px;/)
     expect(stylesheet).not.toContain('.account__menu')
   })
 

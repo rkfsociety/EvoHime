@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SettingsModal } from '../src/renderer/src/SettingsModal'
+import { SidebarAccount } from '../src/renderer/src/SidebarAccount'
 import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance } from '../src/renderer/src/appearance'
 import { setAppLocale } from '../src/renderer/src/i18n'
 
@@ -177,4 +178,18 @@ describe('settings modal', () => {
     expect(screen.getByText('Technical details')).toBeTruthy()
   })
 
+})
+
+describe('sidebar settings entry', () => {
+  it('opens Settings through one gear and leaves the identity non-interactive', async () => {
+    const open = vi.fn()
+    render(<SidebarAccount name="Roman" identityTooltip="Roman" settingsOpen={false} onOpenSettings={open} />)
+    const gear = screen.getByRole('button', { name: 'Настройки' })
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+    expect(gear.querySelector('svg')).toBeTruthy()
+    expect(gear.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(screen.getByText('Roman').closest('button')).toBeNull()
+    await userEvent.click(gear)
+    expect(open).toHaveBeenCalledTimes(1)
+  })
 })

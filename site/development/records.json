@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "settings-gear-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Явная кнопка общих настроек",
+        "en": "Explicit general settings button"
+      },
+      "summary": {
+        "ru": "UI 529: одна шестерёнка в полной и свёрнутой боковой панели вместо неочевидного аватара. Проверка CI ожидается.",
+        "en": "UI 529: one gear in expanded and collapsed navigation replaces the ambiguous avatar. CI validation pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "hive-settings-fixed-layout-2026-12-25",
       "kind": "decision",
       "status": "partial",

@@ -20,6 +20,7 @@ import './window-theme.css'
 import './workspace-theme.css'
 import './hive-studio.css'
 import { UiIcon } from './UiIcon'
+import { SidebarAccount } from './SidebarAccount'
 
 const STAGE_OPTIONS: readonly { value: StudioGrowthStage; label: string }[] = [
   { value: 'zero', label: '0. Нулевой старт (только Цитадель)' },
@@ -175,11 +176,8 @@ export function StudioApp(): React.JSX.Element {
               <UiIcon name={icon} size={19} />
             </span>
           ))}
-          <span className="nav-item nav-settings"><UiIcon name="settings" size={20} /></span>
         </div>
-        <div className="account">
-          <span className="account__user"><span className="account__avatar">S</span></span>
-        </div>
+        <SidebarAccount name="Studio" identityTooltip="Studio fixture" settingsOpen={false} onOpenSettings={() => {}} />
       </aside>
       <main className="main">
         <header className="topbar">

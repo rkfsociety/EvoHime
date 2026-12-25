@@ -6,9 +6,10 @@ import type { CoreEvent } from '@shared/api'
 import { SettingsModal, type SettingsTab } from './SettingsModal'
 import { ProviderStateProvider } from './provider-state'
 import { applyAppearance, DEFAULT_APPEARANCE, type AppearanceSettings } from './appearance'
-import { setAppLocale, translate } from './i18n'
+import { setAppLocale } from './i18n'
 import { BrandLotus } from './BrandLotus'
 import { UiIcon } from './UiIcon'
+import { SidebarAccount } from './SidebarAccount'
 import './styles.css'
 import './window-theme.css'
 import './workspace-theme.css'
@@ -41,16 +42,16 @@ function SettingsStudio(): React.JSX.Element {
     setAppLocale(appearance.locale)
   }, [appearance])
   return (
-    <div className="shell shell--sidebar-collapsed">
-      <aside className="sidebar" aria-hidden="true" inert>
+    <div className={query.get('sidebar') === 'expanded' ? 'shell' : 'shell shell--sidebar-collapsed'}>
+      <aside className="sidebar" inert={open}>
         <div className="sidebar__brand"><span className="sidebar__brand-toggle"><span className="sidebar__logo"><BrandLotus size={20} /></span></span></div>
         <div className="sidebar__nav">
           {(['sparkles', 'history', 'check-circle', 'workflow', 'pulse', 'mic'] as const).map(icon => <span className="nav-item" key={icon}><UiIcon name={icon} size={19} /></span>)}
         </div>
+        <SidebarAccount name="Studio" identityTooltip="Studio fixture" settingsOpen={open} onOpenSettings={() => setOpen(true)} />
       </aside>
-      <main className="main">
+      <main className="main" inert={open}>
         <header className="topbar"><h2 className="topbar__title">Settings Studio</h2></header>
-        {!open ? <button type="button" onClick={() => setOpen(true)}>{translate('Настройки')}</button> : null}
       </main>
       <ProviderStateProvider>
         {open ? <SettingsModal workspace={null} connection="connected" events={demoEvents} appearance={appearance} onAppearanceChange={setAppearance} initialTab={initialTab} update={demoUpdate} onClose={() => setOpen(false)} /> : null}

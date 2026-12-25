@@ -474,12 +474,23 @@ body {
 }
 
 .account__settings {
-  padding: 4px 7px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--fg-faint);
-  font-size: 14px;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--fg);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.account__settings:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .account__settings:hover:not(:disabled) {
@@ -4268,25 +4279,15 @@ body {
   border-top: 1px solid var(--border);
 }
 
-.account__user {
+.account__identity {
   display: flex;
   align-items: center;
   min-width: 0;
   flex: 1;
   gap: 9px;
   padding: 8px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: transparent;
   color: var(--fg);
   text-align: left;
-  cursor: pointer;
-}
-
-.account__user:hover,
-.account__user[aria-current='page'] {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
 }
 
 .account__copy {
@@ -4561,7 +4562,7 @@ button.button:hover,
   color: var(--fg);
 }
 
-.account__user {
+.account__identity {
   min-height: 44px;
   padding: 7px 8px;
 }
@@ -5961,7 +5962,7 @@ body {
   background: rgb(0 0 0 / 8%);
 }
 
-.account__user {
+.account__identity {
   min-width: 0;
   flex: 1;
   min-height: 40px;
@@ -7254,11 +7255,14 @@ body {
   padding: 8px 0;
 }
 
-.shell--sidebar-collapsed .account__user {
-  flex: 0 0 auto;
-  justify-content: center;
+.shell--sidebar-collapsed .account__identity {
+  display: none;
+}
+
+.shell--sidebar-collapsed .account__settings {
+  flex: 0 0 44px;
   width: 44px;
-  padding: 6px;
+  height: 44px;
 }
 
 
@@ -7299,11 +7303,14 @@ body {
   padding: 8px 0;
 }
 
-.shell--hive .account__user {
-  flex: 0 0 auto;
-  justify-content: center;
+.shell--hive .account__identity {
+  display: none;
+}
+
+.shell--hive .account__settings {
+  flex: 0 0 44px;
   width: 44px;
-  padding: 6px;
+  height: 44px;
 }
 
 @media (prefers-reduced-motion: reduce) {

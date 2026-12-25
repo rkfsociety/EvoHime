@@ -118,7 +118,17 @@ async function captureHiveSettings(page, width, height) {
 async function captureGeneralSettings(page, origin, width, height) {
   stage = `general settings ${width}x${height}`
   await page.setViewportSize({ width, height })
-  await page.goto(origin + '/settings-studio.html', { waitUntil: 'domcontentloaded' })
+  await page.goto(origin + '/settings-studio.html' + (width >= 1200 ? '?sidebar=expanded' : ''), { waitUntil: 'domcontentloaded' })
+  await page.locator('.settings-page--appearance').waitFor({ state: 'visible' })
+  await page.locator('.settings-modal__close').click()
+  const gear = page.getByRole('button', { name: 'Настройки', exact: true })
+  await gear.waitFor({ state: 'visible' })
+  const bounds = await gear.boundingBox()
+  if (await gear.count() !== 1 || !bounds || bounds.width < 40 || bounds.height < 40 || bounds.x < 0 || bounds.y < 0 || bounds.x + bounds.width > width || bounds.y + bounds.height > height || await gear.locator('svg').count() !== 1) {
+    throw new Error('Sidebar settings gear must be visible and in bounds: ' + JSON.stringify(bounds))
+  }
+  await snapshot(page, `settings-entry-${width}x${height}`, width, height)
+  await gear.click()
   const nav = page.locator('.settings-tabs')
   await page.locator('.settings-page--appearance').waitFor({ state: 'visible' })
   // Common settings are visible immediately; technical tabs remain discoverable.
