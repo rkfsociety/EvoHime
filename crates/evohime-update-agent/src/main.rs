@@ -247,7 +247,7 @@ fn control_update(args: &[String]) -> ExitCode {
                 // ждёт его завершения уже без блокировки; окно получает
                 // прежний handoff-id, но только после настоящего handoff.
                 drop(_lock);
-                let result = run_verified_recovery_worker(prepared, &args, &install_dir);
+                let result = run_verified_recovery_worker(prepared, args, &install_dir);
                 if let Err(error) = result {
                     write_status(&data_dir, "failed", &error, &updates);
                     return fail(error);
