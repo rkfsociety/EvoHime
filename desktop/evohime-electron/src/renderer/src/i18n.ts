@@ -435,6 +435,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Диагностика': 'Diagnostics',
   'Внешний вид': 'Appearance',
   'Безопасность': 'Security',
+  'Расширенные настройки': 'Advanced settings',
   'Разделы настроек': 'Settings sections',
   'Разделы и настройки': 'Sections and settings',
   'Закрыть настройки': 'Close settings',

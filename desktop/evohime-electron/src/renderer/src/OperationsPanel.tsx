@@ -1140,9 +1140,10 @@ function HiveRequestLimitsEditor({
   readonly onResetScheduleChange: (schedule: HiveResetScheduleDraft) => void
 }): React.JSX.Element {
   return (
-    <fieldset className="provider-form__tier" aria-label={translate(title)}>
+    <fieldset className="provider-form__tier hive-limit-route" aria-label={translate(title)}>
       <legend>{translate(title)}</legend>
-      <div className="provider-form__grid">
+      <span className="hive-limit-route__model" title={modelLabel}>{modelLabel}</span>
+      <div className="provider-form__grid hive-limit-route__rates">
         {(['rpm', 'rph', 'rp4h', 'rpd'] as const).map((key) => (
           <label key={key} htmlFor={`${prefix}-${key}`}>
             {key.toUpperCase()}
@@ -1164,7 +1165,7 @@ function HiveRequestLimitsEditor({
           </label>
         ))}
       </div>
-      <label htmlFor={`${prefix}-daily-token-quota`}>
+      <label className="hive-limit-route__quota" htmlFor={`${prefix}-daily-token-quota`}>
         {translate('Дневная квота токенов (0 — без лимита)')}
         <input
           id={`${prefix}-daily-token-quota`}
@@ -1177,11 +1178,12 @@ function HiveRequestLimitsEditor({
           onChange={(event) => onQuotaChange(event.target.value)}
         />
       </label>
-      <div className="provider-form__grid">
+      <div className="provider-form__grid hive-limit-route__weights">
         <label htmlFor={`${prefix}-token-multiplier`}>
-          {translate('Множитель токенов')} ({modelLabel})
+          {translate('Множитель токенов')}
           <input
             id={`${prefix}-token-multiplier`}
+            aria-label={`${translate('Множитель токенов')} (${modelLabel})`}
             type="number"
             min={0}
             max={100}
@@ -1207,16 +1209,18 @@ function HiveRequestLimitsEditor({
           />
         </label>
       </div>
-      <LimitResetScheduleFields
-        idPrefix={prefix}
-        enabled={resetSchedule.enabled}
-        resetTime={resetSchedule.resetTime}
-        utcOffsetHours={resetSchedule.utcOffsetHours}
-        disabled={disabled}
-        onEnabledChange={(enabled) => onResetScheduleChange({ ...resetSchedule, enabled })}
-        onResetTimeChange={(resetTime) => onResetScheduleChange({ ...resetSchedule, resetTime })}
-        onUtcOffsetChange={(utcOffsetHours) => onResetScheduleChange({ ...resetSchedule, utcOffsetHours })}
-      />
+      <div className="hive-limit-route__reset">
+        <LimitResetScheduleFields
+          idPrefix={prefix}
+          enabled={resetSchedule.enabled}
+          resetTime={resetSchedule.resetTime}
+          utcOffsetHours={resetSchedule.utcOffsetHours}
+          disabled={disabled}
+          onEnabledChange={(enabled) => onResetScheduleChange({ ...resetSchedule, enabled })}
+          onResetTimeChange={(resetTime) => onResetScheduleChange({ ...resetSchedule, resetTime })}
+          onUtcOffsetChange={(utcOffsetHours) => onResetScheduleChange({ ...resetSchedule, utcOffsetHours })}
+        />
+      </div>
     </fieldset>
   )
 }
@@ -5527,7 +5531,9 @@ export function HiveDashboard({
             </div>
             <div
               id="hive-settings-panel"
+              key={hiveSettingsTab}
               className="settings-modal__content hive-settings-modal__body"
+              data-hive-settings-tab={hiveSettingsTab}
               role="tabpanel"
               aria-labelledby={`hive-settings-tab-${hiveSettingsTab}`}
               tabIndex={0}
@@ -5668,8 +5674,8 @@ export function HiveDashboard({
               ) : null}
 
               {hiveSettingsTab === 'providers' ? (
-                <div className="hive-settings-columns">
-                  <section className="hive-settings-section">
+                <div className="hive-settings-columns hive-provider-routes">
+                  <section className="hive-settings-section hive-provider-route">
                     <h3 className="hive-settings-section__title"><UiIcon name="globe" size={17} />{translate('Основной маршрут')}</h3>
                 <div className={`hive-settings-modal__grid${(hiveProviderProfile.trim() === 'literouter' || hiveProviderProfile.trim() === 'unorouter') ? ' hive-settings-modal__grid--with-tier' : ''}`}>
                   <label className="hive-provider" htmlFor="hive-provider-profile-select">
@@ -5833,7 +5839,7 @@ export function HiveDashboard({
                 ) : null}
               </section>
 
-              <section className="hive-settings-section">
+              <section className="hive-settings-section hive-provider-route">
                     <h3 className="hive-settings-section__title"><UiIcon name="repeat" size={17} />{translate('Резервный маршрут')}</h3>
                 <div className={`hive-settings-modal__grid${(hiveFallbackProviderProfile.trim() === 'literouter' || hiveFallbackProviderProfile.trim() === 'unorouter') ? ' hive-settings-modal__grid--with-tier' : ''}`}>
                   <label className="hive-provider" htmlFor="hive-fallback-provider-profile-select">
@@ -5986,37 +5992,10 @@ export function HiveDashboard({
 
               {hiveSettingsTab === 'limits' ? (
                 <>
-                  <section className="hive-settings-section">
-                    <h3>{translate('Количество одновременных агентов')}</h3>
-                    <small className="hive-settings-hint">{translate('0 — Королева выбирает по сложности задачи и лимитам RPM. Положительное число задаёт ваш максимум.')}</small>
-                    <div className="hive-settings-modal__row">
-                      <input
-                        id="hive-max-parallel-agents-input"
-                        type="number"
-                        min={0}
-                        max={4_294_967_295}
-                        step={1}
-                        aria-label={translate('Максимум одновременных агентов')}
-                        value={hiveParallelLimitDraft}
-                        disabled={!connected || hiveParallelLimitBusy}
-                        onChange={(event) => {
-                          setHiveParallelLimitDraft(event.target.value)
-                          setHiveParallelLimitError(null)
-                          setHiveParallelLimitSaved(false)
-                        }}
-                      />
-                      <button type="button" disabled={!connected || hiveParallelLimitBusy} onClick={() => void saveHiveParallelLimit()}>
-                        {translate(hiveParallelLimitBusy ? 'Сохранение…' : 'Сохранить лимит агентов')}
-                      </button>
-                    </div>
-                    {hiveParallelLimitError ? <p role="alert" className="hive-console__error">{translate(hiveParallelLimitError)}</p> : null}
-                    {hiveParallelLimitSaved ? <small role="status" className="hive-settings-hint">✓ {translate('Лимит агентов сохранён')}</small> : null}
-                  </section>
-
-                  <section className="hive-settings-section">
+                  <section className="hive-settings-section hive-settings-limits-card">
                     <h3>{translate('Лимиты запросов и токенов Улья')}</h3>
                     <small className="hive-settings-hint">{translate('Настройки действуют только на изолированные основной и резервный маршруты Улья. Ноль означает без ограничения.')}</small>
-                    <div className="hive-settings-columns">
+                    <div className="hive-settings-columns hive-limit-routes">
                       <HiveRequestLimitsEditor
                         title="Лимиты основного маршрута Улья"
                         prefix="hive-primary"
@@ -6096,7 +6075,34 @@ export function HiveDashboard({
                 {hiveLimitsSaved ? <small role="status" className="hive-settings-hint">✓ {translate('Лимиты Улья сохранены')}</small> : null}
               </section>
 
-              <section className="hive-settings-section">
+              <div className="hive-settings-columns hive-settings-compact-cards">
+                  <section className="hive-settings-section hive-settings-compact-card">
+                    <h3 className="hive-settings-section__title"><UiIcon name="target" size={17} />{translate('Количество одновременных агентов')}</h3>
+                    <small className="hive-settings-hint">{translate('0 — Королева выбирает по сложности задачи и лимитам RPM. Положительное число задаёт ваш максимум.')}</small>
+                    <div className="hive-settings-modal__row">
+                      <input
+                        id="hive-max-parallel-agents-input"
+                        type="number"
+                        min={0}
+                        max={4_294_967_295}
+                        step={1}
+                        aria-label={translate('Максимум одновременных агентов')}
+                        value={hiveParallelLimitDraft}
+                        disabled={!connected || hiveParallelLimitBusy}
+                        onChange={(event) => {
+                          setHiveParallelLimitDraft(event.target.value)
+                          setHiveParallelLimitError(null)
+                          setHiveParallelLimitSaved(false)
+                        }}
+                      />
+                      <button type="button" disabled={!connected || hiveParallelLimitBusy} onClick={() => void saveHiveParallelLimit()}>
+                        {translate(hiveParallelLimitBusy ? 'Сохранение…' : 'Сохранить лимит агентов')}
+                      </button>
+                    </div>
+                    {hiveParallelLimitError ? <p role="alert" className="hive-console__error">{translate(hiveParallelLimitError)}</p> : null}
+                    {hiveParallelLimitSaved ? <small role="status" className="hive-settings-hint">✓ {translate('Лимит агентов сохранён')}</small> : null}
+                  </section>
+              <section className="hive-settings-section hive-settings-compact-card">
                 <h3 className="hive-settings-section__title"><UiIcon name="activity" size={17} />{translate('Бюджет и автономность')}</h3>
                 <div className="hive-settings-modal__grid hive-settings-modal__grid--balanced">
                   <label className="hive-provider" htmlFor="daily-budget-usd-input">
@@ -6156,6 +6162,7 @@ export function HiveDashboard({
                   <p role="alert" className="hive-console__error">{translate(proactiveEvolutionError)}</p>
                 ) : null}
               </section>
+              </div>
                 </>
               ) : null}
             </div>

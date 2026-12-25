@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 const testDirectory = dirname(fileURLToPath(import.meta.url))
 const stylesheet = readFileSync(resolve(testDirectory, '../src/renderer/src/styles.css'), 'utf8')
+const hiveSettings = readFileSync(resolve(testDirectory, '../src/renderer/src/hive-settings.css'), 'utf8')
 const updaterSurface = readFileSync(resolve(testDirectory, '../src/renderer/src/UpdaterSurface.css'), 'utf8')
 const workspaceTheme = readFileSync(resolve(testDirectory, '../src/renderer/src/workspace-theme.css'), 'utf8')
 const interfaceFinish = readFileSync(resolve(testDirectory, '../src/renderer/src/interface-finish.css'), 'utf8')
@@ -335,5 +336,26 @@ describe('responsive shell layout contract', () => {
   it('provides a visible focus indicator for keyboard navigation', () => {
     expect(stylesheet).toContain(':where(button, a, input, select, textarea, summary, [tabindex]):focus-visible')
     expect(stylesheet).toContain('outline: 2px solid var(--accent);')
+  })
+})
+
+describe('Hive settings panel layout contract', () => {
+  it('pins the same desktop window geometry across tabs and scrolls only its content', () => {
+    const modal = hiveSettings.match(/\.settings-modal\.hive-settings-overlay \.hive-settings-modal\.hive-settings-redesign \{([^}]*)\}/)?.[1] ?? ''
+    const content = hiveSettings.match(/\.hive-settings-redesign \.hive-settings-modal__body \{([^}]*)\}/)?.[1] ?? ''
+    expect(modal).toContain('height: min(820px, 100%);')
+    expect(modal).toContain('max-height: 100%;')
+    expect(content).toContain('flex: 1 1 0;')
+    expect(content).toContain('overflow: auto;')
+    expect(hiveSettings).toContain('scrollbar-gutter: stable;')
+    expect(hiveSettings).toContain('.hive-settings-modal__body > *')
+  })
+
+  it('keeps form controls full-width and compacts route cards without changing shared provider styles', () => {
+    expect(hiveSettings).toMatch(/\.hive-settings-redesign \.hive-limit-route \.provider-form__grid \{[^}]*margin: 0;[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/)
+    expect(hiveSettings).toContain('.hive-settings-redesign .hive-limit-route__reset .provider-form__grid > label:first-child')
+    expect(hiveSettings).toContain('.hive-settings-redesign .hive-settings-modal__body input:not([type=\'checkbox\'])')
+    expect(hiveSettings).toContain('height: 38px;')
+    expect(hiveSettings).toContain('@media (max-width: 620px)')
   })
 })

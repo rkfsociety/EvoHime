@@ -21,6 +21,50 @@ describe('settings modal', () => {
     expect(screen.queryByRole('tab', { name: 'Рабочая область' })).toBeNull()
   })
 
+  it('shows the six ordinary tabs and discloses all five specialist tabs on demand', async () => {
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
+      appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    const directory = document.querySelector('.settings-directory__groups')!
+    expect(directory.querySelectorAll('[role=tab]')).toHaveLength(6)
+    const disclosure = screen.getByRole('button', { name: 'Расширенные настройки' })
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+    expect(disclosure.getAttribute('aria-controls')).toBe('settings-advanced-tabs')
+    expect(screen.queryByRole('tab', { name: 'Диагностика' })).toBeNull()
+    await userEvent.click(disclosure)
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true')
+    expect(directory.querySelectorAll('[role=tab]')).toHaveLength(11)
+    const security = screen.getByRole('tab', { name: 'Безопасность' })
+    await userEvent.click(security)
+    await userEvent.keyboard('{ArrowDown}')
+    const agents = screen.getByRole('tab', { name: 'Внешние агенты', selected: true })
+    expect(document.activeElement).toBe(agents)
+    await userEvent.click(disclosure)
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByRole('tab', { name: 'Безопасность', selected: true })).toBeTruthy()
+    expect(document.activeElement).toBe(disclosure)
+    expect(directory.querySelectorAll('[role=tab]')).toHaveLength(6)
+  })
+
+  it('finds a collapsed advanced result in search, opens it and preserves selection after clearing', async () => {
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
+      appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    expect(screen.queryByRole('tab', { name: 'Диагностика' })).toBeNull()
+    const search = screen.getByRole('searchbox', { name: 'Поиск настроек' })
+    await userEvent.type(search, 'Диагностика{Enter}')
+    expect(screen.getByRole('tab', { name: 'Диагностика', selected: true })).toBe(document.activeElement)
+    expect(screen.getByRole('tabpanel', { name: 'Диагностика' })).toBeTruthy()
+    await userEvent.clear(search)
+    expect(screen.getByRole('button', { name: 'Расширенные настройки' }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('tab', { name: 'Диагностика', selected: true })).toBeTruthy()
+  })
+
+  it('opens the advanced group when Settings is deep-linked to an expert tab', () => {
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
+      initialTab="agents" appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Расширенные настройки' }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('tab', { name: 'Внешние агенты', selected: true })).toBeTruthy()
+  })
+
   it('closes from the close button and Escape', async () => {
     const onClose = vi.fn()
     render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={onClose} appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
@@ -53,7 +97,12 @@ describe('settings modal', () => {
     expect(document.activeElement).toBe(selected)
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(selected)
-    expect(screen.getByRole('switch', { name: 'Уменьшить анимацию' })).toBeTruthy()
+    for (const name of ['Уменьшить анимацию', 'Звуковые уведомления', 'Показывать Еву']) {
+      const control = screen.getByRole('switch', { name })
+      expect(control.closest('.theme-switch')).toBeTruthy()
+      expect(control.nextElementSibling?.classList.contains('theme-switch__track')).toBe(true)
+      expect(control.nextElementSibling?.getAttribute('aria-hidden')).toBe('true')
+    }
   })
 
   it('finds and persists notification sounds without altering theme presets', async () => {
@@ -75,6 +124,19 @@ describe('settings modal', () => {
       if (original === null) window.localStorage.removeItem(key)
       else window.localStorage.setItem(key, original)
     }
+  })
+
+  it('keeps diagnostic identifiers in a separate full-width form row from its actions', () => {
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
+      initialTab="diagnostics" appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    const conversation = screen.getByRole('textbox', { name: 'Идентификатор conversation' })
+    const run = screen.getByRole('textbox', { name: 'Идентификатор failed run' })
+    expect(conversation.closest('.diagnostics-settings__filters')).toBe(run.closest('.diagnostics-settings__filters'))
+    expect(conversation.closest('.diagnostics-settings__actions')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Обновить preview' }).closest('.diagnostics-settings__actions')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Сохранить support bundle' }).closest('.diagnostics-settings__actions')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Отправить в GitHub issue' }).closest('.diagnostics-settings__actions')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Скопировать issue draft' }).closest('.diagnostics-settings__actions')).toBeTruthy()
   })
 
   it('localizes sound preferences in English', () => {

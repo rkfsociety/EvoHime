@@ -21,6 +21,7 @@ import { AppearanceSettingsPanel } from './AppearanceSettingsPanel'
 import { UiIcon, type UiIconName } from './UiIcon'
 import type { AppearanceSettings } from './appearance'
 import { translate, useT } from './i18n'
+import './general-settings-layout.css'
 
 export type SettingsTab = 'provider' | 'image_generation' | 'agents' | 'integrations' | 'triggers' | 'speech' | 'skills' | 'tools' | 'diagnostics' | 'appearance' | 'security'
 
@@ -43,23 +44,35 @@ const icons: Record<SettingsTab, UiIconName> = {
   diagnostics: 'activity', security: 'lock'
 }
 
-const TABS: readonly { readonly id: SettingsTab; readonly label: string }[] = [
+interface SettingsTabItem {
+  readonly id: SettingsTab
+  readonly label: string
+  readonly advanced?: boolean
+}
+
+const TABS: readonly SettingsTabItem[] = [
   { id: 'appearance', label: 'Внешний вид' },
   { id: 'provider', label: 'Провайдер и модели' },
   { id: 'image_generation', label: 'Генерация изображений' },
-  { id: 'agents', label: 'Внешние агенты' },
-  { id: 'integrations', label: 'Интеграции' },
-  { id: 'triggers', label: 'Триггеры событий' },
   { id: 'speech', label: 'Распознавание речи' },
-  { id: 'skills', label: 'Agent Skills' },
-  { id: 'tools', label: 'Каталог tools' },
-  { id: 'diagnostics', label: 'Диагностика' },
-  { id: 'security', label: 'Безопасность' }
+  { id: 'integrations', label: 'Интеграции' },
+  { id: 'security', label: 'Безопасность' },
+  { id: 'agents', label: 'Внешние агенты', advanced: true },
+  { id: 'triggers', label: 'Триггеры событий', advanced: true },
+  { id: 'skills', label: 'Agent Skills', advanced: true },
+  { id: 'tools', label: 'Каталог tools', advanced: true },
+  { id: 'diagnostics', label: 'Диагностика', advanced: true }
 ]
+
+function isAdvancedTab(id: SettingsTab): boolean {
+  return TABS.some(item => item.id === id && item.advanced === true)
+}
 
 export function SettingsModal({ workspace, connection, events, appearance, onAppearanceChange, update, onUpdate, saveFailed, initialTab = 'provider', onClose }: SettingsModalProps): React.JSX.Element {
   const t = useT()
   const [tab, setTab] = useState<SettingsTab>(initialTab)
+  const [advancedOpen, setAdvancedOpen] = useState(() => isAdvancedTab(initialTab))
+  const [lastBasicTab, setLastBasicTab] = useState<SettingsTab>(() => isAdvancedTab(initialTab) ? 'provider' : initialTab)
   const [search, setSearch] = useState('')
   const query = search.trim().toLowerCase()
   const matches = TABS.filter(item => {
@@ -68,8 +81,64 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
       : [item.label]
     return labels.some(label => t(label).toLowerCase().includes(query))
   })
-  const focusTab = matches.find(item => item.id === tab) ?? matches[0]
+  const searching = query.length > 0
+  const showAdvanced = searching || advancedOpen || isAdvancedTab(tab)
+  const basicMatches = matches.filter(item => !item.advanced)
+  const advancedMatches = matches.filter(item => item.advanced)
+  const visibleTabs = showAdvanced ? matches : basicMatches
+  const focusTab = visibleTabs.find(item => item.id === tab) ?? visibleTabs[0]
   const [providerSurface, setProviderSurface] = useState<'api' | 'codex'>('api')
+
+  function selectTab(next: SettingsTab): void {
+    if (isAdvancedTab(next)) setAdvancedOpen(true)
+    else setLastBasicTab(next)
+    setTab(next)
+  }
+
+  useEffect(() => {
+    setTab(initialTab)
+    if (isAdvancedTab(initialTab)) setAdvancedOpen(true)
+    else setLastBasicTab(initialTab)
+  }, [initialTab])
+
+  function toggleAdvanced(): void {
+    if (showAdvanced) {
+      setAdvancedOpen(false)
+      if (isAdvancedTab(tab)) setTab(lastBasicTab)
+    } else {
+      setAdvancedOpen(true)
+    }
+  }
+
+  function renderTab(item: SettingsTabItem): React.JSX.Element {
+    return (
+      <button
+        key={item.id}
+        id={`settings-tab-${item.id}`}
+        type="button"
+        className="settings-tabs__item"
+        aria-selected={tab === item.id}
+        aria-controls="settings-panel"
+        tabIndex={focusTab?.id === item.id ? 0 : -1}
+        role="tab"
+        onClick={() => selectTab(item.id)}
+        onKeyDown={(event) => {
+          const direction = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0
+          if (direction === 0 && event.key !== 'Home' && event.key !== 'End') return
+          event.preventDefault()
+          const index = visibleTabs.findIndex(candidate => candidate.id === item.id)
+          const nextTab = event.key === 'Home' ? visibleTabs[0]
+            : event.key === 'End' ? visibleTabs[visibleTabs.length - 1]
+            : visibleTabs[(index + direction + visibleTabs.length) % visibleTabs.length]
+          if (!nextTab) return
+          selectTab(nextTab.id)
+          document.getElementById(`settings-tab-${nextTab.id}`)?.focus()
+        }}
+      >
+        <UiIcon name={icons[item.id]} size={17} /> {t(item.label)}
+      </button>
+    )
+  }
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -100,37 +169,40 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
               value={search} onChange={event => setSearch(event.target.value)}
               onKeyDown={event => {
                 if (event.key === 'Enter' && focusTab) {
-                  setTab(focusTab.id)
+                  selectTab(focusTab.id)
                   document.getElementById(`settings-tab-${focusTab.id}`)?.focus()
                 }
               }} />
             {matches.length === 0 && <p role="status">{t('Ничего не найдено')}</p>}
-            <nav className="settings-tabs" aria-label={t('Разделы настроек')} role="tablist" aria-orientation="vertical">
-              {matches.map((item, index) => (
+            <div className="settings-tabs settings-directory__groups">
+              {basicMatches.length > 0 ? (
+                <nav className="settings-tab-group" aria-label={t('Разделы настроек')} role="tablist" aria-orientation="vertical">
+                  {basicMatches.map(renderTab)}
+                </nav>
+              ) : null}
+              {!searching ? (
                 <button
-                  key={item.id}
-                  id={`settings-tab-${item.id}`}
                   type="button"
-                  className="settings-tabs__item"
-                  aria-selected={tab === item.id}
-                  aria-controls="settings-panel"
-                  tabIndex={focusTab?.id === item.id ? 0 : -1}
-                  role="tab"
-                  onClick={() => setTab(item.id)}
-                  onKeyDown={(event) => {
-                    const direction = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0
-                    if (direction === 0) return
-                    event.preventDefault()
-                    const nextTab = matches[(index + direction + matches.length) % matches.length]
-                    if (!nextTab) return
-                    setTab(nextTab.id)
-                    document.getElementById(`settings-tab-${nextTab.id}`)?.focus()
-                  }}
+                  className="settings-directory__advanced-toggle"
+                  aria-expanded={showAdvanced}
+                  aria-controls="settings-advanced-tabs"
+                  onClick={toggleAdvanced}
                 >
-                  <UiIcon name={icons[item.id]} size={17} /> {t(item.label)}
+                  <UiIcon name={showAdvanced ? 'chevron-down' : 'chevron-right'} size={16} />
+                  <span>{t('Расширенные настройки')}</span>
                 </button>
-              ))}
-            </nav>
+              ) : null}
+              <nav
+                id="settings-advanced-tabs"
+                className="settings-tab-group settings-tab-group--advanced"
+                aria-label={t('Расширенные настройки')}
+                role="tablist"
+                aria-orientation="vertical"
+                hidden={!showAdvanced || advancedMatches.length === 0}
+              >
+                {showAdvanced ? advancedMatches.map(renderTab) : null}
+              </nav>
+            </div>
           </div>
 
           <div

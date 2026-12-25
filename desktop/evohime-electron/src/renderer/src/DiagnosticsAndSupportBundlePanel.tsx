@@ -107,9 +107,17 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
           })}
         </dl>
       ) : <p>{translate('Установленные версии модулей ещё не получены.')}</p>}
+      <div className="diagnostics-settings__filters">
+        <label>
+          <span>{translate("Идентификатор conversation")}</span>
+          <input aria-label={translate("Идентификатор conversation")} placeholder={translate("conversation id (необязательно)")} value={conversationId} onChange={(event) => setConversationId(event.target.value)} />
+        </label>
+        <label>
+          <span>{translate("Идентификатор failed run")}</span>
+          <input aria-label={translate("Идентификатор failed run")} placeholder={translate("failed run id (необязательно)")} value={runId} onChange={(event) => setRunId(event.target.value)} />
+        </label>
+      </div>
       <div className="safety__actions diagnostics-settings__actions">
-        <input aria-label={translate("Идентификатор conversation")} placeholder={translate("conversation id (необязательно)")} value={conversationId} onChange={(event) => setConversationId(event.target.value)} />
-        <input aria-label={translate("Идентификатор failed run")} placeholder={translate("failed run id (необязательно)")} value={runId} onChange={(event) => setRunId(event.target.value)} />
         <button type="button" disabled={!api || !connected} onClick={() => void refresh()}>{translate("Обновить preview")}</button>
         <button type="button" disabled={!api || !connected || !snapshot} onClick={() => void save()}>{translate("Сохранить support bundle")}</button>
         <button type="button" disabled={!api || !connected || !snapshot || sending} onClick={() => void submit()}>{translate(sending ? translate("Отправка…") : translate("Отправить в GitHub issue"))}</button>

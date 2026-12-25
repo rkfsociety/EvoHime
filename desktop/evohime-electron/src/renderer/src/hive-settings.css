@@ -1,8 +1,10 @@
 /* Windows Hive settings: intentionally scoped to the existing modal. */
-.settings-modal.hive-settings-overlay .hive-settings-redesign {
+.settings-modal.hive-settings-overlay .hive-settings-modal.hive-settings-redesign {
   width: min(1000px, 100%);
   max-width: 100%;
+  height: min(820px, 100%);
   max-height: 100%;
+  min-height: 0;
   border-radius: 20px;
   border-color: color-mix(in srgb, var(--accent) 15%, var(--border-strong));
   background: var(--bg-raised);
@@ -137,9 +139,11 @@
 
 .hive-settings-redesign .hive-settings-modal__body {
   min-height: 0;
+  flex: 1 1 0;
   gap: 14px;
-  padding: 18px clamp(16px, 2.5vw, 28px) 24px;
+  padding: 16px clamp(16px, 2.5vw, 28px) 20px;
   overflow: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
@@ -560,5 +564,264 @@
 @media (max-width: 500px) {
   .hive-settings-redesign .hive-project-card__header {
     flex-wrap: wrap;
+  }
+}
+
+
+/* Only this modal owns its geometry and spacing. Shared provider forms retain
+   their existing layout outside the Hive settings window. */
+.hive-settings-redesign .hive-settings-modal__body > * {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.hive-settings-redesign .hive-settings-modal__body::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+}
+
+.hive-settings-redesign .hive-settings-modal__body::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: var(--border-strong);
+  background-clip: padding-box;
+}
+
+/* Model controls and actions occupy the full card width instead of sharing
+   a narrow horizontal row with a long translated button label. */
+.hive-settings-redesign .hive-provider-routes {
+  align-items: start;
+  gap: 14px;
+}
+
+.hive-settings-redesign .hive-provider-route {
+  gap: 14px;
+  padding: 16px;
+}
+
+.hive-settings-redesign .hive-provider-route .hive-settings-modal__grid {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.hive-settings-redesign .hive-provider,
+.hive-settings-redesign .hive-provider-route .hive-settings-modal__row {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  align-content: start;
+}
+
+.hive-settings-redesign .hive-provider > span,
+.hive-settings-redesign .hive-limit-route label,
+.hive-settings-redesign .hive-project-push-policy > span {
+  color: var(--fg-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: normal;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+
+.hive-settings-redesign .hive-provider-route .hive-settings-modal__row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+}
+
+.hive-settings-redesign .hive-provider-route .hive-settings-modal__row > :not(button),
+.hive-settings-redesign .hive-provider-route .hive-settings-modal__row > button:only-of-type {
+  grid-column: 1 / -1;
+}
+
+.hive-settings-redesign .hive-provider-route .hive-settings-modal__row > button,
+.hive-settings-redesign .hive-settings-model .hive-model-picker,
+.hive-settings-redesign .hive-settings-model .model-picker,
+.hive-settings-redesign .hive-settings-model .model-picker__button {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hive-settings-redesign .hive-provider-route .hive-settings-modal__row > button,
+.hive-settings-redesign .hive-settings-compact-card .hive-settings-modal__row > button,
+.hive-settings-redesign .hive-settings-limits-card > button {
+  min-height: 38px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  line-height: 1.3;
+  font-weight: 600;
+  white-space: normal;
+}
+
+/* Keep each route cohesive, independent of global provider-grid margins. */
+.hive-settings-redesign .hive-settings-limits-card,
+.hive-settings-redesign .hive-settings-compact-card {
+  padding: 14px;
+  gap: 10px;
+}
+
+.hive-settings-redesign .hive-limit-routes {
+  align-items: stretch;
+  gap: 12px;
+}
+
+.hive-settings-redesign .hive-limit-route {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.hive-settings-redesign .hive-limit-route legend {
+  margin: 0;
+  padding: 0 7px;
+  max-width: 100%;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.hive-settings-redesign .hive-limit-route__model {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hive-settings-redesign .hive-limit-route .provider-form__grid {
+  margin: 0;
+  padding: 0;
+  gap: 8px 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  min-width: 0;
+}
+
+.hive-settings-redesign .hive-limit-route label {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  min-width: 0;
+  gap: 5px;
+  cursor: default;
+}
+
+.hive-settings-redesign .hive-limit-route__reset {
+  min-width: 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.hive-settings-redesign .hive-limit-route__reset .provider-form__grid > label:first-child {
+  grid-column: 1 / -1;
+}
+
+.hive-settings-redesign .hive-settings-modal__body input:not([type='checkbox']),
+.hive-settings-redesign .hive-settings-modal__body select,
+.hive-settings-redesign .hive-settings-model .model-picker__button {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 38px;
+  height: 38px;
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.hive-settings-redesign .hive-limit-route input[type='number'] {
+  font-variant-numeric: tabular-nums;
+}
+
+.hive-settings-redesign .hive-settings-modal__grid--balanced {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+}
+
+.hive-settings-redesign .hive-settings-compact-cards {
+  align-items: stretch;
+  gap: 12px;
+}
+
+.hive-settings-redesign .hive-settings-compact-card .hive-settings-modal__grid--balanced {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.hive-settings-redesign .hive-settings-compact-card .hive-settings-modal__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+}
+
+.hive-settings-redesign .hive-settings-compact-card .hive-settings-modal__row > button {
+  width: 100%;
+}
+
+.hive-settings-redesign .hive-settings-toggle {
+  min-height: 38px;
+}
+
+.hive-settings-redesign .hive-project-card__header {
+  gap: 10px;
+}
+
+.hive-settings-redesign .hive-project-card__pause,
+.hive-settings-redesign .hive-watched-repos__remove {
+  min-height: 36px;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+@media (max-width: 960px) {
+  .hive-settings-redesign .hive-provider-routes,
+  .hive-settings-redesign .hive-limit-routes,
+  .hive-settings-redesign .hive-settings-compact-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 620px) {
+  .settings-modal.hive-settings-overlay .hive-settings-modal.hive-settings-redesign {
+    height: 100%;
+    border-radius: 15px;
+  }
+
+  .hive-settings-redesign .hive-settings-modal__grid--balanced,
+  .hive-settings-redesign .hive-settings-compact-card .hive-settings-modal__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hive-settings-redesign .hive-project-card__header {
+    flex-wrap: wrap;
+  }
+
+  .hive-settings-redesign .hive-project-card__identity {
+    flex-basis: calc(100% - 52px);
+  }
+}
+
+@media (max-width: 360px) {
+  .hive-settings-redesign .hive-limit-route .provider-form__grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -67,6 +67,103 @@ async function captureHive(page, name, width, height) {
   await snapshot(page, name, width, height)
 }
 
+// Settings are evaluated as an actual layout, not merely a React snapshot:
+// changing tabs must never move the dialog or the navigation on screen.
+async function captureHiveSettings(page, width, height) {
+  stage = `Hive settings ${width}x${height}`
+  await page.setViewportSize({ width, height })
+  await page.locator('.hive-settings-trigger').click()
+  const dialog = page.locator('.hive-settings-redesign')
+  await dialog.waitFor({ state: 'visible' })
+  let baseline
+  for (const tab of ['projects', 'providers', 'limits']) {
+    stage = `Hive settings ${tab} ${width}x${height}`
+    await page.locator(`button[data-hive-settings-tab="${tab}"]`).click()
+    await page.locator(`button[data-hive-settings-tab="${tab}"][aria-selected="true"]`).waitFor()
+    const layout = await dialog.evaluate(element => {
+      const body = element.querySelector('.hive-settings-modal__body')
+      const tabs = element.querySelector('.hive-settings-tabs')
+      const { x, y, width, height } = element.getBoundingClientRect()
+      return {
+        x, y, width, height,
+        tabsY: tabs.getBoundingClientRect().y,
+        bodyWidth: body.clientWidth,
+        bodyScrollWidth: body.scrollWidth,
+        bodyHeight: body.clientHeight,
+        bodyScrollHeight: body.scrollHeight,
+        bodyOverflowY: getComputedStyle(body).overflowY
+      }
+    })
+    if (layout.x < -1 || layout.y < -1 || layout.x + layout.width > width + 1 || layout.y + layout.height > height + 1) {
+      throw new Error(`Hive settings dialog is outside the viewport: ${JSON.stringify(layout)}`)
+    }
+    if (layout.bodyScrollWidth > layout.bodyWidth + 2) {
+      throw new Error(`Hive settings ${tab} overflows horizontally: ${JSON.stringify(layout)}`)
+    }
+    if (layout.bodyScrollHeight > layout.bodyHeight + 2 && !['auto', 'scroll'].includes(layout.bodyOverflowY)) {
+      throw new Error(`Hive settings ${tab} clips its content: ${JSON.stringify(layout)}`)
+    }
+    if (!baseline) baseline = layout
+    else for (const key of ['x', 'y', 'width', 'height', 'tabsY']) {
+      if (Math.abs(layout[key] - baseline[key]) > 2) {
+        throw new Error(`Hive settings ${tab} shifts ${key}: ${baseline[key]} -> ${layout[key]}`)
+      }
+    }
+    await snapshot(page, `hive-settings-${tab}-${width}x${height}`, width, height)
+  }
+  await dialog.locator('.settings-modal__close').click()
+  await dialog.waitFor({ state: 'hidden' })
+}
+
+async function captureGeneralSettings(page, origin, width, height) {
+  stage = `general settings ${width}x${height}`
+  await page.setViewportSize({ width, height })
+  await page.goto(origin + '/settings-studio.html', { waitUntil: 'domcontentloaded' })
+  const nav = page.locator('.settings-tabs')
+  await page.locator('.settings-page--appearance').waitFor({ state: 'visible' })
+  // Common settings are visible immediately; technical tabs remain discoverable.
+  if (await nav.locator('[role="tab"]:visible').count() !== 6 || await page.locator('#settings-tab-diagnostics').isVisible()) {
+    throw new Error('Advanced settings must be collapsed on first open')
+  }
+  const disclosure = page.locator('button[aria-controls="settings-advanced-tabs"]')
+  await disclosure.click()
+  if (await nav.locator('[role="tab"]:visible').count() !== 11 || !await page.locator('#settings-tab-diagnostics').isVisible()) {
+    throw new Error('Advanced settings disclosure did not reveal every section')
+  }
+  await disclosure.click()
+  const switchLayout = await page.locator('.settings-page--appearance .theme-switch__track').evaluateAll(tracks => tracks.map(track => {
+    const r = track.getBoundingClientRect()
+    const thumb = getComputedStyle(track, '::before')
+    const transform = thumb.transform === 'none' ? 0 : new DOMMatrixReadOnly(thumb.transform).m41
+    return { width: r.width, height: r.height, x: parseFloat(thumb.left) + transform, y: parseFloat(thumb.top), w: parseFloat(thumb.width), h: parseFloat(thumb.height) }
+  }))
+  if (switchLayout.length < 3 || switchLayout.some(s => !Number.isFinite(s.x) || !Number.isFinite(s.y) || s.x < 0 || s.y < 0 || s.x + s.w > s.width + 0.1 || s.y + s.h > s.height + 0.1)) {
+    throw new Error(`Appearance switch thumb outside its track: ${JSON.stringify(switchLayout)}`)
+  }
+  await snapshot(page, `settings-appearance-${width}x${height}`, width, height)
+  await page.locator('#settings-tab-provider').click()
+  await page.locator('.provider-form__grid--credentials').waitFor({ state: 'visible' })
+  await snapshot(page, `settings-provider-${width}x${height}`, width, height)
+
+  // Search must expose a hidden advanced tab without requiring the group to be opened first.
+  await page.locator('.settings-directory input[type="search"]').fill('Диагностика')
+  await page.locator('#settings-tab-diagnostics').waitFor({ state: 'visible' })
+  await page.locator('#settings-tab-diagnostics').click()
+  await page.locator('.diagnostics-settings__filters').waitFor({ state: 'visible' })
+  const diagnosticLayout = await page.locator('.diagnostics-settings').evaluate(element => {
+    const filters = element.querySelector('.diagnostics-settings__filters').getBoundingClientRect()
+    const actions = element.querySelector('.diagnostics-settings__actions').getBoundingClientRect()
+    return { filterBottom: filters.bottom, actionsTop: actions.top, width: element.clientWidth, scrollWidth: element.scrollWidth }
+  })
+  if (diagnosticLayout.actionsTop < diagnosticLayout.filterBottom - 1 || diagnosticLayout.scrollWidth > diagnosticLayout.width + 2) {
+    throw new Error(`Diagnostic filter/action layout overlaps: ${JSON.stringify(diagnosticLayout)}`)
+  }
+  await snapshot(page, `settings-diagnostics-${width}x${height}`, width, height)
+  await page.goto(origin + '/settings-studio.html?tab=diagnostics', { waitUntil: 'domcontentloaded' })
+  await page.locator('#settings-tab-diagnostics[aria-selected="true"]').waitFor({ state: 'visible' })
+  await snapshot(page, `settings-advanced-${width}x${height}`, width, height)
+}
+
 try {
   stage = 'Vite server'
   await mkdir(output, { recursive: true })
@@ -100,6 +197,11 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 })
   await changeScenario(page, 'large', 5)
   await captureHive(page, 'hive-240-modules-wide', 1440, 900)
+  await captureHiveSettings(page, 1440, 900)
+  await captureHiveSettings(page, 900, 720)
+  await captureHiveSettings(page, 640, 720)
+  await captureGeneralSettings(page, origin, 1440, 900)
+  await captureGeneralSettings(page, origin, 900, 720)
 
   await page.setViewportSize({ width: 1240, height: 540 })
   for (const theme of ['dark', 'light']) {

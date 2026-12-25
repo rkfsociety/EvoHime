@@ -37,7 +37,7 @@ export function ProviderBaseFields<T extends string>({
   busy
 }: ProviderBaseFieldsProps<T>): React.JSX.Element {
   return (
-    <div className="provider-form__grid">
+    <div className="provider-form__grid provider-form__grid--credentials">
       <label htmlFor="provider-kind">
         {translate('Провайдер')}
         <select
@@ -71,7 +71,7 @@ export function ProviderBaseFields<T extends string>({
       ) : null}
 
       {schema.requiresBaseUrl ? (
-        <label htmlFor="provider-url">
+        <label className="provider-form__endpoint" htmlFor="provider-url">
         {translate('Адрес API')}
         <input
           id="provider-url"

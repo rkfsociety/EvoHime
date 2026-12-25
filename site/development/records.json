@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "hive-settings-fixed-layout-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Стабильные и простые настройки Евы",
+        "en": "Stable and simplified Eva settings"
+      },
+      "summary": {
+        "ru": "UI 528: стабильное окно Улья, исправленные переключатели и формы, шесть основных и пять сворачиваемых технических разделов. Стенд Улья проверен на трёх размерах; CI общих настроек ожидается.",
+        "en": "UI 528: stable Hive window, corrected switches and forms, six basic and five collapsible technical sections. Hive studio verified at three sizes; general settings CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "hive-visual-render-profiler-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Demand rendering and terrain caching"
       },
       "summary": {
-        "ru": "UI 527: на паузе 677→0 отрисовок, смена 5→16 агентов 148,5→6,2 мс max callback; холодная генерация не устранена. Стенд проверен, CI ожидается.",
-        "en": "UI 527: pause 677→0 renders; 5→16 agents max callback 148.5→6.2 ms. Cold generation remains. Studio verified, CI pending."
+        "ru": "UI 527: на паузе 677→0 отрисовок, смена 5→16 агентов 148,5→6,2 мс max callback; холодная генерация не устранена. CI 51840065619 и комплект 1254 подтверждены, реальный замер отложен.",
+        "en": "UI 527: pause 677→0 renders; 5→16 agents max callback 148.5→6.2 ms. Cold generation remains. CI 51840065619 and compatibility 1254 verified; installed measurement deferred."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

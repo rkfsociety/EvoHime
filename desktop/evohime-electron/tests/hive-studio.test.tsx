@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -612,6 +612,21 @@ describe('карта выбранного проекта', () => {
 describe('Hive Studio app (2D)', () => {
   afterEach(() => {
     cleanup()
+  })
+
+  it('renders synthetic settings projects, routes and rate limits without a shell API', async () => {
+    const user = userEvent.setup()
+    render(<StudioApp />)
+    await user.click(screen.getByRole('button', { name: 'Настройки улья' }))
+    const dialog = screen.getByRole('dialog', { name: 'Настройки улья' })
+    expect(within(dialog).getByTestId('watched-repositories-section').querySelectorAll('.hive-watched-repos__item')).toHaveLength(2)
+    expect(within(dialog).getByText('На паузе')).toBeTruthy()
+    await user.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
+    expect(within(dialog).getByRole('combobox', { name: 'Провайдер Улья' })).toHaveProperty('value', 'literouter')
+    expect(within(dialog).getByRole('combobox', { name: 'Резервный провайдер Улья' })).toHaveProperty('value', 'rout')
+    await user.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
+    expect(within(dialog).getByLabelText('Лимиты основного маршрута Улья RPM')).toHaveProperty('value', '9')
+    expect(within(dialog).getByLabelText('Лимиты резервного маршрута Улья RPM')).toHaveProperty('value', '4')
   })
 
   it('показывает ошибку и повторное поручение при ручной смене этапов', async () => {

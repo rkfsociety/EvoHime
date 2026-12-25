@@ -108,7 +108,10 @@ export function AppearanceSettingsPanel({ settings, onChange }: Props): React.JS
         )}</div>
       </div>
       <label className="theme-row">{t('Уменьшить анимацию')}
-        <input type="checkbox" role="switch" checked={settings.reduceMotion} onChange={event => patch({ reduceMotion: event.target.checked })} />
+        <span className="theme-switch">
+          <input type="checkbox" role="switch" checked={settings.reduceMotion} onChange={event => patch({ reduceMotion: event.target.checked })} />
+          <span className="theme-switch__track" aria-hidden="true" />
+        </span>
       </label>
       <label className="theme-row">{t('Язык')}
         <select value={settings.locale} onChange={event => patch({ locale: event.target.value as AppearanceSettings['locale'] })}>
@@ -117,12 +120,18 @@ export function AppearanceSettingsPanel({ settings, onChange }: Props): React.JS
       </label>
       <h4>{t('Звук')}</h4>
       <label className="theme-row">{t('Звуковые уведомления')}
-        <input type="checkbox" role="switch" checked={settings.notificationSounds !== false} onChange={event => patch({ notificationSounds: event.target.checked })} />
+        <span className="theme-switch">
+          <input type="checkbox" role="switch" checked={settings.notificationSounds !== false} onChange={event => patch({ notificationSounds: event.target.checked })} />
+          <span className="theme-switch__track" aria-hidden="true" />
+        </span>
       </label>
       <p className="appearance-settings__sound-hint">{t('Готовый ответ, ошибка и запрос разрешения. Громкость зависит от настроек Windows.')}</p>
       <h4>{t('Живая Ева')}</h4>
       <label className="theme-row">{t('Показывать Еву')}
-        <input type="checkbox" role="switch" checked={settings.companionEnabled !== false} onChange={event => patch({ companionEnabled: event.target.checked })} />
+        <span className="theme-switch">
+          <input type="checkbox" role="switch" checked={settings.companionEnabled !== false} onChange={event => patch({ companionEnabled: event.target.checked })} />
+          <span className="theme-switch__track" aria-hidden="true" />
+        </span>
       </label>
       <label className="theme-row">{t('Размер персонажа')}
         <span><input type="range" min="48" max="104" value={settings.companionSize ?? 72} disabled={settings.companionEnabled === false} onChange={event => patch({ companionSize: event.target.valueAsNumber })} /> {settings.companionSize ?? 72}px</span>

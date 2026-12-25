@@ -81,6 +81,22 @@ export function StudioApp(): React.JSX.Element {
     const agents = city.sectors.flatMap((sector) => sector.agents.filter((agent) => agent.busy))
     const history = timeline?.slice(0, step + 1) ?? []
     const activeCount = phase === 'completed' || phase === 'failed' ? 0 : agents.length
+    // Synthetic presentation fixture only: no shell API, repository, credential
+    // or persistent configuration is touched by the studio page.
+    const demoProjects = world.cities.map((project, index) => ({
+      project_id: project.id,
+      name: project.projectName,
+      path: `D:/Repos/${project.projectName}`,
+      paused: index > 0,
+      permissions: {
+        read: true, edit: index === 0, run_commands: index === 0,
+        commit: false, push: false, git_push_policy: 'manual',
+        allow_self_tools: index === 0, allow_autonomous_pulse: index === 0
+      },
+      queen: { status: index > 0 || paused ? 'paused' : 'active' },
+      active_agents_count: project.id === city.id ? agents.length : 0
+    }))
+
     const phaseEvents = agents.flatMap((agent, index) => history.flatMap((action, position) => {
       const file = action === 'read' || action === 'write'
       const eventType = action === 'failed' ? 'task.failed' : action === 'completed' ? 'task.completed'
@@ -112,13 +128,23 @@ export function StudioApp(): React.JSX.Element {
         queen: { status: paused ? 'paused' : 'active', name: 'EvoHime' },
         proactive_evolution_enabled: !paused,
         pulse_status: paused ? 'paused' : 'active',
-        projects: world.cities.map((project) => ({
-          project_id: project.id,
-          name: project.projectName,
-          path: `D:/Repos/${project.projectName}`,
-          queen: { status: paused ? 'paused' : 'active' },
-          active_agents_count: project.id === city.id ? agents.length : 0
-        })),
+        projects: demoProjects,
+        watched_repositories: demoProjects.map((project) => ({ path: project.path, status: project.paused ? 'idle' : 'working' })),
+        project_permissions: Object.fromEntries(demoProjects.map((project) => [project.path, project.permissions])),
+        hive_provider_profile: 'literouter',
+        hive_model: 'studio-primary:free',
+        hive_fallback_provider_profile: 'rout',
+        hive_fallback_model: 'studio-reserve',
+        hive_provider_limits: { rpm: 9, rph: 300, rp4h: 1_200, rpd: 2_500 },
+        hive_fallback_provider_limits: { rpm: 4, rph: 120, rp4h: 480, rpd: 1_000 },
+        hive_daily_token_quota: 1_000_000,
+        hive_fallback_daily_token_quota: 250_000,
+        hive_token_quota_configured: true,
+        hive_fallback_token_quota_configured: true,
+        hive_reset_schedule: { enabled: true, time_minutes: 480, utc_offset_hours: 2 },
+        hive_fallback_reset_schedule: { enabled: false, time_minutes: 0, utc_offset_hours: 0 },
+        hive_max_context_tokens: 32_000,
+        hive_context_compression_tokens: 24_000,
         active_agents: agents.map((agent) => ({
           project_id: city.id, id: `eva-pulse-studio-${agent.id}`, display_name: agent.name, role: agent.role,
           current_action: phase ?? (scenario === 'solo' && betweenEvents ? 'thinking' : agent.topic), depth: 1

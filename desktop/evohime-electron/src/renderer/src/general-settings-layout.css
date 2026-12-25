@@ -1,0 +1,275 @@
+/* Specific to the general SettingsModal; no global form restyling. */
+.settings-modal .settings-page--appearance .theme-switch {
+  position: relative;
+  display: block;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+}
+
+.settings-modal .settings-page--appearance .theme-switch > input[role='switch'] {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.settings-modal .settings-page--appearance .theme-switch__track {
+  position: absolute;
+  inset: 0;
+  display: block;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--border-strong);
+  pointer-events: none;
+}
+
+.settings-modal .settings-page--appearance .theme-switch__track::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto auto 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+  transform: translateX(0);
+  transition: transform 140ms ease;
+}
+
+.settings-modal .settings-page--appearance .theme-switch > input:checked + .theme-switch__track {
+  background: var(--accent);
+}
+
+.settings-modal .settings-page--appearance .theme-switch > input:checked + .theme-switch__track::before {
+  transform: translateX(20px);
+}
+
+.settings-modal .settings-page--appearance .theme-switch > input:focus-visible + .theme-switch__track {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.settings-modal .settings-page--appearance .theme-switch > input:disabled + .theme-switch__track {
+  opacity: .6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-modal .settings-page--appearance .theme-switch__track::before {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion='true'] .settings-modal .settings-page--appearance .theme-switch__track::before {
+  transition: none;
+}
+
+/* Provider and key stay aligned. Optional base URL occupies its own complete
+   row so translated disclosure text is not squeezed alongside a secret field. */
+.settings-modal .settings-page--provider .provider-form__grid--credentials {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+}
+
+.settings-modal .settings-page--provider .provider-form__grid--credentials:has(> .provider-form__key) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+.settings-modal .settings-page--provider .provider-form__grid--credentials > .provider-form__key {
+  grid-column: auto;
+  min-width: 0;
+}
+
+.settings-modal .settings-page--provider .provider-form__grid--credentials > .provider-form__endpoint,
+.settings-modal .settings-page--provider .provider-form__grid--credentials > .provider-form__disclosure {
+  grid-column: 1 / -1;
+}
+
+.settings-modal .settings-page--provider .provider-form__grid--credentials label {
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.settings-modal .settings-page--provider .provider-form__grid--credentials :is(input, select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 38px;
+  height: 38px;
+  margin: 0;
+}
+
+.settings-modal .settings-page--provider .provider-form__grid--credentials .provider-form__disclosure {
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-sunken);
+}
+
+.settings-modal .settings-page--provider .provider-form__grid--credentials .provider-form__disclosure > summary {
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.settings-modal .settings-page--diagnostics .diagnostics-settings__filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+  min-width: 0;
+}
+
+.settings-modal .settings-page--diagnostics .diagnostics-settings__filters > label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.settings-modal .settings-page--diagnostics .diagnostics-settings__filters input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 38px;
+  height: 38px;
+  margin: 0;
+}
+
+.settings-modal .settings-page--diagnostics .diagnostics-settings__actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  align-items: stretch;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.settings-modal .settings-page--diagnostics .diagnostics-settings__actions button {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .settings-modal .settings-page--provider .provider-form__grid--credentials:has(> .provider-form__key),
+  .settings-modal .settings-page--diagnostics .diagnostics-settings__filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Keep the short catalogue refresh action on one line on desktop. */
+.settings-modal .settings-page--image_generation .settings-info__heading > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-modal .settings-page--image_generation .settings-info__heading > button {
+  flex: 0 0 auto;
+  min-height: 38px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .settings-modal .settings-page--image_generation .settings-info__heading > button {
+    white-space: normal;
+  }
+}
+
+/* Basic settings stay visible; specialist tools are an explicit disclosure.
+   The whole directory owns scrolling rather than each tab group. */
+.settings-modal .settings-directory .settings-directory__groups {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 0;
+}
+
+.settings-modal .settings-directory .settings-tab-group {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-modal .settings-directory .settings-tab-group[hidden] {
+  display: none;
+}
+
+.settings-modal .settings-directory__advanced-toggle {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  margin-top: 5px;
+  padding: 10px 8px 8px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 8px 8px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+}
+
+.settings-modal .settings-directory__advanced-toggle > svg {
+  flex: 0 0 auto;
+}
+
+.settings-modal .settings-directory__advanced-toggle:hover,
+.settings-modal .settings-directory__advanced-toggle[aria-expanded='true'] {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+
+.settings-modal .settings-tab-group--advanced {
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--border);
+  margin-inline-start: 8px;
+}
+
+@media (max-width: 760px) {
+  .settings-modal .settings-directory .settings-directory__groups {
+    flex: 0 0 auto;
+    max-height: 40vh;
+    padding: 6px 0;
+  }
+}
