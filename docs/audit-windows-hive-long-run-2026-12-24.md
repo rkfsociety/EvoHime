@@ -87,3 +87,11 @@ UI 506 isolated studio: 900×720 compact ribbon and short agent labels with full
 При каждом сравнении кандидатов повторно вычислялись центры всех модулей, в том числе тригонометрия и шаги сот. UI 507 кеширует координаты по неизменяемой раскладке и исключает препятствия, заведомо лежащие вне расширенных границ отрезка. Точное расстояние сохраняется для потенциальных столкновений. На стенде снова наблюдались 16 синтетических агентов и переход к 240 модулям при масштабе 37%; FPS, время вычислений и установленный runtime не измерялись. Тесты равенства формулы и смены раскладки добавлены, CI ожидается.
 
 UI 507 caches immutable obstacle geometry and skips only circles safely outside the segment bounding box; accurate penetration scoring is unchanged. The 16-agent and 240-module presets rendered on the isolated studio. No measured FPS or routing-latency claim; CI pending.
+
+### Утренний проход 25.12 — UI 508
+
+UI 507 из `282769b646ec8d95f68cbd74923284ca7bc57b9f`: семь CI успешны; фактический ZIP 838 440 байт, SHA-256 `ee9ff1198d5c114dc4f99cb0bac6e1443481b68212df0b95a293c1dbab1da9ce`, манифест и совместимый выпуск сверены в облаке.
+
+UI 508: ограниченный повторный проход строит альтернативы для наиболее конфликтных маршрутов, если геометрия и длина остаются допустимыми, а пересечения строго уменьшаются. Новый регрессионный сценарий с 16 файловыми поручениями сравнивает исходную и улучшенную трассировку, проверяет сохранение всех идентификаторов и отсутствие роста пересечений. Локальный стенд не запускался после выключения домашнего ПК; CI ожидается, фактическое изменение числа пересечений ещё не измерено.
+
+UI 507 artifacts verified in the cloud. UI 508 adds bounded refinement against other paths, accepting only strictly fewer crossings with no worse clearance and bounded length. The 16-dispatch CI regression compares baseline and refined routing; live visual acceptance and CI remain pending.

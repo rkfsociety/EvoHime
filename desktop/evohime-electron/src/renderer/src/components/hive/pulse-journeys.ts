@@ -59,31 +59,42 @@ function pointOf(x: number, y: number): { x: number; y: number } {
 
 /**
  * Готовые маршруты «агент → модуль кластера» для всех активных файловых
- * поездок. Строятся одним проходом: каждая следующая линия обходит уже
- * проведённые, поэтому линии не пересекаются между собой.
+ * поездок. Первичная трассировка учитывает уже проведённые линии; в обзоре
+ * ограниченная повторная трассировка уменьшает остаточные пересечения.
  */
 export interface ClusterAccessRoutes {
   /** Путь «туда» по id поездки (dispatch). */
   readonly byDispatch: ReadonlyMap<string, readonly { x: number; y: number }[]>
-  /** Путь по id агента (у агента не больше одной активной файловой поездки). */
+  /** Первый активный файловый путь по id агента. */
   readonly byAgent: ReadonlyMap<string, readonly { x: number; y: number }[]>
+}
+
+type RoutePoint = { x: number; y: number }
+interface PlannedAccessRoute {
+  readonly dispatchId: string
+  readonly agent: { id: string; x: number; y: number; angle: number }
+  readonly cluster: PulseClusterNode
+  readonly target: RoutePoint
+  readonly targetModuleId: string | null
+  path: RoutePoint[]
 }
 
 /** Дополнительные радиусы дуг-обходов вокруг орбиты кластеров. */
 const ARC_EXTRA_RADII = [0, 70, 140, 220]
+const MAX_CROSSING_REFINEMENTS = 3
 
 /**
- * Строит все маршруты «агент → модуль» одного города одним проходом.
- * Порядок — по естественному порядку агентов; каждый следующий путь
- * учитывает уже проведённые линии как препятствия (пересечения запрещены).
+ * Строит все маршруты «агент → модуль» одного города в стабильном порядке.
+ * При остаточных пересечениях пробует перестроить только наиболее конфликтные
+ * пути; ни одна категория безопасности не может ухудшиться.
  */
 export function buildClusterAccessRoutes(
   world: HoneycombWorldState,
-  layout: PulseCityLayout
+  layout: PulseCityLayout,
+  options: { readonly refineCrossings?: boolean } = {}
 ): ClusterAccessRoutes {
-  const byDispatch = new Map<string, { x: number; y: number }[]>()
-  const byAgent = new Map<string, { x: number; y: number }[]>()
-  const routed: { x: number; y: number }[][] = []
+  const planned: PlannedAccessRoute[] = []
+  const routed: RoutePoint[][] = []
 
   const agentOrder = new Map(layout.agents.map((agent, index) => [agent.id, index] as const))
   const fileDispatches = world.activeDispatches
@@ -101,13 +112,85 @@ export function buildClusterAccessRoutes(
       ? clusterModuleOffset(cluster, cluster.modules.indexOf(module))
       : { x: 0, y: 0 }
     const target = { x: cluster.x + offset.x, y: cluster.y + offset.y }
-    const path = clusterAccessPath(layout, agent, cluster, target, module?.id ?? null, routed)
+    const targetModuleId = module?.id ?? null
+    const path = clusterAccessPath(layout, agent, cluster, target, targetModuleId, routed)
     routed.push(path)
-    byDispatch.set(dispatch.id, path)
-    if (!byAgent.has(dispatch.agentId)) byAgent.set(dispatch.agentId, path)
+    planned.push({ dispatchId: dispatch.id, agent, cluster, target, targetModuleId, path })
   }
 
+  const moduleCount = layout.clusters.reduce((sum, cluster) => sum + cluster.modules.length, 0)
+  if (options.refineCrossings !== false && layout.cityBlocks && planned.length > 1 &&
+      planned.length <= 16 && moduleCount <= 180) {
+    refineAccessCrossings(layout, planned)
+  }
+
+  const byDispatch = new Map<string, RoutePoint[]>()
+  const byAgent = new Map<string, RoutePoint[]>()
+  for (const route of planned) {
+    byDispatch.set(route.dispatchId, route.path)
+    if (!byAgent.has(route.agent.id)) byAgent.set(route.agent.id, route.path)
+  }
   return { byDispatch, byAgent }
+}
+
+/** Counts strict intersections only. Shared transit junctions are not crossings. */
+export function routeCrossingCount(
+  paths: readonly (readonly RoutePoint[])[]
+): number {
+  let total = 0
+  for (let i = 0; i < paths.length; i++) {
+    for (let j = i + 1; j < paths.length; j++) total += pairCrossings(paths[i]!, paths[j]!)
+  }
+  return total
+}
+
+function pairCrossings(a: readonly RoutePoint[], b: readonly RoutePoint[]): number {
+  let count = 0
+  for (let i = 1; i < a.length; i++) {
+    for (let j = 1; j < b.length; j++) {
+      if (segmentsCross(a[i - 1]!, a[i]!, b[j - 1]!, b[j]!)) count++
+    }
+  }
+  return count
+}
+
+/** A reroute may reduce crossings, but must never sacrifice obstacles or make a long detour. */
+export function acceptsCrossingRefinement(
+  before: AccessPenalty,
+  after: AccessPenalty,
+  previousLength: number,
+  nextLength: number
+): boolean {
+  return after.routedPaths < before.routedPaths &&
+    noWorseAccessPenalty(after, before) &&
+    nextLength <= previousLength * 1.35 + 12
+}
+
+function refineAccessCrossings(layout: PulseCityLayout, routes: PlannedAccessRoute[]): void {
+  const scores = routes.map(() => 0)
+  for (let i = 0; i < routes.length; i++) {
+    for (let j = i + 1; j < routes.length; j++) {
+      const crossings = pairCrossings(routes[i]!.path, routes[j]!.path)
+      scores[i] = scores[i]! + crossings
+      scores[j] = scores[j]! + crossings
+    }
+  }
+  // Score only once, then recalculate actual penalties for each attempted route.
+  // Stable index tie-break preserves deterministic priority.
+  const worst = routes.map((route, index) => ({ route, index, crossings: scores[index]! }))
+    .filter(entry => entry.crossings > 0)
+    .sort((a, b) => b.crossings - a.crossings || a.index - b.index)
+    .slice(0, MAX_CROSSING_REFINEMENTS)
+  for (const { route } of worst) {
+    const peers = routes.filter(other => other !== route).map(other => other.path)
+    const before = accessPenalty(layout, route.agent, route.cluster, route.targetModuleId, route.path, peers)
+    if (before.routedPaths === 0) continue
+    const candidate = clusterAccessPath(layout, route.agent, route.cluster, route.target, route.targetModuleId, peers)
+    const after = accessPenalty(layout, route.agent, route.cluster, route.targetModuleId, candidate, peers)
+    if (acceptsCrossingRefinement(before, after, routeLength(route.path), routeLength(candidate))) {
+      route.path = candidate
+    }
+  }
 }
 
 /**

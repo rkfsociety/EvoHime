@@ -11,7 +11,7 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeObstacleGeometry } from '../src/renderer/src/components/hive/pulse-journeys'
+import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry } from '../src/renderer/src/components/hive/pulse-journeys'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
@@ -477,4 +477,56 @@ describe('cached collision geometry', () => {
     expect(next.groups[0]!.cluster.center).toEqual({ x: turned.clusters[0]!.x, y: turned.clusters[0]!.y })
     expect(next.groups[0]!.cluster.center).not.toEqual(geometry.groups[0]!.cluster.center)
   })
+})
+
+describe('bounded crossing refinement for the overview', () => {
+  it('counts genuine intersections but not shared transit junctions', () => {
+    const a = [{ x: 0, y: 0 }, { x: 10, y: 10 }]
+    const b = [{ x: 0, y: 10 }, { x: 10, y: 0 }]
+    const shared = [{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 10 }]
+    expect(routeCrossingCount([a, b])).toBe(1)
+    expect(routeCrossingCount([a, shared])).toBe(0)
+    expect(routeCrossingCount([a, b, shared])).toBe(2)
+  })
+
+  it('accepts a strictly cleaner route only when clearance and length are preserved', () => {
+    const before = { modules: 0, clusters: 0, queenRays: 0, routedPaths: 2 }
+    const clean = { ...before, routedPaths: 0 }
+    expect(acceptsCrossingRefinement(before, clean, 100, 130)).toBe(true)
+    expect(acceptsCrossingRefinement(before, before, 100, 90)).toBe(false)
+    expect(acceptsCrossingRefinement(before, { ...clean, modules: 1 }, 100, 110)).toBe(false)
+    expect(acceptsCrossingRefinement(before, { ...clean, clusters: 1 }, 100, 110)).toBe(false)
+    expect(acceptsCrossingRefinement(before, { ...clean, queenRays: 1 }, 100, 110)).toBe(false)
+    expect(acceptsCrossingRefinement(before, clean, 100, 160)).toBe(false)
+  })
+
+  it('keeps dense dispatch identities and never adds crossing pairs after refinement', () => {
+    const seeded = buildHoneycombStudioWorld({ stage: 'pipeline', paused: false,
+      primaryProjectConfigured: true, projectCount: 1, agentCount: 16, remodelSeed: 2 })
+    const layout = buildPulseLayout(seeded, false, true, true).primary
+    const clusters = layout.clusters.filter(cluster => cluster.modules.length > 0)
+    const activeDispatches = layout.agents.map((agent, index) => {
+      const cluster = clusters[(index * 5 + 2) % clusters.length]!
+      const module = cluster.modules[index % cluster.modules.length]!
+      return { id: `dense-file-${index}`, cityId: layout.city.id, agentId: agent.id,
+        role: 'executor' as const, pulseKind: 'file_access' as const, fromNodeId: agent.sectorId,
+        toNodeId: module.id, startedAtMs: 1_700_000_001_000 + index }
+    })
+    const world = { ...seeded, activeDispatches }
+    const baseline = buildClusterAccessRoutes(world, layout, { refineCrossings: false })
+    const refined = buildClusterAccessRoutes(world, layout)
+    expect(refined.byDispatch.size).toBe(layout.agents.length)
+    expect([...refined.byDispatch.keys()]).toEqual([...baseline.byDispatch.keys()])
+    expect([...refined.byAgent.keys()]).toEqual([...baseline.byAgent.keys()])
+    const before = routeCrossingCount([...baseline.byDispatch.values()])
+    const after = routeCrossingCount([...refined.byDispatch.values()])
+    expect(after).toBeLessThanOrEqual(before)
+    console.info(`Hive dense routing: strict intersections ${before} -> ${after}`)
+    for (const [index, agent] of layout.agents.entries()) {
+      const path = refined.byDispatch.get(`dense-file-${index}`)!
+      expect(path[0]).toEqual({ x: agent.x, y: agent.y })
+      expect(refined.byAgent.get(agent.id)).toBe(path)
+      expect(path.every(point => Number.isFinite(point.x) && Number.isFinite(point.y))).toBe(true)
+    }
+  }, 30_000)
 })
