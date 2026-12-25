@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "model": null,
+      "provider": null,
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "id": "windows-updater-continuous-footer-2026-12-25",
+      "version": "0.0.0172",
+      "component": "updater",
+      "source": "docs/update-window-design.md",
+      "note": {
+        "ru": "По замечанию пользователя найден и убран градиент группы нижних этапов. Карточки сохранены. Добавлены обе темы синтетического updater-стенда и статическая регрессия. CI и кадры ожидаются.",
+        "en": "User-reported footer gradient removed, preserving phase cards. Added two-theme synthetic updater studio and static regression. CI and captures pending."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "model": null,
+      "provider": null,
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "id": "windows-hive-true-dispatch-guides-2026-12-25",
+      "version": "0.0.0510",
+      "component": "ui",
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Убраны повторные линии активной анимации и завершённых поручений; только фактический dispatch показывает свой маршрут. Добавлен синтетический визуальный стенд CI. Результаты CI и кадры ожидаются.",
+        "en": "Removed duplicate guides for animated and completed journeys; exact real dispatch routes only. Added CI synthetic visual studio. CI and captures pending."
+      }
+    },
+    {
       "id": "android-hive-background-publication-verification-2026-12-25",
       "date": "2026-12-25",
       "platform": "Android",
@@ -15,8 +51,8 @@
       "metrics": {},
       "source": "docs/android-hive-background-audit-2026-12-22.md",
       "note": {
-        "ru": "Аудит исходников: фоновая публикация не проверяла точное содержимое и могла завершиться по одному зелёному снимку CI. Добавлены независимая проверка SHA, три разнесённых наблюдения CI и сохранение результата. CI ожидается, физический тест не выполнен.",
-        "en": "Source audit: background publication omitted exact file readback and could complete after one green CI snapshot. Added immutable-SHA readback, three spaced CI observations and durable result projection. CI and device acceptance pending."
+        "ru": "Core 921 / Android 208 опубликованы: 1291 unit-тест Core, 80 Android native, новые проверки публикации прошли. Сверены Core EXE, APK, latest.json и совместимый манифест. Живой цикл и отложенное подтверждение после завершения системного окна не проверены.",
+        "en": "Core 921 / Android 208 published: 1291 Core unit tests, 80 Android native tests and new publication regressions passed. Core EXE, APK, latest.json and compatible manifest verified. Live cycle and deferred verification after the job window remain open."
       }
     },
     {

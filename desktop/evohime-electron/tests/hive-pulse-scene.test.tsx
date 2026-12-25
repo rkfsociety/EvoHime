@@ -18,7 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { interpolateAccessRoutes, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation } from '../src/renderer/src/components/hive/HivePulseScene'
+import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
@@ -40,6 +40,28 @@ function stepForSec(
   }
   return arrivals
 }
+
+describe('static Hive guides', () => {
+  it('uses exact dispatch routes without duplicates or completed journeys', () => {
+    const world = buildHoneycombStudioWorld({ scenario: 'files', stage: 'pipeline', paused: false,
+      primaryProjectConfigured: true, projectCount: 1, agentCount: 5, remodelSeed: 0 })
+    const original = world.activeDispatches.find(dispatch => dispatch.pulseKind === 'file_access')!
+    const pending = { ...original, id: 'pending' }
+    const animated = { ...original, id: 'animated' }
+    const completed = { ...original, id: 'completed' }
+    const missing = { ...original, id: 'missing' }
+    const first = [{ x: 0, y: 0 }, { x: 10, y: 0 }]
+    const second = [{ x: 0, y: 0 }, { x: 0, y: 10 }]
+    const routes = {
+      byDispatch: new Map([['animated', first], ['pending', second], ['completed', first]]),
+      byAgent: new Map([[original.agentId, first]])
+    }
+    const guides = pendingFileGuides([animated, pending, pending, completed, missing], routes,
+      new Map([['animated', {}]]), new Set(['completed']))
+    expect(guides).toEqual([{ dispatch: pending, path: second }])
+    expect(guides[0]?.path).toBe(second)
+  })
+})
 
 describe('Hive route transitions', () => {
   it('only morphs the same dispatch and preserves the first agent route identity', () => {

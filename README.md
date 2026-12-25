@@ -2,72 +2,59 @@
 
 # EvoHime (Eva)
 
-### Local AI Agent for Windows — an AI Coding Assistant That Sees Tasks Through to Completion
+### Personal AI assistant for Windows and Android
 
-**EvoHime** (Eva) is a **Local AI Agent for Windows** built on a **Rust + Electron** architecture with a secure **Supervised Runtime**. Eva understands your workspace context, helps diagnose problems, proposes clear solutions, and executes actions alongside you with explicit approval gates.
+**EvoHime** (Eva) is an open-source assistant that combines conversation, project work, tools and coordinated agents. The Windows application uses Rust and Electron with a local supervised runtime; the Android application has its own mobile interface and shares Core functionality. Model requests use your chosen provider, so a local runtime does not necessarily mean offline inference.
 
-More than a basic chat window, EvoHime works as a structured **AI Coding Assistant** where every task has transparent progress, verifiable outcomes, and strict control over sensitive operations.
+[Website](https://rkfsociety.github.io/EvoHime/) · [Development and test history](https://rkfsociety.github.io/EvoHime/development/) · [Documentation](docs/README.md)
 
-## What You Can Delegate to Eva
+## What Eva can do
 
-- explore codebases, documentation, and project structure;
-- find root causes of bugs and propose targeted fixes;
-- edit files and verify the results;
-- draft implementation plans and gather multiple independent reviews;
-- continue work across saved chat histories;
-- track persistent memory, background tasks, and scheduled runs;
-- inspect open issues and pull requests in public GitHub repositories;
-- assist with project recovery when something goes wrong.
+- Explore code and documentation, plan changes and inspect the results of tools.
+- Work with separate projects and saved chats; manage memory and scheduled tasks.
+- Coordinate project agents in Hive and display their actual activity on a map.
+- On Windows, use a managed browser and bounded application-window observation and actions where supported; complex GUI tasks still require validation.
+- On Android, run up to three chats concurrently and switch between them. Work with a selected GitHub repository and branch after authorization; review changes and observe publication and CI results separately.
 
-## Getting Started
+## Getting started
 
-1. [Download the lightweight EvoHime-Setup.exe](https://github.com/rkfsociety/EvoHime/releases/latest/download/EvoHime-Setup.exe). It fetches the verified module bundle during initial installation or repair.
-2. Install the app and launch Eva from your desktop.
-3. Select your project workspace folder.
-4. Open provider settings and choose a source and model — connect an API profile, **Google Gemini**, local **Ollama**, or local Codex CLI.
-5. Describe your task in plain language.
+### Windows
 
-Eva displays every step of execution. Before editing files, running critical actions, or performing other sensitive operations, it always asks for your confirmation.
+1. [Download EvoHime-Setup.exe](https://github.com/rkfsociety/EvoHime/releases/latest/download/EvoHime-Setup.exe). This web installer downloads the verified compatible module set for installation or repair.
+2. Launch Eva, choose a workspace if your task needs one, and configure a provider and model.
+3. Describe the task and choose the appropriate access mode. Start with approval-required or read-only access for unfamiliar projects.
 
-You can switch the interface language in appearance settings between English and Russian. The choice is saved locally, while chat messages remain in whatever language the selected model uses.
+### Android
 
-## Architecture: Rust + Electron & Supervised Runtime
+1. Open the [current Android release](https://github.com/rkfsociety/EvoHime/releases/tag/android-latest) and download the signed `EvoHime-Android.apk`.
+2. Confirm installation in the Android system installer; allow this source only if required. Keep Play Protect enabled.
+3. Configure a provider and model, create a chat or project, and connect GitHub only if your task needs it. The app can check and download updates, but Android controls installation.
 
-EvoHime separates UI rendering from execution and state ownership:
+## Providers and models
 
-- **Electron Desktop UI** — responsive desktop interface that renders live task state over an authenticated local named pipe;
-- **Rust Microkernel Core** — owns session orchestration, approval checks, local SQLite storage, and routes capabilities across isolated service modules;
-- **Isolated Service Modules & Assets** — independent binaries (`tools-workspace`, `tools-exec`, `model-adapters`, `research`, `rag-memory`, `workflow-engine`, `media-voice`, `evals`, `remote-a2a`, `ambient`, `computer-use`, `hive`, `listener`) and the `core-assets` bundle that update independently without rebuilding the whole core;
-- **Supervised Runtime** — a dedicated Windows supervisor process manages lifecycle, Job Object isolation, targeted service restarts, and automatic recovery.
+Windows supports LiteRouter, OpenAI-compatible provider profiles, OpenAI Responses, local Ollama and local Codex CLI. Android supports LiteRouter, rout.my, UnoRouter and DeepSeek. Catalogues and limits depend on each provider and account; a model is not necessarily free or available for every capability. Choose a provider and model for a chat or Hive task rather than assuming a fallback is interchangeable. See [provider documentation](docs/providers/README.md).
 
-## Providers and Models
+## Hive and scheduled work
 
-Supported backends include **Ollama**, **OpenAI-compatible API**, OpenAI Responses API, **Google Gemini**, **DeepSeek**, LiteRouter, and local Codex CLI. Available models depend on the selected provider and refresh directly inside the app. For regular chats, you can switch models right before starting a task.
+Hive coordinates project agents, shows activity, task phases and waiting reasons, and retains results. Windows has a dedicated background daemon; on Android, saved schedules depend on JobScheduler, connectivity, battery policy and system restrictions. Continuous 8/24-hour mobile operation and complex end-to-end automation are still being validated. A published commit is not the same as independently verified files or successful CI.
 
-For project recovery, select a provider and model in advance. Eva never triggers self-repair automatically: launch, edits, publishing, and restarts each require separate confirmation.
+## Architecture and security
 
-## Scheduling and Workspace Overview
+- **Windows:** Electron UI communicates over a local authenticated channel with Rust Core, which owns state, permissions and SQLite. Separate service modules update independently; Supervisor manages process lifecycle and recovery.
+- **Android:** native UI and linked Core share task and tool contracts, with platform-managed scheduling and app-local storage.
+- Working data and chat history are stored locally. API credentials are encrypted using Windows DPAPI or Android Keystore-backed encryption respectively.
+- Access mode controls confirmations. Windows supports approval-required, read-only and full access; Android's full mode permits publication only within an explicitly authorized current chat/project/repository/branch binding. Other tool and account permissions remain in effect. Unknown outcomes are not confirmation of success.
+- When using an external provider, selected context is sent under that provider's terms. A requested window snapshot can include personal data; close sensitive documents before using this tool.
 
-The **Scheduled** button shows local recurring and one-shot tasks along with timing, owner, status, and last run. The workspace overview surfaces memory, Pulse, child tasks, tools, and overall project state.
+See the [current-state documentation](docs/current-state.md) for implemented scope, limitations and verification evidence.
 
-## Privacy and Security
+## System requirements
 
-- workspace data and chat history stay locally on your machine;
-- API keys are protected with Windows native encryption (DPAPI) and are never displayed in the UI;
-- sensitive operations always require explicit user confirmation;
-- Eva never modifies your project or starts recovery without your action;
-- when using a cloud model, sent context is handled under the selected provider's terms;
-- GitHub integration works only with public repositories and sends requests only after you select or refresh a repository in settings.
+- Windows 10 version 2004+ or Windows 11, x64. No separate Node.js or Rust installation is needed for normal use.
+- Android 10+ (API 29 or later), ARM64, with the signed APK.
+- Network access is required for downloading releases and cloud providers. Local-model requirements depend on the selected Ollama model and hardware.
 
-## System Requirements
-
-- Windows 10 version 2004 or later, or Windows 11;
-- 64-bit (x64) system.
-
-No external developer runtimes are required for regular use. The single web installer `EvoHime-Setup.exe` handles both initial installation and repair by downloading the verified updater and a compatible set of modules from GitHub.
-[Download installer](https://github.com/rkfsociety/EvoHime/releases/latest)
-
-Older recovery links may no longer work; download the current installer above instead. / Если старая ссылка восстановления не работает, скачайте актуальный установщик по ссылке выше.
+Use the current downloads above rather than obsolete direct installer links. Interface language selection is available in English and Russian; translation coverage is still being improved.
 
 ## Support the Project
 

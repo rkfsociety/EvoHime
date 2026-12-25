@@ -16,6 +16,73 @@ foreach ($marker in @('--draft', 'Get-FileHash', '--draft=false', 'Refusing vers
 if ($text -notmatch 'module-release-notes\.ps1' -or $text -notmatch 'Resolve-ModuleReleaseChanges') { throw 'Module release notes missing.' }
 
 . (Join-Path $PSScriptRoot 'module-release-notes.ps1')
+. (Join-Path $PSScriptRoot 'release-presentation.ps1')
+$modules = (Get-Content -LiteralPath 'modules.manifest.json' -Raw | ConvertFrom-Json).modules
+foreach ($item in $modules) {
+    if ((Get-EvoHimeModuleLabel $item.id) -ceq $item.id) { throw "Missing user-facing label: $($item.id)" }
+}
+if ((Get-EvoHimeReleaseTitle -Module 'ui-bundle' -Version '0.0.0509') -cne 'EvoHime · Интерфейс приложения · v0.0.0509') {
+    throw 'UI release title mismatch.'
+}
+$hash = 'a' * 64
+$description = New-EvoHimeModuleReleaseNotes -Module 'core' -Version '0.0.154' -Summary 'Ядро агента' `
+    -Changes @('- Первый фикс', 'Второй фикс') -Artifact 'core.exe' -Size 12 -Sha256 $hash `
+    -RunUrl 'https://github.com/owner/repo/actions/runs/123'
+if (-not $description.StartsWith("## Что нового`n- Первый фикс`n- Второй фикс") -or
+    -not $description.Contains($hash) -or -not $description.Contains('actions/runs/123')) {
+    throw 'The release must lead with its changes and keep verified details.'
+}
+$previousTemp = $env:RUNNER_TEMP
+$env:RUNNER_TEMP = $root
+$global:evohimePresentationPatchCount = 0
+$global:evohimePresentationRelease = @{
+    id = 4; tag_name = 'module-core-v0.0.154'; target_commitish = 'main'
+    draft = $false; prerelease = $false; name = 'core'; body = 'Old heading'
+    assets = @(
+        @{ id = 1; name = 'core.exe'; size = 12; digest = "sha256:$hash" },
+        @{ id = 2; name = 'core.manifest.json'; size = 3; digest = '' }
+    )
+}
+function Invoke-GhWithRetry { param([string]$FailureMessage,[scriptblock]$Command) & $Command }
+function gh {
+    $query = $args -join ' '
+    switch -Wildcard ($query) {
+        'api --paginate repos/owner/repo/releases?per_page=100 --jq *' {
+            $global:evohimePresentationRelease | ConvertTo-Json -Depth 6 -Compress
+            break
+        }
+        'api --method PATCH repos/owner/repo/releases/4 --input *' {
+            $update = Get-Content -LiteralPath $args[-1] -Raw | ConvertFrom-Json -AsHashtable
+            if ($update.Count -ne 2 -or -not $update.Contains('name') -or -not $update.Contains('body')) {
+                throw 'Presentation update must not modify technical metadata.'
+            }
+            $global:evohimePresentationPatchCount++
+            $global:evohimePresentationRelease.name = $update.name
+            $global:evohimePresentationRelease.body = $update.body
+            $global:evohimePresentationRelease | ConvertTo-Json -Depth 6 -Compress
+            break
+        }
+        default { throw "Unexpected gh fixture invocation: $query" }
+    }
+}
+try {
+    $fixture = @{ components = @(@{
+        id = 'core'; version = '0.0.154'; release_tag = 'module-core-v0.0.154'
+        artifact = 'core.exe'; manifest_asset = 'core.manifest.json'; size = 12; sha256 = $hash
+        summary = 'Ядро'; changes = @('Первый фикс')
+    }) }
+    Update-EvoHimeCompatibleReleasePresentation -Repository 'owner/repo' -Manifest $fixture
+    Update-EvoHimeCompatibleReleasePresentation -Repository 'owner/repo' -Manifest $fixture
+    if ($global:evohimePresentationPatchCount -ne 1 -or $global:evohimePresentationRelease.tag_name -cne 'module-core-v0.0.154') {
+        throw 'Presentation edits must be idempotent and preserve tags.'
+    }
+} finally {
+    Remove-Item function:gh
+    Remove-Item function:Invoke-GhWithRetry
+    Remove-Variable evohimePresentationPatchCount -Scope Global
+    Remove-Variable evohimePresentationRelease -Scope Global
+    $env:RUNNER_TEMP = $previousTemp
+}
 
 $notesFile = Join-Path $root 'core.md'
 @'

@@ -28,7 +28,18 @@ async function main() {
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
-      await page.route("https://api.github.com/**", route => route.fulfill({ json: {} }));
+      // Release display titles are not version metadata. Match both immutable assets.
+      const apk = { name: "EvoHime-Android.apk", state: "uploaded", size: 12, digest: "sha256:" + "a".repeat(64), updated_at: "2026-12-25T00:00:00Z" };
+      const manifest = { name: "latest.json", state: "uploaded", size: 2, digest: "sha256:" + "b".repeat(64) };
+      await page.route("https://api.github.com/**", route => {
+        const pathname = new URL(route.request().url()).pathname;
+        if (pathname.endsWith("/releases/tags/android-latest")) return route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: { tag_name: "android-latest", name: "Legacy prose", assets: [apk, manifest] } });
+        if (pathname.endsWith("/releases")) return route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: [
+          { tag_name: "android-v0.0.208", name: "Human-readable title", assets: [apk, manifest] },
+          { tag_name: "android-v0.0.209", name: "Different release", assets: [apk, { ...manifest, digest: "sha256:" + "c".repeat(64) }] }
+        ] });
+        return route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: {} });
+      });
       async function checkWidth() {
         const sizes = await page.evaluate(() => ({
           viewport: document.documentElement.clientWidth,
@@ -38,6 +49,7 @@ async function main() {
       }
       await page.goto(base + "/");
       await page.locator(".app-window").waitFor();
+      await page.waitForFunction(() => document.getElementById("apk-version").textContent === "0.0.208");
       await checkWidth();
       await page.getByRole("button", { name: "EN" }).click();
       assert.match(await page.locator("h1").innerText(), /Eva helps you/);

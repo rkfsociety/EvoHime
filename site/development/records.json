@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "updater-release-presentation-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Окно обновления и понятные релизы",
+        "en": "Updater and readable release presentation"
+      },
+      "summary": {
+        "ru": "Подготовлен прозрачный фон нижних этапов, общие понятные названия модулей и описания с изменениями в начале. Технические теги и артефакты сохраняются; Android alias совместим со старыми клиентами. CI и визуальная приёмка ожидаются.",
+        "en": "Prepared transparent updater phase group and consistent human-readable release titles and change-first notes. Technical tags and assets remain unchanged; Android alias stays backward compatible. CI and visual acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/update-window-design.md"
+    },
+    {
       "id": "android-hive-publication-proof-2026-12-25",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Background Hive publication verification"
       },
       "summary": {
-        "ru": "Core 921 / Android 208: найдены пропуск независимого чтения файлов и преждевременное подтверждение CI в фоне. Подготовлены исправления с сохранением результата и безопасным незавершённым состоянием; CI ожидается.",
-        "en": "Core 921 / Android 208: background file readback omission and premature CI success identified. Fixes preserve the receipt and explicit incomplete state; CI pending."
+        "ru": "Core 921 / Android 208 опубликованы: 1291 тест Core, 80 Android native, доказательства публикации по SHA и состояние CI. Сверены EXE/APK и манифест; живой фоновой цикл ещё не подтверждён.",
+        "en": "Core 921 / Android 208 published: 1291 Core unit tests, 80 Android native tests, immutable-SHA publication proof and CI state. EXE/APK and manifest verified; live background cycle still unconfirmed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-background-audit-2026-12-22.md"
     },

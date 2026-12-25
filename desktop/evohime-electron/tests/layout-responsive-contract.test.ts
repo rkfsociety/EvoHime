@@ -6,12 +6,23 @@ import { describe, expect, it } from 'vitest'
 
 const testDirectory = dirname(fileURLToPath(import.meta.url))
 const stylesheet = readFileSync(resolve(testDirectory, '../src/renderer/src/styles.css'), 'utf8')
+const updaterSurface = readFileSync(resolve(testDirectory, '../src/renderer/src/UpdaterSurface.css'), 'utf8')
 const workspaceTheme = readFileSync(resolve(testDirectory, '../src/renderer/src/workspace-theme.css'), 'utf8')
 const interfaceFinish = readFileSync(resolve(testDirectory, '../src/renderer/src/interface-finish.css'), 'utf8')
 const projectSidebar = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSidebar.tsx'), 'utf8')
 const taskTimeline = readFileSync(resolve(testDirectory, '../src/renderer/src/TaskTimeline.tsx'), 'utf8')
 const appSource = readFileSync(resolve(testDirectory, '../src/renderer/src/App.tsx'), 'utf8')
 const tracePanel = readFileSync(resolve(testDirectory, '../src/renderer/src/TracePanel.tsx'), 'utf8')
+
+describe('updater phase surface contract', () => {
+  it('keeps the window wash continuous behind the individual stage cards', () => {
+    const group = updaterSurface.match(/^\.updater-steps \{([^}]*)\}/m)?.[1] ?? ''
+    const card = updaterSurface.match(/^\.updater-step \{([^}]*)\}/m)?.[1] ?? ''
+    expect(group).toContain('background: transparent;')
+    expect(group).not.toContain('linear-gradient')
+    expect(card).toContain('background: var(--glass);')
+  })
+})
 
 describe('responsive shell layout contract', () => {
   it('uses a dedicated icon rail and a separate workspace/chat column', () => {

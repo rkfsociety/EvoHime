@@ -195,6 +195,14 @@ jobs:
             python3 -c 'import sys; assert tuple(map(int,sys.argv[1].split("."))) >= tuple(map(int,sys.argv[2].split(".")))' "$version" "$old_version"
 
           fi
+          awk -v version="$version" '$0 == "# " version {found=1; next} found && /^# / {exit} found {print}' android/release-notes.md > "$RUNNER_TEMP/android-changes.md"
+          test -s "$RUNNER_TEMP/android-changes.md"
+          android_title="EvoHime · Android · v$version"
+          {
+            printf '## Что нового\n'
+            cat "$RUNNER_TEMP/android-changes.md"
+            printf '\n## Установка Android\nСкачайте подписанный **EvoHime-Android.apk**. Если приложение уже установлено, используйте встроенное обновление.\n'
+          } > "$RUNNER_TEMP/android-notes.md"
           if gh release view "$versioned" >/dev/null 2>&1; then
             gh release download "$versioned" --pattern latest.json --pattern EvoHime-Android.apk --dir "$RUNNER_TEMP/versioned-apk"
             old_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$RUNNER_TEMP/versioned-apk/latest.json")
@@ -203,23 +211,26 @@ jobs:
             release_sha="$old_sha"
             cp "$RUNNER_TEMP/versioned-apk/"{EvoHime-Android.apk,latest.json} .
           else
-            awk -v version="$version" '$0 == "# " version {found=1; next} found && /^# / {exit} found {print}' android/release-notes.md > "$RUNNER_TEMP/android-notes.md"
-            test -s "$RUNNER_TEMP/android-notes.md"
-            gh release create "$versioned" --draft --target "$release_sha" --title "EvoHime Android $version ($(date -u +%F))" --notes-file "$RUNNER_TEMP/android-notes.md" --latest=false
+            gh release create "$versioned" --draft --target "$release_sha" --title "$android_title" --notes-file "$RUNNER_TEMP/android-notes.md" --latest=false
             gh release upload "$versioned" EvoHime-Android.apk latest.json
           fi
           gh release download "$versioned" --pattern EvoHime-Android.apk --pattern latest.json --dir "$RUNNER_TEMP/verify-versioned" --clobber
           cmp EvoHime-Android.apk "$RUNNER_TEMP/verify-versioned/EvoHime-Android.apk"
           cmp latest.json "$RUNNER_TEMP/verify-versioned/latest.json"
           gh attestation verify "$RUNNER_TEMP/verify-versioned/EvoHime-Android.apk" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/android.yml" --source-digest "$release_sha"
-          gh release edit "$versioned" --draft=false --latest=false
+          apk_hash=$(python3 -c 'import json; print(json.load(open("latest.json"))["digest"].removeprefix("sha256:"))')
+          [[ "$apk_hash" =~ ^[0-9a-f]{64}$ ]]
+          printf '\n## Проверка файла\n- SHA-256: `%s`\n' "$apk_hash" >> "$RUNNER_TEMP/android-notes.md"
+          gh release edit "$versioned" --draft=false --title "$android_title" --notes-file "$RUNNER_TEMP/android-notes.md" --latest=false
+          # Already installed Android clients read the exact legacy alias title.
+          # Keep its machine-readable version until all supported clients migrate.
           if gh release view "$tag" >/dev/null 2>&1; then
-            if ! gh release upload "$tag" EvoHime-Android.apk latest.json --clobber || ! gh release edit "$tag" --title "EvoHime Android $version" --latest=false; then
+            if ! gh release upload "$tag" EvoHime-Android.apk latest.json --clobber || ! gh release edit "$tag" --title "EvoHime Android $version" --notes-file "$RUNNER_TEMP/android-notes.md" --latest=false; then
               gh release upload "$tag" "$RUNNER_TEMP/previous-apk/EvoHime-Android.apk" "$RUNNER_TEMP/previous-apk/latest.json" --clobber
               exit 1
             fi
           else
-            gh release create "$tag" EvoHime-Android.apk latest.json --target "$GITHUB_SHA" --title "EvoHime Android $version" --notes "Current Android release" --latest=false
+            gh release create "$tag" EvoHime-Android.apk latest.json --target "$GITHUB_SHA" --title "EvoHime Android $version" --notes-file "$RUNNER_TEMP/android-notes.md" --latest=false
           fi
           gh release download "$tag" --pattern EvoHime-Android.apk --pattern latest.json --dir "$RUNNER_TEMP/verify-apk"
           cmp EvoHime-Android.apk "$RUNNER_TEMP/verify-apk/EvoHime-Android.apk"

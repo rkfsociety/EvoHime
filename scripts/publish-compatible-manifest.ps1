@@ -15,6 +15,7 @@ if (-not $env:GITHUB_REPOSITORY) { throw 'GITHUB_REPOSITORY is required.' }
 
 . (Join-Path $PSScriptRoot 'gh-retry.ps1')
 . (Join-Path $PSScriptRoot 'compatible-manifest-contract.ps1')
+. (Join-Path $PSScriptRoot 'release-presentation.ps1')
 
 $output = Join-Path $env:RUNNER_TEMP 'evohime.compatible.json'
 
@@ -257,10 +258,14 @@ $tag = 'compatibility'
 $notes = Join-Path $env:RUNNER_TEMP 'compatible-manifest-notes.md'
 $releaseVersion = "0.0.$env:GITHUB_RUN_NUMBER"
 @(
-    "# EvoHime Compatibility $releaseVersion"
-    ''
-    '- Обновлён перечень совместимых версий компонентов.'
+    '## Что нового'
+    '- Обновлён комплект совместимых версий компонентов.'
     '- Проверены зависимости и контрольные суммы манифестов.'
+    ''
+    '## Назначение'
+    'Служебный манифест для центра обновлений. Его не нужно скачивать или запускать вручную.'
+    ''
+    ('Версия комплекта: `{0}`' -f $releaseVersion)
 ) | Set-Content -LiteralPath $notes -Encoding utf8NoBOM
 if ($releaseVersion -notmatch '^0\.0\.\d+$') { throw 'Workflow run number is required.' }
 $versionedTag = "compatibility-v$releaseVersion"
@@ -282,8 +287,9 @@ try {
         }
     } elseif (($lookup -join "`n") -notmatch 'HTTP 404') { throw "Compatible release lookup failed: $lookup" }
 } finally { Remove-Item -LiteralPath $previousDir -Recurse -Force }
-$date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
-& (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $env:GITHUB_REPOSITORY -Tag $versionedTag -TagPrefix 'compatibility-v' -Version ([version]::Parse($releaseVersion)) -Title "EvoHime Compatibility $releaseVersion ($date)" -NotesPath $notes -Assets @($output) -Commit $env:GITHUB_SHA
+$compatibilityTitle = Get-EvoHimeReleaseTitle -Module 'compatibility' -Version $releaseVersion
+$aliasTitle = 'EvoHime · Совместимость компонентов · актуальный манифест'
+& (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $env:GITHUB_REPOSITORY -Tag $versionedTag -TagPrefix 'compatibility-v' -Version ([version]::Parse($releaseVersion)) -Title $compatibilityTitle -NotesPath $notes -Assets @($output) -Commit $env:GITHUB_SHA
 $releaseExists = $true
 $null = Invoke-GhWithRetry -FailureMessage "Не удалось проверить release $tag." -AllowNotFound -Command {
     gh release view $tag --repo $env:GITHUB_REPOSITORY
@@ -293,11 +299,11 @@ if ($LASTEXITCODE -ne 0) {
 }
 if (-not $releaseExists) {
     Invoke-GhWithRetry -FailureMessage 'Не удалось создать release совместимого комплекта.' -Command {
-        gh release create $tag --repo $env:GITHUB_REPOSITORY --title $tag --notes-file $notes --latest=false
+        gh release create $tag --repo $env:GITHUB_REPOSITORY --title $aliasTitle --notes-file $notes --latest=false
     } | Out-Null
 } else {
     Invoke-GhWithRetry -FailureMessage 'Не удалось обновить release совместимого комплекта.' -Command {
-        gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $tag --notes-file $notes --latest=false
+        gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $aliasTitle --notes-file $notes --latest=false
     } | Out-Null
 }
 Invoke-GhWithRetry -FailureMessage 'Не удалось опубликовать манифест совместимого комплекта.' -Command {
@@ -317,6 +323,7 @@ foreach ($component in $published.components) {
     & (Join-Path $PSScriptRoot 'retire-versioned-releases.ps1') -Repository $env:GITHUB_REPOSITORY -Prefix "module-$($component.id)-v" -KeepTag $component.release_tag
 }
 & (Join-Path $PSScriptRoot 'retire-versioned-releases.ps1') -Repository $env:GITHUB_REPOSITORY -Prefix 'compatibility-v' -KeepTag $versionedTag
+Update-EvoHimeCompatibleReleasePresentation -Repository $env:GITHUB_REPOSITORY -Manifest $published
 ./scripts/mark-installer-release-latest.ps1 -Repository $env:GITHUB_REPOSITORY
 Write-Host "Опубликован совместимый комплект: $tag"
 }

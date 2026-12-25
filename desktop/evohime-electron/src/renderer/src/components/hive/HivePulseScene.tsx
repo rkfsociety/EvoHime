@@ -1,7 +1,7 @@
 import { UiIcon } from '../../UiIcon'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
+import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
 import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
 import { translate } from '../../i18n'
@@ -17,7 +17,6 @@ import {
   type PulseLayout
 } from './pulse-layout'
 import {
-  clusterAccessPath,
   buildClusterAccessRoutes,
   chooseOrbitAlignment,
   createPulseJourneyState,
@@ -182,6 +181,24 @@ export function interpolateAccessRoutes(
   }
   const byAgent = new Map([...current.byAgent].map(([id, path]) => [id, byPath.get(path) ?? path] as const))
   return { byDispatch, byAgent }
+}
+
+/**
+ * Quiet static guides are only needed while a real file dispatch has no
+ * rendered journey (e.g. paused). Never redraw a journey's route or resurrect
+ * a one-shot dispatch already completed by the visual clock.
+ */
+export function pendingFileGuides(
+  dispatches: readonly HoneycombPulseDispatch[], routes: ClusterAccessRoutes,
+  journeys: ReadonlyMap<string, unknown>, completed: ReadonlySet<string>
+): readonly { dispatch: HoneycombPulseDispatch; path: readonly { x: number; y: number }[] }[] {
+  const seen = new Set<string>()
+  return dispatches.flatMap(dispatch => {
+    if (dispatch.pulseKind !== 'file_access' || journeys.has(dispatch.id) || completed.has(dispatch.id) || seen.has(dispatch.id)) return []
+    seen.add(dispatch.id)
+    const path = routes.byDispatch.get(dispatch.id)
+    return path && path.length >= 2 ? [{ dispatch, path }] : []
+  })
 }
 
 export interface HiveCityAgentHint {
@@ -1776,9 +1793,6 @@ export function HivePulseScene({
       }
       for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses, hoveredRef.current, palette)
       const activeTraffic = currentWorld.activeDispatches.length
-      const travellingFiles = new Set<string>()
-      for (const journey of journeyState.journeys.values()) if (journey.pulseKind === 'file_access') travellingFiles.add(journey.agentId)
-
       // Линии «королева ↔ агент».
       for (const cityLayout of allCities) {
         for (const agent of cityLayout.agents) {
@@ -1803,33 +1817,22 @@ export function HivePulseScene({
           )
         }
 
-        // Постоянные линии связи «агент ↔ кластер»: ведут к соте целевого
-        // модуля (тот же маршрут, что и у пульса), в цвете агента; видно,
-        // какой агент к какому кластеру и модулю подключён.
-        for (const cluster of cityLayout.clusters) {
-          if (aligningOrbit || cluster.accessAgentIds.length === 0) continue
-          for (const agentId of cluster.accessAgentIds) {
-            const agent = cityLayout.agents.find((a) => a.id === agentId)
-            if (!agent) continue
-            ctx.globalAlpha = dim * alphaFor(agentId)
-            const routed = activeRoutes.byAgent.get(agentId)
-            // In the overview the active dispatch supplies the route itself;
-            // do not stack a second line or draw speculative fallback links.
-            if (overview && !routed) continue
-            if (pulsePathPresentation(overview, focus === agentId, reduceMotion, activeTraffic) === 'trail') continue
-            if (overview && travellingFiles.has(agentId)) continue
-            const accessPath = routed ?? clusterAccessPath(cityLayout, agent, cluster)
-            ctx.beginPath()
-            ctx.moveTo(accessPath[0]!.x, accessPath[0]!.y)
-            for (let i = 1; i < accessPath.length; i += 1) {
-              ctx.lineTo(accessPath[i]!.x, accessPath[i]!.y)
-            }
-            ctx.strokeStyle = selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id
-              ? palette.accent : `${agentColor(agent.role)}${overview ? '26' : '38'}`
-            ctx.lineWidth = overview && focus !== agentId ? 1 : 1.6
-            ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore()
-          }
-        }
+      }
+
+      // Draw a quiet guide only for a real dispatch without its own journey.
+      // No by-agent fallback: parallel requests can target different modules.
+      if (!aligningOrbit) for (const { dispatch, path } of pendingFileGuides(
+        currentWorld.activeDispatches, activeRoutes, journeyState.journeys, journeyState.completed
+      )) {
+        const agent = allCities.find(city => city.city.id === dispatch.cityId)?.agents.find(a => a.id === dispatch.agentId)
+        if (!agent || pulsePathPresentation(overview, focus === agent.id, reduceMotion, activeTraffic) === 'trail') continue
+        ctx.globalAlpha = dim * alphaFor(agent.id)
+        ctx.beginPath()
+        ctx.moveTo(path[0]!.x, path[0]!.y)
+        for (let i = 1; i < path.length; i++) ctx.lineTo(path[i]!.x, path[i]!.y)
+        ctx.strokeStyle = focus === agent.id ? palette.accent : `${agentColor(agent.role)}${overview ? '26' : '38'}`
+        ctx.lineWidth = overview && focus !== agent.id ? 1 : 1.6
+        ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore()
       }
 
       // Активные линии пульсов и сами пульсы (цвет — роль агента-отправителя).

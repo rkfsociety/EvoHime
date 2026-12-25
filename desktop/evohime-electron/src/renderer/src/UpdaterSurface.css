@@ -864,7 +864,9 @@ button { font: inherit; }
   margin: 0;
   padding: 10px 22px 16px;
   list-style: none;
-  background: linear-gradient(180deg, transparent, var(--canvas) 38%);
+  /* Follow the window's continuous wash. Only the individual phase cards
+     have their own surface; a footer-wide fill creates a hard vertical seam. */
+  background: transparent;
 }
 
 .updater-step {

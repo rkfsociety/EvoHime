@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory)] [string]$Commit
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release-presentation.ps1')
+. (Join-Path $PSScriptRoot 'module-release-notes.ps1')
 if (-not $env:GH_TOKEN) { throw 'GH_TOKEN is required.' }
 $setup = (Resolve-Path -LiteralPath $SetupPath).Path
 $manifestPath = Join-Path (Split-Path -Parent $setup) 'EvoHime-Setup.json'
@@ -22,9 +24,24 @@ $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding ut
 if ((Split-Path -Leaf $setup) -ne $manifest.asset -or $manifest.size -le 0) { throw 'Unexpected installer asset.' }
 $repo = if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY } else { (gh repo view --json nameWithOwner --jq .nameWithOwner) }
 $notes = Join-Path $env:RUNNER_TEMP 'evohime-installer-release-notes.md'
-Get-Content -LiteralPath (Join-Path $PSScriptRoot '../release-notes/installer.md') | Set-Content -LiteralPath $notes -Encoding utf8NoBOM
-$date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
-& (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $repo -Tag "installer-v$Version" -TagPrefix 'installer-v' -Version ([version]::Parse($Version)) -Title "EvoHime Installer $Version ($date)" -NotesPath $notes -Assets @($setup, $manifestPath) -Commit $Commit
+$changes = Resolve-ModuleReleaseChanges -Module 'installer' -Version $Version
+$description = @(
+    '## Что нового'
+    $changes
+    ''
+    '## Установка Windows'
+    'Скачайте **EvoHime-Setup.exe** и запустите его. Установщик загрузит проверенные совместимые компоненты приложения.'
+    'Если EvoHime уже установлен, обычно достаточно обновиться через приложение.'
+    ''
+    '## Файл и проверка'
+    ('- Версия установщика: `{0}`' -f $Version)
+    ('- Встроенный центр обновлений: `{0}`' -f $updaterVersion)
+    ('- SHA-256: `{0}`' -f $manifest.sha256)
+    ('- Размер: {0} байт' -f $manifest.size)
+)
+$description | Set-Content -LiteralPath $notes -Encoding utf8NoBOM
+$title = Get-EvoHimeReleaseTitle -Module 'installer' -Version $Version
+& (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $repo -Tag "installer-v$Version" -TagPrefix 'installer-v' -Version ([version]::Parse($Version)) -Title $title -NotesPath $notes -Assets @($setup, $manifestPath) -Commit $Commit
 
 # The versioned release is canonical. Verify its public metadata before exposing it.
 $primaryTag = "installer-v$Version"
@@ -35,8 +52,8 @@ function Assert-InstallerRelease([string]$ReleaseTag) {
     if ($release.tag_name -ne $ReleaseTag -or $release.draft -or $release.prerelease -or -not $release.published_at) {
         throw "Installer release metadata is not published: $ReleaseTag"
     }
-    if ($release.name -notmatch ('^EvoHime Installer ' + [regex]::Escape($Version) + ' \(\d{4}-\d{2}-\d{2}\)$')) {
-        throw "Installer release title/version/date mismatch: $ReleaseTag"
+    if ($release.name -cne $title) {
+        throw "Installer release title/version mismatch: $ReleaseTag"
     }
     foreach ($asset in @($setup, $manifestPath)) {
         $name = Split-Path -Leaf $asset

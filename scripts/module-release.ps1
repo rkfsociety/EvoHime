@@ -88,6 +88,7 @@ $modulePaths = @{
     )
 }
 . (Join-Path $PSScriptRoot 'module-release-notes.ps1')
+. (Join-Path $PSScriptRoot 'release-presentation.ps1')
 $selectedPaths = if ($modulePaths.ContainsKey($Module)) { @($modulePaths[$Module]) } else { @() }
 [string[]]$changes = Resolve-ModuleReleaseChanges -Module $Module -Version $Version -ModulePaths $selectedPaths
 $summaryText = if ($Summary) { $Summary } else {
@@ -139,31 +140,13 @@ $generatedNotesPath = Join-Path $env:RUNNER_TEMP "$Module-release-notes.md"
 $runUrl = if ($env:GITHUB_SERVER_URL -and $env:GITHUB_REPOSITORY -and $env:GITHUB_RUN_ID) {
     "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
 } else { $null }
-$notes = [System.Collections.Generic.List[string]]::new()
-$notes.Add(('Версия модуля `{0}` опубликована после успешных проверок и сборки.' -f $Version))
-$notes.Add('')
-$notes.Add('## Назначение')
-$notes.Add($summaryText)
-$notes.Add('')
-$notes.Add('## Изменения модуля')
-$notes.Add('Обновление заменяет только данный модуль; остальные модули не изменяются.')
-$notes.Add('')
-$notes.Add('## Артефакт и проверки')
-$notes.Add(('- Версия: `{0}`' -f $Version))
-$notes.Add(('- SHA-256: `{0}`' -f $hash))
-$notes.Add("- Размер: $size байт")
-$notes.Add('- Тесты, lint и release-сборка успешно завершены до публикации.')
-$notes.Add('')
-$notes.Add('## Что изменилось')
-$changes | ForEach-Object { $notes.Add($_) }
-if ($runUrl) { $notes.Add('') ; $notes.Add("Публикация выполнена отдельным workflow после успешных тестов и сборки: [$runUrl]($runUrl)") }
-$notes | Set-Content -LiteralPath $generatedNotesPath -Encoding utf8NoBOM
-
+$notesText = New-EvoHimeModuleReleaseNotes -Module $Module -Version $Version -Summary $summaryText `
+    -Changes $changes -Artifact $artifactName -Size $size -Sha256 $hash -RunUrl ([string]$runUrl)
+$notesText | Set-Content -LiteralPath $generatedNotesPath -Encoding utf8NoBOM -NoNewline
 
 $commit = $env:GITHUB_SHA
 if (-not $commit) { throw 'GITHUB_SHA is required.' }
-$date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
-$title = "EvoHime $Module $Version ($date)"
+$title = Get-EvoHimeReleaseTitle -Module $Module -Version $Version
 & (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $repo -Tag $tag -TagPrefix "module-$Module-v" -Version ([version]::Parse($Version)) -Title $title -NotesPath $generatedNotesPath -Assets @($artifactPath, $manifestPath) -Commit $commit
 # Previous module releases remain available until the compatible manifest is published.
 ./scripts/mark-installer-release-latest.ps1 -Repository $repo

@@ -37,7 +37,7 @@
     try {
       const response = await fetch(url, { cache: "no-cache" });
       if (!response.ok) return;
-      const value = read(await response.json());
+      const value = await read(await response.json());
       if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return;
       document.getElementById(id).dateTime = value;
       formatDates();
@@ -51,11 +51,22 @@
       release.assets?.some(asset => asset.name === "EvoHime-Setup.exe")
       ? release.published_at : null);
   dateFor("main", api + "commits/main", data => data.commit.committer.date);
-  dateFor("apk", api + "releases/tags/android-latest", release => {
-    const apk = release.assets.find(asset => asset.name === "EvoHime-Android.apk");
-    const version = /^EvoHime Android (\d+(?:\.\d+)+)$/.exec(release.name);
-    if (apk && version) document.getElementById("apk-version").textContent = version[1];
-    return apk?.updated_at;
+  dateFor("apk", api + "releases/tags/android-latest", async release => {
+    if (release.tag_name !== "android-latest" || release.draft || release.prerelease) return null;
+    const apk = release.assets?.find(asset => asset.name === "EvoHime-Android.apk" && asset.state === "uploaded");
+    const manifest = release.assets?.find(asset => asset.name === "latest.json" && asset.state === "uploaded");
+    if (!apk) return null;
+    if (apk.digest && manifest?.digest) {
+      try {
+        const response = await fetch(api + "releases?per_page=100", { cache: "no-cache" });
+        if (response.ok) {
+          const releases = await response.json();
+          const matching = releases.filter(candidate => !candidate.draft && !candidate.prerelease && /^android-v\d+\.\d+\.\d+$/.test(candidate.tag_name) && [apk, manifest].every(stable => candidate.assets?.some(asset => asset.name === stable.name && asset.state === "uploaded" && asset.size === stable.size && asset.digest === stable.digest)));
+          if (matching.length === 1) document.getElementById("apk-version").textContent = matching[0].tag_name.slice("android-v".length);
+        }
+      } catch { /* The APK link/date remain usable without a version. */ }
+    }
+    return apk.updated_at;
   });
 
   // Use the dashboard snapshot for both languages and all statuses.

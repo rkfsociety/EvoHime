@@ -66,15 +66,17 @@ jobs:
           if (-not (Test-Path (Join-Path $bundle 'listener-runtime.json'))) { throw 'Listener manifest missing.' }
           $version = (Get-Content -LiteralPath 'release-versions/listener-runtime.txt' -Raw).Trim()
           $notesPath = Join-Path $env:RUNNER_TEMP 'listener-runtime-release-notes.md'
+          . ./scripts/release-presentation.ps1
           @(
-            "## $version"
-            ''
+            '## Что нового'
             '- Обновлён комплект библиотек распознавания речи и моделей.'
+            ''
+            '## Назначение'
+            'Комплект загружается автоматически, отдельно устанавливать его не требуется.'
           ) | Set-Content -LiteralPath $notesPath -Encoding utf8NoBOM
           $tag = "module-listener-runtime-v$version"
-          $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
           $assets = @(Get-ChildItem -LiteralPath $bundle -File | ForEach-Object FullName)
-          ./scripts/publish-versioned-release.ps1 -Repository $env:GITHUB_REPOSITORY -Tag $tag -TagPrefix 'module-listener-runtime-v' -Version ([version]::Parse($version)) -Title "EvoHime listener-runtime $version ($date)" -NotesPath $notesPath -Assets $assets -Commit $env:GITHUB_SHA
+          ./scripts/publish-versioned-release.ps1 -Repository $env:GITHUB_REPOSITORY -Tag $tag -TagPrefix 'module-listener-runtime-v' -Version ([version]::Parse($version)) -Title (Get-EvoHimeReleaseTitle -Module 'listener-runtime' -Version $version) -NotesPath $notesPath -Assets $assets -Commit $env:GITHUB_SHA
           ./scripts/mark-installer-release-latest.ps1 -Repository $env:GITHUB_REPOSITORY
 
   performance:

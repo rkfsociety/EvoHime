@@ -46,6 +46,19 @@ jobs:
         if: matrix.shard == 2
       - run: npm run typecheck
         if: matrix.shard == 2
+      - name: Capture synthetic desktop studios
+        if: matrix.shard == 2
+        shell: pwsh
+        run: |
+          & .\node_modules\.bin\electron.cmd scripts/capture-desktop-studio.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Desktop studio capture failed" }
+      - uses: actions/upload-artifact@v7
+        if: matrix.shard == 2
+        with:
+          name: desktop-studio-visual
+          path: desktop/evohime-electron/desktop-studio-artifacts/*.png
+          retention-days: 7
+          if-no-files-found: error
       - run: npm run build
         if: matrix.shard == 2
       - name: Package UI bundle
