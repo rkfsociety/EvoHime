@@ -7,6 +7,37 @@ redacted: допускаются commit, contract/schema versions, test IDs, has
 typed outcomes, bounded metrics и recovery state; credentials, raw provider
 output, transcripts, absolute paths и PII запрещены.
 
+## Windows recovery 25.12.2026 — updater 173 / installer 79
+
+На `6e61bd6167a4de09bf85985278b28bc67b562a0c` зелёные
+[updater](https://github.com/rkfsociety/EvoHime/actions/runs/51747557325),
+[compatible manifest](https://github.com/rkfsociety/EvoHime/actions/runs/51748522278),
+[installer](https://github.com/rkfsociety/EvoHime/actions/runs/51748731490),
+[router](https://github.com/rkfsociety/EvoHime/actions/runs/51747481297),
+[Pages](https://github.com/rkfsociety/EvoHime/actions/runs/51747481288),
+[Rust documentation](https://github.com/rkfsociety/EvoHime/actions/runs/51747481345) и
+[Android APK](https://github.com/rkfsociety/EvoHime/actions/runs/51747481352).
+В Windows Rust job — 17+46+1=64 теста, включая фактический
+`updater_relaunch_marker_matches_windows_line_contract`. Format/clippy,
+release build и installer smoke успешны.
+
+| Артефакт | Размер, байт | SHA-256 |
+| --- | ---: | --- |
+| [Updater 173 ZIP](https://github.com/rkfsociety/EvoHime/releases/tag/module-updater-v0.0.0173) | 168418084 | `1232495fdcfeb85cbd7bd9f58020992d5803c2d2ecc7e8dc125df09c5ea1f60f` |
+| [Installer 79 EXE](https://github.com/rkfsociety/EvoHime/releases/tag/installer-v0.0.000079) | 119039334 | `983e1c2b1ad7e24d254b8f99a7c928c8c11d3ed8d5f8eaccb48e6ee70aba2671` |
+| [Compatible 1233](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1233) | — | `2a441a1fe66277426d05f16a2beddf5144eba7f32f3e84a2da3917d1f0cf678c` (digest релиза) |
+
+ZIP и EXE независимо скачаны и сверены. Metadata EXE указывает installer79,
+updater173 и точный SHA сборки; manifest compatibility получен на физическом
+Windows и содержит minimum updater 173. Официальный repair 79 прошёл с кодом 0.
+В 09:44–09:47 подтверждён реальный переход 0 → 173, исчезновение marker, затем
+загрузка всех модулей, Core 921 и UI 510, отвечающее окно, healthy=true,
+аутентифицированный IPC и окончательный ready. Manifest содержит 24 модуля,
+recovery committed, retry_count=0; пользовательские БД сохранены. Не
+запускалась задача с моделью, следующее самообновление 173 → новая версия не
+проверено. Локальных сборок и тестов нет; только официальные CI-артефакты и
+read-only наблюдение установленной версии.
+
 ## Windows release 25.12.2026 — интерфейс, updater, installer
 
 На `fb9700abc219d2b0f8da47805c42bb49b67f2823` завершились

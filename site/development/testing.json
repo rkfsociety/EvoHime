@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-updater-173-installer79-live-recovery-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0173 / installer 79",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/release-evidence.md",
+      "note": {
+        "ru": "64 Rust-теста, включая настоящий findstr, прошли, installer 79 CI зелёный. Скачанный EXE и ZIP сверены. Живой repair: самообновление 0 → 173 завершилось; marker исчез, все 24 модуля применены, Core 921/UI 510 и IPC подтверждены, окно отвечает, ready, базы сохранены. Следующий переход не проверен.",
+        "en": "64 Rust tests including actual findstr passed, installer 79 CI green. Downloaded EXE and ZIP verified. Live repair: 0 → 173 self-replacement completed; marker removed, all 24 components applied, Core 921/UI 510 and IPC confirmed, responsive window, ready, databases preserved. Next upgrade untested."
+      }
+    },
+    {
       "id": "windows-updater-relaunch-172-live-2026-12-25",
       "date": "2026-12-25",
       "platform": "Windows",
@@ -2064,16 +2082,16 @@
     {
       "id": "windows-updater-relaunch-crlf",
       "area": "updater",
-      "status": "partial",
+      "status": "resolved",
       "title": {
         "ru": "Updater закрывается без самозамены",
         "en": "Updater exits before self-replacement"
       },
       "note": {
-        "ru": "Подтверждена несовместимость LF marker с точным Windows findstr. Источник исправлен, добавлена Windows-регрессия; CI и установленный клиент ещё не подтверждены.",
-        "en": "LF marker incompatibility with exact Windows findstr confirmed. Source fix and Windows regression added; CI and installed client acceptance pending."
+        "ru": "Точное несоответствие LF marker исправлено: Windows regression, CI и фактический repair installer 79 с updater 173 прошли; реальный marker исчез, приложение ready. Следующее самообновление не проверено.",
+        "en": "Exact LF marker mismatch fixed: Windows regression, CI and actual installer 79 repair with updater 173 passed; marker removed, app ready. Next self-update not verified."
       },
-      "source": "docs/update-window-design.md",
+      "source": "docs/release-evidence.md",
       "history": [
         {
           "date": "2026-12-25",
@@ -2082,6 +2100,10 @@
         {
           "date": "2026-12-25",
           "status": "partial"
+        },
+        {
+          "date": "2026-12-25",
+          "status": "resolved"
         }
       ]
     },

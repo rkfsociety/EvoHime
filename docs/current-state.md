@@ -7,14 +7,14 @@ release-gates и результаты отдельных завершённых 
 [`release-evidence.md`](release-evidence.md); пошаговые незавершённые работы — в
 [`plans/README.md`](plans/README.md).
 
-Срез 25.12.2026: опубликованы [Core 921](https://github.com/rkfsociety/EvoHime/releases/tag/module-core-v0.0.000921), Hive 166, [UI 510](https://github.com/rkfsociety/EvoHime/releases/tag/module-ui-bundle-v0.0.0510), [updater 172](https://github.com/rkfsociety/EvoHime/releases/tag/module-updater-v0.0.0172), [installer 78](https://github.com/rkfsociety/EvoHime/releases/tag/installer-v0.0.000078), [Android 208](https://github.com/rkfsociety/EvoHime/releases/tag/android-v0.0.208) и совместимый набор 1231.
+Срез 25.12.2026: опубликованы [Core 921](https://github.com/rkfsociety/EvoHime/releases/tag/module-core-v0.0.000921), Hive 166, [UI 510](https://github.com/rkfsociety/EvoHime/releases/tag/module-ui-bundle-v0.0.0510), [updater 173](https://github.com/rkfsociety/EvoHime/releases/tag/module-updater-v0.0.0173), [installer 79](https://github.com/rkfsociety/EvoHime/releases/tag/installer-v0.0.000079), [Android 208](https://github.com/rkfsociety/EvoHime/releases/tag/android-v0.0.208) и совместимый набор 1233.
 UI 510 прошёл проверку двух наборов Vitest, IPC, типизации и визуального
 стенда на синтетических данных. Установщик 78 прошёл сборку и реальный
 сценарий установки/переустановки с повреждённым манифестом в CI.
 Скачанные ZIP, EXE и манифесты совпадают с опубликованными SHA-256;
 это не подтверждает обновление на пользовательском устройстве.
 Точные ссылки и хеши приведены в [`release-evidence.md`](release-evidence.md).
-Позднее 25.12 на физическом Windows воспроизведён отказ самозамены updater 171 → 172 и после repair installer 78. Причина — LF в marker с точной Windows-проверкой PID; исправление updater 173/installer 79 ожидает CI и повторной установки. См. [`update-window-design.md`](update-window-design.md).
+Позднее 25.12 на физическом Windows воспроизведён отказ самозамены updater 171 → 172 и после repair installer 78. Причина — LF в marker с точной Windows-проверкой PID. Updater 173 и installer 79 опубликованы с успешными CI; официальный повтор восстановления на физическом Windows завершился ready, окно/Core/IPC подтверждены, базы сохранены. Следующее самообновление 173 → новая версия ещё не проверено. См. [`update-window-design.md`](update-window-design.md).
 UI 509 прошёл все семь связанных CI, 1252 теста; на одном синтетическом
 сценарии строгие пересечения изменились с 24 до 23, дополнительный проход
 не уменьшил их дальше. APK 207 обновлён и холодный запуск на эмуляторе

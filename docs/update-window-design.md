@@ -73,5 +73,13 @@ Read-only вызов штатного Windows `findstr /X` на существу
 Detached replacement остаётся в downloaded, а mixed update сообщает о выходе
 до фактической замены, не публикуя ready преждевременно. Существующие PID/source
 worker guards и rollback сохранены. Installer 79 содержит исправленный
-updater. Публикация и повтор на Windows ожидаются; установленный updater
-171/172 нужно восстанавливать официальным новым installer, не вручную.
+updater. Updater 173 и installer 79 опубликованы; установленный updater 171/172
+восстанавливается официальным installer 79, не вручную.
+
+В 09:44–09:47 на физическом Windows официальный installer 79 вышел с кодом 0.
+Самозамена updater 0 → 173 завершилась: marker исчез, updater повторно запустил
+загрузку остальных модулей. Затем установлен Core 921 и UI 510, окно отвечает,
+health healthy=true, Core и IPC действуют, listener-runtime завершён, итоговый
+статус ready, 24 компонента, recovery committed без повторов. Базы пользователя
+сохранены. Это подтверждает восстановление данного сбоя, но не полный тест
+последующего обновления 173 → следующая версия. См. [`release-evidence.md`](release-evidence.md).

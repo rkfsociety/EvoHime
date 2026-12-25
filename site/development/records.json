@@ -4,16 +4,16 @@
     {
       "id": "windows-updater-relaunch-crlf-2026-12-25",
       "kind": "analysis",
-      "status": "partial",
+      "status": "done",
       "title": {
         "ru": "Восстановление запуска Windows после самообновления",
         "en": "Windows self-update launch recovery"
       },
       "summary": {
-        "ru": "Живой отказ updater 171 → 172 повторился после installer 78. Windows findstr не принимает LF marker собственного PID. В исходниках 173 добавлены CRLF и проверка фактического завершения; installer 79 и приёмка ожидаются.",
-        "en": "Live updater 171 → 172 failure reproduced after installer 78. Windows findstr rejects the owning PID in an LF marker. Source 173 uses CRLF and distinguishes deferred completion; installer 79 and device acceptance are pending."
+        "ru": "Updater 173 и installer 79 опубликованы; Windows findstr-регрессия и 64 Rust-теста зелёные. Живой официальный repair: marker исчез, Core 921/UI 510 заработали, 24 модуля, ready, базы сохранены. Следующее самообновление не проверено.",
+        "en": "Updater 173 and installer 79 published; actual Windows findstr regression and 64 Rust tests passed. Live official repair: marker gone, Core 921/UI 510 running, 24 components, ready, databases preserved. Next self-update untested."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/update-window-design.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
     },
     {
       "id": "updater-release-presentation-2026-12-25",
