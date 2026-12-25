@@ -95,3 +95,11 @@ UI 507 из `282769b646ec8d95f68cbd74923284ca7bc57b9f`: семь CI успешн
 UI 508: ограниченный повторный проход строит альтернативы для наиболее конфликтных маршрутов, если геометрия и длина остаются допустимыми, а пересечения строго уменьшаются. Новый регрессионный сценарий с 16 файловыми поручениями сравнивает исходную и улучшенную трассировку, проверяет сохранение всех идентификаторов и отсутствие роста пересечений. Локальный стенд не запускался после выключения домашнего ПК; CI ожидается, фактическое изменение числа пересечений ещё не измерено.
 
 UI 507 artifacts verified in the cloud. UI 508 adds bounded refinement against other paths, accepting only strictly fewer crossings with no worse clearance and bounded length. The 16-dispatch CI regression compares baseline and refined routing; live visual acceptance and CI remain pending.
+
+### Групповая трассировка и переходы — UI 509
+
+UI 508 (`1dc38d04a579a5f8679d8c4ce9ba7b5256bbae76`): семь CI успешны, 1250 тестов прошли, 10 существующих пропусков. Строгие пересечения в синтетическом сценарии из 16 поручений: 24 → 23. ZIP 839 078 байт, SHA-256 `6cec0eac016beac715552f6b83f78a9bc23ce064bbd0eb9e3560e09ace5a815a`; манифест и совместимый выпуск проверены.
+
+UI 509 пробует перестроить до шести взаимно мешающих маршрутов как единый набор, только при снижении общего числа пересечений, без ухудшения препятствий для отдельного пути и с ограничением длины. Новое поручение не наследует маршрут другого поручения того же агента. При обновлении неизменной геометрии интерполяция не выполняется; длины отрезков рассчитываются один раз на маршрут, а не для каждой точки анимации. Добавлены регрессии на идентичность dispatch и сравнение трёх этапов трассировки. CI ожидается; FPS, живой Улей и визуальный стенд не измерены.
+
+UI 509 adds a bounded, atomic regrouping pass for congested routes, exact dispatch identity during route transitions, and one-time arc length preparation per animation frame. The previous 508 regression measured 24 → 23 strict intersections; current improvement and performance remain unmeasured pending CI and visual acceptance.

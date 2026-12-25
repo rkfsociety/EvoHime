@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-route-group-transition-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0509",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
+      "note": {
+        "ru": "Групповая перестройка до шести конфликтующих маршрутов; проверяется уменьшение строго пересекающихся отрезков без ухудшения препятствий. Анимация сохраняет идентификатор каждого поручения. CI ожидается.",
+        "en": "Bounded regrouping of up to six conflicting routes accepts only fewer strict intersections with no worse clearance. Transition identity is scoped to the real dispatch. CI pending."
+      }
+    },
+    {
       "id": "windows-hive-crossing-refinement-2026-12-25",
       "date": "2026-12-25",
       "platform": "Windows",
@@ -15,8 +33,8 @@
       "metrics": {},
       "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
       "note": {
-        "ru": "Добавлено сравнение трассировки 16 файловых поручений с ограниченным уменьшением пересечений, без ухудшения препятствий. CI и визуальная проверка ожидаются.",
-        "en": "Added 16-file-dispatch regression comparing bounded crossing refinement against baseline without worsening obstacle clearance. CI and live visual verification pending."
+        "ru": "UI 508: семь CI успешны, 1250 тестов прошли; в регрессионном сценарии 16 поручений пересечения 24 → 23. ZIP и совместимый манифест сверены. Живая визуальная проверка не проводилась.",
+        "en": "UI 508: seven successful CI runs, 1250 tests passed; the 16-dispatch regression reduced strict crossings from 24 to 23. ZIP and compatibility manifest verified. Live visual acceptance was not performed."
       }
     },
     {

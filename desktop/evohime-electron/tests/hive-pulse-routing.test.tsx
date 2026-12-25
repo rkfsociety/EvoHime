@@ -514,14 +514,17 @@ describe('bounded crossing refinement for the overview', () => {
     })
     const world = { ...seeded, activeDispatches }
     const baseline = buildClusterAccessRoutes(world, layout, { refineCrossings: false })
+    const local = buildClusterAccessRoutes(world, layout, { regroupCrossings: false })
     const refined = buildClusterAccessRoutes(world, layout)
     expect(refined.byDispatch.size).toBe(layout.agents.length)
     expect([...refined.byDispatch.keys()]).toEqual([...baseline.byDispatch.keys()])
     expect([...refined.byAgent.keys()]).toEqual([...baseline.byAgent.keys()])
     const before = routeCrossingCount([...baseline.byDispatch.values()])
     const after = routeCrossingCount([...refined.byDispatch.values()])
-    expect(after).toBeLessThanOrEqual(before)
-    console.info(`Hive dense routing: strict intersections ${before} -> ${after}`)
+    const localCount = routeCrossingCount([...local.byDispatch.values()])
+    expect(localCount).toBeLessThanOrEqual(before)
+    expect(after).toBeLessThanOrEqual(localCount)
+    console.info(`Hive dense routing: strict intersections ${before} -> ${localCount} -> ${after}`)
     for (const [index, agent] of layout.agents.entries()) {
       const path = refined.byDispatch.get(`dense-file-${index}`)!
       expect(path[0]).toEqual({ x: agent.x, y: agent.y })

@@ -18,7 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation } from '../src/renderer/src/components/hive/HivePulseScene'
+import { interpolateAccessRoutes, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
@@ -40,6 +40,32 @@ function stepForSec(
   }
   return arrivals
 }
+
+describe('Hive route transitions', () => {
+  it('only morphs the same dispatch and preserves the first agent route identity', () => {
+    const oldA = [{ x: 0, y: 0 }, { x: 0, y: 20 }]
+    const oldB = [{ x: 0, y: 0 }, { x: 20, y: 0 }]
+    const nextA = [{ x: 0, y: 0 }, { x: 0, y: 40 }]
+    const nextB = [{ x: 0, y: 0 }, { x: 40, y: 0 }]
+    const newC = [{ x: 0, y: 0 }, { x: -40, y: 0 }]
+    const previous = { byDispatch: new Map([['a', oldA], ['b', oldB]]), byAgent: new Map([['agent', oldA]]) }
+    const current = { byDispatch: new Map([['a', nextA], ['b', nextB], ['c', newC]]), byAgent: new Map([['agent', nextA]]) }
+    const halfway = interpolateAccessRoutes(previous, current, 0.5)
+    expect(halfway.byDispatch.get('a')?.at(-1)).toEqual({ x: 0, y: 30 })
+    expect(halfway.byDispatch.get('b')?.at(-1)).toEqual({ x: 30, y: 0 })
+    expect(halfway.byDispatch.get('c')).toBe(newC)
+    expect(halfway.byAgent.get('agent')).toBe(halfway.byDispatch.get('a'))
+    expect(interpolateAccessRoutes(previous, current, 1)).toBe(current)
+  })
+  it('does not resample unchanged routes on unrelated world updates', () => {
+    const path = [{ x: 0, y: 0 }, { x: 10, y: 0 }]
+    const old = { byDispatch: new Map([['a', [...path]]]), byAgent: new Map([['agent', path]]) }
+    const current = { byDispatch: new Map([['a', path]]), byAgent: new Map([['agent', path]]) }
+    const halfway = interpolateAccessRoutes(old, current, 0.5)
+    expect(halfway.byDispatch.get('a')).toBe(path)
+    expect(halfway.byAgent.get('agent')).toBe(path)
+  })
+})
 
 describe('HivePulseScene (2D Canvas, пульсы)', () => {
   afterEach(() => {

@@ -133,39 +133,55 @@ function lerpPolylines(
   to: readonly { x: number; y: number }[],
   t: number
 ): { x: number; y: number }[] {
-  const sample = (
-    path: readonly { x: number; y: number }[],
-    fraction: number
-  ): { x: number; y: number } => {
-    if (path.length === 1) return path[0]!
-    let total = 0
-    const lengths: number[] = []
+  // Prepare arc lengths once, rather than recalculating the entire path
+  // for every one of the 41 samples on every animation frame.
+  const sampler = (path: readonly { x: number; y: number }[]) => {
+    const cumulative = [0]
     for (let i = 1; i < path.length; i += 1) {
-      const len = Math.hypot(path[i]!.x - path[i - 1]!.x, path[i]!.y - path[i - 1]!.y)
-      lengths.push(len)
-      total += len
+      cumulative.push(cumulative[i - 1]! + Math.hypot(path[i]!.x - path[i - 1]!.x, path[i]!.y - path[i - 1]!.y))
     }
-    let remaining = fraction * total
-    for (let i = 0; i < lengths.length; i += 1) {
-      if (remaining <= lengths[i]! || i === lengths.length - 1) {
-        const local = lengths[i]! < 1e-9 ? 0 : Math.min(1, remaining / lengths[i]!)
-        const a = path[i]!
-        const b = path[i + 1]!
-        return { x: a.x + (b.x - a.x) * local, y: a.y + (b.y - a.y) * local }
-      }
-      remaining -= lengths[i]!
+    const total = cumulative[cumulative.length - 1]!
+    let segment = 1
+    return (fraction: number): { x: number; y: number } => {
+      if (path.length === 1 || total < 1e-9) return path[0]!
+      const distance = fraction * total
+      while (segment < path.length - 1 && cumulative[segment]! < distance) segment++
+      const length = cumulative[segment]! - cumulative[segment - 1]!
+      const local = length < 1e-9 ? 0 : Math.min(1, (distance - cumulative[segment - 1]!) / length)
+      const a = path[segment - 1]!, b = path[segment]!
+      return { x: a.x + (b.x - a.x) * local, y: a.y + (b.y - a.y) * local }
     }
-    return path[path.length - 1]!
   }
+  const sampleFrom = sampler(from), sampleTo = sampler(to)
   const steps = 40
   const points: { x: number; y: number }[] = []
   for (let i = 0; i <= steps; i += 1) {
     const fraction = i / steps
-    const a = sample(from, fraction)
-    const b = sample(to, fraction)
+    const a = sampleFrom(fraction)
+    const b = sampleTo(fraction)
     points.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
   }
   return points
+}
+
+/** Only interpolate the same real dispatch. A new task must never appear to
+ * start on the path of a different task merely because they share an agent. */
+export function interpolateAccessRoutes(
+  previous: ClusterAccessRoutes, current: ClusterAccessRoutes, t: number
+): ClusterAccessRoutes {
+  if (t >= 1) return current
+  const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
+  const byPath = new Map<readonly { x: number; y: number }[], readonly { x: number; y: number }[]>()
+  for (const [id, path] of current.byDispatch) {
+    const prior = previous.byDispatch.get(id)
+    const unchanged = prior !== undefined && prior.length === path.length && prior.every((point, index) =>
+      point.x === path[index]!.x && point.y === path[index]!.y)
+    const interpolated = prior?.length && path.length && !unchanged ? lerpPolylines(prior, path, Math.max(0, t)) : path
+    byDispatch.set(id, interpolated)
+    byPath.set(path, interpolated)
+  }
+  const byAgent = new Map([...current.byAgent].map(([id, path]) => [id, byPath.get(path) ?? path] as const))
+  return { byDispatch, byAgent }
 }
 
 export interface HiveCityAgentHint {
@@ -1577,22 +1593,8 @@ export function HivePulseScene({
       const transitionT = transitioning
         ? Math.min(1, Math.max(0, 1 - (access.transitionUntil - now) / ACCESS_LINE_TRANSITION_MS))
         : 1
-      const accessLine = (path: readonly { x: number; y: number }[], agentId: string): readonly { x: number; y: number }[] => {
-        const prev = transitioning ? access.prevBundle?.byAgent.get(agentId) : undefined
-        return prev ? lerpPolylines(prev, path, transitionT) : path
-      }
-      const activeRoutes: ClusterAccessRoutes = transitioning
-        ? {
-            byDispatch: new Map(
-              [...access.bundle.byDispatch].map(([id, path]) => {
-                const agentId = currentWorld.activeDispatches.find((d) => d.id === id)?.agentId ?? ''
-                return [id, accessLine(path, agentId)] as const
-              })
-            ),
-            byAgent: new Map(
-              [...access.bundle.byAgent].map(([agentId, path]) => [agentId, accessLine(path, agentId)] as const)
-            )
-          }
+      const activeRoutes: ClusterAccessRoutes = transitioning && access.prevBundle
+        ? interpolateAccessRoutes(access.prevBundle, access.bundle, transitionT)
         : access.bundle
       const journeyState = journeysRef.current
       const sending = animateActivity && currentWorld.activeDispatches.find((item) =>

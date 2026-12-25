@@ -82,6 +82,7 @@ interface PlannedAccessRoute {
 /** Дополнительные радиусы дуг-обходов вокруг орбиты кластеров. */
 const ARC_EXTRA_RADII = [0, 70, 140, 220]
 const MAX_CROSSING_REFINEMENTS = 3
+const MAX_GROUP_REROUTES = 6
 
 /**
  * Строит все маршруты «агент → модуль» одного города в стабильном порядке.
@@ -91,7 +92,7 @@ const MAX_CROSSING_REFINEMENTS = 3
 export function buildClusterAccessRoutes(
   world: HoneycombWorldState,
   layout: PulseCityLayout,
-  options: { readonly refineCrossings?: boolean } = {}
+  options: { readonly refineCrossings?: boolean; readonly regroupCrossings?: boolean } = {}
 ): ClusterAccessRoutes {
   const planned: PlannedAccessRoute[] = []
   const routed: RoutePoint[][] = []
@@ -122,6 +123,7 @@ export function buildClusterAccessRoutes(
   if (options.refineCrossings !== false && layout.cityBlocks && planned.length > 1 &&
       planned.length <= 16 && moduleCount <= 180) {
     refineAccessCrossings(layout, planned)
+    if (options.regroupCrossings !== false) regroupAccessCrossings(layout, planned)
   }
 
   const byDispatch = new Map<string, RoutePoint[]>()
@@ -166,7 +168,7 @@ export function acceptsCrossingRefinement(
     nextLength <= previousLength * 1.35 + 12
 }
 
-function refineAccessCrossings(layout: PulseCityLayout, routes: PlannedAccessRoute[]): void {
+function crossingPriority(routes: readonly PlannedAccessRoute[]) {
   const scores = routes.map(() => 0)
   for (let i = 0; i < routes.length; i++) {
     for (let j = i + 1; j < routes.length; j++) {
@@ -175,12 +177,14 @@ function refineAccessCrossings(layout: PulseCityLayout, routes: PlannedAccessRou
       scores[j] = scores[j]! + crossings
     }
   }
-  // Score only once, then recalculate actual penalties for each attempted route.
   // Stable index tie-break preserves deterministic priority.
-  const worst = routes.map((route, index) => ({ route, index, crossings: scores[index]! }))
+  return routes.map((route, index) => ({ route, index, crossings: scores[index]! }))
     .filter(entry => entry.crossings > 0)
     .sort((a, b) => b.crossings - a.crossings || a.index - b.index)
-    .slice(0, MAX_CROSSING_REFINEMENTS)
+}
+
+function refineAccessCrossings(layout: PulseCityLayout, routes: PlannedAccessRoute[]): void {
+  const worst = crossingPriority(routes).slice(0, MAX_CROSSING_REFINEMENTS)
   for (const { route } of worst) {
     const peers = routes.filter(other => other !== route).map(other => other.path)
     const before = accessPenalty(layout, route.agent, route.cluster, route.targetModuleId, route.path, peers)
@@ -191,6 +195,39 @@ function refineAccessCrossings(layout: PulseCityLayout, routes: PlannedAccessRou
       route.path = candidate
     }
   }
+}
+
+/**
+ * A local minimum can require moving several mutually blocking routes together.
+ * Keep the unaffected routes fixed, then rebuild at most six contested routes
+ * in crossing-priority order. Commit the group atomically, never a partial
+ * candidate that could degrade clearance or trade crossings for long detours.
+ */
+function regroupAccessCrossings(layout: PulseCityLayout, routes: PlannedAccessRoute[]): void {
+  const priority = crossingPriority(routes).slice(0, MAX_GROUP_REROUTES)
+  if (priority.length < 2) return
+  const indices = new Set(priority.map(entry => entry.index))
+  const previous = routes.map(route => route.path)
+  const before = routeCrossingCount(previous)
+  if (before < 2) return
+  const candidates = [...previous]
+  const peers = previous.filter((_, index) => !indices.has(index))
+  let previousLength = 0
+  let nextLength = 0
+  for (const { route, index } of priority) {
+    const candidate = clusterAccessPath(layout, route.agent, route.cluster, route.target, route.targetModuleId, peers)
+    const oldPenalty = accessPenalty(layout, route.agent, route.cluster, route.targetModuleId, route.path, [])
+    const newPenalty = accessPenalty(layout, route.agent, route.cluster, route.targetModuleId, candidate, [])
+    const oldLength = routeLength(route.path)
+    const newLength = routeLength(candidate)
+    if (!noWorseAccessPenalty(newPenalty, oldPenalty) || newLength > oldLength * 1.35 + 12) return
+    previousLength += oldLength
+    nextLength += newLength
+    candidates[index] = candidate
+    peers.push(candidate)
+  }
+  if (nextLength > previousLength * 1.2 + 12 || routeCrossingCount(candidates) >= before) return
+  for (const { index, route } of priority) route.path = candidates[index]!
 }
 
 /**
