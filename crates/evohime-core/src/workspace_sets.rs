@@ -584,6 +584,399 @@ fn directory_scan_path(_file: &fs::File, expected: &Path) -> PathBuf {
     expected.to_path_buf()
 }
 
+/// Native Shell folder selection. This payload intentionally has no grant or
+/// root-kind fields: Core constructs the read-only reference authorization.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFolderConfig {
+    pub name: String,
+    pub primary_path: String,
+    pub references: Vec<ProjectReferenceFolder>,
+    pub expected_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectReferenceFolder {
+    pub root_id: String,
+    pub path: String,
+}
+
+fn path_identity(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        let path = path.replace('/', "\\");
+        // Node's native realpath returns DOS/UNC paths, Rust canonicalize
+        // normally includes the extended-length prefix. No suffix matching.
+        let path = if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
+            format!("\\\\{unc}")
+        } else {
+            path.strip_prefix("\\\\?\\").unwrap_or(&path).to_owned()
+        };
+        path.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    path.to_owned()
+}
+
+/// Creates or advances only a user-configured project set. Existing primary
+/// identity cannot be changed and a stale definition cannot grant new access.
+pub fn configure_project_set(
+    id: &str,
+    expected_version: u64,
+    request: ProjectFolderConfig,
+    current: Option<&WorkspaceSet>,
+    now: i64,
+) -> Result<WorkspaceSet, WorkspaceSetError> {
+    if !id.starts_with("project-")
+        || !valid_identifier(id)
+        || request.references.len() >= MAX_ROOTS
+        || !valid_name(&request.name)
+        || !valid_path(&request.primary_path)
+    {
+        return Err(WorkspaceSetError::InvalidIdentifier);
+    }
+    let primary = Path::new(&request.primary_path)
+        .canonicalize()
+        .map_err(|_| WorkspaceSetError::MissingRoot)?;
+    let primary_text = primary.to_str().ok_or(WorkspaceSetError::InvalidRootPath)?;
+    if path_identity(primary_text) != path_identity(&request.primary_path) {
+        return Err(WorkspaceSetError::InvalidRootPath);
+    }
+    let (version, created) = match current {
+        None if expected_version == 0 && request.expected_hash.is_none() => (1, now),
+        Some(old)
+            if old.id == id
+                && old.version == expected_version
+                && request.expected_hash.as_deref() == Some(old.content_hash.as_str())
+                && content_hash(old)? == old.content_hash
+                && old.default_root_id.as_deref() == Some("primary")
+                && old.roots.iter().any(|root| {
+                    root.enabled
+                        && root.root_id == "primary"
+                        && root.kind == RootKind::PlainFolder
+                        && root.canonical_path == primary_text
+                }) =>
+        {
+            (
+                old.version
+                    .checked_add(1)
+                    .ok_or(WorkspaceSetError::StaleBinding)?,
+                old.created_at_ms,
+            )
+        }
+        _ => return Err(WorkspaceSetError::StaleBinding),
+    };
+    let grant = vec![RootGrant {
+        capability: "read".into(),
+        mode: GrantMode::ReadOnly,
+    }];
+    let mut roots = vec![WorkspaceRootBinding {
+        root_id: "primary".into(),
+        alias: "primary".into(),
+        canonical_path: primary_text.to_owned(),
+        kind: RootKind::PlainFolder,
+        vcs: None,
+        grants: grant.clone(),
+        execution_policy_ref: None,
+        sensitivity_policy_ref: None,
+        enabled: true,
+    }];
+    for (index, reference) in request.references.into_iter().enumerate() {
+        if !reference.root_id.starts_with("ref-")
+            || !valid_identifier(&reference.root_id)
+            || !valid_path(&reference.path)
+        {
+            return Err(WorkspaceSetError::InvalidIdentifier);
+        }
+        let canonical = Path::new(&reference.path)
+            .canonicalize()
+            .map_err(|_| WorkspaceSetError::MissingRoot)?;
+        let canonical_text = canonical
+            .to_str()
+            .ok_or(WorkspaceSetError::InvalidRootPath)?;
+        if path_identity(canonical_text) != path_identity(&reference.path) {
+            return Err(WorkspaceSetError::InvalidRootPath);
+        }
+        let basename = canonical
+            .file_name()
+            .and_then(|part| part.to_str())
+            .unwrap_or("reference");
+        let alias_base: String = basename
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+            .take(50)
+            .collect();
+        roots.push(WorkspaceRootBinding {
+            root_id: reference.root_id,
+            alias: format!("reference-{}-{}", index + 1, alias_base),
+            canonical_path: canonical_text.to_owned(),
+            kind: RootKind::ReadOnlyReferenceRoot,
+            vcs: None,
+            grants: grant.clone(),
+            execution_policy_ref: None,
+            sensitivity_policy_ref: None,
+            enabled: true,
+        });
+    }
+    canonicalize_and_hash(
+        WorkspaceSet {
+            schema_version: SCHEMA_VERSION,
+            id: id.into(),
+            version,
+            name: request.name,
+            roots,
+            default_root_id: Some("primary".into()),
+            shared_instruction_policy: None,
+            created_at_ms: created,
+            updated_at_ms: now,
+            content_hash: String::new(),
+        },
+        &default_policy(),
+    )
+}
+
+/// Selection supplied by the authenticated owner at task start, not by a
+/// model tool call. All fields are version-fenced before any reference read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskWorkspaceSelection {
+    pub set_id: String,
+    pub version: u64,
+    pub content_hash: String,
+    pub reference_root_ids: Vec<String>,
+}
+
+/// Runtime-owned identity. The caller must construct this only from the actual
+/// accepted task/conversation and workspace, never from tool arguments.
+pub struct TrustedChatTask<'a> {
+    pub task_id: &'a str,
+    pub conversation_id: &'a str,
+    pub workspace_root: &'a Path,
+}
+
+/// Immutable task-start receipt; persisted in the existing run-binding table.
+/// The constructor is intentionally separate from model-facing read input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedChatWorkspace {
+    schema_version: u32,
+    task_id: String,
+    conversation_id: String,
+    selection: TaskWorkspaceSelection,
+    primary_root_id: String,
+    primary_path_hash: String,
+}
+
+impl PinnedChatWorkspace {
+    /// Set identifier from the trusted owner selection.
+    pub fn set_id(&self) -> &str {
+        &self.selection.set_id
+    }
+
+    /// The only root identifiers the current reference reader may accept.
+    pub fn reference_root_ids(&self) -> &[String] {
+        &self.selection.reference_root_ids
+    }
+
+    /// Validates that the actual task and current set still match this receipt.
+    pub fn validate(
+        &self,
+        set: &WorkspaceSet,
+        task: &TrustedChatTask<'_>,
+    ) -> Result<(), WorkspaceSetError> {
+        let current = pin_chat_workspace(set, self.selection.clone(), task)?;
+        if &current != self {
+            return Err(WorkspaceSetError::StaleBinding);
+        }
+        Ok(())
+    }
+}
+
+fn validated_primary<'a>(
+    set: &'a WorkspaceSet,
+    selection: &TaskWorkspaceSelection,
+    task: &TrustedChatTask<'_>,
+) -> Result<&'a WorkspaceRootBinding, WorkspaceSetError> {
+    validate_workspace_set(set, &default_policy())?;
+    if task.task_id.is_empty()
+        || task.conversation_id.is_empty()
+        || task.task_id.len() > MAX_ID_BYTES
+        || task.conversation_id.len() > MAX_ID_BYTES
+        || selection.set_id != set.id
+        || selection.version != set.version
+        || selection.content_hash != set.content_hash
+        || content_hash(set)? != set.content_hash
+    {
+        return Err(WorkspaceSetError::StaleBinding);
+    }
+    let primary_id = set
+        .default_root_id
+        .as_deref()
+        .ok_or(WorkspaceSetError::UnknownDefaultRoot)?;
+    let primary = set
+        .roots
+        .iter()
+        .find(|root| root.enabled && root.root_id == primary_id)
+        .ok_or(WorkspaceSetError::UnknownDefaultRoot)?;
+    let actual = task
+        .workspace_root
+        .canonicalize()
+        .map_err(|_| WorkspaceSetError::MissingRoot)?;
+    if primary.kind == RootKind::ReadOnlyReferenceRoot
+        || actual != Path::new(&primary.canonical_path)
+    {
+        return Err(WorkspaceSetError::StaleBinding);
+    }
+    if selection.reference_root_ids.is_empty() || selection.reference_root_ids.len() > MAX_ROOTS {
+        return Err(WorkspaceSetError::ReadNotGranted);
+    }
+    let mut ids = BTreeSet::new();
+    for id in &selection.reference_root_ids {
+        if id == primary_id || !ids.insert(id) {
+            return Err(WorkspaceSetError::ReadNotGranted);
+        }
+        let root = set
+            .roots
+            .iter()
+            .find(|root| root.enabled && root.root_id == *id)
+            .ok_or(WorkspaceSetError::ReadNotGranted)?;
+        if root.kind != RootKind::ReadOnlyReferenceRoot || !has_read_grant(root) {
+            return Err(WorkspaceSetError::ReadNotGranted);
+        }
+    }
+    Ok(primary)
+}
+
+/// Produces a trusted chat receipt only after validating the exact current set,
+/// explicit reference grants and the task's actual primary working directory.
+pub fn pin_chat_workspace(
+    set: &WorkspaceSet,
+    selection: TaskWorkspaceSelection,
+    task: &TrustedChatTask<'_>,
+) -> Result<PinnedChatWorkspace, WorkspaceSetError> {
+    let primary = validated_primary(set, &selection, task)?;
+    Ok(PinnedChatWorkspace {
+        schema_version: SCHEMA_VERSION,
+        task_id: task.task_id.to_owned(),
+        conversation_id: task.conversation_id.to_owned(),
+        selection,
+        primary_root_id: primary.root_id.clone(),
+        primary_path_hash: hex::encode(Sha256::digest(primary.canonical_path.as_bytes())),
+    })
+}
+
+/// Model-facing input has only a root identifier and workspace-relative path;
+/// it cannot choose the task, chat, set, permission mode or revision.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceReadInput {
+    pub root_id: String,
+    pub logical_path: String,
+}
+
+impl ReferenceReadInput {
+    /// Rejects absolute, traversal, device-stream and ambiguous path syntax
+    /// before even the permission preflight touches a filesystem path.
+    pub fn validate_path(&self) -> Result<(), WorkspaceSetError> {
+        if !valid_identifier(&self.root_id)
+            || self.logical_path.is_empty()
+            || self.logical_path.len() > MAX_PATH_HINT_BYTES
+            || self.logical_path.contains(['\0', ':'])
+            || self
+                .logical_path
+                .split(['/', '\\'])
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err(WorkspaceSetError::InvalidResourceRef);
+        }
+        Ok(())
+    }
+}
+
+/// Root-qualified evidence; intentionally not a primary-workspace file_ref.
+/// Never insert its content/hash into primary file mutation or read caches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReferenceRead {
+    pub resource: WorkspaceResourceRef,
+    pub set_version: u64,
+    pub set_hash: String,
+    pub content: String,
+}
+
+/// Read a bounded UTF-8 file from one explicit secondary read-only root.
+/// Revalidates the trusted receipt against the current set on every call.
+/// Open directory ancestors and the file using the same guarded path mechanism
+/// as workspace search; no shell, write or automatic instruction discovery.
+pub fn read_chat_reference(
+    set: &WorkspaceSet,
+    pinned: &PinnedChatWorkspace,
+    task: &TrustedChatTask<'_>,
+    request: &ReferenceReadInput,
+) -> Result<ReferenceRead, WorkspaceSetError> {
+    pinned.validate(set, task)?;
+    if !pinned
+        .selection
+        .reference_root_ids
+        .contains(&request.root_id)
+    {
+        return Err(WorkspaceSetError::StaleBinding);
+    }
+    request.validate_path()?;
+    let root = set
+        .roots
+        .iter()
+        .find(|root| root.root_id == request.root_id)
+        .ok_or(WorkspaceSetError::ReadNotGranted)?;
+    let base = Path::new(&root.canonical_path);
+    let sandbox = WorkspaceSandbox::new(base).map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
+    if sandbox.root() != base {
+        return Err(WorkspaceSetError::ResourcePathEscape);
+    }
+    let mut expected = base.to_path_buf();
+    let mut guards = vec![guarded_file(base, base, true)?];
+    let components: Vec<_> = request.logical_path.split(['/', '\\']).collect();
+    if components.len() > 64 {
+        return Err(WorkspaceSetError::InvalidResourceRef);
+    }
+    for (index, component) in components.iter().enumerate() {
+        let parent = guards.last().ok_or(WorkspaceSetError::ResourcePathEscape)?;
+        if opened_path(parent).as_deref() != Some(expected.as_path()) {
+            return Err(WorkspaceSetError::ResourcePathEscape);
+        }
+        let candidate = directory_scan_path(parent, &expected).join(component);
+        expected.push(component);
+        let is_directory = index + 1 < components.len();
+        if expected.canonicalize().ok().as_deref() != Some(expected.as_path()) {
+            return Err(WorkspaceSetError::ResourcePathEscape);
+        }
+        guards.push(guarded_file(&candidate, &expected, is_directory)?);
+    }
+    let file = guards.last().ok_or(WorkspaceSetError::ResourcePathEscape)?;
+    let mut bytes = Vec::new();
+    file.take(64 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| WorkspaceSetError::ResourcePathEscape)?;
+    if bytes.len() > 64 * 1024 {
+        return Err(WorkspaceSetError::SearchBudget);
+    }
+    if opened_path(file).as_deref() != Some(expected.as_path()) {
+        return Err(WorkspaceSetError::ResourcePathEscape);
+    }
+    let hash = hex::encode(Sha256::digest(&bytes));
+    let content = String::from_utf8(bytes).map_err(|_| WorkspaceSetError::InvalidResourceRef)?;
+    Ok(ReferenceRead {
+        resource: WorkspaceResourceRef {
+            workspace_set_id: set.id.clone(),
+            root_id: root.root_id.clone(),
+            logical_path: request.logical_path.replace('\\', "/"),
+            revision: root.vcs.as_ref().map_or(0, |vcs| vcs.working_tree_revision),
+            content_hash: Some(hash),
+        },
+        set_version: set.version,
+        set_hash: set.content_hash.clone(),
+        content,
+    })
+}
+
 pub fn search(
     set: &WorkspaceSet,
     scope: &SearchScope,
@@ -964,6 +1357,142 @@ mod tests {
             ),
             Err(WorkspaceSetError::ResourcePathEscape)
         );
+    }
+
+    #[test]
+    fn trusted_chat_reference_is_root_qualified_and_revocation_fenced() {
+        let main = tempdir().unwrap();
+        let other = tempdir().unwrap();
+        fs::write(main.path().join("notes.txt"), "primary").unwrap();
+        fs::create_dir(other.path().join("docs")).unwrap();
+        fs::write(other.path().join("docs/notes.txt"), "reference").unwrap();
+        fs::write(other.path().join("large.txt"), vec![b'x'; 64 * 1024 + 1]).unwrap();
+        let mut set = fixture(main.path());
+        let mut reference = fixture(other.path()).roots.remove(0);
+        reference.root_id = "secondary".into();
+        reference.alias = "docs".into();
+        reference.kind = RootKind::ReadOnlyReferenceRoot;
+        set.roots.push(reference);
+        let mut set = canonicalize_and_hash(set, &default_policy()).unwrap();
+        let selection = TaskWorkspaceSelection {
+            set_id: set.id.clone(),
+            version: set.version,
+            content_hash: set.content_hash.clone(),
+            reference_root_ids: vec!["secondary".into()],
+        };
+        let task = TrustedChatTask {
+            task_id: "task-1",
+            conversation_id: "chat-1",
+            workspace_root: main.path(),
+        };
+        let pinned = pin_chat_workspace(&set, selection.clone(), &task).unwrap();
+        let mut request = ReferenceReadInput {
+            root_id: "secondary".into(),
+            logical_path: "docs/notes.txt".into(),
+        };
+        let read = read_chat_reference(&set, &pinned, &task, &request).unwrap();
+        assert_eq!(read.content, "reference");
+        assert_eq!(read.resource.root_id, "secondary");
+        assert_eq!(
+            read.resource.content_hash,
+            Some(hex::encode(Sha256::digest(b"reference")))
+        );
+        let other_chat = TrustedChatTask {
+            conversation_id: "chat-2",
+            ..task
+        };
+        assert_eq!(
+            read_chat_reference(&set, &pinned, &other_chat, &request),
+            Err(WorkspaceSetError::StaleBinding)
+        );
+        let wrong_primary = TrustedChatTask {
+            workspace_root: other.path(),
+            ..task
+        };
+        assert_eq!(
+            pin_chat_workspace(&set, selection, &wrong_primary),
+            Err(WorkspaceSetError::StaleBinding)
+        );
+        request.root_id = "root-1".into();
+        assert!(read_chat_reference(&set, &pinned, &task, &request).is_err());
+        request.root_id = "secondary".into();
+        request.logical_path = "../notes.txt".into();
+        assert_eq!(
+            read_chat_reference(&set, &pinned, &task, &request),
+            Err(WorkspaceSetError::InvalidResourceRef)
+        );
+        request.logical_path = "large.txt".into();
+        assert_eq!(
+            read_chat_reference(&set, &pinned, &task, &request),
+            Err(WorkspaceSetError::SearchBudget)
+        );
+        request.logical_path = "docs/notes.txt".into();
+        set.version += 1;
+        set.roots[1].grants.clear();
+        set.content_hash = content_hash(&set).unwrap();
+        assert_eq!(
+            read_chat_reference(&set, &pinned, &task, &request),
+            Err(WorkspaceSetError::StaleBinding)
+        );
+        assert!(
+            serde_json::from_value::<ReferenceReadInput>(serde_json::json!({
+                "root_id":"secondary","logical_path":"docs/notes.txt","task_id":"other"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn project_configuration_creates_only_read_grants_and_cas_revokes_roots() {
+        let first = tempdir().unwrap();
+        let other = tempdir().unwrap();
+        let primary = first
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let reference = other
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let request = ProjectFolderConfig {
+            name: "Project".into(),
+            primary_path: primary.clone(),
+            expected_hash: None,
+            references: vec![ProjectReferenceFolder {
+                root_id: "ref-data".into(),
+                path: reference.clone(),
+            }],
+        };
+        let set = configure_project_set("project-test", 0, request.clone(), None, 1).unwrap();
+        assert_eq!(set.version, 1);
+        assert!(set.roots.iter().all(|root| root.grants
+            == vec![RootGrant {
+                capability: "read".into(),
+                mode: GrantMode::ReadOnly
+            }]));
+        assert_eq!(set.roots[1].kind, RootKind::ReadOnlyReferenceRoot);
+        let mut update = request;
+        update.expected_hash = Some(set.content_hash.clone());
+        update.references.clear();
+        assert_eq!(
+            configure_project_set("project-test", 0, update.clone(), Some(&set), 2),
+            Err(WorkspaceSetError::StaleBinding)
+        );
+        let next = configure_project_set("project-test", 1, update.clone(), Some(&set), 2).unwrap();
+        assert_eq!(next.version, 2);
+        assert_eq!(next.roots.len(), 1);
+        update.primary_path = reference;
+        assert_eq!(
+            configure_project_set("project-test", 1, update, Some(&set), 2),
+            Err(WorkspaceSetError::StaleBinding)
+        );
+        assert!(serde_json::from_value::<ProjectFolderConfig>(serde_json::json!({
+            "name":"project", "primary_path":primary, "references":[{"root_id":"ref-data","path":"C:/bad","grants":[]}]
+        })).is_err());
     }
 
     #[test]

@@ -35,6 +35,9 @@ pub struct SessionBinding {
     pub isolation_mode: IsolationMode,
     /// Необязательный уровень размышлений (thinking / reasoning effort) для задачи.
     pub reasoning_effort: Option<evohime_model_gateway::ReasoningEffort>,
+    /// Trusted owner-approved workspace receipt; old single-root sessions omit it.
+    #[serde(default)]
+    pub pinned_workspace: Option<crate::workspace_sets::PinnedChatWorkspace>,
 }
 
 /// Запросы, которыми внутренние компоненты Core вызывают операции runtime и

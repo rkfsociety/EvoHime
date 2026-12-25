@@ -26,7 +26,9 @@ beforeEach(() => {
     invoke: (async (command: RendererCommand, payload: unknown) => {
       calls.push({ command, payload })
       if (command === 'workspace.list') return ok({ selected: 'C:\\work\\repo', options: [option('C:\\work\\repo'), option('C:\\work\\other')] })
-      if (command === 'workspace.projectDraft') return ok({ token: 'draft', path: 'C:\\work\\new', name: 'new', instructions: '', revision: 'absent' })
+      if (command === 'workspace.projectDraft') return ok({ token: 'draft', path: 'C:\\work\\new', name: 'new', instructions: '', revision: 'absent', references: [] })
+      if (command === 'workspace.addProjectReference') return ok([{rootId:'ref-test', path:'C:\\work\\reference'}])
+      if (command === 'workspace.removeProjectReference') return ok([])
       if (command === 'workspace.saveProject') return ok({ selected: 'C:\\work\\new', options: [{ ...option('C:\\work\\new'), name: 'Custom project' }] })
       if (command === 'workspace.select') {
         const { path } = payload as { path: string | null }
@@ -118,9 +120,16 @@ describe('project sidebar', () => {
       await user.clear(name)
       await user.type(name, 'Custom project')
       await user.type(screen.getByRole('textbox', { name: 'Инструкции Еве для этого проекта' }), 'Test instructions')
+      await user.click(screen.getByRole('button', { name: 'Добавить папку' }))
+      expect(calls).toContainEqual({command:'workspace.addProjectReference',payload:{token:'draft'}})
+      expect(await screen.findByRole('textbox', {name:'Дополнительная папка'})).toHaveProperty('value','C:\\work\\reference')
+      await user.click(screen.getByRole('button',{name:'Убрать папку'}))
+      expect(calls).toContainEqual({command:'workspace.removeProjectReference',payload:{token:'draft',rootId:'ref-test'}})
+      await user.click(screen.getByRole('button', { name: 'Добавить папку' }))
       expect(calls.some(call => call.command === 'workspace.saveProject')).toBe(false)
       await user.click(screen.getByRole('button', { name: 'Сохранить' }))
       await waitFor(() => expect(calls.find(call => call.command === 'workspace.saveProject')?.payload).toMatchObject({ name: 'Custom project', instructions: 'Test instructions', token: 'draft', revision: 'absent' }))
+      expect(calls.find(call => call.command === 'workspace.saveProject')?.payload).not.toHaveProperty('references')
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     } finally {
       cleanup()

@@ -38,6 +38,7 @@ impl ReadOnlyRunEnvelope {
         binding: &SessionBinding,
     ) -> Option<Self> {
         if binding.permission_mode != Some(PermissionMode::Deny)
+            || binding.pinned_workspace.is_some()
             || binding.isolation_mode != IsolationMode::SharedWorkspace
             || objective.trim().is_empty()
             || objective.trim().chars().count() > 4096
@@ -74,6 +75,7 @@ impl ReadOnlyRunEnvelope {
             permission_mode: Some(PermissionMode::Deny),
             isolation_mode: IsolationMode::SharedWorkspace,
             reasoning_effort: self.reasoning_effort,
+            pinned_workspace: None,
         })
     }
 }

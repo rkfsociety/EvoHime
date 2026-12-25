@@ -32,6 +32,7 @@ impl MutationEnvelope {
         binding: &crate::core_protocol::SessionBinding,
     ) -> Option<Self> {
         if task_id.parse::<uuid::Uuid>().ok()?.to_string() != task_id
+            || binding.pinned_workspace.is_some()
             || binding.isolation_mode != crate::core_protocol::IsolationMode::SharedWorkspace
             || !matches!(
                 binding.permission_mode,

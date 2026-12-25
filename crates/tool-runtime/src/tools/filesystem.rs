@@ -40,6 +40,11 @@ const MAX_LINE_LIMIT: usize = 2_000;
 /// Returns [`ToolError`] for invalid input, missing files, denied access, or
 /// filesystem failures.
 pub async fn execute(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
+    // Core dispatches explicitly selected reference roots itself. A direct
+    // registry caller must never silently downgrade a scoped read to primary.
+    if input.get("root_id").is_some() {
+        return Err(ToolError::PermissionDenied(Permission::FilesystemRead));
+    }
     let input: Input = serde_json::from_value(input).map_err(|error| ToolError::InvalidInput {
         tool: NAME.to_string(),
         message: error.to_string(),
@@ -154,6 +159,10 @@ mod tests {
 
         assert!(result.output.contains("hello"));
         assert_eq!(result.structured["bytes"], 11);
+        assert!(matches!(
+            execute(&ctx, json!({"path":"demo.txt","root_id":"secondary"})).await,
+            Err(ToolError::PermissionDenied(Permission::FilesystemRead))
+        ));
     }
 
     #[tokio::test]

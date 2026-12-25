@@ -29,6 +29,19 @@ export function ProjectSettingsDialog({ path, onClose, onSaved }: { path?: strin
     finally { if (alive.current) setBusy(false) }
   }, [api])
   useEffect(() => { if (path !== undefined) void choose(path) }, [path, choose])
+  const editReference = async (rootId?: string) => {
+    if (!api || !draft) return
+    setBusy(true); setError('')
+    try {
+      const result = rootId === undefined
+        ? await api.invoke('workspace.addProjectReference', { token: draft.token })
+        : await api.invoke('workspace.removeProjectReference', { token: draft.token, rootId })
+      if (!alive.current) return
+      if (result.ok) setDraft(value => value && ({ ...value, references: result.value }))
+      else setError(result.message)
+    } catch { if (alive.current) setError('Не удалось изменить список папок проекта.') }
+    finally { if (alive.current) setBusy(false) }
+  }
   const save = async () => {
     if (!api || !draft) return
     setBusy(true); setError('')
@@ -48,7 +61,15 @@ export function ProjectSettingsDialog({ path, onClose, onSaved }: { path?: strin
       <label>{t('Название проекта')}<input disabled={!draft || busy} value={draft?.name ?? ''} maxLength={120} style={{ width: '100%' }} onChange={event => setDraft(value => value && ({ ...value, name: event.target.value }))} /></label>
       <label>{t('Инструкции Еве для этого проекта')}<textarea rows={7} disabled={!draft || busy} value={draft?.instructions ?? ''} maxLength={15000} style={{ width: '100%', resize: 'vertical' }} onChange={event => setDraft(value => value && ({ ...value, instructions: event.target.value }))} /></label>
       <small>{t('Инструкции сохраняются в отдельном файле .evohime/rules и не заменяют AGENTS.md. Права доступа не изменяются.')}</small>
-      <small>{t('Сейчас чат работает с одной основной папкой. Поддержка нескольких папок ещё не подключена.')}</small>
+      <section aria-label={t('Дополнительные папки')}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}><strong>{t('Дополнительные папки')}</strong><button type="button" disabled={!draft || busy || (draft.references?.length ?? 0) >= 7} onClick={() => void editReference()}>{t('Добавить папку')}</button></div>
+        <small>{t('Только чтение файлов. Изменения, команды и Git остаются в основной папке.')}</small>
+        {(draft?.references ?? []).map(reference => <div key={reference.rootId} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+          <input value={reference.path} readOnly aria-label={t('Дополнительная папка')} title={reference.path} style={{ flex: 1, minWidth: 0 }} />
+          <button type="button" disabled={busy} onClick={() => void editReference(reference.rootId)} aria-label={t('Убрать папку')}>{t('Убрать папку')}</button>
+        </div>)}
+        <small>{t('Доступ к новым папкам появится после сохранения и следующего запуска задачи чата.')}</small>
+      </section>
       {error && <p role="alert">{t(error)}</p>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}><button type="button" disabled={busy} onClick={onClose}>{t('Отмена')}</button><button type="button" disabled={!draft?.name.trim() || busy} onClick={() => void save()}>{t('Сохранить')}</button></div>
     </div>

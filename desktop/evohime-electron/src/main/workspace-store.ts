@@ -20,11 +20,43 @@ export const MAX_RECENT_WORKSPACES = 10
 export const MAX_PATH_CHARS = 1_024
 export const STORE_VERSION = 1
 
+/** A preference pointer to a Core-validated immutable workspace set, not a grant. */
+export interface ReferenceFolder {
+  readonly rootId: string
+  readonly path: string
+}
+export interface ProjectReferenceSet {
+  readonly setId: string
+  readonly version: number
+  readonly contentHash: string
+  readonly references: readonly ReferenceFolder[]
+}
+
+function parseReferenceSet(value: unknown): ProjectReferenceSet | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const { setId, version, contentHash, references } = record
+  if (typeof setId !== 'string' || !/^project-[a-zA-Z0-9._-]{1,120}$/.test(setId)
+    || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1
+    || typeof contentHash !== 'string' || !/^[0-9a-f]{64}$/.test(contentHash)
+    || !Array.isArray(references) || references.length > 7) return undefined
+  const result: ReferenceFolder[] = []
+  for (const reference of references) {
+    if (typeof reference !== 'object' || reference === null) return undefined
+    const path = normalizeWorkspacePath(reference.path)
+    if (typeof reference.rootId !== 'string' || !/^ref-[a-zA-Z0-9._-]{1,124}$/.test(reference.rootId)
+      || path === null || result.some(item => item.rootId === reference.rootId || samePath(item.path, path))) return undefined
+    result.push({rootId: reference.rootId, path})
+  }
+  return {setId, version, contentHash, references: result}
+}
+
 export interface WorkspaceEntry {
   readonly path: string
   readonly lastUsedMs: number
   readonly name?: string
   readonly permissionMode?: PermissionMode
+  readonly referenceSet?: ProjectReferenceSet
 }
 
 export interface WorkspaceState {
@@ -104,6 +136,7 @@ export class WorkspaceStore {
           path: normalized,
           lastUsedMs: this.now(),
           ...(previous?.name ? { name: previous.name } : {}),
+          ...(previous?.referenceSet ? { referenceSet: previous.referenceSet } : {}),
           ...(previous?.permissionMode === undefined
             ? {}
             : { permissionMode: previous.permissionMode })
@@ -121,6 +154,27 @@ export class WorkspaceStore {
     const next = { ...current, recent }
     this.write(next)
     return next
+  }
+
+  /** Persists the verified config and name together after the correlated Core receipt. */
+  saveProjectEntry(path: string, name: string, select: boolean, referenceSet?: ProjectReferenceSet): WorkspaceState {
+    const current = this.read()
+    const previous = current.recent.find(entry => samePath(entry.path, path))
+    const entry: WorkspaceEntry = {
+      path, lastUsedMs: this.now(), name: name.trim(),
+      ...(previous?.permissionMode ? { permissionMode: previous.permissionMode } : {}),
+      ...(referenceSet ? { referenceSet } : {})
+    }
+    const recent = !select && previous
+      ? current.recent.map(item => samePath(item.path, path) ? entry : item)
+      : [entry, ...current.recent.filter(item => !samePath(item.path, path))].slice(0, MAX_RECENT_WORKSPACES)
+    const next = {...current, selected: select ? path : current.selected, recent}
+    this.write(next, true)
+    return next
+  }
+
+  referenceSet(path: string): ProjectReferenceSet | undefined {
+    return this.read().recent.find(entry => samePath(entry.path, path))?.referenceSet
   }
 
   /** Standalone access is an explicit user preference, never inherited from a project. */
@@ -194,10 +248,12 @@ export class WorkspaceStore {
       }
       const lastUsedMs = typeof entry['lastUsedMs'] === 'number' ? entry['lastUsedMs'] : 0
       const permissionMode = entry['permissionMode']
+      const referenceSet = parseReferenceSet(entry['referenceSet'])
       recent.push({
         path,
         lastUsedMs: Number.isFinite(lastUsedMs) ? lastUsedMs : 0,
         ...(typeof entry['name'] === 'string' && entry['name'].length <= 120 ? { name: entry['name'] } : {}),
+        ...(referenceSet ? { referenceSet } : {}),
         ...(permissionMode === 'ask' || permissionMode === 'read_only' || permissionMode === 'full'
           ? { permissionMode }
           : {})
@@ -215,7 +271,7 @@ export class WorkspaceStore {
     }
   }
 
-  private write(state: WorkspaceState): void {
+  private write(state: WorkspaceState, strict = false): void {
     const document = { version: STORE_VERSION, ...state }
     const temporary = `${this.filePath}.${this.now()}.tmp`
     try {
@@ -224,8 +280,9 @@ export class WorkspaceStore {
       // Rename is atomic on the same volume, so a crash never leaves a half
       // written preference file behind.
       renameSync(temporary, this.filePath)
-    } catch {
+    } catch (error) {
       rmSync(temporary, { force: true })
+      if (strict) throw error
     }
   }
 }

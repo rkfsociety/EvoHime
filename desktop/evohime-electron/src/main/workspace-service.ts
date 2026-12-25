@@ -1,12 +1,38 @@
 import { randomUUID } from 'node:crypto'
 import { readProjectInstructions, saveProjectInstructions } from './project-settings'
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 
 import { dialog, type BrowserWindow } from 'electron'
 
-import type { PermissionMode, WorkspaceOption, WorkspaceSelection } from '@shared/api'
+import type { PermissionMode, ProjectSettingsDraft, WorkspaceOption, WorkspaceSelection } from '@shared/api'
 
-import { normalizeWorkspacePath, WorkspaceStore } from './workspace-store'
+import { normalizeWorkspacePath, type ProjectReferenceSet, type ReferenceFolder, WorkspaceStore } from './workspace-store'
+import { isAbsolute, relative, sep } from 'node:path'
+
+export interface ConfigureProjectRequest {
+  readonly setId: string
+  readonly expectedVersion: number
+  readonly idempotencyKey: string
+  readonly name: string
+  readonly primaryPath: string
+  readonly expectedHash: string | null
+  readonly references: readonly ReferenceFolder[]
+}
+export type ConfigureProject = (request: ConfigureProjectRequest) => Promise<ProjectReferenceSet>
+
+interface ProjectDraftState {
+  token: string
+  path: string
+  canonicalPrimary: string
+  create: boolean
+  selectOnSave: boolean
+  createdAt: number
+  references: ReferenceFolder[]
+  referenceSet: ProjectReferenceSet | undefined
+  configSetId: string
+  configKey: string
+}
+
 
 /**
  * Workspace picker service (plan 0, stage 3, slice 1).
@@ -25,7 +51,8 @@ export interface WorkspaceServiceOptions {
 }
 
 export class WorkspaceService {
-  private draft: { token: string; path: string; create: boolean; selectOnSave: boolean; createdAt: number } | null = null
+  private draft: ProjectDraftState | null = null
+  private editing = false
   private readonly store: WorkspaceStore
   private readonly chooseDirectory: () => Promise<string | null>
   private readonly isDirectory: (path: string) => boolean
@@ -55,7 +82,8 @@ export class WorkspaceService {
   }
 
   /** Opening the settings form does not select or persist a project. */
-  async projectDraft(path?: string): Promise<{ token: string; path: string; name: string; instructions: string; revision: string } | null> {
+  async projectDraft(path?: string): Promise<ProjectSettingsDraft | null> {
+    if (this.editing) throw new Error('project-settings-busy')
     this.draft = null
     const normalized = normalizeWorkspacePath(path ?? await this.chooseDirectory())
     if (!normalized || !this.isDirectory(normalized)) return null
@@ -63,19 +91,91 @@ export class WorkspaceService {
     if (path !== undefined && !entry) throw new Error('unknown-workspace')
     const value = readProjectInstructions(normalized)
     const token = randomUUID()
-    this.draft = { token, path: normalized, create: !entry, selectOnSave: path === undefined, createdAt: Date.now() }
-    return { token, path: normalized, name: entry?.name ?? normalized.split(/[\\/]/).filter(Boolean).at(-1) ?? normalized, ...value }
+    this.draft = { token, path: normalized, canonicalPrimary: realpathSync(normalized), create: !entry, selectOnSave: path === undefined, createdAt: Date.now(), references: [...(entry?.referenceSet?.references ?? [])], referenceSet: entry?.referenceSet, configSetId: entry?.referenceSet?.setId ?? 'project-' + randomUUID(), configKey: randomUUID() }
+    return { token, path: normalized, name: entry?.name ?? normalized.split(/[\\/]/).filter(Boolean).at(-1) ?? normalized, ...value, references: this.draft.references }
   }
 
-  saveProject(token: string, name: string, instructions: string, revision: string): WorkspaceSelection {
-    if (!this.draft || this.draft.token !== token || Date.now() - this.draft.createdAt > 30 * 60_000 || !name.trim() || name.trim().length > 120 || name.includes('\0')) throw new Error('invalid-project-settings')
-    const { path, create, selectOnSave } = this.draft
+  private requireDraft(token: string): ProjectDraftState {
+    if (!this.draft || this.draft.token !== token || Date.now() - this.draft.createdAt > 30 * 60_000 || this.editing) throw new Error('invalid-project-settings')
+    return this.draft
+  }
+
+  /** Only the native chooser can stage additional folders. The renderer cannot
+   * submit an arbitrary path or a write/execute grant. */
+  async addReference(token: string): Promise<readonly ReferenceFolder[]> {
+    const draft = this.requireDraft(token)
+    if (draft.references.length >= 7) throw new Error('too-many-project-folders')
+    this.editing = true
+    try {
+      const chosen = await this.chooseDirectory()
+      if (chosen === null) return draft.references
+      const path = normalizeWorkspacePath(realpathSync(chosen))
+      if (!path || !this.isDirectory(path) || this.draft !== draft) throw new Error('unknown-workspace')
+      if (realpathSync(draft.path) !== draft.canonicalPrimary) throw new Error('unknown-workspace')
+      const primary = draft.canonicalPrimary
+      const overlaps = (a: string, b: string): boolean => {
+        const rel = relative(a, b)
+        return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep))
+      }
+      if ([primary, ...draft.references.map(reference => reference.path)].some(other => overlaps(other, path) || overlaps(path, other))) throw new Error('overlapping-project-folders')
+      draft.references = [...draft.references, {rootId: 'ref-' + randomUUID(), path}]
+      return draft.references
+    } finally { this.editing = false }
+  }
+
+  removeReference(token: string, rootId: string): readonly ReferenceFolder[] {
+    const draft = this.requireDraft(token)
+    if (!draft.references.some(reference => reference.rootId === rootId)) throw new Error('unknown-reference-folder')
+    draft.references = draft.references.filter(reference => reference.rootId !== rootId)
+    return draft.references
+  }
+
+  async saveProject(token: string, name: string, instructions: string, revision: string, configure?: ConfigureProject): Promise<WorkspaceSelection> {
+    const draft = this.requireDraft(token)
+    if (!name.trim() || name.trim().length > 120 || name.includes('\0')) throw new Error('invalid-project-settings')
+    const { path, create, selectOnSave } = draft
     if (!this.isDirectory(path) || (!create && !this.store.read().recent.some(item => item.path.toLowerCase() === path.toLowerCase()))) throw new Error('unknown-workspace')
-    saveProjectInstructions(path, instructions, revision)
-    if (selectOnSave) this.store.select(path)
-    this.store.setName(path, name)
-    this.draft = null
-    return this.decorate()
+    if (realpathSync(path) !== draft.canonicalPrimary) throw new Error('unknown-workspace')
+    if (readProjectInstructions(path).revision !== revision) throw new Error('rule_changed')
+    this.editing = true
+    try {
+      let referenceSet = draft.referenceSet
+      const change = JSON.stringify(draft.references) !== JSON.stringify(referenceSet?.references ?? [])
+      if (change) {
+        if (!configure) throw new Error('reference-settings-unavailable')
+        // Reconfirm the canonical paths in main before sending to Core.
+        const primaryPath = draft.canonicalPrimary
+        for (const reference of draft.references) {
+          if (normalizeWorkspacePath(realpathSync(reference.path)) !== reference.path) throw new Error('reference-path-changed')
+        }
+        referenceSet = await configure({
+          setId: draft.configSetId, expectedVersion: referenceSet?.version ?? 0,
+          idempotencyKey: draft.configKey, name: name.trim(), primaryPath,
+          expectedHash: referenceSet?.contentHash ?? null, references: draft.references
+        })
+        draft.referenceSet = referenceSet
+        draft.configKey = randomUUID()
+        // The Core config is already committed. Persist its exact receipt
+        // immediately, even if a concurrent instruction edit is detected.
+        this.store.saveProjectEntry(path, name, selectOnSave, referenceSet)
+      }
+      try {
+        saveProjectInstructions(path, instructions, revision)
+      } catch (error) {
+        if (change) throw new Error('folders-saved-instructions-not-saved')
+        throw error
+      }
+      this.store.saveProjectEntry(path, name, selectOnSave, referenceSet)
+      this.draft = null
+      return this.decorate()
+    } finally { this.editing = false }
+  }
+
+  /** A task receives only a saved, Core-confirmed selection, never renderer paths. */
+  taskReferenceSelection(path: string): {setId: string; version: number; contentHash: string; referenceRootIds: string[]} | undefined {
+    const set = this.store.referenceSet(path)
+    if (!set || set.references.length === 0) return undefined
+    return {setId: set.setId, version: set.version, contentHash: set.contentHash, referenceRootIds: set.references.map(reference => reference.rootId)}
   }
 
   /** Selects a workspace the shell already remembers. */
@@ -101,6 +201,7 @@ export class WorkspaceService {
   }
 
   forget(path: string): WorkspaceSelection {
+    if ((this.store.referenceSet(path)?.references.length ?? 0) > 0) throw new Error('remove-reference-folders-first')
     this.store.forget(path)
     return this.decorate()
   }

@@ -154,7 +154,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             &["text"],
         ),
         "read" => object(
-            serde_json::json!({"path":string("Workspace-relative file path"),"offset":{"type":"integer","minimum":1,"description":"1-based first line to return (default 1)"},"limit":{"type":"integer","minimum":1,"maximum":2000,"description":"Maximum lines to return (default 200)"}}),
+            serde_json::json!({"path":string("Workspace-relative file path"),"root_id":string("Optional read-only reference root ID explicitly listed by Core; omit offset and limit when using it"),"offset":{"type":"integer","minimum":1,"description":"1-based first line to return (default 1)"},"limit":{"type":"integer","minimum":1,"maximum":2000,"description":"Maximum lines to return (default 200)"}}),
             &["path"],
         ),
         "read_many" => object(

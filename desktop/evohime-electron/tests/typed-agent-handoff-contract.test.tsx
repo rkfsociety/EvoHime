@@ -37,3 +37,37 @@ test('get does not require actor or packet, transition uses observed revision an
   expect(first).toMatchObject({ operation: 'transition', handoffId: 'handoff-test', expectedVersion: 4, actor: 'local-controller' })
   expect(invoke.mock.calls[1]?.[1]).toEqual(first)
 })
+
+test('project proposal requires a resolved target and explicit read-only confirmation', async () => {
+  const view = render(<TypedAgentHandoffContractPanel connection="connected" events={[]} />)
+  fireEvent.change(screen.getByLabelText('Handoff ID'), { target: { value: 'handoff-test' } })
+  view.rerender(<TypedAgentHandoffContractPanel connection="connected" events={[
+    { eventType: 'typed_agent_handoff_contract.result', payload: JSON.stringify({ handoff_id: 'handoff-test', version: 1, state: 'proposed' }) }
+  ]} />)
+  fireEvent.change(screen.getByLabelText('Project ID'), { target: { value: 'project-a' } })
+  fireEvent.change(screen.getByLabelText('Personal task ID'), { target: { value: 'personal-task' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare project target' }))
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith('core.typedAgentHandoffContract', expect.objectContaining({
+    operation: 'prepare_project', expectedVersion: 1, packetJson: JSON.stringify({ project_id: 'project-a', source_task_id: 'personal-task' })
+  })))
+  invoke.mockClear()
+  const digest = 'a'.repeat(64)
+  view.rerender(<TypedAgentHandoffContractPanel connection="connected" events={[
+    { eventType: 'typed_agent_handoff_contract.result', payload: JSON.stringify({ handoff_id: 'handoff-test', version: 2, state: 'proposed' }) },
+    { eventType: 'typed_agent_handoff_contract.result', payload: JSON.stringify({ handoff_id: 'handoff-test', version: 2, state: 'proposed', target: {
+      project: { project_id: 'project-a', project_title: 'Project A', canonical_workspace: 'C:/registered/project-a' },
+      source: { task_id: 'personal-task' }, permission_mode: 'read_only', objective: 'Review project', proposal_digest: digest
+    } }) }
+  ]} />)
+  expect(screen.getByText('C:/registered/project-a')).toBeTruthy()
+  const confirm = screen.getByRole('button', { name: 'Confirm project proposal' }) as HTMLButtonElement
+  expect(confirm.disabled).toBe(true)
+  fireEvent.click(confirm)
+  expect(invoke).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('checkbox'))
+  expect(confirm.disabled).toBe(false)
+  fireEvent.click(confirm)
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith('core.typedAgentHandoffContract', expect.objectContaining({
+    operation: 'confirm_project', expectedVersion: 2, packetJson: JSON.stringify({ proposal_digest: digest })
+  })))
+})

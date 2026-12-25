@@ -422,6 +422,14 @@ message SaveBuildPolicy {
   int64 expected_version = 3;
 }
 
+// Owner-approved workspace set selection; no path or grants are sent by the model.
+message TaskWorkspaceSelection {
+  string set_id = 1;
+  uint64 version = 2;
+  string content_hash = 3;
+  repeated string reference_root_ids = 4;
+}
+
 message StartTask {
   string task_id = 1;
   string prompt = 2;
@@ -452,6 +460,8 @@ message StartTask {
   string hive_project_root = 15;
   // Stable Hive project world identifier owning this task, when known.
   string hive_project_id = 16;
+  // Optional additive reference scope, only for authenticated workspace chat.
+  TaskWorkspaceSelection workspace_selection = 17;
 }
 
 // Bounded read-only workspace browsing for the native Files surface.

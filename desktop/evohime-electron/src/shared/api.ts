@@ -1535,6 +1535,8 @@ export const RENDERER_COMMANDS = [
   'workspace.list',
   'workspace.pick',
   'workspace.projectDraft',
+  'workspace.addProjectReference',
+  'workspace.removeProjectReference',
   'workspace.saveProject',
   'workspace.select',
   'workspace.forget',
@@ -1926,7 +1928,8 @@ export const RENDERER_COMMANDS = [
 export type RendererCommand = (typeof RENDERER_COMMANDS)[number]
 
 /** One remembered workspace and whether it is still usable on this machine. */
-export interface ProjectSettingsDraft { token: string; path: string; name: string; instructions: string; revision: string }
+export interface ProjectReferenceFolder { readonly rootId: string; readonly path: string }
+export interface ProjectSettingsDraft { token: string; path: string; name: string; instructions: string; revision: string; references: readonly ProjectReferenceFolder[] }
 
 export interface WorkspaceOption {
   readonly name?: string
@@ -1987,6 +1990,8 @@ export interface CommandPayloads {
   'workspace.list': Record<string, never>
   'workspace.pick': Record<string, never>
   'workspace.projectDraft': { path?: string }
+  'workspace.addProjectReference': { token: string }
+  'workspace.removeProjectReference': { token: string; rootId: string }
   'workspace.saveProject': { token: string; name: string; instructions: string; revision: string }
   'workspace.select': { path: string | null }
   'workspace.forget': { path: string }
@@ -2657,6 +2662,8 @@ export interface CommandResults {
   /** `cancelled` when the user closed the native folder dialog. */
   'workspace.pick': { cancelled: boolean; selection: WorkspaceSelection }
   'workspace.projectDraft': ProjectSettingsDraft | null
+  'workspace.addProjectReference': readonly ProjectReferenceFolder[]
+  'workspace.removeProjectReference': readonly ProjectReferenceFolder[]
   'workspace.saveProject': WorkspaceSelection
   'workspace.select': WorkspaceSelection
   'workspace.forget': WorkspaceSelection

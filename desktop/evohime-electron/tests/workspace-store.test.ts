@@ -2,14 +2,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   MAX_RECENT_WORKSPACES,
   normalizeWorkspacePath,
   WorkspaceStore
 } from '../src/main/workspace-store'
-import { WorkspaceService } from '../src/main/workspace-service'
+import { WorkspaceService, type ConfigureProjectRequest } from '../src/main/workspace-service'
 
 const directories: string[] = []
 
@@ -210,5 +210,41 @@ describe('workspace service', () => {
     expect(service.select('C:\\somewhere\\else')).toBe('unknown-workspace')
     expect(service.select('relative')).toBe('unknown-workspace')
     expect(service.list().selected).toBe('C:\\work\\repo')
+  })
+})
+
+describe('project reference folders', () => {
+  it('only stages native-picked folders and uses a Core receipt across restarts', async () => {
+    const { store, file } = newStore()
+    const primary = mkdtempSync(join(tmpdir(), 'eva-primary-'))
+    const reference = mkdtempSync(join(tmpdir(), 'eva-reference-'))
+    directories.push(primary, reference)
+    const choices = [primary, reference]
+    const service = new WorkspaceService({store, chooseDirectory: async () => choices.shift() ?? null})
+    const draft = await service.projectDraft()
+    expect(draft).not.toBeNull()
+    if (!draft) throw new Error('missing draft')
+    const folders = await service.addReference(draft.token)
+    expect(folders).toHaveLength(1)
+    expect(store.read().recent).toHaveLength(0)
+    expect(service.taskReferenceSelection(primary)).toBeUndefined()
+    const configure = vi.fn(async (request: ConfigureProjectRequest) => ({
+      setId: request.setId, version: request.expectedVersion + 1,
+      contentHash: 'a'.repeat(64), references: request.references
+    }))
+    await service.saveProject(draft.token, 'Configured', '', draft.revision, configure)
+    expect(configure).toHaveBeenCalledWith(expect.objectContaining({expectedVersion:0,expectedHash:null,references:folders}))
+    const reopened = new WorkspaceService({store: new WorkspaceStore(file)})
+    const selected = reopened.taskReferenceSelection(primary)
+    expect(selected).toMatchObject({version:1,contentHash:'a'.repeat(64),referenceRootIds:folders.map(folder => folder.rootId)})
+    expect(reopened.taskReferenceSelection(reference)).toBeUndefined()
+    expect(() => reopened.forget(primary)).toThrow('remove-reference-folders-first')
+    const edit = await reopened.projectDraft(primary)
+    expect(edit?.references).toEqual(folders)
+    if (!edit || !folders[0]) throw new Error('missing folder')
+    reopened.removeReference(edit.token, folders[0].rootId)
+    await reopened.saveProject(edit.token, 'Configured', '', edit.revision, configure)
+    expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({expectedVersion:1,expectedHash:'a'.repeat(64),references:[]}))
+    expect(reopened.taskReferenceSelection(primary)).toBeUndefined()
   })
 })

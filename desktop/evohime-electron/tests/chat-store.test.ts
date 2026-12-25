@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { ChatStore, MAX_CHATS_PER_WORKSPACE, titleFromPrompt } from '../src/main/chat-store'
+import { ChatStore, HIVE_SYSTEM_CHAT_ID, MAX_CHATS_PER_WORKSPACE, titleFromPrompt } from '../src/main/chat-store'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
 /**
@@ -58,6 +58,81 @@ describe('chat store', () => {
     expect(await store.setArchived(PERSONAL_CHAT_ID, true)).toBeNull()
     await expect(store.remove(PERSONAL_CHAT_ID)).rejects.toThrow()
     expect(await store.open(PERSONAL_CHAT_ID)).toEqual(reopened)
+  })
+
+  it('materializes a delegated chat and exact first message atomically once across replay and restart', async () => {
+    const path = storePath()
+    const store = newStore(path)
+    const seed = {
+      chatId: 'delegated-chat-1',
+      workspacePath: 'C:\\work\\project',
+      taskId: 'delegated-task-1',
+      clientMessageId: 'delegated-message-1',
+      prompt: 'Review the registered project'
+    }
+    const [first, second] = await Promise.all([
+      store.materializeDelegatedChat(seed), store.materializeDelegatedChat(seed)
+    ])
+    expect(first).not.toBeNull()
+    expect(second).toEqual(first)
+    expect(first?.id).toBe(seed.chatId)
+    expect(first?.workspacePath).toBe(seed.workspacePath)
+    expect(first?.taskIds).toEqual([seed.taskId])
+    expect(first?.messages).toEqual([{
+      taskId: seed.taskId, clientMessageId: seed.clientMessageId, prompt: seed.prompt, atMs: first?.createdMs
+    }])
+    expect(first?.session?.permissionMode).toBe('read_only')
+    expect(await store.listAll()).toHaveLength(1)
+
+    const reopened = newStore(path)
+    expect(await reopened.open(seed.chatId)).toEqual(first)
+    expect(await reopened.materializeDelegatedChat(seed)).toEqual(first)
+    const continued = await reopened.appendPrompt(seed.chatId, 'later-task', 'Later user prompt', 'later-message')
+    expect(await reopened.materializeDelegatedChat(seed)).toEqual(continued)
+    expect((await reopened.open(seed.chatId))?.messages).toHaveLength(2)
+  })
+
+  it('rejects delegated ID, workspace, task, message and prompt collisions without changing stored data', async () => {
+    const path = storePath()
+    const store = newStore(path)
+    const seed = {
+      chatId: 'delegated-chat-1', workspacePath: 'C:\\work\\project',
+      taskId: 'delegated-task-1', clientMessageId: 'delegated-message-1', prompt: 'Review project'
+    }
+    const original = await store.materializeDelegatedChat(seed)
+    expect(original).not.toBeNull()
+    const bytes = readFileSync(path, 'utf8')
+    for (const conflict of [
+      { ...seed, workspacePath: 'C:\\work\\other' },
+      { ...seed, taskId: 'other-task' },
+      { ...seed, clientMessageId: 'other-message' },
+      { ...seed, prompt: 'Different objective' },
+      { ...seed, chatId: 'different-chat' },
+      { ...seed, chatId: 'different-chat', taskId: 'other-task' },
+      { ...seed, chatId: PERSONAL_CHAT_ID },
+      { ...seed, chatId: HIVE_SYSTEM_CHAT_ID },
+      { ...seed, workspacePath: 'relative/path' },
+      { ...seed, prompt: 'x'.repeat(4097) },
+      { ...seed, prompt: '   ' },
+      { ...seed, chatId: 'invalid id' }
+    ]) {
+      expect(await store.materializeDelegatedChat(conflict)).toBeNull()
+    }
+    expect(readFileSync(path, 'utf8')).toBe(bytes)
+    expect(await newStore(path).open(seed.chatId)).toEqual(original)
+    expect(await store.listAll()).toHaveLength(1)
+  })
+
+  it('does not evict ordinary conversations when materializing a delegated projection at capacity', async () => {
+    const store = newStore()
+    const workspacePath = 'C:\\work\\capacity'
+    for (let i = 0; i < MAX_CHATS_PER_WORKSPACE; i += 1) await store.create(workspacePath)
+    const before = await store.list(workspacePath)
+    expect(await store.materializeDelegatedChat({
+      chatId: 'delegated-overflow', workspacePath, taskId: 'task-overflow',
+      clientMessageId: 'message-overflow', prompt: 'Existing task projection'
+    })).toBeNull()
+    expect(await store.list(workspacePath)).toEqual(before)
   })
 
   it('keeps chats of different projects apart', async () => {

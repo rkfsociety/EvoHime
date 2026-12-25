@@ -1863,6 +1863,191 @@ mod tests {
     }
 
     #[test]
+    fn reference_read_does_not_seed_primary_read_coverage() {
+        std::thread::Builder::new()
+            .name("evohime-reference-read-isolation".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime")
+                    .block_on(reference_read_does_not_seed_primary_read_coverage_inner());
+            })
+            .expect("test thread")
+            .join()
+            .expect("test completes");
+    }
+
+    async fn reference_read_does_not_seed_primary_read_coverage_inner() {
+        use crate::workspace_sets as sets;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let primary = temp.path().join("primary");
+        let reference = temp.path().join("reference");
+        std::fs::create_dir(&primary).unwrap();
+        std::fs::create_dir(&reference).unwrap();
+        std::fs::write(primary.join("notes.txt"), "primary-marker").unwrap();
+        std::fs::write(reference.join("notes.txt"), "reference-marker").unwrap();
+        let set = sets::configure_project_set(
+            "project-fixture",
+            0,
+            sets::ProjectFolderConfig {
+                name: "Fixture".into(),
+                primary_path: primary
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                references: vec![sets::ProjectReferenceFolder {
+                    root_id: "ref-data".into(),
+                    path: reference
+                        .canonicalize()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                }],
+                expected_hash: None,
+            },
+            None,
+            1,
+        )
+        .unwrap();
+        let task = uuid::Uuid::new_v4().to_string();
+        let chat = "chat-reference-test";
+        let pinned = sets::pin_chat_workspace(
+            &set,
+            sets::TaskWorkspaceSelection {
+                set_id: set.id.clone(),
+                version: set.version,
+                content_hash: set.content_hash.clone(),
+                reference_root_ids: vec!["ref-data".into()],
+            },
+            &sets::TrustedChatTask {
+                task_id: &task,
+                conversation_id: chat,
+                workspace_root: &primary,
+            },
+        )
+        .unwrap();
+        let journal = EventJournal::open(temp.path().join("journal.db")).unwrap();
+        {
+            let database = journal.database().lock().await;
+            assert!(evohime_local_storage::workspace_sets_store::create(
+                database.connection(),
+                &set.id,
+                &serde_json::to_vec(&set).unwrap(),
+                &set.content_hash,
+                1
+            )
+            .unwrap());
+            evohime_local_storage::workspace_sets_store::bind_run(
+                database.connection(),
+                &task,
+                &set.id,
+                set.version,
+                &serde_json::to_vec(&pinned).unwrap(),
+                1,
+            )
+            .unwrap();
+        }
+        let prompt =
+            "Read notes.txt in the reference folder and then notes.txt in the primary folder.";
+        journal
+            .accept_conversation_message(
+                chat,
+                &crate::task_memory::project_scope_id(&primary.to_string_lossy()),
+                &task,
+                "message-ref",
+                prompt,
+            )
+            .await
+            .unwrap();
+        let provider = MockProvider::with_tool_call_sequence(
+            "mock",
+            vec![
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "reference-1".into(),
+                        name: "read".into(),
+                        arguments: r#"{"path":"notes.txt","root_id":"ref-data"}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "primary-1".into(),
+                        name: "read".into(),
+                        arguments: r#"{"path":"notes.txt"}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: "done".into(),
+                    ..ChatResult::default()
+                },
+            ],
+        );
+        let agent = ToolAgent::new(
+            Arc::new(ModelGateway::from_provider(Arc::new(provider))),
+            Arc::new(ToolRegistry::bootstrap()),
+        )
+        .with_journal(journal);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+        let _result = agent
+            .execute_in_conversation(
+                task,
+                prompt.into(),
+                primary,
+                crate::ConversationExecutionContext {
+                    conversation_id: Some(chat.into()),
+                    session_binding: Some(crate::SessionBinding {
+                        permission_mode: Some(PermissionMode::Allow),
+                        pinned_workspace: Some(pinned),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+                EventSink::new(tx),
+            )
+            .await;
+        let mut reference_observed = false;
+        let mut primary_observed = false;
+        while let Ok(event) = rx.try_recv() {
+            if let CoreEvent::ToolOutput {
+                tool_name, output, ..
+            } = event
+            {
+                if tool_name == "read" {
+                    assert!(
+                        !output.contains("reference-marker"),
+                        "reference body leaked to shared ToolOutput"
+                    );
+                    if output.contains("reference_resource") && output.contains("ref-data") {
+                        assert!(output.contains(&crate::sha256_hex(b"reference-marker")));
+                        reference_observed = true;
+                    }
+                    if output.contains("primary-marker") {
+                        primary_observed = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            reference_observed,
+            "root-qualified reference receipt not observed"
+        );
+        assert!(
+            primary_observed,
+            "same-name primary read was lost or replaced by reference evidence"
+        );
+    }
+
+    #[test]
     fn reread_after_partial_window_is_not_no_progress() {
         std::thread::Builder::new()
             .name("evohime-read-coverage-partial-test".into())

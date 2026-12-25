@@ -689,6 +689,7 @@ fn build_start_task(request: HiveTaskDispatchRequest) -> generated::StartTask {
         permission_mode: String::new(),
         isolation_mode: String::new(),
         reasoning_effort: String::new(),
+        workspace_selection: None,
     }
 }
 

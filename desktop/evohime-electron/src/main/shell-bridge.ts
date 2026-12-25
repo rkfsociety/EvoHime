@@ -13,6 +13,7 @@ import {
   type AppLocale,
   type AppTheme,
   type CommandFailure,
+  type CoreEvent,
   type PermissionMode,
   type ProviderKind,
   type ProviderProfileId,
@@ -41,7 +42,7 @@ import type { CodexService } from './codex-service'
 import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
 import { ChatStoreError, type ChatStore } from './chat-store'
-import { normalizeWorkspacePath } from './workspace-store'
+import { normalizeWorkspacePath, type ProjectReferenceSet } from './workspace-store'
 import { rememberHiveAutonomyChoice } from './hive-autonomy-session'
 import { resolveIdentity, resolveRepository } from './identity'
 import {
@@ -61,7 +62,7 @@ import { isAllowedExternalUrl } from './security-policy'
 import type { ListenerRuntimeService } from './update/listener-runtime'
 import type { OllamaRuntimeService } from './ollama-runtime'
 import type { UpdateController } from './update/update-service'
-import type { WorkspaceService } from './workspace-service'
+import type { ConfigureProjectRequest, WorkspaceService } from './workspace-service'
 
 /**
  * Translates the narrow renderer API into `desktop-ipc-v1` commands.
@@ -86,6 +87,60 @@ const TRACE_SENSITIVE_ASSIGNMENT_PATTERN = /((?:["'](?:prompt|secret|token|passw
 function applyWorkspacePermissionMode(client: CorePipeClient, mode: PermissionMode | undefined): void {
   if (mode === undefined) return
   client.send({ permissionMode: { mode } })
+}
+
+/** Core's direct response is correlated by the one-time frame request ID.
+ * No broadcast/storage event is accepted as confirmation of a folder grant. */
+function configureProjectReferences(client: CorePipeClient, request: ConfigureProjectRequest): Promise<ProjectReferenceSet> {
+  const requestId = randomUUID()
+  if (client.state.connection !== 'connected') return Promise.reject(new Error('project-config-unknown-result'))
+  return new Promise((resolve, reject) => {
+    const finish = (error?: Error, value?: ProjectReferenceSet) => {
+      clearTimeout(timer)
+      client.off('core-event', receive)
+      if (error || !value) reject(error ?? new Error('project-config-rejected'))
+      else resolve(value)
+    }
+    const receive = (event: CoreEvent) => {
+      if (event.eventType !== 'workspace_sets.project_configured') return
+      let raw: unknown
+      try { raw = JSON.parse(event.payload) } catch { return }
+      const result = asRecord(raw)
+      if (result['request_id'] !== requestId) return
+      const projection = asRecord(result['projection'])
+      const ids = projection['reference_root_ids']
+      if (result['ok'] !== true || projection['set_id'] !== request.setId
+        || projection['version'] !== request.expectedVersion + 1
+        || typeof projection['content_hash'] !== 'string' || !/^[0-9a-f]{64}$/.test(projection['content_hash'])
+        || !Array.isArray(ids) || ids.length !== request.references.length
+        || ids.some((id, index) => id !== request.references[index]?.rootId)) {
+        finish(new Error('project-config-rejected'))
+        return
+      }
+      finish(undefined, {setId: request.setId, version: request.expectedVersion + 1, contentHash: projection['content_hash'], references: request.references})
+    }
+    const timer = setTimeout(() => finish(new Error('project-config-unknown-result')), 15_000)
+    client.on('core-event', receive)
+    const result = client.send({
+      requestId,
+      workspaceSets: {schemaVersion: 1, setId: request.setId, operation: 'configure_project',
+        expectedVersion: request.expectedVersion, idempotencyKey: request.idempotencyKey,
+        payload: Buffer.from(JSON.stringify({
+          name: request.name, primary_path: request.primaryPath, expected_hash: request.expectedHash,
+          references: request.references.map(reference => ({root_id: reference.rootId, path: reference.path}))
+        }), 'utf8')}
+    })
+    if (result !== 'queued') finish(new Error('project-config-unknown-result'))
+  })
+}
+
+function projectConfigFailure(error: unknown): CommandFailure {
+  const message = error instanceof Error ? error.message : ''
+  if (message === 'overlapping-project-folders') return failure('invalid-payload', 'Дополнительная папка не может совпадать с другой папкой проекта или находиться внутри неё.')
+  if (message === 'project-config-unknown-result') return failure('protocol-error', 'Ответ ядра не получен. Повтори сохранение с теми же настройками.')
+  if (message === 'project-config-rejected') return failure('protocol-error', 'Настройки папок отклонены ядром. Проверьте папки и актуальность проекта.')
+  if (message === 'folders-saved-instructions-not-saved') return failure('protocol-error', 'Папки сохранены. Инструкция изменилась; открой настройки заново.')
+  return failure('protocol-error', 'Не удалось сохранить настройки. Проверьте папку и актуальность инструкции.')
 }
 
 export interface ShellBridgeOptions {
@@ -305,16 +360,28 @@ function dispatch(
       return workspaces.projectDraft(path).then(value => ({ ok: true, value })).catch(() => failure('protocol-error', 'Не удалось прочитать настройки проекта.'))
     }
 
+    case 'workspace.addProjectReference': {
+      const token = asBoundedString(asRecord(payload)['token'])
+      if (token === null) return failure('invalid-payload', 'Некорректные настройки проекта.')
+      return workspaces.addReference(token).then(value => ({ok:true, value})).catch(projectConfigFailure)
+    }
+
+    case 'workspace.removeProjectReference': {
+      const token = asBoundedString(asRecord(payload)['token'])
+      const rootId = asBoundedString(asRecord(payload)['rootId'])
+      if (token === null || rootId === null) return failure('invalid-payload', 'Некорректные настройки проекта.')
+      try { return {ok:true, value: workspaces.removeReference(token, rootId)} }
+      catch (error) { return projectConfigFailure(error) }
+    }
+
     case 'workspace.saveProject': {
       const { token, name, instructions, revision } = asRecord(payload)
       if (typeof token !== 'string' || typeof name !== 'string' || typeof instructions !== 'string' || typeof revision !== 'string') return failure('invalid-payload', 'Некорректные настройки проекта.')
-      try {
-        const value = workspaces.saveProject(token, name, instructions, revision)
-        applyWorkspacePermissionMode(client, value.permissionMode)
-        return { ok: true, value }
-      } catch {
-        return failure('protocol-error', 'Не удалось сохранить настройки. Проверьте папку и актуальность инструкции.')
-      }
+      return workspaces.saveProject(token, name, instructions, revision, request => configureProjectReferences(client, request))
+        .then(value => {
+          applyWorkspacePermissionMode(client, value.permissionMode)
+          return {ok:true, value}
+        }).catch(projectConfigFailure)
     }
 
     case 'workspace.select': {
@@ -338,8 +405,13 @@ function dispatch(
       if (path === null) {
         return failure('invalid-payload', 'Некорректный путь рабочей папки.')
       }
-      log('info', 'shell.workspace_forgotten', {})
-      return { ok: true, value: workspaces.forget(path) }
+      try {
+        const value = workspaces.forget(path)
+        log('info', 'shell.workspace_forgotten', {})
+        return {ok:true, value}
+      } catch {
+        return failure('protocol-error', 'Сначала уберите дополнительные папки в настройках проекта.')
+      }
     }
 
     case 'workspace.openFolder': {
@@ -424,6 +496,14 @@ function dispatch(
       ) {
         return failure('invalid-payload', 'Некорректные параметры задачи.')
       }
+      const effectiveRouteHint = conversationId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (preferredRouteHint ?? '')
+      // Only a previously confirmed native project configuration is eligible.
+      // Renderer task payloads cannot choose root IDs, versions, or grants.
+      const workspaceSelection = workspacePath.length > 0 ? workspaces.taskReferenceSelection(workspacePath) : undefined
+      if (workspaceSelection && (conversationId.length === 0 || conversationId === HIVE_SYSTEM_CHAT_ID
+        || (effectiveRouteHint !== 'cloud' && effectiveRouteHint !== 'local') || isolationMode === 'isolated_worktree')) {
+        return failure('invalid-payload', 'Для проекта с дополнительными папками выбери обычный чат без отдельного worktree и Codex CLI.')
+      }
       log('info', 'shell.command_forwarded', { command })
       const effectivePermissionMode = permissionMode ??
         (workspacePath.length > 0 ? workspaces.permissionMode(workspacePath) : conversationId === HIVE_SYSTEM_CHAT_ID || preferredRouteHint === 'hive' ? undefined : workspaces.permissionMode(null))
@@ -432,13 +512,13 @@ function dispatch(
         // task so recovery cannot inherit a later global permission setting.
         applyWorkspacePermissionMode(client, effectivePermissionMode)
       }
-      const effectiveRouteHint = conversationId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (preferredRouteHint ?? '')
       const startTask = {
         taskId,
         prompt,
         workspacePath,
         preferredRouteHint: effectiveRouteHint,
         executionKind,
+        ...(workspaceSelection ? { workspaceSelection } : {}),
         ...(goalId.length > 0 ? { goalId } : {}),
         ...(provider ? { provider } : {}),
         ...(profileId ? { profileId } : {}),
@@ -653,7 +733,7 @@ function dispatch(
 
     case 'core.typedAgentHandoffContract': {
       const value = asRecord(payload)
-      const operation = ['propose', 'transition', 'get'].includes(String(value['operation'])) ? String(value['operation']) : null
+      const operation = ['propose', 'transition', 'get', 'prepare_project', 'confirm_project'].includes(String(value['operation'])) ? String(value['operation']) : null
       const handoffId = asBoundedString(value['handoffId']); const packetJson = value['packetJson'] === '' && operation === 'get' ? '' : asBoundedString(value['packetJson'])
       const actor = value['actor'] === '' && operation === 'get' ? '' : asBoundedString(value['actor']); const reason = value['reason'] === '' && operation === 'get' ? '' : asBoundedString(value['reason']); const idempotencyKey = asBoundedString(value['idempotencyKey'])
       const expectedVersion = value['expectedVersion'] === undefined ? 0 : asNonNegativeInteger(value['expectedVersion'])

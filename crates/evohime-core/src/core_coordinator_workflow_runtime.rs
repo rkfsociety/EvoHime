@@ -347,11 +347,19 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                 let connection = journal.database().lock().await;
                 let db = connection.connection();
                 let now = crate::task_memory::now_millis() as i64;
+                let context = handoff::HandoffOperationContext {
+                    principal: &principal,
+                    verified_actor: &verified_actor,
+                    request_id: &source_request_id,
+                    expected_version,
+                    key: &idempotency_key,
+                    now_ms: now,
+                };
                 let stored = store::load(db, &handoff_id).map_err(|e| e.to_string())?;
                 if operation == "propose" && stored.is_none() {
                     let packet: handoff::HandoffPacket = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff packet".to_string())?;
                     if packet.handoff_id != handoff_id { return Err("handoff identity mismatch".to_string()); }
-                    let record = handoff::propose_authenticated(packet, &source_request_id, &principal, &verified_actor, &idempotency_key, expected_version, now).map_err(|e| e.to_string())?;
+                    let record = handoff::propose_authenticated(packet, &context).map_err(|e| e.to_string())?;
                     let packet_bytes = serde_json::to_vec(&record.packet).map_err(|e| e.to_string())?;
                     let state_bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
                     if !store::put(db, &handoff_id, &packet_bytes, &state_bytes, "proposed", now).map_err(|e| e.to_string())? {
@@ -388,15 +396,42 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                 match operation.as_str() {
                     "propose" => {
                         let packet: handoff::HandoffPacket = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff packet".to_string())?;
-                        handoff::check_proposal_replay(&record, &packet, &principal, &idempotency_key, expected_version).map_err(|e| e.to_string())?;
+                        handoff::check_proposal_replay(&record, &packet, &context).map_err(|e| e.to_string())?;
                         serde_json::to_vec(&serde_json::json!({"status":"duplicate","handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":true})).map_err(|e| e.to_string())
                     }
                     "transition" => {
                         let next: handoff::HandoffState = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff state".to_string())?;
                         let previous = record.version;
-                        let applied = handoff::transition_authenticated(&mut record, next, (&principal, &verified_actor), &reason, expected_version, &idempotency_key, now).map_err(|e| e.to_string())?;
+                        let applied = handoff::transition_authenticated(&mut record, next, &reason, &context).map_err(|e| e.to_string())?;
                         if applied { persist(&record, previous)?; }
                         serde_json::to_vec(&serde_json::json!({"status":if applied {"transitioned"} else {"duplicate"},"handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":!applied})).map_err(|e| e.to_string())
+                    }
+                    "prepare_project" => {
+                        let request: handoff::PrepareProjectHandoff = serde_json::from_slice(&packet_json).map_err(|_| "invalid project handoff request".to_string())?;
+                        let project = connection.get_project(&request.project_id).map_err(|e| e.to_string())?.ok_or_else(|| "registered_project_not_found".to_string())?;
+                        let project = handoff::resolve_project_identity(&project).map_err(|e| e.to_string())?;
+                        let binding = evohime_local_storage::domains::audit::task_binding(db, &request.source_task_id).map_err(|e| e.to_string())?.ok_or_else(|| "personal_source_task_not_found".to_string())?;
+                        let source = handoff::verify_personal_source(&request.source_task_id, binding).map_err(|e| e.to_string())?;
+                        let previous = record.version;
+                        let applied = handoff::prepare_project_handoff(&mut record, project, source, &context).map_err(|e| e.to_string())?;
+                        if applied { persist(&record, previous)?; }
+                        // Exact target is returned only to this authenticated
+                        // Shell. The shared event projection omits it.
+                        serde_json::to_vec(&serde_json::json!({"status":if applied {"project_prepared"} else {"duplicate"},"handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":!applied,"target":record.project_target})).map_err(|e| e.to_string())
+                    }
+                    "confirm_project" => {
+                        let request: handoff::ConfirmProjectHandoff = serde_json::from_slice(&packet_json).map_err(|_| "invalid project consent request".to_string())?;
+                        let target = record.project_target.as_ref().ok_or_else(|| "project_not_prepared".to_string())?;
+                        let project = connection.get_project(&target.project.project_id).map_err(|e| e.to_string())?.ok_or_else(|| "registered_project_not_found".to_string())?;
+                        let project = handoff::resolve_project_identity(&project).map_err(|e| e.to_string())?;
+                        let binding = evohime_local_storage::domains::audit::task_binding(db, &target.source.task_id).map_err(|e| e.to_string())?.ok_or_else(|| "personal_source_task_not_found".to_string())?;
+                        let source = handoff::verify_personal_source(&target.source.task_id, binding).map_err(|e| e.to_string())?;
+                        let previous = record.version;
+                        let applied = handoff::confirm_project_handoff(&mut record, &request, &project, &source, &context).map_err(|e| e.to_string())?;
+                        if applied { persist(&record, previous)?; }
+                        // Acknowledges local metadata consent, never a task
+                        // start, approval token, or execution grant.
+                        serde_json::to_vec(&serde_json::json!({"status":if applied {"project_consent_recorded"} else {"duplicate"},"handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":!applied})).map_err(|e| e.to_string())
                     }
                     "get" => serde_json::to_vec(&serde_json::json!({"status":record.state,"handoff_id":handoff_id,"version":record.version,"record":record})).map_err(|e| e.to_string()),
                     _ => Err("unsupported handoff operation".to_string()),

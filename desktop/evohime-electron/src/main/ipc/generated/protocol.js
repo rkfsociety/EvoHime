@@ -11270,6 +11270,217 @@ export const evohime = $root.evohime = (() => {
                 return SaveBuildPolicy;
             })();
 
+            v1.TaskWorkspaceSelection = (function() {
+
+                /**
+                 * Properties of a TaskWorkspaceSelection.
+                 * @typedef {Object} evohime.desktop.v1.TaskWorkspaceSelection.$Properties
+                 * @property {string|null} [setId] TaskWorkspaceSelection setId
+                 * @property {number|null} [version] TaskWorkspaceSelection version
+                 * @property {string|null} [contentHash] TaskWorkspaceSelection contentHash
+                 * @property {Array.<string>|null} [referenceRootIds] TaskWorkspaceSelection referenceRootIds
+                 * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                 */
+
+                /**
+                 * Properties of a TaskWorkspaceSelection.
+                 * @memberof evohime.desktop.v1
+                 * @interface ITaskWorkspaceSelection
+                 * @augments evohime.desktop.v1.TaskWorkspaceSelection.$Properties
+                 * @deprecated Use evohime.desktop.v1.TaskWorkspaceSelection.$Properties instead.
+                 */
+
+                /**
+                 * Shape of a TaskWorkspaceSelection.
+                 * @typedef {evohime.desktop.v1.TaskWorkspaceSelection.$Properties} evohime.desktop.v1.TaskWorkspaceSelection.$Shape
+                 */
+
+                /**
+                 * Constructs a new TaskWorkspaceSelection.
+                 * @memberof evohime.desktop.v1
+                 * @classdesc Represents a TaskWorkspaceSelection.
+                 * @constructor
+                 * @param {evohime.desktop.v1.TaskWorkspaceSelection.$Properties=} [properties] Properties to set
+                 * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                 */
+                const TaskWorkspaceSelection = function (properties) {
+                    this.referenceRootIds = [];
+                    if (properties)
+                        for (let keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                            if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                this[keys[i]] = properties[keys[i]];
+                };
+
+                /**
+                 * TaskWorkspaceSelection setId.
+                 * @member {string} setId
+                 * @memberof evohime.desktop.v1.TaskWorkspaceSelection
+                 * @instance
+                 */
+                TaskWorkspaceSelection.prototype.setId = "";
+
+                /**
+                 * TaskWorkspaceSelection version.
+                 * @member {number} version
+                 * @memberof evohime.desktop.v1.TaskWorkspaceSelection
+                 * @instance
+                 */
+                TaskWorkspaceSelection.prototype.version = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                /**
+                 * TaskWorkspaceSelection contentHash.
+                 * @member {string} contentHash
+                 * @memberof evohime.desktop.v1.TaskWorkspaceSelection
+                 * @instance
+                 */
+                TaskWorkspaceSelection.prototype.contentHash = "";
+
+                /**
+                 * TaskWorkspaceSelection referenceRootIds.
+                 * @member {Array.<string>} referenceRootIds
+                 * @memberof evohime.desktop.v1.TaskWorkspaceSelection
+                 * @instance
+                 */
+                TaskWorkspaceSelection.prototype.referenceRootIds = $util.emptyArray;
+
+                /**
+                 * Encodes the specified TaskWorkspaceSelection message. Does not implicitly {@link evohime.desktop.v1.TaskWorkspaceSelection.verify|verify} messages.
+                 * @function encode
+                 * @memberof evohime.desktop.v1.TaskWorkspaceSelection
+                 * @static
+                 * @param {evohime.desktop.v1.TaskWorkspaceSelection.$Properties} message TaskWorkspaceSelection message or plain object to encode
+                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                 * @returns {$protobuf.Writer} Writer
+                 */
+                TaskWorkspaceSelection.encode = function (message, writer, _depth) {
+                    if (!writer)
+                        writer = $Writer.create();
+                    if (_depth === $undefined)
+                        _depth = 0;
+                    if (_depth > $util.recursionLimit)
+                        throw $Error("max depth exceeded");
+                    if (message.setId != null && $Object.hasOwnProperty.call(message, "setId") && message.setId !== "")
+                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.setId);
+                    if (message.version != null && $Object.hasOwnProperty.call(message, "version") && (typeof message.version === "object" ? message.version.low || message.version.high : message.version !== 0))
+                        writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.version);
+                    if (message.contentHash != null && $Object.hasOwnProperty.call(message, "contentHash") && message.contentHash !== "")
+                        writer.uint32(/* id 3, wireType 2 =*/26).string(message.contentHash);
+                    if (message.referenceRootIds != null && message.referenceRootIds.length)
+                        for (let i = 0; i < message.referenceRootIds.length; ++i)
+                            writer.uint32(/* id 4, wireType 2 =*/34).string(message.referenceRootIds[i]);
+                    if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                        for (let i = 0; i < message.$unknowns.length; ++i)
+                            writer.raw(message.$unknowns[i]);
+                    return writer;
+                };
+
+                /**
+                 * Decodes a TaskWorkspaceSelection message from the specified reader or buffer.
+                 * @function decode
+                 * @memberof evohime.desktop.v1.TaskWorkspaceSelection
+                 * @static
+                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                 * @param {number} [length] Message length if known beforehand
+                 * @returns {evohime.desktop.v1.TaskWorkspaceSelection & evohime.desktop.v1.TaskWorkspaceSelection.$Shape} TaskWorkspaceSelection
+                 * @throws {Error} If the payload is not a reader or valid buffer
+                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                 */
+                TaskWorkspaceSelection.decode = function (reader, length, _end, _depth, _target) {
+                    if (!(reader instanceof $Reader))
+                        reader = $Reader.create(reader);
+                    if (_depth === $undefined)
+                        _depth = 0;
+                    if (_depth > $Reader.recursionLimit)
+                        throw $Error("max depth exceeded");
+                    let end, message, value;
+                    if (length === $undefined)
+                        end = reader.len;
+                    else {
+                        end = reader.pos + length;
+                        if (end > reader.len)
+                            throw $RangeError("index out of range");
+                        length = reader.len;
+                        reader.len = end;
+                    }
+                    message = _target || new $root.evohime.desktop.v1.TaskWorkspaceSelection();
+                    while (reader.pos < end) {
+                        let start = reader.pos;
+                        let tag = reader.tag();
+                        if (tag === _end) {
+                            _end = $undefined;
+                            break;
+                        }
+                        let wireType = tag & 7;
+                        switch (tag >>>= 3) {
+                        case 1: {
+                                if (wireType !== 2)
+                                    break;
+                                if ((value = reader.stringVerify()).length)
+                                    message.setId = value;
+                                else
+                                    delete message.setId;
+                                continue;
+                            }
+                        case 2: {
+                                if (wireType !== 0)
+                                    break;
+                                if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                    message.version = value;
+                                else
+                                    delete message.version;
+                                continue;
+                            }
+                        case 3: {
+                                if (wireType !== 2)
+                                    break;
+                                if ((value = reader.stringVerify()).length)
+                                    message.contentHash = value;
+                                else
+                                    delete message.contentHash;
+                                continue;
+                            }
+                        case 4: {
+                                if (wireType !== 2)
+                                    break;
+                                if (!(message.referenceRootIds && message.referenceRootIds.length))
+                                    message.referenceRootIds = [];
+                                message.referenceRootIds.push(reader.stringVerify());
+                                continue;
+                            }
+                        }
+                        reader.skipType(wireType, _depth, tag);
+                        if (!reader.discardUnknown) {
+                            $util.makeProp(message, "$unknowns", false);
+                            (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                        }
+                    }
+                    if (length !== $undefined) {
+                        if (reader.pos !== end)
+                            throw $RangeError("index out of range");
+                        reader.len = length;
+                    }
+                    if (_end !== $undefined)
+                        throw $Error("missing end group");
+                    return message;
+                };
+
+                /**
+                 * Gets the type url for TaskWorkspaceSelection
+                 * @function getTypeUrl
+                 * @memberof evohime.desktop.v1.TaskWorkspaceSelection
+                 * @static
+                 * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                 * @returns {string} The type url
+                 */
+                TaskWorkspaceSelection.getTypeUrl = function(prefix) {
+                    if (prefix === $undefined)
+                        prefix = "type.googleapis.com";
+                    return prefix + "/evohime.desktop.v1.TaskWorkspaceSelection";
+                };
+
+                return TaskWorkspaceSelection;
+            })();
+
             v1.StartTask = (function() {
 
                 /**
@@ -11291,6 +11502,7 @@ export const evohime = $root.evohime = (() => {
                  * @property {string|null} [reasoningEffort] StartTask reasoningEffort
                  * @property {string|null} [hiveProjectRoot] StartTask hiveProjectRoot
                  * @property {string|null} [hiveProjectId] StartTask hiveProjectId
+                 * @property {evohime.desktop.v1.TaskWorkspaceSelection.$Properties|null} [workspaceSelection] StartTask workspaceSelection
                  * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
                  */
 
@@ -11451,6 +11663,14 @@ export const evohime = $root.evohime = (() => {
                 StartTask.prototype.hiveProjectId = "";
 
                 /**
+                 * StartTask workspaceSelection.
+                 * @member {evohime.desktop.v1.TaskWorkspaceSelection.$Properties|null|undefined} workspaceSelection
+                 * @memberof evohime.desktop.v1.StartTask
+                 * @instance
+                 */
+                StartTask.prototype.workspaceSelection = null;
+
+                /**
                  * Encodes the specified StartTask message. Does not implicitly {@link evohime.desktop.v1.StartTask.verify|verify} messages.
                  * @function encode
                  * @memberof evohime.desktop.v1.StartTask
@@ -11498,6 +11718,8 @@ export const evohime = $root.evohime = (() => {
                         writer.uint32(/* id 15, wireType 2 =*/122).string(message.hiveProjectRoot);
                     if (message.hiveProjectId != null && $Object.hasOwnProperty.call(message, "hiveProjectId") && message.hiveProjectId !== "")
                         writer.uint32(/* id 16, wireType 2 =*/130).string(message.hiveProjectId);
+                    if (message.workspaceSelection != null && $Object.hasOwnProperty.call(message, "workspaceSelection"))
+                        $root.evohime.desktop.v1.TaskWorkspaceSelection.encode(message.workspaceSelection, writer.uint32(/* id 17, wireType 2 =*/138).fork(), _depth + 1).ldelim();
                     if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
                         for (let i = 0; i < message.$unknowns.length; ++i)
                             writer.raw(message.$unknowns[i]);
@@ -11684,6 +11906,12 @@ export const evohime = $root.evohime = (() => {
                                     message.hiveProjectId = value;
                                 else
                                     delete message.hiveProjectId;
+                                continue;
+                            }
+                        case 17: {
+                                if (wireType !== 2)
+                                    break;
+                                message.workspaceSelection = $root.evohime.desktop.v1.TaskWorkspaceSelection.decode(reader, reader.size(), $undefined, _depth + 1, message.workspaceSelection);
                                 continue;
                             }
                         }

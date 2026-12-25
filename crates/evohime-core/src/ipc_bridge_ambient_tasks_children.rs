@@ -229,6 +229,69 @@ impl IpcBridge {
                     .await?;
                     return Ok(());
                 }
+                // Only an authenticated ordinary workspace chat may request
+                // reference roots. The shell sends set identity/version/hash,
+                // never arbitrary paths or additional grants.
+                let pinned_workspace = if let Some(selection) = &start.workspace_selection {
+                    if !trusted_hive_shell
+                        || !has_conversation
+                        || hive_conversation
+                        || start.workspace_path.is_empty()
+                        || start.isolation_mode == "isolated_worktree"
+                        || !matches!(start.preferred_route_hint.as_str(), "cloud" | "local")
+                        || !start.hive_project_id.is_empty()
+                        || !start.hive_project_root.is_empty()
+                    {
+                        self.write_conversation_event_log_response(
+                            writer,
+                            conversation_event_log_error(
+                                "accept",
+                                &start.conversation_id,
+                                "forbidden",
+                            ),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                    let selection = crate::workspace_sets::TaskWorkspaceSelection {
+                        set_id: selection.set_id.clone(),
+                        version: selection.version,
+                        content_hash: selection.content_hash.clone(),
+                        reference_root_ids: selection.reference_root_ids.clone(),
+                    };
+                    let database = self.journal.database().lock().await;
+                    let result = (|| {
+                        let json = evohime_local_storage::workspace_sets_store::get(
+                            database.connection(),
+                            &selection.set_id,
+                        )
+                        .ok()??;
+                        let set: crate::workspace_sets::WorkspaceSet =
+                            serde_json::from_slice(&json).ok()?;
+                        let identity = crate::workspace_sets::TrustedChatTask {
+                            task_id: &start.task_id,
+                            conversation_id: &start.conversation_id,
+                            workspace_root: std::path::Path::new(&start.workspace_path),
+                        };
+                        crate::workspace_sets::pin_chat_workspace(&set, selection, &identity).ok()
+                    })();
+                    drop(database);
+                    let Some(receipt) = result else {
+                        self.write_conversation_event_log_response(
+                            writer,
+                            conversation_event_log_error(
+                                "accept",
+                                &start.conversation_id,
+                                "invalid_workspace_binding",
+                            ),
+                        )
+                        .await?;
+                        return Ok(());
+                    };
+                    Some(receipt)
+                } else {
+                    None
+                };
                 let mut should_dispatch = true;
                 let mut conversation_context = None;
                 if has_conversation {
@@ -307,7 +370,50 @@ impl IpcBridge {
                     }
                 }
                 if should_dispatch {
-                    let session_binding = build_session_binding_from_start_task(&start);
+                    let mut session_binding = build_session_binding_from_start_task(&start);
+                    if let Some(receipt) = pinned_workspace {
+                        // Persist the immutable receipt only for the accepted
+                        // task claim; no model-supplied task id enters here.
+                        let bytes = serde_json::to_vec(&receipt)
+                            .map_err(|error| FrameError::Io(error.to_string()))?;
+                        let database = self.journal.database().lock().await;
+                        let pinned = evohime_local_storage::workspace_sets_store::bind_run(
+                            database.connection(),
+                            &start.task_id,
+                            receipt.set_id(),
+                            start
+                                .workspace_selection
+                                .as_ref()
+                                .map_or(0, |value| value.version),
+                            &bytes,
+                            crate::task_memory::now_millis() as i64,
+                        )
+                        .is_ok();
+                        drop(database);
+                        if !pinned {
+                            self.journal
+                                .finish_conversation_dispatch(
+                                    &start.conversation_id,
+                                    &start.client_message_id,
+                                    false,
+                                )
+                                .await
+                                .map_err(|error| FrameError::Io(error.to_string()))?;
+                            self.write_conversation_event_log_response(
+                                writer,
+                                conversation_event_log_error(
+                                    "accept",
+                                    &start.conversation_id,
+                                    "invalid_workspace_binding",
+                                ),
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                        session_binding
+                            .get_or_insert_with(Default::default)
+                            .pinned_workspace = Some(receipt);
+                    }
                     let preferred_route_hint = if trusted_hive_shell && hive_conversation {
                         if start.preferred_route_hint.trim() == "hive_fallback" {
                             Some("hive_fallback".into())
@@ -977,6 +1083,7 @@ fn build_session_binding_from_start_task(
         permission_mode,
         isolation_mode,
         reasoning_effort,
+        pinned_workspace: None,
     })
 }
 

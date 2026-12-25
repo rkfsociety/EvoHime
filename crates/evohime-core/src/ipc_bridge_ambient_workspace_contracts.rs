@@ -562,9 +562,29 @@ impl IpcBridge {
                 } else {
                     request.operation.clone()
                 };
-                let result = self.dispatch_workspace_sets(operation, request).await?;
-                self.write_response(writer, "workspace_sets.result", result)
-                    .await?;
+                if operation == "configure_project" {
+                    // This operation is sent by Shell's native folder picker,
+                    // never by a generic renderer or agent command.
+                    let result = if handoff_ipc_principal(authenticated_client).is_some() {
+                        self.dispatch_workspace_sets(operation, request)
+                            .await
+                            .ok()
+                            .and_then(|bytes| {
+                                serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+                            })
+                    } else {
+                        None
+                    };
+                    let payload = serde_json::to_vec(&serde_json::json!({
+                        "request_id": request_id, "ok":result.is_some(), "projection":result
+                    }))?;
+                    self.write_response(writer, "workspace_sets.project_configured", payload)
+                        .await?;
+                } else {
+                    let result = self.dispatch_workspace_sets(operation, request).await?;
+                    self.write_response(writer, "workspace_sets.result", result)
+                        .await?;
+                }
             }
             Some(generated::command_envelope::Command::KnowledgeSourceRegistry(request)) => {
                 let operation = if request.operation.is_empty() {

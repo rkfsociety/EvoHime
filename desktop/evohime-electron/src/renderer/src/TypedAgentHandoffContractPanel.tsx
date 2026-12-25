@@ -3,8 +3,31 @@ import { useEffect, useRef, useState } from 'react'
 import { useShellApi } from './shell-api'
 import type { ConnectionState } from '@shared/api'
 
-type Operation = 'propose' | 'transition' | 'get'
-type Projection = { readonly handoff_id?: string; readonly version?: number }
+type Operation = 'propose' | 'transition' | 'get' | 'prepare_project' | 'confirm_project'
+type ProjectTarget = {
+  readonly project: { readonly project_id: string; readonly project_title: string; readonly canonical_workspace: string }
+  readonly source: { readonly task_id: string }
+  readonly permission_mode: string
+  readonly objective: string
+  readonly proposal_digest: string
+}
+type Projection = {
+  readonly handoff_id?: string
+  readonly version?: number
+  readonly state?: string
+  readonly status?: string
+  readonly target?: ProjectTarget | null
+  readonly record?: { readonly project_target?: ProjectTarget | null }
+}
+
+function preparedTarget(payload: Projection): ProjectTarget | null {
+  const target = payload.target ?? payload.record?.project_target
+  if (target?.permission_mode !== 'read_only' || typeof target.objective !== 'string' || typeof target.proposal_digest !== 'string'
+      || !/^[a-f0-9]{64}$/.test(target.proposal_digest)
+      || typeof target.project?.project_id !== 'string' || typeof target.project.project_title !== 'string'
+      || typeof target.project.canonical_workspace !== 'string' || typeof target.source?.task_id !== 'string') return null
+  return target
+}
 
 export function TypedAgentHandoffContractPanel({ connection, events }: { readonly connection: ConnectionState; readonly events: readonly { readonly eventType: string; readonly payload: string }[] }): React.JSX.Element {
   const api = useShellApi()
@@ -14,42 +37,78 @@ export function TypedAgentHandoffContractPanel({ connection, events }: { readonl
   const [result, setResult] = useState<unknown>(null)
   const [observed, setObserved] = useState<{ id: string; version: number } | null>(null)
   const [message, setMessage] = useState('')
+  const [projectId, setProjectId] = useState('')
+  const [sourceTaskId, setSourceTaskId] = useState('')
+  const [prepared, setPrepared] = useState<{ id: string; version: number; target: ProjectTarget } | null>(null)
+  const [consentKey, setConsentKey] = useState('')
   const lastOperation = useRef<{ signature: string; key: string } | null>(null)
 
   useEffect(() => {
     const id = handoffId.trim()
+    let latest: Projection | null = null
+    let preview: { id: string; version: number; target: ProjectTarget } | null = null
     for (const event of events) {
       if (event.eventType !== 'typed_agent_handoff_contract.result') continue
       try {
         const payload = JSON.parse(event.payload) as Projection | null
         if (!payload || payload.handoff_id !== id) continue
-        setResult(payload)
-        if (typeof payload.version === 'number' && Number.isSafeInteger(payload.version) && payload.version > 0) {
-          const version = payload.version
-          setObserved(current => current?.id === id && current.version > version ? current : { id, version })
+        if (typeof payload.version !== 'number' || !Number.isSafeInteger(payload.version) || payload.version <= 0) continue
+        if (!latest || payload.version > (latest.version ?? 0)) latest = payload
+        const target = preparedTarget(payload)
+        if (target && (payload.state ?? payload.status) === 'proposed'
+            && (!preview || payload.version > preview.version)) {
+          preview = { id, version: payload.version, target }
         }
-        setMessage('')
-        break
       } catch {
         setMessage('Core вернул некорректную handoff projection.')
       }
+    }
+    if (latest?.version) {
+      const version = latest.version
+      setResult(latest)
+      setObserved(current => current?.id === id && current.version > version ? current : { id, version })
+      if (preview?.version === version) {
+        setPrepared(preview)
+      } else {
+        setPrepared(current => current?.id === id && current.version === version ? current : null)
+      }
+      setMessage('')
     }
   }, [events, handoffId])
 
   const send = async (operation: Operation): Promise<void> => {
     const id = handoffId.trim()
-    if (!api || connection !== 'connected' || !id || (operation !== 'get' && (!reason.trim() || !packetJson.trim()))) {
+    const genericChange = operation === 'propose' || operation === 'transition'
+    if (!api || connection !== 'connected' || !id || (genericChange && (!reason.trim() || !packetJson.trim()))) {
       setMessage('Нужны подключение, handoff ID и для изменения reason и bounded JSON.')
       return
     }
     const version = observed?.id === id ? observed.version : null
-    if (operation === 'transition' && version === null) {
+    const revisionRequired = operation === 'transition' || operation === 'prepare_project' || operation === 'confirm_project'
+    if (revisionRequired && version === null) {
       setMessage('Сначала получите текущую версию через get.')
       return
     }
-    const expectedVersion = operation === 'transition' ? (version ?? 0) : 0
-    const packet = operation === 'get' ? '' : packetJson.trim()
-    const detail = operation === 'get' ? '' : reason.trim()
+    const expectedVersion = revisionRequired ? (version ?? 0) : 0
+    let packet = operation === 'get' ? '' : packetJson.trim()
+    let detail = operation === 'get' ? '' : reason.trim()
+    if (operation === 'prepare_project') {
+      if (!projectId.trim() || !sourceTaskId.trim()) {
+        setMessage('Укажите зарегистрированный project ID и task ID личного чата.')
+        return
+      }
+      packet = JSON.stringify({ project_id: projectId.trim(), source_task_id: sourceTaskId.trim() })
+      detail = 'prepare read-only project identity'
+    }
+    if (operation === 'confirm_project') {
+      if (!prepared || prepared.id !== id || prepared.version !== version
+          || consentKey !== JSON.stringify([prepared.version, prepared.target.proposal_digest])) {
+        setMessage('Сначала проверьте точную подготовленную цель и явно подтвердите её.')
+        return
+      }
+      packet = JSON.stringify({ proposal_digest: prepared.target.proposal_digest })
+      detail = 'confirm read-only metadata proposal'
+    }
     const signature = JSON.stringify([operation, id, packet, detail, expectedVersion])
     const previous = lastOperation.current
     const receipt = previous?.signature === signature ? previous : { signature, key: crypto.randomUUID() }
@@ -76,12 +135,32 @@ export function TypedAgentHandoffContractPanel({ connection, events }: { readonl
       setHandoffId(event.target.value)
       setObserved(null)
       setResult(null)
+      setPrepared(null)
+      setConsentKey('')
       lastOperation.current = null
     }} maxLength={512} /></label>
     <label>Reason <input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={512} /></label>
     <label>Packet JSON / next state JSON <textarea value={packetJson} onChange={(event) => setPacketJson(event.target.value)} maxLength={256 * 1024} /></label>
     <p>{translate("Observed revision")}: {observed?.id === handoffId.trim() ? observed.version : '—'}</p>
     <div>{(['propose', 'transition', 'get'] as const).map((operation) => <button key={operation} type="button" onClick={() => void send(operation)}>{translate(operation)}</button>)}</div>
+    <fieldset>
+      <legend>{translate("Registered project metadata consent")}</legend>
+      <p>{translate("Read-only proposal only; does not launch a task or grant execution permissions.")}</p>
+      <label>Project ID <input value={projectId} onChange={(event) => setProjectId(event.target.value)} maxLength={128} /></label>
+      <label>Personal task ID <input value={sourceTaskId} onChange={(event) => setSourceTaskId(event.target.value)} maxLength={128} /></label>
+      <button type="button" onClick={() => void send('prepare_project')}>{translate("Prepare project target")}</button>
+      {prepared && observed?.version === prepared.version && prepared.id === handoffId.trim() ? <div>
+        <p>{prepared.target.project.project_title} ({prepared.target.project.project_id})</p>
+        <p>{prepared.target.project.canonical_workspace}</p>
+        <p>{translate("Objective")}: {prepared.target.objective}</p>
+        <p>{translate("Source task")}: {prepared.target.source.task_id}; {translate("Read only")}</p>
+        <label><input type="checkbox" checked={consentKey === JSON.stringify([prepared.version, prepared.target.proposal_digest])}
+          onChange={event => setConsentKey(event.target.checked ? JSON.stringify([prepared.version, prepared.target.proposal_digest]) : '')} />
+          {translate("I confirm this exact read-only project proposal.")}</label>
+        <button type="button" disabled={consentKey !== JSON.stringify([prepared.version, prepared.target.proposal_digest])}
+          onClick={() => void send('confirm_project')}>{translate("Confirm project proposal")}</button>
+      </div> : null}
+    </fieldset>
     {result ? <pre>{translate(JSON.stringify(result, null, 2))}</pre> : null}
     {message ? <p role="status">{translate(message)}</p> : null}
   </section>

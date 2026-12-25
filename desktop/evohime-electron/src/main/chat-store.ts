@@ -44,6 +44,23 @@ interface StoredDocument {
   readonly chats: readonly ChatRecord[]
 }
 
+/**
+ * Local projection of a child already accepted by the trusted Core dispatcher.
+ * All identifiers and the exact prompt come from that dispatcher; this is not
+ * an IPC/model input or proof of a permission grant.
+ */
+export interface DelegatedChatSeed {
+  readonly chatId: string
+  readonly workspacePath: string
+  readonly taskId: string
+  readonly clientMessageId: string
+  readonly prompt: string
+}
+
+function validDelegatedId(value: string): boolean {
+  return typeof value === 'string' && /^[A-Za-z0-9._:/-]{1,128}$/.test(value)
+}
+
 const EMPTY: StoredDocument = { chats: [] }
 const DEFAULT_WORKBENCH: WorkbenchPresentation = { activeTab: 'tasks', splitRatio: 0.5, collapsed: false }
 
@@ -132,6 +149,71 @@ export class ChatStore {
       await this.write({ chats: [chat, ...current.filter((item) => !dropped.has(item.id))] })
     })
     return chat
+  }
+
+  /**
+   * Materializes the independent work conversation and its first message in one
+   * atomic store mutation. Intended only for a trusted Core dispatch receipt;
+   * deliberately not exposed through shell-bridge or any model tool.
+   *
+   * Exact replay returns the current chat (including later messages/settings)
+   * without changing it. A conflicting identity or a full retention bucket
+   * fails closed, leaving existing conversations and their data untouched.
+   * Core remains authoritative for task execution and durable dispatch.
+   */
+  async materializeDelegatedChat(seed: DelegatedChatSeed): Promise<ChatRecord | null> {
+    const { chatId, taskId, clientMessageId, prompt } = seed
+    const workspacePath = normalizeWorkspacePath(seed.workspacePath)
+    if (!workspacePath || !validDelegatedId(chatId) || !validDelegatedId(taskId)
+      || !validDelegatedId(clientMessageId) || chatId === PERSONAL_CHAT_ID || chatId === HIVE_SYSTEM_CHAT_ID
+      || typeof prompt !== 'string' || prompt.trim().length === 0 || prompt.length > MAX_PROMPT_CHARS
+      || prompt.includes('\0')) return null
+
+    return this.mutate(async () => {
+      const current = (await this.read()).chats
+      const matches = current.filter(chat => chat.id === chatId)
+      if (matches.length > 1) return null
+      // Never rebind a Core task or client message to a different local chat.
+      const collision = current.some(chat => chat.id !== chatId && (
+        chat.taskIds.includes(taskId)
+        || chat.messages.some(message => message.taskId === taskId || message.clientMessageId === clientMessageId)
+      ))
+      if (collision) return null
+
+      const existing = matches[0]
+      if (existing) {
+        const messages = existing.messages.filter(message => message.taskId === taskId || message.clientMessageId === clientMessageId)
+        // The existing seed must still be verifiable. If retention removed the
+        // seed, or an identifier was reused, do not append another copy.
+        if (existing.workspacePath !== workspacePath || !existing.taskIds.includes(taskId) || messages.length !== 1) return null
+        const first = messages[0]
+        if (!first || existing.messages[0] !== first || existing.taskIds[0] !== taskId
+          || first.taskId !== taskId || first.clientMessageId !== clientMessageId || first.prompt !== prompt) return null
+        return existing
+      }
+
+      // Unlike ordinary UI chat creation, recovery of a dispatched child
+      // must not silently evict an unrelated conversation to make space.
+      const siblings = current.filter(chat => chat.id !== PERSONAL_CHAT_ID && samePath(chat.workspacePath, workspacePath))
+      if (siblings.length >= MAX_CHATS_PER_WORKSPACE) return null
+
+      const atMs = this.now()
+      const chat: ChatRecord = {
+        id: chatId,
+        workspacePath,
+        title: titleFromPrompt(prompt),
+        createdMs: atMs,
+        updatedMs: atMs,
+        taskIds: [taskId],
+        messages: [{ taskId, clientMessageId, prompt, atMs }],
+        workbenchPresentation: DEFAULT_WORKBENCH,
+        // UI preference only. Core's independently confirmed dispatch binding
+        // must enforce read-only even when other chats have full access.
+        session: { permissionMode: 'read_only' }
+      }
+      await this.write({ chats: [chat, ...current] })
+      return chat
+    })
   }
 
   async open(chatId: string): Promise<ChatRecord | null> {

@@ -1326,6 +1326,177 @@ async fn hive_conversation_accepts_the_authenticated_shell_role() {
 }
 
 #[tokio::test]
+async fn ordinary_chat_reference_binding_requires_shell_and_pins_exact_set() {
+    use crate::workspace_sets as sets;
+    let directory = tempfile::tempdir().expect("tempdir");
+    let primary = directory.path().join("primary");
+    let reference = directory.path().join("reference");
+    std::fs::create_dir(&primary).expect("primary");
+    std::fs::create_dir(&reference).expect("reference");
+    let root = |id: &str, path: &std::path::Path, kind| sets::WorkspaceRootBinding {
+        root_id: id.into(),
+        alias: id.into(),
+        canonical_path: path.to_string_lossy().into_owned(),
+        kind,
+        vcs: None,
+        grants: vec![sets::RootGrant {
+            capability: "read".into(),
+            mode: sets::GrantMode::ReadOnly,
+        }],
+        execution_policy_ref: None,
+        sensitivity_policy_ref: None,
+        enabled: true,
+    };
+    let set = sets::canonicalize_and_hash(
+        sets::WorkspaceSet {
+            schema_version: sets::SCHEMA_VERSION,
+            id: "project-reference-set".into(),
+            version: 1,
+            name: "Project".into(),
+            default_root_id: Some("primary".into()),
+            roots: vec![
+                root("primary", &primary, sets::RootKind::PlainFolder),
+                root(
+                    "reference",
+                    &reference,
+                    sets::RootKind::ReadOnlyReferenceRoot,
+                ),
+            ],
+            shared_instruction_policy: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            content_hash: String::new(),
+        },
+        &sets::default_policy(),
+    )
+    .expect("validated set");
+    let journal = EventJournal::open(directory.path().join("journal.db")).expect("journal");
+    {
+        let database = journal.database().lock().await;
+        assert!(evohime_local_storage::workspace_sets_store::create(
+            database.connection(),
+            &set.id,
+            &serde_json::to_vec(&set).unwrap(),
+            &set.content_hash,
+            1
+        )
+        .unwrap());
+    }
+    let (coordinator, _events) = TaskCoordinator::new_with_journal(16, None, journal.clone());
+    let bridge = IpcBridge::with_coordinator(journal.clone(), coordinator);
+    let command =
+        |request_id: &str, task_id: &str, workspace: &std::path::Path| generated::CommandEnvelope {
+            protocol: Some(protocol()),
+            request_id: request_id.into(),
+            client_id: "electron-shell".into(),
+            core_instance_id: String::new(),
+            session_epoch: 0,
+            command: Some(generated::command_envelope::Command::StartTask(
+                generated::StartTask {
+                    task_id: task_id.into(),
+                    prompt: "Read a reference".into(),
+                    workspace_path: workspace.to_string_lossy().into_owned(),
+                    preferred_route_hint: "cloud".into(),
+                    execution_kind: "dialogue".into(),
+                    conversation_id: "reference-chat".into(),
+                    client_message_id: task_id.into(),
+                    workspace_selection: Some(generated::TaskWorkspaceSelection {
+                        set_id: set.id.clone(),
+                        version: set.version,
+                        content_hash: set.content_hash.clone(),
+                        reference_root_ids: vec!["reference".into()],
+                    }),
+                    ..Default::default()
+                },
+            )),
+        };
+    let (mut client, server) = duplex(64 * 1024);
+    let (mut reader, mut writer) = tokio::io::split(server);
+    transport::write_frame(
+        &mut client,
+        &command("unauth", "unauth-task", &primary).encode_to_vec(),
+    )
+    .await
+    .unwrap();
+    bridge.process_once(&mut reader, &mut writer).await.unwrap();
+    let frame = transport::read_frame(&mut client).await.unwrap();
+    let envelope = generated::EventEnvelope::decode(frame.as_slice()).unwrap();
+    let Some(generated::event_envelope::Event::ConversationEventLog(rejection)) = envelope.event
+    else {
+        panic!("typed rejection missing");
+    };
+    assert_eq!(rejection.error_code, "forbidden");
+
+    let shell = AuthenticatedIpcClient {
+        client_id: "electron-shell".into(),
+        client_role: "shell".into(),
+        client_capabilities: Vec::new(),
+    };
+    transport::write_frame(
+        &mut client,
+        &command("wrong", "wrong-task", &reference).encode_to_vec(),
+    )
+    .await
+    .unwrap();
+    bridge
+        .process_once_as(Some(&shell), None, &mut reader, &mut writer)
+        .await
+        .unwrap();
+    let frame = transport::read_frame(&mut client).await.unwrap();
+    let envelope = generated::EventEnvelope::decode(frame.as_slice()).unwrap();
+    let Some(generated::event_envelope::Event::ConversationEventLog(rejection)) = envelope.event
+    else {
+        panic!("typed rejection missing");
+    };
+    assert_eq!(rejection.error_code, "invalid_workspace_binding");
+
+    transport::write_frame(
+        &mut client,
+        &command("valid", "valid-task", &primary).encode_to_vec(),
+    )
+    .await
+    .unwrap();
+    bridge
+        .process_once_as(Some(&shell), None, &mut reader, &mut writer)
+        .await
+        .unwrap();
+    let database = journal.database().lock().await;
+    assert!(
+        evohime_local_storage::workspace_sets_store::get_run_binding(
+            database.connection(),
+            "unauth-task"
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        evohime_local_storage::workspace_sets_store::get_run_binding(
+            database.connection(),
+            "wrong-task"
+        )
+        .unwrap()
+        .is_none()
+    );
+    let raw = evohime_local_storage::workspace_sets_store::get_run_binding(
+        database.connection(),
+        "valid-task",
+    )
+    .unwrap()
+    .expect("receipt");
+    let receipt: sets::PinnedChatWorkspace = serde_json::from_slice(&raw).expect("typed receipt");
+    receipt
+        .validate(
+            &set,
+            &sets::TrustedChatTask {
+                task_id: "valid-task",
+                conversation_id: "reference-chat",
+                workspace_root: &primary,
+            },
+        )
+        .expect("actual task receipt");
+}
+
+#[tokio::test]
 async fn hive_system_chat_accepts_tasks_across_different_workspaces() {
     let path = std::env::temp_dir().join(format!(
         "evohime-ipc-hive-multi-ws-{}.db",

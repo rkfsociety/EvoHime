@@ -2,6 +2,34 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-multi-root-read-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Справочные папки проектов в Windows",
+        "en": "Reference folders for Windows projects"
+      },
+      "summary": {
+        "ru": "Core 931 / Shell 236 / UI 518: отдельные папки, сохранённые в настройках проекта, явное чтение по root_id в рамках проверенной привязки. Только чтение; запись, команды, Git и полный поиск не расширены. CI и живая приёмка ожидаются.",
+        "en": "Core 931 / Shell 236 / UI 518 source: project reference folders and explicit root_id reads under a verified binding. Read-only; write, commands, Git and full search are not expanded. CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
+    },
+    {
+      "id": "windows-personal-project-consent-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Подтверждение передачи в проект",
+        "en": "Project handoff consent"
+      },
+      "summary": {
+        "ru": "Core 931 / Shell 236 / UI 518: отдельное согласие с точным предложением и зарегистрированной целью. Локальный receipt не запускает задачу и не открывает внешнее API; CI и живая приёмка ожидаются.",
+        "en": "Core 931 / Shell 236 / UI 518 source: explicit consent bound to an exact proposal and registered project. Local receipt does not launch a task or expose an external API; CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "windows-eva-avatar-settings-cleanup-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +38,8 @@
         "en": "Portrait and settings cleanup"
       },
       "summary": {
-        "ru": "UI 517: при наведении и клике портрет Евы остаётся прозрачным, клавиатурный фокус обозначен компактной статусной точкой. Единый вход в настройки через профиль, в том числе в свёрнутой панели. CI и визуальная приёмка ожидаются.",
-        "en": "UI 517 source: Eva portrait remains transparent on hover and mouse click; keyboard focus indicated by a compact status dot. One direct settings entry via profile, including collapsed sidebar. CI and visual acceptance pending."
+        "ru": "UI 517: при наведении и клике портрет Евы остаётся прозрачным, клавиатурный фокус обозначен компактной статусной точкой. Единый вход в настройки через профиль, в том числе в свёрнутой панели. CI и совместимость 1244 подтверждены; визуальная приёмка ожидается.",
+        "en": "UI 517 source: Eva portrait remains transparent on hover and mouse click; keyboard focus indicated by a compact status dot. One direct settings entry via profile, including collapsed sidebar. CI and compatibility 1244 verified; live visual acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
     },

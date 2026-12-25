@@ -437,7 +437,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     let database = journal.database().lock().await;
                     use crate::workspace_sets as sets;
                     use evohime_local_storage::workspace_sets_store as store;
-                    if !idempotency_key.is_empty() && operation != "bind" && operation != "search" {
+                    if !idempotency_key.is_empty() && operation != "bind" && operation != "search" && operation != "configure_project" {
                         if let Some(cached) = store::get_idempotency(database.connection(), &idempotency_key)
                             .map_err(|_| "storage_failed".to_string())? {
                             return Ok(cached);
@@ -445,6 +445,65 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     }
                     let policy = sets::default_policy();
                     match operation.as_str() {
+                        "configure_project" => {
+                            let request: sets::ProjectFolderConfig = serde_json::from_slice(&payload)
+                                .map_err(|_| "invalid_project_folder_config".to_string())?;
+                            if idempotency_key.is_empty() || idempotency_key.len() > sets::MAX_ID_BYTES {
+                                return Err("invalid_project_folder_request".into());
+                            }
+                            let cache_key = format!("project-config:{set_id}:{idempotency_key}:{}:{expected_version}", crate::sha256_hex(&payload));
+                            let existing = store::get(database.connection(), &set_id)
+                                .map_err(|_| "storage_failed".to_string())?;
+                            // Ack loss may replay the exact owner request, but
+                            // never return a receipt for a set changed since it.
+                            if let Some(cached) = store::get_idempotency(database.connection(), &cache_key)
+                                .map_err(|_| "storage_failed".to_string())? {
+                                let receipt: serde_json::Value = serde_json::from_slice(&cached).map_err(|_| "corrupt_workspace_receipt".to_string())?;
+                                let current: sets::WorkspaceSet = serde_json::from_slice(existing.as_deref().ok_or_else(|| "workspace_set_not_found".to_string())?)
+                                    .map_err(|_| "corrupt_workspace_set".to_string())?;
+                                if receipt["content_hash"].as_str() == Some(current.content_hash.as_str())
+                                    && receipt["version"].as_u64() == Some(current.version)
+                                    && sets::content_hash(&current).ok().as_deref() == Some(current.content_hash.as_str()) {
+                                    return Ok(cached);
+                                }
+                                return Err("workspace_set_stale_version".into());
+                            }
+                            let current: Option<sets::WorkspaceSet> = existing.as_deref().map(serde_json::from_slice).transpose()
+                                .map_err(|_| "corrupt_workspace_set".to_string())?;
+                            let config_id = set_id.clone();
+                            let now = crate::task_memory::now_millis() as i64;
+                            drop(database);
+                            let set = tokio::task::spawn_blocking(move || {
+                                sets::configure_project_set(&config_id, expected_version, request, current.as_ref(), now)
+                            }).await.map_err(|_| "workspace_set_configure_failed".to_string())?
+                                .map_err(|error| error.to_string())?;
+                            let json = serde_json::to_vec(&set).map_err(|_| "serialization_failed".to_string())?;
+                            let database = journal.database().lock().await;
+                            let transaction = database.connection().unchecked_transaction()
+                                .map_err(|_| "storage_failed".to_string())?;
+                            let latest = store::get(&transaction, &set_id)
+                                .map_err(|_| "storage_failed".to_string())?;
+                            if latest != existing {
+                                return Err("workspace_set_stale_version".into());
+                            }
+                            let saved = if expected_version == 0 {
+                                store::create(&transaction, &set_id, &json, &set.content_hash, now)
+                            } else {
+                                store::update(&transaction, &set_id, expected_version, set.version, &json, &set.content_hash, now)
+                            }.map_err(|_| "storage_failed".to_string())?;
+                            if !saved {
+                                return Err("workspace_set_stale_version".into());
+                            }
+                            let receipt = serde_json::to_vec(&serde_json::json!({
+                                "set_id":set.id, "version":set.version, "content_hash":set.content_hash,
+                                "reference_root_ids":set.roots.iter().filter(|root| root.kind == sets::RootKind::ReadOnlyReferenceRoot)
+                                    .map(|root| root.root_id.as_str()).collect::<Vec<_>>(),
+                            })).map_err(|_| "serialization_failed".to_string())?;
+                            store::put_idempotency(&transaction, &cache_key, &receipt)
+                                .map_err(|_| "storage_failed".to_string())?;
+                            transaction.commit().map_err(|_| "storage_failed".to_string())?;
+                            Ok(receipt)
+                        }
                         "search" => {
                             let json = store::get(database.connection(), &set_id)
                                 .map_err(|_| "storage_failed".to_string())?
@@ -556,7 +615,11 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     }
                 }
                 .await;
-            if !idempotency_key.is_empty() && operation != "bind" && operation != "search" {
+            if !idempotency_key.is_empty()
+                && operation != "bind"
+                && operation != "search"
+                && operation != "configure_project"
+            {
                 if let Ok(bytes) = &result {
                     if let Some(journal) = state.lock().await.journal.clone() {
                         let database = journal.database().lock().await;
@@ -570,7 +633,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             }
             // Search result paths and hashes are returned to the calling client,
             // not copied into the shared activity event.
-            let projection_json = if operation == "search" {
+            let projection_json = if operation == "search" || operation == "configure_project" {
                 "{}".to_owned()
             } else {
                 result

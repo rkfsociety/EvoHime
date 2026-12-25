@@ -12,6 +12,9 @@ pub const MAX_TEXT: usize = 512;
 pub const MAX_REFS: usize = 32;
 /// Maximum context volume requested by one handoff, in bytes.
 pub const MAX_CONTEXT_BYTES: u32 = 256 * 1024;
+/// Reserved standalone personal conversation, mirrored by the Shell's
+/// personal-chat.ts. It is an identity check, never an access grant.
+pub(crate) const PERSONAL_CONVERSATION_ID: &str = "a7740a0c-5810-4b13-8050-6f63726d17ec";
 
 /// Bounded selection of context categories to include in a handoff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +131,72 @@ pub struct HandoffRecord {
     /// cannot be used as authenticated ownership or execution grants.
     #[serde(default)]
     pub operation_receipts: BTreeMap<String, HandoffOperationReceipt>,
+    /// Prepared registered project identity. No model-supplied path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_target: Option<ProjectHandoffTarget>,
+    /// Explicit local metadata consent for this exact target and revision.
+    /// This is not an executable permission token or a dispatched child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_consent: Option<ProjectHandoffConsent>,
+}
+
+/// A local controller may only propose a registered project ID and a task
+/// already bound to the reserved personal conversation in the Core journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrepareProjectHandoff {
+    pub project_id: String,
+    pub source_task_id: String,
+}
+
+/// Core-resolved registered identity, stored only in authenticated metadata
+/// responses. The canonical workspace is never a model input or shared event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectHandoffIdentity {
+    pub project_id: String,
+    pub project_title: String,
+    pub project_version: i64,
+    pub canonical_workspace: String,
+    pub identity_digest: String,
+}
+
+/// Source task provenance resolved from the durable conversation binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalTaskSource {
+    pub conversation_id: String,
+    pub task_id: String,
+    pub client_message_id: String,
+    pub workspace_id: String,
+}
+
+/// An immutable prepare result, bound to the selected registered project,
+/// source task, handoff packet and the fixed read-only scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectHandoffTarget {
+    pub project: ProjectHandoffIdentity,
+    pub source: PersonalTaskSource,
+    pub permission_mode: String,
+    pub objective: String,
+    pub proposal_digest: String,
+}
+
+/// Local confirmation of a proposal only. The future dispatcher must verify
+/// a real permission grant, current identity and durable child dispatch claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectHandoffConsent {
+    pub proposal_digest: String,
+    pub confirmed_revision: u64,
+    pub confirmed_at_ms: i64,
+    pub controller_scope: String,
+    pub verified_actor: String,
+    pub request_id: String,
+}
+
+/// The UI must explicitly confirm the exact digest and current revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConfirmProjectHandoff {
+    pub proposal_digest: String,
 }
 
 /// A successful metadata operation, bound to its exact digest and revision.
@@ -242,6 +311,8 @@ pub fn propose(
             (String::from("target_run"), packet.workflow_run_id),
         ]),
         operation_receipts: BTreeMap::new(),
+        project_target: None,
+        project_consent: None,
     })
 }
 
@@ -259,6 +330,14 @@ pub fn transition(
     }
     if expire_if_due(record, now_ms) || record.state == HandoffState::Expired {
         return Err(HandoffError::Expired);
+    }
+    // A personal project proposal is not an ordinary role-to-role ACK.
+    // Only the explicit consent operation may accept it, and Active must
+    // remain unavailable until the real child dispatcher owns that transition.
+    if record.project_target.is_some()
+        && matches!(next, HandoffState::Accepted | HandoffState::Active)
+    {
+        return Err(HandoffError::InvalidTransition);
     }
     let allowed = matches!(
         (record.state, next),
@@ -358,17 +437,33 @@ fn operation_replayed(
     }
 }
 
+/// The authenticated local controller and exact metadata operation parameters.
+/// The stable principal is separate from the transient verified actor; request
+/// ID is provenance only and the idempotency digest remains stable on restart.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HandoffOperationContext<'a> {
+    pub principal: &'a str,
+    pub verified_actor: &'a str,
+    pub request_id: &'a str,
+    pub expected_version: u64,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
 /// Creates an authenticated proposal without launching work. The request ID
 /// is correlation metadata; the principal comes from the connection handshake.
 pub(crate) fn propose_authenticated(
     packet: HandoffPacket,
-    request_id: &str,
-    principal: &str,
-    verified_actor: &str,
-    key: &str,
-    expected_version: u64,
-    now_ms: i64,
+    context: &HandoffOperationContext<'_>,
 ) -> Result<HandoffRecord, HandoffError> {
+    let HandoffOperationContext {
+        principal,
+        verified_actor,
+        request_id,
+        expected_version,
+        key,
+        now_ms,
+    } = *context;
     if !bounded(principal)
         || !bounded(verified_actor)
         || !bounded(key)
@@ -407,10 +502,14 @@ pub(crate) fn propose_authenticated(
 pub(crate) fn check_proposal_replay(
     record: &HandoffRecord,
     packet: &HandoffPacket,
-    principal: &str,
-    key: &str,
-    expected_version: u64,
+    context: &HandoffOperationContext<'_>,
 ) -> Result<(), HandoffError> {
+    let HandoffOperationContext {
+        principal,
+        key,
+        expected_version,
+        ..
+    } = *context;
     require_principal(record, principal)?;
     let digest = operation_digest(&("propose", packet, principal, expected_version))?;
     if &record.packet == packet && operation_replayed(record, key, &digest)? {
@@ -425,13 +524,17 @@ pub(crate) fn check_proposal_replay(
 pub(crate) fn transition_authenticated(
     record: &mut HandoffRecord,
     next: HandoffState,
-    authenticated_actor: (&str, &str),
     reason: &str,
-    expected_version: u64,
-    key: &str,
-    now_ms: i64,
+    context: &HandoffOperationContext<'_>,
 ) -> Result<bool, HandoffError> {
-    let (principal, verified_actor) = authenticated_actor;
+    let HandoffOperationContext {
+        principal,
+        verified_actor,
+        expected_version,
+        key,
+        now_ms,
+        ..
+    } = *context;
     require_principal(record, principal)?;
     if !bounded(verified_actor) {
         return Err(HandoffError::Unauthorized);
@@ -461,9 +564,252 @@ pub(crate) fn transition_authenticated(
     Ok(true)
 }
 
+/// Resolves a registered project record to a canonical local directory. Its
+/// digest includes the stored path and all identity fields because legacy
+/// project upsert may change the path without incrementing its version.
+pub(crate) fn resolve_project_identity(
+    project: &evohime_local_storage::ProjectRecord,
+) -> Result<ProjectHandoffIdentity, HandoffError> {
+    let path = std::path::Path::new(&project.workspace_path);
+    if !bounded(&project.id)
+        || !bounded(&project.title)
+        || !path.is_absolute()
+        || project.version < 0
+    {
+        return Err(HandoffError::Invalid("project_identity"));
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|_| HandoffError::Invalid("project_workspace_unavailable"))?;
+    if !canonical.is_dir() {
+        return Err(HandoffError::Invalid("project_workspace_not_directory"));
+    }
+    let canonical_workspace = canonical
+        .to_str()
+        .ok_or(HandoffError::Invalid("project_workspace_encoding"))?
+        .to_owned();
+    if canonical_workspace.len() > 4096 || canonical_workspace.chars().any(char::is_control) {
+        return Err(HandoffError::Invalid("project_workspace"));
+    }
+    let identity_digest = operation_digest(&(
+        &project.id,
+        &project.title,
+        project.version,
+        &project.workspace_path,
+        &project.source_ref,
+        &canonical_workspace,
+    ))?;
+    Ok(ProjectHandoffIdentity {
+        project_id: project.id.clone(),
+        project_title: project.title.clone(),
+        project_version: project.version,
+        canonical_workspace,
+        identity_digest,
+    })
+}
+
+pub(crate) fn verify_personal_source(
+    task_id: &str,
+    binding: (String, String, String),
+) -> Result<PersonalTaskSource, HandoffError> {
+    let (conversation_id, client_message_id, workspace_id) = binding;
+    if conversation_id != PERSONAL_CONVERSATION_ID
+        || workspace_id != crate::task_memory::project_scope_id("")
+        || !bounded(task_id)
+        || !bounded(&client_message_id)
+    {
+        return Err(HandoffError::Invalid("personal_source_mismatch"));
+    }
+    Ok(PersonalTaskSource {
+        conversation_id,
+        task_id: task_id.to_owned(),
+        client_message_id,
+        workspace_id,
+    })
+}
+
+fn append_metadata_revision(
+    record: &mut HandoffRecord,
+    state: HandoffState,
+    actor: &str,
+    reason: &str,
+    now_ms: i64,
+) {
+    record.version += 1;
+    record.state = state;
+    record.transitions.push(HandoffTransition {
+        state,
+        actor: actor.to_owned(),
+        reason: reason.to_owned(),
+        version: record.version,
+        at_ms: now_ms,
+    });
+}
+
+pub(crate) fn prepare_project_handoff(
+    record: &mut HandoffRecord,
+    project: ProjectHandoffIdentity,
+    source: PersonalTaskSource,
+    context: &HandoffOperationContext<'_>,
+) -> Result<bool, HandoffError> {
+    let HandoffOperationContext {
+        principal,
+        verified_actor,
+        expected_version,
+        key,
+        now_ms,
+        ..
+    } = *context;
+    require_principal(record, principal)?;
+    if !bounded(verified_actor) {
+        return Err(HandoffError::Unauthorized);
+    }
+    if source.conversation_id != PERSONAL_CONVERSATION_ID
+        || source.workspace_id != crate::task_memory::project_scope_id("")
+    {
+        return Err(HandoffError::Invalid("personal_source_mismatch"));
+    }
+    let permission_mode = "read_only";
+    let proposal_digest = operation_digest(&(&record.packet, &project, &source, permission_mode))?;
+    let digest = operation_digest(&(
+        "prepare_project",
+        &proposal_digest,
+        principal,
+        expected_version,
+    ))?;
+    if operation_replayed(record, key, &digest)? {
+        return Ok(false);
+    }
+    if record.version != expected_version {
+        return Err(HandoffError::Stale);
+    }
+    if record.state != HandoffState::Proposed || record.project_target.is_some() {
+        return Err(HandoffError::InvalidTransition);
+    }
+    if expire_if_due(record, now_ms) {
+        return Err(HandoffError::Expired);
+    }
+    record.project_target = Some(ProjectHandoffTarget {
+        project,
+        source,
+        permission_mode: permission_mode.into(),
+        objective: record.packet.objective.clone(),
+        proposal_digest,
+    });
+    append_metadata_revision(
+        record,
+        HandoffState::Proposed,
+        verified_actor,
+        "project_target_prepared",
+        now_ms,
+    );
+    record.operation_receipts.insert(
+        key.into(),
+        HandoffOperationReceipt {
+            digest,
+            result_version: record.version,
+        },
+    );
+    Ok(true)
+}
+
+pub(crate) fn confirm_project_handoff(
+    record: &mut HandoffRecord,
+    request: &ConfirmProjectHandoff,
+    project: &ProjectHandoffIdentity,
+    source: &PersonalTaskSource,
+    context: &HandoffOperationContext<'_>,
+) -> Result<bool, HandoffError> {
+    let HandoffOperationContext {
+        principal,
+        verified_actor,
+        request_id,
+        expected_version,
+        key,
+        now_ms,
+    } = *context;
+    require_principal(record, principal)?;
+    if !bounded(verified_actor) || !bounded(request_id) {
+        return Err(HandoffError::Unauthorized);
+    }
+    let target = record
+        .project_target
+        .as_ref()
+        .ok_or(HandoffError::Invalid("project_not_prepared"))?;
+    let expected_digest = operation_digest(&(&record.packet, project, source, "read_only"))?;
+    if &target.project != project
+        || &target.source != source
+        || target.proposal_digest != request.proposal_digest
+        || target.proposal_digest != expected_digest
+        || target.permission_mode != "read_only"
+        || target.objective != record.packet.objective
+    {
+        return Err(HandoffError::Invalid("project_target_changed"));
+    }
+    let digest = operation_digest(&(
+        "confirm_project",
+        &request.proposal_digest,
+        principal,
+        expected_version,
+    ))?;
+    if operation_replayed(record, key, &digest)? {
+        return Ok(false);
+    }
+    if record.version != expected_version {
+        return Err(HandoffError::Stale);
+    }
+    if record.state != HandoffState::Proposed || record.project_consent.is_some() {
+        return Err(HandoffError::InvalidTransition);
+    }
+    if expire_if_due(record, now_ms) {
+        return Err(HandoffError::Expired);
+    }
+    record.project_consent = Some(ProjectHandoffConsent {
+        proposal_digest: request.proposal_digest.clone(),
+        confirmed_revision: expected_version,
+        confirmed_at_ms: now_ms,
+        controller_scope: principal.to_owned(),
+        verified_actor: verified_actor.to_owned(),
+        request_id: request_id.to_owned(),
+    });
+    append_metadata_revision(
+        record,
+        HandoffState::Accepted,
+        verified_actor,
+        "project_metadata_consent",
+        now_ms,
+    );
+    record.operation_receipts.insert(
+        key.into(),
+        HandoffOperationReceipt {
+            digest,
+            result_version: record.version,
+        },
+    );
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn context<'a>(
+        principal: &'a str,
+        verified_actor: &'a str,
+        request_id: &'a str,
+        expected_version: u64,
+        key: &'a str,
+        now_ms: i64,
+    ) -> HandoffOperationContext<'a> {
+        HandoffOperationContext {
+            principal,
+            verified_actor,
+            request_id,
+            expected_version,
+            key,
+            now_ms,
+        }
+    }
+
     fn packet() -> HandoffPacket {
         HandoffPacket {
             version: 1,
@@ -504,67 +850,119 @@ mod tests {
         let p = packet();
         let mut value = propose_authenticated(
             p.clone(),
-            "request",
-            "local-shell-controller",
-            "ipc-shell:desktop",
-            "create",
-            0,
-            1,
+            &context(
+                "local-shell-controller",
+                "ipc-shell:desktop",
+                "request",
+                0,
+                "create",
+                1,
+            ),
         )
         .unwrap();
         assert_eq!(value.transitions[0].actor, "ipc-shell:desktop");
         assert_eq!(value.provenance["source_kind"], "authenticated_local_ipc");
-        assert!(check_proposal_replay(&value, &p, "local-shell-controller", "create", 0).is_ok());
+        assert!(check_proposal_replay(
+            &value,
+            &p,
+            &context(
+                "local-shell-controller",
+                "ipc-shell:test",
+                "replay",
+                0,
+                "create",
+                0
+            )
+        )
+        .is_ok());
         let mut changed = p.clone();
         changed.objective = "different".into();
         assert_eq!(
-            check_proposal_replay(&value, &changed, "local-shell-controller", "create", 0),
+            check_proposal_replay(
+                &value,
+                &changed,
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:test",
+                    "replay",
+                    0,
+                    "create",
+                    0
+                )
+            ),
             Err(HandoffError::Duplicate)
         );
         assert_eq!(
-            check_proposal_replay(&value, &p, "other-controller", "create", 0),
+            check_proposal_replay(
+                &value,
+                &p,
+                &context(
+                    "other-controller",
+                    "ipc-shell:test",
+                    "replay",
+                    0,
+                    "create",
+                    0
+                )
+            ),
             Err(HandoffError::Unauthorized)
         );
         assert!(transition_authenticated(
             &mut value,
             HandoffState::Accepted,
-            ("local-shell-controller", "ipc-shell:desktop"),
             "ack",
-            1,
-            "accept",
-            2
+            &context(
+                "local-shell-controller",
+                "ipc-shell:desktop",
+                "transition-request",
+                1,
+                "accept",
+                2
+            )
         )
         .unwrap());
         assert!(!transition_authenticated(
             &mut value,
             HandoffState::Accepted,
-            ("local-shell-controller", "ipc-shell:desktop"),
             "ack",
-            1,
-            "accept",
-            3
+            &context(
+                "local-shell-controller",
+                "ipc-shell:desktop",
+                "transition-request",
+                1,
+                "accept",
+                3
+            )
         )
         .unwrap());
         assert_eq!(
             transition_authenticated(
                 &mut value,
                 HandoffState::Active,
-                ("local-shell-controller", "ipc-shell:desktop"),
                 "start",
-                2,
-                "accept",
-                3
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:desktop",
+                    "transition-request",
+                    2,
+                    "accept",
+                    3
+                )
             ),
             Err(HandoffError::Duplicate)
         );
         assert!(transition_authenticated(
             &mut value,
             HandoffState::Revoked,
-            ("local-shell-controller", "ipc-shell:restarted"),
             "revoke",
-            2,
-            "revoke",
-            4
+            &context(
+                "local-shell-controller",
+                "ipc-shell:restarted",
+                "transition-request",
+                2,
+                "revoke",
+                4
+            )
         )
         .unwrap());
         assert_eq!(value.version, 3);
@@ -579,22 +977,30 @@ mod tests {
         assert!(!transition_authenticated(
             &mut restored,
             HandoffState::Accepted,
-            ("local-shell-controller", "ipc-shell:restarted"),
             "ack",
-            1,
-            "accept",
-            5
+            &context(
+                "local-shell-controller",
+                "ipc-shell:restarted",
+                "transition-request",
+                1,
+                "accept",
+                5
+            )
         )
         .unwrap());
         assert_eq!(
             transition_authenticated(
                 &mut restored,
                 HandoffState::Active,
-                ("local-shell-controller", "ipc-shell:desktop"),
                 "start",
-                3,
-                "new",
-                5
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:desktop",
+                    "transition-request",
+                    3,
+                    "new",
+                    5
+                )
             ),
             Err(HandoffError::InvalidTransition)
         );
@@ -609,12 +1015,14 @@ mod tests {
         let p = packet();
         let mut value = propose_authenticated(
             p.clone(),
-            "request",
-            "local-shell-controller",
-            "ipc-shell:desktop",
-            "create",
-            0,
-            1,
+            &context(
+                "local-shell-controller",
+                "ipc-shell:desktop",
+                "request",
+                0,
+                "create",
+                1,
+            ),
         )
         .unwrap();
         {
@@ -632,11 +1040,15 @@ mod tests {
             assert!(transition_authenticated(
                 &mut value,
                 HandoffState::Accepted,
-                ("local-shell-controller", "ipc-shell:desktop"),
                 "ack",
-                1,
-                "accept",
-                2
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:desktop",
+                    "transition-request",
+                    1,
+                    "accept",
+                    2
+                )
             )
             .unwrap());
             assert!(store::transition(
@@ -657,11 +1069,15 @@ mod tests {
             assert!(!transition_authenticated(
                 &mut restored,
                 HandoffState::Accepted,
-                ("local-shell-controller", "ipc-shell:restarted"),
                 "ack",
-                1,
-                "accept",
-                3
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:restarted",
+                    "transition-request",
+                    1,
+                    "accept",
+                    3
+                )
             )
             .unwrap());
             assert!(expire_if_due(&mut restored, 101));
@@ -681,22 +1097,252 @@ mod tests {
         assert_eq!(status, "expired");
         assert_eq!(revision, 3);
         assert_eq!(restored.version, revision);
-        assert!(
-            check_proposal_replay(&restored, &p, "local-shell-controller", "create", 0).is_ok()
-        );
+        assert!(check_proposal_replay(
+            &restored,
+            &p,
+            &context(
+                "local-shell-controller",
+                "ipc-shell:test",
+                "replay",
+                0,
+                "create",
+                0
+            )
+        )
+        .is_ok());
         assert_eq!(
             transition_authenticated(
                 &mut restored,
                 HandoffState::Active,
-                ("local-shell-controller", "ipc-shell:desktop"),
                 "start",
-                revision,
-                "start",
-                102
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:desktop",
+                    "transition-request",
+                    revision,
+                    "start",
+                    102
+                )
             ),
             Err(HandoffError::Expired)
         );
         assert_eq!(restored.version, revision);
+    }
+
+    #[test]
+    fn personal_project_target_requires_exact_identity_and_confirmation_without_launch() {
+        let directory = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let registered = evohime_local_storage::ProjectRecord {
+            id: "project-a".into(),
+            title: "Project A".into(),
+            workspace_path: directory.path().to_str().unwrap().into(),
+            source_ref: None,
+            version: 1,
+        };
+        let project = resolve_project_identity(&registered).unwrap();
+        let remapped = evohime_local_storage::ProjectRecord {
+            workspace_path: other.path().to_str().unwrap().into(),
+            ..registered
+        };
+        let changed = resolve_project_identity(&remapped).unwrap();
+        assert_eq!(project.project_version, changed.project_version);
+        assert_ne!(project.identity_digest, changed.identity_digest);
+        let workspace_id = crate::task_memory::project_scope_id("");
+        assert!(verify_personal_source(
+            "task-1",
+            ("ordinary-chat".into(), "msg".into(), workspace_id.clone())
+        )
+        .is_err());
+        assert!(verify_personal_source(
+            "task-1",
+            (
+                PERSONAL_CONVERSATION_ID.into(),
+                "msg".into(),
+                "work-project".into()
+            )
+        )
+        .is_err());
+        let db_path = directory.path().join("source.sqlite");
+        {
+            let db = evohime_local_storage::LocalDatabase::open(&db_path).unwrap();
+            let payload = br#"{"content":"review a project"}"#;
+            let content_hash = "1".repeat(64);
+            let draft = evohime_local_storage::domains::audit::AcceptMessageInput {
+                conversation_id: PERSONAL_CONVERSATION_ID,
+                workspace_id: &workspace_id,
+                task_id: "task-1",
+                client_message_id: "msg",
+                authoritative_payload: payload,
+                renderer_payload: payload,
+                content_hash: &content_hash,
+                timestamp_ms: 1,
+            };
+            evohime_local_storage::domains::audit::accept_message(db.connection(), draft).unwrap();
+        }
+        let db = evohime_local_storage::LocalDatabase::open(&db_path).unwrap();
+        let binding =
+            evohime_local_storage::domains::audit::task_binding(db.connection(), "task-1")
+                .unwrap()
+                .unwrap();
+        let source = verify_personal_source("task-1", binding).unwrap();
+        let mut record = propose_authenticated(
+            packet(),
+            &context(
+                "local-shell-controller",
+                "ipc-shell:first",
+                "request",
+                0,
+                "create",
+                1,
+            ),
+        )
+        .unwrap();
+        assert!(prepare_project_handoff(
+            &mut record,
+            project.clone(),
+            source.clone(),
+            &context(
+                "local-shell-controller",
+                "ipc-shell:first",
+                "prepare-request",
+                1,
+                "prepare",
+                2
+            )
+        )
+        .unwrap());
+        assert_eq!(record.version, 2);
+        let target = record.project_target.as_ref().unwrap();
+        assert_eq!(target.permission_mode, "read_only");
+        assert_eq!(record.state, HandoffState::Proposed);
+        assert!(record.project_consent.is_none());
+        let consent = ConfirmProjectHandoff {
+            proposal_digest: target.proposal_digest.clone(),
+        };
+        assert!(!prepare_project_handoff(
+            &mut record,
+            project.clone(),
+            source.clone(),
+            &context(
+                "local-shell-controller",
+                "ipc-shell:restart",
+                "prepare-request",
+                1,
+                "prepare",
+                3
+            )
+        )
+        .unwrap());
+        assert_eq!(
+            transition_authenticated(
+                &mut record,
+                HandoffState::Accepted,
+                "bypass",
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:first",
+                    "transition-request",
+                    2,
+                    "bypass",
+                    3
+                )
+            ),
+            Err(HandoffError::InvalidTransition)
+        );
+        assert_eq!(
+            confirm_project_handoff(
+                &mut record,
+                &consent,
+                &changed,
+                &source,
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:first",
+                    "request",
+                    2,
+                    "confirm",
+                    3
+                )
+            ),
+            Err(HandoffError::Invalid("project_target_changed"))
+        );
+        assert!(confirm_project_handoff(
+            &mut record,
+            &consent,
+            &project,
+            &source,
+            &context(
+                "local-shell-controller",
+                "ipc-shell:first",
+                "request",
+                2,
+                "confirm",
+                3
+            )
+        )
+        .unwrap());
+        assert_eq!(record.state, HandoffState::Accepted);
+        assert_eq!(
+            record.project_consent.as_ref().unwrap().confirmed_revision,
+            2
+        );
+        let mut restarted: HandoffRecord =
+            serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(!confirm_project_handoff(
+            &mut restarted,
+            &consent,
+            &project,
+            &source,
+            &context(
+                "local-shell-controller",
+                "ipc-shell:restart",
+                "request-2",
+                2,
+                "confirm",
+                4
+            )
+        )
+        .unwrap());
+        assert_eq!(
+            transition_authenticated(
+                &mut restarted,
+                HandoffState::Active,
+                "launch",
+                &context(
+                    "local-shell-controller",
+                    "ipc-shell:restart",
+                    "transition-request",
+                    3,
+                    "launch",
+                    4
+                )
+            ),
+            Err(HandoffError::InvalidTransition)
+        );
+        assert!(transition_authenticated(
+            &mut restarted,
+            HandoffState::Revoked,
+            "revoke",
+            &context(
+                "local-shell-controller",
+                "ipc-shell:restart",
+                "transition-request",
+                3,
+                "revoke",
+                5
+            )
+        )
+        .unwrap());
+        assert_eq!(restarted.state, HandoffState::Revoked);
+    }
+
+    #[test]
+    fn project_prepare_and_confirmation_reject_untrusted_extra_fields() {
+        let invalid = serde_json::json!({"project_id":"project-a","source_task_id":"task-1","workspace_path":"/arbitrary"});
+        assert!(serde_json::from_value::<PrepareProjectHandoff>(invalid).is_err());
+        let invalid = serde_json::json!({"proposal_digest":"expected","permission_mode":"full"});
+        assert!(serde_json::from_value::<ConfirmProjectHandoff>(invalid).is_err());
     }
 
     #[test]

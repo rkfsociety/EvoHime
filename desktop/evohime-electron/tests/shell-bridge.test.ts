@@ -214,6 +214,7 @@ const chats = {
 
 let selectedWorkspace: string | null = null
 let workspacePermissionMode: 'ask' | 'read_only' | 'full' = 'ask'
+let savedReferenceSelection: {setId:string; version:number; contentHash:string; referenceRootIds:string[]} | undefined
 
 /** Stands in for the workspace service; its own behaviour is tested separately. */
 const workspaces = {
@@ -226,6 +227,7 @@ const workspaces = {
   },
   forget: () => ({ selected: null, options: [] }),
   setPermissionMode: () => ({ selected: selectedWorkspace, options: [] }),
+  taskReferenceSelection: (path: string) => path === 'C:\\work\\repo' ? savedReferenceSelection : undefined,
   permissionMode: (path: string | null) => path === null ? 'ask' as const : workspacePermissionMode
 }
 
@@ -364,6 +366,7 @@ beforeEach(() => {
   dialogOptions.length = 0
   enqueueResult = 'queued'
   workspacePermissionMode = 'ask'
+  savedReferenceSelection = undefined
   selectedWorkspace = null
   providerSummary = {
     provider: 'literouter',
@@ -1721,6 +1724,22 @@ describe('Core image-generation bridge', () => {
 })
 
 describe('Per-chat session isolation bridge (Plan 197.3)', () => {
+  it('uses only the trusted stored workspace selection at task start', () => {
+    const payload = {
+      taskId:'task-refs',prompt:'read',workspacePath:'C:\\work\\repo',
+      conversationId:'chat-refs',clientMessageId:'message-refs',preferredRouteHint:'cloud',
+      workspaceSelection:{setId:'forged',version:9,contentHash:'b'.repeat(64),referenceRootIds:['wrong']}
+    }
+    expect(invoke('core.startTask', payload)).toMatchObject({ok:true})
+    expect(sent.at(-1)?.['startTask']).not.toHaveProperty('workspaceSelection')
+    savedReferenceSelection = {setId:'project-real',version:1,contentHash:'a'.repeat(64),referenceRootIds:['ref-real']}
+    expect(invoke('core.startTask', payload)).toMatchObject({ok:true})
+    expect(sent.at(-1)?.['startTask']).toMatchObject({workspaceSelection:savedReferenceSelection})
+    const count = sent.length
+    expect(invoke('core.startTask', {...payload, preferredRouteHint:'codex_cli', executionKind:'coding'})).toMatchObject({ok:false})
+    expect(sent.slice(count).some(command => command['startTask'])).toBe(false)
+  })
+
   it('forwards per-chat provider, profileId, model, permissionMode, and isolationMode in core.startTask and core.listModelCatalog', () => {
     const startOutcome = invoke('core.startTask', {
       taskId: 'task-session-1',

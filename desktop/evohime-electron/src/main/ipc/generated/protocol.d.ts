@@ -4403,6 +4403,88 @@ export namespace evohime {
             }
 
             /**
+             * Properties of a TaskWorkspaceSelection.
+             * @deprecated Use evohime.desktop.v1.TaskWorkspaceSelection.$Properties instead.
+             */
+            interface ITaskWorkspaceSelection extends evohime.desktop.v1.TaskWorkspaceSelection.$Properties {
+            }
+
+            /** Represents a TaskWorkspaceSelection. */
+            class TaskWorkspaceSelection {
+
+                /**
+                 * Constructs a new TaskWorkspaceSelection.
+                 * @param [properties] Properties to set
+                 */
+                constructor(properties?: evohime.desktop.v1.TaskWorkspaceSelection.$Properties);
+
+                /** Unknown fields preserved while decoding when enabled */
+                $unknowns?: Uint8Array[];
+
+                /** TaskWorkspaceSelection setId. */
+                setId: string;
+
+                /** TaskWorkspaceSelection version. */
+                version: number;
+
+                /** TaskWorkspaceSelection contentHash. */
+                contentHash: string;
+
+                /** TaskWorkspaceSelection referenceRootIds. */
+                referenceRootIds: string[];
+
+                /**
+                 * Encodes the specified TaskWorkspaceSelection message. Does not implicitly {@link evohime.desktop.v1.TaskWorkspaceSelection.verify|verify} messages.
+                 * @param message TaskWorkspaceSelection message or plain object to encode
+                 * @param [writer] Writer to encode to
+                 * @returns Writer
+                 */
+                static encode(message: evohime.desktop.v1.TaskWorkspaceSelection.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                /**
+                 * Decodes a TaskWorkspaceSelection message from the specified reader or buffer.
+                 * @param reader Reader or buffer to decode from
+                 * @param [length] Message length if known beforehand
+                 * @returns {evohime.desktop.v1.TaskWorkspaceSelection & evohime.desktop.v1.TaskWorkspaceSelection.$Shape} TaskWorkspaceSelection
+                 * @throws {Error} If the payload is not a reader or valid buffer
+                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                 */
+                static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): evohime.desktop.v1.TaskWorkspaceSelection & evohime.desktop.v1.TaskWorkspaceSelection.$Shape;
+
+                /**
+                 * Gets the type url for TaskWorkspaceSelection
+                 * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                 * @returns The type url
+                 */
+                static getTypeUrl(prefix?: string): string;
+            }
+
+            namespace TaskWorkspaceSelection {
+
+                /** Properties of a TaskWorkspaceSelection. */
+                interface $Properties {
+
+                    /** TaskWorkspaceSelection setId */
+                    setId?: (string|null);
+
+                    /** TaskWorkspaceSelection version */
+                    version?: (number|null);
+
+                    /** TaskWorkspaceSelection contentHash */
+                    contentHash?: (string|null);
+
+                    /** TaskWorkspaceSelection referenceRootIds */
+                    referenceRootIds?: (string[]|null);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+                }
+
+                /** Shape of a TaskWorkspaceSelection. */
+                type $Shape = evohime.desktop.v1.TaskWorkspaceSelection.$Properties;
+            }
+
+            /**
              * Properties of a StartTask.
              * @deprecated Use evohime.desktop.v1.StartTask.$Properties instead.
              */
@@ -4468,6 +4550,9 @@ export namespace evohime {
 
                 /** StartTask hiveProjectId. */
                 hiveProjectId: string;
+
+                /** StartTask workspaceSelection. */
+                workspaceSelection?: (evohime.desktop.v1.TaskWorkspaceSelection.$Properties|null);
 
                 /**
                  * Encodes the specified StartTask message. Does not implicitly {@link evohime.desktop.v1.StartTask.verify|verify} messages.
@@ -4547,6 +4632,9 @@ export namespace evohime {
 
                     /** StartTask hiveProjectId */
                     hiveProjectId?: (string|null);
+
+                    /** StartTask workspaceSelection */
+                    workspaceSelection?: (evohime.desktop.v1.TaskWorkspaceSelection.$Properties|null);
 
                     /** Unknown fields preserved while decoding when enabled */
                     $unknowns?: Uint8Array[];
