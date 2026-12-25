@@ -7,6 +7,7 @@ use crate::{
     browser_backend::BrowserBackendProcess,
     EventJournal,
 };
+use evohime_local_storage::browser_session_store::DRAFT_BROWSER_OWNER;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -126,7 +127,7 @@ impl BrowserInput {
             "create" | "status" => Ok(()),
             "navigate" if bounded(&self.url, 8192) => Ok(()),
             "snapshot" | "close" | "take_control" | "return_control" | "back" | "forward"
-            | "reload" => Ok(()),
+            | "reload" | "adopt" => Ok(()),
             "click" if element_refs() => Ok(()),
             "fill"
                 if element_refs() && self.text.as_ref().is_some_and(|text| text.len() <= 16384) =>
@@ -344,6 +345,101 @@ fn read_snapshot(response: &Value) -> Result<(SnapshotRefs, Value, String), &'st
     ))
 }
 
+/// An authenticated shell may move a human draft into one conversation. The
+/// slot and worker are retained; all previous element references are revoked.
+async fn adopt_draft(
+    journal: &EventJournal,
+    owner: &str,
+    request_id: &str,
+    key: &str,
+    input: &BrowserInput,
+) -> Result<Value, &'static str> {
+    if uuid::Uuid::parse_str(owner).is_err() {
+        return Err("invalid_scope");
+    }
+    let mut sessions = journal.browser_sessions.lock().await;
+    sessions.prune();
+    if sessions.live.contains_key(owner) {
+        return Err("browser_session_occupied");
+    }
+    let slot = sessions
+        .live
+        .get(DRAFT_BROWSER_OWNER)
+        .cloned()
+        .ok_or("browser_session_unavailable")?;
+    let mut current = slot.try_lock().map_err(|_| "browser_busy")?;
+    drop(sessions);
+    let live = current.as_mut().ok_or("browser_session_unavailable")?;
+    if live.session.conversation_id != DRAFT_BROWSER_OWNER
+        || live.session.control_owner != ControlOwner::Human
+        || live.url.is_none()
+        || !live.backend.is_alive()
+    {
+        return Err("draft_not_available");
+    }
+    input.validate_target(&live.session, live.snapshot.as_ref())?;
+    if live.used.iter().any(|used| used == key) {
+        return Err("duplicate_browser_operation");
+    }
+    let mut adopted = live.session.clone();
+    adopted
+        .return_control()
+        .map_err(|_| "control_unavailable")?;
+    adopted.conversation_id = owner.to_owned();
+    let mut live = current.take().ok_or("browser_session_unavailable")?;
+    live.snapshot = None;
+    let response = live
+        .backend
+        .request(BrowserBackendProcess::command(
+            request_id,
+            "invalidate",
+            &json!({}),
+        ))
+        .await;
+    if !response.is_ok_and(|value| value["status"] == "ok") {
+        return Err("browser_backend_unknown_outcome");
+    }
+    let mut sessions = journal.browser_sessions.lock().await;
+    sessions.prune();
+    if sessions.live.contains_key(owner) {
+        *current = Some(live);
+        return Err("browser_session_occupied");
+    }
+    let updated = {
+        let database = journal.database().lock().await;
+        evohime_local_storage::browser_session_store::adopt_draft(
+            database.connection(),
+            &adopted.session_id.to_string(),
+            live.session.revision,
+            owner,
+            adopted.revision,
+            adopted.control_generation,
+            chrono::Utc::now().timestamp_millis(),
+        )
+    };
+    match updated {
+        Ok(true) => {}
+        Ok(false) => {
+            *current = Some(live);
+            return Err("stale_revision");
+        }
+        Err(_) => {
+            *current = Some(live);
+            return Err("browser_metadata_write_failed");
+        }
+    }
+    live.session = adopted;
+    live.used.push_back(key.into());
+    if live.used.len() > 64 {
+        live.used.pop_front();
+    }
+    let result = ok(&live, "adopt", request_id, json!({}));
+    *current = Some(live);
+    sessions.live.remove(DRAFT_BROWSER_OWNER);
+    sessions.live.insert(owner.into(), slot.clone());
+    Ok(result)
+}
+
 /// Dispatch using a trusted conversation identity, never one selected by the
 /// model. Removing a worker during an awaited effect ensures cancellation
 /// drops it and prevents ambiguous input from being retried on the same tab.
@@ -368,6 +464,19 @@ pub(crate) async fn dispatch(
     }
     if let Err(code) = input.validate() {
         return reject(code);
+    }
+    if owner == DRAFT_BROWSER_OWNER
+        && (origin != Origin::Human || operation == "return_control" || operation == "adopt")
+    {
+        return reject("control_taken");
+    }
+    if operation == "adopt" {
+        if origin != Origin::Human {
+            return reject("control_taken");
+        }
+        return adopt_draft(journal, owner, request_id, key, &input)
+            .await
+            .unwrap_or_else(reject);
     }
     let slot = {
         let mut sessions = journal.browser_sessions.lock().await;
@@ -401,6 +510,18 @@ pub(crate) async fn dispatch(
     } else {
         slot.lock().await
     };
+    // A caller may have obtained the old draft slot just before adoption.
+    // Re-check the map while holding the slot; it cannot then change ownership.
+    {
+        let sessions = journal.browser_sessions.lock().await;
+        if !sessions
+            .live
+            .get(owner)
+            .is_some_and(|mapped| Arc::ptr_eq(mapped, &slot))
+        {
+            return reject("browser_scope_changed");
+        }
+    }
     if current
         .as_mut()
         .is_some_and(|live| !live.backend.is_alive())
@@ -635,6 +756,63 @@ pub(crate) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn draft_is_human_only_and_adoption_never_overwrites_a_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let target = uuid::Uuid::new_v4().to_string();
+        let request = |operation: &str| {
+            serde_json::from_value::<BrowserInput>(if operation == "status" {
+                json!({"operation": operation})
+            } else {
+                json!({"operation": operation, "session_id": "draft", "expected_revision": 1})
+            })
+            .unwrap()
+        };
+        let denied = dispatch(
+            &journal,
+            DRAFT_BROWSER_OWNER,
+            Origin::Agent,
+            "request-1",
+            "key-1",
+            request("status"),
+        )
+        .await;
+        assert_eq!(denied["error_code"], "control_taken");
+        let denied = dispatch(
+            &journal,
+            &target,
+            Origin::Agent,
+            "request-2",
+            "key-2",
+            request("adopt"),
+        )
+        .await;
+        assert_eq!(denied["error_code"], "control_taken");
+        let existing = Arc::new(Mutex::new(None));
+        journal
+            .browser_sessions
+            .lock()
+            .await
+            .live
+            .insert(target.clone(), existing.clone());
+        let denied = dispatch(
+            &journal,
+            &target,
+            Origin::Human,
+            "request-3",
+            "key-3",
+            request("adopt"),
+        )
+        .await;
+        assert_eq!(denied["error_code"], "browser_session_occupied");
+        let sessions = journal.browser_sessions.lock().await;
+        assert!(sessions
+            .live
+            .get(&target)
+            .is_some_and(|slot| Arc::ptr_eq(slot, &existing)));
+    }
 
     #[test]
     fn trace_never_contains_url_query_or_form_values() {

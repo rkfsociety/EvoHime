@@ -576,7 +576,7 @@ function AppContent(): React.JSX.Element {
                         onClose={() => setAuxPanel(null)}
                       />
                     ) : null)}
-                    {translate(browserVisible ? <AgenticBrowserSessionPanel key={chatId ?? "none"} chatId={chatId} onClose={() => setAuxPanel(null)} /> : null)}
+                    {translate(browserVisible ? <AgenticBrowserSessionPanel key={chatId ?? "none"} chatId={chatId} workspace={workspace} onChatOpened={id => { setChatId(id); setChatRevision(value => value + 1); window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus()) }} onClose={() => setAuxPanel(null)} /> : null)}
                   </aside>
                 ) : null}
               </div>

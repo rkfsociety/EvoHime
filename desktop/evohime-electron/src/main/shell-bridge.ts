@@ -3399,6 +3399,7 @@ function dispatch(
     case 'agenticBrowserSession.upload':
     case 'agenticBrowserSession.takeControl':
     case 'agenticBrowserSession.returnControl':
+    case 'agenticBrowserSession.adopt':
     case 'agenticBrowserSession.close': {
       const value = asRecord(payload)
       const requestId = asBoundedString(value['requestId']); const ownerScope = asBoundedString(value['ownerScope']); const idempotencyKey = asBoundedString(value['idempotencyKey'])
@@ -3417,7 +3418,13 @@ function dispatch(
       if (expectedRevision === null) return failure('invalid-payload', 'Некорректная page revision.')
       const correlationId = value['correlationId'] === undefined ? requestId : asBoundedString(value['correlationId'])
       if (correlationId === null) return failure('invalid-payload', 'Некорректный correlation id.')
-      return accepted(client.send({ agenticBrowserSession: { schemaVersion: 1, requestId, ownerScope, operation, payload: Buffer.from(JSON.stringify(json), 'utf8'), expectedRevision, idempotencyKey, correlationId } }))
+      const dispatchBrowser = () => accepted(client.send({ agenticBrowserSession: { schemaVersion: 1, requestId, ownerScope, operation, payload: Buffer.from(JSON.stringify(json), 'utf8'), expectedRevision, idempotencyKey, correlationId } }))
+      if (operation === 'adopt') {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ownerScope)) return failure('invalid-payload', 'Некорректный чат для передачи вкладки.')
+        return chatOperation(chats.open(ownerScope), log, chat =>
+          !chat || chat.archived ? failure('invalid-payload', 'Чат для передачи вкладки не найден.') : dispatchBrowser())
+      }
+      return dispatchBrowser()
     }
 
     case 'automation.listSchedules': {

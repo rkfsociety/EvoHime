@@ -8,6 +8,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Управление у Евы': 'Eva has browser control',
   'Отдельная безопасная вкладка': 'Isolated browser tab',
   'Откройте чат, чтобы использовать браузер.': 'Open a chat to use the browser.',
+  'Передать открытую вкладку Еве': 'Give the open tab to Eva',
+  'Откройте страницу, затем передайте эту вкладку Еве, чтобы начать чат с ней.': 'Open a page, then give this tab to Eva to start a chat with her.',
   'Навигация браузера': 'Browser navigation',
   'Вперёд': 'Forward',
   'Обновить страницу': 'Reload page',

@@ -2,6 +2,34 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-browser-draft-handoff-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Браузер до создания чата",
+        "en": "Browser before conversation creation"
+      },
+      "summary": {
+        "ru": "Core 926/UI 513/Shell 233: отдельная ручная вкладка, затем явная передача той же живой сессии чату, без повторного открытия URL. Изоляция других чатов и права инструментов сохраняются. Исправлено скрытое меню общей папки. CI и живой сценарий ожидаются.",
+        "en": "Core 926/UI 513/Shell 233 source: a manual tab before chat creation, then explicit transfer of the same live session without reopening the URL. Other chat isolation and tool permissions preserved. Fixed hidden shared-folder picker. CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/browser-handoff.md"
+    },
+    {
+      "id": "windows924-parallel-extension-2026-12-25",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Два расширенных локальных проекта",
+        "en": "Two extended local projects"
+      },
+      "summary": {
+        "ru": "73/73 и 75/75 тестов подтверждены независимым повтором. A completed; B partial по действительным пропущенным требованиям. 2 819 610 токенов основного цикла и 421 с пересечения задач. Нужна оптимизация контекста и последовательности проверок, не ослабление контроля.",
+        "en": "73/73 and 75/75 tests independently replayed. A completed; B partial for actually missed requirements. 2,819,610 primary-loop tokens and 421 s task overlap. Optimize context and verification sequence without weakening the controls."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-parallel-924-2026-12-25.md"
+    },
+    {
       "id": "core925-review-usage-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +38,8 @@
         "en": "Independent review usage accounting"
       },
       "summary": {
-        "ru": "Core 925: возвращённые запросы проверки результата и критериев цели учитываются в общем расходе и выделены отдельно в итоговой диагностике; неизвестный usage не заменяется нулём. Не меняет права, лимиты или правила проверки. CI и живой повтор ожидаются.",
-        "en": "Core 925 source: returned delivery and goal review attempts contribute to total usage with separate audit counters; missing usage is not treated as zero. Permissions, limits and review rules unchanged. CI and live replay pending."
+        "ru": "Core 925: возвращённые запросы проверки результата и критериев цели учитываются в общем расходе и выделены отдельно в итоговой диагностике; неизвестный usage не заменяется нулём. Не меняет права, лимиты или правила проверки. Core 925 опубликован, CI и артефакт сверены; живой повтор ожидается.",
+        "en": "Core 925 source: returned delivery and goal review attempts contribute to total usage with separate audit counters; missing usage is not treated as zero. Permissions, limits and review rules unchanged. Core 925 published with CI and artifact verified; live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/context-knowledge.md"
     },

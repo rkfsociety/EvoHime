@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 /// Registry identifier for direct program execution.
 pub const NAME: &str = "bash";
 /// Short user-facing summary shown in tool catalogs.
-pub const DESCRIPTION: &str = "Execute a command or program directly inside the workspace. Prefer typed cargo_* / git_* tools when they match the task.";
+pub const DESCRIPTION: &str = "Execute a permitted direct program inside the workspace. For Node/Python/PowerShell test scripts use run_script with a workspace-relative script path, not bash. Prefer typed cargo_* / git_* tools.";
 /// Permission required before a process may be started.
 pub const PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
 /// Maximum execution deadline accepted by the registry for `bash`.

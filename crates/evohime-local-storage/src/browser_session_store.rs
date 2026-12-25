@@ -48,6 +48,33 @@ pub fn upsert(connection: &Connection, record: &BrowserSessionMetadata) -> rusql
     Ok(())
 }
 
+/// Reserved human-owned browser that has not been attached to a conversation.
+pub const DRAFT_BROWSER_OWNER: &str = "__eva_browser_draft__";
+
+/// Transfers a live draft to a conversation only if its persisted revision and
+/// human control still agree with the caller. Other metadata is not replaced.
+pub fn adopt_draft(
+    connection: &Connection,
+    session_id: &str,
+    expected_revision: u64,
+    conversation_id: &str,
+    revision: u64,
+    control_generation: u64,
+    updated_at_ms: i64,
+) -> rusqlite::Result<bool> {
+    if conversation_id.is_empty()
+        || conversation_id == DRAFT_BROWSER_OWNER
+        || expected_revision.checked_add(1) != Some(revision)
+    {
+        return Ok(false);
+    }
+    let count = connection.execute(
+        "UPDATE browser_session_metadata SET conversation_id=?1, revision=?2, control_generation=?3, control_owner='agent', updated_at_ms=?4 WHERE session_id=?5 AND conversation_id=?6 AND revision=?7 AND control_owner='human'",
+        rusqlite::params![conversation_id, revision, control_generation, updated_at_ms, session_id, DRAFT_BROWSER_OWNER, expected_revision],
+    )?;
+    Ok(count == 1)
+}
+
 /// Loads session metadata by identifier, returning `None` when it does not exist.
 pub fn get(
     connection: &Connection,
@@ -59,6 +86,47 @@ pub fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_current_human_draft_can_be_adopted_once() {
+        let connection = Connection::open_in_memory().unwrap();
+        install_schema(&connection).unwrap();
+        let draft = BrowserSessionMetadata {
+            session_id: "draft-session".into(),
+            conversation_id: DRAFT_BROWSER_OWNER.into(),
+            run_id: None,
+            state: "active".into(),
+            revision: 3,
+            control_generation: 1,
+            control_owner: "human".into(),
+            profile_policy: "ephemeral_clean".into(),
+            network_policy: "public_internet".into(),
+            policy_hash: "hash".into(),
+            updated_at_ms: 3,
+        };
+        upsert(&connection, &draft).unwrap();
+        assert!(!adopt_draft(&connection, "draft-session", 2, "chat", 3, 2, 4).unwrap());
+        assert_eq!(
+            get(&connection, "draft-session").unwrap(),
+            Some(draft.clone())
+        );
+        assert!(adopt_draft(&connection, "draft-session", 3, "chat", 4, 2, 4).unwrap());
+        let attached = BrowserSessionMetadata {
+            conversation_id: "chat".into(),
+            revision: 4,
+            control_generation: 2,
+            control_owner: "agent".into(),
+            updated_at_ms: 4,
+            ..draft.clone()
+        };
+        assert_eq!(
+            get(&connection, "draft-session").unwrap(),
+            Some(attached.clone())
+        );
+        assert!(!adopt_draft(&connection, "draft-session", 4, "other-chat", 5, 3, 5).unwrap());
+        upsert(&connection, &draft).unwrap();
+        assert_eq!(get(&connection, "draft-session").unwrap(), Some(attached));
+    }
 
     #[test]
     fn metadata_round_trip_is_bounded_and_does_not_store_payloads() {

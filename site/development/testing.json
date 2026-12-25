@@ -4,6 +4,59 @@
     {
       "date": "2026-12-25",
       "platform": "Windows",
+      "version": "0.0.000924",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-parallel-924-2026-12-25.md",
+      "id": "windows924-parallel-warehouse-extended-2026-12-25",
+      "outcome": "success",
+      "metrics": {
+        "totalTokens": 1109019,
+        "inputTokens": 1065459,
+        "outputTokens": 43560,
+        "cachedTokens": 807424,
+        "durationSeconds": 425.599,
+        "modelRequests": 21,
+        "toolCalls": 25,
+        "completedTasks": 1
+      },
+      "note": {
+        "ru": "Более сложное расширение склада: исходные 37/37, после правок 73/73; независимый повтор и маркер точны. Core completed, ложный partial не повторился. Не идентичный предыдущий тест; браузерная приёмка не выполнена, отдельные запросы проверяющих и дочерних агентов не включены.",
+        "en": "Harder warehouse extension: baseline 37/37, final 73/73; independent rerun and marker pass. Core completed, prior false partial did not recur. Not an identical replay; live browser acceptance pending, reviewer and child requests excluded."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.000924",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout.my",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-windows-qwen35b-parallel-924-2026-12-25.md",
+      "id": "windows924-parallel-planner-extended-2026-12-25",
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 1710591,
+        "inputTokens": 1659434,
+        "outputTokens": 51157,
+        "cachedTokens": 827136,
+        "durationSeconds": 650.694,
+        "modelRequests": 28,
+        "toolCalls": 33
+      },
+      "note": {
+        "ru": "Расширение планировщика: 72/75 → 74/75 → 75/75, независимый повтор и маркер точны. Partial обоснован: не выполнен исходный прогон до правок и не подтверждено перечитывание всех актуальных файлов. 421,113 с пересечения задач, 247,373 с пересечения интервалов запросов Core (не доказательство параллельной обработки в API).",
+        "en": "Planner extension: 72/75 → 74/75 → 75/75, independent rerun and marker pass. Partial justified: baseline run before editing and current-version rereads not established. Task overlap 421.113 s, overlapping Core request intervals 247.373 s (not proof of simultaneous provider processing)."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
       "version": "0.0.000923",
       "model": "qwen/qwen4-35b",
       "provider": "Rout.my",
@@ -2236,6 +2289,26 @@
   ],
   "issues": [
     {
+      "id": "core924-expensive-parallel-context",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Расход контекста и пропущенный исходный прогон",
+        "en": "Context growth and missing baseline test run"
+      },
+      "note": {
+        "ru": "Два расширения: 2 819 610 токенов основного цикла, 49 запросов, 58 инструментов. Пиковый вход 78 289 и 91 802; оба сначала неверно вызывали bash для Node. Core 926 уточняет подсказки запуска скриптов без изменения прав; точность последовательности требований и оптимизация контекста остаются открытыми.",
+        "en": "Two extensions: 2,819,610 primary-loop tokens, 49 requests, 58 tools. Peak inputs 78,289 and 91,802; both initially used bash for Node incorrectly. Core 926 clarifies script tool guidance without changing permissions; requirement sequencing and context optimization remain open."
+      },
+      "source": "docs/audit-windows-qwen35b-parallel-924-2026-12-25.md",
+      "history": [
+        {
+          "date": "2026-12-25",
+          "status": "open"
+        }
+      ]
+    },
+    {
       "id": "windows-updater-relaunch-crlf",
       "area": "updater",
       "status": "resolved",
@@ -2864,14 +2937,18 @@
         "en": "Delivery review omits earlier confirmed tool evidence"
       },
       "note": {
-        "ru": "Core 923: A 37/37 тестов, подтверждения сохранены, но ревью берёт только 12 ToolFindings и пропускает 13-й успешный тест, выдаёт partial. Требуется приоритетная ограниченная выборка без ослабления проверки. Core 924: исправление выборки и регрессионные проверки в исходниках, CI и живой повтор ожидаются.",
-        "en": "Core 923: A passes 37/37 with evidence retained, but reviewer takes only 12 ToolFindings, missing the 13th successful test and returning partial. Prioritize bounded evidence without weakening verification. Core 924 adds the source selection fix and regression checks; CI and live replay pending."
+        "ru": "Core 923: A 37/37 тестов, подтверждения сохранены, но ревью берёт только 12 ToolFindings и пропускает 13-й успешный тест, выдаёт partial. Требуется приоритетная ограниченная выборка без ослабления проверки. Core 924: исправление выборки и регрессионные проверки в исходниках, CI и живой повтор ожидаются. Core 924 опубликован, CI зелёный. Более сложный A завершён 73/73 с completed; B корректно partial по реально пропущенным требованиям. Идентичный повтор прежнего A не проводился.",
+        "en": "Core 923: A passes 37/37 with evidence retained, but reviewer takes only 12 ToolFindings, missing the 13th successful test and returning partial. Prioritize bounded evidence without weakening verification. Core 924 adds the source selection fix and regression checks; CI and live replay pending. Core 924 shipped with green CI. Harder A completed at 73/73; B was correctly partial for genuinely missing requirements. An identical prior A replay was not performed."
       },
       "source": "docs/audit-windows-qwen35b-parallel-923-2026-12-25.md",
       "history": [
         {
           "date": "2026-12-25",
           "status": "open"
+        },
+        {
+          "date": "2026-12-25",
+          "status": "partial"
         },
         {
           "date": "2026-12-25",

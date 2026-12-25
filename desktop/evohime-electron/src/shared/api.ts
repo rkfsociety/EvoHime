@@ -1903,6 +1903,7 @@ export const RENDERER_COMMANDS = [
   'agenticBrowserSession.upload',
   'agenticBrowserSession.takeControl',
   'agenticBrowserSession.returnControl',
+  'agenticBrowserSession.adopt',
   'agenticBrowserSession.close',
   'automation.listSchedules',
   'automation.saveSchedule',
@@ -2226,6 +2227,7 @@ export interface CommandPayloads {
   'agenticBrowserSession.upload': { requestId: string; ownerScope: string; idempotencyKey: string; sessionId: string; pageRef: string; elementRef: string; artifactRef: string; expectedRevision: number }
   'agenticBrowserSession.takeControl': { requestId: string; ownerScope: string; idempotencyKey: string; sessionId: string; expectedRevision: number }
   'agenticBrowserSession.returnControl': { requestId: string; ownerScope: string; idempotencyKey: string; sessionId: string; expectedRevision: number }
+  'agenticBrowserSession.adopt': { requestId: string; ownerScope: string; idempotencyKey: string; sessionId: string; expectedRevision: number }
   'agenticBrowserSession.close': { requestId: string; ownerScope: string; idempotencyKey: string; sessionId: string; expectedRevision: number }
   'core.exportDoctorLogs': { destinationPath: string }
   'core.createDatabaseBackup': { destinationPath: string }
@@ -3032,6 +3034,7 @@ export interface CommandResults {
   'agenticBrowserSession.upload': { accepted: boolean }
   'agenticBrowserSession.takeControl': { accepted: boolean }
   'agenticBrowserSession.returnControl': { accepted: boolean }
+  'agenticBrowserSession.adopt': { accepted: boolean }
   'agenticBrowserSession.close': { accepted: boolean }
   'automation.listSchedules': { accepted: boolean }
   'automation.saveSchedule': { accepted: boolean }

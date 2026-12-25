@@ -546,7 +546,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         "bash" => serde_json::json!({
             "type": "object",
             "properties": {
-                "program": string("Executable name or path (preferred over legacy command); launched directly without a shell"),
+                "program": string("Direct executable name only (no path or script interpreter); for Node/Python tests use run_script with a workspace-relative script"),
                 "command": string("Legacy single command string (e.g. 'cargo test' or 'cd dir && cargo test'); prefer program + args"),
                 "args": {"type": "array", "items": {"type": "string"}},
                 "cwd": string("Working directory"),
@@ -1227,6 +1227,9 @@ mod tests {
             ])
         );
         assert_eq!(schema["properties"]["program"]["type"], "string");
+        assert!(schema["properties"]["program"]["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("run_script")));
         assert_eq!(schema["properties"]["command"]["type"], "string");
         assert_eq!(schema["properties"]["args"]["type"], "array");
         assert_eq!(schema["properties"]["cwd"]["type"], "string");

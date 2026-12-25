@@ -241,7 +241,7 @@ pub fn validate_program_name(program: &str) -> Result<(), ExecutionPolicyError> 
         )
     {
         return Err(ExecutionPolicyError::InvalidProfile(
-            "program must be a direct executable name (script interpreters like node/python are disallowed; use edit or write to edit files)",
+            "program must be a direct executable name; script interpreters like node/python are disallowed here. For an existing workspace script or test use run_script with a supported interpreter; use edit or write to edit files",
         ));
     }
     Ok(())
@@ -521,6 +521,15 @@ mod tests {
         let mut env = HashMap::new();
         env.insert("EVOHIME_API_TOKEN".into(), "secret".into());
         assert!(reject_user_environment(Some(&env)).is_err());
+    }
+
+    #[test]
+    fn direct_runner_rejects_interpreters_with_script_tool_guidance() {
+        for program in ["node", "python", "powershell"] {
+            let error = validate_program_name(program).expect_err("interpreter forbidden");
+            assert!(error.to_string().contains("run_script"));
+        }
+        assert!(validate_program_name("cargo").is_ok());
     }
 
     #[test]
