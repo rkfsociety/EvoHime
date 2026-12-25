@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "android-ci-one-shot-213-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Одноразовые действия карточки CI",
+        "en": "One-shot CI card actions"
+      },
+      "summary": {
+        "ru": "Android 0.0.213 скрывает нажатые действия старой карточки; автоматическая проверка не зависит от кнопки. Разбор ошибок запускается один раз при принятии задачи. CI и живая приёмка ожидаются.",
+        "en": "Android 0.0.213 hides consumed actions on the old card; automatic checks are independent of the button. Repair starts once when the task is accepted. CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
+    },
+    {
       "id": "android-chat-actions-212-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Message replies and text attachments"
       },
       "summary": {
-        "ru": "Android 0.0.212: меню долгого нажатия, цитата и выбор текстовых файлов с отдельным черновиком на чат. CI и живая приёмка ожидаются; бинарные файлы и PDF не заявлены.",
-        "en": "Android 0.0.212: long-press menu, reply quote and text-document picker with isolated chat drafts. CI and live acceptance pending; binary files and PDFs are not claimed."
+        "ru": "Android 0.0.212: меню долгого нажатия, цитата и выбор текстовых файлов с отдельным черновиком на чат. APK опубликован, CI зелёный; живая приёмка ожидается, бинарные файлы и PDF не заявлены.",
+        "en": "Android 0.0.212: long-press menu, reply quote and text-document picker with isolated chat drafts. APK published, CI passed; live acceptance pending; binary files and PDFs are not claimed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
     },

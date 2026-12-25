@@ -168,6 +168,7 @@ public final class MainActivity extends Activity {
     private final java.util.Map<Button,String> homeChatMenus=new java.util.HashMap<>();
     private final java.util.Map<Button,String> homeChatOpens=new java.util.HashMap<>();
     private final HashSet<String> deletingChats=new HashSet<>();
+    private final HashSet<String> ciChecksInFlight=new HashSet<>();
     private final HashSet<String> expandedProjects=new HashSet<>();
     private int homeHeaderActionCount;
     private TextView chatStatus;
@@ -2738,11 +2739,17 @@ public final class MainActivity extends Activity {
         Button diagnose=action("Разобрать ошибки CI");card.addView(diagnose);diagnose.setVisibility(View.GONE);
         final ChatRuntime owner=runtimeIfPresent(chat);
         if(owner==null)return;
+        final String actionKey=GithubCiActions.key(chat,repository,branch,sha,turn);
+        android.content.SharedPreferences receipts=getSharedPreferences("github_ci_action_receipts",MODE_PRIVATE);
+        GithubCiActions actions=new GithubCiActions(actionKey,key->receipts.getBoolean(key,false),key->receipts.edit().putBoolean(key,true).apply());
+        check.setVisibility(actions.canCheck()?View.VISIBLE:View.GONE);
         int[] retries={initial?40:0};
-        Runnable retry=()->{
-            if(runtimeIfPresent(chat)==owner&&card.getParent()!=null&&check.isEnabled()&&!isDestroyed())check.performClick();
+        class CiController {
+        final Runnable retry=()->{
+            if(runtimeIfPresent(chat)==owner&&card.getParent()!=null&&!isDestroyed())inspect(false);
         };
-        Runnable inspect=()->{
+        void inspect(boolean manual){
+            if((manual&&!actions.canCheck())||ciChecksInFlight.contains(actionKey))return;
             coreHandler.removeCallbacks(retry);
             if(isDestroyed()||runtimeIfPresent(chat)!=owner||githubSession.isEmpty()||!getPreferences(0).getBoolean("use_github_account",false)){
                 status.setText("CI: подключите GitHub и включите доступ.");return;
@@ -2752,7 +2759,9 @@ public final class MainActivity extends Activity {
                 status.setText("CI: привязка проекта изменилась.");return;
             }
             final String session=githubSession;final long accountId=project.githubAccountId;
-            check.setEnabled(false);diagnose.setVisibility(View.GONE);status.setText("CI: проверяем опубликованный коммит…");
+            if(manual){actions.consumeCheck();retries[0]=40;}
+            ciChecksInFlight.add(actionKey);
+            check.setEnabled(false);check.setVisibility(View.GONE);diagnose.setVisibility(View.GONE);status.setText("CI: проверяем опубликованный коммит…");
             new Thread(()->{
                 String response;
                 try{
@@ -2764,10 +2773,10 @@ public final class MainActivity extends Activity {
                 catch(Exception|LinkageError e){response=null;}
                 final String result=response;
                 runOnUiThread(()->{
+                    ciChecksInFlight.remove(actionKey);
                     if(isDestroyed()||runtimeIfPresent(chat)!=owner)return;
-                    check.setEnabled(true);
-                    if(!session.equals(githubSession))return;
-                    check.setEnabled(true);
+                    check.setEnabled(true);check.setVisibility(actions.canCheck()?View.VISIBLE:View.GONE);
+                    if(!session.equals(githubSession)){status.setText("CI: подключение GitHub изменилось.");return;}
                     try{
                         if(result==null||!result.startsWith("OK\n"))throw new IllegalStateException();
                         JSONObject value=new JSONObject(result.substring(3));
@@ -2796,26 +2805,32 @@ public final class MainActivity extends Activity {
                             +(rows.length()>10?"\nПоказаны первые 10 названий.":"")+detail+settling+
                             (value.has("readback_verified")?(value.optBoolean("readback_verified")?"\nСостав и содержимое изменений подтверждены.":"\nПроверка содержимого не подтверждена."):""));
                         if(GithubPicker.pollCi(total,active,retries[0],verificationPending||truncated||other>0)){retries[0]--;coreHandler.postDelayed(retry,30000);}
-                        diagnose.setVisibility(failed>0?View.VISIBLE:View.GONE);
+                        diagnose.setVisibility(failed>0&&actions.canDiagnose()?View.VISIBLE:View.GONE);
                     }catch(Exception e){
                         status.setText("CI: "+GithubPicker.error(result,"результат не удалось проверить."));
                         if(retries[0]>0){retries[0]--;coreHandler.postDelayed(retry,30000);}
                     }
                 });
             }).start();
-        };
-        check.setOnClickListener(v->inspect.run());
+        }
+        }
+        CiController controller=new CiController();
+        check.setOnClickListener(v->controller.inspect(true));
         diagnose.setOnClickListener(v->{
+            if(!actions.canDiagnose())return;
             if(!ui.historyReady||ui.chatBusy||ui.githubReview||githubAccountBusy||!ui.sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
             ChatCatalog.Item project=catalog.activeChatProject();
             if(!repository.equalsIgnoreCase(project.repository)||!branch.equals(project.branch)||githubSession.isEmpty()
                 ||!getPreferences(0).getBoolean("use_github_account",false))return;
-            if(composer.getText().length()!=0||hasAttachmentDraft()){Toast.makeText(this,"Сначала сохраните или очистите черновик.",Toast.LENGTH_SHORT).show();return;}
-            composer.setText("Проверь GitHub Actions для опубликованного коммита "+sha+" в "+repository+
-                ". Изучи упавшие задания, логи и аннотации, исправь причины без отключения проверок. Проверь текущий HEAD, подготовь полный исправляющий коммит.");
-            submitChat();
+            if(composer.getText().length()!=0||hasAttachmentDraft()||replyDrafts.hasDraft(chat)){Toast.makeText(this,"Сначала сохраните или очистите черновик.",Toast.LENGTH_SHORT).show();return;}
+            String repairPrompt="Проверь GitHub Actions для опубликованного коммита "+sha+" в "+repository+
+                ". Изучи упавшие задания, логи и аннотации, исправь причины без отключения проверок. Проверь текущий HEAD, подготовь полный исправляющий коммит.";
+            if(submitChat(repairPrompt,false,repairPrompt)){
+                actions.consumeDiagnosis();check.setVisibility(View.GONE);diagnose.setVisibility(View.GONE);
+            }
         });
-        if(initial)inspect.run();
+        if(initial)controller.inspect(false);
+        else if(!actions.canCheck())status.setText("CI: действие уже отправлено. Следующие действия появятся в новом ответе.");
     }
     private String displayPrompt(String prompt){return "/continue".equals(prompt)?companionText("Продолжить сохранённую задачу","Continue saved task"):ChatMessageReply.display(prompt,"en".equals(java.util.Locale.getDefault().getLanguage()));}
     private void clearResumeCard(){clearResumeCard(ui);}
@@ -2913,30 +2928,30 @@ public final class MainActivity extends Activity {
         catch(ChatAttachmentDrafts.AttachmentException error){composer.setError(attachmentError(error.reason));}
     }
     private void submitChat(String prompt){submitChat(prompt,false,prompt);}
-    private void submitChat(String prompt,boolean consumeAttachments,String titlePrompt){
-        if(prompt.isEmpty()||ui.id.isEmpty()||!ui.id.equals(catalog.chatId())||!ui.historyReady||!tlsVerifierReady||ui.githubReview||ui.sendQueue.isFull()||deletingChats.contains(ui.id))return;
+    private boolean submitChat(String prompt,boolean consumeAttachments,String titlePrompt){
+        if(prompt.isEmpty()||ui.id.isEmpty()||!ui.id.equals(catalog.chatId())||!ui.historyReady||!tlsVerifierReady||ui.githubReview||ui.sendQueue.isFull()||deletingChats.contains(ui.id))return false;
         if(AssistantPrompt.CHAT_ID.equals(catalog.chatId())&&AssistantConversation.state().busy()){
-            composer.setError("Дождитесь ответа голосового помощника");return;
+            composer.setError("Дождитесь ответа голосового помощника");return false;
         }
-        if(prompt.getBytes(StandardCharsets.UTF_8).length>16000){composer.setError("Сообщение слишком длинное");return;}
+        if(prompt.getBytes(StandardCharsets.UTF_8).length>16000){composer.setError("Сообщение слишком длинное");return false;}
         RouterProvider route=providerSelection.chat();
         String model=chatModel(route);
         if(model.trim().isEmpty()||!ProviderSecret.isSaved(this,route)){
-            composer.setError("Выберите модель и сохраните ключ в настройках");return;
+            composer.setError("Выберите модель и сохраните ключ в настройках");return false;
         }
-        if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
+        if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return false;}
         restoreChatAccess();
         ChatCatalog.Item project=catalog.activeChatProject();
         ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,ui.effort,automaticMemoryEnabled(),true,true,chatGithubSession(catalog.chatId()),project.repository,project.branch,project.githubAccountId,(ChatCatalog.isPersonalChat(catalog.chatId())||AssistantPrompt.CHAT_ID.equals(catalog.chatId()))?0:ui.accessMode.grant());
-        if(!ui.sendQueue.canOffer(item))return;
+        if(!ui.sendQueue.canOffer(item))return false;
         if(!"/continue".equals(prompt)){
             try{
                 if(!pendingDrafts.enqueue(item.chatId,item.turnId,item.prompt))throw new IOException();
             }catch(Exception e){
-                composer.setError("Не удалось сохранить очередь. Восстановите черновики или повторите попытку.");return;
+                composer.setError("Не удалось сохранить очередь. Восстановите черновики или повторите попытку.");return false;
             }
         }
-        if(!ui.sendQueue.offer(item))return;
+        if(!ui.sendQueue.offer(item))return false;
         saveChatRoute();nameChatFromPrompt(item.chatId,titlePrompt);
         if(consumeAttachments&&ChatMessageReply.hasReply(prompt)){replyDrafts.put(item.chatId,"");refreshReplyBanner();}
         clearInterruptedRecovery();
@@ -2948,7 +2963,7 @@ public final class MainActivity extends Activity {
         addPendingActions(item);
         if(consumeAttachments&&!attachmentDrafts.clear(item.chatId))Toast.makeText(this,companionText("Не удалось очистить вложения черновика","Could not clear draft attachments"),Toast.LENGTH_LONG).show();
         chatDrafts.put(item.chatId,"");composer.setText("");composer.setError(null);refreshAttachmentDraft();
-        setChatBusy(true);scrollToLatest();startNextMessage();
+        setChatBusy(true);scrollToLatest();startNextMessage();return true;
     }
     private String scopeForTurn(GithubAccount account,ChatSendQueue.Item item)throws Exception{
         if(!item.githubRepository.isEmpty()&&new JSONObject(account.scope).getLong("id")!=item.githubAccountId)

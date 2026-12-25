@@ -4,6 +4,24 @@
     {
       "date": "2026-12-26",
       "platform": "Android",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": "rout.my",
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
+      "id": "android-project-ci-repair-live-2026-12-26",
+      "outcome": "partial",
+      "metrics": {},
+      "note": {
+        "ru": "Публичный тестовый проект: 4 файла, commit/push и состав изменений подтверждены независимо. CI упал на двух типах Compose; карточка показала failure. Кнопка разбора создала задачу с точным SHA, Ева запушила исправление без повторного повышения версии. Второй CI запущен вручную, итог ожидается. Трейса, установленной версии и токенов нет.",
+        "en": "Public test project: four files, commit/push and changed contents independently verified. CI failed on two Compose overloads; the card showed failure. The repair action sent an exact-SHA task, Eva pushed a fix without incrementing the unpublished version. Second CI manually triggered, outcome pending. No trace, installed version or token counts."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Android",
       "version": "0.0.211",
       "model": "qwen/qwen4-35b",
       "provider": "rout.my",
