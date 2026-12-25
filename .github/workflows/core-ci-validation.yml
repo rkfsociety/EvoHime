@@ -6,6 +6,8 @@ name: Core CI validation
 # Cold baseline: run 51592619049 verified 1285/1285 unit tests and
 # populated both workspace caches; this validation also measures a
 # source-identical warm-cache run before any dependency migration.
+# Profile-aware clean baseline: 51751677033 passed every active job on
+# cold caches. Revalidate without changing Core inputs to measure warm reuse.
 on:
   push:
     branches: [main]

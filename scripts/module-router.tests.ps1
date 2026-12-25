@@ -118,14 +118,16 @@ foreach ($required in @('assert_partition', 'verify_result', 'GITHUB_SHA', 'GITH
 }
 foreach ($job in @('core-unit-build', 'release')) {
     $body = Get-WorkflowJob $coreWorkflow $job
+    $profile = if ($job -eq 'core-unit-build') { 'debug' } else { 'release' }
     if ($body -notmatch 'cache-workspace-crates: true' -or
         -not $body.Contains('EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v2-${{ steps.core-cache.outputs.key }}') -or
         $body -notmatch 'env-vars: EVOHIME_CORE_WORKSPACE_INPUT_HASH' -or
-        $body -notmatch 'python scripts/core_ci\.py clean --all-local' -or
+        -not $body.Contains("python scripts/core_ci.py clean --profile $profile --all-local") -or
+        -not $body.Contains("python scripts/core_ci.py clean --profile $profile }") -or
+        -not $body.Contains("run: python scripts/core_ci.py clean --profile $profile") -or
         $body -notmatch 'Keep only local dependency build artifacts') {
-        throw "Core $job cache does not isolate source generations and rebuild stale workspace crates."
+        throw "Core $job cache does not isolate source generations and rebuild stale workspace crates in the correct profile."
     }
-    $profile = if ($job -eq 'core-unit-build') { 'debug' } else { 'release' }
     foreach ($stage in @('restored', 'cleaned', 'built')) {
         if (-not $body.Contains("python scripts/core_ci.py cache-probe --profile $profile --stage $stage")) {
             throw "Core $job lacks $stage dependency artifact diagnostics."
