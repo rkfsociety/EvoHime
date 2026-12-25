@@ -4,6 +4,24 @@
     {
       "date": "2026-12-25",
       "platform": "Windows",
+      "version": "0.0.0173",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "after",
+      "series": null,
+      "source": "docs/update-window-design.md",
+      "id": "windows-updater-171-173-recovery-evening-2026-12-25",
+      "outcome": "partial",
+      "metrics": {},
+      "note": {
+        "ru": "Проверены официальный ZIP и 75 извлечённых файлов, apply exit 0, маркер исчез, health=true, данные сохранены. Защита 174 ещё не испытана.",
+        "en": "Verified official ZIP and all 75 extracted files; apply exit 0, marker removed, health=true, user data preserved. The 174 protection has not yet been exercised."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
       "version": "0.0.0524",
       "model": null,
       "provider": null,
@@ -18,7 +36,7 @@
       },
       "note": {
         "ru": "Синтетический Hive Studio: 60 кадров 47% (4,50 с) и 80 кадров 92% (6,40 с), проверены контактные листы движения к видимым портам. Частота захвата не FPS; сборка CI ожидается, установленная Ева не проверена.",
-        "en": "Synthetic Hive Studio: 60 frames at 47% (4.50 s) and 80 at 92% (6.40 s); contact sheets reviewed for motion toward visible ports. Capture cadence is not FPS; CI pending, installed Eva not tested."
+        "en": "Synthetic Hive Studio: 60 frames at 47% (4.50 s) and 80 at 92% (6.40 s); contact sheets reviewed for motion toward visible ports. Capture cadence is not FPS; CI 51828104610 and compatibility 1250 verified; installed Eva not tested."
       }
     },
     {

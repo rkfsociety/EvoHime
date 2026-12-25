@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-updater-interrupted-handoff-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Восстановление прерванного самообновления",
+        "en": "Interrupted self-update recovery"
+      },
+      "summary": {
+        "ru": "Повторный сбой updater 171 → 173 устранён штатным apply проверенного worker; 174 добавляет автоматическое продолжение и привязку сигнала выхода к попытке. CI и живой повтор ожидаются.",
+        "en": "The repeated 171 → 173 failure was recovered via standard apply of a verified worker. 174 adds orphan recovery and attempt-bound exit signals. CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/update-window-design.md"
+    },
+    {
       "id": "windows-hive-real-docking-2026-12-25",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Spacecraft docking at destinations"
       },
       "summary": {
-        "ru": "UI 524: риск исчезновения корабля посреди маршрута устранён в визуальном планировщике: реальные порты, ожидание видимого прибытия, подсветка адресата и безопасное начало повторного полёта. Стенд с 16 агентами проверен, CI ожидается.",
-        "en": "UI 524: visual routing now uses real ports, waits for visible arrival, highlights the destination, and restarts repeated flights at their source. Reviewed the 16-agent studio; CI pending."
+        "ru": "UI 524: риск исчезновения корабля посреди маршрута устранён в визуальном планировщике: реальные порты, ожидание видимого прибытия, подсветка адресата и безопасное начало повторного полёта. Стенд с 16 агентами проверен, CI 51828104610 и совместимость 1250 подтверждены.",
+        "en": "UI 524: visual routing now uses real ports, waits for visible arrival, highlights the destination, and restarts repeated flights at their source. Reviewed the 16-agent studio; CI 51828104610 and compatibility 1250 verified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

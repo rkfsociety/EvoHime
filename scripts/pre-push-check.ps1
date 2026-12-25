@@ -256,7 +256,7 @@ try {
       $installerHeaders = if (Test-Path -LiteralPath $installerNotes -PathType Leaf) {
         @([regex]::Matches((Get-Content -LiteralPath $installerNotes -Raw), '(?m)^##\s+(\d+\.\d+\.\d+)\s*$') | ForEach-Object { $_.Groups[1].Value })
       } else { @() }
-      if (@($installerHeaders).Count -ne 1 -or $installerHeaders[0] -ne $installerHead.Text) {
+      if (@($installerHeaders).Count -ne 1 -or @($installerHeaders)[0] -ne $installerHead.Text) {
         $failures.Add("Installer notes must contain only '## $($installerHead.Text)'.")
       }
       $installerTag = "installer-v$($installerHead.Text)"

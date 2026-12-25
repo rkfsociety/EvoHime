@@ -212,6 +212,51 @@ fn control_update(args: &[String]) -> ExitCode {
             }
         };
     }
+    // Если прошлый bootstrap уже исчез, но старый worker остался в
+    // установке, новая версия из проверенного пакета сама может продолжить
+    // замену. Это тот же штатный --apply, без ручной правки манифеста.
+    let pending = match orphaned_updater_handoff(&data_dir.join("update-state")) {
+        Ok(pending) => pending,
+        Err(error) => {
+            write_status(&data_dir, "failed", &error, &updates);
+            return fail(error);
+        }
+    };
+    if !args.iter().any(|arg| arg == "--resume-self-update") {
+        if let Some(target_version) = pending {
+            if let Some(update) = updates.iter().find(|update| {
+                update.module == "updater"
+                    && compare_semver(&update.available, &target_version).is_ge()
+            }) {
+                write_status(
+                    &data_dir,
+                    "applying",
+                    "Восстанавливаю прерванное самообновление…",
+                    &updates,
+                );
+                let preparation = stage_updates_into_cache(&data_dir, &updates, &|_, _, _| {})
+                    .and_then(|_| prepare_verified_recovery_worker(&data_dir, update));
+                let prepared = match preparation {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        write_status(&data_dir, "failed", &error, &updates);
+                        return fail(error);
+                    }
+                };
+                // Дочерний worker захватывает тот же lock сам. Родитель
+                // ждёт его завершения уже без блокировки; окно получает
+                // прежний handoff-id, но только после настоящего handoff.
+                drop(_lock);
+                let result = run_verified_recovery_worker(prepared, &args, &install_dir);
+                if let Err(error) = result {
+                    write_status(&data_dir, "failed", &error, &updates);
+                    return fail(error);
+                }
+                return ExitCode::SUCCESS;
+            }
+        }
+    }
+
     write_status(
         &data_dir,
         "applying",
@@ -254,6 +299,118 @@ fn control_update(args: &[String]) -> ExitCode {
             write_status(&data_dir, "failed", &error, &updates);
             fail(error)
         }
+    }
+}
+
+/// Возвращает цель незавершённого самообновления только если его
+/// bootstrap и защитная копия исходного worker уже отсутствуют.
+/// LF и CRLF допустимы при чтении старых маркеров. Если предыдущая
+/// транзакция ещё может владеть установкой, новую не запускаем.
+fn orphaned_updater_handoff(state: &Path) -> Result<Option<String>, String> {
+    let path = state.join("updater-relaunch.pending");
+    if !path.exists() {
+        return Ok(None);
+    }
+    if !path.is_file() {
+        return Err("updater: маркер самообновления не является файлом".to_owned());
+    }
+    let marker = read_bounded_text(&path)?;
+    let mut lines = marker.lines();
+    let version = lines.next().unwrap_or_default();
+    let pid = lines
+        .next()
+        .and_then(|line| line.strip_prefix("pid:"))
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .filter(|pid| *pid > 0);
+    let Some(pid) = pid else {
+        return Err("updater: повреждён маркер прошлого самообновления".to_owned());
+    };
+    if !is_valid_semver(version) || lines.next().is_some() {
+        return Err("updater: повреждён маркер прошлого самообновления".to_owned());
+    }
+    if state.join(format!("updater-bootstrap-{pid}.cmd")).exists()
+        || state
+            .join(format!("updater-replace-source-{pid}.exe"))
+            .exists()
+    {
+        return Err(
+            "updater: предыдущая транзакция ещё может быть активна, повторите проверку".to_owned(),
+        );
+    }
+    Ok(Some(version.to_owned()))
+}
+
+struct VerifiedRecoveryWorker {
+    directory: PathBuf,
+    executable: PathBuf,
+}
+
+/// Не доверяем ранее распакованным EXE/ASAR: пакет должен совпадать
+/// с проверенным кандидатом GitHub, затем распаковывается заново в
+/// эксклюзивный рабочий каталог. Сторонний код из кеша не запускается.
+fn prepare_verified_recovery_worker(
+    data_dir: &Path,
+    update: &UpdateCandidate,
+) -> Result<VerifiedRecoveryWorker, String> {
+    let staging = data_dir.join("update-staging");
+    let archive = staging.join("updater.zip");
+    if update.module != "updater" || !verify_file_matches_candidate(&archive, update) {
+        return Err("updater: пакет восстановления не совпадает с релизом".to_owned());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let directory = data_dir
+        .join("update-state")
+        .join(format!("updater-resume-{}-{stamp}", std::process::id()));
+    fs::create_dir(&directory).map_err(|error| error.to_string())?;
+    let result = (|| {
+        let package = directory.join("package");
+        extract_updater_package(&archive, &package)?;
+        let executable = package.join("evohime-updater.exe");
+        let next = directory.join("verified-worker.next");
+        fs::copy(&executable, &next).map_err(|error| error.to_string())?;
+        // Дочерний worker использует обновлённый, проверенный staging.
+        replace_staged_path(&next, &staging.join("evohime-updater.exe.next"))?;
+        replace_staged_path(&package.join("updater"), &staging.join("updater"))?;
+        Ok(VerifiedRecoveryWorker {
+            directory: directory.clone(),
+            executable,
+        })
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&directory);
+    }
+    result
+}
+
+fn run_verified_recovery_worker(
+    prepared: VerifiedRecoveryWorker,
+    args: &[String],
+    install_dir: &Path,
+) -> Result<(), String> {
+    let mut command = Command::new(&prepared.executable);
+    command
+        .args(args.iter().skip(1))
+        .arg("--resume-self-update")
+        .arg("--resume-parent-pid")
+        .arg(std::process::id().to_string())
+        .current_dir(install_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    configure_hidden_process(&mut command);
+    let status = command.status();
+    let _ = fs::remove_dir_all(&prepared.directory);
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!(
+            "updater: восстановление завершилось с кодом {status}"
+        )),
+        Err(error) => Err(format!(
+            "updater: не удалось запустить worker восстановления: {error}"
+        )),
     }
 }
 
@@ -2037,11 +2194,6 @@ fn apply_updates_inner(
             let manifest_next = install_dir.join("evohime.components.json.next");
             let component_updates = vec![update];
             merge_installed_manifest_to(install_dir, &component_updates, &manifest_next)?;
-            write_status_requiring_exit(
-                data_dir,
-                "Загрузка завершена. Перезапускаю updater для применения…",
-                updates,
-            );
             schedule_updater_replacement(
                 install_dir,
                 data_dir,
@@ -2050,6 +2202,11 @@ fn apply_updates_inner(
                 update,
                 wait_pid,
             )?;
+            write_status_requiring_exit(
+                data_dir,
+                "Загрузка завершена. Перезапускаю updater для применения…",
+                updates,
+            );
         }
         cleanup_completed_staging(&staging, updater_update.is_some());
         if updater_update.is_none() {
@@ -2150,11 +2307,6 @@ fn apply_updates_inner(
         component_updates.push(update);
         merge_installed_manifest_to(install_dir, &component_updates, &manifest_next)?;
         apply_listener_runtime_if_needed(client.as_ref(), runtime_update, data_dir, progress)?;
-        write_status_requiring_exit(
-            data_dir,
-            "Загрузка завершена. Перезапускаю updater для применения…",
-            updates,
-        );
         schedule_updater_replacement(
             install_dir,
             data_dir,
@@ -2163,6 +2315,11 @@ fn apply_updates_inner(
             update,
             wait_pid,
         )?;
+        write_status_requiring_exit(
+            data_dir,
+            "Загрузка завершена. Перезапускаю updater для применения…",
+            updates,
+        );
         return Ok(());
     }
     merge_installed_manifest_to(
@@ -2481,6 +2638,7 @@ fn schedule_updater_replacement(
         marker: &marker,
         install_dir,
         wait_pid,
+        parent_pid: optional_process_id(&env::args().collect::<Vec<_>>(), "--resume-parent-pid")?,
     };
     let content = updater_bootstrap_script(std::process::id(), &paths);
     if let Err(error) = fs::write(&script, content) {
@@ -2547,6 +2705,7 @@ struct UpdaterBootstrapPaths<'a> {
     marker: &'a Path,
     install_dir: &'a Path,
     wait_pid: Option<u32>,
+    parent_pid: Option<u32>,
 }
 
 fn updater_bootstrap_script(pid: u32, paths: &UpdaterBootstrapPaths<'_>) -> String {
@@ -2555,7 +2714,7 @@ fn updater_bootstrap_script(pid: u32, paths: &UpdaterBootstrapPaths<'_>) -> Stri
     // later `%NAME%` expansion an invalid double-quoted path.
     let quote = |path: &Path| path.display().to_string().replace('%', "%%");
     format!(
-        "@echo off\r\nsetlocal\r\nset \"UPDATER={updater}\"\r\nset \"SOURCE_GUARD={source_guard}\"\r\nset \"UPDATER_UI_DIR={updater_ui_dir}\"\r\nset \"LEGACY_UI={legacy_updater_ui}\"\r\nset \"STAGED={staged}\"\r\nset \"STAGING_DIR={staging_dir}\"\r\nset \"STAGED_UI_DIR={staged_ui_dir}\"\r\nset \"STAGED_PACKAGE={staged_package}\"\r\nset \"INSTALLED_PACKAGE={installed_package}\"\r\nset \"BACKUP={backup}\"\r\nset \"UI_BACKUP={ui_backup}\"\r\nset \"PACKAGE_BACKUP={package_backup}\"\r\nset \"LEGACY_BACKUP={legacy_backup}\"\r\nset \"MANIFEST={manifest}\"\r\nset \"MANIFEST_NEXT={manifest_next}\"\r\nset \"MANIFEST_BACKUP={manifest_backup}\"\r\nset \"MARKER={marker}\"\r\nset \"INSTALL_DIR={install_dir}\"\r\n:wait\r\ntasklist /FI \"PID eq {pid}\" 2>NUL | findstr /C:\"{pid}\" >NUL\r\nif not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait)\r\nif not exist \"%STAGED%\" goto fail\r\nif not exist \"%STAGED_UI_DIR%\\EvoHimeUpdater.exe\" goto fail\r\nif not exist \"%STAGED_UI_DIR%\\resources\\app.asar\" goto fail\r\nif not exist \"%STAGED_PACKAGE%\" goto fail\r\ndel /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" 2>NUL\r\nif exist \"%UI_BACKUP%\" rmdir /S /Q \"%UI_BACKUP%\" 2>NUL\r\ncopy /Y \"%UPDATER%\" \"%BACKUP%\" >NUL\r\nif errorlevel 1 goto fail\r\nmove /Y \"%STAGED%\" \"%UPDATER%\" >NUL\r\nif errorlevel 1 goto restore\r\nif exist \"%UPDATER_UI_DIR%\" move /Y \"%UPDATER_UI_DIR%\" \"%UI_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore\r\nmove /Y \"%STAGED_UI_DIR%\" \"%UPDATER_UI_DIR%\" >NUL\r\nif errorlevel 1 goto restore_ui\r\nif exist \"%LEGACY_UI%\" move /Y \"%LEGACY_UI%\" \"%LEGACY_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_ui\r\nif exist \"%INSTALLED_PACKAGE%\" move /Y \"%INSTALLED_PACKAGE%\" \"%PACKAGE_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_legacy\r\nmove /Y \"%STAGED_PACKAGE%\" \"%INSTALLED_PACKAGE%\" >NUL\r\nif errorlevel 1 goto restore_package\r\nif exist \"%MANIFEST%\" copy /Y \"%MANIFEST%\" \"%MANIFEST_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_package\r\nmove /Y \"%MANIFEST_NEXT%\" \"%MANIFEST%\" >NUL\r\nif errorlevel 1 goto restore_manifest\r\n\"%UPDATER%\" --check --install-dir \"%INSTALL_DIR%\" >NUL 2>NUL\r\nif errorlevel 1 goto restore_manifest\r\ndel /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" \"%MARKER%\" 2>NUL\r\nstart \"\" \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\ngoto cleanup\r\n:restore_manifest\r\nif exist \"%MANIFEST%\" del /Q \"%MANIFEST%\" 2>NUL\r\nif exist \"%MANIFEST_BACKUP%\" move /Y \"%MANIFEST_BACKUP%\" \"%MANIFEST%\" >NUL\r\n:restore_package\r\nif exist \"%INSTALLED_PACKAGE%\" del /Q \"%INSTALLED_PACKAGE%\" 2>NUL\r\nif exist \"%PACKAGE_BACKUP%\" move /Y \"%PACKAGE_BACKUP%\" \"%INSTALLED_PACKAGE%\" >NUL\r\n:restore_legacy\r\nif exist \"%LEGACY_UI%\" del /Q \"%LEGACY_UI%\" 2>NUL\r\nif exist \"%LEGACY_BACKUP%\" move /Y \"%LEGACY_BACKUP%\" \"%LEGACY_UI%\" >NUL\r\n:restore_ui\r\nif exist \"%UPDATER_UI_DIR%\" rmdir /S /Q \"%UPDATER_UI_DIR%\" 2>NUL\r\nif exist \"%UI_BACKUP%\" move /Y \"%UI_BACKUP%\" \"%UPDATER_UI_DIR%\" >NUL\r\n:restore\r\nif exist \"%UPDATER%\" del /Q \"%UPDATER%\" 2>NUL\r\nif exist \"%BACKUP%\" move /Y \"%BACKUP%\" \"%UPDATER%\" >NUL\r\n:fail\r\ndel /Q \"%MARKER%\" 2>NUL\r\nif exist \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" start \"\" \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\nif exist \"%LEGACY_UI%\" start \"\" \"%LEGACY_UI%\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\n:cleanup\r\nrmdir /S /Q \"%UI_BACKUP%\" 2>NUL\r\nrmdir /S /Q \"%STAGING_DIR%\" 2>NUL\r\ndel /Q \"%~f0\" 2>NUL\r\n",
+        "@echo off\r\nsetlocal\r\nset \"UPDATER={updater}\"\r\nset \"SOURCE_GUARD={source_guard}\"\r\nset \"UPDATER_UI_DIR={updater_ui_dir}\"\r\nset \"LEGACY_UI={legacy_updater_ui}\"\r\nset \"STAGED={staged}\"\r\nset \"STAGING_DIR={staging_dir}\"\r\nset \"STAGED_UI_DIR={staged_ui_dir}\"\r\nset \"STAGED_PACKAGE={staged_package}\"\r\nset \"INSTALLED_PACKAGE={installed_package}\"\r\nset \"BACKUP={backup}\"\r\nset \"UI_BACKUP={ui_backup}\"\r\nset \"PACKAGE_BACKUP={package_backup}\"\r\nset \"LEGACY_BACKUP={legacy_backup}\"\r\nset \"MANIFEST={manifest}\"\r\nset \"MANIFEST_NEXT={manifest_next}\"\r\nset \"MANIFEST_BACKUP={manifest_backup}\"\r\nset \"MARKER={marker}\"\r\nset \"INSTALL_DIR={install_dir}\"\r\n:wait\r\nset /A WAIT_COUNT+=1 >NUL\r\nif %WAIT_COUNT% GTR 120 goto wait_timeout\r\ntasklist /FI \"PID eq {pid}\" 2>NUL | findstr /C:\"{pid}\" >NUL\r\nif not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait)\r\nif not exist \"%STAGED%\" goto fail\r\nif not exist \"%STAGED_UI_DIR%\\EvoHimeUpdater.exe\" goto fail\r\nif not exist \"%STAGED_UI_DIR%\\resources\\app.asar\" goto fail\r\nif not exist \"%STAGED_PACKAGE%\" goto fail\r\ndel /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" 2>NUL\r\nif exist \"%UI_BACKUP%\" rmdir /S /Q \"%UI_BACKUP%\" 2>NUL\r\ncopy /Y \"%UPDATER%\" \"%BACKUP%\" >NUL\r\nif errorlevel 1 goto fail\r\nmove /Y \"%STAGED%\" \"%UPDATER%\" >NUL\r\nif errorlevel 1 goto restore\r\nif exist \"%UPDATER_UI_DIR%\" move /Y \"%UPDATER_UI_DIR%\" \"%UI_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore\r\nmove /Y \"%STAGED_UI_DIR%\" \"%UPDATER_UI_DIR%\" >NUL\r\nif errorlevel 1 goto restore_ui\r\nif exist \"%LEGACY_UI%\" move /Y \"%LEGACY_UI%\" \"%LEGACY_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_ui\r\nif exist \"%INSTALLED_PACKAGE%\" move /Y \"%INSTALLED_PACKAGE%\" \"%PACKAGE_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_legacy\r\nmove /Y \"%STAGED_PACKAGE%\" \"%INSTALLED_PACKAGE%\" >NUL\r\nif errorlevel 1 goto restore_package\r\nif exist \"%MANIFEST%\" copy /Y \"%MANIFEST%\" \"%MANIFEST_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_package\r\nmove /Y \"%MANIFEST_NEXT%\" \"%MANIFEST%\" >NUL\r\nif errorlevel 1 goto restore_manifest\r\n\"%UPDATER%\" --check --install-dir \"%INSTALL_DIR%\" >NUL 2>NUL\r\nif errorlevel 1 goto restore_manifest\r\ndel /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" \"%MARKER%\" 2>NUL\r\nstart \"\" \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\ngoto cleanup\r\n:wait_timeout\r\nif not exist \"%MARKER%\" goto stale\r\nfindstr /X /C:\"pid:%SCRIPT_PID%\" \"%MARKER%\" >NUL\r\nif errorlevel 1 goto stale\r\nfc /B \"%UPDATER%\" \"%SOURCE_GUARD%\" >NUL\r\nif errorlevel 1 goto stale\r\ngoto fail\r\n:restore_manifest\r\nif exist \"%MANIFEST%\" del /Q \"%MANIFEST%\" 2>NUL\r\nif exist \"%MANIFEST_BACKUP%\" move /Y \"%MANIFEST_BACKUP%\" \"%MANIFEST%\" >NUL\r\n:restore_package\r\nif exist \"%INSTALLED_PACKAGE%\" del /Q \"%INSTALLED_PACKAGE%\" 2>NUL\r\nif exist \"%PACKAGE_BACKUP%\" move /Y \"%PACKAGE_BACKUP%\" \"%INSTALLED_PACKAGE%\" >NUL\r\n:restore_legacy\r\nif exist \"%LEGACY_UI%\" del /Q \"%LEGACY_UI%\" 2>NUL\r\nif exist \"%LEGACY_BACKUP%\" move /Y \"%LEGACY_BACKUP%\" \"%LEGACY_UI%\" >NUL\r\n:restore_ui\r\nif exist \"%UPDATER_UI_DIR%\" rmdir /S /Q \"%UPDATER_UI_DIR%\" 2>NUL\r\nif exist \"%UI_BACKUP%\" move /Y \"%UI_BACKUP%\" \"%UPDATER_UI_DIR%\" >NUL\r\n:restore\r\nif exist \"%UPDATER%\" del /Q \"%UPDATER%\" 2>NUL\r\nif exist \"%BACKUP%\" move /Y \"%BACKUP%\" \"%UPDATER%\" >NUL\r\n:fail\r\ndel /Q \"%MARKER%\" 2>NUL\r\nif exist \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" start \"\" \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\nif exist \"%LEGACY_UI%\" start \"\" \"%LEGACY_UI%\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\n:cleanup\r\nrmdir /S /Q \"%UI_BACKUP%\" 2>NUL\r\nrmdir /S /Q \"%STAGING_DIR%\" 2>NUL\r\ndel /Q \"%~f0\" 2>NUL\r\n",
         pid = pid,
         updater = quote(paths.updater),
         source_guard = quote(paths.source_guard),
@@ -2579,13 +2738,14 @@ fn updater_bootstrap_script(pid: u32, paths: &UpdaterBootstrapPaths<'_>) -> Stri
     .replace(
         "setlocal\r\n",
         &format!(
-            "setlocal\r\nset \"COMMITTED=0\"\r\nset \"SCRIPT_PID={pid}\"\r\nset \"UI_PID={}\"\r\n",
-            paths.wait_pid.map(|pid| pid.to_string()).unwrap_or_default()
+            "setlocal\r\nset \"COMMITTED=0\"\r\nset \"WAIT_COUNT=0\"\r\nset \"SCRIPT_PID={pid}\"\r\nset \"UI_PID={}\"\r\nset \"PARENT_PID={}\"\r\n",
+            paths.wait_pid.map(|pid| pid.to_string()).unwrap_or_default(),
+            paths.parent_pid.map(|pid| pid.to_string()).unwrap_or_default()
         ),
     )
     .replace(
         "if not exist \"%STAGED%\" goto fail",
-        ":wait_ui\r\nif \"%UI_PID%\"==\"\" goto after_wait_ui\r\ntasklist /FI \"PID eq %UI_PID%\" 2>NUL | findstr /C:\"%UI_PID%\" >NUL\r\nif not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait_ui)\r\n:after_wait_ui\r\nif not exist \"%MARKER%\" goto stale\r\nfindstr /X /C:\"pid:%SCRIPT_PID%\" \"%MARKER%\" >NUL\r\nif errorlevel 1 goto stale\r\nfc /B \"%UPDATER%\" \"%SOURCE_GUARD%\" >NUL\r\nif errorlevel 1 goto stale\r\nif not exist \"%STAGED%\" goto fail",
+        ":wait_parent\r\nset /A WAIT_COUNT+=1 >NUL\r\nif %WAIT_COUNT% GTR 120 goto wait_timeout\r\nif \"%PARENT_PID%\"==\"\" goto wait_ui\r\ntasklist /FI \"PID eq %PARENT_PID%\" 2>NUL | findstr /C:\"%PARENT_PID%\" >NUL\r\nif not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait_parent)\r\n:wait_ui\r\nset /A WAIT_COUNT+=1 >NUL\r\nif %WAIT_COUNT% GTR 120 goto wait_timeout\r\nif \"%UI_PID%\"==\"\" goto after_wait_ui\r\ntasklist /FI \"PID eq %UI_PID%\" 2>NUL | findstr /C:\"%UI_PID%\" >NUL\r\nif not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait_ui)\r\n:after_wait_ui\r\nif not exist \"%MARKER%\" goto stale\r\nfindstr /X /C:\"pid:%SCRIPT_PID%\" \"%MARKER%\" >NUL\r\nif errorlevel 1 goto stale\r\nfc /B \"%UPDATER%\" \"%SOURCE_GUARD%\" >NUL\r\nif errorlevel 1 goto stale\r\nif not exist \"%STAGED%\" goto fail",
     )
     .replace(
         "del /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" \"%MARKER%\" 2>NUL\r\nstart",
@@ -2759,6 +2919,20 @@ fn write_status_inner(
                 })
                 .collect(),
             requires_exit,
+            handoff_id: if requires_exit {
+                let args: Vec<String> = env::args().collect();
+                argument_value(&args, "--handoff-id")
+                    .filter(|value| {
+                        !value.is_empty()
+                            && value.len() <= 64
+                            && value
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    })
+                    .cloned()
+            } else {
+                None
+            },
             recovery: recovery_status(data_dir),
             active_module: telemetry.active_module.map(str::to_owned),
             downloaded_bytes: telemetry.downloaded_bytes,

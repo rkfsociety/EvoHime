@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { join, win32 } from 'node:path'
 
 import { disabledUpdateStatus, initialUpdateSteps, type UpdateStatus } from '@shared/update'
@@ -21,6 +22,7 @@ export interface ModuleUpdaterStatus {
     readonly changes?: readonly string[]
   }[]
   readonly requires_exit?: boolean
+  readonly handoff_id?: string
   readonly recovery?: UpdateStatus['recovery']
   readonly active_module?: string | null
   readonly downloaded_bytes?: number | null
@@ -88,6 +90,8 @@ export class ModuleUpdateService {
   private idleApplyTimer: NodeJS.Timeout | null = null
   private lastSerialized = ''
   private exitRequested = false
+  private applyHandoffId: string | null = null
+  private applyStatusBaseline: string | null = null
   private checkInFlight = false
   private stageInFlight = false
   private applyInFlight = false
@@ -177,11 +181,14 @@ export class ModuleUpdateService {
     this.applyInFlight = true
     this.lastSerialized = ''
     this.exitRequested = false
+    this.applyHandoffId = randomUUID()
+    this.applyStatusBaseline = this.readStatusText()
     this.patchLocal({ phase: 'applying', message: 'Передаю обновление updater worker…' })
     this.scheduleRefresh()
     this.startApplyPolling()
     void this.startUpdater('--apply').then((succeeded) => {
       this.applyInFlight = false
+      this.applyHandoffId = null
       this.stopApplyPolling()
       if (succeeded) {
         this.applyFailureCount = 0
@@ -194,6 +201,7 @@ export class ModuleUpdateService {
       this.options.onApplyComplete?.(succeeded)
     }, () => {
       this.applyInFlight = false
+      this.applyHandoffId = null
       this.stopApplyPolling()
       this.applyFailureCount += 1
       const backoffMs = Math.min(30 * 60_000, 300_000 * 2 ** (this.applyFailureCount - 1))
@@ -357,7 +365,8 @@ export class ModuleUpdateService {
       args.push(
         '--wait-pid', String(process.pid),
         '--relaunch', joinNativePath(this.options.installDirectory, 'EvoHime.exe'),
-        '--health-file', joinNativePath(this.options.dataDirectory, 'update-state', 'health.json')
+        '--health-file', joinNativePath(this.options.dataDirectory, 'update-state', 'health.json'),
+        '--handoff-id', this.applyHandoffId ?? randomUUID()
       )
     }
     let resolveCompletion: (succeeded: boolean) => void = () => {}
@@ -393,7 +402,7 @@ export class ModuleUpdateService {
         // script then waits for this UI to close before replacing files.
         if (code === 0 && (
           !['checking', 'applying'].includes(this.current.phase) ||
-          (mode === '--apply' && workerStatus?.phase === 'applying' && workerStatus.requires_exit === true)
+          (mode === '--apply' && workerStatus?.phase === 'applying' && this.exitRequested)
         )) {
           resolveCompletion(true)
           return
@@ -435,16 +444,29 @@ export class ModuleUpdateService {
     this.options.emit(this.current)
   }
 
+  private readStatusText(): string | null {
+    const path = join(this.options.dataDirectory, 'update-state', 'updater.json')
+    try { return readFileSync(path, 'utf8') } catch { return null }
+  }
+
   private refresh(): ModuleUpdaterStatus | null {
     if (!this.options.enabled) return null
-    const path = join(this.options.dataDirectory, 'update-state', 'updater.json')
-    if (!existsSync(path)) return null
+    const raw = this.readStatusText()
+    if (raw === null) return null
     let parsed: ModuleUpdaterStatus
     try {
-      parsed = JSON.parse(readFileSync(path, 'utf8')) as ModuleUpdaterStatus
+      parsed = JSON.parse(raw) as ModuleUpdaterStatus
     } catch {
       return null
     }
+    // Записанный до запуска текущего окна requires_exit не является
+    // разрешением на его закрытие. Новый worker отвечает идентификатором
+    // именно этой попытки; legacy worker должен хотя бы записать новый статус.
+    const ownedHandoff = this.applyInFlight && this.applyHandoffId !== null &&
+      parsed.phase === 'applying' && parsed.requires_exit === true &&
+      (parsed.handoff_id === this.applyHandoffId ||
+        (parsed.handoff_id === undefined && raw !== this.applyStatusBaseline))
+    if (parsed.requires_exit === true && !ownedHandoff) return null
     const available = (parsed.available ?? []).filter(
       (item): item is Required<Pick<typeof item, 'module' | 'installed' | 'available'>> & typeof item =>
         typeof item.module === 'string' && typeof item.installed === 'string' && typeof item.available === 'string'
@@ -509,7 +531,7 @@ export class ModuleUpdateService {
     } else if (next.phase !== 'ready') {
       this.stopIdleApplyCheck()
     }
-    if (parsed.requires_exit === true && !this.exitRequested) {
+    if (ownedHandoff && !this.exitRequested) {
       this.exitRequested = true
       this.options.quitForApply?.()
     }

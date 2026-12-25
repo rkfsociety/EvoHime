@@ -422,6 +422,39 @@ fn updater_package_requires_worker_and_electron_ui() {
     assert!(root
         .join("destination/updater/EvoHimeUpdater.exe")
         .is_file());
+    // Recovery must re-extract from the verified ZIP, never execute a stale staged EXE.
+    let staging = root.join("update-staging");
+    fs::create_dir_all(staging.join("updater/resources")).unwrap();
+    fs::create_dir_all(root.join("update-state")).unwrap();
+    fs::copy(&archive_path, staging.join("updater.zip")).unwrap();
+    fs::write(staging.join("evohime-updater.exe.next"), b"stale").unwrap();
+    fs::write(staging.join("updater/resources/app.asar"), b"bad").unwrap();
+    let (size, sha256) = super::stream_file_hash(&archive_path).unwrap();
+    let mut update = UpdateCandidate {
+        module: "updater".into(),
+        installed: "0.0.0173".into(),
+        available: "0.0.0174".into(),
+        summary: String::new(),
+        changes: vec![],
+        dependencies: vec![],
+        restart: "updater".into(),
+        artifact: "updater.zip".into(),
+        size,
+        sha256: "0".repeat(64),
+        download_url: String::new(),
+    };
+    assert!(super::prepare_verified_recovery_worker(&root, &update).is_err());
+    update.sha256 = sha256;
+    let prepared = super::prepare_verified_recovery_worker(&root, &update).unwrap();
+    assert_eq!(fs::read(&prepared.executable).unwrap(), worker);
+    assert_eq!(
+        fs::read(staging.join("evohime-updater.exe.next")).unwrap(),
+        worker
+    );
+    assert_eq!(
+        fs::read(staging.join("updater/resources/app.asar")).unwrap(),
+        b"asar"
+    );
     fs::remove_dir_all(root).expect("remove temporary updater package directory");
 }
 
@@ -538,6 +571,35 @@ fn successful_update_cleans_staging_unless_bootstrap_needs_it() {
     super::cleanup_completed_staging(&staging, true);
     assert!(staging.exists());
     fs::remove_dir_all(root).expect("remove temporary staging directory");
+}
+
+#[test]
+fn orphaned_updater_handoff_requires_valid_marker_and_no_active_bootstrap() {
+    let root = test_temp_dir("orphaned-handoff");
+    let marker = root.join("updater-relaunch.pending");
+    assert_eq!(super::orphaned_updater_handoff(&root).unwrap(), None);
+    for contents in [
+        b"0.0.0173\npid:15900\n".as_slice(),
+        b"0.0.0173\r\npid:15900\r\n",
+    ] {
+        fs::write(&marker, contents).unwrap();
+        assert_eq!(
+            super::orphaned_updater_handoff(&root).unwrap(),
+            Some("0.0.0173".into())
+        );
+    }
+    for name in [
+        "updater-bootstrap-15900.cmd",
+        "updater-replace-source-15900.exe",
+    ] {
+        let guard = root.join(name);
+        fs::write(&guard, b"active").unwrap();
+        assert!(super::orphaned_updater_handoff(&root).is_err());
+        fs::remove_file(guard).unwrap();
+    }
+    fs::write(&marker, b"invalid\npid:0\n").unwrap();
+    assert!(super::orphaned_updater_handoff(&root).is_err());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1214,6 +1276,7 @@ fn updater_bootstrap_validates_new_worker_before_removing_backup() {
         marker,
         install_dir: Path::new(r"C:\Program Files\EvoHime"),
         wait_pid: Some(4242),
+        parent_pid: Some(3131),
     };
     let script = updater_bootstrap_script(42, &paths);
 
@@ -1236,6 +1299,9 @@ fn updater_bootstrap_validates_new_worker_before_removing_backup() {
     assert!(script.contains("set \"COMMITTED=0\""));
     assert!(script.contains("set \"UI_PID=4242\""));
     assert!(script.contains(":wait_ui"));
+    assert!(script.contains("PID eq %PARENT_PID%"));
+    assert!(script.contains("set \"PARENT_PID=3131\""));
+    assert!(script.contains("if %WAIT_COUNT% GTR 120 goto wait_timeout"));
     let guard = script.find("fc /B").expect("source worker guard");
     let replace = script.find("copy /Y \"%UPDATER%\"").expect("worker backup");
     assert!(guard < replace);

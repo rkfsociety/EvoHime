@@ -53,7 +53,7 @@ describe('ModuleUpdateService', () => {
 
     expect(spawnMock).toHaveBeenCalledWith(
       'C:\\Program Files\\EvoHime\\evohime-updater.exe',
-      ['--apply', '--install-dir', 'C:\\Program Files\\EvoHime', '--wait-pid', String(process.pid), '--relaunch', 'C:\\Program Files\\EvoHime\\EvoHime.exe', '--health-file', 'C:\\data\\EvoHime\\update-state\\health.json'],
+      ['--apply', '--install-dir', 'C:\\Program Files\\EvoHime', '--wait-pid', String(process.pid), '--relaunch', 'C:\\Program Files\\EvoHime\\EvoHime.exe', '--health-file', 'C:\\data\\EvoHime\\update-state\\health.json', '--handoff-id', expect.any(String)],
       expect.objectContaining({
         detached: true,
         windowsHide: true,
@@ -169,6 +169,16 @@ describe('ModuleUpdateService', () => {
       })
 
       await service.prepareComponents(['updater'])
+      const args = spawnMock.mock.calls[0]?.[1] ?? []
+      const handoffId = args[args.indexOf('--handoff-id') + 1]
+      expect(typeof handoffId).toBe('string')
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({
+        phase: 'applying',
+        message: 'Загрузка завершена. Перезапускаю updater для применения…',
+        requires_exit: true,
+        handoff_id: handoffId,
+        available: [{ module: 'updater', installed: '0.0.000123', available: '0.0.000124' }]
+      }))
       close?.(0, null)
 
       expect(service.status.phase).toBe('applying')
@@ -177,6 +187,66 @@ describe('ModuleUpdateService', () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it('keeps the window open when the previous self-update left requires_exit and check wrote nothing', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'evohime-stale-handoff-'))
+    try {
+      const state = join(root, 'update-state')
+      mkdirSync(state)
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({
+        phase: 'applying', requires_exit: true,
+        available: [{ module: 'updater', installed: '0.0.0171', available: '0.0.0173' }]
+      }))
+      const quit = vi.fn()
+      const service = new ModuleUpdateService({
+        dataDirectory: root, branch: 'main', enabled: true,
+        updaterPath: 'C:/Eva/evohime-updater.exe', installDirectory: 'C:/Eva',
+        emit: () => {}, intervalMs: 60_000, quitForApply: quit
+      })
+      expect(await service.runLaunchGate()).toBe('failed')
+      expect(quit).not.toHaveBeenCalled()
+      expect(spawnMock).toHaveBeenCalledTimes(1)
+      service.stop()
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('ignores a foreign handoff and accepts only its own apply request once', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'evohime-owned-handoff-'))
+    try {
+      const state = join(root, 'update-state')
+      mkdirSync(state)
+      let close: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined
+      spawnMock.mockImplementationOnce(() => ({
+        once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
+          if (event === 'close') close = listener
+        }),
+        unref: vi.fn()
+      }))
+      const quit = vi.fn()
+      const service = new ModuleUpdateService({
+        dataDirectory: root, branch: 'main', enabled: true,
+        updaterPath: 'C:/Eva/evohime-updater.exe', installDirectory: 'C:/Eva',
+        emit: () => {}, intervalMs: 60_000, quitForApply: quit
+      })
+      const refresh = () => (service as unknown as { refresh(): void }).refresh()
+      await service.prepareComponents(['updater'])
+      const args = spawnMock.mock.calls[0]?.[1] ?? []
+      const handoffId = args[args.indexOf('--handoff-id') + 1]
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({
+        phase: 'applying', requires_exit: true, handoff_id: 'old-attempt'
+      }))
+      refresh()
+      expect(quit).not.toHaveBeenCalled()
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({
+        phase: 'applying', requires_exit: true, handoff_id: handoffId
+      }))
+      refresh()
+      refresh()
+      expect(quit).toHaveBeenCalledTimes(1)
+      close?.(0, null)
+      service.stop()
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
   it('reads the structured worker error and keeps failed status authoritative', async () => {
@@ -252,7 +322,9 @@ describe('ModuleUpdateService', () => {
         '--relaunch',
         expectedRelaunch,
         '--health-file',
-        expectedHealth
+        expectedHealth,
+        '--handoff-id',
+        expect.any(String)
       ])
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -266,6 +338,13 @@ describe('ModuleUpdateService', () => {
       const install = join(root, 'install')
       mkdirSync(state)
       mkdirSync(install)
+      let close: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined
+      spawnMock.mockImplementationOnce(() => ({
+        once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
+          if (event === 'close') close = listener
+        }),
+        unref: vi.fn()
+      }))
       let quitCount = 0
       const service = new ModuleUpdateService({
         dataDirectory: root,
@@ -299,6 +378,7 @@ describe('ModuleUpdateService', () => {
       ;(service as unknown as { refresh(): void }).refresh()
       ;(service as unknown as { refresh(): void }).refresh()
       expect(quitCount).toBe(1)
+      close?.(0, null)
       service.stop()
     } finally {
       rmSync(root, { recursive: true, force: true })

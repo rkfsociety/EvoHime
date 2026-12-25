@@ -349,6 +349,9 @@ pub struct UpdaterStatus {
     /// Whether the shell must exit before applying the update.
     pub requires_exit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Идентификатор текущего запроса окна на применение, не секрет.
+    pub handoff_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     /// Recovery state attached when an interrupted update was detected.
     pub recovery: Option<RecoveryStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
