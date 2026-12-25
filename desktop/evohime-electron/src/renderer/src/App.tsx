@@ -126,7 +126,6 @@ function AppContent(): React.JSX.Element {
   const [repair, setRepair] = useState<RepairStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('provider')
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const sidebar = useSidebarWidth()
   // Дополнительные панели не должны конкурировать с чатом при первом запуске.
@@ -146,7 +145,6 @@ function AppContent(): React.JSX.Element {
   // стартовых данных, холодный запуск показывается одной спокойной фазой «Запуск».
   const [everConnected, setEverConnected] = useState(false)
   const [bootBypassed, setBootBypassed] = useState(false)
-  const accountMenuRef = useRef<HTMLDivElement | null>(null)
   const activeTaskIds = state?.activeTaskIds
   const appBusy = useMemo(() => isAppBusy(events, repair, activeTaskIds), [events, repair, activeTaskIds])
   const repairBusy = repair !== null && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(repair.phase)
@@ -177,14 +175,12 @@ function AppContent(): React.JSX.Element {
           setSettingsOpen(false)
           setView('chat')
           setChatId(null)
-          setAccountMenuOpen(false)
           window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus())
         })()
       } else if (event.code === 'Comma') {
         event.preventDefault()
         setSettingsTab('provider')
         setSettingsOpen(true)
-        setAccountMenuOpen(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -278,24 +274,6 @@ function AppContent(): React.JSX.Element {
       .finally(() => setIdentityLoaded(true))
   }, [api])
 
-  useEffect(() => {
-    if (!accountMenuOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setAccountMenuOpen(false)
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !accountMenuRef.current?.contains(event.target)) {
-        setAccountMenuOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('pointerdown', onPointerDown)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('pointerdown', onPointerDown)
-    }
-  }, [accountMenuOpen])
-
   const pendingApprovals = useMemo(() => countPendingApprovals(events, resolvedApprovalIds), [events, resolvedApprovalIds])
 
   const contextTelemetry = useContextTelemetry({ chatId: view === 'chat' ? chatId : null, chatRevision, selectedModel: view === 'chat' ? contextModel : null, events, loadOlder: traceOpen || summaryVisible || workbenchVisible })
@@ -345,7 +323,7 @@ function AppContent(): React.JSX.Element {
         </div>
       </div>
     ) : null}
-    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${accountMenuOpen ? ' shell--account-menu-open' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
+    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
       <nav inert={settingsOpen} className="sidebar" aria-label={t('Чаты и навигация')}>
         <div className="sidebar__brand">
           <button
@@ -365,7 +343,7 @@ function AppContent(): React.JSX.Element {
         <nav className="sidebar__nav" aria-label={t('Основная навигация')}>
           <button type="button" className="nav-item" title={t('Главная')} aria-label={t('Главная')}
             aria-current={view === 'chat' && !chatId && !settingsOpen ? 'page' : undefined}
-            onClick={() => { setChatId(null); setView('chat'); setAccountMenuOpen(false) }}>
+            onClick={() => { setChatId(null); setView('chat') }}>
             <UiIcon name="sparkles" size={19} />
           </button>
           {translate(PRIMARY_VIEWS.map((item) => (
@@ -377,15 +355,9 @@ function AppContent(): React.JSX.Element {
               onSelect={(id) => {
                 if (id === 'chat') setSidebarCollapsed(false)
                 setView(id)
-                setAccountMenuOpen(false)
               }}
             />
           )))}
-          <button type="button" className="nav-item nav-settings" title={t(SETTINGS_LABEL)} aria-label={t(SETTINGS_LABEL)}
-            aria-current={settingsOpen ? 'page' : undefined}
-            onClick={() => { setSettingsTab('appearance'); setSettingsOpen(true); setAccountMenuOpen(false) }}>
-            <UiIcon name="settings" size={20} />
-          </button>
         </nav>
 
         <div className="sidebar__projects" id="sidebar-projects">
@@ -407,13 +379,15 @@ function AppContent(): React.JSX.Element {
           />
         </div>
 
-        <div className="account" ref={accountMenuRef}>
+        <div className="account">
           <button
             type="button"
             className="account__user"
-            aria-expanded={accountMenuOpen}
-            aria-haspopup="menu"
-            onClick={() => setAccountMenuOpen((value) => !value)}
+            aria-label={t(SETTINGS_LABEL)}
+            title={t(SETTINGS_LABEL)}
+            aria-haspopup="dialog"
+            aria-current={settingsOpen ? 'page' : undefined}
+            onClick={() => { setSettingsTab('provider'); setSettingsOpen(true) }}
           >
             <span className="account__avatar" aria-hidden="true">
               {(identity?.name ?? '?').slice(0, 1).toUpperCase()}
@@ -422,28 +396,9 @@ function AppContent(): React.JSX.Element {
               <span className="account__name" title={identityTitle(identity, t)}>
                 {identity?.name ?? '…'}
               </span>
-              <small>{t('Разделы и настройки')}</small>
+              <small>{t(SETTINGS_LABEL)}</small>
             </span>
-            <span className="account__chevron" aria-hidden="true"><UiIcon name="chevron-up" size={14} /></span>
           </button>
-          {accountMenuOpen ? (
-            <div className="account__menu" role="menu" aria-label={t('Разделы и настройки')}>
-              <button
-                type="button"
-                className="account__menu-item"
-                role="menuitem"
-                aria-current={settingsOpen ? 'page' : undefined}
-                onClick={() => {
-                  setSettingsTab('provider')
-                  setSettingsOpen(true)
-                  setAccountMenuOpen(false)
-                }}
-              >
-                <span aria-hidden="true"><UiIcon name="settings" size={15} /></span>
-                {t(SETTINGS_LABEL)}
-              </button>
-            </div>
-          ) : null}
         </div>
         {!sidebarCollapsed && view === 'chat' ? (
           <SidebarResizeHandle width={sidebar.width} maxWidth={sidebar.maxWidth} onWidthChange={sidebar.changeWidth} />

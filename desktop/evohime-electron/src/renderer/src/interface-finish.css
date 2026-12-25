@@ -700,13 +700,20 @@
 .composer__content:has(.eva-companion) > .composer__inner:focus-within {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%);
 }
-.eva-companion,
-.eva-companion:hover,
-.eva-companion:active {
+/* A portrait is interactive, but must not acquire the generic button plate.
+   Match the specificity of button:hover:not(:disabled) (and exceed it) so
+   pointer and focus states remain transparent in every theme. */
+button.eva-companion,
+button.eva-companion:hover:not(:disabled),
+button.eva-companion:active,
+button.eva-companion:focus,
+button.eva-companion:focus-visible {
   appearance: none;
   background: transparent;
   border: 0;
   box-shadow: none;
+  outline: none;
+  outline-offset: 0;
 }
 
 /* Conversation chrome stays compact: one startup disclosure, one right dock. */

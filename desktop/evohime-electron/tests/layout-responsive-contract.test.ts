@@ -132,8 +132,16 @@ describe('responsive shell layout contract', () => {
     expect(interfaceFinish).toMatch(/^\.composer \{[^}]*background: transparent;[^}]*\}/m)
     expect(interfaceFinish).toMatch(/\.composer__content \{[^}]*background: none;[^}]*box-shadow: none;/)
     expect(interfaceFinish).toMatch(/\.composer__content:has\(\.eva-companion\) > \.composer__inner \{[^}]*backdrop-filter: none;[^}]*box-shadow: inset/)
-    expect(interfaceFinish).toMatch(/\.eva-companion:active \{[^}]*background: transparent;[^}]*border: 0;[^}]*box-shadow: none;/)
-    expect(stylesheet).toContain('.eva-companion:focus-visible { outline:2px solid var(--accent)')
+    // The global hover rule is button:hover:not(:disabled), so the
+    // companion reset requires its more specific button + class selector.
+    const portraitReset = interfaceFinish.match(/button\.eva-companion,\s*button\.eva-companion:hover:not\(:disabled\),\s*button\.eva-companion:active,\s*button\.eva-companion:focus,\s*button\.eva-companion:focus-visible \{([^}]*)\}/)?.[1]
+    expect(portraitReset).toBeDefined()
+    for (const declaration of ['background: transparent;', 'border: 0;', 'box-shadow: none;', 'outline: none;']) {
+      expect(portraitReset).toContain(declaration)
+    }
+    expect(stylesheet).not.toMatch(/\.eva-companion:focus-visible\s*\{/)
+    expect(stylesheet).toMatch(/button\.eva-companion:focus-visible \.eva-companion__state-dot \{ outline:2px solid var\(--accent\); outline-offset:3px;/)
+    expect(stylesheet).toMatch(/@media \(forced-colors: active\) \{ button\.eva-companion:focus-visible \.eva-companion__state-dot \{ outline-color:Highlight;/)
   })
 
   it('stacks Eva above the entire composer and bounds the inline action journal', () => {
@@ -271,11 +279,20 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('--header-height: 48px;')
   })
 
-  it('opens the account menu over the workspace when the sidebar is collapsed', () => {
-    expect(appSource).toContain("accountMenuOpen ? ' shell--account-menu-open' : ''")
-    expect(stylesheet).toContain('.shell--account-menu-open .sidebar {\n  z-index: 30;')
-    expect(stylesheet).toContain('.shell--sidebar-collapsed .account__menu {')
-    expect(stylesheet).toContain('width: min(280px, calc(100vw - 88px));')
+  it('uses the single profile button to open Settings directly in expanded and compact navigation', () => {
+    const profileButton = appSource.match(/className="account__user"([\s\S]*?)<\/button>/)?.[1]
+    expect(profileButton).toContain('aria-label={t(SETTINGS_LABEL)}')
+    expect(profileButton).toContain('title={t(SETTINGS_LABEL)}')
+    expect(profileButton).toContain('aria-haspopup="dialog"')
+    expect(profileButton).toContain("setSettingsTab('provider'); setSettingsOpen(true)")
+    expect(profileButton).toContain('<small>{t(SETTINGS_LABEL)}</small>')
+    expect(appSource).not.toContain('nav-item nav-settings')
+    expect(appSource).not.toContain('account__menu')
+    expect(appSource).not.toContain('accountMenuOpen')
+    expect(stylesheet).toMatch(/\.shell--sidebar-collapsed \.account \{[^}]*display: flex;/)
+    expect(stylesheet).toMatch(/\.shell--sidebar-collapsed \.account__user \{[^}]*width: 44px;/)
+    expect(stylesheet).toMatch(/\.shell--hive \.account \{[^}]*display: flex;/)
+    expect(stylesheet).not.toContain('.account__menu')
   })
 
   it('hides program status plates without reserving layout space', () => {

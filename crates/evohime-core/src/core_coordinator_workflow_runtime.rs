@@ -394,7 +394,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     "transition" => {
                         let next: handoff::HandoffState = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff state".to_string())?;
                         let previous = record.version;
-                        let applied = handoff::transition_authenticated(&mut record, next, &principal, &verified_actor, &reason, expected_version, &idempotency_key, now).map_err(|e| e.to_string())?;
+                        let applied = handoff::transition_authenticated(&mut record, next, (&principal, &verified_actor), &reason, expected_version, &idempotency_key, now).map_err(|e| e.to_string())?;
                         if applied { persist(&record, previous)?; }
                         serde_json::to_vec(&serde_json::json!({"status":if applied {"transitioned"} else {"duplicate"},"handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":!applied})).map_err(|e| e.to_string())
                     }

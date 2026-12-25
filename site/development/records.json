@@ -2,6 +2,20 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-eva-avatar-settings-cleanup-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Портрет и настройки без лишнего выделения",
+        "en": "Portrait and settings cleanup"
+      },
+      "summary": {
+        "ru": "UI 517: при наведении и клике портрет Евы остаётся прозрачным, клавиатурный фокус обозначен компактной статусной точкой. Единый вход в настройки через профиль, в том числе в свёрнутой панели. CI и визуальная приёмка ожидаются.",
+        "en": "UI 517 source: Eva portrait remains transparent on hover and mouse click; keyboard focus indicated by a compact status dot. One direct settings entry via profile, including collapsed sidebar. CI and visual acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
+    },
+    {
       "id": "core928-typed-intent-2026-12-25",
       "kind": "decision",
       "status": "partial",

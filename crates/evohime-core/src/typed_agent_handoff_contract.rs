@@ -425,13 +425,13 @@ pub(crate) fn check_proposal_replay(
 pub(crate) fn transition_authenticated(
     record: &mut HandoffRecord,
     next: HandoffState,
-    principal: &str,
-    verified_actor: &str,
+    authenticated_actor: (&str, &str),
     reason: &str,
     expected_version: u64,
     key: &str,
     now_ms: i64,
 ) -> Result<bool, HandoffError> {
+    let (principal, verified_actor) = authenticated_actor;
     require_principal(record, principal)?;
     if !bounded(verified_actor) {
         return Err(HandoffError::Unauthorized);
@@ -528,8 +528,7 @@ mod tests {
         assert!(transition_authenticated(
             &mut value,
             HandoffState::Accepted,
-            "local-shell-controller",
-            "ipc-shell:desktop",
+            ("local-shell-controller", "ipc-shell:desktop"),
             "ack",
             1,
             "accept",
@@ -539,8 +538,7 @@ mod tests {
         assert!(!transition_authenticated(
             &mut value,
             HandoffState::Accepted,
-            "local-shell-controller",
-            "ipc-shell:desktop",
+            ("local-shell-controller", "ipc-shell:desktop"),
             "ack",
             1,
             "accept",
@@ -551,8 +549,7 @@ mod tests {
             transition_authenticated(
                 &mut value,
                 HandoffState::Active,
-                "local-shell-controller",
-                "ipc-shell:desktop",
+                ("local-shell-controller", "ipc-shell:desktop"),
                 "start",
                 2,
                 "accept",
@@ -563,8 +560,7 @@ mod tests {
         assert!(transition_authenticated(
             &mut value,
             HandoffState::Revoked,
-            "local-shell-controller",
-            "ipc-shell:restarted",
+            ("local-shell-controller", "ipc-shell:restarted"),
             "revoke",
             2,
             "revoke",
@@ -583,8 +579,7 @@ mod tests {
         assert!(!transition_authenticated(
             &mut restored,
             HandoffState::Accepted,
-            "local-shell-controller",
-            "ipc-shell:restarted",
+            ("local-shell-controller", "ipc-shell:restarted"),
             "ack",
             1,
             "accept",
@@ -595,8 +590,7 @@ mod tests {
             transition_authenticated(
                 &mut restored,
                 HandoffState::Active,
-                "local-shell-controller",
-                "ipc-shell:desktop",
+                ("local-shell-controller", "ipc-shell:desktop"),
                 "start",
                 3,
                 "new",
@@ -638,8 +632,7 @@ mod tests {
             assert!(transition_authenticated(
                 &mut value,
                 HandoffState::Accepted,
-                "local-shell-controller",
-                "ipc-shell:desktop",
+                ("local-shell-controller", "ipc-shell:desktop"),
                 "ack",
                 1,
                 "accept",
@@ -664,8 +657,7 @@ mod tests {
             assert!(!transition_authenticated(
                 &mut restored,
                 HandoffState::Accepted,
-                "local-shell-controller",
-                "ipc-shell:restarted",
+                ("local-shell-controller", "ipc-shell:restarted"),
                 "ack",
                 1,
                 "accept",
@@ -696,8 +688,7 @@ mod tests {
             transition_authenticated(
                 &mut restored,
                 HandoffState::Active,
-                "local-shell-controller",
-                "ipc-shell:desktop",
+                ("local-shell-controller", "ipc-shell:desktop"),
                 "start",
                 revision,
                 "start",
