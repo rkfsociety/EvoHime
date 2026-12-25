@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-25",
+  "updated": "2026-12-26",
   "items": [
     {
       "id": "android-project-create-211-2026-12-25",
@@ -10,8 +10,8 @@
         "en": "Create a project from a repository"
       },
       "summary": {
-        "ru": "Android 0.0.211: в первом окне можно выбрать репозиторий без названия проекта. После проверки ветки используется имя репозитория. CI ожидается.",
-        "en": "Android 0.0.211: choose a repository directly in the first dialog without a project title. After branch verification the repository name is used. CI pending."
+        "ru": "Android 0.0.211 опубликован: выбор репозитория без названия, имя после проверки ветки. CI зелёный, живая приёмка отдельно.",
+        "en": "Android 0.0.211 published: choose a repository without a project title, use its name after branch verification. CI passed; live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
     },
@@ -24,8 +24,8 @@
         "en": "Eva personal chat on Android"
       },
       "summary": {
-        "ru": "Android 0.0.211: постоянная беседа отдельно от проектов и голосовой истории. При открытии нет модельного запроса; нет проектного или GitHub-доступа. CI и живой тест ожидаются.",
-        "en": "Android 0.0.211: permanent conversation separate from projects and voice history. Opening sends no model request and grants no project or GitHub access. CI and live test pending."
+        "ru": "Android 0.0.211: личная беседа опубликована; живой тест подтвердил историю и точное чтение публичного GitHub без изменения проекта. Нет наследуемых проектных прав. Делегирование не реализовано.",
+        "en": "Android 0.0.211 personal conversation published; live test confirmed history and accurate public GitHub reads without changing the project. No inherited project privileges. Delegation not implemented."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },
@@ -38,8 +38,8 @@
         "en": "Distinct Eva personal chat interface"
       },
       "summary": {
-        "ru": "На установленном UI 528 открыт постоянный чат, но экран не отличался от обычного. UI 530 выделяет личную беседу; CI и повторная живая проверка ожидаются.",
-        "en": "Installed UI 528 opened the persistent chat but rendered an ordinary conversation. UI 530 distinguishes it; CI and live retest pending."
+        "ru": "На установленном UI 528 открыт постоянный чат, но экран не отличался от обычного. UI 530 опубликован, CI зелёный; повторная живая проверка Windows ожидается.",
+        "en": "Installed UI 528 opened the persistent chat but rendered an ordinary conversation. UI 530 published and CI passed; Windows live retest pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },

@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "date": "2026-12-26",
+      "platform": "Android",
+      "version": "0.0.211",
+      "model": "qwen/qwen4-35b",
+      "provider": "rout.my",
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "source": "docs/architecture/personal-conversation-handoff.md",
+      "id": "android-personal-chat-211-live-2026-12-26",
+      "outcome": "success",
+      "metrics": {},
+      "note": {
+        "ru": "Владелец проверил отдельный экран, историю после повторного открытия и запрошенного перезапуска. Два ответа правильно восстановили контекст. В запросе чтения публичного GitHub совпали полный HEAD, сообщение, ссылка и версия из файла. Независимой проверки процесса перезапуска, полного трейса и расходов нет; делегирование не тестировалось.",
+        "en": "Owner checked the dedicated screen and history after reopening and a requested restart. Two replies recalled the context. A public GitHub read matched full HEAD, message, link and file version. No independent process-restart check, full trace or usage metrics; delegation not tested."
+      }
+    },
+    {
       "date": "2026-12-25",
       "platform": "Windows",
       "version": "0.0.0528",
