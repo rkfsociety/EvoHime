@@ -135,13 +135,14 @@ describe('staging assembly', () => {
 
 describe('dependency installation', () => {
   /** Records every command a build runs, and pretends all of them succeed. */
-  function recorder(): { commands: string[]; run: (options: RunOptions) => Promise<RunResult> } {
-    const commands: string[] = []
+  function recorder(): { commands: (readonly string[])[]; run: (options: RunOptions) => Promise<RunResult> } {
+    const commands: (readonly string[])[] = []
     return {
       commands,
       run: async (options) => {
-        const command = options.args.join(' ')
+        const command = [...options.args]
         commands.push(command)
+        // Match the exact argv token, not a random path containing the letters 'ci'.
         // A real `npm ci` creates node_modules; the marker lives inside it.
         if (command.includes('ci')) {
           mkdirSync(join(options.cwd ?? '.', 'node_modules'), { recursive: true })
