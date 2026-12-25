@@ -10,10 +10,10 @@
         "en": "Updater and readable release presentation"
       },
       "summary": {
-        "ru": "UI 510: 1254 теста и типизация прошли, скрытый стенд Electron завис. Подготовлен повтор на Chromium. Сайт и документация опубликованы, новый стандарт названий проверяется; живой UI ещё не подтверждён.",
-        "en": "UI 510: 1254 tests and typecheck passed, hidden Electron studio timed out. Chromium rerun prepared. Site and documentation are published; release presentation is being verified; live UI remains unconfirmed."
+        "ru": "UI 510, updater 172, installer 78 и совместимый набор 1231 опубликованы; CI и скачанные артефакты сверены. Chromium-стенд проверил две темы и три сценария Улья; сайт и новый стандарт названий опубликованы. Живой UI ещё не проверен.",
+        "en": "UI 510, updater 172, installer 78 and compatible set 1231 published; CI and downloaded artifacts verified. Chromium studio checked two themes and three Hive scenarios; site and new release titles are published. Installed UI remains unverified."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/update-window-design.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
     },
     {
       "id": "android-hive-publication-proof-2026-12-25",

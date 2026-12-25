@@ -15,8 +15,8 @@
       "component": "updater",
       "source": "docs/update-window-design.md",
       "note": {
-        "ru": "Updater 172 CI зелёный, фактический ZIP и манифест сверены, новый заголовок релиза проверен. Chromium-снимки и совместимый набор ожидаются; установленное окно не проверено.",
-        "en": "Updater 172 CI green, actual ZIP and manifest verified, new release title checked. Chromium captures and compatible set pending; installed window not verified."
+        "ru": "Updater 172 и installer 78 опубликованы. CI, скачанные ZIP/EXE и совместимый манифест сверены. В двух темах Chromium-стенда фон под нижними шагами прозрачный. Реальная установка/переустановка проверена в CI; установленное окно на ПК пользователя не проверено.",
+        "en": "Updater 172 and installer 78 published. CI, downloaded ZIP/EXE and compatible manifest verified. Footer step background is transparent in both Chromium studio themes. Real install/reinstall passed in CI; installed window on user PC remains unverified."
       }
     },
     {
@@ -33,8 +33,8 @@
       "component": "ui",
       "source": "docs/audit-windows-hive-long-run-2026-12-24.md",
       "note": {
-        "ru": "1254 теста и typecheck успешны; скрытый Electron для кадров завис на 90 с, UI ZIP не опубликован. CI-only перевод визуального стенда на Chromium; повтор ожидается.",
-        "en": "1254 tests and typecheck passed; hidden Electron capture timed out after 90 seconds, UI ZIP was not published. CI-only visual studio switch to Chromium; rerun pending."
+        "ru": "UI 510 опубликован: оба набора Vitest, IPC, typecheck, три синтетических снимка Улья и релиз зелёные после замены скрытого Electron на Chromium. Фактический ZIP и манифест сверены. Живые агенты и установленный клиент не проверены.",
+        "en": "UI 510 published: both Vitest shards, IPC, typecheck, three synthetic Hive captures and release passed after switching hidden Electron to Chromium. Actual ZIP and manifest verified. Live agents and installed client remain unverified."
       }
     },
     {

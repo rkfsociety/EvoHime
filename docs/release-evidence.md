@@ -1,11 +1,41 @@
 # EvoHime — release evidence и rollback matrix
 
-Обновлено: 2026-12-18.
+Обновлено: 2026-12-25.
 
 Этот документ описывает evidence для поставки. Artifact bundle должен быть
 redacted: допускаются commit, contract/schema versions, test IDs, hashes,
 typed outcomes, bounded metrics и recovery state; credentials, raw provider
 output, transcripts, absolute paths и PII запрещены.
+
+## Windows release 25.12.2026 — интерфейс, updater, installer
+
+На `fb9700abc219d2b0f8da47805c42bb49b67f2823` завершились
+[router](https://github.com/rkfsociety/EvoHime/actions/runs/51742927888),
+[UI 510](https://github.com/rkfsociety/EvoHime/actions/runs/51743040264),
+[compatible manifest](https://github.com/rkfsociety/EvoHime/actions/runs/51743620884),
+[installer 78](https://github.com/rkfsociety/EvoHime/actions/runs/51743826436),
+[Pages](https://github.com/rkfsociety/EvoHime/actions/runs/51742927890) и
+[Rust documentation](https://github.com/rkfsociety/EvoHime/actions/runs/51742927862);
+связанные cache cleanup также успешны. Updater 172 опубликован из предыдущего
+SHA `839d3c4b833bec89b5875d2f24e243637fe59ca7` в
+[workflow 51741223658](https://github.com/rkfsociety/EvoHime/actions/runs/51741223658).
+
+| Артефакт | Размер, байт | SHA-256 скачанного файла |
+| --- | ---: | --- |
+| [UI 510 ZIP](https://github.com/rkfsociety/EvoHime/releases/tag/module-ui-bundle-v0.0.0510) | 840018 | `01bd9dcaf54e157d91c3796e35bcb4497a9c441d250ce1c7ffcd1ad8b529d385` |
+| [Updater 172 ZIP](https://github.com/rkfsociety/EvoHime/releases/tag/module-updater-v0.0.0172) | 168420878 | `34af2d3b88311cb7e7dd844b0172756a11e76375833051bdde09a7edf5159470` |
+| [Installer 78 EXE](https://github.com/rkfsociety/EvoHime/releases/tag/installer-v0.0.000078) | 118998164 | `394b530a499b01efe3fbeddf90574c89e7a0be520394a5c0fcd0432fe7634220` |
+| [Совместимый набор 1231](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1231) | 19573 | `972647c6c1af7b9f95c55228d9aeb682d54882274d5d4fb18a775de9c49d8ad3` |
+
+Installer metadata подтверждает updater 172 и SHA сборки; совместимый
+манифест сгенерирован из того же SHA. CI проверил реальную установку и
+переустановку с повреждённым манифестом. Визуальный артефакт
+`desktop-studio-visual` содержит три сценария Улья и две темы окна обновления;
+тёмный и светлый снимки проверены визуально. Это синтетические сценарии без
+пользовательских данных, не измерение живых агентов.
+Локальных сборок и тестов не запускали; установленная пользовательская
+версия не проверялась. Предыдущий отказ CI визуального захвата исправлен в
+указанном SHA, без изменения версии или runtime.
 
 ## План 184 — Execution Trace Evaluation (закрыт 2026-12-18)
 
