@@ -155,6 +155,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                     path: project.path.clone(),
                     name: project.name.clone(),
                     permissions: project.permissions,
+                    paused: settings.is_project_paused(&project.project_id),
                     queen,
                     metrics: HiveMetrics {
                         total_agents_online: bounded_u16(proj_active),

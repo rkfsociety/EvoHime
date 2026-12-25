@@ -257,6 +257,81 @@ impl TaskIntentContract {
     }
 }
 
+/// Доверенная роль дочернего задания задаёт тип результата, а не произвольное
+/// упоминание правок и тестов в тексте задания. Требования Королевы независимы.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HiveChildDeliveryContract {
+    Research,
+    Review,
+    Test,
+}
+
+impl HiveChildDeliveryContract {
+    fn resolve(hive_world: bool, agent_depth: u32, role: Option<&str>) -> Option<Self> {
+        if !hive_world || agent_depth != 1 {
+            return None;
+        }
+        match role {
+            Some("researcher") => Some(Self::Research),
+            Some("reviewer") => Some(Self::Review),
+            Some("tester") => Some(Self::Test),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Research => "research_report",
+            Self::Review => "review_report",
+            Self::Test => "verified_test",
+        }
+    }
+
+    fn requirements(self, requested: DeliveryRequirements) -> DeliveryRequirements {
+        match self {
+            Self::Research | Self::Review => DeliveryRequirements {
+                research: true,
+                ..DeliveryRequirements::default()
+            },
+            Self::Test => DeliveryRequirements {
+                verification: true,
+                verification_command: true,
+                diff_check: requested.diff_check,
+                ..DeliveryRequirements::default()
+            },
+        }
+    }
+
+    fn guidance(self) -> &'static str {
+        match self {
+            Self::Research => {
+                "Результат роли — фактический отчёт об исследовании с прочитанным содержимым и поиском или обзором. Не вноси изменения и не заявляй о выполнении тестов."
+            }
+            Self::Review => {
+                "Результат роли — фактический отчёт о проверенном содержимом или реально прочитанном git_diff. Укажи замечания и неподтверждённые проверки. Не изменяй код; замечание о необходимом исправлении не является поручением исправить его."
+            }
+            Self::Test => {
+                "Результат роли — успешная фактическая проверка текущей ревизии в этом запуске. Выполняй только разрешённые проектом проверки. Не подменяй тест проверкой diff, чужим отчётом или предположением. Если проект разрешает только CI, а подходящая проверка недоступна, сообщи блокер."
+            }
+        }
+    }
+}
+
+/// Сохраняем только успешную проверку с подтверждённой неизменной ревизией.
+/// Неуспешная или нестабильная проверка очищает доказательство текущей роли.
+fn update_tester_revision(
+    previous: Option<String>,
+    result: Option<bool>,
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Option<String> {
+    match result {
+        None => previous,
+        Some(true) if before.is_some() && before == after => after.map(str::to_owned),
+        Some(_) => None,
+    }
+}
+
 /// Parses model-supplied tool-call arguments without failing the run.
 ///
 /// A malformed argument payload is a model input error, not a runtime failure:
@@ -1797,6 +1872,23 @@ fn iteration_tool_specs(
         )
     });
     specs
+}
+
+/// Подсказка восстановления опирается на схемы текущего запроса,
+/// а не на изначальный набор роли: поиск может быть временно исключён.
+fn recovery_catalog_hint(tool_names: &[String]) -> String {
+    if tool_names.is_empty() {
+        return "Core: на этом шаге инструменты недоступны. Заверши честным отчётом по подтверждённым данным.".to_owned();
+    }
+    let discovery = if tool_names.iter().any(|name| name == "tool_search") {
+        " Если нужной операции нет, один раз вызови tool_search."
+    } else {
+        " Если требуемой операции нет, сообщи конкретный блокер."
+    };
+    format!(
+        "Core: текущий набор инструментов после ограничения: {}. Используй только этот набор; не повторяй ранее доступный, но теперь исключённый вызов.{discovery}",
+        tool_names.join(", ")
+    )
 }
 
 fn discovery_tool_allowed(
@@ -3340,6 +3432,8 @@ impl ToolAgent {
             assignment,
             !hive_world && agent_depth == 0 && !self_development_intent,
         );
+        let hive_child_contract =
+            HiveChildDeliveryContract::resolve(hive_world, agent_depth, child_role.as_deref());
         let project_review_only = task_intent.is_workspace_review();
         for tool in self.tools.list() {
             if !task_intent.allows_tool(tool.name) {
@@ -3515,7 +3609,8 @@ impl ToolAgent {
                 "preflight_write_capability": mutation_authorized,
                 "effective_mutation_loadout": mutation_intent,
                 "workspace_research": task_intent.workspace_research,
-                "desktop_push_requested": task_intent.desktop_push_requested
+                "desktop_push_requested": task_intent.desktop_push_requested,
+                "hive_child_delivery_contract": hive_child_contract.map(HiveChildDeliveryContract::name)
             }),
         );
         let browser_owner = if cfg!(windows)
@@ -3594,7 +3689,9 @@ impl ToolAgent {
             adaptive_tool_catalog::desktop_tools(&prompt)
         };
         let source_report = SourceReportRequirements::from_request(assignment);
-        let mut delivery_requirements = task_intent.delivery;
+        let mut delivery_requirements = hive_child_contract
+            .map(|contract| contract.requirements(task_intent.delivery))
+            .unwrap_or(task_intent.delivery);
         let standalone_text_visual = !desktop.is_empty()
             && agent_depth == 0
             && !hive_world
@@ -4219,13 +4316,19 @@ impl ToolAgent {
         if desktop_push {
             system_prompt.push_str("\n\nВ запросе есть этап публикации. Сверь его с актуальными указаниями пользователя и правилами проекта. До коммита проверь итоговый diff, версии и описание релиза. Если проект разрешает только CI, не запускай локальную сборку или тесты. Коммит сам по себе не подтверждает публикацию. Проверь результат push и запрошенные проверки CI, укажи их в отчёте.");
         }
+        if let Some(contract) = hive_child_contract {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(contract.guidance());
+        }
         if hive_world && child_role.is_some() && delivery_requirements.research {
             system_prompt.push_str("\n\nДля отчёта изучи содержимое нужных файлов и найди их через поиск или обзор. Используй уже полученные результаты, повторяй чтение только при нехватке данных.");
             if tool_names.iter().any(|name| name == TOOL_GREP) {
                 system_prompt.push_str(" При необходимости используй grep по значимому имени или фразе. Поиск также подтверждает содержимое.");
             }
         }
-        if inherited.0 || inherited.1 {
+        if (inherited.0 || inherited.1)
+            && hive_child_contract != Some(HiveChildDeliveryContract::Test)
+        {
             system_prompt.push_str(&format!("\nCore подтвердил для текущего состояния файлов: verified={}, diff_checked={}. Не повторяй уже выполненные проверки. Выполни дополнительные проверки, если поручение требует другого набора тестов.", inherited.0, inherited.1));
         }
         if hive_world
@@ -4764,6 +4867,8 @@ impl ToolAgent {
         let mut delivery_gate_repeats = 0u32;
         let mut last_delivery_missing: Option<Vec<&'static str>> = None;
         let (mut verification_test_passed, mut diff_check_passed) = inherited;
+        let mut role_review_diff_observed = false;
+        let mut role_tester_revision: Option<String> = None;
         let mut research_observations = 0usize;
         let mut research_has_overview = false;
         let mut research_has_content = false;
@@ -4896,14 +5001,14 @@ impl ToolAgent {
                 let guidance = if desktop_gui_only {
                     "Core: последовательность GUI: полный список окон до запуска, один app_open, новое окно, activate, свежее наблюдение и focused writable Document, ввод полного текста один раз, Save As и проверка файла. После каждого отправленного действия обнови окна. Не повторяй ввод и не используй терминал."
                 } else {
-                    "Core: изменения ещё не внесены. Прекрати последовательный обход каталогов и широкое исследование: используй подтверждённые участки для одного конкретного изменения или адресный поиск по точной цели. Если нужного инструмента нет в наборе, один раз вызови tool_search. Если данных недостаточно, назови недостающий факт."
+                    "Core: изменения ещё не внесены. Прекрати последовательный обход каталогов и широкое исследование: используй подтверждённые участки для одного конкретного изменения. Выбирай только инструменты текущего запроса. Если данных недостаточно, назови недостающий факт."
                 };
                 messages.push(ChatMessage::text(ChatRole::User, guidance));
             }
             if evidence_ledger.redirect() && !evidence_redirect_sent {
                 evidence_redirect_sent = true;
                 messages.push(ChatMessage::text(ChatRole::User,
-                    "Core обнаружил отсутствие прогресса. Широкий поиск временно ограничен. Смени подход: используй подтверждённые участки файлов для следующего действия, адресный поиск по точной цели или назови конкретный недостающий участок. Если нужный инструмент не найден, один раз вызови tool_search. Повторное чтение известных строк и последовательный обход каталогов не считаются прогрессом. Если действие невозможно, сообщи причину."));
+                    "Core обнаружил отсутствие прогресса. Широкий поиск временно ограничен. Смени подход: используй подтверждённые участки файлов для следующего действия или назови конкретный недостающий участок. Выбирай только инструменты текущего запроса. Повторное чтение известных строк и последовательный обход каталогов не считаются прогрессом. Если действие невозможно, сообщи причину."));
             }
             let recovery_delegate = if is_hive_queen {
                 evohime_tool_runtime::agent::HIVE_DELEGATE_NAME
@@ -5344,6 +5449,12 @@ impl ToolAgent {
                 .iter()
                 .map(|spec| spec.function.name.clone())
                 .collect::<Vec<_>>();
+            if (evidence_ledger.redirect() || action_search_withheld) && !final_iteration {
+                request_messages.push(ChatMessage::text(
+                    ChatRole::User,
+                    recovery_catalog_hint(&tool_names),
+                ));
+            }
             let original_tool_content: HashMap<&str, &str> = messages
                 .iter()
                 .filter_map(|message| {
@@ -5846,21 +5957,41 @@ impl ToolAgent {
                         "Core: app_list показал только каталог программ. Для запрошенных действий проверь доступные инструменты через tool_search, для списка окон используй local_observation windows, если разрешено. Не повторяй отклонённые действия. Если запрошен только каталог программ, сразу дай ответ.".to_owned()));
                     continue;
                 }
-                let research_done = research_delivery_done(
-                    delivery_requirements.research,
-                    hive_world,
-                    research_observations,
-                    research_has_overview,
-                    research_has_content,
-                    research_has_search,
-                    &result.content,
-                );
+                let research_done = (hive_child_contract
+                    == Some(HiveChildDeliveryContract::Review)
+                    && role_review_diff_observed
+                    && !model_is_waiting_instead_of_reporting(&result.content))
+                    || research_delivery_done(
+                        delivery_requirements.research,
+                        hive_world,
+                        research_observations,
+                        research_has_overview,
+                        research_has_content,
+                        research_has_search,
+                        &result.content,
+                    );
                 let mut missing = delivery_requirements.missing(
                     research_done,
                     mutation_done,
                     verification_done,
                     commit_done,
                 );
+                if hive_child_contract == Some(HiveChildDeliveryContract::Test) {
+                    let verified_this_run = if let Some(revision) = role_tester_revision.as_deref()
+                    {
+                        crate::agent_git_change_sets::verification_revision(&context.workspace_root)
+                            .await
+                            .as_deref()
+                            == Some(revision)
+                    } else {
+                        false
+                    };
+                    if !verified_this_run {
+                        missing.push(
+                            "успешно выполнить разрешённую проверку текущей ревизии в этой роли",
+                        );
+                    }
+                }
                 if !is_hive_queen {
                     for requirement in &dropped_requirements {
                         match *requirement {
@@ -8614,6 +8745,11 @@ impl ToolAgent {
                     delivery.state.lock().await.observe(&call.name);
                 }
                 if delivery_requirements.research && outcome.ok {
+                    if hive_child_contract == Some(HiveChildDeliveryContract::Review)
+                        && call.name == "git_diff"
+                    {
+                        role_review_diff_observed = true;
+                    }
                     research_observations += 1;
                     research_has_overview |=
                         matches!(call.name.as_str(), TOOL_LIST_DIR | TOOL_GLOB);
@@ -9171,6 +9307,7 @@ impl ToolAgent {
                 }
                 if let Some(delivery) = &self.hive_delivery {
                     if mutated {
+                        role_tester_revision = None;
                         let mut state = delivery.state.lock().await;
                         state.mutated_by = Some(task_id.clone());
                         state.invalidate();
@@ -9191,6 +9328,14 @@ impl ToolAgent {
                             .await;
                             let revision_stable =
                                 check_revision.is_some() && check_revision == after;
+                            if hive_child_contract == Some(HiveChildDeliveryContract::Test) {
+                                role_tester_revision = update_tester_revision(
+                                    role_tester_revision.take(),
+                                    test,
+                                    check_revision.as_deref(),
+                                    after.as_deref(),
+                                );
+                            }
                             {
                                 let mut state = delivery.state.lock().await;
                                 state.record_check(check_revision, after, test, diff);
@@ -11822,6 +11967,98 @@ mod tests {
         let final_turn =
             super::iteration_tool_specs(base, &discovered, true, false, false, &escalations);
         assert!(final_turn.is_empty());
+    }
+
+    #[test]
+    fn recovery_hint_uses_filtered_tester_catalog_without_inventing_search() {
+        let baseline = vec![
+            evohime_model_gateway::ToolSpec::function(
+                "grep",
+                "grep",
+                serde_json::json!({"type": "object"}),
+            ),
+            evohime_model_gateway::ToolSpec::function(
+                "run_script",
+                "test",
+                serde_json::json!({"type": "object"}),
+            ),
+        ];
+        let restricted = super::iteration_tool_specs(
+            baseline,
+            &std::collections::BTreeMap::new(),
+            false,
+            true,
+            false,
+            &std::collections::HashMap::new(),
+        );
+        let names = restricted
+            .iter()
+            .map(|spec| spec.function.name.clone())
+            .collect::<Vec<_>>();
+        let hint = super::recovery_catalog_hint(&names);
+        assert!(hint.contains("run_script"));
+        assert!(!hint.contains("grep"));
+        assert!(!hint.contains("tool_search"));
+        assert!(hint.contains("блокер"));
+        assert!(super::recovery_catalog_hint(&["tool_search".to_owned()])
+            .contains("вызови tool_search"));
+        assert!(super::recovery_catalog_hint(&[]).contains("инструменты недоступны"));
+    }
+
+    #[test]
+    fn hive_child_delivery_uses_typed_role_not_lexical_mutation_markers() {
+        use super::HiveChildDeliveryContract as Contract;
+        let requested = super::DeliveryRequirements::from_prompt(
+            "Изучи исправление, изменения, тесты. Проверь git diff --check; сделай коммит.",
+        );
+        assert!(requested.mutation);
+        assert!(requested.verification_command);
+        assert!(requested.commit);
+        for role in ["researcher", "reviewer"] {
+            let contract = Contract::resolve(true, 1, Some(role)).unwrap();
+            let requirements = contract.requirements(requested);
+            assert!(requirements.research);
+            assert!(!requirements.mutation);
+            assert!(!requirements.verification);
+            assert!(!requirements.commit);
+            assert!(requirements.missing(true, false, false, false).is_empty());
+            assert!(!requirements.missing(false, false, false, false).is_empty());
+        }
+        let tester = Contract::resolve(true, 1, Some("tester")).unwrap();
+        let requirements = tester.requirements(requested);
+        assert!(!requirements.mutation);
+        assert!(!requirements.commit);
+        assert!(requirements.verification);
+        assert!(requirements.verification_command);
+        assert!(requirements.diff_check);
+        assert!(!requirements.missing(true, false, false, false).is_empty());
+        assert!(requirements.missing(true, false, true, false).is_empty());
+        assert!(Contract::resolve(true, 0, None).is_none());
+        assert!(Contract::resolve(true, 0, Some("tester")).is_none());
+        assert!(Contract::resolve(false, 1, Some("reviewer")).is_none());
+        assert!(Contract::resolve(true, 1, Some("releaser")).is_none());
+        assert!(requested.mutation && requested.commit);
+    }
+
+    #[test]
+    fn hive_tester_requires_own_success_on_stable_revision() {
+        let update = super::update_tester_revision;
+        assert_eq!(update(None, None, Some("a"), Some("a")), None);
+        assert_eq!(update(None, Some(false), Some("a"), Some("a")), None);
+        assert_eq!(update(None, Some(true), None, None), None);
+        assert_eq!(update(None, Some(true), Some("a"), Some("b")), None);
+        assert_eq!(
+            update(None, Some(true), Some("a"), Some("a")),
+            Some("a".to_owned())
+        );
+        assert_eq!(
+            update(Some("a".to_owned()), None, None, None),
+            Some("a".to_owned())
+        );
+        assert_eq!(
+            update(Some("a".to_owned()), Some(false), Some("a"), Some("a")),
+            None
+        );
     }
 
     #[test]

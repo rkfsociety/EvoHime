@@ -478,6 +478,7 @@ interface HiveProjectSummaryView {
   readonly dailyCostNanoUsd: number | null
   readonly requestsToday: number
   readonly surveyStale: boolean
+  readonly paused: boolean | null
 }
 
 type HiveSummaryPeriod = 'day' | 'week' | 'month'
@@ -934,7 +935,8 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
             attentionCount: typeof item['attention_count'] === 'number' ? item['attention_count'] : 0,
             dailyCostNanoUsd: typeof item['daily_cost_nano_usd'] === 'number' ? item['daily_cost_nano_usd'] : null,
             requestsToday: typeof item['requests_today'] === 'number' ? item['requests_today'] : 0,
-            surveyStale: item['survey_stale'] === true
+            surveyStale: item['survey_stale'] === true,
+            paused: typeof item['paused'] === 'boolean' ? item['paused'] : null
           }]
         })
       : [],
@@ -2538,6 +2540,7 @@ export function HiveDashboard({
   const [projectPermissions, setProjectPermissions] = useState<Readonly<Record<string, HiveProjectPermissionsView>>>({})
   const [watchedReposBusy, setWatchedReposBusy] = useState(false)
   const [watchedReposError, setWatchedReposError] = useState<string | null>(null)
+  const [projectPausePending, setProjectPausePending] = useState<{ projectId: string; paused: boolean } | null>(null)
   const [hiveProviderProfile, setHiveProviderProfile] = useState('')
   const [hiveTier, setHiveTier] = useState<ModelTier>('free')
   const [hiveModelDraft, setHiveModelDraft] = useState('')
@@ -2631,7 +2634,10 @@ export function HiveDashboard({
   const connected = CONNECTED_STATES.includes(connection)
   const [directHiveStateEvent, setDirectHiveStateEvent] = useState<{ readonly payload: string } | undefined>(undefined)
   const [directObservationEvent, setDirectObservationEvent] = useState<{ readonly payload: string } | undefined>(undefined)
-  const hiveEventSource = directHiveStateEvent ?? latest(events, 'hive_state.snapshot')
+  // Pause is decided by Core, not a possibly older/newer daemon projection.
+  const coreHiveStateEvent = latest(events, 'hive_state.snapshot')
+  const coreHiveState = useMemo(() => parseHiveState(coreHiveStateEvent), [coreHiveStateEvent])
+  const hiveEventSource = directHiveStateEvent ?? coreHiveStateEvent
   const observationEventSource = directObservationEvent ?? latest(events, 'hive.observation_status')
   const hive = useMemo(() => parseHiveState(hiveEventSource), [hiveEventSource])
   const hiveParallelLimitFromSnapshot = hive?.limits.maxParallelSubagents
@@ -3889,6 +3895,52 @@ export function HiveDashboard({
       setWatchedReposBusy(false)
     }
   }, [api, requestSnapshot, startCityMapBurst, watchedRepositories])
+
+  useEffect(() => {
+    if (hiveSettingsOpen) void api?.invoke('core.getHiveState', {}).catch(() => undefined)
+  }, [api, hiveSettingsOpen])
+
+  // The shell acknowledges transport, not persistence. Confirm the transition
+  // only from a new Hive state snapshot and never mutate permissions locally.
+  const setProjectPaused = useCallback(async (projectId: string, paused: boolean): Promise<void> => {
+    if (!api || projectPausePending) return
+    setWatchedReposError(null)
+    setProjectPausePending({ projectId, paused })
+    try {
+      const result = await api.invoke('core.hiveProjectLifecycle', { operation: paused ? 'pause' : 'resume', projectId })
+      if (!result.ok || !result.value.accepted) {
+        setProjectPausePending(null)
+        setWatchedReposError(result.ok ? translate('Не удалось изменить состояние проекта.') : result.message)
+        return
+      }
+      requestSnapshot()
+      void api.invoke('core.getHiveState', {}).catch(() => undefined)
+    } catch {
+      setProjectPausePending(null)
+      setWatchedReposError(translate('Не удалось изменить состояние проекта.'))
+    }
+  }, [api, projectPausePending, requestSnapshot])
+
+  useEffect(() => {
+    if (!projectPausePending) return
+    const project = coreHiveState?.projects.find((item) => item.projectId === projectPausePending.projectId)
+    if (project?.paused === projectPausePending.paused) {
+      setProjectPausePending(null)
+    }
+  }, [coreHiveState, projectPausePending])
+
+  useEffect(() => {
+    if (!projectPausePending) return
+    const interval = window.setInterval(() => {
+      requestSnapshot()
+      void api?.invoke('core.getHiveState', {}).catch(() => undefined)
+    }, 1_000)
+    const timeout = window.setTimeout(() => {
+      setProjectPausePending(null)
+      setWatchedReposError(translate('Core не подтвердил изменение состояния проекта.'))
+    }, 15_000)
+    return () => { window.clearInterval(interval); window.clearTimeout(timeout) }
+  }, [api, projectPausePending, requestSnapshot])
 
   const updateProjectPermission = useCallback(async (
     path: string,
@@ -5508,6 +5560,7 @@ export function HiveDashboard({
                           .find(([path]) => sameRepositoryPath(path, repo))?.[1]
                           ?? DEFAULT_HIVE_PROJECT_PERMISSIONS
                         const registered = hiveProjects.find((project) => sameRepositoryPath(project.path, repo))
+                        const coreProject = coreHiveState?.projects.find((project) => project.projectId === registered?.projectId && sameRepositoryPath(project.path, repo))
                         const projectName = registered?.name?.trim() || repo.split(/[\\/]/).filter(Boolean).at(-1) || repo
                         const groups = [
                           ['Рабочая папка', 'folder', [
@@ -5531,7 +5584,20 @@ export function HiveDashboard({
                               <div className="hive-project-card__identity">
                                 <h4 title={projectName}>{projectName}</h4>
                                 <span className="hive-watched-repos__path" title={repo}>{repo}</span>
+                                {coreProject?.paused === true ? <span className="hive-project-card__state" role="status">{translate('На паузе')}</span> : null}
                               </div>
+                              {coreProject && coreProject.paused !== null ? (
+                                <button
+                                  type="button"
+                                  className="hive-project-card__pause"
+                                  aria-label={`${translate(coreProject.paused ? 'Возобновить проект' : 'Приостановить проект')} ${repo}`}
+                                  title={translate('Остановить новые назначения; текущая работа завершится безопасно.')}
+                                  disabled={!connected || watchedReposBusy || projectPausePending !== null}
+                                  onClick={() => void setProjectPaused(coreProject.projectId, !coreProject.paused)}
+                                >
+                                  {translate(projectPausePending?.projectId === coreProject.projectId ? 'Сохранение…' : coreProject.paused ? 'Возобновить' : 'Пауза')}
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 className="hive-watched-repos__remove"

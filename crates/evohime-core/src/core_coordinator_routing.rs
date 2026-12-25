@@ -124,7 +124,21 @@ pub(super) async fn handle(
             // это каталог самой установки.
             let loaded_hive_settings = if hive_route {
                 match &journal {
-                    Some(journal) => journal.hive_settings().await.ok(),
+                    Some(journal) => match journal.hive_settings().await {
+                        Ok(settings) => Some(settings),
+                        Err(error) => {
+                            state_guard.tasks.remove(&task_id);
+                            drop(state_guard);
+                            emit_task_failed(
+                                &events,
+                                task_id,
+                                format!("hive_settings_unavailable: {error}"),
+                                queen_task,
+                            )
+                            .await;
+                            return;
+                        }
+                    },
                     None => None,
                 }
             } else {
@@ -144,8 +158,55 @@ pub(super) async fn handle(
                             .as_deref()
                             .and_then(|p| settings.project_by_path(&p.to_string_lossy()))
                     })
-                    .or_else(|| settings.projects().first())
+                    .or_else(|| {
+                        if hive_project_id.is_none()
+                            && hive_project_root.is_none()
+                            && workspace_root.is_none()
+                        {
+                            settings
+                                .projects()
+                                .iter()
+                                .find(|project| !settings.is_project_paused(&project.project_id))
+                        } else {
+                            settings.projects().first()
+                        }
+                    })
             });
+            // A paused explicitly-targeted world cannot be replaced with another project.
+            // Revalidate at the Core acceptance boundary even for a queued daemon signal.
+            if hive_route
+                && loaded_hive_settings.as_ref().is_some_and(|settings| {
+                    hive_project_id
+                        .as_deref()
+                        .is_some_and(|id| settings.is_project_paused(id))
+                        || hive_project_root
+                            .as_deref()
+                            .into_iter()
+                            .chain(workspace_root.as_deref())
+                            .any(|path| {
+                                settings
+                                    .project_by_path(&path.to_string_lossy())
+                                    .is_some_and(|project| {
+                                        settings.is_project_paused(&project.project_id)
+                                    })
+                            })
+                        || resolved_hive_project
+                            .is_some_and(|project| settings.is_project_paused(&project.project_id))
+                        || (!settings.projects().is_empty()
+                            && settings
+                                .projects()
+                                .iter()
+                                .all(|project| settings.is_project_paused(&project.project_id))
+                            && hive_project_id.is_none()
+                            && hive_project_root.is_none()
+                            && workspace_root.is_none())
+                })
+            {
+                state_guard.tasks.remove(&task_id);
+                drop(state_guard);
+                emit_task_failed(&events, task_id, "hive_project_paused".into(), queen_task).await;
+                return;
+            }
             let resolved_project_id = hive_project_id
                 .clone()
                 .or_else(|| resolved_hive_project.map(|project| project.project_id.clone()));
@@ -176,7 +237,11 @@ pub(super) async fn handle(
                     }
                 });
                 let Some(project) = exact_project.filter(|project| {
-                    project.permissions.allow_autonomous_pulse && project.permissions.read
+                    project.permissions.allow_autonomous_pulse
+                        && project.permissions.read
+                        && loaded_hive_settings.as_ref().is_some_and(|settings| {
+                            !settings.is_project_paused(&project.project_id)
+                        })
                 }) else {
                     state_guard.tasks.remove(&task_id);
                     drop(state_guard);

@@ -260,7 +260,7 @@ beforeEach(() => {
     invoke: (async (command: RendererCommand, payload: unknown) => {
       calls.push({ command, payload })
       if (command === 'shell.pickHiveProjectFolder') return ok({ cancelled: false, path: pickedHiveProjectFolder })
-      if (command === 'core.setHiveSetting') return ok({ accepted: true })
+      if (command === 'core.setHiveSetting' || command === 'core.hiveProjectLifecycle') return ok({ accepted: true })
       if (command === 'hive.getHoneycombWorld') {
         const response = honeycombWorldRequestCount > 0 && honeycombWorldResponseAfterFirst
           ? honeycombWorldResponseAfterFirst
@@ -2152,6 +2152,33 @@ describe('hive dashboard', () => {
         }
       })
     })
+  })
+
+  it('pauses a registered project only after an authoritative snapshot, with permissions intact', async () => {
+    const path = 'D:/repo-one'
+    const makeEvent = (paused: boolean): CoreEvent => event('hive_state.snapshot', snapshot({
+      watched_repositories: [path],
+      projects: [{ project_id: 'p-one', path, name: 'Repo One', paused, permissions: { read: true } }]
+    }))
+    const legacyEvent = event('hive_state.snapshot', snapshot({
+      watched_repositories: [path],
+      projects: [{ project_id: 'p-one', path, name: 'Repo One' }]
+    }))
+    const rendered = render(<HiveDashboard connection="connected" events={[legacyEvent]} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    expect(within(dialog).queryByRole('button', { name: 'Приостановить проект D:/repo-one' })).toBeNull()
+    rendered.rerender(<HiveDashboard connection="connected" events={[makeEvent(false)]} />)
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Приостановить проект D:/repo-one' }))
+    expect(calls).toContainEqual({ command: 'core.hiveProjectLifecycle', payload: { operation: 'pause', projectId: 'p-one' } })
+    expect(within(dialog).queryByText('На паузе')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Приостановить проект D:/repo-one' })).toHaveProperty('disabled', true)
+    rendered.rerender(<HiveDashboard connection="connected" events={[makeEvent(true)]} />)
+    expect(await within(dialog).findByText('На паузе')).toBeTruthy()
+    expect(within(dialog).getByRole('checkbox', { name: 'Чтение — D:/repo-one' })).toHaveProperty('checked', true)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Возобновить проект D:/repo-one' }))
+    expect(calls).toContainEqual({ command: 'core.hiveProjectLifecycle', payload: { operation: 'resume', projectId: 'p-one' } })
+    expect(calls.some((call) => call.command === 'core.setHiveSetting')).toBe(false)
   })
 
   it('groups project permissions and keeps keyboard tabs and focus accessible', async () => {

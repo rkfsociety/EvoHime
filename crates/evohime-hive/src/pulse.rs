@@ -739,10 +739,13 @@ impl Inner {
 
         match decision {
             ObservationDecision::WaitingForLimits { wake_at_ms, reason } => {
-                // Limits active: skip LEVEL 2 LLM_DISPATCH, continue LEVEL 1 LOCAL_OBSERVATION.
+                // Continue local observations, but do not miss a nearby limit deadline.
+                // A wake only re-reads the limits; it does not grant LLM admission.
+                let wait = limit_observation_wait(local_interval, wake_at_ms, now);
+                let next_observation_at_ms = next_wake_at(wait);
                 self.publish(
                     HIVE_OBSERVATION_WAITING_FOR_LIMITS,
-                    next_wake_at(local_interval),
+                    next_observation_at_ms,
                     reason,
                 );
                 self.log(
@@ -751,11 +754,14 @@ impl Inner {
                     serde_json::json!({
                         "reason": reason,
                         "limit_wake_at_ms": wake_at_ms,
-                        "next_observation_at_ms": next_wake_at(local_interval),
+                        "next_observation_at_ms": next_observation_at_ms,
                         "budget_nano_usd": report.daily_budget_nano_usd,
                         "spent_nano_usd": report.daily_cost_nano_usd,
                         "provider_profile": report.selected_provider.as_deref(),
                         "provider_signal_until_ms": report.rate_limited_until_ms,
+                        // The model-only projection merges cooldown and quota signals
+                        // across route credentials; it proves no specific HTTP response.
+                        "provider_signal_scope": report.rate_limited_until_ms.map(|_| "aggregate_model_hint"),
                         "configured_request_caps": report.provider_window_sources.request_caps,
                         "configured_request_windows_reached": {
                             "rpm": report.provider_window_sources.rpm_reached,
@@ -767,7 +773,7 @@ impl Inner {
                         "provider_account_exhausted": report.provider_window_sources.provider_account_exhausted,
                     }),
                 );
-                local_interval
+                wait
             }
             ObservationDecision::Recover { failed_workers } => {
                 if !self.llm_dispatch_due(llm_interval) {
@@ -1402,6 +1408,21 @@ async fn hive_route_quota_exhausted(
         })
 }
 
+/// An earlier deadline accelerates only Level 1 observation. Keep the normal
+/// cadence when the hint is absent or stale, and avoid a sub-second retry loop
+/// for a near deadline (production observation intervals are at least 1 s).
+fn limit_observation_wait(
+    local_interval: Duration,
+    wake_at_ms: Option<i64>,
+    now_ms: i64,
+) -> Duration {
+    let Some(until) = wake_at_ms.filter(|until| *until > now_ms) else {
+        return local_interval;
+    };
+    let remaining = Duration::from_millis(until.saturating_sub(now_ms) as u64);
+    local_interval.min(remaining.max(Duration::from_secs(1)))
+}
+
 fn next_wake_at(interval: Duration) -> Option<i64> {
     let now = now_millis();
     Some(now.saturating_add(i64::try_from(interval.as_millis()).unwrap_or(i64::MAX)))
@@ -1730,7 +1751,10 @@ impl JournalObservationProbe {
         let candidates: Vec<&evohime_hive_contract::settings::HiveProject> = settings
             .projects()
             .iter()
-            .filter(|project| project.permissions.allow_autonomous_pulse)
+            .filter(|project| {
+                project.permissions.allow_autonomous_pulse
+                    && !settings.is_project_paused(&project.project_id)
+            })
             .collect();
         if candidates.is_empty() {
             return None;
@@ -2771,8 +2795,20 @@ impl CoordinatorObservationTaskSink {
             let signal = build_hive_signal(signal_kind)?;
             let mut project_id = None;
             if let Some(journal) = journal.as_ref() {
-                let settings = load_hive_settings(journal.as_ref()).await;
+                let settings: HiveSettings = match journal.load_hive_settings_json().await {
+                    Ok(Some(value)) => {
+                        serde_json::from_value(value).map_err(|error| error.to_string())?
+                    }
+                    Ok(None) => HiveSettings::default(),
+                    Err(error) => return Err(format!("hive_settings_unavailable: {error}")),
+                };
                 if let Some(path) = workspace_root.as_deref() {
+                    if settings
+                        .project_by_path(path)
+                        .is_some_and(|project| settings.is_project_paused(&project.project_id))
+                    {
+                        return Err("hive_project_paused".to_owned());
+                    }
                     project_id = settings
                         .project_by_path(path)
                         .map(|project| project.project_id.clone());
@@ -2835,8 +2871,20 @@ impl CoordinatorObservationTaskSink {
             let signal = build_hive_signal(signal_kind)?;
             let mut project_id = None;
             if let Some(journal) = journal.as_ref() {
-                let settings = load_hive_settings(journal.as_ref()).await;
+                let settings: HiveSettings = match journal.load_hive_settings_json().await {
+                    Ok(Some(value)) => {
+                        serde_json::from_value(value).map_err(|error| error.to_string())?
+                    }
+                    Ok(None) => HiveSettings::default(),
+                    Err(error) => return Err(format!("hive_settings_unavailable: {error}")),
+                };
                 if let Some(path) = workspace_root.as_deref() {
+                    if settings
+                        .project_by_path(path)
+                        .is_some_and(|project| settings.is_project_paused(&project.project_id))
+                    {
+                        return Err("hive_project_paused".to_owned());
+                    }
                     project_id = settings
                         .project_by_path(path)
                         .map(|project| project.project_id.clone());
@@ -4391,6 +4439,52 @@ mod tests {
     }
 
     #[test]
+    fn paused_projects_are_not_selected_until_resumed() {
+        let first = tempfile::tempdir().expect("first project");
+        let second = tempfile::tempdir().expect("second project");
+        let mut settings = HiveSettings::default();
+        let rights = HiveProjectPermissions {
+            allow_autonomous_pulse: true,
+            ..HiveProjectPermissions::default()
+        };
+        let a = settings
+            .register_project(&first.path().to_string_lossy(), Some("a"), rights)
+            .unwrap()
+            .project_id
+            .clone();
+        let b = settings
+            .register_project(&second.path().to_string_lossy(), Some("b"), rights)
+            .unwrap()
+            .project_id
+            .clone();
+        let probe = JournalObservationProbe::new(
+            Arc::new(MockJournal::default()),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        );
+        settings.set_project_paused(&a, true).unwrap();
+        assert_eq!(
+            probe
+                .select_next_autonomous_project(&settings, 1_000)
+                .unwrap()
+                .project_id,
+            b
+        );
+        settings.set_project_paused(&b, true).unwrap();
+        assert!(probe
+            .select_next_autonomous_project(&settings, 1_000)
+            .is_none());
+        settings.set_project_paused(&a, false).unwrap();
+        assert_eq!(
+            probe
+                .select_next_autonomous_project(&settings, 1_000)
+                .unwrap()
+                .project_id,
+            a
+        );
+    }
+
+    #[test]
     fn survey_retries_stop_after_three_failures_until_the_revision_changes() {
         let dir = tempfile::tempdir().expect("workspace");
         let path = dir.path().to_string_lossy().into_owned();
@@ -5544,6 +5638,62 @@ two"
         assert!(!task_id.is_empty());
         let req = requests.recv().await.expect("command sent");
         assert_eq!(req.preferred_route_hint.as_deref(), Some("hive"));
+    }
+
+    #[test]
+    fn limit_observation_wakes_at_earlier_deadline_without_busy_polling() {
+        let local = Duration::from_secs(60);
+        let now = 1_000_000;
+        assert_eq!(
+            limit_observation_wait(local, Some(now + 22_143), now),
+            Duration::from_millis(22_143)
+        );
+        assert_eq!(
+            limit_observation_wait(local, Some(now + 90_000), now),
+            local
+        );
+        assert_eq!(
+            limit_observation_wait(local, Some(now + 20), now),
+            Duration::from_secs(1)
+        );
+        for hint in [None, Some(now), Some(now - 1)] {
+            assert_eq!(limit_observation_wait(local, hint, now), local);
+        }
+        // The helper also honors the existing shorter test-seam interval.
+        assert_eq!(
+            limit_observation_wait(Duration::from_millis(5), Some(now + 20), now),
+            Duration::from_millis(5)
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_cycle_uses_limit_deadline_without_dispatching_work() {
+        let mut report = healthy_report();
+        report.proactive_evolution_enabled = true;
+        report.failed_workers = vec!["child-failed".into()];
+        let deadline = now_millis() + 22_143;
+        report.rate_limited_until_ms = Some(deadline);
+        let sink = Arc::new(CountingSink::default());
+        let daemon = HiveObservationDaemon::spawn(
+            Arc::new(FakeProbe::new(report)),
+            Arc::clone(&sink) as Arc<dyn ObservationTaskSink>,
+            HiveObservationOptions {
+                interval_override: Some(Duration::from_secs(60)),
+                llm_dispatch_interval_override: Some(Duration::from_secs(1)),
+            },
+            None,
+        );
+        let wait = daemon.inner.run_observation_cycle().await;
+        let status = daemon.status();
+        daemon.shutdown();
+
+        assert!(wait <= Duration::from_millis(22_143));
+        assert!(wait >= Duration::from_secs(1));
+        assert_eq!(status.status, HIVE_OBSERVATION_WAITING_FOR_LIMITS);
+        assert!(status.next_wake_at_ms.is_some_and(|next| next >= deadline));
+        assert_eq!(sink.primary_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(sink.evolution_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(sink.fallback_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -2298,7 +2298,13 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Детализация появится после первого обращения к модели.': 'Details will appear after the first model request.',
   'Доля входных токенов, прочитанных из кеша провайдера': 'Share of input tokens served from the provider cache',
   'Создать чат без проекта': 'Create chat without a project',
-  'Ожидание обращения к модели.': 'Waiting for a model request.'
+  'Ожидание обращения к модели.': 'Waiting for a model request.',
+  'Возобновить проект': 'Resume project',
+  'Приостановить проект': 'Pause project',
+  'Остановить новые назначения; текущая работа завершится безопасно.': 'Stop new assignments; current work will finish safely.',
+  'Возобновить': 'Resume',
+  'Не удалось изменить состояние проекта.': 'Could not change project state.',
+  'Core не подтвердил изменение состояния проекта.': 'Core did not confirm the project state change.'
 }
 
 let activeLocale: AppLocale = 'ru'

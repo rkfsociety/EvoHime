@@ -298,6 +298,9 @@ pub struct HiveSettings {
     /// Registered Hive project worlds, each with a stable `project_id` and its own Queen.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<HiveProject>,
+    /// User-paused project identities. Pausing never changes project permissions.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub paused_project_ids: std::collections::BTreeSet<String>,
     /// Optional isolated provider profile for Hive (e.g. `"literouter"`, `"rout"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -405,6 +408,7 @@ impl Default for HiveSettings {
             watched_repositories: Vec::new(),
             project_permissions: std::collections::BTreeMap::new(),
             projects: Vec::new(),
+            paused_project_ids: std::collections::BTreeSet::new(),
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,
@@ -1113,6 +1117,15 @@ impl HiveSettings {
                 )));
             }
         }
+        if self
+            .paused_project_ids
+            .iter()
+            .any(|id| !seen_ids.contains(id.as_str()))
+        {
+            return Err(HiveSettingsError::InvalidProjectPath(
+                "paused project must be registered".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -1145,6 +1158,46 @@ impl HiveSettings {
     /// Returns all registered project worlds configured in the Hive.
     pub fn projects(&self) -> &[HiveProject] {
         &self.projects
+    }
+
+    /// Whether this stable project identity is paused for new assignments.
+    pub fn is_project_paused(&self, project_id: &str) -> bool {
+        self.paused_project_ids.contains(project_id)
+    }
+
+    /// Change scheduling participation without changing a project's identity or permissions.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an unknown project identifier.
+    pub fn set_project_paused(
+        &mut self,
+        project_id: &str,
+        paused: bool,
+    ) -> Result<(), HiveSettingsError> {
+        let project_id = project_id.trim();
+        if self.project_by_id(project_id).is_none() {
+            return Err(HiveSettingsError::InvalidProjectPath(format!(
+                "unknown project_id: {project_id}"
+            )));
+        }
+        if paused {
+            self.paused_project_ids.insert(project_id.to_owned());
+        } else {
+            self.paused_project_ids.remove(project_id);
+        }
+        Ok(())
+    }
+
+    /// Preserve authoritative pause state when a regular settings writer posts an older snapshot.
+    /// Changing a paused identity is rejected by Core storage rather than guessed from paths.
+    pub fn preserve_project_pauses_from(&mut self, current: &Self) {
+        self.paused_project_ids = self
+            .projects
+            .iter()
+            .filter(|project| current.is_project_paused(&project.project_id))
+            .map(|project| project.project_id.clone())
+            .collect();
     }
 
     /// Finds a registered project by its stable `project_id`.
@@ -1278,6 +1331,7 @@ impl HiveSettings {
             .iter()
             .position(|project| project.project_id == project_id.trim())?;
         let removed = self.projects.remove(idx);
+        self.paused_project_ids.remove(&removed.project_id);
         self.sync_legacy_fields_from_projects();
         Some(removed)
     }
@@ -1603,6 +1657,7 @@ impl HiveSettings {
             "schema_version": HIVE_SETTINGS_SCHEMA_VERSION,
             "fields": [
                 {"name": "projects", "type": "list_of_registered_project_worlds", "default": []},
+                {"name": "paused_project_ids", "type": "set_of_registered_project_ids", "default": []},
                 {"name": "project_permissions", "type": "map_of_project_path_to_explicit_permissions", "default": {}},
                 {"name": "project_permissions.git_push_policy", "type": "enum", "values": ["manual", "after_each_commit", "after_goal_completion"], "default": "manual"},
                 {"name": "max_subagents_per_worker", "type": "u32", "zero": "unbounded_up_to_total"},
@@ -1887,6 +1942,38 @@ impl std::error::Error for HiveSettingsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_project_round_trips_without_changing_identity_or_permissions() {
+        let directory = std::env::temp_dir();
+        let mut settings = HiveSettings::default();
+        let project = settings
+            .register_project(
+                &directory.to_string_lossy(),
+                Some("test"),
+                HiveProjectPermissions::default(),
+            )
+            .unwrap()
+            .clone();
+        assert!(!settings.is_project_paused(&project.project_id));
+        let stale = settings.clone();
+        settings
+            .set_project_paused(&project.project_id, true)
+            .unwrap();
+        let restored = HiveSettings::from_json(&settings.to_json().unwrap()).unwrap();
+        assert!(restored.is_project_paused(&project.project_id));
+        assert_eq!(restored.projects(), std::slice::from_ref(&project));
+        assert_eq!(restored.watched_repositories, stale.watched_repositories);
+        let mut unrelated_write = stale.clone();
+        unrelated_write.preserve_project_pauses_from(&restored);
+        assert!(unrelated_write.is_project_paused(&project.project_id));
+        settings
+            .set_project_paused(&project.project_id, false)
+            .unwrap();
+        unrelated_write.preserve_project_pauses_from(&settings);
+        assert!(!unrelated_write.is_project_paused(&project.project_id));
+        assert!(settings.set_project_paused("missing", true).is_err());
+    }
 
     #[test]
     fn old_parallel_defaults_migrate_to_queen_managed_mode() {

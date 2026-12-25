@@ -364,6 +364,9 @@ pub struct HiveProjectSummary {
     pub name: String,
     /// Effective permissions, Self-Tools access, and Pulse opt-in for this project.
     pub permissions: HiveProjectPermissions,
+    /// User paused new assignments; active agents may finish safely.
+    #[serde(default)]
+    pub paused: bool,
     /// Queen state scoped to this project world.
     pub queen: HiveQueenState,
     /// Aggregate metrics scoped to this project world.

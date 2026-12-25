@@ -528,3 +528,37 @@
     transition: none;
   }
 }
+
+.hive-settings-redesign .hive-project-card__pause {
+  min-height: 34px;
+  padding: 6px 12px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  color: var(--fg);
+  background: var(--bg-sunken);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.hive-settings-redesign .hive-project-card__pause:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.hive-settings-redesign .hive-project-card__state {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--fg-muted);
+  font-weight: 550;
+}
+
+@media (max-width: 500px) {
+  .hive-settings-redesign .hive-project-card__header {
+    flex-wrap: wrap;
+  }
+}

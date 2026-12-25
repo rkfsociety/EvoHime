@@ -11,14 +11,34 @@
       "phase": "after",
       "series": null,
       "source": "docs/architecture/hive.md",
+      "id": "windows-hive-visual-performance-525-2026-12-25",
+      "outcome": "partial",
+      "metrics": {
+        "activeAgents": 16
+      },
+      "note": {
+        "ru": "Стенд 1587×819, 8 с: 16 агентов в приближении 80,7 rAF/с, renderFrame p95 4,4 мс; 5 стабильных 81,5 rAF/с, p95 2,0 мс. Переходы до 170 мс, пауза 677 рендеров/8 с. Не production FPS; процесс IAB общий.",
+        "en": "Studio 1587×819, eight-second samples: 16 agents close 80.7 rAF/s, renderFrame p95 4.4 ms; five steady 81.5 rAF/s, p95 2.0 ms. Transitions up to 170 ms; paused 677 renders/8 s. Not production presented FPS; IAB process shared."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0525",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "source": "docs/architecture/hive.md",
       "id": "windows-hive-role-orbits-525-2026-12-25",
       "outcome": "partial",
       "metrics": {
         "activeAgents": 16
       },
       "note": {
-        "ru": "Синтетический Hive Studio: 60 кадров 82% (5,20 с), 60 кадров 128% (5,70 с), контактные листы, раскрытие лимитов слева и настройки. Частота захвата не FPS. CI и живой тест ожидаются.",
-        "en": "Synthetic Hive Studio: 60 frames at 82% (5.20 s), 60 at 128% (5.70 s); reviewed contact sheets, left limits disclosure and settings. Capture cadence is not FPS. CI and live test pending."
+        "ru": "Синтетический Hive Studio: 60 кадров 82% (5,20 с), 60 кадров 128% (5,70 с), контактные листы, раскрытие лимитов слева и настройки. Частота захвата не FPS. CI 51835109541 и совместимость 1252 подтверждены; живой тест ожидается.",
+        "en": "Synthetic Hive Studio: 60 frames at 82% (5.20 s), 60 at 128% (5.70 s); reviewed contact sheets, left limits disclosure and settings. Capture cadence is not FPS. CI 51835109541 and compatibility 1252 verified; live test pending."
       }
     },
     {

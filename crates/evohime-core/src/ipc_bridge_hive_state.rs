@@ -123,7 +123,26 @@ impl IpcBridge {
                 });
             }
         }
+        let removed_project_ids: Vec<_> = existing_projects
+            .iter()
+            .filter(|project| {
+                !next_projects
+                    .iter()
+                    .any(|next| next.project_id == project.project_id)
+            })
+            .map(|project| project.project_id.clone())
+            .collect();
         settings.projects = next_projects;
+        // Explicit removal through the legacy watched-list command still works
+        // for paused projects, and never leaves an orphan pause identity.
+        let registered_ids: std::collections::BTreeSet<_> = settings
+            .projects
+            .iter()
+            .map(|project| project.project_id.clone())
+            .collect();
+        settings
+            .paused_project_ids
+            .retain(|id| registered_ids.contains(id));
         settings.sync_legacy_fields_from_projects();
         if let Err(error) = settings.validate() {
             return serde_json::to_vec(&serde_json::json!({
@@ -134,9 +153,12 @@ impl IpcBridge {
             }))
             .map_err(|serialization_error| serialization_error.to_string());
         }
-        self.journal.save_hive_settings(&settings).await?;
+        self.journal
+            .save_hive_settings_removing_projects(&settings, &removed_project_ids)
+            .await?;
         self.notify_observation_settings_changed();
-        let hive_state_snapshot = self.snapshot_from_settings(&settings).await;
+        let persisted = self.journal.hive_settings().await?;
+        let hive_state_snapshot = self.snapshot_from_settings(&persisted).await;
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
             "setting_key": "watched_repositories",
@@ -1011,8 +1033,28 @@ impl IpcBridge {
     ) -> Result<crate::hive_state::HiveStateSnapshot, String> {
         if !skip_daemon_proxy {
             if let Some(proxy) = self.pulse.as_ref() {
-                if let Ok(snapshot) = proxy.hive_state_snapshot().await {
-                    return Ok(snapshot);
+                if let Ok(mut snapshot) = proxy.hive_state_snapshot().await {
+                    // A mixed-version daemon or stale projection must not report
+                    // old scheduling participation after a durable pause/resume.
+                    let settings = self.journal.hive_settings().await?;
+                    if snapshot.projects.len() == settings.projects().len()
+                        && snapshot.projects.iter().all(|project| {
+                            settings
+                                .project_by_id(&project.project_id)
+                                .is_some_and(|registered| {
+                                    crate::hive_settings::paths_refer_to_same_repo(
+                                        &registered.path,
+                                        &project.path,
+                                    )
+                                })
+                        })
+                    {
+                        for project in &mut snapshot.projects {
+                            project.paused = settings.is_project_paused(&project.project_id);
+                        }
+                        return Ok(snapshot);
+                    }
+                    return Ok(self.snapshot_from_settings(&settings).await);
                 }
             }
         }
@@ -1184,6 +1226,7 @@ impl IpcBridge {
                     path: project.path.clone(),
                     name: project.name.clone(),
                     permissions: project.permissions,
+                    paused: settings.is_project_paused(&project.project_id),
                     queen: crate::hive_state::HiveQueenState {
                         status: status.into(),
                         name: project.name.clone(),
@@ -1587,6 +1630,26 @@ impl IpcBridge {
                     "error_code": "",
                 })
             }
+            "pause" | "resume" => {
+                if !request.path.trim().is_empty()
+                    || !request.name.trim().is_empty()
+                    || permissions.is_some()
+                {
+                    return Err("pause/resume accepts only project_id".to_owned());
+                }
+                let paused = op == "pause";
+                self.journal
+                    .set_hive_project_paused(&request.project_id, paused)
+                    .await?;
+                self.notify_observation_settings_changed();
+                serde_json::json!({
+                    "accepted": true,
+                    "operation": op,
+                    "project_id": request.project_id,
+                    "paused": paused,
+                    "error_code": "",
+                })
+            }
             "remove" => {
                 use evohime_hive_contract::HiveJournalProvider as _;
 
@@ -1651,7 +1714,12 @@ impl IpcBridge {
                             .await;
                     }
                 }
-                self.journal.save_hive_settings(&settings).await?;
+                self.journal
+                    .save_hive_settings_removing_projects(
+                        &settings,
+                        std::slice::from_ref(&request.project_id),
+                    )
+                    .await?;
                 self.notify_observation_settings_changed();
                 serde_json::json!({
                     "accepted": true,

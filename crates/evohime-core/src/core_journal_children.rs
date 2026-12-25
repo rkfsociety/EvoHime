@@ -322,15 +322,76 @@ impl EventJournal {
         &self,
         settings: &crate::hive_settings::HiveSettings,
     ) -> Result<u64, String> {
+        self.save_hive_settings_removing_projects(settings, &[])
+            .await
+    }
+
+    /// Save a regular settings update while allowing only explicitly removed
+    /// paused projects to disappear. Legacy/full snapshots never grant removal.
+    pub(crate) async fn save_hive_settings_removing_projects(
+        &self,
+        settings: &crate::hive_settings::HiveSettings,
+        removed_project_ids: &[String],
+    ) -> Result<u64, String> {
+        let stored = self
+            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
+            .await?;
+        let mut settings = settings.clone();
+        let current =
+            if let Some((_, snapshot, revision)) = stored {
+                let authoritative = crate::hive_settings::HiveSettings::from_json(&snapshot)
+                    .map_err(|error| error.to_string())?;
+                if authoritative.paused_project_ids.iter().any(|id| {
+                    settings.project_by_id(id).is_none() && !removed_project_ids.contains(id)
+                }) {
+                    return Err(
+                        "settings snapshot would discard a paused project; reload settings first"
+                            .to_owned(),
+                    );
+                }
+                settings.preserve_project_pauses_from(&authoritative);
+                revision
+            } else {
+                settings.paused_project_ids.clear();
+                0
+            };
+        self.save_hive_settings_at_revision(&settings, current)
+            .await
+    }
+
+    /// Persist only the scheduling participation of an existing project against
+    /// the exact revision read, so concurrent settings writes cannot silently undo it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unknown-project, revision-conflict, or storage error.
+    pub async fn set_hive_project_paused(
+        &self,
+        project_id: &str,
+        paused: bool,
+    ) -> Result<u64, String> {
+        let (_, snapshot, revision) = self
+            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
+            .await?
+            .ok_or_else(|| "Hive settings are not initialized".to_owned())?;
+        let mut settings = crate::hive_settings::HiveSettings::from_json(&snapshot)
+            .map_err(|error| error.to_string())?;
+        settings
+            .set_project_paused(project_id, paused)
+            .map_err(|error| error.to_string())?;
+        self.save_hive_settings_at_revision(&settings, revision)
+            .await
+    }
+
+    async fn save_hive_settings_at_revision(
+        &self,
+        settings: &crate::hive_settings::HiveSettings,
+        current: u64,
+    ) -> Result<u64, String> {
         settings.validate().map_err(|error| error.to_string())?;
         let schema = crate::hive_settings::HiveSettings::schema_json();
         let snapshot = settings.to_json().map_err(|error| error.to_string())?;
         let now = crate::task_memory::now_millis() as i64;
-        let current = self
-            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
-            .await?
-            .map(|(_, _, revision)| revision)
-            .unwrap_or(0);
         let next = current.saturating_add(1);
         let saved = self
             .save_schema_configuration(

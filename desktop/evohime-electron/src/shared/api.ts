@@ -2149,7 +2149,7 @@ export interface CommandPayloads {
   'core.getHiveObservationStatus': Record<string, never>
   'core.setHiveSetting': { key: string; value: string; provider?: string }
   'core.hiveProjectLifecycle': {
-    operation: 'register' | 'update' | 'remove'
+    operation: 'register' | 'update' | 'remove' | 'pause' | 'resume'
     projectId?: string
     path?: string
     name?: string

@@ -735,6 +735,12 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         llm_dispatch_interval_secs: snapshot.llm_dispatch_interval_secs,
         daily_budget_usd: snapshot.daily_budget_usd,
         projects,
+        paused_project_ids: snapshot
+            .projects
+            .iter()
+            .filter(|project| project.paused)
+            .map(|project| project.project_id.clone())
+            .collect(),
         watched_repositories,
         project_permissions: snapshot.project_permissions.clone(),
         hive_provider_profile: snapshot.hive_provider_profile.clone(),
@@ -1250,6 +1256,56 @@ impl HiveCoordinator for IpcCoordinator {
         let client = Arc::clone(&self.client);
         let journal = Arc::clone(&self.journal);
         Box::pin(async move {
+            // Refuse paused projects before checkout synchronization or worktree creation.
+            let snapshot = client.fetch_hive_state().await.map_err(|error| {
+                HiveContractError::Unavailable(format!("Hive project state unavailable: {error}"))
+            })?;
+            if snapshot.projects.iter().any(|project| {
+                project.paused
+                    && (request.project_id.as_deref() == Some(project.project_id.as_str())
+                        || request
+                            .workspace_root
+                            .as_deref()
+                            .into_iter()
+                            .chain(request.project_root.as_deref())
+                            .any(|path| {
+                                evohime_hive::settings::paths_refer_to_same_repo(
+                                    &project.path,
+                                    path,
+                                )
+                            }))
+            }) {
+                return Err(HiveContractError::Unavailable(
+                    "hive_project_paused".to_owned(),
+                ));
+            }
+            if request.workspace_root.is_none() {
+                let selected = if let Some(id) = request.project_id.as_deref() {
+                    snapshot
+                        .projects
+                        .iter()
+                        .find(|project| project.project_id == id && !project.paused)
+                } else if let Some(root) = request.project_root.as_deref() {
+                    snapshot.projects.iter().find(|project| {
+                        !project.paused
+                            && evohime_hive::settings::paths_refer_to_same_repo(&project.path, root)
+                    })
+                } else {
+                    snapshot.projects.iter().find(|project| !project.paused)
+                };
+                if let Some(project) = selected {
+                    request.workspace_root = Some(project.path.clone());
+                    request.project_root = Some(project.path.clone());
+                    request.project_id = Some(project.project_id.clone());
+                } else if !snapshot.projects.is_empty()
+                    || request.project_id.is_some()
+                    || request.project_root.is_some()
+                {
+                    return Err(HiveContractError::Unavailable(
+                        "no enabled Hive project".to_owned(),
+                    ));
+                }
+            }
             let lease = if let Some(ref root) = request.workspace_root {
                 request.project_root = Some(root.clone());
                 let is_repository_root = std::process::Command::new("git")
@@ -1286,14 +1342,11 @@ impl HiveCoordinator for IpcCoordinator {
                 None
             };
             if request.workspace_root.is_none() {
-                let project_root = if let Ok(snapshot) = client.fetch_hive_state().await {
-                    snapshot
-                        .watched_repositories
-                        .first()
-                        .map(|project| project.path.clone())
-                } else {
-                    None
-                };
+                // Older snapshots without registered identities may have a legacy watched path.
+                let project_root = snapshot
+                    .watched_repositories
+                    .first()
+                    .map(|project| project.path.clone());
                 request.workspace_root = project_root.clone();
                 request.project_root = project_root;
             }

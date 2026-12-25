@@ -888,6 +888,44 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
         1
     );
 
+    // Pausing preserves A's active work, history and permissions. B is unaffected.
+    for (operation, paused) in [("pause", true), ("resume", false), ("pause", true)] {
+        let response = bridge
+            .hive_project_lifecycle(&generated::HiveProjectLifecycleCommand {
+                schema_version: 1,
+                request_id: format!("state-{operation}"),
+                operation: operation.into(),
+                project_id: id_a.clone(),
+                path: String::new(),
+                name: String::new(),
+                permissions_json: String::new(),
+            })
+            .await
+            .expect("change project participation");
+        let result: serde_json::Value = serde_json::from_slice(&response).expect("lifecycle JSON");
+        assert_eq!(result["accepted"], true);
+        assert_eq!(result["paused"], paused);
+        let fresh = bridge
+            .hive_state_snapshot_with_options(true)
+            .await
+            .expect("reload snapshot");
+        let a = fresh
+            .projects
+            .iter()
+            .find(|p| p.project_id == id_a)
+            .expect("A remains registered");
+        let b = fresh
+            .projects
+            .iter()
+            .find(|p| p.project_id == id_b)
+            .expect("B remains registered");
+        assert_eq!(a.paused, paused);
+        assert_eq!(a.active_agents_count, 1);
+        assert_eq!(a.permissions, snap_a.permissions);
+        assert!(!b.paused);
+        assert_eq!(b.attention_count, 1);
+    }
+
     // Removing project A drains its active tasks without touching project B.
     let removed = bridge
         .hive_project_lifecycle(&generated::HiveProjectLifecycleCommand {

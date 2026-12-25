@@ -1280,6 +1280,26 @@ impl ToolAgent {
                 "hive_delegate_agent is only available to the Hive Queen at depth 0".into(),
             ));
         }
+        // A running Queen may finish its existing workflow, but cannot create new
+        // assignments after the operator has paused its registered project.
+        if let Some(journal) = self.journal.as_ref() {
+            let settings = journal
+                .hive_settings()
+                .await
+                .map_err(ToolError::Execution)?;
+            if project_id.is_some_and(|id| settings.is_project_paused(id))
+                || project_root.is_some_and(|root| {
+                    settings
+                        .project_by_path(&root.to_string_lossy())
+                        .is_some_and(|project| settings.is_project_paused(&project.project_id))
+                })
+                || settings
+                    .project_by_path(&context.workspace_root.to_string_lossy())
+                    .is_some_and(|project| settings.is_project_paused(&project.project_id))
+            {
+                return Err(ToolError::Execution("hive_project_paused".into()));
+            }
+        }
         validate_hive_workspace(&context.workspace_root).await?;
         let parsed = evohime_tool_runtime::agent::parse_hive_delegate_input(&input)?;
         let role = validate_role_slug(&parsed.role)?;
