@@ -71,7 +71,7 @@ export function StudioApp(): React.JSX.Element {
         agentCount,
         remodelSeed
       }),
-    [scenario, step, betweenEvents, stage, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
+    [scenario, step, betweenEvents, stage, paused, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
   )
 
   const primaryCity = world.cities[0]

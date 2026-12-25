@@ -632,6 +632,22 @@ describe('Hive Studio app (2D)', () => {
     expect(screen.getByText('Повторяет попытку')).toBeTruthy()
   })
 
+  it('пауза пульта останавливает сцену, а снятие паузы возобновляет агентов', async () => {
+    const user = userEvent.setup()
+    render(<StudioApp />)
+    await user.click(screen.getByRole('button', { name: 'Открыть пульт' }))
+    const toggle = screen.getByRole('checkbox', { name: 'Пауза Улья (пульсы остановлены)' })
+    const scene = screen.getByTestId('hive-city-scene')
+    expect(scene.getAttribute('data-paused')).toBe('false')
+    expect(scene.getAttribute('data-visible-active-agents')).toBe('5')
+    await user.click(toggle)
+    expect(scene.getAttribute('data-paused')).toBe('true')
+    expect(scene.getAttribute('data-visible-active-agents')).toBe('0')
+    await user.click(toggle)
+    expect(scene.getAttribute('data-paused')).toBe('false')
+    expect(scene.getAttribute('data-visible-active-agents')).toBe('5')
+  })
+
   it('между событиями агенты остаются активными без повторных поручений', async () => {
     const user = userEvent.setup()
     render(<StudioApp />)

@@ -2,13 +2,24 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-hive-studio-pause-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": { "ru": "Пауза симуляции Улья", "en": "Hive simulation pause" },
+      "summary": {
+        "ru": "UI 522: исправлена зависимость снимка мира от паузы на стенде. Проверены 16 → 0 → 16 агентов и карточки объектов при масштабе 92%, новый CI ожидается.",
+        "en": "UI 522 source: fixed the studio world dependency on pause. Verified 16 → 0 → 16 agents and object details at 92% zoom; new CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "windows-hive-smooth-orbits-2026-12-25",
       "kind": "decision",
       "status": "partial",
       "title": { "ru": "Плавное движение звёздной системы", "en": "Smooth star system motion" },
       "summary": {
-        "ru": "UI 521: замедлены корабли, сохранены безопасные обходы, визуальное положение и поворот сглажены; сектора на нескольких сонаправленных орбитах. Подписи фиксированы. В Hive Studio проверены 16 агентов, записи общего вида и приближения проанализированы; CI ожидается.",
-        "en": "UI 521 source: slower ships, stable safe detours, smoothed visual position and heading, multiple same-direction sector orbits. Fixed labels. Hive Studio checked with 16 agents; overview and close-up recordings reviewed; CI pending."
+        "ru": "UI 521: замедлены корабли, сохранены безопасные обходы, визуальное положение и поворот сглажены; сектора на нескольких сонаправленных орбитах. Подписи фиксированы. В Hive Studio проверены 16 агентов, записи общего вида и приближения проанализированы; CI и комплект 1247 подтверждены.",
+        "en": "UI 521 source: slower ships, stable safe detours, smoothed visual position and heading, multiple same-direction sector orbits. Fixed labels. Hive Studio checked with 16 agents; overview and close-up recordings reviewed; CI and compatibility 1247 verified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },
