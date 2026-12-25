@@ -10,8 +10,8 @@
         "en": "Stable and simplified Eva settings"
       },
       "summary": {
-        "ru": "UI 528: стабильное окно Улья, исправленные переключатели и формы, шесть основных и пять сворачиваемых технических разделов. Стенд Улья проверен на трёх размерах; CI общих настроек ожидается.",
-        "en": "UI 528: stable Hive window, corrected switches and forms, six basic and five collapsible technical sections. Hive studio verified at three sizes; general settings CI pending."
+        "ru": "UI 528: стабильное окно Улья, исправленные переключатели и формы, шесть основных и пять сворачиваемых технических разделов. CI 51843924103 зелёный, 22 снимка стендов, совместимость 1255 опубликована. Проверка установленного приложения ожидается.",
+        "en": "UI 528: stable Hive window, corrected switches and forms, six basic and five collapsible technical sections. CI 51843924103 passed, 22 studio screenshots, compatibility 1255 published. Installed-app recheck pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

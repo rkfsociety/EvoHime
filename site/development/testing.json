@@ -15,8 +15,8 @@
       "outcome": "partial",
       "metrics": {},
       "note": {
-        "ru": "Все три вкладки синтетического стенда, 1440×900, 900×720, 640×720: координаты окна и навигации стабильны, горизонтального переполнения нет, нижние поля доступны прокруткой. Ожидается CI и установленный релиз.",
-        "en": "All three synthetic studio tabs at 1440×900, 900×720 and 640×720: window and navigation positions remain stable, no horizontal overflow, lower controls reachable by scrolling. CI and installed release pending."
+        "ru": "Все три вкладки синтетического стенда, 1440×900, 900×720, 640×720: координаты окна и навигации стабильны, горизонтального переполнения нет, нижние поля доступны прокруткой. CI 51843924103: 1345 тестов прошли, 10 пропущено, 22 снимка, совместимость 1255 опубликована. Повтор в установленной Еве ожидается.",
+        "en": "All three synthetic studio tabs at 1440×900, 900×720 and 640×720: window and navigation positions remain stable, no horizontal overflow, lower controls reachable by scrolling. CI 51843924103: 1,345 tests passed, 10 skipped, 22 screenshots, compatibility 1255 published. Installed-app recheck pending."
       }
     },
     {
