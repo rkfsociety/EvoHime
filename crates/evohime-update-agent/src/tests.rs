@@ -541,6 +541,42 @@ fn successful_update_cleans_staging_unless_bootstrap_needs_it() {
 }
 
 #[test]
+fn updater_relaunch_marker_matches_windows_line_contract() {
+    let root = std::env::temp_dir().join(format!(
+        "evohime-bootstrap-marker-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock is after Unix epoch")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).expect("create bootstrap state directory");
+    let marker = root.join("updater-relaunch.pending");
+    super::write_updater_relaunch_marker(&marker, "0.0.0173", 15900).expect("write marker");
+    assert_eq!(
+        fs::read(&marker).expect("read marker"),
+        b"0.0.0173\r\npid:15900\r\n"
+    );
+
+    #[cfg(windows)]
+    {
+        let find_pid = |pid: u32| {
+            std::process::Command::new("findstr.exe")
+                .arg("/X")
+                .arg(format!("/C:pid:{pid}"))
+                .arg(&marker)
+                .output()
+                .expect("run actual Windows findstr")
+                .status
+                .code()
+        };
+        assert_eq!(find_pid(15900), Some(0), "owning PID must match");
+        assert_eq!(find_pid(1590), Some(1), "PID prefix must not match");
+        assert_eq!(find_pid(15901), Some(1), "stale PID must not match");
+    }
+    fs::remove_dir_all(root).expect("remove temporary bootstrap directory");
+}
+
+#[test]
 fn bootstrap_failure_cleanup_removes_script_and_marker() {
     let root = std::env::temp_dir().join(format!(
         "evohime-bootstrap-cleanup-{}",
@@ -806,9 +842,12 @@ fn oldest_base_updates_only_the_updater_first() {
             download_url: "https://github.com/example/updater".into(),
         },
     ];
+    assert_eq!(super::apply_completion_phase(&updates[..1]), "committed");
+    assert_eq!(super::apply_completion_phase(&updates), "downloaded");
     let selected = updater_first_if_required(updates, "0.0.0", "1.0.0", true).unwrap();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].module, "updater");
+    assert_eq!(super::apply_completion_phase(&selected), "downloaded");
 }
 
 #[test]

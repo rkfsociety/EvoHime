@@ -10,7 +10,7 @@ marker. После запуска updater получает fixed `compatibility`
 https://github.com/rkfsociety/EvoHime/releases/latest
 
 [Скачать установщик](https://github.com/rkfsociety/EvoHime/releases/latest/download/EvoHime-Setup.exe).
-Старый тег `installer` сохранён только для совместимости ссылок и клиентов.
+Старый тег `installer` больше не публикуется; используйте ссылку `releases/latest`.
 
 Установщик используется и для первой установки, и для восстановления уже
 установленного клиента. Второго offline/full installer нет: для работы нужен
@@ -30,7 +30,7 @@ https://github.com/rkfsociety/EvoHime/releases/latest
 Изменение версии `release-versions/installer.txt` запускает быстрый
 `installer.yml`. Workflow собирает только web installer из
 опубликованного updater module, проверяет marker/content gates и заменяет
-версионный release `installer-v<version>`; после проверки публикуется `Latest` и обновляется совместимая копия `installer`. Module releases и compatibility manifest
+версионный release `installer-v<version>`; после проверки он становится `Latest`, старые установщики удаляются. Module releases и compatibility manifest
 публикуются отдельными workflow; полный native package acceptance не является
 вторым установщиком.
 

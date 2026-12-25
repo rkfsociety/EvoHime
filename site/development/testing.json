@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-updater-relaunch-172-live-2026-12-25",
+      "date": "2026-12-25",
+      "platform": "Windows",
+      "version": "0.0.0171 → 0.0.0172 / installer 78",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/update-window-design.md",
+      "note": {
+        "ru": "Скачанный ZIP подтверждён SHA-256. После передачи управления замена не произошла, старый worker остался. Официальный repair 78 завершился кодом 0 и сохранил базы, но повтор 0 → 172 привёл к той же остановке. Read-only Windows findstr /X вернул 1 на LF marker собственного PID. Исправление 173/79 ожидает CI и живой повтор.",
+        "en": "Downloaded ZIP SHA-256 verified. Handoff did not replace the worker. Official installer 78 repair exited 0 and preserved databases, but 0 → 172 reproduced the same stop. Read-only Windows findstr /X returned 1 for the owning PID in the LF marker. 173/79 fix awaits CI and device replay."
+      }
+    },
+    {
       "date": "2026-12-25",
       "platform": "Windows",
       "model": null,
@@ -2043,6 +2061,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "windows-updater-relaunch-crlf",
+      "area": "updater",
+      "status": "partial",
+      "title": {
+        "ru": "Updater закрывается без самозамены",
+        "en": "Updater exits before self-replacement"
+      },
+      "note": {
+        "ru": "Подтверждена несовместимость LF marker с точным Windows findstr. Источник исправлен, добавлена Windows-регрессия; CI и установленный клиент ещё не подтверждены.",
+        "en": "LF marker incompatibility with exact Windows findstr confirmed. Source fix and Windows regression added; CI and installed client acceptance pending."
+      },
+      "source": "docs/update-window-design.md",
+      "history": [
+        {
+          "date": "2026-12-25",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-25",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "hive-limit-telemetry",
       "area": "hive",

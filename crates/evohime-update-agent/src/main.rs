@@ -244,7 +244,9 @@ fn control_update(args: &[String]) -> ExitCode {
     );
     match result {
         Ok(()) => {
-            write_recovery_phase(&data_dir, "committed", None);
+            // A detached updater replacement has only been scheduled. The
+            // next worker verifies the installed set; do not claim a commit yet.
+            write_recovery_phase(&data_dir, apply_completion_phase(&updates), None);
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -252,6 +254,14 @@ fn control_update(args: &[String]) -> ExitCode {
             write_status(&data_dir, "failed", &error, &updates);
             fail(error)
         }
+    }
+}
+
+fn apply_completion_phase(updates: &[UpdateCandidate]) -> &'static str {
+    if updates.iter().any(|update| update.module == "updater") {
+        "downloaded"
+    } else {
+        "committed"
     }
 }
 
@@ -2140,6 +2150,11 @@ fn apply_updates_inner(
         component_updates.push(update);
         merge_installed_manifest_to(install_dir, &component_updates, &manifest_next)?;
         apply_listener_runtime_if_needed(client.as_ref(), runtime_update, data_dir, progress)?;
+        write_status_requiring_exit(
+            data_dir,
+            "Загрузка завершена. Перезапускаю updater для применения…",
+            updates,
+        );
         schedule_updater_replacement(
             install_dir,
             data_dir,
@@ -2148,7 +2163,6 @@ fn apply_updates_inner(
             update,
             wait_pid,
         )?;
-        write_status(data_dir, "ready", "Обновления модулей применены.", &[]);
         return Ok(());
     }
     merge_installed_manifest_to(
@@ -2473,10 +2487,9 @@ fn schedule_updater_replacement(
         cleanup_bootstrap_files(&script, &marker, &source_guard);
         return Err(error.to_string());
     }
-    if let Err(error) = fs::write(
-        &marker,
-        format!("{}\npid:{}\n", update.available, std::process::id()),
-    ) {
+    if let Err(error) =
+        write_updater_relaunch_marker(&marker, &update.available, std::process::id())
+    {
         cleanup_bootstrap_files(&script, &marker, &source_guard);
         return Err(error.to_string());
     }
@@ -2500,6 +2513,12 @@ fn schedule_updater_replacement(
         return Err(error.to_string());
     }
     Ok(())
+}
+
+fn write_updater_relaunch_marker(path: &Path, version: &str, pid: u32) -> std::io::Result<()> {
+    // The Windows bootstrap uses findstr /X for the exact owning PID. LF-only
+    // input fails that check on Windows, even when the PID is correct.
+    fs::write(path, format!("{version}\r\npid:{pid}\r\n"))
 }
 
 fn cleanup_bootstrap_files(script: &Path, marker: &Path, source_guard: &Path) {
