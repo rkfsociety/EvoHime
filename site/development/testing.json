@@ -7,6 +7,33 @@
       "version": null,
       "model": "qwen/qwen4-35b",
       "provider": "rout.my",
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
+      "id": "android-project-first-change-live-2026-12-26",
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 111.692,
+        "inputTokens": 428859,
+        "outputTokens": 27084,
+        "totalTokens": 455943,
+        "cachedTokens": 221312,
+        "modelRequests": 16,
+        "toolCalls": 24,
+        "readCacheHits": 6
+      },
+      "note": {
+        "ru": "Первое проектное изменение: четыре файла, точный commit/push и повышение версии проверены; компиляция CI упала на двух перегрузках Compose. Метрики сопоставлены по времени системного журнала. Установленная версия для задания неизвестна; результат публикации APK не подтверждён.",
+        "en": "Initial project change: four files, exact commit/push and version increment verified; CI compilation failed on two Compose overloads. Metrics matched by timestamp in diagnostics. Installed app version for this turn unknown; APK release not confirmed."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Android",
+      "version": "0.0.214",
+      "model": "qwen/qwen4-35b",
+      "provider": "rout.my",
       "component": "hive",
       "phase": "after",
       "series": null,
@@ -14,11 +41,18 @@
       "id": "android-hive-first-cycle-2026-12-26",
       "outcome": "failed",
       "metrics": {
-        "durationSeconds": 11
+        "durationSeconds": 11.756,
+        "inputTokens": 21921,
+        "outputTokens": 1051,
+        "totalTokens": 22972,
+        "cachedTokens": 3648,
+        "modelRequests": 7,
+        "toolCalls": 6,
+        "readCacheHits": 0
       },
       "note": {
-        "ru": "Расписание включено, первый цикл завершён за 11 секунд с publication_not_performed; явных наблюдений лимита нет, следующий старт указан через 15 минут. История доступна как краткий итог, полный трейс не предоставлен. Причина ещё не доказана.",
-        "en": "Schedule enabled; first cycle ended after 11 seconds with publication_not_performed. No unambiguous limit observation, next start shown in 15 minutes. Only summary UI available; no full trace or proven root cause."
+        "ru": "Улей Android 214: 7 запросов, 6 инструментов; один github_invalid_path и два события tool_not_allowed, затем общий tool_budget_exhausted и publication_not_performed. 6 — число выполненных вызовов, не установленный лимит. Конкретный BudgetStop не сохранён, явного ограничения провайдера нет. Публикация не подтверждена.",
+        "en": "Android 214 Hive: 7 requests, 6 tool calls; one github_invalid_path and two tool_not_allowed events, then generic tool_budget_exhausted and publication_not_performed. Six is an executed call count, not the configured limit. Exact BudgetStop was not retained, no explicit provider limit. Publication not confirmed."
       }
     },
     {
@@ -33,10 +67,19 @@
       "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
       "id": "android-ci-trigger-repair-live-2026-12-26",
       "outcome": "success",
-      "metrics": {},
+      "metrics": {
+        "durationSeconds": 93.415,
+        "inputTokens": 209737,
+        "outputTokens": 21099,
+        "totalTokens": 230836,
+        "cachedTokens": 91200,
+        "modelRequests": 10,
+        "toolCalls": 24,
+        "readCacheHits": 0
+      },
       "note": {
-        "ru": "Ева самостоятельно улучшила три файла настройки CI и добавила тесты. Commit/push и зелёный запуск подтверждены независимо; публикация корректно пропущена при неизменной версии. Трейса, версии приложения и метрик нет.",
-        "en": "Eva independently improved three CI configuration files and added tests. Commit/push and successful workflow verified independently; publication correctly skipped for unchanged version. No trace, installed version or usage metrics."
+        "ru": "Ева самостоятельно улучшила три файла настройки CI и добавила тесты. Commit/push и зелёный запуск подтверждены независимо; публикация корректно пропущена при неизменной версии. Метрики задания сопоставлены по времени с обезличенным журналом; установленная версия в момент задания неизвестна.",
+        "en": "Eva independently improved three CI configuration files and added tests. Commit/push and successful workflow verified independently; publication correctly skipped for unchanged version. Turn metrics matched by time in redacted diagnostics; installed version during turn unknown."
       }
     },
     {
@@ -51,10 +94,19 @@
       "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
       "id": "android-project-ci-repair-live-2026-12-26",
       "outcome": "partial",
-      "metrics": {},
+      "metrics": {
+        "durationSeconds": 123.397,
+        "inputTokens": 262054,
+        "outputTokens": 9273,
+        "totalTokens": 271327,
+        "cachedTokens": 154368,
+        "modelRequests": 17,
+        "toolCalls": 20,
+        "readCacheHits": 0
+      },
       "note": {
-        "ru": "Публичный тестовый проект: 4 файла, commit/push и состав изменений подтверждены независимо. CI упал на двух типах Compose; карточка показала failure. Кнопка разбора создала задачу с точным SHA, Ева запушила исправление без повторного повышения версии. Второй CI запущен вручную, прошёл; подписанный релиз подтверждён. Живая приёмка игры и самостоятельный запуск CI не подтверждены. Трейса, установленной версии и токенов нет.",
-        "en": "Public test project: four files, commit/push and changed contents independently verified. CI failed on two Compose overloads; the card showed failure. The repair action sent an exact-SHA task, Eva pushed a fix without incrementing the unpublished version. Second CI manually triggered and passed; signed release verified. Live game acceptance and autonomous CI dispatch not verified. No trace, installed version or token counts."
+        "ru": "Проверка кнопки разбора CI: по точному SHA Ева исправила две перегрузки Compose без повторного повышения версии. Второй CI и подписанный релиз подтверждены после ручного запуска. Метрики одного задания сопоставлены по времени с обезличенным системным журналом; версия приложения для этого задания неизвестна. Живая приёмка и самостоятельный запуск CI не подтверждены.",
+        "en": "CI repair button test: Eva fixed two Compose overloads for the exact SHA without incrementing the unpublished version. Signed release verified after a manual workflow dispatch. One-turn metrics matched by time in the redacted system log; installed version for this turn unknown. Live game acceptance and autonomous dispatch not verified."
       }
     },
     {
@@ -239,7 +291,9 @@
       "source": "docs/architecture/hive.md",
       "id": "windows-hive-orbital-stations-523-2026-12-25",
       "outcome": "partial",
-      "metrics": { "activeAgents": 16 },
+      "metrics": {
+        "activeAgents": 16
+      },
       "note": {
         "ru": "Синтетический Hive Studio: записано 70 кадров при 47% (4,74 с) и 80 при 92% (5,41 с), проверены контактные листы движения станций и подписей; дополнительно осмотр на 143% до последней корректировки силуэта. Частота захвата не FPS. CI 51822733569 и комплект 1249 подтверждены.",
         "en": "Synthetic Hive Studio: captured 70 frames at 47% (4.74 s) and 80 at 92% (5.41 s); reviewed contact sheets of station and label motion; also inspected 143% before final silhouette adjustment. Capture cadence is not FPS. CI 51822733569 and compatibility 1249 verified."
@@ -257,7 +311,9 @@
       "source": "docs/architecture/hive.md",
       "id": "windows-hive-studio-pause-522-2026-12-25",
       "outcome": "partial",
-      "metrics": { "activeAgents": 16 },
+      "metrics": {
+        "activeAgents": 16
+      },
       "note": {
         "ru": "Синтетический Hive Studio, масштаб 92%: при паузе data-paused=true и 0 активных агентов, после снятия false и 16; карточка района docs по клику на карту, карточка Координатора по выбору агента открылись. CI 51818842229 и комплект 1248 подтверждены.",
         "en": "Synthetic Hive Studio at 92% zoom: pause produced data-paused=true and 0 active agents; resumed false and 16. Clicking the docs planet and selecting the Coordinator agent opened the correct details. CI 51818842229 and compatibility 1248 verified."
@@ -275,7 +331,9 @@
       "source": "docs/architecture/hive.md",
       "id": "windows-hive-studio-smooth-521-2026-12-25",
       "outcome": "partial",
-      "metrics": { "activeAgents": 16 },
+      "metrics": {
+        "activeAgents": 16
+      },
       "note": {
         "ru": "Локальный Hive Studio: записаны 80 кадров общего вида (~5,2 с) и 100 кадров при масштабе 92% (~6,9 с). По контактным листам проверены положение подписей и движение орбит. Это частота захвата, не измерение FPS. Первый CI 51814461222 выявил устаревшие координаты в тесте клика по агенту; тест приведён к новой геометрии, повторный CI 51815275930 успешен, релиз UI 521 и комплект 1247 подтверждены. Приёмка установленной версии ожидается.",
         "en": "Local Hive Studio: captured 80 overview frames (~5.2 s) and 100 close-up frames at 92% zoom (~6.9 s). Reviewed label positions and orbit motion with contact sheets. Capture cadence is not rendering FPS. Initial CI 51814461222 found outdated coordinates in the agent-click test; updated the fixture to the new geometry; repeat CI 51815275930 passed; UI 521 release and compatibility 1247 verified. Installed-version acceptance pending."
@@ -293,7 +351,9 @@
       "source": "docs/architecture/hive.md",
       "id": "windows-hive-studio-cosmic-520-2026-12-25",
       "outcome": "partial",
-      "metrics": { "activeAgents": 16 },
+      "metrics": {
+        "activeAgents": 16
+      },
       "note": {
         "ru": "Визуальная проверка локального Hive Studio на 5 и 16 симулированных агентах, отдельно сценарий 240 модулей: движение орбит, спутники и прямые/обходные пути. Модель не вызывалась; FPS и математическое отсутствие всех пересечений не измерялись, CI и релиз UI 520 подтверждены.",
         "en": "Local Hive Studio visual check with 5 and 16 simulated agents, plus the 240-module scenario: moving orbits, satellites and direct/detour flight paths. No model invocation; FPS and mathematical absence of all path crossings were not measured; CI and UI 520 release verified."

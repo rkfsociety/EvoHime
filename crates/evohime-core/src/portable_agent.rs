@@ -1810,6 +1810,21 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
+    #[test]
+    fn six_executed_calls_are_not_the_background_profile_limit() {
+        let budget = TaskBudget::from_profile(0);
+        assert_eq!(budget.rounds, 15);
+        assert_eq!(budget.calls, 50);
+        let state = TaskState {
+            attempts: 6,
+            calls: 6,
+            ..Default::default()
+        };
+        assert!(state.stop(budget, 6).is_none());
+        assert!(state.stalled(6));
+        assert_eq!(BudgetStop::Stalled.code(), "stalled");
+    }
+
     fn call(id: &str, name: &str, arguments: &str) -> NativeToolCall {
         NativeToolCall {
             id: id.into(),

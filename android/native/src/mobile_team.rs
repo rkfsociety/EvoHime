@@ -337,6 +337,19 @@ mod tests {
     }
 }
 
+// Keep the mutation/verification tools in the small preferred loadout. This
+// is a presentation hint for already-authorized specs, not a permission grant.
+const HIVE_PUBLICATION_LOADOUT: [&str; 8] = [
+    "github_account_read",
+    "github_find_files",
+    "github_read_file_range",
+    "github_search_file",
+    "github_propose_patch",
+    "github_staged",
+    "github_finalize_changes",
+    "github_propose_commit",
+];
+
 /// Coordinator for a scheduled leader. Children use the same read-only tool boundary.
 pub(super) struct LeaderHost<'a> {
     pub(super) reads: super::mobile_tools::ReadOnlyHost<'a>,
@@ -348,9 +361,17 @@ pub(super) struct LeaderHost<'a> {
     pub(super) publish: bool,
     pub(super) proposal: Option<Value>,
     pub(super) write_failed: bool,
+    pub(super) activity: &'a std::sync::Mutex<evohime_core::portable_background::RunActivity>,
 }
 impl PortableToolHost for LeaderHost<'_> {
     fn expects_changes(&self)->bool{self.publish}
+    fn preferred_tool_ids(&self)->&'static [&'static str]{
+        if self.publish && self.account.is_some() {
+            &HIVE_PUBLICATION_LOADOUT
+        }else{
+            self.reads.preferred_tool_ids()
+        }
+    }
     fn repeatable_read(&self, name: &str) -> bool {
         self.reads.repeatable_read(name)
     }
@@ -409,7 +430,28 @@ impl PortableToolHost for LeaderHost<'_> {
         }
     }
     fn diagnostic(&self, event: &'static str, number: u64) {
+        if let Ok(mut history) = self.activity.lock() {
+            history.diagnostic(event, number);
+        }
         self.reads.diagnostic(event, number);
         super::mobile_tools::diagnostic(self.root, &format!("agent_{event}"), number);
+    }
+}
+
+#[cfg(test)]
+mod scheduled_loadout_tests {
+    use super::*;
+
+    #[test]
+    fn leader_preferred_tools_fit_the_portable_loadout() {
+        assert_eq!(HIVE_PUBLICATION_LOADOUT.len(), 8);
+        for name in [
+            "github_read_file_range",
+            "github_propose_patch",
+            "github_staged",
+            "github_finalize_changes",
+        ] {
+            assert!(HIVE_PUBLICATION_LOADOUT.contains(&name));
+        }
     }
 }

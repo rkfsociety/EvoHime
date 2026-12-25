@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "android-hive-unified-run-history-215-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Единая история задач и запусков Улья",
+        "en": "Unified Hive task and run history"
+      },
+      "summary": {
+        "ru": "Кандидат Core 935 / Android 215: единая карточка расписания, точная история запуска с подтверждёнными этапами, метриками и причиной остановки. Незавершённая публикация не считается успехом. CI и живая приёмка ожидаются.",
+        "en": "Core 935 / Android 215 candidate: unified schedule card and exact run history with recorded steps, metrics and stop reason. Incomplete publication does not count as success. CI and installed-app acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "windows-manual-project-delegation-934-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Transfer a personal chat task into a project"
       },
       "summary": {
-        "ru": "Кандидат Windows Core 934 / Shell 240 / UI 531: регистрация через существующее сохранение проекта, выбор целевой папки и два подтверждения отдельной задачи только на чтение. CI и живой запуск ожидаются; автоматическое делегирование и внешний API не заявлены.",
-        "en": "Windows Core 934 / Shell 240 / UI 531 candidate: existing project Save registers workspace, choose the exact target and separately approve a read-only task. CI and live launch pending; automatic delegation and external API are not claimed."
+        "ru": "Windows Core 934 / Shell 240 / UI 531 опубликованы в комплекте 1264: регистрация через сохранение проекта, выбор цели, два подтверждения отдельной задачи только на чтение. CI зелёный, живой запуск ожидается; автоматическое делегирование и внешний API не заявлены.",
+        "en": "Windows Core 934 / Shell 240 / UI 531 published in compatibility 1264: project Save registration, exact target selection and explicit read-only task consent. CI passed, live launch pending; automatic delegation and external API are not claimed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },
@@ -187,7 +201,10 @@
       "id": "windows-hive-orbital-stations-2026-12-25",
       "kind": "decision",
       "status": "partial",
-      "title": { "ru": "Орбитальные станции агентов", "en": "Agent orbital stations" },
+      "title": {
+        "ru": "Орбитальные станции агентов",
+        "en": "Agent orbital stations"
+      },
       "summary": {
         "ru": "UI 523: станции с металлическими корпусами и солнечными панелями, отличающимися по ролям. Кеш материалов ограничен, индикаторы состояния и имена стабильны. Проверена анимация 16 агентов в общем и крупном масштабе; CI и комплект 1249 подтверждены.",
         "en": "UI 523 source: metallic orbital stations with role-specific solar panels. Bounded material cache, stable status indicators and names. Reviewed 16-agent animation at overview and close zoom; CI and compatibility 1249 verified."
@@ -198,7 +215,10 @@
       "id": "windows-hive-studio-pause-2026-12-25",
       "kind": "decision",
       "status": "partial",
-      "title": { "ru": "Пауза симуляции Улья", "en": "Hive simulation pause" },
+      "title": {
+        "ru": "Пауза симуляции Улья",
+        "en": "Hive simulation pause"
+      },
       "summary": {
         "ru": "UI 522: исправлена зависимость снимка мира от паузы на стенде. Проверены 16 → 0 → 16 агентов и карточки объектов при масштабе 92%, CI и комплект 1248 подтверждены.",
         "en": "UI 522 source: fixed the studio world dependency on pause. Verified 16 → 0 → 16 agents and object details at 92% zoom; CI and compatibility 1248 verified."
@@ -209,7 +229,10 @@
       "id": "windows-hive-smooth-orbits-2026-12-25",
       "kind": "decision",
       "status": "partial",
-      "title": { "ru": "Плавное движение звёздной системы", "en": "Smooth star system motion" },
+      "title": {
+        "ru": "Плавное движение звёздной системы",
+        "en": "Smooth star system motion"
+      },
       "summary": {
         "ru": "UI 521: замедлены корабли, сохранены безопасные обходы, визуальное положение и поворот сглажены; сектора на нескольких сонаправленных орбитах. Подписи фиксированы. В Hive Studio проверены 16 агентов, записи общего вида и приближения проанализированы; CI и комплект 1247 подтверждены.",
         "en": "UI 521 source: slower ships, stable safe detours, smoothed visual position and heading, multiple same-direction sector orbits. Fixed labels. Hive Studio checked with 16 agents; overview and close-up recordings reviewed; CI and compatibility 1247 verified."
@@ -220,7 +243,10 @@
       "id": "windows-hive-cosmic-orbits-2026-12-25",
       "kind": "decision",
       "status": "partial",
-      "title": { "ru": "Звёздная система Улья на ПК", "en": "Windows Hive star system" },
+      "title": {
+        "ru": "Звёздная система Улья на ПК",
+        "en": "Windows Hive star system"
+      },
       "summary": {
         "ru": "UI 520: материалы планет и звезды, орбиты агентов и модулей, маршруты к конкретным файлам, касательные обходы и компактные подписи. На Hive Studio визуально проверены 5 и 16 агентов; CI и релиз 520 с комплектом 1246 подтверждены, установленная версия ожидается. Android не усложняется.",
         "en": "UI 520 source: planet and star materials, agent and module orbits, actual file destinations, tangent detours and compact labels. Hive Studio visually checked with 5 and 16 agents; CI and release 520 with compatibility 1246 verified; installed-version acceptance pending. Android remains lightweight."

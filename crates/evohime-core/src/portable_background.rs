@@ -542,13 +542,177 @@ fn pause_uncertain_schedule(
     Ok(())
 }
 
+/// The user authorized publication, but the activity ended without a finalized plan.
+#[derive(Clone, Copy)]
+pub enum IncompletePublication {
+    NotPerformed,
+    ToolFailed,
+    PlanIncomplete,
+}
+
+impl IncompletePublication {
+    fn code(self) -> &'static str {
+        match self {
+            Self::NotPerformed => "publication_not_performed",
+            Self::ToolFailed => "publication_tool_failed",
+            Self::PlanIncomplete => "unpublished_incomplete_plan",
+        }
+    }
+}
+
+/// Bounded, non-secret observations from the portable agent. Never accepts
+/// reasoning, model text, tool arguments, tool results or provider credentials.
+#[derive(Default, Serialize)]
+pub struct RunActivity {
+    events: Vec<Value>,
+    omitted: usize,
+    stop_reason: Option<String>,
+    metrics: std::collections::BTreeMap<&'static str, u64>,
+}
+
+impl RunActivity {
+    /// Record a known progress kind; the platform supplies only advertised tool names.
+    pub fn record(&mut self, kind: &str, detail: &str, advertised: &[String]) {
+        // usage_start is the actual request boundary (including final tool-free
+        // summaries). Do not count the preceding presentation-only model phase.
+        let kind = match kind {
+            "usage_start" => "model",
+            "model" => return,
+            _ => kind,
+        };
+        if !matches!(
+            kind,
+            "model"
+                | "tool_start"
+                | "tool_ok"
+                | "tool_error"
+                | "tool_limited"
+                | "tool_restored"
+                | "tool_skipped"
+                | "budget"
+                | "budget_expanded"
+                | "partial"
+        ) {
+            return;
+        }
+        if kind == "budget" && matches!(detail, "stalled" | "rounds" | "calls" | "output") {
+            self.stop_reason = Some(detail.to_owned());
+        }
+        let mut event = json!({"at_ms":now(),"kind":kind});
+        if kind.starts_with("tool_") && advertised.iter().any(|name| name == detail) {
+            event["tool"] = json!(detail);
+        }
+        if matches!(kind, "budget" | "partial")
+            && matches!(
+                detail,
+                "change_not_staged"
+                    | "unresolved_tool_error"
+                    | "stalled"
+                    | "rounds"
+                    | "calls"
+                    | "output"
+            )
+        {
+            event["reason"] = json!(detail);
+        }
+        self.push(event);
+    }
+
+    /// Retain static Core diagnostic codes and numeric metrics only.
+    pub fn diagnostic(&mut self, code: &'static str, number: u64) {
+        if matches!(
+            code,
+            "task_metric_model_requests"
+                | "task_metric_tool_calls"
+                | "task_metric_read_cache_hits"
+                | "task_metric_input_tokens"
+                | "task_metric_output_tokens"
+                | "task_metric_cached_tokens"
+                | "task_metric_usage_reports"
+                | "task_metric_cache_reports"
+                | "task_metric_elapsed_ms"
+        ) {
+            self.metrics.insert(code, number);
+        } else if matches!(
+            code,
+            "github_invalid_path"
+                | "github_invalid_query"
+                | "github_invalid_range"
+                | "github_invalid_plan"
+                | "github_base_required"
+                | "github_head_changed"
+                | "github_stage_changed"
+                | "github_no_staged_plan"
+                | "github_patch_not_found"
+                | "tool_not_allowed"
+                | "task_strategy_changed"
+                | "task_action_strategy_changed"
+                | "task_premature_final"
+                | "task_implementation_reminder"
+                | "provider_unstructured_tool_markup"
+                | "unresolved_tool_error"
+        ) {
+            self.push(json!({"at_ms":now(),"kind":"diagnostic","reason":code}));
+        }
+    }
+
+    fn push(&mut self, event: Value) {
+        if self.events.len() >= 96 {
+            self.omitted = self.omitted.saturating_add(1);
+            return;
+        }
+        self.events.push(event);
+    }
+}
+
+/// Persist one bounded activity record, not one durable run event per tool.
+/// This keeps the publication-intent/receipt window bounded and unambiguous.
+pub async fn record_activity(
+    journal: &EventJournal,
+    run_id: &str,
+    activity: &RunActivity,
+) -> Result<(), String> {
+    let mut db = journal.database.lock().await;
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
+    if run.owner_scope != SCOPE || run.state != "running" {
+        return Err("Задача остановлена".into());
+    }
+    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    if events
+        .iter()
+        .any(|e| e.event_type == "android_hive.activity")
+    {
+        return Err("История уже сохранена".into());
+    }
+    let payload = serde_json::to_string(activity).map_err(failure)?;
+    if !runs::transition_run(
+        db.connection_mut(),
+        runs::RunTransition {
+            run_id,
+            from_state: "running",
+            to_state: "running",
+            generation: run.generation,
+            event_type: "android_hive.activity",
+            payload_json: &payload,
+            now_ms: now(),
+        },
+    )
+    .map_err(failure)?
+    {
+        return Err("Задача остановлена".into());
+    }
+    Ok(())
+}
+
 /// Records a bounded result or a stable failure without replaying a model request.
 pub async fn finish(
     journal: &EventJournal,
     run_id: &str,
     result: Result<&str, &str>,
 ) -> Result<(), String> {
-    finish_with_partial(journal, run_id, result, false).await
+    finish_with_partial(journal, run_id, result, false, None).await
 }
 
 /// Records an incomplete result without claiming that the scheduled task succeeded.
@@ -557,7 +721,18 @@ pub async fn finish_partial(
     run_id: &str,
     text: &str,
 ) -> Result<(), String> {
-    finish_with_partial(journal, run_id, Ok(text), true).await
+    finish_with_partial(journal, run_id, Ok(text), true, None).await
+}
+
+/// Retains the actual final report from an unpublished run without claiming
+/// that a requested mutation or publication succeeded.
+pub async fn finish_incomplete_publication(
+    journal: &EventJournal,
+    run_id: &str,
+    text: &str,
+    reason: IncompletePublication,
+) -> Result<(), String> {
+    finish_with_partial(journal, run_id, Ok(text), true, Some(reason)).await
 }
 
 async fn finish_with_partial(
@@ -565,6 +740,7 @@ async fn finish_with_partial(
     run_id: &str,
     result: Result<&str, &str>,
     partial: bool,
+    publication_issue: Option<IncompletePublication>,
 ) -> Result<(), String> {
     let mut db = journal.database.lock().await;
     let run = runs::get_run(db.connection(), run_id)
@@ -580,12 +756,26 @@ async fn finish_with_partial(
         // checked the remote outcome of the interrupted write.
         pause_uncertain_schedule(db.connection_mut(), &run.definition_id)?;
     }
-    // A remote mutation receipt proves publication, not that the requested
-    // change or CI was independently verified. Keep an unverified outcome partial.
+    // A publication grant is not evidence of publication. In particular,
+    // a final prose report after read-only investigation is never a completed
+    // publication cycle, even if the caller omits its incomplete marker.
+    let definition = runs::get_definition(db.connection(), &run.definition_id, run.revision, SCOPE)
+        .map_err(failure)?
+        .ok_or("Определение не найдено")?;
+    let definition: AgentDefinition =
+        serde_json::from_str(&definition.definition_json).map_err(failure)?;
+    let intent = events
+        .iter()
+        .any(|e| e.event_type == "android_hive.publish_intent");
+    let unpublished = definition.publish && !intent;
+    let issue = if unpublished {
+        Some(publication_issue.unwrap_or(IncompletePublication::NotPerformed))
+    } else {
+        None
+    };
     let partial = partial
-        || (events
-            .iter()
-            .any(|e| e.event_type == "android_hive.publish_intent")
+        || unpublished
+        || (intent
             && !confirmed_publication(&events).is_some_and(|receipt| {
                 receipt["readback_verified"] == true && receipt["ci_state"] == "success"
             }));
@@ -593,7 +783,7 @@ async fn finish_with_partial(
         Ok(text) if partial => (
             "blocked",
             contract::RunState::Blocked,
-            json!({"result":text.chars().take(8000).collect::<String>(), "error":"partial_result"}),
+            json!({"result":text.chars().take(8000).collect::<String>(), "error":issue.map_or("partial_result", IncompletePublication::code)}),
         ),
         Ok(text) => (
             "completed",
@@ -661,6 +851,104 @@ pub async fn recover(journal: &EventJournal) -> Result<(), String> {
     Ok(())
 }
 
+fn definition_view(definition: &AgentDefinition) -> Value {
+    // The local UI needs the immutable task context, not account/session grants.
+    json!({
+        "project":definition.project,"provider":definition.provider,"model":definition.model,
+        "task":definition.task,"repository":definition.repository,"branch":definition.branch,
+        "publish":definition.publish,"interval_ms":definition.interval_ms
+    })
+}
+
+fn project_run(
+    run: &runs::AutomationRunRecord,
+    events: &[runs::AutomationRunEventRecord],
+    definition: Option<&AgentDefinition>,
+) -> Value {
+    let intent = events
+        .iter()
+        .any(|e| e.event_type == "android_hive.publish_intent");
+    let mut payload = events
+        .iter()
+        .rev()
+        .find(|e| {
+            matches!(
+                e.event_type.as_str(),
+                "android_hive.result" | "android_hive.interrupted"
+            )
+        })
+        .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok());
+    if let Some(receipt) = confirmed_publication(events) {
+        let value = payload.get_or_insert_with(|| json!({}));
+        if run.state != "completed" {
+            if let Some(error) = value["error"].as_str().map(str::to_owned) {
+                value["execution_error"] = json!(error);
+            }
+            value["error"] = json!(if receipt["readback_verified"] != true {
+                "publication_confirmed_readback_pending"
+            } else if receipt["ci_state"] == "failed" {
+                "publication_confirmed_ci_failed"
+            } else if receipt["ci_state"] != "success" {
+                "publication_confirmed_ci_pending"
+            } else {
+                "publication_verified_cycle_incomplete"
+            });
+        }
+        value["publication"] = receipt;
+    } else if intent && run.state != "completed" {
+        let value = payload.get_or_insert_with(|| json!({}));
+        value["error"] = json!(if run.state == "running" {
+            "publication_in_progress"
+        } else {
+            "publication_uncertain_check_github"
+        });
+    }
+    let started_at_ms = events
+        .iter()
+        .find(|e| e.event_type == "android_hive.transition")
+        .map(|e| e.created_at_ms);
+    let last_event_at_ms = events.last().map(|e| e.created_at_ms);
+    json!({
+        "id":run.run_id,"schedule":run.definition_id,"state":run.state,"outcome":payload,
+        "definition":definition.map(definition_view),
+        "started_at_ms":started_at_ms,"last_event_at_ms":last_event_at_ms
+    })
+}
+
+/// Reads one exact, locally-owned scheduled occurrence, including an optional
+/// activity snapshot and redacted publication proof. Does not expose staged plans.
+pub async fn run_history(journal: &EventJournal, run_id: &str) -> Result<Value, String> {
+    let db = journal.database.lock().await;
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
+    if run.owner_scope != SCOPE || !id_valid(&run.definition_id) {
+        return Err("Задача недоступна".into());
+    }
+    let record = runs::get_definition(db.connection(), &run.definition_id, run.revision, SCOPE)
+        .map_err(failure)?
+        .ok_or("Определение не найдено")?;
+    let definition: AgentDefinition =
+        serde_json::from_str(&record.definition_json).map_err(failure)?;
+    if !definition.valid()
+        || hex::encode(Sha256::digest(record.definition_json.as_bytes())) != record.definition_hash
+    {
+        return Err("Определение повреждено".into());
+    }
+    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    let mut value = project_run(&run, &events, Some(&definition));
+    value["activity"] = events
+        .iter()
+        .find(|e| e.event_type == "android_hive.activity")
+        .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok())
+        .unwrap_or(Value::Null);
+    value["publication_intent"] = json!(events
+        .iter()
+        .any(|e| e.event_type == "android_hive.publish_intent"));
+    value["publication"] = confirmed_publication(&events).unwrap_or(Value::Null);
+    Ok(value)
+}
+
 /// Returns schedules and recent results for the Android management surface.
 pub async fn list(journal: &EventJournal) -> Result<Value, String> {
     let db = journal.database.lock().await;
@@ -695,7 +983,7 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
                 } else {
                     None
                 };
-                definitions.push(json!({"id":schedule.schedule_id,"enabled":schedule.enabled,"definition":definition,"next_cycle_at_ms":next_cycle_at_ms}));
+                definitions.push(json!({"id":schedule.schedule_id,"enabled":schedule.enabled,"definition":definition_view(&definition),"next_cycle_at_ms":next_cycle_at_ms}));
             }
         }
     }
@@ -703,54 +991,20 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
     for run in runs::list_runs(db.connection(), SCOPE, "", 40).map_err(failure)? {
         let events =
             runs::list_run_events(db.connection(), &run.run_id, -1, 256).map_err(failure)?;
-        let intent = events
-            .iter()
-            .any(|e| e.event_type == "android_hive.publish_intent");
-        let mut payload = if intent {
-            events.iter().rev().find(|e| {
-                matches!(
-                    e.event_type.as_str(),
-                    "android_hive.result" | "android_hive.interrupted"
-                )
-            })
-        } else {
-            events.last()
-        }
-        .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok());
-        if let Some(receipt) = confirmed_publication(&events) {
-            let value = payload.get_or_insert_with(|| json!({}));
-            if run.state != "completed" {
-                if let Some(error) = value["error"].as_str().map(str::to_owned) {
-                    value["execution_error"] = json!(error);
-                }
-                value["error"] = json!(if receipt["readback_verified"] != true {
-                    "publication_confirmed_readback_pending"
-                } else if receipt["ci_state"] == "failed" {
-                    "publication_confirmed_ci_failed"
-                } else if receipt["ci_state"] != "success" {
-                    "publication_confirmed_ci_pending"
-                } else {
-                    "publication_verified_cycle_incomplete"
+        let definition =
+            runs::get_definition(db.connection(), &run.definition_id, run.revision, SCOPE)
+                .map_err(failure)?
+                .and_then(|record| {
+                    if hex::encode(Sha256::digest(record.definition_json.as_bytes()))
+                        != record.definition_hash
+                    {
+                        return None;
+                    }
+                    serde_json::from_str::<AgentDefinition>(&record.definition_json)
+                        .ok()
+                        .filter(AgentDefinition::valid)
                 });
-            }
-            value["publication"] = receipt;
-        } else if intent && run.state != "completed" {
-            let value = payload.get_or_insert_with(|| json!({}));
-            value["error"] = json!(if run.state == "running" {
-                "publication_in_progress"
-            } else {
-                "publication_uncertain_check_github"
-            });
-        }
-        let started_at_ms = events
-            .iter()
-            .find(|e| e.event_type == "android_hive.transition")
-            .map(|e| e.created_at_ms);
-        let last_event_at_ms = events.last().map(|e| e.created_at_ms);
-        history.push(
-            json!({"id":run.run_id,"schedule":run.definition_id,"state":run.state,"outcome":payload,
-            "started_at_ms":started_at_ms,"last_event_at_ms":last_event_at_ms}),
-        );
+        history.push(project_run(&run, &events, definition.as_ref()));
     }
     Ok(json!({"schedules":definitions,"runs":history}))
 }
@@ -802,6 +1056,145 @@ mod tests {
         let view = list(&journal).await.unwrap();
         assert_eq!(view["runs"][0]["state"], "blocked");
         assert_eq!(view["runs"][0]["outcome"]["result"], "evidence");
+    }
+
+    #[tokio::test]
+    async fn a_prose_only_publication_cycle_retains_evidence_but_never_completes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let journal = EventJournal::open(&path).unwrap();
+        let mut def = definition();
+        def.github_session = uuid::Uuid::new_v4().to_string();
+        def.repository = "owner/repo".into();
+        def.branch = "main".into();
+        def.publish = true;
+        let id = create(&journal, def).await.unwrap();
+        let run = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &run).await.unwrap();
+        let mut activity = RunActivity::default();
+        let tools = vec!["github_find_files".to_owned()];
+        activity.record("usage_start", "private context estimate", &tools);
+        activity.record("tool_start", "github_find_files", &tools);
+        activity.record("tool_error", "github_find_files", &tools);
+        activity.diagnostic("github_invalid_path", 1);
+        activity.record("reasoning", "must never be persisted", &tools);
+        activity.record("tool_start", "unadvertised secret", &tools);
+        activity.record("budget", "stalled", &tools);
+        activity.diagnostic("task_metric_model_requests", 1);
+        record_activity(&journal, &run, &activity).await.unwrap();
+        assert!(record_activity(&journal, &run, &activity).await.is_err());
+        let report = "The next change cannot be justified from the observed evidence.";
+        // Even a caller incorrectly using the completed path must fail closed.
+        finish(&journal, &run, Ok(report)).await.unwrap();
+        enable(&journal, &id, false, false).await.unwrap();
+        delete(&journal, &id).await.unwrap();
+
+        let reopened = EventJournal::open(&path).unwrap();
+        let view = list(&reopened).await.unwrap();
+        assert_eq!(view["schedules"].as_array().unwrap().len(), 0);
+        assert_eq!(view["runs"][0]["definition"]["task"], "Review");
+        assert_eq!(view["runs"][0]["state"], "blocked");
+        let history = run_history(&reopened, &run).await.unwrap();
+        assert_eq!(history["outcome"]["error"], "publication_not_performed");
+        assert_eq!(history["outcome"]["result"], report);
+        assert_eq!(history["publication_intent"], false);
+        assert!(history["publication"].is_null());
+        assert_eq!(history["activity"]["stop_reason"], "stalled");
+        assert_eq!(
+            history["activity"]["metrics"]["task_metric_model_requests"],
+            1
+        );
+        assert_eq!(
+            history["activity"]["events"][1]["tool"],
+            "github_find_files"
+        );
+        assert_eq!(
+            history["activity"]["events"][3]["reason"],
+            "github_invalid_path"
+        );
+        let raw = history.to_string();
+        assert!(!raw.contains("private context estimate"));
+        assert!(!raw.contains("must never be persisted"));
+        assert!(!raw.contains("unadvertised secret"));
+        assert!(!raw.contains("github_session"));
+        assert!(run_history(&reopened, "unknown-run").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn incomplete_plan_retains_report_and_explicit_failure_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        let mut def = definition();
+        def.github_session = uuid::Uuid::new_v4().to_string();
+        def.repository = "owner/repo".into();
+        def.branch = "main".into();
+        def.publish = true;
+        create(&journal, def).await.unwrap();
+        let schedule_view = list(&journal).await.unwrap();
+        assert!(!schedule_view["schedules"]
+            .to_string()
+            .contains("github_session"));
+        let run = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &run).await.unwrap();
+        finish_incomplete_publication(
+            &journal,
+            &run,
+            "A patch was staged but not finalized.",
+            IncompletePublication::PlanIncomplete,
+        )
+        .await
+        .unwrap();
+        let history = run_history(&journal, &run).await.unwrap();
+        assert_eq!(history["state"], "blocked");
+        assert_eq!(history["outcome"]["error"], "unpublished_incomplete_plan");
+        assert_eq!(
+            history["outcome"]["result"],
+            "A patch was staged but not finalized."
+        );
+        assert!(history["activity"].is_null());
+        assert!(history["publication"].is_null());
+    }
+
+    #[tokio::test]
+    async fn activity_does_not_clear_an_uncertain_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        let mut def = definition();
+        def.github_session = uuid::Uuid::new_v4().to_string();
+        def.repository = "owner/repo".into();
+        def.branch = "main".into();
+        def.publish = true;
+        let id = create(&journal, def).await.unwrap();
+        let run = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &run).await.unwrap();
+        publication_intent(
+            &journal,
+            &run,
+            &json!({"ready":true,"repository":"owner/repo","branch":"main"}),
+        )
+        .await
+        .unwrap();
+        let mut activity = RunActivity::default();
+        for _ in 0..110 {
+            activity.record("usage_start", "", &[]);
+        }
+        activity.record("budget", "output", &[]);
+        record_activity(&journal, &run, &activity).await.unwrap();
+        finish(&journal, &run, Err("task_timeout")).await.unwrap();
+        let history = run_history(&journal, &run).await.unwrap();
+        assert_eq!(history["publication_intent"], true);
+        assert!(history["publication"].is_null());
+        assert_eq!(
+            history["outcome"]["error"],
+            "publication_uncertain_check_github"
+        );
+        assert_eq!(history["activity"]["events"].as_array().unwrap().len(), 96);
+        assert_eq!(history["activity"]["omitted"], 15);
+        assert_eq!(history["activity"]["stop_reason"], "output");
+        assert!(enable(&journal, &id, true, false).await.is_err());
+        assert!(due(&journal).await.unwrap().is_empty());
+        assert!(record_activity(&journal, &run, &activity).await.is_err());
+        assert!(!history.to_string().contains("plan"));
     }
 
     #[tokio::test]
