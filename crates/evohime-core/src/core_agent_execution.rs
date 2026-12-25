@@ -251,8 +251,8 @@ impl TaskIntentContract {
         // Keep legacy tasks compatible until typed action contracts cover all
         // their effects (desktop/browser, CLI, Hive). A confirmed review can
         // never be promoted by permission capability.
-        decision.allows_mutation = !self.is_workspace_review()
-            && (decision.allows_mutation || full_access_capability);
+        decision.allows_mutation =
+            !self.is_workspace_review() && (decision.allows_mutation || full_access_capability);
         decision
     }
 }

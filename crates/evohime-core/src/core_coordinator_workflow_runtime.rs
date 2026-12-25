@@ -7,9 +7,13 @@ fn handoff_event_projection(value: Option<&serde_json::Value>) -> String {
     let mut projection = serde_json::Map::new();
     if let Some(value) = value {
         for key in ["handoff_id", "state", "status"] {
-            if let Some(text) = value.get(key).and_then(serde_json::Value::as_str)
-                .filter(|text| text.len() <= crate::typed_agent_handoff_contract::MAX_TEXT
-                    && !text.chars().any(char::is_control))
+            if let Some(text) = value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|text| {
+                    text.len() <= crate::typed_agent_handoff_contract::MAX_TEXT
+                        && !text.chars().any(char::is_control)
+                })
             {
                 projection.insert(key.into(), serde_json::Value::String(text.to_owned()));
             }
@@ -624,13 +628,16 @@ mod handoff_projection_tests {
         });
         let projection: serde_json::Value =
             serde_json::from_str(&handoff_event_projection(Some(&response))).unwrap();
-        assert_eq!(projection, serde_json::json!({
-            "handoff_id": "handoff-1",
-            "state": "accepted",
-            "status": "accepted",
-            "version": 2,
-            "idempotent": true
-        }));
+        assert_eq!(
+            projection,
+            serde_json::json!({
+                "handoff_id": "handoff-1",
+                "state": "accepted",
+                "status": "accepted",
+                "version": 2,
+                "idempotent": true
+            })
+        );
         assert_eq!(handoff_event_projection(None), "{}");
     }
 }

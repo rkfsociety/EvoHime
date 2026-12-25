@@ -189,7 +189,6 @@ pub enum ChannelError {
     LimitExceeded,
 }
 
-
 /// Guards the local management route until an authenticated adapter is wired.
 ///
 /// Desktop IPC can configure an inactive record, inspect metadata or revoke.
@@ -258,7 +257,10 @@ pub fn consume_pairing(
         || pairing.consumed
         || pairing.expires_at_ms <= now_ms
         || connection.expires_at_ms <= now_ms
-        || matches!(connection.state, ConnectionState::Revoked | ConnectionState::Expired)
+        || matches!(
+            connection.state,
+            ConnectionState::Revoked | ConnectionState::Expired
+        )
         || hash_pairing_code(code)? != pairing.code_hash
     {
         return Err(ChannelError::PairingInvalid);
@@ -361,17 +363,26 @@ mod tests {
     #[test]
     fn local_management_cannot_self_assert_pairing_or_admission() {
         for operation in ["pair", "admit", "hash_pairing"] {
-            assert_eq!(authorize_local_management(operation), Err(ChannelError::AdapterUnavailable));
+            assert_eq!(
+                authorize_local_management(operation),
+                Err(ChannelError::AdapterUnavailable)
+            );
         }
         for operation in ["save", "inspect", "revoke"] {
             assert!(authorize_local_management(operation).is_ok());
         }
         let mut connection = c();
-        assert_eq!(validate_pending_connection(&connection), Err(ChannelError::AdapterUnavailable));
+        assert_eq!(
+            validate_pending_connection(&connection),
+            Err(ChannelError::AdapterUnavailable)
+        );
         connection.state = ConnectionState::Pairing;
         assert!(validate_pending_connection(&connection).is_ok());
         connection.state = ConnectionState::Revoked;
-        assert_eq!(validate_pending_connection(&connection), Err(ChannelError::AdapterUnavailable));
+        assert_eq!(
+            validate_pending_connection(&connection),
+            Err(ChannelError::AdapterUnavailable)
+        );
     }
 
     #[test]
@@ -383,14 +394,31 @@ mod tests {
             expires_at_ms: 100,
             consumed: false,
         };
-        assert_eq!(consume_pairing(&connection, &mut pairing, "secret", 1, "other"),
-            Err(ChannelError::IdentityMismatch));
-        assert_eq!(consume_pairing(&connection, &mut pairing, "wrong", 1, "user"),
-            Err(ChannelError::PairingInvalid));
-        assert_eq!(consume_pairing(&connection, &mut pairing, "secret", 100, "user"),
-            Err(ChannelError::PairingInvalid));
-        assert_eq!(consume_pairing(&ChannelConnection { state: ConnectionState::Revoked, ..connection.clone() },
-            &mut pairing, "secret", 1, "user"), Err(ChannelError::PairingInvalid));
+        assert_eq!(
+            consume_pairing(&connection, &mut pairing, "secret", 1, "other"),
+            Err(ChannelError::IdentityMismatch)
+        );
+        assert_eq!(
+            consume_pairing(&connection, &mut pairing, "wrong", 1, "user"),
+            Err(ChannelError::PairingInvalid)
+        );
+        assert_eq!(
+            consume_pairing(&connection, &mut pairing, "secret", 100, "user"),
+            Err(ChannelError::PairingInvalid)
+        );
+        assert_eq!(
+            consume_pairing(
+                &ChannelConnection {
+                    state: ConnectionState::Revoked,
+                    ..connection.clone()
+                },
+                &mut pairing,
+                "secret",
+                1,
+                "user"
+            ),
+            Err(ChannelError::PairingInvalid)
+        );
         assert!(!pairing.consumed);
     }
 

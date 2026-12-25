@@ -155,7 +155,10 @@ mod tests {
         assert!(bind_run(&connection, "task", "set", 2, b"two", 3).is_err());
         assert!(bind_run(&connection, "task", "other", 1, b"one", 3).is_err());
         assert!(bind_run(&connection, "task", "set", 1, b"two", 3).is_err());
-        assert_eq!(get_run_binding(&connection, "task").unwrap(), Some(b"one".to_vec()));
+        assert_eq!(
+            get_run_binding(&connection, "task").unwrap(),
+            Some(b"one".to_vec())
+        );
     }
 
     #[test]

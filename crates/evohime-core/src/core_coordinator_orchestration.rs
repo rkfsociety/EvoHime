@@ -573,7 +573,10 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let projection_json = if operation == "search" {
                 "{}".to_owned()
             } else {
-                result.as_ref().ok().and_then(|bytes| String::from_utf8(bytes.clone()).ok())
+                result
+                    .as_ref()
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes.clone()).ok())
                     .unwrap_or_else(|| "{}".to_owned())
             };
             let event = CoreEvent::WorkspaceSets {

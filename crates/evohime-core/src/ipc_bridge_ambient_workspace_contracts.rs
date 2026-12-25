@@ -2,12 +2,20 @@ use super::*;
 
 /// A declared packet actor or envelope client ID is not a principal. Only
 /// the authenticated local Shell connection controls handoff metadata.
-fn handoff_ipc_principal(client: Option<&AuthenticatedIpcClient>) -> Option<(&'static str, String)> {
+fn handoff_ipc_principal(
+    client: Option<&AuthenticatedIpcClient>,
+) -> Option<(&'static str, String)> {
     // The local database and handshake are protected by the installation's
     // local-user boundary. The Shell client ID can rotate on restart and is
     // only provenance; it is not a durable identity or a project grant.
-    client.filter(|client| client.client_role == "shell")
-        .map(|client| ("local-shell-controller", format!("ipc-shell:{}", client.client_id)))
+    client
+        .filter(|client| client.client_role == "shell")
+        .map(|client| {
+            (
+                "local-shell-controller",
+                format!("ipc-shell:{}", client.client_id),
+            )
+        })
 }
 
 impl IpcBridge {
@@ -143,14 +151,17 @@ impl IpcBridge {
                 // The command's actor and client_id are declarations only.
                 // No metadata handoff may be read or changed without a
                 // handshake-authenticated local Shell controller.
-                let result = if let Some((principal, verified_actor)) = handoff_ipc_principal(authenticated_client) {
+                let result = if let Some((principal, verified_actor)) =
+                    handoff_ipc_principal(authenticated_client)
+                {
                     self.dispatch_typed_agent_handoff_contract(
                         operation,
                         request,
                         principal.to_owned(),
                         verified_actor,
                         request_id,
-                    ).await?
+                    )
+                    .await?
                 } else {
                     serde_json::to_vec(&serde_json::json!({"status":"unauthorized"}))?
                 };

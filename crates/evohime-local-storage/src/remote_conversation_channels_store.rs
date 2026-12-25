@@ -62,13 +62,11 @@ pub fn save(c: &Connection, i: ConnectionInput<'_>) -> rusqlite::Result<bool> {
     }
     if let Some(old) = load(c, i.id)? {
         if old.idempotency_key == i.idempotency_key {
-            return Ok(
-                (old.version == i.expected_version
-                    || i.expected_version.checked_add(1) == Some(old.version))
-                    && old.owner_scope == i.owner_scope
-                    && old.connection_json == i.connection_json
-                    && old.content_hash == i.content_hash,
-            );
+            return Ok((old.version == i.expected_version
+                || i.expected_version.checked_add(1) == Some(old.version))
+                && old.owner_scope == i.owner_scope
+                && old.connection_json == i.connection_json
+                && old.content_hash == i.content_hash);
         }
         if old.version != i.expected_version {
             return Ok(false);
@@ -186,17 +184,25 @@ mod tests {
         let snapshot = load(&c, "c").unwrap().unwrap();
         assert_eq!(snapshot.version, 1);
         assert!(save(&c, initial).unwrap()); // replay original request
-        assert!(!save(&c, ConnectionInput {
-            expected_version: 1,
-            connection_json: br#"{"state":"revoked"}"#,
-            content_hash: "hash-revoked",
-            ..initial
-        }).unwrap());
-        assert!(!save(&c, ConnectionInput {
-            expected_version: 1,
-            owner_scope: "other",
-            ..initial
-        }).unwrap());
+        assert!(!save(
+            &c,
+            ConnectionInput {
+                expected_version: 1,
+                connection_json: br#"{"state":"revoked"}"#,
+                content_hash: "hash-revoked",
+                ..initial
+            }
+        )
+        .unwrap());
+        assert!(!save(
+            &c,
+            ConnectionInput {
+                expected_version: 1,
+                owner_scope: "other",
+                ..initial
+            }
+        )
+        .unwrap());
         assert!(load(&c, "c").unwrap().unwrap() == snapshot);
         let revoked = ConnectionInput {
             expected_version: 1,

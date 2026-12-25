@@ -301,7 +301,10 @@ pub fn expire_if_due(record: &mut HandoffRecord, now_ms: i64) -> bool {
     if !matches!(
         record.state,
         HandoffState::Proposed | HandoffState::Accepted | HandoffState::Active
-    ) || !record.packet.expires_at_ms.is_some_and(|expires| now_ms > expires)
+    ) || !record
+        .packet
+        .expires_at_ms
+        .is_some_and(|expires| now_ms > expires)
     {
         return false;
     }
@@ -329,7 +332,10 @@ pub(crate) fn require_principal(
     principal: &str,
 ) -> Result<(), HandoffError> {
     if bounded(principal)
-        && record.provenance.get("source_principal").is_some_and(|owner| owner == principal)
+        && record
+            .provenance
+            .get("source_principal")
+            .is_some_and(|owner| owner == principal)
     {
         Ok(())
     } else {
@@ -363,24 +369,36 @@ pub(crate) fn propose_authenticated(
     expected_version: u64,
     now_ms: i64,
 ) -> Result<HandoffRecord, HandoffError> {
-    if !bounded(principal) || !bounded(verified_actor) || !bounded(key) || !matches!(expected_version, 0 | 1) {
+    if !bounded(principal)
+        || !bounded(verified_actor)
+        || !bounded(key)
+        || !matches!(expected_version, 0 | 1)
+    {
         return Err(HandoffError::Invalid("proposal_request"));
     }
-    if packet.created_at_ms > now_ms
-        || packet.expires_at_ms.is_some_and(|expires| expires < now_ms)
+    if packet.created_at_ms > now_ms || packet.expires_at_ms.is_some_and(|expires| expires < now_ms)
     {
         return Err(HandoffError::Expired);
     }
     let digest = operation_digest(&("propose", &packet, principal, expected_version))?;
     let mut record = propose(packet, request_id)?;
     record.transitions[0].actor = verified_actor.to_owned();
-    record.provenance.insert("source_principal".into(), principal.to_owned());
-    record.provenance.insert("source_actor".into(), verified_actor.to_owned());
-    record.provenance.insert("source_kind".into(), "authenticated_local_ipc".into());
-    record.operation_receipts.insert(key.into(), HandoffOperationReceipt {
-        digest,
-        result_version: record.version,
-    });
+    record
+        .provenance
+        .insert("source_principal".into(), principal.to_owned());
+    record
+        .provenance
+        .insert("source_actor".into(), verified_actor.to_owned());
+    record
+        .provenance
+        .insert("source_kind".into(), "authenticated_local_ipc".into());
+    record.operation_receipts.insert(
+        key.into(),
+        HandoffOperationReceipt {
+            digest,
+            result_version: record.version,
+        },
+    );
     Ok(record)
 }
 
@@ -425,11 +443,21 @@ pub(crate) fn transition_authenticated(
     if operation_replayed(record, key, &digest)? {
         return Ok(false);
     }
-    transition(record, next, verified_actor, reason, expected_version, now_ms)?;
-    record.operation_receipts.insert(key.into(), HandoffOperationReceipt {
-        digest,
-        result_version: record.version,
-    });
+    transition(
+        record,
+        next,
+        verified_actor,
+        reason,
+        expected_version,
+        now_ms,
+    )?;
+    record.operation_receipts.insert(
+        key.into(),
+        HandoffOperationReceipt {
+            digest,
+            result_version: record.version,
+        },
+    );
     Ok(true)
 }
 
@@ -474,25 +502,108 @@ mod tests {
     #[test]
     fn authenticated_replay_binds_identity_packet_and_revision() {
         let p = packet();
-        let mut value = propose_authenticated(p.clone(), "request", "local-shell-controller", "ipc-shell:desktop", "create", 0, 1).unwrap();
+        let mut value = propose_authenticated(
+            p.clone(),
+            "request",
+            "local-shell-controller",
+            "ipc-shell:desktop",
+            "create",
+            0,
+            1,
+        )
+        .unwrap();
         assert_eq!(value.transitions[0].actor, "ipc-shell:desktop");
         assert_eq!(value.provenance["source_kind"], "authenticated_local_ipc");
         assert!(check_proposal_replay(&value, &p, "local-shell-controller", "create", 0).is_ok());
         let mut changed = p.clone();
         changed.objective = "different".into();
-        assert_eq!(check_proposal_replay(&value, &changed, "local-shell-controller", "create", 0), Err(HandoffError::Duplicate));
-        assert_eq!(check_proposal_replay(&value, &p, "other-controller", "create", 0), Err(HandoffError::Unauthorized));
-        assert!(transition_authenticated(&mut value, HandoffState::Accepted, "local-shell-controller", "ipc-shell:desktop", "ack", 1, "accept", 2).unwrap());
-        assert!(!transition_authenticated(&mut value, HandoffState::Accepted, "local-shell-controller", "ipc-shell:desktop", "ack", 1, "accept", 3).unwrap());
-        assert_eq!(transition_authenticated(&mut value, HandoffState::Active, "local-shell-controller", "ipc-shell:desktop", "start", 2, "accept", 3), Err(HandoffError::Duplicate));
-        assert!(transition_authenticated(&mut value, HandoffState::Revoked, "local-shell-controller", "ipc-shell:restarted", "revoke", 2, "revoke", 4).unwrap());
+        assert_eq!(
+            check_proposal_replay(&value, &changed, "local-shell-controller", "create", 0),
+            Err(HandoffError::Duplicate)
+        );
+        assert_eq!(
+            check_proposal_replay(&value, &p, "other-controller", "create", 0),
+            Err(HandoffError::Unauthorized)
+        );
+        assert!(transition_authenticated(
+            &mut value,
+            HandoffState::Accepted,
+            "local-shell-controller",
+            "ipc-shell:desktop",
+            "ack",
+            1,
+            "accept",
+            2
+        )
+        .unwrap());
+        assert!(!transition_authenticated(
+            &mut value,
+            HandoffState::Accepted,
+            "local-shell-controller",
+            "ipc-shell:desktop",
+            "ack",
+            1,
+            "accept",
+            3
+        )
+        .unwrap());
+        assert_eq!(
+            transition_authenticated(
+                &mut value,
+                HandoffState::Active,
+                "local-shell-controller",
+                "ipc-shell:desktop",
+                "start",
+                2,
+                "accept",
+                3
+            ),
+            Err(HandoffError::Duplicate)
+        );
+        assert!(transition_authenticated(
+            &mut value,
+            HandoffState::Revoked,
+            "local-shell-controller",
+            "ipc-shell:restarted",
+            "revoke",
+            2,
+            "revoke",
+            4
+        )
+        .unwrap());
         assert_eq!(value.version, 3);
         assert_eq!(value.state, HandoffState::Revoked);
-        assert_eq!(value.transitions.last().unwrap().actor, "ipc-shell:restarted");
+        assert_eq!(
+            value.transitions.last().unwrap().actor,
+            "ipc-shell:restarted"
+        );
         // Durable serialization round-trip cannot reactivate a revoked record.
-        let mut restored: HandoffRecord = serde_json::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(!transition_authenticated(&mut restored, HandoffState::Accepted, "local-shell-controller", "ipc-shell:restarted", "ack", 1, "accept", 5).unwrap());
-        assert_eq!(transition_authenticated(&mut restored, HandoffState::Active, "local-shell-controller", "ipc-shell:desktop", "start", 3, "new", 5), Err(HandoffError::InvalidTransition));
+        let mut restored: HandoffRecord =
+            serde_json::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(!transition_authenticated(
+            &mut restored,
+            HandoffState::Accepted,
+            "local-shell-controller",
+            "ipc-shell:restarted",
+            "ack",
+            1,
+            "accept",
+            5
+        )
+        .unwrap());
+        assert_eq!(
+            transition_authenticated(
+                &mut restored,
+                HandoffState::Active,
+                "local-shell-controller",
+                "ipc-shell:desktop",
+                "start",
+                3,
+                "new",
+                5
+            ),
+            Err(HandoffError::InvalidTransition)
+        );
         assert!(!expire_if_due(&mut restored, 101));
     }
 
@@ -502,22 +613,75 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("handoff.sqlite");
         let p = packet();
-        let mut value = propose_authenticated(p.clone(), "request", "local-shell-controller", "ipc-shell:desktop", "create", 0, 1).unwrap();
+        let mut value = propose_authenticated(
+            p.clone(),
+            "request",
+            "local-shell-controller",
+            "ipc-shell:desktop",
+            "create",
+            0,
+            1,
+        )
+        .unwrap();
         {
             let db = rusqlite::Connection::open(&db_path).unwrap();
             store::install_schema(&db).unwrap();
-            assert!(store::put(&db, "h", &serde_json::to_vec(&p).unwrap(), &serde_json::to_vec(&value).unwrap(), "proposed", 1).unwrap());
-            assert!(transition_authenticated(&mut value, HandoffState::Accepted, "local-shell-controller", "ipc-shell:desktop", "ack", 1, "accept", 2).unwrap());
-            assert!(store::transition(&db, "h", &serde_json::to_vec(&value).unwrap(), "accepted", 1, 2).unwrap());
+            assert!(store::put(
+                &db,
+                "h",
+                &serde_json::to_vec(&p).unwrap(),
+                &serde_json::to_vec(&value).unwrap(),
+                "proposed",
+                1
+            )
+            .unwrap());
+            assert!(transition_authenticated(
+                &mut value,
+                HandoffState::Accepted,
+                "local-shell-controller",
+                "ipc-shell:desktop",
+                "ack",
+                1,
+                "accept",
+                2
+            )
+            .unwrap());
+            assert!(store::transition(
+                &db,
+                "h",
+                &serde_json::to_vec(&value).unwrap(),
+                "accepted",
+                1,
+                2
+            )
+            .unwrap());
         }
         {
             let db = rusqlite::Connection::open(&db_path).unwrap();
             let (_, state, _, revision) = store::load(&db, "h").unwrap().unwrap();
             let mut restored: HandoffRecord = serde_json::from_slice(&state).unwrap();
             assert_eq!(revision, 2);
-            assert!(!transition_authenticated(&mut restored, HandoffState::Accepted, "local-shell-controller", "ipc-shell:restarted", "ack", 1, "accept", 3).unwrap());
+            assert!(!transition_authenticated(
+                &mut restored,
+                HandoffState::Accepted,
+                "local-shell-controller",
+                "ipc-shell:restarted",
+                "ack",
+                1,
+                "accept",
+                3
+            )
+            .unwrap());
             assert!(expire_if_due(&mut restored, 101));
-            assert!(store::transition(&db, "h", &serde_json::to_vec(&restored).unwrap(), "expired", revision, 101).unwrap());
+            assert!(store::transition(
+                &db,
+                "h",
+                &serde_json::to_vec(&restored).unwrap(),
+                "expired",
+                revision,
+                101
+            )
+            .unwrap());
         }
         let db = rusqlite::Connection::open(&db_path).unwrap();
         let (_, state, status, revision) = store::load(&db, "h").unwrap().unwrap();
@@ -525,15 +689,32 @@ mod tests {
         assert_eq!(status, "expired");
         assert_eq!(revision, 3);
         assert_eq!(restored.version, revision);
-        assert!(check_proposal_replay(&restored, &p, "local-shell-controller", "create", 0).is_ok());
-        assert_eq!(transition_authenticated(&mut restored, HandoffState::Active, "local-shell-controller", "ipc-shell:desktop", "start", revision, "start", 102), Err(HandoffError::Expired));
+        assert!(
+            check_proposal_replay(&restored, &p, "local-shell-controller", "create", 0).is_ok()
+        );
+        assert_eq!(
+            transition_authenticated(
+                &mut restored,
+                HandoffState::Active,
+                "local-shell-controller",
+                "ipc-shell:desktop",
+                "start",
+                revision,
+                "start",
+                102
+            ),
+            Err(HandoffError::Expired)
+        );
         assert_eq!(restored.version, revision);
     }
 
     #[test]
     fn legacy_record_has_no_authenticated_controller() {
         let value = propose(packet(), "old-ipc-request").unwrap();
-        assert_eq!(require_principal(&value, "local-shell-controller"), Err(HandoffError::Unauthorized));
+        assert_eq!(
+            require_principal(&value, "local-shell-controller"),
+            Err(HandoffError::Unauthorized)
+        );
     }
 
     #[test]

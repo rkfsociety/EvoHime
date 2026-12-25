@@ -259,7 +259,9 @@ fn handle_channel_op(
                 )?)
                 .map_err(|_| ServiceContractError::invalid_input("corrupt_channel"))?;
             if connection.connection_id != connection_id {
-                return Err(ServiceContractError::invalid_input("connection_id_mismatch"));
+                return Err(ServiceContractError::invalid_input(
+                    "connection_id_mismatch",
+                ));
             }
             connection.state = channels::ConnectionState::Revoked;
             connection.revision = connection.revision.saturating_add(1);
@@ -1158,7 +1160,8 @@ mod channel_management_tests {
                 "external_identity": "external-test",
                 "duplicate": false,
                 "now_ms": 1
-            })).is_err());
+            }))
+            .is_err());
         }
     }
 
@@ -1178,13 +1181,15 @@ mod channel_management_tests {
             "operation": "revoke",
             "connection_id": "local-channel",
             "existing_connection": connection,
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(revoked["connection"]["state"], "revoked");
         assert!(revoked["projection"].get("external_identity").is_none());
         assert!(handle_channel_op(&serde_json::json!({
             "operation": "revoke",
             "connection_id": "other-channel",
             "existing_connection": pending(),
-        })).is_err());
+        }))
+        .is_err());
     }
 }

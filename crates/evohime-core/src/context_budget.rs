@@ -20,8 +20,8 @@ use evohime_context_budget::{
     ladder::{OffloadOutcome, OffloadSink, Summarizer},
     ledger::{ContextLedgerEntry, LoadoutRecord},
     loadout::{
-        build_loadout, check_tool_call, route_intent, DenyRule, IntentDecision, IntentRule, IntentRules,
-        LoadoutLimits, LoadoutMiss, ToolGroup, ToolLoadout, ToolRegistryEntry,
+        build_loadout, check_tool_call, route_intent, DenyRule, IntentDecision, IntentRule,
+        IntentRules, LoadoutLimits, LoadoutMiss, ToolGroup, ToolLoadout, ToolRegistryEntry,
         INTENT_RULES_VERSION,
     },
     planner::{ContextPlan, ContextPlanner, OwnedContent, PlanInput, PlanRequest},
