@@ -16,7 +16,7 @@ import type { PulseCityLayout, PulseClusterNode } from './pulse-layout'
 import { PULSE_MODULE_RADIUS, clusterModuleOffset, dispatchTargetModule, fileSatelliteOffset, resolveDispatchCluster, rotatePulseCity } from './pulse-layout'
 
 /** Минимальная длительность одного плеча пульса, секунд. */
-export const PULSE_LEG_SECONDS = 0.55
+export const PULSE_LEG_SECONDS = 0.85
 
 export type PulseLegKind = 'queen_to_agent' | 'agent_to_queen' | 'agent_to_cluster' | 'cluster_to_agent'
 
@@ -67,6 +67,8 @@ export interface ClusterAccessRoutes {
   readonly byDispatch: ReadonlyMap<string, readonly { x: number; y: number }[]>
   /** Первый активный файловый путь по id агента. */
   readonly byAgent: ReadonlyMap<string, readonly { x: number; y: number }[]>
+  /** Визуальная скорость в мировых координатах; контракты Core не меняются. */
+  readonly spaceSpeed?: number
 }
 
 type RoutePoint = { x: number; y: number }
@@ -92,7 +94,7 @@ const MAX_GROUP_REROUTES = 6
 export function buildClusterAccessRoutes(
   world: HoneycombWorldState,
   layout: PulseCityLayout,
-  options: { readonly refineCrossings?: boolean; readonly regroupCrossings?: boolean; readonly direct?: boolean; readonly avoidObstacles?: boolean } = {}
+  options: { readonly refineCrossings?: boolean; readonly regroupCrossings?: boolean; readonly direct?: boolean; readonly avoidObstacles?: boolean; readonly previous?: ClusterAccessRoutes | undefined } = {}
 ): ClusterAccessRoutes {
   const planned: PlannedAccessRoute[] = []
   const routed: RoutePoint[][] = []
@@ -119,7 +121,7 @@ export function buildClusterAccessRoutes(
     const target = { x: cluster.x + offset.x, y: cluster.y + offset.y }
     const targetModuleId = module?.id ?? null
     const direct = options.avoidObstacles
-      ? spaceFlightPath(pointOf(agent.x, agent.y), target, spaceObstacles.filter(obstacle => obstacle.id !== agent.id), routed)
+      ? spaceFlightPath(pointOf(agent.x, agent.y), target, spaceObstacles.filter(obstacle => obstacle.id !== agent.id), routed, options.previous?.byDispatch.get(dispatch.id))
       : [pointOf(agent.x, agent.y), target]
     const path = options.direct
       ? trimPathEnd(direct, targetModuleId ? filePath ? 5 : PULSE_MODULE_RADIUS + 3 : 0)
@@ -161,7 +163,7 @@ export function spaceFlightObstacles(layout: PulseCityLayout): SpaceFlightObstac
 
 /** Кратчайший прямой сегмент по возможности; в помехе — ограниченный касательный обход. */
 export function spaceFlightPath(from: RoutePoint, to: RoutePoint, obstacles: readonly SpaceFlightObstacle[],
-  peers: readonly (readonly RoutePoint[])[] = []): RoutePoint[] {
+  peers: readonly (readonly RoutePoint[])[] = [], previous?: readonly RoutePoint[]): RoutePoint[] {
   let path = [from, to]
   const clearance = (route: readonly RoutePoint[]): number => {
     let penetration = 0
@@ -171,6 +173,13 @@ export function spaceFlightPath(from: RoutePoint, to: RoutePoint, obstacles: rea
       for (const obstacle of obstacles) penetration += routeCirclePenetration(obstacle, a, b, box)
     }
     return penetration
+  }
+  // Preserve a still-clear detour across frames, instead of changing its side
+  // whenever a rotating body moves by a fraction of a unit.
+  if (previous && previous.length > 2) {
+    const continuity = [from, ...previous.slice(1, -1), to]
+    const directLength = Math.hypot(to.x - from.x, to.y - from.y)
+    if (clearance(continuity) <= .001 && routeLength(continuity) < directLength * 1.65 + 35) return continuity
   }
   for (let attempt = 0; attempt < 5; attempt++) {
     let blocked: { index: number; obstacle: SpaceFlightObstacle } | undefined
@@ -238,6 +247,46 @@ export function separateSpaceFlight(
   })).find(candidate => obstacles.every(obstacle =>
     Math.hypot(candidate.x - obstacle.center.x, candidate.y - obstacle.center.y) >= obstacle.radius) &&
     occupied.every(other => Math.hypot(candidate.x - other.x, candidate.y - other.y) >= radius * 3.5))
+}
+export interface SpaceFlightPose {
+  readonly x: number
+  readonly y: number
+  readonly from: RoutePoint
+  readonly to: RoutePoint
+}
+
+/** Непрерывное положение и поворот корабля; смена визуального маршрута не телепортирует его. */
+export function smoothSpaceFlight(
+  desired: SpaceFlightPose,
+  previous: SpaceFlightPose | undefined,
+  dtSec: number,
+  radius: number,
+  obstacles: readonly SpaceFlightObstacle[],
+  occupied: readonly RoutePoint[],
+  timeScale = 1
+): SpaceFlightPose | undefined {
+  const safe = (point: RoutePoint): boolean => obstacles.every(obstacle =>
+    Math.hypot(point.x - obstacle.center.x, point.y - obstacle.center.y) >= obstacle.radius) &&
+    occupied.every(other => Math.hypot(point.x - other.x, point.y - other.y) >= radius * 3.5)
+  const target = separateSpaceFlight(desired, radius, obstacles, occupied)
+  if (!previous) return target
+  if (!target) return safe(previous) ? previous : undefined
+  const dx = target.x - previous.x, dy = target.y - previous.y
+  const distance = Math.hypot(dx, dy)
+  const dt = Math.max(0, Math.min(.12, dtSec))
+  const speed = 440 * Math.max(1, Math.min(4, timeScale))
+  const fraction = distance > .001 ? Math.min(1, speed * dt / distance, 1 - Math.exp(-dt * 22)) : 1
+  const next = pointOf(previous.x + dx * fraction, previous.y + dy * fraction)
+  const valid = safe(next) && obstacles.every(obstacle =>
+    routeCirclePenetration(obstacle, previous, next) <= .001)
+  if (!valid) return safe(previous) ? previous : undefined
+  const oldHeading = Math.atan2(previous.to.y - previous.from.y, previous.to.x - previous.from.x)
+  const targetHeading = Math.hypot(next.x - previous.x, next.y - previous.y) > .05
+    ? Math.atan2(next.y - previous.y, next.x - previous.x)
+    : Math.atan2(desired.to.y - desired.from.y, desired.to.x - desired.from.x)
+  const difference = Math.atan2(Math.sin(targetHeading - oldHeading), Math.cos(targetHeading - oldHeading))
+  const heading = oldHeading + difference * (1 - Math.exp(-dt * 12))
+  return { ...next, from: next, to: pointOf(next.x + Math.cos(heading), next.y + Math.sin(heading)) }
 }
 /** Counts strict intersections only. Shared transit junctions are not crossings. */
 export function routeCrossingCount(
@@ -1149,6 +1198,8 @@ export function buildJourney(
   const agent = layout.agents.find((a) => a.id === dispatch.agentId)
   if (!agent) return null
   const queen = pointOf(layout.centerX, layout.centerY)
+  const travelTime = (path: readonly RoutePoint[]): number => routes?.spaceSpeed && routes.spaceSpeed > 0
+    ? Math.max(PULSE_LEG_SECONDS, routeLength(path) / routes.spaceSpeed) : PULSE_LEG_SECONDS
 
   if (dispatch.pulseKind === 'file_access') {
     const agentPoint = pointOf(agent.x, agent.y)
@@ -1164,8 +1215,8 @@ export function buildJourney(
         legElapsedSec: 0,
         done: false,
         legs: [
-          { kind: 'agent_to_queen', from: agentPoint, to: queen, durationSec: PULSE_LEG_SECONDS },
-          { kind: 'queen_to_agent', from: queen, to: agentPoint, durationSec: PULSE_LEG_SECONDS }
+          { kind: 'agent_to_queen', from: agentPoint, to: queen, durationSec: travelTime([agentPoint, queen]) },
+          { kind: 'queen_to_agent', from: queen, to: agentPoint, durationSec: travelTime([queen, agentPoint]) }
         ]
       }
     }
@@ -1202,11 +1253,11 @@ export function buildJourney(
       legElapsedSec: 0,
       done: false,
       legs: [
-        ...legsFromPath(forward, PULSE_LEG_SECONDS).map((leg) => ({
+        ...legsFromPath(forward, travelTime(forward)).map((leg) => ({
           ...leg,
           kind: 'agent_to_cluster' as const
         })),
-        ...legsFromPath(backward, PULSE_LEG_SECONDS).map((leg) => ({
+        ...legsFromPath(backward, travelTime(backward)).map((leg) => ({
           ...leg,
           kind: 'cluster_to_agent' as const
         }))
@@ -1222,14 +1273,14 @@ export function buildJourney(
   const agentPoint = pointOf(agent.x, agent.y)
 
   if (dispatch.pulseKind === 'task' && fromQueen && toAgent) {
-    return oneWayJourney(dispatch, agent, queen, agentPoint, 'queen_to_agent')
+    return oneWayJourney(dispatch, agent, queen, agentPoint, 'queen_to_agent', travelTime([queen, agentPoint]))
   }
   if (
     (dispatch.pulseKind === 'report' || dispatch.pulseKind === 'analysis' || dispatch.pulseKind === 'decision') &&
     fromAgent &&
     toQueen
   ) {
-    return oneWayJourney(dispatch, agent, agentPoint, queen, 'agent_to_queen')
+    return oneWayJourney(dispatch, agent, agentPoint, queen, 'agent_to_queen', travelTime([agentPoint, queen]))
   }
   return null
 }
@@ -1239,7 +1290,8 @@ function oneWayJourney(
   agent: PulseCityLayout['agents'][number],
   from: { x: number; y: number },
   to: { x: number; y: number },
-  kind: 'queen_to_agent' | 'agent_to_queen'
+  kind: 'queen_to_agent' | 'agent_to_queen',
+  durationSec = PULSE_LEG_SECONDS
 ): PulseJourney {
   return {
     dispatchId: dispatch.id,
@@ -1250,7 +1302,7 @@ function oneWayJourney(
     legIndex: 0,
     legElapsedSec: 0,
     done: false,
-    legs: [{ kind, from, to, durationSec: PULSE_LEG_SECONDS }]
+    legs: [{ kind, from, to, durationSec }]
   }
 }
 

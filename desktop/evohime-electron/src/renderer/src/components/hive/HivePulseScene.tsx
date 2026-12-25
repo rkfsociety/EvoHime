@@ -7,14 +7,14 @@ import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
 import { translate } from '../../i18n'
 import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@shared/hive-pulse-palette'
-import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
+import { anchorOrbitLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
 import {
   buildPulseLayout,
   clusterModuleOffset,
   fileSatelliteOffset,
   resolveDispatchCluster,
   dispatchTargetModule,
-  rotatePulseCity,
+  rotateCosmicSectors,
   rotatePulseAgents,
   PULSE_MODULE_RADIUS,
   ROLE_COLORS,
@@ -26,11 +26,11 @@ import {
   createPulseJourneyState,
   journeyActiveLine,
   journeyPulsePose,
-  journeyTrail,
   roundRouteCorners,
   stepPulseJourneys,
   spaceFlightObstacles,
-  separateSpaceFlight,
+  smoothSpaceFlight,
+  type SpaceFlightPose,
   type ClusterAccessRoutes,
   type PulseJourneyState
 } from './pulse-journeys'
@@ -1013,7 +1013,7 @@ function drawOverviewLabels(
   canvas: { readonly width: number; readonly height: number },
   selected: SelectedTarget | null,
   hovered: SelectedTarget | null,
-  palette: PulsePalette, labelOffsets: Map<string, { x: number; y: number }>
+  palette: PulsePalette, labelOpacity: Map<string, number>, dtSec: number
 ): void {
   const { width, height } = canvas
   const viewport = { x: 8, y: 12, width: width - 16, height: height - 24 }
@@ -1024,14 +1024,11 @@ function drawOverviewLabels(
     x: width / 2 + (x - camera.x) * camera.zoom,
     y: height / 2 + (y - camera.y) * camera.zoom
   })
-  const occupied: LabelBox[] = []
-  const reserveNode = (x: number, y: number, radius: number): void => {
-    occupied.push({ x: x - radius, y: y - radius, width: radius * 2, height: radius * 2 })
-  }
+  const occupiedLabels: LabelBox[] = []
   const reserveText = (text: string, x: number, baseline: number, size: number, weight: 400 | 600): void => {
     ctx.font = screenFont(size, 1, weight)
     const textWidth = ctx.measureText(text).width
-    occupied.push({ x: x - textWidth / 2, y: baseline - size, width: textWidth, height: size + 3 })
+    occupiedLabels.push({ x: x - textWidth / 2, y: baseline - size, width: textWidth, height: size + 3 })
   }
 
   const agents = cities.flatMap((city) => city.agents.map((agent) => {
@@ -1043,7 +1040,6 @@ function drawOverviewLabels(
       outward: { x: agent.x - city.centerX, y: agent.y - city.centerY },
       priority: isSelected ? 2 : isHovered ? 1 : 0 }
   })).filter(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height)
-  for (const agent of agents) reserveNode(agent.x, agent.y, agent.radius)
   const moduleAnchors: Array<{
     readonly x: number; readonly y: number; readonly radius: number; readonly id: string;
     readonly label: string; readonly fileCount: number; readonly moduleCount: number;
@@ -1059,7 +1055,6 @@ function drawOverviewLabels(
     const queenLabel = cities.length > 1
       ? compactQueen ? city.city.projectName : `Королева · ${city.city.projectName}`
       : compactQueen ? translate('Ева') : 'ЕВА · УПРАВЛЕНИЕ'
-    reserveNode(center.x, center.y, radius)
     reserveText(city.city.hasQueenCitadel ? queenLabel : city.city.projectName, center.x, center.y - radius * 1.24 - 10, 13, 600)
     for (const cluster of city.clusters) {
       const pose = poses.get(cluster.id)
@@ -1067,8 +1062,7 @@ function drawOverviewLabels(
       const center = point(pose.x, pose.y)
       const radius = cluster.radius * 1.03 * pose.scale * camera.zoom
       if (center.x + radius < 0 || center.x - radius > width || center.y + radius < 0 || center.y - radius - 34 > height) continue
-      reserveNode(center.x, center.y, radius)
-      moduleAnchors.push({ ...center, radius, id: cluster.id, label: cluster.label, fileCount: cluster.fileCount, moduleCount: cluster.modules.length,
+        moduleAnchors.push({ ...center, radius, id: cluster.id, label: cluster.label, fileCount: cluster.fileCount, moduleCount: cluster.modules.length,
         accentHue: cluster.accentHue, active: cluster.accessAgentIds.length > 0, accessAgentIds: cluster.accessAgentIds,
         outward: { x: pose.x - city.centerX, y: pose.y - city.centerY },
         priority: selected?.kind === 'cluster' && selected.id === cluster.id ? 2 : hovered?.kind === 'cluster' && hovered.id === cluster.id ? 1 : 0 })
@@ -1079,44 +1073,51 @@ function drawOverviewLabels(
   ctx.font = screenFont(11, 1, 600)
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  const widths = maxTextWidth > 160 ? [maxTextWidth, 160] : [maxTextWidth]
   const measure = (text: string): number => ctx.measureText(text).width
-  const compact = agents.length >= 9 && camera.zoom < 0.5 && (width < 1000 || height < 450)
-  const labels = agents.sort((a, b) => b.priority - a.priority).flatMap((anchor) => {
-    const name = overviewAgentLabel(anchor.agent.name, compact, anchor.priority > 0)
-    for (const width of widths) {
-      const lines = wrapPulseLabel(name, width, measure)
-      if (lines.length === 0) return []
-      const size = { width: Math.max(...lines.map(measure)) + 18, height: lines.length * lineHeight + 5 }
-      const box = placePulseLabel(anchor, size, viewport, occupied, anchor.outward, labelOffsets.get(anchor.agent.id))
-      if (box) {
-        occupied.push(box)
-        labelOffsets.set(anchor.agent.id, { x: box.x - anchor.x, y: box.y - anchor.y })
-        return [{ anchor, box, lines, color: agentColor(anchor.agent.role) }]
-      }
+  const compact = agents.length >= 9 && camera.zoom < 0.78
+  const overlaps = (a: LabelBox, b: LabelBox): boolean =>
+    a.x < b.x + b.width + 3 && a.x + a.width + 3 > b.x &&
+    a.y < b.y + b.height + 3 && a.y + a.height + 3 > b.y
+  const fade = (id: string, box: LabelBox, priority: number): number => {
+    const target = priority > 0 || !occupiedLabels.some(other => overlaps(box, other)) ? 1 : .76
+    const previous = labelOpacity.get(id) ?? target
+    const alpha = previous + (target - previous) * (1 - Math.exp(-dtSec * 9))
+    labelOpacity.set(id, alpha)
+    occupiedLabels.push(box)
+    return alpha
+  }
+  const labels = agents.sort((a, b) => b.priority - a.priority).flatMap(anchor => {
+    let name = anchor.agent.name
+    if (compact && anchor.priority === 0) {
+      const match = name.match(/^(.*?)\s*[·#]\s*(\d+)$/u)
+      const words = (match?.[1] ?? name).split(/\s+/u)
+      const callsign = words.find(word => /^[A-Za-z0-9_.-]+$/u.test(word)) ?? words[0] ?? name
+      name = (match ? callsign + ' · ' + match[2] : callsign)
+      if (measure(name) > 85) name = overviewAgentLabel(anchor.agent.name, true, false)
     }
-    return []
+    const lines = wrapPulseLabel(name, Math.min(160, maxTextWidth), measure)
+    if (lines.length === 0) return []
+    const size = { width: Math.max(...lines.map(measure)) + 18, height: lines.length * lineHeight + 5 }
+    // Fixed radial attachment moves continuously as the agent orbits.
+    const box = anchorOrbitLabel(anchor, size, viewport, anchor.outward)
+    return [{ anchor, box, lines, color: agentColor(anchor.agent.role), alpha: fade(anchor.agent.id, box, anchor.priority) }]
   })
 
-  // Reuse the same collision-aware screen-space label placement for districts.
-  // Reserve actual nodes and agent labels first; do not draw clipped labels when space is genuinely exhausted.
-  const moduleLabels = moduleAnchors.sort((a, b) => b.priority - a.priority).flatMap((anchor) => {
-    const measureName = (text: string): number => {
-      ctx.font = screenFont(12, 1, 600)
-      return ctx.measureText(text).width
-    }
-    const measureDetail = (text: string): number => {
-      ctx.font = screenFont(10, 1)
-      return ctx.measureText(text).width
-    }
-    const placement = placePulseModuleLabel(anchor, anchor.label,
-      camera.zoom > 0.32 ? `${anchor.moduleCount} ${translate('мод.')} · ${anchor.fileCount} ${translate('файлов')}` : '', viewport, occupied, measureName, measureDetail, anchor.outward)
-    if (!placement) return []
-    occupied.push(placement.box)
-    return [{ anchor, ...placement }]
+  const moduleLabels = moduleAnchors.sort((a, b) => b.priority - a.priority).flatMap(anchor => {
+    ctx.font = screenFont(12, 1, 600)
+    const lines = wrapPulseLabel(anchor.label, Math.min(180, maxTextWidth), measure)
+    if (lines.length === 0) return []
+    const nameWidth = Math.max(...lines.map(measure))
+    const detail = camera.zoom > 0.32 ? `${anchor.moduleCount} ${translate('мод.')} · ${anchor.fileCount} ${translate('файлов')}` : ''
+    ctx.font = screenFont(10, 1)
+    const detailWidth = detail ? measure(detail) : 0
+    const size = { width: Math.max(nameWidth, detailWidth) + 12, height: lines.length * 14 + (detail ? 12 : 0) + 6 }
+    // The sector label follows its outward radial vector continuously.
+    const box = anchorOrbitLabel(anchor, size, viewport, anchor.outward)
+    return [{ anchor, box, lines, detail, alpha: fade(anchor.id, box, anchor.priority) }]
   })
-  for (const { anchor, box, lines, detail } of moduleLabels) {
-    ctx.globalAlpha = selected?.kind === 'agent' && !anchor.accessAgentIds.includes(selected.id) ? 0.36 : 1
+  for (const { anchor, box, lines, detail, alpha } of moduleLabels) {
+    ctx.globalAlpha = alpha * (selected?.kind === 'agent' && !anchor.accessAgentIds.includes(selected.id) ? 0.36 : 1)
     const x = Math.max(box.x, Math.min(box.x + box.width, anchor.x))
     const y = Math.max(box.y, Math.min(box.y + box.height, anchor.y))
     const distance = Math.hypot(x - anchor.x, y - anchor.y)
@@ -1146,8 +1147,8 @@ function drawOverviewLabels(
   }
 
   ctx.font = screenFont(12, 1, 600)
-  for (const { anchor, box, color } of labels) {
-    ctx.globalAlpha = selected?.kind === 'agent' && selected.id !== anchor.agent.id ? 0.36 : 1
+  for (const { anchor, box, color, alpha } of labels) {
+    ctx.globalAlpha = alpha * (selected?.kind === 'agent' && selected.id !== anchor.agent.id ? 0.36 : 1)
     const x = Math.max(box.x, Math.min(box.x + box.width, anchor.x))
     const y = Math.max(box.y, Math.min(box.y + box.height, anchor.y))
     const distance = Math.hypot(x - anchor.x, y - anchor.y)
@@ -1156,8 +1157,8 @@ function drawOverviewLabels(
       drawLine(ctx, anchor.x + (x - anchor.x) * start, anchor.y + (y - anchor.y) * start, x, y, `${color}99`, 1)
     }
   }
-  for (const { anchor, box, lines, color } of labels) {
-    ctx.globalAlpha = selected?.kind === 'agent' && selected.id !== anchor.agent.id ? 0.36 : 1
+  for (const { anchor, box, lines, color, alpha } of labels) {
+    ctx.globalAlpha = alpha * (selected?.kind === 'agent' && selected.id !== anchor.agent.id ? 0.36 : 1)
     roundedRectPath(ctx, box.x, box.y, box.width, box.height, 3)
     ctx.fillStyle = palette.label
     ctx.fill()
@@ -1217,7 +1218,7 @@ export function HivePulseScene({
   }, [worldProp, projectMap, projectName, activeAgents])
 
   const [viewportAspect, setViewportAspect] = useState(1)
-  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly, overview, true, viewportAspect), [world, activeAgentsOnly, overview, viewportAspect])
+  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly, overview, true, viewportAspect, true), [world, activeAgentsOnly, overview, viewportAspect])
   const autoFitLayout = overview
     ? [...layout.primary.clusters.map((c) => `${Math.round(c.x)},${Math.round(c.y)},${c.radius}`),
       ...layout.primary.agents.map((a) => `${Math.round(a.x)},${Math.round(a.y)}`)].join(';')
@@ -1468,7 +1469,9 @@ export function HivePulseScene({
     let cosmicBackdropKey = ''
     const planetSprites = new Map<string, readonly HTMLCanvasElement[]>()
     const stellarSprites = new Map<string, HTMLCanvasElement>()
-    const labelOffsets = new Map<string, { x: number; y: number }>()
+    const labelOpacity = new Map<string, number>()
+    let previousFlightRoutes: ClusterAccessRoutes | undefined
+    const shipVisuals = new Map<string, { pose: SpaceFlightPose; trail: { x: number; y: number; at: number }[] }>()
     let rafId = 0
     let lastTs = performance.now()
     const heat = new Map<string, { at: number; color: string }>()
@@ -1496,7 +1499,9 @@ export function HivePulseScene({
       if (previousCity !== currentWorld.primaryCityId) {
         previousCity = currentWorld.primaryCityId
         lastAgents.clear()
-        labelOffsets.clear()
+        labelOpacity.clear()
+        previousFlightRoutes = undefined
+        shipVisuals.clear()
         travellingAgentsRef.current.clear()
         observed = new Set(visual.outcomes?.map((event) => event.id))
         births.clear()
@@ -1507,9 +1512,9 @@ export function HivePulseScene({
       // The whole stable constellation follows a slow orbit around the sun.
       // Moon motion is independent of task events; reduced motion freezes both.
       const orbitPhase = reduceMotion ? 0 : (time / 60000) * Math.PI * 2
-      const agentPhase = reduceMotion ? 0 : -(time / 48000) * Math.PI * 2
+      const agentPhase = reduceMotion ? 0 : (time / 48000) * Math.PI * 2
       const turnCity = (city: PulseCityLayout): PulseCityLayout =>
-        rotatePulseAgents(rotatePulseCity(city, orbitPhase), agentPhase)
+        rotatePulseAgents(rotateCosmicSectors(city, orbitPhase), agentPhase)
       const currentLayout = { ...baseLayout, primary: turnCity(baseLayout.primary), secondary: baseLayout.secondary.map(turnCity) }
       for (const [id, point] of lastAgents) {
         if (time - point.at > 5000) lastAgents.delete(id)
@@ -1581,8 +1586,8 @@ export function HivePulseScene({
             modulePattern: 'orbital' as const, moduleRotation: cluster.moduleRotation + moonPhase }
         })
       })
-      for (const id of labelOffsets.keys()) {
-        if (!agentPoses.has(id)) labelOffsets.delete(id)
+      for (const id of labelOpacity.keys()) {
+        if (!agentPoses.has(id) && !poses.has(id)) labelOpacity.delete(id)
       }
       const effectivePrimary = withPoses(currentLayout.primary)
       const effectiveSecondary = currentLayout.secondary.map(withPoses)
@@ -1594,11 +1599,12 @@ export function HivePulseScene({
       const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
       const byAgent = new Map<string, readonly { x: number; y: number }[]>()
       for (const cityLayout of allEffectiveCities) {
-        const bundle = buildClusterAccessRoutes(currentWorld, cityLayout, { direct: true, avoidObstacles: true })
+        const bundle = buildClusterAccessRoutes(currentWorld, cityLayout, { direct: true, avoidObstacles: true, previous: previousFlightRoutes })
         for (const [id, path] of bundle.byDispatch) byDispatch.set(id, path)
         for (const [id, path] of bundle.byAgent) byAgent.set(id, path)
       }
-      const activeRoutes: ClusterAccessRoutes = { byDispatch, byAgent }
+      const activeRoutes: ClusterAccessRoutes = { byDispatch, byAgent, spaceSpeed: 360 }
+      previousFlightRoutes = activeRoutes
       const journeyState = journeysRef.current
       const arrivals = stepPulseJourneys(
         journeysRef.current,
@@ -1768,14 +1774,22 @@ export function HivePulseScene({
       // Separate visible spacecraft at crossings/docks, without altering backend events.
       const flightObstacles = allCities.flatMap(spaceFlightObstacles)
       const occupiedShips: { x: number; y: number }[] = []
-      const visibleShips = new Map<string, NonNullable<ReturnType<typeof journeyPulsePose>>>()
+      const visibleShips = new Map<string, SpaceFlightPose>()
       const shipRadius = Math.max(5, Math.min(8, 4 / cam.zoom))
+      for (const id of shipVisuals.keys()) if (!journeys.has(id)) shipVisuals.delete(id)
       for (const journey of [...journeys.values()].sort((a, b) => a.dispatchId.localeCompare(b.dispatchId))) {
-        if (activeRoutes.byDispatch.get(journey.dispatchId)?.length === 0) continue
-        const pose = journeyPulsePose(journey)
-        if (!pose) continue
-        const point = separateSpaceFlight(pose, shipRadius, flightObstacles, occupiedShips)
-        if (!point) continue
+        const previous = shipVisuals.get(journey.dispatchId)
+        const blocked = activeRoutes.byDispatch.get(journey.dispatchId)?.length === 0
+        const desired = blocked ? previous?.pose : journeyPulsePose(journey)
+        if (!desired) continue
+        const point = smoothSpaceFlight(desired, reduceMotion ? undefined : previous?.pose, dtSec, shipRadius,
+          flightObstacles, occupiedShips, currentScale)
+        if (!point) { shipVisuals.delete(journey.dispatchId); continue }
+        const trail = previous?.trail ?? []
+        const last = trail[trail.length - 1]
+        if (!last || Math.hypot(point.x - last.x, point.y - last.y) >= 1.5) trail.push({ x: point.x, y: point.y, at: time })
+        while (trail.length > 32 || (trail.length > 1 && time - trail[0]!.at > 200)) trail.shift()
+        shipVisuals.set(journey.dispatchId, { pose: point, trail })
         visibleShips.set(journey.dispatchId, point)
         occupiedShips.push(point)
         if (journey.pulseKind === 'file_access' && !travelling.has(journey.agentId)) travelling.set(journey.agentId, point)
@@ -2203,7 +2217,11 @@ export function HivePulseScene({
         const central = allCities.find(city => Math.hypot(pose.x - city.centerX, pose.y - city.centerY) < city.queenRadius * 1.26)
         if (central && journey.pulseKind !== 'file_access') continue
         const color = journeyColor(journey)
-        const points = reduceMotion ? [] : journeyTrail(journey, pose, 48)
+        const history = shipVisuals.get(journey.dispatchId)?.trail ?? []
+        const points = reduceMotion ? [] : [pose, ...[...history].reverse()].map((point, index) => ({
+          x: point.x, y: point.y,
+          opacity: index === 0 ? 1 : Math.max(0, 1 - (time - ('at' in point ? point.at : time)) / 200)
+        }))
         for (let i = 1; i < points.length; i += 1) {
           const a = points[i - 1]!
           const b = points[i]!
@@ -2288,7 +2306,7 @@ export function HivePulseScene({
       if (overview) {
         ctx.save()
         ctx.scale(dpr, dpr)
-        drawOverviewLabels(ctx, allCities, poses, cam, { width, height }, selectedRef.current, hoveredRef.current, palette, labelOffsets)
+        drawOverviewLabels(ctx, allCities, poses, cam, { width, height }, selectedRef.current, hoveredRef.current, palette, labelOpacity, dtSec)
         ctx.restore()
       }
 

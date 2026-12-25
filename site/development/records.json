@@ -2,13 +2,24 @@
   "updated": "2026-12-25",
   "items": [
     {
+      "id": "windows-hive-smooth-orbits-2026-12-25",
+      "kind": "decision",
+      "status": "partial",
+      "title": { "ru": "Плавное движение звёздной системы", "en": "Smooth star system motion" },
+      "summary": {
+        "ru": "UI 521: замедлены корабли, сохранены безопасные обходы, визуальное положение и поворот сглажены; сектора на нескольких сонаправленных орбитах. Подписи фиксированы. В Hive Studio проверены 16 агентов, записи общего вида и приближения проанализированы; CI ожидается.",
+        "en": "UI 521 source: slower ships, stable safe detours, smoothed visual position and heading, multiple same-direction sector orbits. Fixed labels. Hive Studio checked with 16 agents; overview and close-up recordings reviewed; CI pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "windows-hive-cosmic-orbits-2026-12-25",
       "kind": "decision",
       "status": "partial",
       "title": { "ru": "Звёздная система Улья на ПК", "en": "Windows Hive star system" },
       "summary": {
-        "ru": "UI 520: материалы планет и звезды, орбиты агентов и модулей, маршруты к конкретным файлам, касательные обходы и компактные подписи. На Hive Studio визуально проверены 5 и 16 агентов; CI и установленная версия ожидаются. Android не усложняется.",
-        "en": "UI 520 source: planet and star materials, agent and module orbits, actual file destinations, tangent detours and compact labels. Hive Studio visually checked with 5 and 16 agents; CI and installed-version acceptance pending. Android remains lightweight."
+        "ru": "UI 520: материалы планет и звезды, орбиты агентов и модулей, маршруты к конкретным файлам, касательные обходы и компактные подписи. На Hive Studio визуально проверены 5 и 16 агентов; CI и релиз 520 с комплектом 1246 подтверждены, установленная версия ожидается. Android не усложняется.",
+        "en": "UI 520 source: planet and star materials, agent and module orbits, actual file destinations, tangent detours and compact labels. Hive Studio visually checked with 5 and 16 agents; CI and release 520 with compatibility 1246 verified; installed-version acceptance pending. Android remains lightweight."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

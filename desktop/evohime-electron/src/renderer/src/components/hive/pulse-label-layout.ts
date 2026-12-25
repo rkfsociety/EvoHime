@@ -156,3 +156,21 @@ export function placePulseModuleLabel(
   }
   return null
 }
+
+/** Фиксированный якорь подписи движущегося объекта, без выбора случайной стороны. */
+export function anchorOrbitLabel(
+  anchor: { readonly x: number; readonly y: number; readonly radius: number },
+  size: { readonly width: number; readonly height: number },
+  viewport: LabelBox,
+  direction: { readonly x: number; readonly y: number }
+): LabelBox {
+  const magnitude = Math.hypot(direction.x, direction.y) || 1
+  const dx = direction.x / magnitude, dy = direction.y / magnitude
+  const extent = Math.abs(dx) * size.width / 2 + Math.abs(dy) * size.height / 2
+  const distance = anchor.radius + 6 + extent
+  return {
+    x: Math.max(viewport.x, Math.min(viewport.x + viewport.width - size.width, anchor.x + dx * distance - size.width / 2)),
+    y: Math.max(viewport.y, Math.min(viewport.y + viewport.height - size.height, anchor.y + dy * distance - size.height / 2)),
+    ...size
+  }
+}

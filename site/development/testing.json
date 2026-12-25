@@ -4,6 +4,24 @@
     {
       "date": "2026-12-25",
       "platform": "Windows",
+      "version": "0.0.0521",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "source": "docs/architecture/hive.md",
+      "id": "windows-hive-studio-smooth-521-2026-12-25",
+      "outcome": "partial",
+      "metrics": { "activeAgents": 16 },
+      "note": {
+        "ru": "Локальный Hive Studio: записаны 80 кадров общего вида (~5,2 с) и 100 кадров при масштабе 92% (~6,9 с). По контактным листам проверены положение подписей и движение орбит. Это частота захвата, не измерение FPS. CI и установленная версия ожидаются.",
+        "en": "Local Hive Studio: captured 80 overview frames (~5.2 s) and 100 close-up frames at 92% zoom (~6.9 s). Reviewed label positions and orbit motion with contact sheets. Capture cadence is not rendering FPS. CI and installed-version acceptance pending."
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "platform": "Windows",
       "version": "0.0.0520",
       "model": null,
       "provider": null,
@@ -15,8 +33,8 @@
       "outcome": "partial",
       "metrics": { "activeAgents": 16 },
       "note": {
-        "ru": "Визуальная проверка локального Hive Studio на 5 и 16 симулированных агентах, отдельно сценарий 240 модулей: движение орбит, спутники и прямые/обходные пути. Модель не вызывалась; FPS и математическое отсутствие всех пересечений не измерялись, CI ожидается.",
-        "en": "Local Hive Studio visual check with 5 and 16 simulated agents, plus the 240-module scenario: moving orbits, satellites and direct/detour flight paths. No model invocation; FPS and mathematical absence of all path crossings were not measured; CI pending."
+        "ru": "Визуальная проверка локального Hive Studio на 5 и 16 симулированных агентах, отдельно сценарий 240 модулей: движение орбит, спутники и прямые/обходные пути. Модель не вызывалась; FPS и математическое отсутствие всех пересечений не измерялись, CI и релиз UI 520 подтверждены.",
+        "en": "Local Hive Studio visual check with 5 and 16 simulated agents, plus the 240-module scenario: moving orbits, satellites and direct/detour flight paths. No model invocation; FPS and mathematical absence of all path crossings were not measured; CI and UI 520 release verified."
       }
     },
     {

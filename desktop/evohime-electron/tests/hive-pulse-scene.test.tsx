@@ -20,7 +20,7 @@ import {
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
-import { placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
+import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
 
@@ -888,4 +888,11 @@ it('сохраняет относительное положение имени 
   const next = placePulseLabel(anchor, size, viewport, occupied, undefined, previous)
   expect(next).not.toEqual({ x: 255, y: 210, width: 90, height: 18 })
   expect(next).not.toBeNull()
+})
+it('зафиксированный радиальный якорь подписи движется непрерывно при повороте', () => {
+  const size = { width: 90, height: 20 }
+  const viewport = { x: 0, y: 0, width: 800, height: 600 }
+  const first = anchorOrbitLabel({ x: 300, y: 250, radius: 20 }, size, viewport, { x: 1, y: .1 })
+  const next = anchorOrbitLabel({ x: 301, y: 251, radius: 20 }, size, viewport, { x: 1, y: .12 })
+  expect(Math.hypot(first.x - next.x, first.y - next.y)).toBeLessThan(5)
 })

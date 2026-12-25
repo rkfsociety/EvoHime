@@ -11,8 +11,8 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry, roundRouteCorners, spaceFlightPath, separateSpaceFlight } from '../src/renderer/src/components/hive/pulse-journeys'
-import { dispatchTargetModule, fileSatelliteOffset, orbitalModulePosition, resolveDispatchCluster, rotatePulseCity, rotatePulseAgents } from '../src/renderer/src/components/hive/pulse-layout'
+import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry, roundRouteCorners, spaceFlightPath, separateSpaceFlight, smoothSpaceFlight } from '../src/renderer/src/components/hive/pulse-journeys'
+import { dispatchTargetModule, fileSatelliteOffset, orbitalModulePosition, resolveDispatchCluster, rotatePulseCity, rotatePulseAgents, rotateCosmicSectors } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
 function pointSegmentDistance(
@@ -646,5 +646,46 @@ describe('Космическое движение: безопасность от
     const sx = base.orbitStretch!.x, sy = base.orbitStretch!.y
     expect(Math.hypot(rotated.agents[0]!.x / sx, rotated.agents[0]!.y / sy))
       .toBeCloseTo(Math.hypot(base.agents[0]!.x / sx, base.agents[0]!.y / sy), 6)
+  })
+})
+describe('Плавное движение в Солнечной системе', () => {
+  it('при перестроении маршрута не телепортирует корабль и постепенно разворачивает его', () => {
+    const prev = { x: 0, y: 0, from: { x: 0, y: 0 }, to: { x: 1, y: 0 } }
+    const target = { x: 90, y: 55, from: { x: 90, y: 0 }, to: { x: 90, y: 70 } }
+    const next = smoothSpaceFlight(target, prev, 1 / 60, 6, [], [])!
+    expect(next).toBeDefined()
+    expect(Math.hypot(next.x, next.y)).toBeLessThanOrEqual(440 / 60 + .001)
+    expect(next.x).toBeGreaterThan(0)
+    expect(next.y).toBeGreaterThan(0)
+    const heading = Math.atan2(next.to.y - next.from.y, next.to.x - next.from.x)
+    expect(heading).toBeGreaterThan(0)
+    expect(heading).toBeLessThan(Math.PI / 2)
+  })
+
+  it('не пролетает через видимое препятствие при сглаживании', () => {
+    const prev = { x: -40, y: 0, from: { x: -40, y: 0 }, to: { x: -39, y: 0 } }
+    const target = { x: 80, y: 0, from: { x: 80, y: 0 }, to: { x: 81, y: 0 } }
+    const obstacle = { id: 'planet', center: { x: 0, y: 0 }, radius: 25 }
+    const point = smoothSpaceFlight(target, prev, .12, 6, [obstacle], [])!
+    expect(routeCirclePenetration(obstacle, prev, point)).toBeLessThanOrEqual(.001)
+  })
+
+  it('размещает сектора на двух и более орбитах с неизменными расстояниями', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true, projectCount: 1,
+      agentCount: 16, remodelSeed: 0
+    })
+    const home = buildPulseLayout(world, false, true, true, 1.8, true).primary
+    const sx = home.orbitStretch!.x, sy = home.orbitStretch!.y
+    const radius = (node: { x: number; y: number }) => Math.hypot(node.x / sx, node.y / sy)
+    expect(new Set(home.clusters.map(node => Math.round(radius(node)))).size).toBeGreaterThan(1)
+    const turned = rotateCosmicSectors(home, Math.PI / 4)
+    for (const [index, node] of turned.clusters.entries()) {
+      expect(node.id).toBe(home.clusters[index]!.id)
+      expect(radius(node)).toBeCloseTo(radius(home.clusters[index]!), 6)
+    }
+    const angles = turned.clusters.map((node, index) =>
+      Math.atan2(node.y / sy, node.x / sx) - Math.atan2(home.clusters[index]!.y / sy, home.clusters[index]!.x / sx))
+    expect(new Set(angles.map(angle => Math.round(angle * 100))).size).toBeGreaterThan(1)
   })
 })

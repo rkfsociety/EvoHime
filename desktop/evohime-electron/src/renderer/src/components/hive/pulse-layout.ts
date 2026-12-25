@@ -355,7 +355,8 @@ export function buildPrimaryPulseLayout(
   activeAgentsOnly = false,
   spreadAgents = false,
   cityBlocks = false,
-  viewportAspect = 1
+  viewportAspect = 1,
+  cosmicOrbits = false
 ): PulseCityLayout {
   const flatAgents = city.sectors.flatMap((sector) =>
     sector.agents.filter((agent) => !activeAgentsOnly || agent.busy).map((agent) => ({ agent, sectorLabel: sector.label }))
@@ -444,7 +445,7 @@ export function buildPrimaryPulseLayout(
     // not by a file count that can create a huge empty rectangle.
     const stableAgents = [...agents].sort((a, b) =>
       (naturalOrder.get(a.id) ?? 0) - (naturalOrder.get(b.id) ?? 0))
-    const homeRadius = Math.max(120, stableAgents.length * 11)
+    const homeRadius = cosmicOrbits ? Math.max(155, stableAgents.length * 15) : Math.max(120, stableAgents.length * 11)
     // Stretch only the long dimension; distances never shrink and modules
     // retain their actual honeycomb cell spacing. No dispatch can change the aspect.
     const aspect = Number.isFinite(viewportAspect) ? Math.max(0.45, Math.min(2.4, viewportAspect)) : 1
@@ -474,7 +475,9 @@ export function buildPrimaryPulseLayout(
     while (offset < sortedGroups.length) {
       // Bounded ring sizes keep large workspaces legible without one enormous
       // circumference. The radius is derived from every pair of actual bounds.
-      const chunk = sortedGroups.slice(offset, offset + Math.min(16, 8 + layer * 4))
+      const orbitCount = Math.min(3, Math.max(2, Math.ceil(sortedGroups.length / 4)))
+      const chunkSize = cosmicOrbits ? Math.max(2, Math.ceil(sortedGroups.length / orbitCount)) : Math.min(16, 8 + layer * 4)
+      const chunk = sortedGroups.slice(offset, offset + chunkSize)
       const radii = chunk.map(blockRadius)
       const maxRadius = Math.max(...radii, 32)
       const step = Math.PI * 2 / chunk.length
@@ -683,7 +686,8 @@ export function buildPulseLayout(
   activeAgentsOnly = false,
   spreadAgents = false,
   cityBlocks = false,
-  viewportAspect = 1
+  viewportAspect = 1,
+  cosmicOrbits = false
 ): PulseLayout {
   if (world.cities.length === 0) {
     return {
@@ -717,7 +721,7 @@ export function buildPulseLayout(
     return 0
   })
 
-  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents, cityBlocks, viewportAspect))
+  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents, cityBlocks, viewportAspect, cosmicOrbits))
   if (localLayouts.length === 1) {
     return {
       primary: localLayouts[0]!,
@@ -761,6 +765,21 @@ export function rotatePulseCity(layout: PulseCityLayout, phase: number): PulseCi
   }) }
 }
 
+/** Внутренние и внешние планетные орбиты вращаются в одном направлении с разным периодом. */
+export function rotateCosmicSectors(layout: PulseCityLayout, phase: number): PulseCityLayout {
+  if (!layout.cityBlocks || !layout.orbitStretch || !Number.isFinite(phase) || Math.abs(phase) < 1e-8) return layout
+  const { x: sx, y: sy } = layout.orbitStretch
+  const radii = layout.clusters.map(cluster => Math.hypot((cluster.x - layout.centerX) / sx, (cluster.y - layout.centerY) / sy))
+  const inner = Math.min(...radii, Infinity)
+  return { ...layout, clusters: layout.clusters.map((cluster, index) => {
+    const x = (cluster.x - layout.centerX) / sx, y = (cluster.y - layout.centerY) / sy
+    const angular = phase * Math.pow(inner / Math.max(1, radii[index]!), .72)
+    const c = Math.cos(angular), s = Math.sin(angular)
+    const rx = (x * c - y * s) * sx, ry = (x * s + y * c) * sy
+    return { ...cluster, x: layout.centerX + rx, y: layout.centerY + ry,
+      angle: Math.atan2(ry, rx), orbitRadius: Math.hypot(rx, ry) }
+  }) }
+}
 /** Агентские корабли движутся в собственном кольце; идентификаторы и задачи неизменны. */
 export function rotatePulseAgents(layout: PulseCityLayout, phase: number): PulseCityLayout {
   if (!layout.cityBlocks || !layout.orbitStretch || !Number.isFinite(phase) || Math.abs(phase) < 1e-8) return layout
