@@ -28,6 +28,125 @@ fn handoff_event_projection(value: Option<&serde_json::Value>) -> String {
     serde_json::Value::Object(projection).to_string()
 }
 
+fn project_launch_response(
+    record: &crate::typed_agent_handoff_contract::HandoffRecord,
+    status: &str,
+    idempotent: bool,
+) -> Result<Vec<u8>, String> {
+    use crate::typed_agent_handoff_contract::ProjectLaunchState;
+    let seed = record
+        .project_launch
+        .as_ref()
+        .filter(|launch| launch.dispatch_state == ProjectLaunchState::Dispatched)
+        .map(|launch| &launch.seed);
+    serde_json::to_vec(&serde_json::json!({
+        "status": status, "handoff_id": record.packet.handoff_id, "state": record.state,
+        "version": record.version, "idempotent": idempotent, "chat_seed": seed,
+        "dispatch_state": record.project_launch.as_ref().map(|launch| launch.dispatch_state)
+    }))
+    .map_err(|error| error.to_string())
+}
+
+/// One coordinator-owned dispatch, using the same acceptance and claim as
+/// StartTask. A previously durable launch claim is never auto-replayed.
+async fn dispatch_claimed_project(
+    state: &Arc<Mutex<CoordinatorState>>,
+    journal: &EventJournal,
+    seed: &crate::typed_agent_handoff_contract::DelegatedProjectChatSeed,
+    project: &crate::typed_agent_handoff_contract::ProjectHandoffIdentity,
+    source: &crate::typed_agent_handoff_contract::PersonalTaskSource,
+) -> Result<bool, String> {
+    use crate::typed_agent_handoff_contract as handoff;
+    if state.lock().await.executor.is_none() {
+        return Ok(false);
+    }
+    // Re-resolve the exact registered directory and personal task immediately
+    // before accepting the independent child. No DB lock crosses routing.
+    let still_valid = {
+        let database = journal.database().lock().await;
+        let registered = database
+            .get_project(&project.project_id)
+            .map_err(|error| error.to_string())?;
+        let binding = evohime_local_storage::domains::audit::task_binding(
+            database.connection(),
+            &source.task_id,
+        )
+        .map_err(|error| error.to_string())?;
+        registered.is_some_and(|registered| {
+            registered.workspace_path == seed.workspace_path
+                && handoff::resolve_project_identity(&registered)
+                    .is_ok_and(|current| &current == project)
+        }) && binding.is_some_and(|binding| {
+            handoff::verify_personal_source(&source.task_id, binding)
+                .is_ok_and(|current| &current == source)
+        })
+    };
+    if !still_valid {
+        return Ok(false);
+    }
+    let workspace_id = crate::task_memory::project_scope_id(&seed.workspace_path);
+    let (acceptance, sequence) = match journal
+        .accept_conversation_message(
+            &seed.chat_id,
+            &workspace_id,
+            &seed.task_id,
+            &seed.client_message_id,
+            &seed.prompt,
+        )
+        .await
+    {
+        Ok(value) => value,
+        Err(_) => return Ok(false),
+    };
+    // A collision or earlier accept is not permission to re-dispatch.
+    if acceptance.deduplicated || acceptance.task_id != seed.task_id {
+        return Err("delegated_dispatch_unknown".to_owned());
+    }
+    let _ = state
+        .lock()
+        .await
+        .journalled_tx
+        .send(sequence.max(0) as u64);
+    if !journal
+        .claim_conversation_dispatch(&seed.chat_id, &seed.client_message_id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Err("delegated_dispatch_unknown".to_owned());
+    }
+    // No Hive route, goal, worktree, parent settings, model or permission
+    // grants are inherited. Deny enforces the existing read-only tool subset.
+    // The coordinator already owns this command, so route directly rather
+    // than enqueue another command into its own serial worker.
+    super::routing::handle(
+        Arc::clone(state),
+        CoreCommand::StartTask {
+            task_id: seed.task_id.clone(),
+            prompt: seed.prompt.clone(),
+            workspace_root: Some(std::path::PathBuf::from(&seed.workspace_path)),
+            hive_project_root: None,
+            hive_project_id: None,
+            preferred_route_hint: Some("cloud".into()),
+            conversation: Some(crate::ConversationTaskContext {
+                conversation_id: seed.chat_id.clone(),
+                before_sequence: acceptance.event.sequence,
+            }),
+            goal_id: None,
+            session_binding: Some(crate::SessionBinding {
+                permission_mode: Some(evohime_permissions::PermissionMode::Deny),
+                ..Default::default()
+            }),
+        },
+        None,
+    )
+    .await;
+    journal
+        .finish_conversation_dispatch(&seed.chat_id, &seed.client_message_id, true)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCommand) {
     match command {
         CoreCommand::WorkspaceBootstrapManifest {
@@ -339,7 +458,8 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             use evohime_local_storage::typed_agent_handoff_contract_store as store;
             let event_operation = operation.clone();
             let event_handoff_id = handoff_id.clone();
-            let result = async {
+            let mut claimed_launch = None;
+            let mut result = async {
                 if handoff_id.is_empty() || handoff_id.len() > handoff::MAX_TEXT {
                     return Err("invalid handoff id".to_string());
                 }
@@ -410,6 +530,12 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         let request: handoff::PrepareProjectHandoff = serde_json::from_slice(&packet_json).map_err(|_| "invalid project handoff request".to_string())?;
                         let project = connection.get_project(&request.project_id).map_err(|e| e.to_string())?.ok_or_else(|| "registered_project_not_found".to_string())?;
                         let project = handoff::resolve_project_identity(&project).map_err(|e| e.to_string())?;
+                        if (project.project_id.starts_with("shell-project-")
+                            || request.expected_identity_digest.is_some())
+                            && request.expected_identity_digest.as_deref() != Some(project.identity_digest.as_str())
+                        {
+                            return Err("project_target_changed".to_string());
+                        }
                         let binding = evohime_local_storage::domains::audit::task_binding(db, &request.source_task_id).map_err(|e| e.to_string())?.ok_or_else(|| "personal_source_task_not_found".to_string())?;
                         let source = handoff::verify_personal_source(&request.source_task_id, binding).map_err(|e| e.to_string())?;
                         let previous = record.version;
@@ -431,12 +557,88 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         if applied { persist(&record, previous)?; }
                         // Acknowledges local metadata consent, never a task
                         // start, approval token, or execution grant.
-                        serde_json::to_vec(&serde_json::json!({"status":if applied {"project_consent_recorded"} else {"duplicate"},"handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":!applied})).map_err(|e| e.to_string())
+                        serde_json::to_vec(&serde_json::json!({"status":if applied {"project_consent_recorded"} else {"duplicate"},"handoff_id":handoff_id,"state":record.state,"version":record.version,"idempotent":!applied,"target":record.project_target})).map_err(|e| e.to_string())
                     }
-                    "get" => serde_json::to_vec(&serde_json::json!({"status":record.state,"handoff_id":handoff_id,"version":record.version,"record":record})).map_err(|e| e.to_string()),
+                    "launch_project" => {
+                        let request: handoff::LaunchProjectHandoff = serde_json::from_slice(&packet_json).map_err(|_| "invalid project launch request".to_string())?;
+                        let target = record.project_target.as_ref().ok_or_else(|| "project_not_prepared".to_string())?;
+                        let registered = connection.get_project(&target.project.project_id).map_err(|e| e.to_string())?.ok_or_else(|| "registered_project_not_found".to_string())?;
+                        let project = handoff::resolve_project_identity(&registered).map_err(|e| e.to_string())?;
+                        let binding = evohime_local_storage::domains::audit::task_binding(db, &target.source.task_id).map_err(|e| e.to_string())?.ok_or_else(|| "personal_source_task_not_found".to_string())?;
+                        let source = handoff::verify_personal_source(&target.source.task_id, binding).map_err(|e| e.to_string())?;
+                        let previous = record.version;
+                        let applied = handoff::claim_project_launch(&mut record, &request, &project, &source, &registered.workspace_path, &context).map_err(|e| e.to_string())?;
+                        if applied {
+                            persist(&record, previous)?;
+                            let launch = record.project_launch.as_ref().ok_or_else(|| "project_launch_missing".to_string())?;
+                            claimed_launch = Some((launch.seed.clone(), project, source, record.version));
+                        }
+                        project_launch_response(&record, if applied {"project_launch_claimed"} else {"duplicate"}, !applied)
+                    }
+                    "get" => {
+                        let mut response = serde_json::json!({"status":record.state,"handoff_id":handoff_id,"version":record.version,"record":&record});
+                        if let Some(launch) = record.project_launch.as_ref() {
+                            response["dispatch_state"] = serde_json::json!(launch.dispatch_state);
+                            if launch.dispatch_state == handoff::ProjectLaunchState::Dispatched {
+                                response["chat_seed"] = serde_json::json!(&launch.seed);
+                            }
+                        }
+                        serde_json::to_vec(&response).map_err(|e| e.to_string())
+                    },
                     _ => Err("unsupported handoff operation".to_string()),
                 }
             }.await;
+            if let Some((seed, project, source, claimed_version)) = claimed_launch {
+                // A failure after the durable claim cannot be retried
+                // automatically, because the task may already have started.
+                result = async {
+                    let journal = state
+                        .lock()
+                        .await
+                        .journal
+                        .clone()
+                        .ok_or_else(|| "storage journal is not configured".to_string())?;
+                    let dispatched =
+                        dispatch_claimed_project(&state, &journal, &seed, &project, &source)
+                            .await?;
+                    let database = journal.database().lock().await;
+                    let db = database.connection();
+                    let (_, bytes, _, version) = store::load(db, &handoff_id)
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "handoff_not_found".to_string())?;
+                    let mut record: handoff::HandoffRecord = serde_json::from_slice(&bytes)
+                        .map_err(|_| "handoff_state_corrupt".to_string())?;
+                    if version != claimed_version || record.version != version {
+                        return Err("delegated_dispatch_unknown".to_owned());
+                    }
+                    let now = crate::task_memory::now_millis() as i64;
+                    handoff::finish_project_launch(&mut record, &seed, dispatched, now)
+                        .map_err(|e| e.to_string())?;
+                    let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+                    if !store::transition(
+                        db,
+                        &handoff_id,
+                        &bytes,
+                        &format!("{:?}", record.state).to_lowercase(),
+                        version,
+                        now,
+                    )
+                    .map_err(|e| e.to_string())?
+                    {
+                        return Err("delegated_dispatch_unknown".to_owned());
+                    }
+                    project_launch_response(
+                        &record,
+                        if dispatched {
+                            "project_chat_dispatched"
+                        } else {
+                            "project_chat_dispatch_failed"
+                        },
+                        false,
+                    )
+                }
+                .await;
+            }
             let event_value = result
                 .as_ref()
                 .ok()
@@ -645,6 +847,192 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
 mod handoff_projection_tests {
     use super::*;
 
+    type DelegationObservation = (
+        String,
+        String,
+        std::path::PathBuf,
+        crate::ConversationExecutionContext,
+    );
+    struct DelegationExecutor(tokio::sync::mpsc::UnboundedSender<DelegationObservation>);
+    impl crate::TaskExecutor for DelegationExecutor {
+        fn execute(
+            &self,
+            _: String,
+            _: String,
+            _: tokio_util::sync::CancellationToken,
+            _: crate::EventSink,
+        ) -> futures_util::future::BoxFuture<'static, Result<String, crate::AgentRunError>>
+        {
+            Box::pin(async { Ok("unexpected default path".into()) })
+        }
+        fn execute_in_conversation(
+            &self,
+            task_id: String,
+            prompt: String,
+            root: std::path::PathBuf,
+            context: crate::ConversationExecutionContext,
+            _: tokio_util::sync::CancellationToken,
+            _: crate::EventSink,
+        ) -> futures_util::future::BoxFuture<'static, Result<String, crate::AgentRunError>>
+        {
+            let _ = self.0.send((task_id, prompt, root, context));
+            Box::pin(async { Ok("review done".into()) })
+        }
+    }
+
+    async fn call(
+        coordinator: &TaskCoordinator,
+        operation: &str,
+        packet: serde_json::Value,
+        version: u64,
+        key: &str,
+    ) -> serde_json::Value {
+        call_result(coordinator, operation, packet, version, key)
+            .await
+            .unwrap()
+    }
+
+    async fn call_result(
+        coordinator: &TaskCoordinator,
+        operation: &str,
+        packet: serde_json::Value,
+        version: u64,
+        key: &str,
+    ) -> Result<serde_json::Value, String> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        coordinator
+            .dispatch(CoreCommand::TypedAgentHandoffContract {
+                operation: operation.into(),
+                handoff_id: "local-project-review".into(),
+                packet_json: serde_json::to_vec(&packet).unwrap(),
+                principal: "local-shell-controller".into(),
+                verified_actor: "ipc-shell:test".into(),
+                source_request_id: format!("request-{key}"),
+                reason: "test".into(),
+                expected_version: version,
+                idempotency_key: key.into(),
+                reply,
+            })
+            .await
+            .unwrap();
+        serde_json::from_slice(&result.await.unwrap()?).map_err(|error| error.to_string())
+    }
+
+    #[tokio::test]
+    async fn explicit_project_launch_dispatches_exactly_one_independent_read_only_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let path = workspace.to_str().unwrap();
+        let journal = EventJournal::open(directory.path().join("handoff.db")).unwrap();
+        let registered = {
+            let database = journal.database().lock().await;
+            let project_id = format!(
+                "shell-project-{}",
+                crate::task_memory::project_scope_id(path)
+            );
+            let registration =
+                serde_json::from_value(serde_json::json!({"title":"Review","workspace_path":path}))
+                    .unwrap();
+            crate::typed_agent_handoff_contract::register_shell_project(
+                &database,
+                &project_id,
+                0,
+                registration,
+            )
+            .unwrap()
+        };
+        journal
+            .accept_conversation_message(
+                crate::typed_agent_handoff_contract::PERSONAL_CONVERSATION_ID,
+                &crate::task_memory::project_scope_id(""),
+                "personal-source",
+                "source-message",
+                "private context",
+            )
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (coordinator, _notifications) = TaskCoordinator::new_with_journal(
+            64,
+            Some(Arc::new(DelegationExecutor(tx))),
+            journal.clone(),
+        );
+        let now = crate::task_memory::now_millis() as i64;
+        let packet = serde_json::json!({
+            "version":1,"handoff_id":"local-project-review","from":"personal","target":"project",
+            "objective":"Review src structure","reason_code":"review","summary":"do not transfer",
+            "checkpoint_ref":null,"artifact_refs":[],"evidence_refs":[],"open_questions":[],"blockers":[],
+            "goal_id":null,"workflow_run_id":"review","parent_run_id":null,
+            "requested_context":{"max_bytes":1024,"include_checkpoint":false,"include_artifacts":false,"include_evidence":false,"include_messages":false},
+            "created_at_ms":now,"expires_at_ms":now+60_000
+        });
+        let proposed = call(&coordinator, "propose", packet, 0, "propose").await;
+        assert_eq!(proposed["version"], 1);
+        assert!(call_result(&coordinator,"prepare_project",serde_json::json!({"project_id":registered.project_id,"source_task_id":"missing-source","expected_identity_digest":registered.identity_digest}),1,"missing-source").await.is_err());
+        assert!(call_result(&coordinator,"prepare_project",serde_json::json!({"project_id":registered.project_id,"source_task_id":"personal-source","expected_identity_digest":"changed"}),1,"changed-target").await.is_err());
+        assert!(call_result(&coordinator,"prepare_project",serde_json::json!({"project_id":registered.project_id,"source_task_id":"personal-source"}),1,"missing-binding").await.is_err());
+        assert!(rx.try_recv().is_err());
+        let prepared = call(&coordinator,"prepare_project",serde_json::json!({"project_id":registered.project_id,"source_task_id":"personal-source","expected_identity_digest":registered.identity_digest}),1,"prepare").await;
+        let digest = prepared["target"]["proposal_digest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let consent = call(
+            &coordinator,
+            "confirm_project",
+            serde_json::json!({"proposal_digest":digest}),
+            2,
+            "confirm",
+        )
+        .await;
+        assert_eq!(consent["state"], "accepted");
+        assert!(rx.try_recv().is_err());
+        let launch =
+            serde_json::json!({"proposal_digest":digest,"confirm_read_only_execution":true});
+        let dispatched = call(&coordinator, "launch_project", launch.clone(), 3, "launch").await;
+        assert_eq!(dispatched["status"], "project_chat_dispatched");
+        let seed: crate::typed_agent_handoff_contract::DelegatedProjectChatSeed =
+            serde_json::from_value(dispatched["chat_seed"].clone()).unwrap();
+        let (task_id, prompt, root, context) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(task_id, seed.task_id);
+        assert_eq!(prompt, "Review src structure");
+        assert_eq!(root, workspace);
+        assert_eq!(
+            context.conversation_id.as_deref(),
+            Some(seed.chat_id.as_str())
+        );
+        assert!(context.history.is_empty());
+        assert!(context.read_only_subagent);
+        assert_eq!(
+            context.session_binding.unwrap().permission_mode,
+            Some(evohime_permissions::PermissionMode::Deny)
+        );
+        let replay = call(&coordinator, "launch_project", launch, 3, "launch").await;
+        assert_eq!(replay["status"], "duplicate");
+        assert_eq!(replay["chat_seed"], dispatched["chat_seed"]);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv())
+                .await
+                .is_err()
+        );
+        let database = journal.database().lock().await;
+        assert!(
+            evohime_local_storage::domains::audit::is_bound_message_dispatched(
+                database.connection(),
+                &seed.task_id,
+                &seed.chat_id,
+                &seed.client_message_id,
+                &crate::task_memory::project_scope_id(path)
+            )
+            .unwrap()
+        );
+    }
+
     #[test]
     fn shared_handoff_event_never_copies_the_authenticated_get_record() {
         let response = serde_json::json!({
@@ -653,6 +1041,7 @@ mod handoff_projection_tests {
             "status": "accepted",
             "version": 2,
             "idempotent": true,
+            "chat_seed": {"workspace_path":"private path","prompt":"private task","task_id":"private-id"},
             "record": {
                 "packet": {"objective": "private task", "summary": "private context"},
                 "provenance": {"source_actor": "ipc-shell:instance", "source_event": "request"},

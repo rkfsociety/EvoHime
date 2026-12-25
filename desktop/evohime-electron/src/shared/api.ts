@@ -1538,6 +1538,7 @@ export const RENDERER_COMMANDS = [
   'workspace.addProjectReference',
   'workspace.removeProjectReference',
   'workspace.saveProject',
+  'workspace.personalDelegation',
   'workspace.select',
   'workspace.forget',
   'workspace.openFolder',
@@ -1931,8 +1932,32 @@ export type RendererCommand = (typeof RENDERER_COMMANDS)[number]
 export interface ProjectReferenceFolder { readonly rootId: string; readonly path: string }
 export interface ProjectSettingsDraft { token: string; path: string; name: string; instructions: string; revision: string; references: readonly ProjectReferenceFolder[] }
 
+/** Contextual, explicitly read-only handoff receipt (no Core chat seed). */
+export interface PersonalDelegationProposal {
+  readonly handoffId: string
+  readonly version: number
+  readonly projectId: string
+  readonly projectTitle: string
+  readonly canonicalWorkspace: string
+  readonly identityDigest: string
+  readonly sourceTaskId: string
+  readonly objective: string
+  readonly proposalDigest: string
+  readonly phase: 'proposed' | 'accepted'
+}
+export type PersonalDelegationRequest =
+  | { operation: 'prepare'; projectId: string; sourceTaskId: string; objective: string }
+  | { operation: 'confirm'; receipt: PersonalDelegationProposal }
+  | { operation: 'launch'; receipt: PersonalDelegationProposal; confirmReadOnlyExecution: true }
+  | { operation: 'status'; handoffId: string }
+export type PersonalDelegationResult =
+  | { kind: 'proposal'; proposal: PersonalDelegationProposal }
+  | { kind: 'outcome'; handoffId: string; state: 'dispatched' | 'claimed' | 'failed' | 'unknown' | 'not_launched'; localChatId?: string }
+
 export interface WorkspaceOption {
   readonly name?: string
+  /** A verified registration pointer, not a permission grant. */
+  readonly delegationProjectId?: string
   readonly path: string
   /** False when the directory is gone or unreadable; the UI says so. */
   readonly available: boolean
@@ -1993,6 +2018,7 @@ export interface CommandPayloads {
   'workspace.addProjectReference': { token: string }
   'workspace.removeProjectReference': { token: string; rootId: string }
   'workspace.saveProject': { token: string; name: string; instructions: string; revision: string }
+  'workspace.personalDelegation': PersonalDelegationRequest
   'workspace.select': { path: string | null }
   'workspace.forget': { path: string }
   'workspace.openFolder': { path: string }
@@ -2026,7 +2052,7 @@ export interface CommandPayloads {
   'core.declarativeRuntimeComponents': { operation: 'save' | 'inspect' | 'rehydrate' | 'transition'; componentId: string; payload: string; expectedVersion?: number; idempotencyKey: string }
   'core.guidedCalibrationSessions': { operation: 'create' | 'inspect' | 'replay' | 'iteration' | 'consolidate' | 'close'; sessionId: string; payload: string; expectedVersion?: number; idempotencyKey: string }
   'core.extensionConformanceKit': { operation: 'run' | 'register' | 'inspect'; subjectId: string; payload: string; expectedVersion?: number; idempotencyKey: string }
-  'core.typedAgentHandoffContract': { operation: 'propose' | 'transition' | 'get' | 'prepare_project' | 'confirm_project'; handoffId: string; packetJson: string; actor: string; reason: string; expectedVersion?: number; idempotencyKey: string }
+  'core.typedAgentHandoffContract': { operation: 'propose' | 'transition' | 'get' | 'prepare_project' | 'confirm_project' | 'launch_project'; handoffId: string; packetJson: string; actor: string; reason: string; expectedVersion?: number; idempotencyKey: string }
   'core.schemaDrivenAgentConfiguration': { operation: 'get_schema' | 'get_snapshot' | 'apply'; scope: string; payload: string; expectedRevision?: number; idempotencyKey: string }
   'core.experienceReplayLibrary': { operation: 'write' | 'list' | 'context'; scope: string; scopeId: string; payload: string; expectedRevision?: number; idempotencyKey: string }
   'core.runtimeInterventionPipeline': { operation: 'evaluate'; runId: string; payload: string; idempotencyKey: string }
@@ -2665,6 +2691,7 @@ export interface CommandResults {
   'workspace.addProjectReference': readonly ProjectReferenceFolder[]
   'workspace.removeProjectReference': readonly ProjectReferenceFolder[]
   'workspace.saveProject': WorkspaceSelection
+  'workspace.personalDelegation': PersonalDelegationResult
   'workspace.select': WorkspaceSelection
   'workspace.forget': WorkspaceSelection
   'workspace.openFolder': { opened: boolean }

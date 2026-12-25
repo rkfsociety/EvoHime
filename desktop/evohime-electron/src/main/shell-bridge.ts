@@ -42,7 +42,9 @@ import type { CodexService } from './codex-service'
 import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
 import { ChatStoreError, type ChatStore } from './chat-store'
-import { normalizeWorkspacePath, type ProjectReferenceSet } from './workspace-store'
+import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
+import { parseProjectRegistration } from './project-registration'
+import { executePersonalDelegation } from './personal-project-delegation'
 import { rememberHiveAutonomyChoice } from './hive-autonomy-session'
 import { resolveIdentity, resolveRepository } from './identity'
 import {
@@ -62,7 +64,7 @@ import { isAllowedExternalUrl } from './security-policy'
 import type { ListenerRuntimeService } from './update/listener-runtime'
 import type { OllamaRuntimeService } from './ollama-runtime'
 import type { UpdateController } from './update/update-service'
-import type { ConfigureProjectRequest, WorkspaceService } from './workspace-service'
+import type { ConfigureProjectRequest, RegisterProjectRequest, WorkspaceService } from './workspace-service'
 
 /**
  * Translates the narrow renderer API into `desktop-ipc-v1` commands.
@@ -131,6 +133,37 @@ function configureProjectReferences(client: CorePipeClient, request: ConfigurePr
         }), 'utf8')}
     })
     if (result !== 'queued') finish(new Error('project-config-unknown-result'))
+  })
+}
+
+/** Native-picker registration has a request-specific acknowledgement.
+ * It cannot be invoked through generic core.workspaceSets. */
+function registerCoreProject(client: CorePipeClient, request: RegisterProjectRequest): Promise<CoreProjectBinding> {
+  const requestId = randomUUID()
+  if (client.state.connection !== 'connected') return Promise.reject(new Error('project-registration-unavailable'))
+  return new Promise((resolve, reject) => {
+    const finish = (binding?: CoreProjectBinding) => {
+      clearTimeout(timer)
+      client.off('core-event', receive)
+      if (binding) resolve(binding)
+      else reject(new Error('project-registration-rejected'))
+    }
+    const receive = (event: CoreEvent) => {
+      if (event.eventType !== 'workspace_sets.project_registered') return
+      let raw: unknown
+      try { raw = JSON.parse(event.payload) } catch { return }
+      if (asRecord(raw)['request_id'] !== requestId) return
+      finish(parseProjectRegistration(raw, requestId, request))
+    }
+    const timer = setTimeout(() => finish(), 5_000)
+    client.on('core-event', receive)
+    const result = client.send({
+      requestId,
+      workspaceSets: { schemaVersion: 1, setId: request.projectId,
+        operation: 'register_shell_project', expectedVersion: request.expectedVersion, idempotencyKey: requestId,
+        payload: Buffer.from(JSON.stringify({ title: request.title, workspace_path: request.workspacePath }), 'utf8') }
+    })
+    if (result !== 'queued') finish()
   })
 }
 
@@ -377,12 +410,17 @@ function dispatch(
     case 'workspace.saveProject': {
       const { token, name, instructions, revision } = asRecord(payload)
       if (typeof token !== 'string' || typeof name !== 'string' || typeof instructions !== 'string' || typeof revision !== 'string') return failure('invalid-payload', 'Некорректные настройки проекта.')
-      return workspaces.saveProject(token, name, instructions, revision, request => configureProjectReferences(client, request))
+      return workspaces.saveProject(token, name, instructions, revision, request => configureProjectReferences(client, request), request => registerCoreProject(client, request))
         .then(value => {
           applyWorkspacePermissionMode(client, value.permissionMode)
           return {ok:true, value}
         }).catch(projectConfigFailure)
     }
+
+    case 'workspace.personalDelegation':
+      return executePersonalDelegation(client, workspaces, chats, payload)
+        .then(value => ({ok:true as const, value}))
+        .catch(() => failure('protocol-error', 'Не удалось подтвердить передачу задачи. Проверьте проект и подключение.'))
 
     case 'workspace.select': {
       const requestedPath = asRecord(payload)['path']
@@ -733,7 +771,7 @@ function dispatch(
 
     case 'core.typedAgentHandoffContract': {
       const value = asRecord(payload)
-      const operation = ['propose', 'transition', 'get', 'prepare_project', 'confirm_project'].includes(String(value['operation'])) ? String(value['operation']) : null
+      const operation = ['propose', 'transition', 'get', 'prepare_project', 'confirm_project', 'launch_project'].includes(String(value['operation'])) ? String(value['operation']) : null
       const handoffId = asBoundedString(value['handoffId']); const packetJson = value['packetJson'] === '' && operation === 'get' ? '' : asBoundedString(value['packetJson'])
       const actor = value['actor'] === '' && operation === 'get' ? '' : asBoundedString(value['actor']); const reason = value['reason'] === '' && operation === 'get' ? '' : asBoundedString(value['reason']); const idempotencyKey = asBoundedString(value['idempotencyKey'])
       const expectedVersion = value['expectedVersion'] === undefined ? 0 : asNonNegativeInteger(value['expectedVersion'])
@@ -2532,7 +2570,7 @@ function dispatch(
       const title = asBoundedString(value['title'])
       const workspacePath = asBoundedString(value['workspacePath'])
       const sourceRef = value['sourceRef'] === undefined ? '' : asBoundedString(value['sourceRef'])
-      if (projectId === null || title === null || workspacePath === null || sourceRef === null) {
+      if (projectId === null || projectId.startsWith('shell-project-') || title === null || workspacePath === null || sourceRef === null) {
         return failure('invalid-payload', 'Некорректные параметры проекта.')
       }
       return accepted(client.send({ createProject: { projectId, title, workspacePath, sourceRef } }))

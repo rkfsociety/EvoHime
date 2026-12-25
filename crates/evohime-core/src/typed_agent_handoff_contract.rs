@@ -138,6 +138,9 @@ pub struct HandoffRecord {
     /// This is not an executable permission token or a dispatched child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_consent: Option<ProjectHandoffConsent>,
+    /// A separately authorized read-only dispatch, fenced durably before any model call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_launch: Option<ProjectHandoffLaunch>,
 }
 
 /// A local controller may only propose a registered project ID and a task
@@ -147,6 +150,9 @@ pub struct HandoffRecord {
 pub(crate) struct PrepareProjectHandoff {
     pub project_id: String,
     pub source_task_id: String,
+    /// Exact native workspace receipt; required for reserved Shell projects.
+    #[serde(default)]
+    pub expected_identity_digest: Option<String>,
 }
 
 /// Core-resolved registered identity, stored only in authenticated metadata
@@ -217,6 +223,72 @@ pub struct ProjectHandoffConsent {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConfirmProjectHandoff {
     pub proposal_digest: String,
+}
+
+/// The local controller must separately authorize actual read-only execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LaunchProjectHandoff {
+    pub proposal_digest: String,
+    pub confirm_read_only_execution: bool,
+}
+
+/// Reserved IDs cannot be started through the ordinary IPC StartTask path.
+pub(crate) fn reserved_delegated_seed(task_id: &str, client_message_id: &str) -> bool {
+    task_id.starts_with("delegated-task-") || client_message_id.starts_with("delegated-message-")
+}
+
+/// Recover the only seed IDs that may authorize a follow-up in a delegated chat.
+pub(crate) fn delegated_seed_ids(conversation_id: &str) -> Option<(String, String)> {
+    let suffix = conversation_id.strip_prefix("delegated-chat-")?;
+    let id = uuid::Uuid::parse_str(suffix).ok()?;
+    if id.to_string() != suffix {
+        return None;
+    }
+    Some((
+        format!("delegated-task-{suffix}"),
+        format!("delegated-message-{suffix}"),
+    ))
+}
+
+/// Stable child identity and exact approved objective for an accepted conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegatedProjectChatSeed {
+    /// New independent conversation, never the source personal chat.
+    pub chat_id: String,
+    /// Registered path for conversation binding and Shell grouping.
+    pub workspace_path: String,
+    /// Stable task ID minted once for the one dispatch.
+    pub task_id: String,
+    /// Stable initial user message ID minted once.
+    pub client_message_id: String,
+    /// Exact approved objective, without unapproved parent context.
+    pub prompt: String,
+}
+
+/// Durable dispatch state. Claimed is deliberately not replayable after a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectLaunchState {
+    /// Execution authorized and fenced, final outcome may still be unknown.
+    Claimed,
+    /// Conversation claim was dispatched into the existing Core task runtime.
+    Dispatched,
+    /// Dispatch preparation failed before execution began.
+    Failed,
+}
+
+/// One project launch for one confirmed handoff, never a reusable grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectHandoffLaunch {
+    /// Exact confirmed proposal digest.
+    pub proposal_digest: String,
+    /// Revision at which the explicit launch was requested.
+    pub launch_revision: u64,
+    /// Stable source/target-linked child identity.
+    pub seed: DelegatedProjectChatSeed,
+    /// Last durable dispatch state, not task completion.
+    pub dispatch_state: ProjectLaunchState,
 }
 
 /// A successful metadata operation, bound to its exact digest and revision.
@@ -333,6 +405,7 @@ pub fn propose(
         operation_receipts: BTreeMap::new(),
         project_target: None,
         project_consent: None,
+        project_launch: None,
     })
 }
 
@@ -357,6 +430,9 @@ pub fn transition(
     if record.project_target.is_some()
         && matches!(next, HandoffState::Accepted | HandoffState::Active)
     {
+        return Err(HandoffError::InvalidTransition);
+    }
+    if record.project_launch.is_some() && next != HandoffState::Revoked {
         return Err(HandoffError::InvalidTransition);
     }
     let allowed = matches!(
@@ -584,6 +660,77 @@ pub(crate) fn transition_authenticated(
     Ok(true)
 }
 
+/// Local metadata registration from the authenticated native project picker.
+/// This neither grants filesystem access nor launches a task.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegisterShellProject {
+    title: String,
+    workspace_path: String,
+}
+
+fn shell_directory_fingerprint(canonical: &str) -> String {
+    format!(
+        "shell-native-directory:v1:{}",
+        crate::sha256_hex(canonical.as_bytes())
+    )
+}
+
+/// Register or deliberately rename the same native-selected directory.
+/// A moved/repointed directory cannot silently reuse the remembered project.
+pub(crate) fn register_shell_project(
+    database: &evohime_local_storage::LocalDatabase,
+    project_id: &str,
+    expected_version: u64,
+    request: RegisterShellProject,
+) -> Result<ProjectHandoffIdentity, HandoffError> {
+    let path = std::path::Path::new(&request.workspace_path);
+    if request.title.is_empty()
+        || request.title.len() > 480
+        || request.title.trim() != request.title
+        || request.title.chars().any(char::is_control)
+        || request.workspace_path.len() > 1024
+        || request.workspace_path.chars().any(char::is_control)
+        || !path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+        || project_id
+            != format!(
+                "shell-project-{}",
+                crate::task_memory::project_scope_id(&request.workspace_path)
+            )
+    {
+        return Err(HandoffError::Invalid("shell_project_identity"));
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|_| HandoffError::Invalid("project_workspace_unavailable"))?;
+    if !canonical.is_dir() {
+        return Err(HandoffError::Invalid("project_workspace_not_directory"));
+    }
+    let canonical = canonical
+        .to_str()
+        .ok_or(HandoffError::Invalid("project_workspace_encoding"))?;
+    if canonical.len() > 4096 || canonical.chars().any(char::is_control) {
+        return Err(HandoffError::Invalid("project_workspace"));
+    }
+    let version = i64::try_from(expected_version)
+        .map_err(|_| HandoffError::Invalid("shell_project_version"))?;
+    let record = database
+        .register_shell_project(
+            project_id,
+            &request.title,
+            &request.workspace_path,
+            &shell_directory_fingerprint(canonical),
+            version,
+        )
+        .map_err(|_| HandoffError::Invalid("shell_project_conflict"))?;
+    resolve_project_identity(&record)
+}
+
 /// Resolves a registered project record to a canonical local directory. Its
 /// digest includes the stored path and all identity fields because legacy
 /// project upsert may change the path without incrementing its version.
@@ -609,6 +756,17 @@ pub(crate) fn resolve_project_identity(
         .to_owned();
     if canonical_workspace.len() > 4096 || canonical_workspace.chars().any(char::is_control) {
         return Err(HandoffError::Invalid("project_workspace"));
+    }
+    if project.id.starts_with("shell-project-")
+        && (project.id
+            != format!(
+                "shell-project-{}",
+                crate::task_memory::project_scope_id(&project.workspace_path)
+            )
+            || project.source_ref.as_deref()
+                != Some(shell_directory_fingerprint(&canonical_workspace).as_str()))
+    {
+        return Err(HandoffError::Invalid("project_target_changed"));
     }
     let identity_digest = operation_digest(&(
         &project.id,
@@ -808,9 +966,243 @@ pub(crate) fn confirm_project_handoff(
     Ok(true)
 }
 
+/// Claim exactly one explicitly requested launch. No runtime permission is
+/// inherited from the personal conversation or the declared receiving role.
+/// The caller must persist the resulting revision before accepting the child
+/// message and must never retry execution from a pre-existing claim.
+pub(crate) fn claim_project_launch(
+    record: &mut HandoffRecord,
+    request: &LaunchProjectHandoff,
+    project: &ProjectHandoffIdentity,
+    source: &PersonalTaskSource,
+    registered_path: &str,
+    context: &HandoffOperationContext<'_>,
+) -> Result<bool, HandoffError> {
+    let HandoffOperationContext {
+        principal,
+        verified_actor,
+        request_id,
+        expected_version,
+        key,
+        now_ms,
+    } = *context;
+    require_principal(record, principal)?;
+    if !bounded(verified_actor) || !bounded(request_id) || !request.confirm_read_only_execution {
+        return Err(HandoffError::Unauthorized);
+    }
+    let target = record
+        .project_target
+        .as_ref()
+        .ok_or(HandoffError::Invalid("project_not_prepared"))?;
+    let consent = record
+        .project_consent
+        .as_ref()
+        .ok_or(HandoffError::Invalid("project_consent_required"))?;
+    let digest = operation_digest(&("launch_project", request, principal, expected_version))?;
+    if operation_replayed(record, key, &digest)? {
+        return Ok(false);
+    }
+    if record.version != expected_version {
+        return Err(HandoffError::Stale);
+    }
+    if record.state != HandoffState::Accepted || record.project_launch.is_some() {
+        return Err(HandoffError::InvalidTransition);
+    }
+    if target.project != *project
+        || target.source != *source
+        || target.permission_mode != "read_only"
+        || target.objective != record.packet.objective
+        || target.proposal_digest != request.proposal_digest
+        || consent.proposal_digest != request.proposal_digest
+        || consent.controller_scope != principal
+        || consent.confirmed_revision.checked_add(1) != Some(record.version)
+        || target.proposal_digest
+            != operation_digest(&(&record.packet, project, source, "read_only"))?
+        || !std::path::Path::new(registered_path).is_absolute()
+        || registered_path.len() > 1024
+        || registered_path.chars().any(char::is_control)
+        || std::path::Path::new(registered_path)
+            .components()
+            .any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )
+            })
+        || crate::task_memory::project_scope_id(registered_path)
+            != crate::task_memory::project_scope_id(
+                &std::path::Path::new(registered_path)
+                    .components()
+                    .collect::<std::path::PathBuf>()
+                    .to_string_lossy(),
+            )
+    {
+        return Err(HandoffError::Invalid("project_target_changed"));
+    }
+    if expire_if_due(record, now_ms) {
+        return Err(HandoffError::Expired);
+    }
+    // Mint once within the durable claim; an untrusted caller cannot predict a seed.
+    let id = uuid::Uuid::new_v4().to_string();
+    let launch = ProjectHandoffLaunch {
+        proposal_digest: request.proposal_digest.clone(),
+        launch_revision: expected_version,
+        seed: DelegatedProjectChatSeed {
+            chat_id: format!("delegated-chat-{id}"),
+            task_id: format!("delegated-task-{id}"),
+            client_message_id: format!("delegated-message-{id}"),
+            workspace_path: registered_path.to_owned(),
+            prompt: record.packet.objective.clone(),
+        },
+        dispatch_state: ProjectLaunchState::Claimed,
+    };
+    record.project_launch = Some(launch);
+    append_metadata_revision(
+        record,
+        HandoffState::Accepted,
+        verified_actor,
+        "project_launch_claimed",
+        now_ms,
+    );
+    record.operation_receipts.insert(
+        key.into(),
+        HandoffOperationReceipt {
+            digest,
+            result_version: record.version,
+        },
+    );
+    Ok(true)
+}
+
+/// Record only a dispatch outcome proven by the existing conversation dispatch
+/// claim. Task completion is deliberately independent of metadata consent.
+pub(crate) fn finish_project_launch(
+    record: &mut HandoffRecord,
+    seed: &DelegatedProjectChatSeed,
+    dispatched: bool,
+    now_ms: i64,
+) -> Result<(), HandoffError> {
+    let launch = record
+        .project_launch
+        .as_mut()
+        .ok_or(HandoffError::Invalid("project_launch_missing"))?;
+    if launch.seed != *seed
+        || launch.dispatch_state != ProjectLaunchState::Claimed
+        || record.state != HandoffState::Accepted
+    {
+        return Err(HandoffError::InvalidTransition);
+    }
+    launch.dispatch_state = if dispatched {
+        ProjectLaunchState::Dispatched
+    } else {
+        ProjectLaunchState::Failed
+    };
+    append_metadata_revision(
+        record,
+        if dispatched {
+            HandoffState::Active
+        } else {
+            HandoffState::Failed
+        },
+        "core/dispatch",
+        if dispatched {
+            "project_chat_dispatched"
+        } else {
+            "project_chat_dispatch_failed"
+        },
+        now_ms,
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_shell_registration_is_idempotent_and_cannot_repoint_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let db_path = directory.path().join("registration.sqlite");
+        let db = evohime_local_storage::LocalDatabase::open(&db_path).unwrap();
+        let workspace_path = other.path().to_str().unwrap().to_owned();
+        let project_id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(&workspace_path)
+        );
+        let request = |title: &str| RegisterShellProject {
+            title: title.into(),
+            workspace_path: workspace_path.clone(),
+        };
+        let first = register_shell_project(&db, &project_id, 0, request("Original")).unwrap();
+        assert_eq!(first.project_version, 1);
+        assert_eq!(
+            register_shell_project(&db, &project_id, 0, request("Original")).unwrap(),
+            first
+        );
+        assert!(register_shell_project(&db, &project_id, 0, request("Stale rename")).is_err());
+        let renamed = register_shell_project(&db, &project_id, 1, request("Renamed")).unwrap();
+        assert_eq!(renamed.project_version, 2);
+        assert_ne!(renamed.identity_digest, first.identity_digest);
+        assert_eq!(
+            register_shell_project(&db, &project_id, 1, request("Renamed")).unwrap(),
+            renamed
+        );
+        assert!(register_shell_project(&db, &project_id, 1, request("Old title")).is_err());
+        assert!(db
+            .create_project(
+                &project_id,
+                "Override",
+                directory.path().to_str().unwrap(),
+                None
+            )
+            .is_err());
+        assert!(register_shell_project(
+            &db,
+            &project_id,
+            2,
+            RegisterShellProject {
+                title: "Renamed".into(),
+                workspace_path: directory.path().to_str().unwrap().into()
+            }
+        )
+        .is_err());
+
+        let mut stored = db.get_project(&project_id).unwrap().unwrap();
+        stored.source_ref = Some("shell-native-directory:v1:wrong".into());
+        assert!(resolve_project_identity(&stored).is_err());
+        assert_eq!(
+            resolve_project_identity(&db.get_project(&project_id).unwrap().unwrap()).unwrap(),
+            renamed
+        );
+    }
+
+    #[test]
+    fn native_shell_registration_does_not_duplicate_a_legacy_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = evohime_local_storage::LocalDatabase::open(
+            &directory.path().join("registration.sqlite"),
+        )
+        .unwrap();
+        let workspace_path = directory.path().to_str().unwrap().to_owned();
+        db.create_project("existing-project", "Existing", &workspace_path, None)
+            .unwrap();
+        let project_id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(&workspace_path)
+        );
+        assert!(register_shell_project(
+            &db,
+            &project_id,
+            0,
+            RegisterShellProject {
+                title: "New title".into(),
+                workspace_path
+            }
+        )
+        .is_err());
+        assert!(db.get_project(&project_id).unwrap().is_none());
+    }
 
     fn context<'a>(
         principal: &'a str,
@@ -1307,6 +1699,202 @@ mod tests {
             record.project_consent.as_ref().unwrap().confirmed_revision,
             2
         );
+        // Consent is metadata, not execution. A fresh explicit launch must
+        // bind the same project/source/digest/revision a second time.
+        assert!(record.project_launch.is_none());
+        let mut launched = record.clone();
+        let launch = LaunchProjectHandoff {
+            proposal_digest: consent.proposal_digest.clone(),
+            confirm_read_only_execution: true,
+        };
+        let launch_context = context(
+            "local-shell-controller",
+            "ipc-shell:first",
+            "launch-request",
+            3,
+            "launch-project",
+            4,
+        );
+        let path = directory.path().to_str().unwrap();
+        assert_eq!(
+            claim_project_launch(
+                &mut launched,
+                &LaunchProjectHandoff {
+                    confirm_read_only_execution: false,
+                    ..launch.clone()
+                },
+                &project,
+                &source,
+                path,
+                &launch_context
+            ),
+            Err(HandoffError::Unauthorized)
+        );
+        assert_eq!(
+            claim_project_launch(
+                &mut launched,
+                &launch,
+                &changed,
+                &source,
+                path,
+                &launch_context
+            ),
+            Err(HandoffError::Invalid("project_target_changed"))
+        );
+        assert!(claim_project_launch(
+            &mut launched,
+            &launch,
+            &project,
+            &source,
+            path,
+            &launch_context
+        )
+        .unwrap());
+        let seed = launched.project_launch.as_ref().unwrap().seed.clone();
+        assert_ne!(seed.chat_id, PERSONAL_CONVERSATION_ID);
+        assert!(reserved_delegated_seed(
+            &seed.task_id,
+            &seed.client_message_id
+        ));
+        assert_eq!(
+            delegated_seed_ids(&seed.chat_id),
+            Some((seed.task_id.clone(), seed.client_message_id.clone()))
+        );
+        assert_eq!(seed.workspace_path, path);
+        assert_eq!(seed.prompt, record.packet.objective);
+        assert_eq!(
+            launched.project_launch.as_ref().unwrap().dispatch_state,
+            ProjectLaunchState::Claimed
+        );
+        assert_eq!(launched.state, HandoffState::Accepted);
+        let mut replayed: HandoffRecord =
+            serde_json::from_slice(&serde_json::to_vec(&launched).unwrap()).unwrap();
+        assert!(!claim_project_launch(
+            &mut replayed,
+            &launch,
+            &project,
+            &source,
+            path,
+            &launch_context
+        )
+        .unwrap());
+        assert_eq!(replayed.project_launch.as_ref().unwrap().seed, seed);
+        finish_project_launch(&mut replayed, &seed, true, 5).unwrap();
+        assert_eq!(replayed.state, HandoffState::Active);
+        assert_eq!(
+            replayed.project_launch.as_ref().unwrap().dispatch_state,
+            ProjectLaunchState::Dispatched
+        );
+        assert!(!claim_project_launch(
+            &mut replayed,
+            &launch,
+            &project,
+            &source,
+            path,
+            &launch_context
+        )
+        .unwrap());
+        let new_key = context(
+            "local-shell-controller",
+            "ipc-shell:first",
+            "other-request",
+            replayed.version,
+            "new-launch",
+            6,
+        );
+        assert_eq!(
+            claim_project_launch(&mut replayed, &launch, &project, &source, path, &new_key),
+            Err(HandoffError::InvalidTransition)
+        );
+        assert_eq!(
+            transition_authenticated(
+                &mut replayed,
+                HandoffState::Completed,
+                "unverified",
+                &new_key
+            ),
+            Err(HandoffError::InvalidTransition)
+        );
+
+        // The general chat path can only follow up after the exact seed
+        // message was durably dispatched, never just after acceptance.
+        use evohime_local_storage::domains::audit;
+        let workspace = crate::task_memory::project_scope_id(path);
+        assert!(!audit::is_bound_message_dispatched(
+            db.connection(),
+            &seed.task_id,
+            &seed.chat_id,
+            &seed.client_message_id,
+            &workspace
+        )
+        .unwrap());
+        let payload = br#"{"content":"review"}"#;
+        audit::accept_message(
+            db.connection(),
+            audit::AcceptMessageInput {
+                conversation_id: &seed.chat_id,
+                workspace_id: &workspace,
+                task_id: &seed.task_id,
+                client_message_id: &seed.client_message_id,
+                authoritative_payload: payload,
+                renderer_payload: payload,
+                content_hash: &"2".repeat(64),
+                timestamp_ms: 5,
+            },
+        )
+        .unwrap();
+        assert!(!audit::is_bound_message_dispatched(
+            db.connection(),
+            &seed.task_id,
+            &seed.chat_id,
+            &seed.client_message_id,
+            &workspace
+        )
+        .unwrap());
+        assert!(audit::claim_message_dispatch(
+            db.connection(),
+            &seed.chat_id,
+            &seed.client_message_id
+        )
+        .unwrap());
+        assert!(!audit::claim_message_dispatch(
+            db.connection(),
+            &seed.chat_id,
+            &seed.client_message_id
+        )
+        .unwrap());
+        assert!(!audit::is_bound_message_dispatched(
+            db.connection(),
+            &seed.task_id,
+            &seed.chat_id,
+            &seed.client_message_id,
+            &workspace
+        )
+        .unwrap());
+        audit::finish_message_dispatch(
+            db.connection(),
+            &seed.chat_id,
+            &seed.client_message_id,
+            true,
+        )
+        .unwrap();
+        assert!(audit::is_bound_message_dispatched(
+            db.connection(),
+            &seed.task_id,
+            &seed.chat_id,
+            &seed.client_message_id,
+            &workspace
+        )
+        .unwrap());
+        assert!(!audit::is_bound_message_dispatched(
+            db.connection(),
+            &seed.task_id,
+            &seed.chat_id,
+            &seed.client_message_id,
+            &workspace_id
+        )
+        .unwrap());
+
         let mut restarted: HandoffRecord =
             serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
         assert!(!confirm_project_handoff(

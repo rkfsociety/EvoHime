@@ -204,6 +204,50 @@ impl IpcBridge {
                     .await?;
             }
             Some(generated::command_envelope::Command::StartTask(start)) => {
+                // Initial delegation is dispatched only by the authenticated
+                // handoff claim, not by a generic StartTask with caller-chosen
+                // permission mode. Later user turns need the real seed binding.
+                if crate::typed_agent_handoff_contract::reserved_delegated_seed(
+                    &start.task_id,
+                    &start.client_message_id,
+                ) {
+                    self.write_conversation_event_log_response(
+                        writer,
+                        conversation_event_log_error("accept", &start.conversation_id, "forbidden"),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                if start.conversation_id.starts_with("delegated-chat-") {
+                    let allowed = if let Some((task_id, message_id)) =
+                        crate::typed_agent_handoff_contract::delegated_seed_ids(
+                            &start.conversation_id,
+                        ) {
+                        let database = self.journal.database().lock().await;
+                        evohime_local_storage::domains::audit::is_bound_message_dispatched(
+                            database.connection(),
+                            &task_id,
+                            &start.conversation_id,
+                            &message_id,
+                            &crate::task_memory::project_scope_id(&start.workspace_path),
+                        )
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if !allowed {
+                        self.write_conversation_event_log_response(
+                            writer,
+                            conversation_event_log_error(
+                                "accept",
+                                &start.conversation_id,
+                                "forbidden",
+                            ),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
                 let trusted_hive_shell = is_trusted_hive_shell(authenticated_client);
                 let hive_conversation =
                     start.conversation_id == crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID;

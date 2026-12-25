@@ -210,6 +210,22 @@ export function ProjectSidebar({
     void loadChats()
   }, [loadChats, revision])
 
+  // A local child becomes visible only after the trusted main-process receipt
+  // has been materialized in ChatStore. Never derive a chat from model output.
+  const materializedDelegatedChat = useMemo(() => {
+    for (const event of events) {
+      if (event.eventType !== 'typed_agent_handoff_contract.result') continue
+      try {
+        const payload = JSON.parse(event.payload) as Record<string, unknown>
+        if (payload['local_chat_materialized'] === true && typeof payload['local_chat_id'] === 'string') return payload['local_chat_id']
+      } catch { /* malformed projection does not trigger a refresh */ }
+    }
+    return null
+  }, [events])
+  useEffect(() => {
+    if (materializedDelegatedChat) void loadChats()
+  }, [loadChats, materializedDelegatedChat])
+
   const selectWorkspace = useCallback(async (path: string | null): Promise<boolean> => {
     if (!api) return false
     const outcome = await api.invoke('workspace.select', { path })

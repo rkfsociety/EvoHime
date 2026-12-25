@@ -696,6 +696,36 @@ pub fn task_binding(
         .optional()?)
 }
 
+/// Verifies an accepted seed task and its exact message/workspace binding have
+/// actually reached the durable dispatched state. This is read-only and
+/// does not claim or create a message.
+///
+/// # Errors
+///
+/// Returns a validation or storage error for an invalid identity/query.
+pub fn is_bound_message_dispatched(
+    connection: &Connection,
+    task_id: &str,
+    conversation_id: &str,
+    client_message_id: &str,
+    workspace_id: &str,
+) -> Result<bool, ConversationStoreError> {
+    validate_id(conversation_id)?;
+    validate_id(client_message_id)?;
+    let Some((conversation, client, workspace)) = task_binding(connection, task_id)? else {
+        return Ok(false);
+    };
+    if conversation != conversation_id || client != client_message_id || workspace != workspace_id {
+        return Ok(false);
+    }
+    let status: Option<String> = connection.query_row(
+        "SELECT dispatch_state FROM conversation_log_client_messages WHERE conversation_id=?1 AND client_message_id=?2",
+        params![conversation_id, client_message_id],
+        |row| row.get(0),
+    ).optional()?;
+    Ok(status.as_deref() == Some("dispatched"))
+}
+
 fn validate_id(value: &str) -> Result<(), ConversationStoreError> {
     if value.is_empty()
         || value.len() > 128

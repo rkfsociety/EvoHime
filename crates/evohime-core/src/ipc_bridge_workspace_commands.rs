@@ -332,6 +332,8 @@ impl IpcBridge {
             .coordinator
             .as_ref()
             .ok_or_else(|| FrameError::Io("core command queue is not configured".into()))?;
+        let launch = operation == "launch_project";
+        let response_id = request.handoff_id.clone();
         let (reply, response) = oneshot::channel();
         coordinator
             .dispatch(CoreCommand::TypedAgentHandoffContract {
@@ -348,11 +350,31 @@ impl IpcBridge {
             })
             .await
             .map_err(|e| FrameError::Io(e.to_string()))?;
-        response
+        let result = response
             .await
-            .map_err(|_| FrameError::Io("core command queue dropped the response".into()))?
-            .map_err(FrameError::Io)
-            .map_err(IpcBridgeError::from)
+            .map_err(|_| FrameError::Io("core command queue dropped the response".into()))?;
+        match result {
+            Ok(bytes) => Ok(bytes),
+            Err(error) if launch => {
+                let code = match error.as_str() {
+                    "unauthorized"
+                    | "stale"
+                    | "duplicate"
+                    | "expired"
+                    | "invalid_transition"
+                    | "project_not_prepared"
+                    | "project_consent_required"
+                    | "project_target_changed"
+                    | "registered_project_not_found"
+                    | "personal_source_task_not_found"
+                    | "delegated_dispatch_unknown" => error.as_str(),
+                    _ => "handoff_launch_failed",
+                };
+                serde_json::to_vec(&serde_json::json!({"status":"launch_rejected", "handoff_id":response_id, "error_code":code}))
+                    .map_err(|error| IpcBridgeError::from(FrameError::Io(error.to_string())))
+            }
+            Err(error) => Err(IpcBridgeError::from(FrameError::Io(error))),
+        }
     }
 
     pub(crate) async fn dispatch_schema_driven_agent_configuration(

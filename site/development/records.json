@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "windows-manual-project-delegation-934-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Передача задачи из личной беседы в проект",
+        "en": "Transfer a personal chat task into a project"
+      },
+      "summary": {
+        "ru": "Кандидат Windows Core 934 / Shell 240 / UI 531: регистрация через существующее сохранение проекта, выбор целевой папки и два подтверждения отдельной задачи только на чтение. CI и живой запуск ожидаются; автоматическое делегирование и внешний API не заявлены.",
+        "en": "Windows Core 934 / Shell 240 / UI 531 candidate: existing project Save registers workspace, choose the exact target and separately approve a read-only task. CI and live launch pending; automatic delegation and external API are not claimed."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "android-ci-one-shot-213-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "One-shot CI card actions"
       },
       "summary": {
-        "ru": "Android 0.0.214 скрывает нажатые действия старой карточки; автоматическая проверка не зависит от кнопки. Разбор ошибок запускается один раз при принятии задачи. 213 не собрался, 214 исправляет ошибку Context; CI и живая приёмка ожидаются.",
-        "en": "Android 0.0.214 hides consumed actions on the old card; automatic checks are independent of the button. Repair starts once when the task is accepted. 213 failed to compile; 214 corrects the Context error. CI and live acceptance pending."
+        "ru": "Android 0.0.214 скрывает нажатые действия старой карточки; автоматическая проверка не зависит от кнопки. Разбор ошибок запускается один раз при принятии задачи. 213 не собрался, 214 опубликован после исправления Context; все 8 CI зелёные, живая приёмка ожидается.",
+        "en": "Android 0.0.214 hides consumed actions on the old card; automatic checks are independent of the button. Repair starts once when the task is accepted. 213 failed to compile; 214 published after correcting the Context issue, all eight CI runs passed. Live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
     },

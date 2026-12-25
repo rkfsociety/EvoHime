@@ -11,12 +11,90 @@ impl LocalDatabase {
         workspace_path: &str,
         source_ref: Option<&str>,
     ) -> Result<ProjectRecord, StorageError> {
+        if id.starts_with("shell-project-") {
+            return Err(StorageError::InvalidInput(
+                "reserved shell project id".into(),
+            ));
+        }
         self.connection.execute(
             "INSERT INTO projects(id, title, workspace_path, source_ref) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
              workspace_path = excluded.workspace_path, source_ref = excluded.source_ref",
             rusqlite::params![id, title, workspace_path, source_ref],
         )?;
+        self.get_project(id)?
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    /// Registers a native-picker project without changing its workspace identity.
+    ///
+    /// The reserved namespace is inaccessible to generic project upserts.
+    /// The caller must validate the authenticated Shell request and canonical
+    /// directory fingerprint before invoking this storage operation. An exact
+    /// replay is harmless; a rename requires the observed project version.
+    ///
+    /// # Errors
+    /// Rejects conflicting identity, stale version, duplicate legacy project,
+    /// or any failed SQLite operation.
+    pub fn register_shell_project(
+        &self,
+        id: &str,
+        title: &str,
+        workspace_path: &str,
+        directory_fingerprint: &str,
+        expected_version: i64,
+    ) -> Result<ProjectRecord, StorageError> {
+        if !id.starts_with("shell-project-")
+            || !directory_fingerprint.starts_with("shell-native-directory:v1:")
+            || expected_version < 0
+        {
+            return Err(StorageError::InvalidInput(
+                "invalid shell project identity".into(),
+            ));
+        }
+        if let Some(record) = self.get_project(id)? {
+            if record.workspace_path != workspace_path
+                || record.source_ref.as_deref() != Some(directory_fingerprint)
+            {
+                return Err(StorageError::InvalidInput(
+                    "shell project directory changed".into(),
+                ));
+            }
+            if record.title == title {
+                return Ok(record);
+            }
+            if record.version != expected_version {
+                return Err(StorageError::VersionConflict {
+                    entity: "shell_project",
+                    id: id.into(),
+                    expected: expected_version,
+                    current: record.version,
+                });
+            }
+            let changed = self.connection.execute(
+                "UPDATE projects SET title=?2, version=version+1 WHERE id=?1 AND version=?3 AND workspace_path=?4 AND source_ref=?5",
+                rusqlite::params![id, title, expected_version, workspace_path, directory_fingerprint],
+            )?;
+            if changed != 1 {
+                return Err(StorageError::InvalidInput(
+                    "shell project changed concurrently".into(),
+                ));
+            }
+        } else {
+            if expected_version != 0
+                || self
+                    .get_project_by_workspace_path(workspace_path)?
+                    .is_some()
+            {
+                return Err(StorageError::InvalidInput(
+                    "workspace already registered or stale shell project".into(),
+                ));
+            }
+            self.connection.execute(
+                "INSERT INTO projects(id,title,workspace_path,source_ref) VALUES (?1,?2,?3,?4)",
+                rusqlite::params![id, title, workspace_path, directory_fingerprint],
+            )?;
+        }
         self.get_project(id)?
             .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
     }

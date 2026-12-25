@@ -7,9 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   MAX_RECENT_WORKSPACES,
   normalizeWorkspacePath,
+  shellProjectId,
   WorkspaceStore
 } from '../src/main/workspace-store'
-import { WorkspaceService, type ConfigureProjectRequest } from '../src/main/workspace-service'
+import { WorkspaceService, type ConfigureProjectRequest, type RegisterProjectRequest } from '../src/main/workspace-service'
 
 const directories: string[] = []
 
@@ -246,5 +247,59 @@ describe('project reference folders', () => {
     await reopened.saveProject(edit.token, 'Configured', '', edit.revision, configure)
     expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({expectedVersion:1,expectedHash:'a'.repeat(64),references:[]}))
     expect(reopened.taskReferenceSelection(primary)).toBeUndefined()
+  })
+})
+
+
+describe('native Core project registration', () => {
+  it('registers only on explicit draft Save and persists the correlated identity independently of permissions', async () => {
+    const { store, file } = newStore()
+    const primary = mkdtempSync(join(tmpdir(), 'eva-registration-'))
+    directories.push(primary)
+    const service = new WorkspaceService({store, chooseDirectory: async () => primary})
+    const register = vi.fn(async (request: RegisterProjectRequest) => ({
+      projectId: request.projectId, title: request.title,
+      version: request.expectedVersion + 1, identityDigest: 'a'.repeat(64)
+    }))
+    expect(service.list().options).toEqual([])
+    const draft = await service.projectDraft()
+    expect(register).not.toHaveBeenCalled()
+    if (!draft) throw new Error('missing draft')
+    await service.saveProject(draft.token, 'Configured', '', draft.revision, undefined, register)
+    expect(register).toHaveBeenCalledWith({projectId:shellProjectId(draft.path),expectedVersion:0,title:'Configured',workspacePath:draft.path})
+    const reopened = new WorkspaceService({store: new WorkspaceStore(file)})
+    expect(reopened.registeredProject(draft.path)).toEqual({projectId:shellProjectId(draft.path),title:'Configured',version:1,identityDigest:'a'.repeat(64)})
+    expect(reopened.permissionMode(draft.path)).toBe('ask')
+    expect(reopened.registeredProject(primary + '-not-selected')).toBeUndefined()
+    expect(reopened.select(null)).not.toBe('unknown-workspace')
+    expect(reopened.registeredProject(draft.path)?.version).toBe(1)
+
+    const edit = await reopened.projectDraft(draft.path)
+    if (!edit) throw new Error('missing edit')
+    const rejected = vi.fn(async () => { throw new Error('registration rejected') })
+    await reopened.saveProject(edit.token, 'Renamed', '', edit.revision, undefined, rejected)
+    expect(reopened.list().selected).toBeNull()
+    expect(reopened.registeredProject(draft.path)).toBeUndefined()
+    expect(new WorkspaceStore(file).coreProjectBinding(draft.path)?.version).toBe(1)
+    const retry = await reopened.projectDraft(draft.path)
+    if (!retry) throw new Error('missing retry')
+    await reopened.saveProject(retry.token, 'Renamed', '', retry.revision, undefined, register)
+    expect(register).toHaveBeenLastCalledWith(expect.objectContaining({projectId:shellProjectId(draft.path),expectedVersion:1,title:'Renamed'}))
+    expect(reopened.registeredProject(draft.path)?.version).toBe(2)
+  })
+
+  it('drops fabricated or mismatched persisted binding and refuses stale receipts', () => {
+    const {store,file} = newStore()
+    const path = 'C:\\work\\repo'
+    store.saveProjectEntry(path,'Project',true)
+    const binding = {projectId:shellProjectId(path),title:'Project',version:2,identityDigest:'b'.repeat(64)}
+    store.saveCoreProjectBinding(path,binding)
+    expect(() => store.saveCoreProjectBinding(path, {...binding, version:1})).toThrow('project-registration-rejected')
+    expect(() => store.saveCoreProjectBinding(path, {...binding, identityDigest:'c'.repeat(64)})).toThrow('project-registration-rejected')
+    const raw = JSON.parse(readFileSync(file,'utf8'))
+    raw.recent[0].coreProject.projectId = 'shell-project-'+'0'.repeat(64)
+    writeFileSync(file, JSON.stringify(raw), 'utf8')
+    expect(new WorkspaceStore(file).registeredProject(path)).toBeUndefined()
+    expect(new WorkspaceStore(file).getPermissionMode(path)).toBe('ask')
   })
 })

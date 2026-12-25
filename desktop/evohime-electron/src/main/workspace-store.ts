@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createHash } from 'node:crypto'
 
 import type { PermissionMode } from '@shared/api'
 
@@ -51,12 +52,36 @@ function parseReferenceSet(value: unknown): ProjectReferenceSet | undefined {
   return {setId, version, contentHash, references: result}
 }
 
+/** A correlated Core registration receipt; never a permission grant. */
+export interface CoreProjectBinding {
+  readonly projectId: string
+  readonly title: string
+  readonly version: number
+  readonly identityDigest: string
+}
+
+/** Stable identity uses the same path namespace as Core project_scope_id. */
+export function shellProjectId(path: string): string {
+  return 'shell-project-' + createHash('sha256').update(path.toLowerCase().replace(/\\/g, '/'), 'utf8').digest('hex')
+}
+
+function parseCoreProjectBinding(value: unknown, path: string): CoreProjectBinding | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { projectId, title, version, identityDigest } = value as Record<string, unknown>
+  if (projectId !== shellProjectId(path) || typeof title !== 'string' || !title.trim() || title.length > 120
+    || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1
+    || typeof identityDigest !== 'string' || !/^[0-9a-f]{64}$/.test(identityDigest)) return undefined
+  return { projectId, title, version, identityDigest }
+}
+
 export interface WorkspaceEntry {
   readonly path: string
   readonly lastUsedMs: number
   readonly name?: string
   readonly permissionMode?: PermissionMode
   readonly referenceSet?: ProjectReferenceSet
+  readonly coreProject?: CoreProjectBinding
+  readonly coreProjectVerified?: boolean
 }
 
 export interface WorkspaceState {
@@ -137,6 +162,7 @@ export class WorkspaceStore {
           lastUsedMs: this.now(),
           ...(previous?.name ? { name: previous.name } : {}),
           ...(previous?.referenceSet ? { referenceSet: previous.referenceSet } : {}),
+          ...(previous?.coreProject ? { coreProject: previous.coreProject, coreProjectVerified: previous.coreProjectVerified === true } : {}),
           ...(previous?.permissionMode === undefined
             ? {}
             : { permissionMode: previous.permissionMode })
@@ -163,7 +189,8 @@ export class WorkspaceStore {
     const entry: WorkspaceEntry = {
       path, lastUsedMs: this.now(), name: name.trim(),
       ...(previous?.permissionMode ? { permissionMode: previous.permissionMode } : {}),
-      ...(referenceSet ? { referenceSet } : {})
+      ...(referenceSet ? { referenceSet } : {}),
+      ...(previous?.coreProject ? { coreProject: previous.coreProject, coreProjectVerified: false } : {})
     }
     const recent = !select && previous
       ? current.recent.map(item => samePath(item.path, path) ? entry : item)
@@ -171,6 +198,32 @@ export class WorkspaceStore {
     const next = {...current, selected: select ? path : current.selected, recent}
     this.write(next, true)
     return next
+  }
+
+  /** Previous revision for retry/CAS only, not a usable grant/selection. */
+  coreProjectBinding(path: string): CoreProjectBinding | undefined {
+    return this.read().recent.find(entry => samePath(entry.path, path))?.coreProject
+  }
+
+  /** Persist only a validated response for the still-current explicit project. */
+  saveCoreProjectBinding(path: string, binding: CoreProjectBinding): void {
+    const current = this.read()
+    const previous = current.recent.find(entry => samePath(entry.path, path))
+    const parsed = parseCoreProjectBinding(binding, path)
+    if (!previous || !parsed || previous.name !== binding.title
+      || (previous.coreProject && (binding.version < previous.coreProject.version
+        || (binding.version === previous.coreProject.version && binding.identityDigest !== previous.coreProject.identityDigest)))) {
+      throw new Error('project-registration-rejected')
+    }
+    const recent = current.recent.map(entry => samePath(entry.path, path)
+      ? { ...entry, coreProject: parsed, coreProjectVerified: true } : entry)
+    this.write({ ...current, recent }, true)
+  }
+
+  /** Usable only following an exact receipt; launch must revalidate in Core. */
+  registeredProject(path: string): CoreProjectBinding | undefined {
+    const entry = this.read().recent.find(item => samePath(item.path, path))
+    return entry?.coreProjectVerified && entry.coreProject?.title === entry.name ? entry.coreProject : undefined
   }
 
   referenceSet(path: string): ProjectReferenceSet | undefined {
@@ -249,11 +302,13 @@ export class WorkspaceStore {
       const lastUsedMs = typeof entry['lastUsedMs'] === 'number' ? entry['lastUsedMs'] : 0
       const permissionMode = entry['permissionMode']
       const referenceSet = parseReferenceSet(entry['referenceSet'])
+      const coreProject = parseCoreProjectBinding(entry['coreProject'], path)
       recent.push({
         path,
         lastUsedMs: Number.isFinite(lastUsedMs) ? lastUsedMs : 0,
         ...(typeof entry['name'] === 'string' && entry['name'].length <= 120 ? { name: entry['name'] } : {}),
         ...(referenceSet ? { referenceSet } : {}),
+        ...(coreProject ? { coreProject, coreProjectVerified: entry['coreProjectVerified'] === true && coreProject.title === entry['name'] } : {}),
         ...(permissionMode === 'ask' || permissionMode === 'read_only' || permissionMode === 'full'
           ? { permissionMode }
           : {})

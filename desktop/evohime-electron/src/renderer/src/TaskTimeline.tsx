@@ -10,6 +10,7 @@ import { ModelPicker } from './ModelPicker'
 import { ThinkingEffortPicker } from './ThinkingEffortPicker'
 import { HomeScreen, HomeSuggestions } from './HomeScreen'
 import { PERSONAL_CHAT_ID } from '@shared/personal-chat'
+import { PersonalProjectDelegationDialog } from './PersonalProjectDelegationDialog'
 import { ActivityLine } from './ActivityLine'
 import { AgentExecutionDetails } from './AgentExecutionDetails'
 import { buildTranscript } from './transcript'
@@ -228,6 +229,8 @@ export function TaskTimeline({
   const api = useShellApi()
   const locale = useAppLocale()
   const [chat, setChat] = useState<ChatRecord | null>(null)
+  const [delegationSource, setDelegationSource] = useState<string|null>(null)
+  useEffect(() => { setDelegationSource(null) }, [chatId])
   const [prompt, setPrompt] = useState('')
   const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([])
   const [sentAttachments, setSentAttachments] = useState<readonly ComposerAttachment[]>([])
@@ -880,6 +883,11 @@ export function TaskTimeline({
   const maxTimelineWindowStart = Math.max(0, timelineItems.length - MAX_RENDERED_ITEMS)
   const renderedTimelineStart = Math.min(timelineWindowStart, maxTimelineWindowStart)
   const renderedTimelineDescriptors = timelineItems.slice(renderedTimelineStart, renderedTimelineStart + MAX_RENDERED_ITEMS)
+  const acceptedPersonalTasks = useMemo(() => new Set(
+    chatId === PERSONAL_CHAT_ID && conversationLog?.conversationId === PERSONAL_CHAT_ID
+      ? projectedConversationEvents.filter(event => event.kind === 'user_message_accepted').map(event => event.taskId)
+      : []
+  ), [chatId, conversationLog?.conversationId, projectedConversationEvents])
   const renderedTimelineItems = useMemo(
     () => renderedTimelineDescriptors.map((item, index) => {
       if (item.kind === 'transcript') {
@@ -923,6 +931,10 @@ export function TaskTimeline({
               {translate('Журнал действий')}
             </button>
           ) : null}
+          {acceptedPersonalTasks.has(message.taskId) && !delivery ? (
+            <button type="button" className="message__journal-link" disabled={!CONNECTED_STATES.includes(connection)}
+              onClick={() => setDelegationSource(message.taskId)}>{translate('Передать в проект')}</button>
+          ) : null}
           <MessageActions
             id={messageId}
             text={visiblePrompt}
@@ -933,7 +945,7 @@ export function TaskTimeline({
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError, acceptedPersonalTasks, connection]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
@@ -1284,6 +1296,8 @@ export function TaskTimeline({
 
   return (
     <section className={`chat${empty ? ' chat--empty' : ''}`} aria-label={translate("Ход задачи")}>
+      {personalChat && delegationSource !== null && <PersonalProjectDelegationDialog key={delegationSource}
+        sourceTaskId={delegationSource} onClose={() => setDelegationSource(null)} onChatCreated={onChatTouched} />}
       <RecoveryBanner
         connection={connection}
         events={taskEvents}

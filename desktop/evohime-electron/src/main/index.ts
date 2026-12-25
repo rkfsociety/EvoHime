@@ -6,6 +6,7 @@ import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_pro
 import type { AmbientHotkeyStatus, AppLocale, ListeningState, ShellDiagnostic, ShellState } from '@shared/api'
 
 import { ChatStore } from './chat-store'
+import { materializeDelegatedChatReceipt } from './delegated-chat-receipt'
 import { CodexService } from './codex-service'
 import { JsonlLogger } from './diagnostics/logger'
 import { guardDiagnosticStdio } from './diagnostics/stdio-guard'
@@ -236,6 +237,15 @@ if (process.argv.includes('--evohime-browser-backend')) {
     })
     client.on('core-event', (event) => {
       lastCoreEventAtMs = Date.now()
+      if (event.eventType === 'typed_agent_handoff_contract.result') {
+        // The authenticated direct receipt may carry an exact child seed.
+        // Persist it in ChatStore before projecting status to the renderer,
+        // never retain the seed in general diagnostic/recent-event buffers.
+        void materializeDelegatedChatReceipt(event.payload, shellChats).then(payload => {
+          broadcast({ kind: 'core-event', event: { ...event, payload } })
+        })
+        return
+      }
       if (event.eventType === 'agentic_browser_session.result') {
         // Live browser previews are a transient projection, not diagnostics
         // or conversation history. Never retain their image bytes.

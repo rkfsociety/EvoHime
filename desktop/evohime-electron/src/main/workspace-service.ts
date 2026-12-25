@@ -6,7 +6,7 @@ import { dialog, type BrowserWindow } from 'electron'
 
 import type { PermissionMode, ProjectSettingsDraft, WorkspaceOption, WorkspaceSelection } from '@shared/api'
 
-import { normalizeWorkspacePath, type ProjectReferenceSet, type ReferenceFolder, WorkspaceStore } from './workspace-store'
+import { normalizeWorkspacePath, shellProjectId, type CoreProjectBinding, type ProjectReferenceSet, type ReferenceFolder, WorkspaceStore } from './workspace-store'
 import { isAbsolute, relative, sep } from 'node:path'
 
 export interface ConfigureProjectRequest {
@@ -19,6 +19,15 @@ export interface ConfigureProjectRequest {
   readonly references: readonly ReferenceFolder[]
 }
 export type ConfigureProject = (request: ConfigureProjectRequest) => Promise<ProjectReferenceSet>
+
+export interface RegisterProjectRequest {
+  readonly projectId: string
+  readonly expectedVersion: number
+  readonly title: string
+  readonly workspacePath: string
+}
+export type RegisterProject = (request: RegisterProjectRequest) => Promise<CoreProjectBinding>
+
 
 interface ProjectDraftState {
   token: string
@@ -130,7 +139,7 @@ export class WorkspaceService {
     return draft.references
   }
 
-  async saveProject(token: string, name: string, instructions: string, revision: string, configure?: ConfigureProject): Promise<WorkspaceSelection> {
+  async saveProject(token: string, name: string, instructions: string, revision: string, configure?: ConfigureProject, register?: RegisterProject): Promise<WorkspaceSelection> {
     const draft = this.requireDraft(token)
     if (!name.trim() || name.trim().length > 120 || name.includes('\0')) throw new Error('invalid-project-settings')
     const { path, create, selectOnSave } = draft
@@ -166,9 +175,35 @@ export class WorkspaceService {
         throw error
       }
       this.store.saveProjectEntry(path, name, selectOnSave, referenceSet)
+      // Only a successful explicit settings Save may register the directory.
+      // Old/incompatible Core can still save ordinary settings. No receipt
+      // means no usable delegation target; retain the earlier CAS revision.
+      if (register) {
+        try {
+          if (realpathSync(path) !== draft.canonicalPrimary) throw new Error('unknown-workspace')
+          const previous = this.store.coreProjectBinding(path)
+          const binding = await register({
+            projectId: shellProjectId(path), expectedVersion: previous?.version ?? 0,
+            title: name.trim(), workspacePath: path
+          })
+          if (realpathSync(path) !== draft.canonicalPrimary) throw new Error('unknown-workspace')
+          this.store.saveCoreProjectBinding(path, binding)
+        } catch { /* settings saved but registration is not verified */ }
+      }
       this.draft = null
       return this.decorate()
     } finally { this.editing = false }
+  }
+
+  /** The contextual delegation picker may use verified registered projects only.
+   * Core must revalidate the identity digest at prepare/confirm/launch. */
+  registeredProject(path: string): CoreProjectBinding | undefined {
+    return this.isDirectory(path) ? this.store.registeredProject(path) : undefined
+  }
+
+  registeredProjectById(id: string): CoreProjectBinding | undefined {
+    const entry = this.store.read().recent.find(item => item.coreProject?.projectId === id)
+    return entry ? this.registeredProject(entry.path) : undefined
   }
 
   /** A task receives only a saved, Core-confirmed selection, never renderer paths. */
@@ -225,6 +260,8 @@ export class WorkspaceService {
       available: this.isDirectory(entry.path),
       lastUsedMs: entry.lastUsedMs,
       ...(entry.name ? { name: entry.name } : {}),
+      ...(entry.coreProjectVerified && entry.coreProject && entry.coreProject.title === entry.name && this.isDirectory(entry.path)
+        ? { delegationProjectId: entry.coreProject.projectId } : {}),
       ...(entry.permissionMode === undefined ? {} : { permissionMode: entry.permissionMode })
     }))
     const selectedEntry = state.selected === null

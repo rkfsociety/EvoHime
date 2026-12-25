@@ -71,3 +71,31 @@ test('project proposal requires a resolved target and explicit read-only confirm
     operation: 'confirm_project', expectedVersion: 2, packetJson: JSON.stringify({ proposal_digest: digest })
   })))
 })
+
+test('metadata consent does not dispatch until a separate exact read-only launch is acknowledged', async () => {
+  const view = render(<TypedAgentHandoffContractPanel connection="connected" events={[]} />)
+  fireEvent.change(screen.getByLabelText('Handoff ID'), { target: { value: 'handoff-test' } })
+  const digest = 'b'.repeat(64)
+  view.rerender(<TypedAgentHandoffContractPanel connection="connected" events={[
+    { eventType: 'typed_agent_handoff_contract.result', payload: JSON.stringify({ handoff_id: 'handoff-test', version: 3, state: 'accepted', target: {
+      project: { project_id: 'project-a', project_title: 'Project A', canonical_workspace: 'C:/registered/project-a' },
+      source: { task_id: 'personal-task' }, permission_mode: 'read_only', objective: 'Review project', proposal_digest: digest
+    } }) }
+  ]} />)
+  const launch = screen.getByRole('button', { name: 'Запустить рабочий чат' }) as HTMLButtonElement
+  expect(launch.disabled).toBe(true)
+  fireEvent.click(launch)
+  expect(invoke).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('checkbox'))
+  expect(launch.disabled).toBe(false)
+  fireEvent.click(launch)
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith('core.typedAgentHandoffContract', expect.objectContaining({
+    operation: 'launch_project', expectedVersion: 3,
+    packetJson: JSON.stringify({ proposal_digest: digest, confirm_read_only_execution: true })
+  })))
+  view.rerender(<TypedAgentHandoffContractPanel connection="connected" events={[
+    { eventType: 'typed_agent_handoff_contract.result', payload: JSON.stringify({ handoff_id: 'handoff-test', version: 5, state: 'active', dispatch_state: 'dispatched', local_chat_materialized: true, local_chat_id: 'delegated-chat-id' }) }
+  ]} />)
+  expect(screen.getByText('Рабочий чат создан: delegated-chat-id')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Запустить рабочий чат' })).toBeNull()
+})

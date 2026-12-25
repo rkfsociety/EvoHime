@@ -734,6 +734,22 @@ describe('task timeline', () => {
     expect((screen.getByLabelText('Задача') as HTMLTextAreaElement).value).toMatch(/Изучи проект/)
   })
 
+  it('offers project delegation only for authoritative accepted personal turns', async () => {
+    const chat = {id:PERSONAL_CHAT_ID,workspacePath:null,title:PERSONAL_CHAT_TITLE,createdMs:1,updatedMs:1,
+      taskIds:['personal-task'],messages:[{taskId:'personal-task',clientMessageId:'accepted-message',prompt:'Личное сообщение',atMs:1}]}
+    respond = command => command === 'chat.open' ? ok(chat) : ok([])
+    const props = {connection:'connected' as const,workspace:null,chatId:PERSONAL_CHAT_ID,onChatTouched:()=>{},onChatOpened:()=>{},identityName:null,chatRevision:0}
+    const view=render(<TaskTimeline {...props} events={[]} />)
+    await screen.findByText('Личное сообщение')
+    expect(screen.queryByRole('button',{name:'Передать в проект'})).toBeNull()
+    const accepted=conversationPage('history',{...conversationProjection(1,'accepted','user_message_accepted','personal-task',{content:'Личное сообщение'}),conversationId:PERSONAL_CHAT_ID,clientMessageId:'accepted-message'})
+    view.rerender(<TaskTimeline {...props} events={[accepted]} />)
+    await screen.findByRole('button',{name:'Передать в проект'})
+    expect(calls.some(call=>call.command==='workspace.personalDelegation')).toBe(false)
+    view.rerender(<TaskTimeline {...props} chatId="chat-1" events={[accepted]} />)
+    await waitFor(()=>expect(screen.queryByRole('button',{name:'Передать в проект'})).toBeNull())
+  })
+
   it('distinguishes an empty personal chat from an ordinary standalone chat', async () => {
     const chat = { id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE,
       createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }

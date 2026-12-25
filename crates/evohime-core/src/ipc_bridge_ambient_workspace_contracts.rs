@@ -159,14 +159,21 @@ impl IpcBridge {
                         request,
                         principal.to_owned(),
                         verified_actor,
-                        request_id,
+                        request_id.clone(),
                     )
-                    .await?
+                    .await
+                    .unwrap_or_else(|_| br#"{"status":"operation_rejected"}"#.to_vec())
                 } else {
                     serde_json::to_vec(&serde_json::json!({"status":"unauthorized"}))?
                 };
-                self.write_response(writer, "typed_agent_handoff_contract.result", result)
-                    .await?;
+                let mut projection: serde_json::Value = serde_json::from_slice(&result)?;
+                projection["request_id"] = serde_json::json!(request_id);
+                self.write_response(
+                    writer,
+                    "typed_agent_handoff_contract.result",
+                    serde_json::to_vec(&projection)?,
+                )
+                .await?;
             }
             Some(generated::command_envelope::Command::SchemaDrivenAgentConfiguration(request)) => {
                 let operation = if request.operation.is_empty() {
@@ -562,7 +569,46 @@ impl IpcBridge {
                 } else {
                     request.operation.clone()
                 };
-                if operation == "configure_project" {
+                if operation == "register_shell_project" {
+                    // Only Shell's explicit, native project settings Save can
+                    // carry this operation. Generic renderer WorkspaceSets
+                    // commands intentionally cannot submit it.
+                    let projection = if handoff_ipc_principal(authenticated_client).is_some()
+                        && request.schema_version == 1
+                        && request.payload.len() <= 8192
+                    {
+                        let decoded = serde_json::from_slice::<
+                            crate::typed_agent_handoff_contract::RegisterShellProject,
+                        >(&request.payload)
+                        .ok();
+                        if let Some(decoded) = decoded {
+                            let database = self.journal.database().lock().await;
+                            crate::typed_agent_handoff_contract::register_shell_project(
+                                &database,
+                                &request.set_id,
+                                request.expected_version,
+                                decoded,
+                            )
+                            .ok()
+                            .map(|identity| {
+                                serde_json::json!({
+                                    "project_id": identity.project_id,
+                                    "version": identity.project_version,
+                                    "identity_digest": identity.identity_digest
+                                })
+                            })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let payload = serde_json::to_vec(&serde_json::json!({
+                        "request_id": request_id, "ok": projection.is_some(), "projection": projection
+                    }))?;
+                    self.write_response(writer, "workspace_sets.project_registered", payload)
+                        .await?;
+                } else if operation == "configure_project" {
                     // This operation is sent by Shell's native folder picker,
                     // never by a generic renderer or agent command.
                     let result = if handoff_ipc_principal(authenticated_client).is_some() {
