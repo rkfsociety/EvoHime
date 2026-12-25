@@ -105,12 +105,12 @@ jobs:
         run: python scripts/test_core_ci.py
       - name: Compute local dependency cache key
         id: core-cache
-        run: python scripts/core_ci.py cache-key
+        run: python scripts/core_ci.py cache-key --normalize-sources
       - name: Cache Rust build
         id: rust-cache
         uses: Swatinem/rust-cache@v2
         env:
-          EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v2-${{ steps.core-cache.outputs.key }}
+          EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v3-${{ steps.core-cache.outputs.key }}
         with:
           shared-key: rust-windows-core-test-unit-${{ runner.arch }}
           env-vars: EVOHIME_CORE_WORKSPACE_INPUT_HASH
@@ -271,12 +271,12 @@ jobs:
           python-version: '3.12'
       - name: Compute local dependency cache key
         id: core-cache
-        run: python scripts/core_ci.py cache-key
+        run: python scripts/core_ci.py cache-key --normalize-sources
       - name: Cache Rust build
         id: rust-cache
         uses: Swatinem/rust-cache@v2
         env:
-          EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v2-${{ steps.core-cache.outputs.key }}
+          EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v3-${{ steps.core-cache.outputs.key }}
         with:
           shared-key: rust-windows-core-release-${{ runner.arch }}
           env-vars: EVOHIME_CORE_WORKSPACE_INPUT_HASH

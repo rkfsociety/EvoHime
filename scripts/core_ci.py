@@ -84,14 +84,72 @@ def cache_input_paths(dirs):
                   | set(CACHE_SHARED_INPUTS))
 
 
-def cache_key(root=ROOT):
-    dirs = dependency_packages(root)
+SOURCE_MTIME_NS = 946684800_000_000_000  # 2000-01-01 UTC, supported by NTFS
+
+
+def source_snapshot(root, paths):
+    """Fingerprint the index AND physical bytes, including checkout conversions."""
+    root = root.resolve(strict=True)
     records = subprocess.check_output(
-        ["git", "ls-files", "-s", "-z", "--", *cache_input_paths(dirs)], cwd=root
+        ["git", "ls-files", "-s", "-z", "--", *paths], cwd=root
     )
     if not records:
         raise ValueError("empty tracked dependency inventory")
-    key = hashlib.sha256(records).hexdigest()
+    key = hashlib.sha256(records)
+    files = []
+    for record in records.rstrip(b"\0").split(b"\0"):
+        index, name = record.split(b"\t", 1)
+        mode, _, stage = index.split()
+        relative = name.decode("utf-8")
+        posix = PurePosixPath(relative)
+        if (mode not in {b"100644", b"100755"} or stage != b"0"
+                or posix.is_absolute() or not posix.parts or ".." in posix.parts
+                or "\\" in relative or ":" in relative):
+            raise ValueError(f"unexpected tracked cache input: {relative}")
+        path = root.joinpath(*posix.parts)
+        if path.is_symlink() or path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError(f"non-regular cache input: {relative}")
+        # A Windows junction or other reparse point must never be followed.
+        for entry in (path, *path.parents):
+            if entry == root:
+                break
+            if getattr(entry.lstat(), "st_file_attributes", 0) & 0x400:
+                raise ValueError(f"reparse point in cache input: {relative}")
+        key.update(bytes.fromhex(digest(path)))
+        files.append(path)
+    return key.hexdigest(), files
+
+
+def normalize_ci_sources(root, paths):
+    """Normalize only clean tracked inputs in the disposable Windows CI checkout."""
+    root = root.resolve(strict=True)
+    if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_OS") != "Windows"
+            or not os.environ.get("GITHUB_WORKSPACE")
+            or Path(os.environ["GITHUB_WORKSPACE"]).resolve() != root):
+        raise ValueError("source timestamp normalization requires the Windows CI checkout")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root,
+                                   text=True).strip()
+    if head != os.environ.get("GITHUB_SHA"):
+        raise ValueError("CI checkout HEAD does not match GITHUB_SHA")
+    if subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=all", "--", *paths],
+        cwd=root,
+    ):
+        raise ValueError("CI cache inputs have tracked or untracked changes")
+    key, files = source_snapshot(root, paths)
+    for path in files:
+        os.utime(path, ns=(path.stat().st_atime_ns, SOURCE_MTIME_NS))
+    if source_snapshot(root, paths)[0] != key:
+        raise ValueError("CI cache inputs changed during timestamp normalization")
+    print(f"Normalized {len(files)} verified CI dependency inputs")
+    return key
+
+
+def cache_key(root=ROOT, normalize=False):
+    dirs = dependency_packages(root)
+    paths = cache_input_paths(dirs)
+    key = normalize_ci_sources(root, paths) if normalize else source_snapshot(root, paths)[0]
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as f:
         f.write(f"key={key}\n")
     print(f"Core cache: {len(dirs) - 1} local dependency packages; key {key[:12]}")
@@ -387,12 +445,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["cache-key", "cache-probe", "clean", "build", "run"])
     parser.add_argument("--all-local", action="store_true")
+    parser.add_argument("--normalize-sources", action="store_true")
     parser.add_argument("--profile", choices=["debug", "release"])
     parser.add_argument("--stage", choices=["restored", "cleaned", "built"])
     parser.add_argument("--shard", choices=SHARD_ARGS)
     args = parser.parse_args()
     if args.command == "cache-key":
-        cache_key()
+        cache_key(normalize=args.normalize_sources)
     elif args.command == "cache-probe":
         if not args.profile or not args.stage:
             parser.error("--profile and --stage required for cache-probe")

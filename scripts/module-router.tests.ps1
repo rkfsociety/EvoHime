@@ -120,7 +120,8 @@ foreach ($job in @('core-unit-build', 'release')) {
     $body = Get-WorkflowJob $coreWorkflow $job
     $profile = if ($job -eq 'core-unit-build') { 'debug' } else { 'release' }
     if ($body -notmatch 'cache-workspace-crates: true' -or
-        -not $body.Contains('EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v2-${{ steps.core-cache.outputs.key }}') -or
+        -not $body.Contains('EVOHIME_CORE_WORKSPACE_INPUT_HASH: workspace-v3-${{ steps.core-cache.outputs.key }}') -or
+        -not $body.Contains('run: python scripts/core_ci.py cache-key --normalize-sources') -or
         $body -notmatch 'env-vars: EVOHIME_CORE_WORKSPACE_INPUT_HASH' -or
         -not $body.Contains("python scripts/core_ci.py clean --profile $profile --all-local") -or
         -not $body.Contains("python scripts/core_ci.py clean --profile $profile }") -or

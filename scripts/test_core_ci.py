@@ -23,6 +23,54 @@ class CoreCiTests(unittest.TestCase):
         self.assertNotIn("scripts", paths)
         self.assertNotIn("scripts/publish-compatible-manifest.ps1", paths)
 
+    def test_normalize_only_exact_ci_inputs(self):
+        import os
+        import subprocess
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root,
+                                               stderr=subprocess.STDOUT)
+            git("init")
+            git("config", "user.email", "ci@example.invalid")
+            git("config", "user.name", "CI fixture")
+            git("config", "core.autocrlf", "false")
+            source = root / "dependency.rs"
+            core = root / "core.rs"
+            source.write_bytes(b"dependency\n")
+            core.write_bytes(b"core\n")
+            git("add", source.name, core.name)
+            git("commit", "-m", "fixture")
+            head = git("rev-parse", "HEAD").decode().strip()
+            paths = [source.name]
+            initial = ci.source_snapshot(root, paths)[0]
+            original_core_time = core.stat().st_mtime_ns
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+                with self.assertRaisesRegex(ValueError, "Windows CI checkout"):
+                    ci.normalize_ci_sources(root, paths)
+            env = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Windows",
+                   "GITHUB_WORKSPACE": str(root), "GITHUB_SHA": head}
+            with patch.dict(os.environ, env):
+                self.assertEqual(ci.normalize_ci_sources(root, paths), initial)
+                self.assertEqual(source.stat().st_mtime_ns, ci.SOURCE_MTIME_NS)
+                self.assertEqual(core.stat().st_mtime_ns, original_core_time)
+                os.utime(source, ns=(1234567890000000000, 1234567890000000000))
+                self.assertEqual(ci.normalize_ci_sources(root, paths), initial)
+                source.write_bytes(b"modified\n")
+                self.assertNotEqual(ci.source_snapshot(root, paths)[0], initial)
+                with self.assertRaisesRegex(ValueError, "tracked or untracked changes"):
+                    ci.normalize_ci_sources(root, paths)
+                git("checkout", "--", source.name)
+                (root / "untracked.rs").write_bytes(b"untracked")
+                with self.assertRaisesRegex(ValueError, "tracked or untracked changes"):
+                    ci.normalize_ci_sources(root, [source.name, "untracked.rs"])
+                with patch.dict(os.environ, {"GITHUB_SHA": "wrong"}):
+                    with self.assertRaisesRegex(ValueError, "HEAD does not match"):
+                        ci.normalize_ci_sources(root, paths)
+
     def test_cache_inventory_is_read_only_and_counts_only_local_artifacts(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
