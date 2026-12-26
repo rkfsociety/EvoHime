@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "hive-queen-project-instruction-2026-12-26",
+      "kind": "decision",
+      "status": "progress",
+      "title": {
+        "ru": "Инструкции Королевы и защита проверок",
+        "en": "Queen instructions and commit checks"
+      },
+      "summary": {
+        "ru": "Кандидат Windows: редактор инструкции внутри карточки проекта, привязка к ID/пути/ревизии, текст только для новых задач Королевы. Фактический коммит учитывает обязательные проверки даже при нераспознанном намерении commit. CI и живая проверка ожидаются.",
+        "en": "Windows candidate: per-project editor, ID/path/revision binding, instruction only for new Queen tasks. An actual commit respects required checks even when commit intent was not detected. CI and live verification pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "android-hive-rate-limit-tasks-225-2026-12-26",
       "kind": "decision",
       "status": "progress",
@@ -1690,8 +1704,8 @@
         "en": "Codex CLI sessions for Hive"
       },
       "summary": {
-        "ru": "Кандидат этапа 1: отдельный backend и модель Codex, уникальная долговечная привязка назначения и защита от повторной отправки при неизвестном исходе. Реальный runtime и выбор в UI не включены до проверки разрешений; CI ожидается.",
-        "en": "Stage 1 candidate: separate backend and Codex model, unique durable assignment binding, and protection against replay after an unknown outcome. Runtime and UI selection remain disabled pending permission checks; CI pending."
+        "ru": "Кандидат этапа 1: отдельный backend и модель Codex, уникальная долговечная привязка назначения и защита от повторной отправки при неизвестном исходе. Реальный runtime и выбор в UI не включены до проверки разрешений; CI ожидается. Проверено: установленный протокол 0.179.0 поддерживает изолированные ephemeral-сессии, но не resume; при потере процесса нужен безопасный статус восстановления.",
+        "en": "Stage 1 candidate: separate backend and Codex model, unique durable assignment binding, and protection against replay after an unknown outcome. Runtime and UI selection remain disabled pending permission checks; CI pending. Installed 0.179.0 protocol supports isolated ephemeral threads but not resume; process loss requires an explicit recovery state."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/209-0-core-codex-cli-hive-agent-sessions.md"
     },

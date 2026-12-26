@@ -1707,9 +1707,8 @@ fn commit_block_reason(
     verification_test_passed: bool,
     diff_check_passed: bool,
 ) -> Option<&'static str> {
-    if !requirements.commit {
-        return None;
-    }
+    // Этот gate вызывается для фактического git_commit. Отсутствие лексически
+    // распознанного поручения на коммит не отменяет обязательные проверки.
     let missing_diff = requirements.diff_check && !diff_check_passed;
     let missing_verification = requirements.verification_command && !verification_test_passed;
     match (missing_verification, missing_diff) {
@@ -4146,6 +4145,9 @@ impl ToolAgent {
         // The Hive Queen delegates workspace/test/commit steps to child roles,
         // so her delivery requirements depend on what the project's preflight
         // permissions actually allow for those child roles.
+        // Недоступный инструмент ограничивает локальную поставку роли,
+        // но не разрешает коммит без уже обязательной проверки или diff.
+        let commit_prerequisites = delivery_requirements;
         let dropped_requirements = if is_hive_queen {
             let mut child_allowed_tools = Vec::new();
             if queen_child_edit_allowed {
@@ -4203,6 +4205,33 @@ impl ToolAgent {
             project_instruction_context,
             project_instruction_snapshot_hash
         );
+        if is_hive_queen && !read_only_subagent {
+            if resolved_project_id.is_some()
+                && (self.journal.is_none() || hive_settings_loaded.is_none())
+            {
+                return Err(AgentRunError::Internal(
+                    "instruction_storage_unavailable".into(),
+                ));
+            }
+            if let (Some(journal), Some(settings)) = (&self.journal, &hive_settings_loaded) {
+                let project_root = hive_project_root
+                    .as_deref()
+                    .unwrap_or(&context.workspace_root);
+                if let Some(instruction) =
+                    crate::hive_project_instruction::queen_instruction_context(
+                        journal,
+                        settings,
+                        resolved_project_id.as_deref(),
+                        project_root,
+                        true,
+                    )
+                    .await
+                    .map_err(|code| AgentRunError::Internal(code.into()))?
+                {
+                    system_prompt.push_str(&instruction);
+                }
+            }
+        }
         if let Some(instruction) =
             crate::typed_agent_handoff_contract::personal_delegation_instruction(
                 conversation_id.as_deref(),
@@ -7086,7 +7115,7 @@ impl ToolAgent {
                             delivery.current(&context.workspace_root).await;
                     }
                     let reason = commit_block_reason(
-                        delivery_requirements,
+                        commit_prerequisites,
                         verification_test_passed,
                         diff_check_passed,
                     );
@@ -7097,8 +7126,8 @@ impl ToolAgent {
                                 "task_id": task_id,
                                 "verified": verification_test_passed,
                                 "diff_checked": diff_check_passed,
-                                "verification_required": delivery_requirements.verification_command,
-                                "diff_required": delivery_requirements.diff_check,
+                                "verification_required": commit_prerequisites.verification_command,
+                                "diff_required": commit_prerequisites.diff_check,
                                 "blocked": reason.is_some(),
                             }),
                         );
@@ -14153,6 +14182,51 @@ mod conversation_history_tests {
             true,
             false
         ));
+    }
+
+    #[test]
+    fn actual_commit_requires_explicit_checks_even_without_commit_intent() {
+        let requirements = super::DeliveryRequirements {
+            verification: true,
+            verification_command: true,
+            diff_check: true,
+            commit: false,
+            ..super::DeliveryRequirements::default()
+        };
+        assert!(commit_block_reason(requirements, false, false).is_some());
+        assert!(commit_block_reason(requirements, false, true).is_some());
+        assert!(commit_block_reason(requirements, true, false).is_some());
+        assert!(commit_block_reason(requirements, true, true).is_none());
+        assert!(
+            commit_block_reason(super::DeliveryRequirements::default(), false, false).is_none()
+        );
+        // CI-only проверка относится к стадии после публикации, а не требует
+        // запрещённую локальную сборку перед созданием коммита.
+        let ci_only = super::DeliveryRequirements {
+            verification: true,
+            verification_command: false,
+            commit: true,
+            ..super::DeliveryRequirements::default()
+        };
+        assert!(commit_block_reason(ci_only, false, false).is_none());
+    }
+
+    #[test]
+    fn actual_commit_keeps_prerequisites_when_role_catalog_is_degraded() {
+        let required = super::DeliveryRequirements {
+            verification: true,
+            verification_command: true,
+            diff_check: true,
+            commit: false,
+            ..super::DeliveryRequirements::default()
+        };
+        let mut local_requirements = required;
+        let dropped = local_requirements.degrade_unavailable(&["git_commit".to_owned()]);
+        assert!(dropped.contains(&"verification"));
+        assert!(!local_requirements.diff_check);
+        assert!(commit_block_reason(required, true, false).is_some());
+        assert!(commit_block_reason(required, false, true).is_some());
+        assert!(commit_block_reason(required, true, true).is_none());
     }
 
     #[test]

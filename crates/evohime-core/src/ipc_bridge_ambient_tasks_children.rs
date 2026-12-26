@@ -687,6 +687,25 @@ impl IpcBridge {
                 self.write_response(writer, "hive.observation_status", payload)
                     .await?;
             }
+            Some(generated::command_envelope::Command::SetHiveSetting(request))
+                if request.key == "project_instruction" =>
+            {
+                let authenticated_shell =
+                    authenticated_client.is_some_and(|identity| identity.client_role == "shell");
+                let projection = crate::hive_project_instruction::handle(
+                    &self.journal,
+                    &request.value,
+                    &request_id,
+                    authenticated_shell,
+                )
+                .await;
+                self.write_response(
+                    writer,
+                    "hive.project_instruction.result",
+                    serde_json::to_vec(&projection)?,
+                )
+                .await?;
+            }
             Some(generated::command_envelope::Command::SetHiveSetting(request)) => {
                 let client_role = authenticated_client
                     .map(|identity| identity.client_role.clone())

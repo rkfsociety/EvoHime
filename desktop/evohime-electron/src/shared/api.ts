@@ -1652,6 +1652,7 @@ export const RENDERER_COMMANDS = [
   'core.getHiveState',
   'core.getHiveObservationStatus',
   'core.setHiveSetting',
+  'core.hiveProjectInstruction',
   'core.hiveProjectLifecycle',
   'core.hiveProjectDetail',
   'core.stopTask',
@@ -1969,6 +1970,17 @@ export type PersonalDelegationResult =
   | { kind: 'history'; sourceTaskId: string; rows: readonly PersonalDelegationHistoryItem[]; hasMore: boolean }
   | { kind: 'outcome'; handoffId: string; state: 'dispatched' | 'claimed' | 'failed' | 'unknown' | 'not_launched'; localChatId?: string }
 
+/** Private per-project instruction editor, never a permission grant. */
+export type HiveProjectInstructionRequest =
+  | { operation: 'get'; projectId: string }
+  | { operation: 'save'; projectId: string; text: string; expectedRevision: number; expectedBindingDigest: string }
+export interface HiveProjectInstructionResult {
+  readonly projectId: string
+  readonly text: string
+  readonly revision: number
+  readonly bindingDigest: string
+}
+
 export interface WorkspaceOption {
   readonly name?: string
   /** A verified registration pointer, not a permission grant. */
@@ -2189,6 +2201,7 @@ export interface CommandPayloads {
   'core.getHiveState': Record<string, never>
   'core.getHiveObservationStatus': Record<string, never>
   'core.setHiveSetting': { key: string; value: string; provider?: string }
+  'core.hiveProjectInstruction': HiveProjectInstructionRequest
   'core.hiveProjectLifecycle': {
     operation: 'register' | 'update' | 'remove' | 'pause' | 'resume'
     projectId?: string
@@ -2820,6 +2833,7 @@ export interface CommandResults {
   'core.getHiveState': { accepted: boolean }
   'core.getHiveObservationStatus': { accepted: boolean }
   'core.setHiveSetting': { accepted: boolean }
+  'core.hiveProjectInstruction': HiveProjectInstructionResult
   'core.hiveProjectLifecycle': { accepted: boolean }
   'core.hiveProjectDetail': { accepted: boolean }
   'core.stopTask': { accepted: boolean }

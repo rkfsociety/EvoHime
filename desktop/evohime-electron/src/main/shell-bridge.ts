@@ -41,6 +41,7 @@ import { safeDiagnosticDeviceId } from './diagnostics/device-id'
 import type { CodexService } from './codex-service'
 import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
+import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } from './hive-project-instruction'
 import { ChatStoreError, type ChatStore } from './chat-store'
 import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
 import { parseProjectRegistration } from './project-registration'
@@ -1381,11 +1382,19 @@ function dispatch(
       return accepted(client.send({ hiveObservationStatus: { schemaVersion: 1, requestId: '' } }))
     }
 
+    case 'core.hiveProjectInstruction': {
+      const request = validateHiveProjectInstructionRequest(payload)
+      if (!request) return failure('invalid-payload', 'Некорректная инструкция проекта.')
+      return requestHiveProjectInstruction(client,request).then(value=>({ok:true as const,value}))
+        .catch(error=>failure('protocol-error', error instanceof Error && error.message === 'instruction_revision_conflict'
+          ? 'Инструкция изменилась. Обновите её перед сохранением.' : 'Core не подтвердил операцию с инструкцией.'))
+    }
+
     case 'core.setHiveSetting': {
       const record = asRecord(payload)
       const key = asBoundedString(record['key'])
       const value = record['value']
-      if (key === null || key.length > 128 || typeof value !== 'string' || value.length > 4_096) {
+      if (key === null || key === 'project_instruction' || key.length > 128 || typeof value !== 'string' || value.length > 4_096) {
         return failure('invalid-payload', 'Некорректный параметр настройки улья.')
       }
       if (key === 'hive_api_key' || key === 'hive_fallback_api_key') {

@@ -2355,7 +2355,21 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "Показаны 16 последних передач этой задачи.": "Showing the last 16 delegations for this task.",
   "Не удалось получить проекты.": "Could not load projects.",
   "Ответ ядра не получен.": "No Core response received.",
-  "Не удалось подтвердить передачу задачи. Проверьте проект и подключение.": "Could not confirm the handoff. Check the project and connection."
+  "Не удалось подтвердить передачу задачи. Проверьте проект и подключение.": "Could not confirm the handoff. Check the project and connection.",
+  "Инструкция Королевы": "Queen instruction",
+  "Действует для новых задач этого проекта. Королева сама передаст агентам только нужные требования. Правила AGENTS.md и разрешения не меняются.": "Applies to new tasks in this project. The Queen shares only relevant requirements with agents. AGENTS.md and permissions are unchanged.",
+  "Текст получает модель Королевы. Не добавляйте пароли и API-ключи.": "The Queen's model receives this text. Do not include passwords or API keys.",
+  "Правила и инструкции": "Rules and instructions",
+  "Загрузка инструкции…": "Loading instruction…",
+  "Сохранённая инструкция пока недоступна.": "The saved instruction is not available yet.",
+  "Инструкция превышает допустимый размер или содержит недопустимые символы.": "The instruction is too large or contains unsupported characters.",
+  "Сохранить инструкцию": "Save instruction",
+  "Отменить правки и загрузить": "Discard edits and reload",
+  "Обновить инструкцию": "Reload instruction",
+  "Инструкция сохранена": "Instruction saved",
+  "Некорректная инструкция проекта.": "Invalid project instruction.",
+  "Инструкция изменилась. Обновите её перед сохранением.": "The instruction changed. Reload it before saving.",
+  "Core не подтвердил операцию с инструкцией.": "Core did not confirm the instruction operation."
 }
 
 let activeLocale: AppLocale = 'ru'

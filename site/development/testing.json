@@ -5,6 +5,27 @@
       "date": "2026-12-26",
       "platform": "Windows",
       "version": null,
+      "model": "deepseek-flash",
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "id": "windows-hive-live-1100-2026-12-26",
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 79,
+        "toolCalls": 135
+      },
+      "note": {
+        "ru": "79 ответов модели и 135 результатов инструментов после предыдущего среза, попытки провайдера успешны; тип API известен, коммерческий провайдер неизвестен. Три scoped исполнителя не могли выполнить требуемую проверку. Один коммит подтверждён; push и CI не подтверждены.",
+        "en": "79 model responses and 135 tool results after the previous snapshot, provider attempts succeeded; API type known, commercial provider unknown. Three scoped implementers lacked the required verification tool. One commit verified; push and CI unverified."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": null,
       "model": null,
       "provider": null,
       "component": "hive",

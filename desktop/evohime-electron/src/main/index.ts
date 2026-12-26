@@ -237,6 +237,9 @@ if (process.argv.includes('--evohime-browser-backend')) {
     })
     client.on('core-event', (event) => {
       lastCoreEventAtMs = Date.now()
+      // Project instructions travel only through the correlated private IPC
+      // request in main; never retain/broadcast the raw instruction text.
+      if (event.eventType === 'hive.project_instruction.result') return
       if (event.eventType === 'typed_agent_handoff_contract.result') {
         // Source history is consumed only by the correlated main-process
         // request. Never broadcast final answer excerpts to other windows.

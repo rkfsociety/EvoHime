@@ -825,3 +825,13 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+
+.hive-project-instruction { border-top: 1px solid var(--border, #343647); padding-top: 10px; min-width: 0; }
+.hive-project-instruction__toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; text-align: left; min-height: 36px; }
+.hive-project-instruction__body { display: grid; gap: 8px; padding: 8px 0 2px; min-width: 0; }
+.hive-project-instruction__body p { margin: 0; }
+.hive-project-instruction__field { display: grid; gap: 5px; min-width: 0; }
+.hive-project-instruction__field textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 108px; max-height: 280px; padding: 9px; font: inherit; color: inherit; background: var(--surface, #171924); border: 1px solid var(--border, #45475b); border-radius: 8px; }
+.hive-project-instruction__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.hive-project-instruction__actions button { min-height: 36px; }

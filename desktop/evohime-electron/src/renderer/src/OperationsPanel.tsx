@@ -19,6 +19,7 @@ import { useProviderState } from './provider-state'
 import { ModelPicker } from './ModelPicker'
 import { HiveCatalogDropdown } from './HiveCatalogDropdown'
 import './hive-settings.css'
+import { HiveProjectInstructionEditor } from './HiveProjectInstructionEditor'
 import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
@@ -5634,6 +5635,8 @@ export function HiveDashboard({
                                 </fieldset>
                               ))}
                             </div>
+                            {coreProject ? <HiveProjectInstructionEditor key={coreProject.projectId}
+                              projectId={coreProject.projectId} projectName={projectName} enabled={connected && !watchedReposBusy} /> : null}
                             <div className="hive-project-card__publication">
                               <label className="hive-project-push-policy">
                                 <span>{translate('Публикация изменений в Git')}</span>

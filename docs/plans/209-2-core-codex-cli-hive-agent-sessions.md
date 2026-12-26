@@ -79,3 +79,21 @@
 
 Блокирующие: этап 1; app-server thread lifecycle и notification API;
 authenticated Core IPC; доступ к tool registry и typed child context.
+
+## Проверка установленного протокола 26.12.2026
+
+Локальный Codex CLI 0.179.0 на Windows: официальный
+`app-server generate-json-schema --experimental` подтвердил
+`ThreadStartParams.isolatedDynamicTools` — свежая ephemeral-сессия без
+наследуемых инструкций, MCP и built-in tools. `ThreadStartResponse` должен
+явно подтвердить `isolatedDynamicTools: true`; старый сервер может проигнорировать
+неизвестное поле. `ThreadResumeParams` не предоставляет такой режим; официальный
+[описанный контракт](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#isolated-dynamic-tools-experimental)
+отклоняет resume изолированной сессии. Поэтому постоянное возобновление
+после потери процесса не заявляем и не заменяем обычным unrestricted thread.
+Первый рабочий режим должен иметь отдельную живую ephemeral thread на
+назначение, а identity/checkpoint сохранять Core; при потере подтверждённого
+состояния — recovery_required, никаких автоматических повторных эффектов.
+Постоянные изолированные threads — открытый критерий плана до появления
+поддерживаемого безопасного API. Мост инструментов Core и тесты остаются
+обязательными.
