@@ -30,6 +30,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use evohime_hive_contract::city_blueprint::{
+    normalized_blueprint_path, validate_hive_city_blueprint_shape, MAX_SCHEMA_STRING_CHARS,
+};
+pub use evohime_hive_contract::city_blueprint::{
+    normalized_blueprint_paths, parse_hive_city_blueprint, HiveCityBlueprint,
+    HiveCityBlueprintEdge, HiveCityBlueprintModule, HiveCityBlueprintSector,
+    HiveCityBlueprintWorkerGroup, MAX_AI_CITY_SECTORS, MAX_AI_WORKER_GROUPS,
+    MAX_AI_WORKER_GROUP_CAPACITY, MAX_BUILDINGS_PER_ISLAND, MAX_EDGES_PER_ISLAND,
+};
+
 /// Version of the [`HiveCityMapSnapshot`] schema. Any field addition, removal,
 /// or semantic change requires incrementing this constant.
 pub const HIVE_CITY_MAP_SCHEMA_VERSION: u32 = 2;
@@ -42,23 +52,8 @@ pub const MAX_CITY_MAP_PAYLOAD_BYTES: usize = 256 * 1024;
 /// Maximum number of satellite islands in one snapshot.
 pub const MAX_SATELLITES: usize = 12;
 
-/// Maximum number of buildings inside one island.
-pub const MAX_BUILDINGS_PER_ISLAND: usize = 128;
-
-/// Maximum number of edges inside one island.
-pub const MAX_EDGES_PER_ISLAND: usize = 256;
-
 /// Maximum number of file houses (1 file = 1 house) rendered per module.
 pub const MAX_FILES_PER_MODULE: usize = 96;
-
-/// Maximum number of model-authored project sectors in one city.
-pub const MAX_AI_CITY_SECTORS: usize = 64;
-
-/// Maximum number of model-authored worker groups in one city.
-pub const MAX_AI_WORKER_GROUPS: usize = 64;
-
-/// Maximum requested group capacity before it is clamped to the Hive budget.
-pub const MAX_AI_WORKER_GROUP_CAPACITY: u16 = 256;
 
 /// Maximum directory traversal depth (relative to the repository root).
 pub const MAX_SCAN_DEPTH: usize = 12;
@@ -131,8 +126,6 @@ const FALLBACK_SOURCE_DIR_NAMES: &[&str] = &[
 ];
 
 /// Upper bound applied to every free-form string field of the schema.
-const MAX_SCHEMA_STRING_CHARS: usize = 128;
-pub(crate) const MAX_OBJECTIVE_CHARS: usize = 1024;
 
 /// Deterministic FNV-1a 128-bit hash (no external crypto crates).
 pub fn fnv1a_128(bytes: &[u8]) -> u128 {
@@ -462,113 +455,6 @@ pub struct CityEdge {
     pub weight: u16,
 }
 
-/// Queen-approved, architect-authored plan for one project's city and workers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HiveCityBlueprint {
-    /// Blueprint schema version.
-    pub schema_version: u32,
-    /// Project modules selected from the actual checkout, in visual order.
-    pub modules: Vec<HiveCityBlueprintModule>,
-    /// AI-designed visual districts. Module membership is declared by each module.
-    pub sectors: Vec<HiveCityBlueprintSector>,
-    /// AI-designed worker groups. Each role can be used by `hive_delegate_agent`.
-    pub worker_groups: Vec<HiveCityBlueprintWorkerGroup>,
-    /// Architectural relations between modules.
-    pub edges: Vec<HiveCityBlueprintEdge>,
-}
-
-/// One architect-selected project module and its visual identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HiveCityBlueprintModule {
-    /// Exact relative POSIX path of a real module directory in the project.
-    pub path: String,
-    /// Human-readable name chosen by the architect.
-    pub name: String,
-    /// AI-selected visual kind; the renderer treats unknown kinds generically.
-    pub kind: String,
-    /// Identifier of the AI-selected city sector.
-    pub sector_id: String,
-    /// Language or content type selected from the project's evidence.
-    pub language: String,
-}
-
-/// AI-designed visual sector grouping project modules on the city map.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HiveCityBlueprintSector {
-    /// Stable identifier within the project blueprint.
-    pub id: String,
-    /// Human-readable display label chosen by the architect.
-    pub label: String,
-    /// Accent hue in degrees (`0..=359`).
-    pub accent_hue: u16,
-}
-
-/// AI-designed worker group linked to the role registry and task router.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HiveCityBlueprintWorkerGroup {
-    /// Stable role slug accepted by `hive_register_role`.
-    pub role_id: String,
-    /// Human-readable display label for this worker sector.
-    pub label: String,
-    /// Purpose and task domain used by the Queen when routing work.
-    pub objective: String,
-    /// Project modules this group is responsible for.
-    pub module_paths: Vec<String>,
-    /// Preferred concurrency for this role, bounded by the Hive settings.
-    pub capacity: u16,
-}
-
-/// One architect-identified relation between two displayed modules.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HiveCityBlueprintEdge {
-    /// Exact relative path of the source module.
-    pub from: String,
-    /// Exact relative path of the target module.
-    pub to: String,
-    /// AI-selected relationship label.
-    pub kind: String,
-}
-
-/// Extracts and validates the explicit blueprint block in a completed Survey.
-pub fn parse_hive_city_blueprint(summary: &str) -> Option<HiveCityBlueprint> {
-    checked_city_blueprint(summary).ok()
-}
-
-pub(crate) fn checked_city_blueprint(summary: &str) -> Result<HiveCityBlueprint, String> {
-    const OPEN: &str = "<hive_city_blueprint>";
-    const CLOSE: &str = "</hive_city_blueprint>";
-    let start = summary
-        .find(OPEN)
-        .ok_or("missing blueprint opening tag")?
-        .saturating_add(OPEN.len());
-    let end = summary[start..]
-        .find(CLOSE)
-        .ok_or("missing blueprint closing tag")?
-        .saturating_add(start);
-    let encoded = summary[start..end].trim();
-    let unfenced = encoded
-        .strip_prefix("```json")
-        .or_else(|| encoded.strip_prefix("```JSON"))
-        .or_else(|| encoded.strip_prefix("```"))
-        .unwrap_or(encoded)
-        .trim();
-    let json = unfenced.strip_suffix("```").unwrap_or(unfenced).trim();
-    let blueprint: HiveCityBlueprint = serde_json::from_str(json).map_err(|error| {
-        format!(
-            "invalid blueprint JSON or schema at line {}, column {}",
-            error.line(),
-            error.column()
-        )
-    })?;
-    validate_hive_city_blueprint_shape(&blueprint)?;
-    Ok(blueprint)
-}
-
 /// File statistics for one module selected by the AI-authored city blueprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HiveCityBlueprintModuleStats {
@@ -710,165 +596,6 @@ pub fn inspect_hive_city_blueprint(
         total_files: u32::try_from(walked.len()).unwrap_or(u32::MAX),
         total_lines,
     })
-}
-
-fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> Result<(), String> {
-    if blueprint.schema_version != 2
-        || blueprint.modules.is_empty()
-        || blueprint.modules.len() > MAX_BUILDINGS_PER_ISLAND
-        || blueprint.sectors.is_empty()
-        || blueprint.sectors.len() > MAX_AI_CITY_SECTORS
-        || blueprint.worker_groups.is_empty()
-        || blueprint.worker_groups.len() > MAX_AI_WORKER_GROUPS
-        || blueprint.edges.len() > MAX_EDGES_PER_ISLAND
-    {
-        return Err("invalid blueprint version or collection size".to_owned());
-    }
-    let mut module_paths = BTreeSet::new();
-    let mut sector_ids = BTreeSet::new();
-    let mut used_sector_ids = BTreeSet::new();
-    let mut role_ids = BTreeSet::new();
-    let mut worker_group_labels = BTreeSet::new();
-    let mut edge_keys = BTreeSet::new();
-    for sector in &blueprint.sectors {
-        if !valid_blueprint_id(&sector.id)
-            || !valid_blueprint_label(&sector.label)
-            || sector.accent_hue > 359
-            || !sector_ids.insert(sector.id.as_str())
-        {
-            return Err("invalid or duplicate sector".to_owned());
-        }
-    }
-    for module in &blueprint.modules {
-        let Some(path) = normalized_blueprint_path(&module.path) else {
-            return Err("invalid module path".to_owned());
-        };
-        if !valid_blueprint_label(&module.name)
-            || !valid_blueprint_label(&module.kind)
-            || !valid_blueprint_label(&module.language)
-            || !sector_ids.contains(module.sector_id.as_str())
-            || !module_paths.insert(path)
-        {
-            return Err("invalid module metadata, sector or duplicate path".to_owned());
-        }
-        used_sector_ids.insert(module.sector_id.as_str());
-    }
-    if sector_ids.iter().any(|id| !used_sector_ids.contains(id)) {
-        return Err("unused sector".to_owned());
-    }
-    for edge in &blueprint.edges {
-        let (Some(from), Some(to)) = (
-            normalized_blueprint_path(&edge.from),
-            normalized_blueprint_path(&edge.to),
-        ) else {
-            return Err("invalid edge path".to_owned());
-        };
-        if from == to
-            || !module_paths.contains(&from)
-            || !module_paths.contains(&to)
-            || !valid_blueprint_label(&edge.kind)
-            || !edge_keys.insert((from, to, edge.kind.clone()))
-        {
-            return Err("invalid or duplicate edge".to_owned());
-        }
-    }
-    for (index, group) in blueprint.worker_groups.iter().enumerate() {
-        if !valid_blueprint_text(&group.objective, MAX_OBJECTIVE_CHARS) {
-            return Err(format!("worker_groups[{index}].objective must contain 1..={MAX_OBJECTIVE_CHARS} characters without controls (chars={})", group.objective.chars().count()));
-        }
-        if !valid_role_id(&group.role_id)
-            || !valid_blueprint_label(&group.label)
-            || group.capacity == 0
-            || group.capacity > MAX_AI_WORKER_GROUP_CAPACITY
-            || group.module_paths.is_empty()
-            || !role_ids.insert(group.role_id.as_str())
-            || !worker_group_labels.insert(group.label.trim())
-            || group.module_paths.iter().any(|path| {
-                normalized_blueprint_path(path)
-                    .is_none_or(|normalized| !module_paths.contains(&normalized))
-            })
-        {
-            return Err("invalid worker group metadata, capacity or module reference".to_owned());
-        }
-    }
-    Ok(())
-}
-
-fn valid_blueprint_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 48
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
-        })
-}
-
-fn valid_role_id(value: &str) -> bool {
-    value.len() >= 2 && valid_blueprint_id(value)
-}
-
-fn valid_blueprint_label(value: &str) -> bool {
-    valid_blueprint_text(value, MAX_SCHEMA_STRING_CHARS)
-}
-
-fn valid_blueprint_text(value: &str, limit: usize) -> bool {
-    !value.trim().is_empty()
-        && value.chars().count() <= limit
-        && !value.chars().any(char::is_control)
-}
-
-/// Normalizes an AI-authored blueprint path.
-///
-/// Cosmetic deviations from model output are tolerated: surrounding
-/// whitespace, Windows separators and trailing separators. Safety constraints
-/// stay strict: absolute paths, traversal (`..`), `.` segments (except the
-/// whole-repo `.`) and Windows drive or stream markers (`:`) are rejected.
-fn normalized_blueprint_path(raw: &str) -> Option<String> {
-    let path = raw.trim().replace('\\', "/");
-    if path == "." {
-        return Some(path);
-    }
-    // A trailing separator is a common cosmetic deviation from model output;
-    // leading separators and traversal stay rejected.
-    let path = path.trim_end_matches('/');
-    if path.is_empty() || path.starts_with('/') {
-        return None;
-    }
-    if path == "." {
-        return Some(path.to_owned());
-    }
-    let mut normalized = String::with_capacity(path.len());
-    for (index, part) in path.split('/').enumerate() {
-        if part.is_empty() || part == "." || part == ".." || part.contains(':') {
-            return None;
-        }
-        if index > 0 {
-            normalized.push('/');
-        }
-        normalized.push_str(part);
-    }
-    (!normalized.is_empty()).then_some(normalized)
-}
-
-/// Returns a copy of the blueprint with every module, edge and worker-group
-/// path normalized the same way [`inspect_hive_city_blueprint`] normalizes
-/// them. Returns `None` when any path is invalid.
-pub fn normalized_blueprint_paths(blueprint: &HiveCityBlueprint) -> Option<HiveCityBlueprint> {
-    let mut blueprint = blueprint.clone();
-    for module in &mut blueprint.modules {
-        module.path = normalized_blueprint_path(&module.path)?;
-    }
-    for edge in &mut blueprint.edges {
-        edge.from = normalized_blueprint_path(&edge.from)?;
-        edge.to = normalized_blueprint_path(&edge.to)?;
-    }
-    for group in &mut blueprint.worker_groups {
-        let mut paths = Vec::with_capacity(group.module_paths.len());
-        for path in &group.module_paths {
-            paths.push(normalized_blueprint_path(path)?);
-        }
-        group.module_paths = paths;
-    }
-    Some(blueprint)
 }
 
 fn validate_blueprint_path(root: &Path, raw: &str) -> Option<String> {

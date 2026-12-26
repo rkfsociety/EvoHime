@@ -3285,12 +3285,13 @@ impl ToolAgent {
         let pulse_queen = pulse_task
             && is_hive_queen
             && prompt.starts_with("Ты — Королева Ева. Ты работаешь в автономном режиме 24/7");
-        let hive_delivery = Arc::new(super::hive_delegation::HiveDelivery {
-            codex: codex_selection.clone(),
-            ..Default::default()
-        });
         let pulse_survey =
             is_hive_queen && super::hive_delegation::is_pulse_survey(&task_id, &prompt);
+        let hive_delivery = Arc::new(super::hive_delegation::HiveDelivery {
+            codex: codex_selection.clone(),
+            survey: pulse_survey,
+            ..Default::default()
+        });
         let explicit_user_push_request = prompt_explicitly_requests_git_push(&prompt);
         let explicit_user_forbids_push = prompt_explicitly_forbids_git_push(&prompt);
         let task_uuid = match crate::eva_pulse_boundary::parse_hive_task_uuid(&task_id) {
@@ -5110,6 +5111,7 @@ impl ToolAgent {
         let mut delivery_review_missing = Vec::<String>::new();
         let mut delivery_review_unavailable = false;
         let mut empty_final_recovery_attempted = false;
+        let mut survey_artifact_repair_attempted = false;
         let mut hive_auto_push_extension_until = None;
         let max_reroutes = 1_u32;
         let mut rag_context_removed = false;
@@ -6623,7 +6625,35 @@ impl ToolAgent {
                 if rag_context_removed {
                     final_message.push_str("\n\nCore: отчёт сформирован повторно без устаревшего исходного RAG-блока. Актуальность документов подтверждается только новыми наблюдениями инструментов.");
                 }
-                if (delivery_review_required || created_goal_id_in_run.is_some())
+                let survey_final_error = if pulse_survey {
+                    hive_delivery
+                        .validate_survey_final(&final_message)
+                        .await
+                        .err()
+                } else {
+                    None
+                };
+                if let Some(error) = survey_final_error.as_ref() {
+                    if has_next_step && !survey_artifact_repair_attempted {
+                        survey_artifact_repair_attempted = true;
+                        write_model_trace(
+                            "hive.survey.artifact_repair",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "attempt": 1,
+                            }),
+                        );
+                        messages.push(ChatMessage::text(ChatRole::Assistant, result.content));
+                        messages.push(ChatMessage::text(ChatRole::User, format!(
+                            "Core не подтвердил структуру итоговой карты: {error}. Исправь только карту: используй уже принятый корректный блок архитектора; если в Codex результат разбит на страницы и доступен eva_delegate_result, дочитай существующий подтверждённый отчёт через него. Исправь только недостающие поля по уже полученным фактам. Не запускай новое исследование, не выдумывай группы и связи. Если карту нельзя достоверно завершить, верни неполный отчёт с причиной."
+                        )));
+                        continue;
+                    }
+                    final_message =
+                        super::hive_delegation::neutralize_rejected_survey(&final_message, error);
+                }
+                if survey_final_error.is_none()
+                    && (delivery_review_required || created_goal_id_in_run.is_some())
                     && delivery_review_attempts < MAX_DELIVERY_REVIEW_ATTEMPTS
                     && !delivery_review_complete_in_run
                 {
@@ -7005,6 +7035,7 @@ impl ToolAgent {
                     final_message.push_str(hive_boundary_deferred_notice(commit_done));
                 }
                 let review_gap = hive_publication_deferred
+                    || survey_final_error.is_some()
                     || goal_state_unavailable
                     || (hive_world && rag_report_degraded)
                     || delivery_review_unavailable

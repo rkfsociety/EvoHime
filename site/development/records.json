@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "hive-survey-architect-artifact-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: проверяемая карта архитектора",
+        "en": "Hive: validated architect map"
+      },
+      "summary": {
+        "ru": "Живой Survey Hive 179 завершился частично: первый отчёт архитектора содержал неразмеченный JSON с пустыми рабочими группами, а итоговая карта отсутствовала. Кандидат Core 965/Hive 180 требует единый размеченный блок схемы 2, отклоняет невалидный результат, закрепляет принятый артефакт в рамках задачи и направляет Королеву на точечное исправление без повторной разведки. Проверка структуры не доказывает реальное состояние Git; независимая проверка выделенной копии и базы сохраняется. CI и живой повтор ожидаются.",
+        "en": "Live Hive 179 Survey ended partial: the first architect report contained untagged JSON with empty worker groups, and the final map was missing. Candidate Core 965/Hive 180 requires one tagged schema-2 block, rejects invalid output, pins the accepted artifact within the task and directs Queen to a targeted correction without repeating research. Shape validation is not Git evidence; independent checkout and basis verification remain required. CI and live replay are pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "windows-updater-legacy-verification-2026-12-26",
       "kind": "decision",
       "status": "partial",

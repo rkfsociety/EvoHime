@@ -17,6 +17,8 @@ use std::pin::Pin;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Shared typed Survey city blueprint and structural validation.
+pub mod city_blueprint;
 /// Bounded composable termination condition algebra.
 pub mod composable_termination_conditions;
 pub mod control;

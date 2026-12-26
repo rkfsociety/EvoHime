@@ -588,6 +588,60 @@ fn hive_report_state(status: Option<Option<&str>>, had_answer: bool) -> &'static
 }
 
 /// Checks the actual execution root without changing or widening the workspace.
+fn survey_architect_report_state(
+    state: &'static str,
+    artifact_error: Option<&str>,
+) -> &'static str {
+    if state == "accepted" && artifact_error.is_some() {
+        "revise_plan"
+    } else {
+        state
+    }
+}
+
+// A rejected Queen response remains readable, but cannot masquerade as an
+// approved durable Survey when the daemon independently parses its final text.
+pub(super) fn neutralize_rejected_survey(summary: &str, reason: &str) -> String {
+    let summary = summary
+        .replace("<hive_city_blueprint>", "[неутверждённая карта]")
+        .replace("</hive_city_blueprint>", "[/неутверждённая карта]");
+    format!("{summary}\n\nCore: структурная карта Survey не подтверждена ({reason}); результат неполный.")
+}
+
+fn blueprint_digest(
+    blueprint: &evohime_hive_contract::city_blueprint::HiveCityBlueprint,
+) -> Result<String, String> {
+    serde_json::to_vec(blueprint)
+        .map(|encoded| crate::sha256_hex(&encoded))
+        .map_err(|_| "blueprint encoding failed".to_owned())
+}
+
+fn survey_architect_digest(
+    survey: bool,
+    role: &str,
+    summary: &str,
+) -> Result<Option<String>, String> {
+    if !survey || role != "architect" {
+        return Ok(None);
+    }
+    // Validate before the bounded tool-output wrapper can shorten an artifact.
+    if summary.len() > HIVE_CHILD_OUTPUT_BYTES {
+        return Err("blueprint exceeds the bounded child report".to_owned());
+    }
+    let blueprint = evohime_hive_contract::city_blueprint::checked_survey_architect_artifact(
+        summary,
+        HIVE_CHILD_OUTPUT_BYTES,
+    )?;
+    // The parent must receive the exact verified artifact via the ordinary
+    // redacted tool output / scoped batch receipt; don't accept hidden bytes.
+    if crate::redact_tool_output_text(summary).as_deref().ok() != Some(summary) {
+        return Err(
+            "blueprint could not be delivered unchanged through the safety guard".to_owned(),
+        );
+    }
+    blueprint_digest(&blueprint).map(Some)
+}
+
 async fn validate_hive_workspace(root: &std::path::Path) -> Result<(), ToolError> {
     if tokio::fs::metadata(root)
         .await
@@ -1071,6 +1125,10 @@ fn required_worker_history<E: std::fmt::Display>(
 pub(super) struct HiveDelivery {
     pub(super) state: tokio::sync::Mutex<HiveEvidence>,
     pub(super) codex: Option<crate::hive_codex_session::CodexSelection>,
+    // Set by the owning Pulse Queen before any delegation, not from child input.
+    pub(super) survey: bool,
+    // Digests of accepted, intact architect artifacts from this exact Queen run.
+    pub(super) accepted_survey_blueprints: tokio::sync::Mutex<HashSet<String>>,
     pub(super) direct_admission: Arc<direct_admission::DirectRunAdmission>,
 }
 
@@ -1144,6 +1202,33 @@ impl HiveEvidence {
 }
 
 impl HiveDelivery {
+    async fn remember_survey_blueprint(&self, digest: String) -> Result<(), String> {
+        const MAX_ACCEPTED_SURVEY_BLUEPRINTS: usize = 16;
+        let mut accepted = self.accepted_survey_blueprints.lock().await;
+        if accepted.len() >= MAX_ACCEPTED_SURVEY_BLUEPRINTS && !accepted.contains(&digest) {
+            return Err("too many distinct architect artifacts in one Survey".to_owned());
+        }
+        accepted.insert(digest);
+        Ok(())
+    }
+
+    pub(super) async fn validate_survey_final(&self, summary: &str) -> Result<(), String> {
+        let map = evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(summary)?;
+        let digest = blueprint_digest(&map)?;
+        if !self
+            .accepted_survey_blueprints
+            .lock()
+            .await
+            .contains(&digest)
+        {
+            return Err(
+                "final blueprint does not match an accepted architect artifact from this Survey"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     pub(super) async fn current(&self, root: &std::path::Path) -> (bool, bool) {
         if self.state.lock().await.revision.is_none() {
             return (false, false);
@@ -1655,12 +1740,18 @@ impl ToolAgent {
             ),
             None => "Если расположение файла неизвестно, начни с list_dir для текущего корня (path=.), затем используй реальные имена из результата.".to_owned(),
         };
-        let child_prompt = format!(
+        let mut child_prompt = format!(
             "[Hive Agent: {display_name}]\n[Hive Role: {role}]\nТвоё имя — {display_name}. Оно одинаково используется на карте Улья, в списке и журналах. \
              Выполни строго свою часть задачи в рамках назначенной роли ({role}). \
              Не выходи за пределы доступных инструментов. {scope_guidance} Не угадывай абсолютные пути или структуру проекта. Верни краткий фактический отчёт: выводы, конкретные пути и доказательства, выполненные проверки и оставшиеся ошибки. Не копируй целые файлы или большие журналы в ответ.{tool_guidance}\n\n[Hive Task]\n{}",
             parsed.prompt
         );
+
+        if delivery.survey && role == "architect" {
+            child_prompt.push_str("\n\n[Обязательный контракт результата Survey]\n");
+            child_prompt
+                .push_str(evohime_hive_contract::city_blueprint::SURVEY_BLUEPRINT_REQUIREMENTS);
+        }
 
         let run_cancel = cancellation.child_token();
         if run_cancel.is_cancelled() {
@@ -1786,14 +1877,37 @@ impl ToolAgent {
                 // An execution may return a useful summary without completing
                 // its assignment. Preserve that distinction in the Hive state.
                 let terminal_status = completion_status.get().copied().flatten();
-                let report_state = hive_report_state(completion_status.get().copied(), had_answer);
+                let base_state = hive_report_state(completion_status.get().copied(), had_answer);
+                let blueprint_error =
+                    match survey_architect_digest(delivery.survey, &role, &summary) {
+                        Ok(Some(digest)) if base_state == "accepted" => {
+                            delivery.remember_survey_blueprint(digest).await.err()
+                        }
+                        Ok(_) => None,
+                        Err(error) => Some(error),
+                    };
+                let report_state =
+                    survey_architect_report_state(base_state, blueprint_error.as_deref());
+                let blueprint_repair = blueprint_error.as_ref().map_or_else(String::new, |error| {
+                    format!("\nCore: структурная карта не принята: {error}. Исправь только данный артефакт из уже полученных фактов; не повторяй исследование и не добавляй выдуманные связи.\n")
+                });
                 self.record_child_workflow_projection(
                     parent_task_id,
                     &child_task_id,
                     project_id,
                     &role,
                     &display_name,
-                    (report_state, child_started_at, None),
+                    (
+                        report_state,
+                        child_started_at,
+                        blueprint_error.as_ref().map(|_| {
+                            serde_json::json!({
+                                "error_code": "hive_survey_blueprint_invalid",
+                                "source": "core",
+                                "operation": "hive.survey.architect_delivery",
+                            })
+                        }),
+                    ),
                 )
                 .await;
                 notify_hive_visual_pulse(HiveVisualPulse::Return {
@@ -1830,7 +1944,7 @@ impl ToolAgent {
                 let evidence = format!("Core: mutated={mutated}, verified={verified}, diff_checked={diff_checked}, commit={commit}, terminal_status={delivery_status}");
                 Ok(ToolResult {
                     output: format!(
-                        "hive_delegate_agent ({display_name}, role={role}, status={report_state}):\n{evidence}\n{bounded}"
+                        "hive_delegate_agent ({display_name}, role={role}, status={report_state}):\n{evidence}\n{bounded}{blueprint_repair}"
                     ),
                     structured: serde_json::json!({
                         "role": role,
@@ -1839,6 +1953,7 @@ impl ToolAgent {
                         "child_task_id": child_task_id,
                         "status": report_state,
                         "terminal_status": terminal_status,
+                        "survey_blueprint_error": blueprint_error,
                         "summary": bounded,
                         "read_only": read_only,
                         "researched": researched,
@@ -2063,6 +2178,65 @@ mod tests {
         assert!(HiveEvidence::research_satisfied(true, true, false));
         assert!(!HiveEvidence::research_satisfied(false, true, true));
         assert!(!HiveEvidence::research_satisfied(true, false, false));
+    }
+
+    #[tokio::test]
+    async fn only_survey_architect_requires_a_checked_blueprint() {
+        let missing_groups = r#"{"schema_version":2,"modules":[{"path":"src","name":"Source","kind":"code","sector_id":"src","language":"Rust"}],"sectors":[{"id":"src","label":"Source","accent_hue":90}],"worker_groups":[],"edges":[]}"#;
+        let error =
+            survey_architect_digest(true, "architect", missing_groups).expect_err("invalid map");
+        assert!(error.contains("worker_groups"));
+        assert_eq!(
+            survey_architect_report_state("accepted", Some(&error)),
+            "revise_plan"
+        );
+        assert_eq!(survey_architect_report_state("accepted", None), "accepted");
+        assert_eq!(
+            survey_architect_report_state("failed", Some(&error)),
+            "failed"
+        );
+        assert!(survey_architect_digest(false, "architect", missing_groups)
+            .unwrap()
+            .is_none());
+        assert!(survey_architect_digest(true, "researcher", missing_groups)
+            .unwrap()
+            .is_none());
+        let mut repaired: serde_json::Value = serde_json::from_str(missing_groups).unwrap();
+        repaired["worker_groups"] = serde_json::json!([{"role_id":"source_review","label":"Review","objective":"Inspect current code","module_paths":["src"],"capacity":1}]);
+        let tagged = format!("<hive_city_blueprint>{repaired}</hive_city_blueprint>");
+        let digest = survey_architect_digest(true, "architect", &tagged)
+            .unwrap()
+            .expect("accepted map digest");
+        let delivery = HiveDelivery::default();
+        assert!(delivery.validate_survey_final(&tagged).await.is_err());
+        delivery.remember_survey_blueprint(digest).await.unwrap();
+        assert!(delivery
+            .validate_survey_final(&format!("report\n{tagged}"))
+            .await
+            .is_ok());
+        assert!(HiveDelivery::default()
+            .validate_survey_final(&tagged)
+            .await
+            .is_err());
+        let forged = tagged.replace("Inspect current code", "Different objective");
+        let reason = delivery.validate_survey_final(&forged).await.unwrap_err();
+        let rejected = neutralize_rejected_survey(&forged, &reason);
+        assert!(rejected.contains("Different objective"));
+        assert!(
+            evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(&rejected)
+                .is_err()
+        );
+        assert!(delivery.validate_survey_final("No map").await.is_err());
+        assert!(delivery
+            .validate_survey_final(&format!("{tagged}{tagged}"))
+            .await
+            .is_err());
+        assert!(survey_architect_digest(
+            true,
+            "architect",
+            &(tagged + &"x".repeat(HIVE_CHILD_OUTPUT_BYTES))
+        )
+        .is_err());
     }
 
     #[test]

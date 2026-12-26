@@ -2,6 +2,50 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-autonomy-survey-retry-stopped-2213-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000964",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 67.744,
+        "toolCalls": 2,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Повтор начался в 22:12:05.929 UTC+02 после подтверждённого cooldown 71,980 с. Тот же проект и точная Git-база, новое подтверждение scope. Два исследователя начали работу; пользователь остановил автономность в 22:13:11.783, оба отменены, корневая задача stopped в 22:13:13.673. Два завершённых list_dir, 3 подтверждённых Codex turn, 5 строк контекста без usage receipt. Изменений файлов или публикации не наблюдалось. Нет принятой карты и повторного использования изучения; длительность относится к прерванной задаче, не успешному циклу.",
+        "en": "Retry began at 22:12:05.929 UTC+02 after the verified 71.980 s cooldown. Same project and exact Git basis, new scope receipt. Two researchers started; user disabled autonomy at 22:13:11.783, both cancelled and root stopped at 22:13:13.673. Two completed list_dir operations, three acknowledged Codex turns and five context rows without usage receipts. No file mutations or publication observed. No accepted map or knowledge reuse established; duration refers to interrupted task, not a successful cycle."
+      }
+    },
+    {
+      "id": "windows-hive-autonomy-survey-2210-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000964",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 353.186,
+        "toolCalls": 43,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Core 964/Hive 179/UI 550: доверенное подтверждение фактической Git-базы записано перед отдельным Core scope, изолированная копия ready. 6 дочерних назначений, пик 2; 5 приняты, второй архитектор revise_plan. 43 завершённых инструментальных операции (только чтение/поиск/делегирование), 13 подтверждённых начал Codex turn во всех сессиях, 53 строки контекста без usage receipt (токены неизвестны). Первый архитектор вернул разбираемый, но неполный JSON без рабочих групп и без оболочки blueprint; итоговый partial без JSON-блока. Карта не сохранена — корректный отказ неподтверждённого артефакта. Нет commit/push. Повторный запуск на той же базе через 71,980 с, не немедленный повтор.",
+        "en": "Core 964/Hive 179/UI 550: trusted actual Git-basis receipt recorded before independent Core scope; isolated worktree ready. Six children, peak two; five accepted, second architect revise_plan. 43 completed tool operations (read/search/delegation only), 13 acknowledged Codex turn starts across sessions, 53 context rows without usage receipts (tokens unknown). First architect returned parseable but incomplete JSON without worker groups and without the blueprint wrapper; terminal partial without a JSON block. No map saved, correctly rejecting an unverified artifact. No commit/push. Retry on the same base after 71.980 s rather than immediately."
+      }
+    },
+    {
       "id": "windows-installer-84-recovery-bootstrap-2158-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",
@@ -11,12 +55,12 @@
       "component": "installer",
       "phase": "unknown",
       "series": null,
-      "outcome": "partial",
+      "outcome": "success",
       "metrics": {},
       "source": "docs/audit-hive-desktop-session-2026-12-26.md",
       "note": {
-        "ru": "21:58:40 UTC+02 официальный установщик 84 завершился с кодом 0 при восстановлении существующей установки; размеры и время последнего изменения трёх баз (events/settings/hive) сохранились. Новый bootstrap marker подтверждает updater 178, интерфейс updater запущен 21:58:50. Эти проверки подтверждают установку bootstrap и сохранение наблюдавшихся атрибутов баз, не полную побайтовую проверку данных или установку остальных модулей. Полный запуск и health приложения ещё ожидаются.",
-        "en": "21:58:40 UTC+02: official installer 84 exited 0 during repair of the existing installation; size and last-modified timestamps of three databases (events/settings/hive) were unchanged. A new bootstrap marker confirms updater 178, updater UI launched at 21:58:50. These checks verify bootstrap installation and preservation of the observed database attributes, not byte-for-byte data verification or installation of all remaining modules. Full application startup and health are still pending."
+        "ru": "21:58:40 UTC+02 официальный установщик 84 завершился с кодом 0 при восстановлении существующей установки; размеры и время последнего изменения трёх баз (events/settings/hive) сохранились. Bootstrap updater 178 запущен в 21:58:50. В 22:02:56 подтверждено ready, retry_count=0, error=null; health=true (22:02:32). Установлены updater 178/Core 964/Hive 179/UI 550/Shell 250. Все 24 записи установленного комплекта совпали с кешированным совместимым комплектом 1303; отдельно проверен marker listener-runtime 47 (25/25). Процессы приложения, supervisor, Core и Hive запущены; native updater завершился, pending marker отсутствует, размеры баз сохранены. Это подтверждённое восстановление через установщик 84, не прямое обновление 177→179 и не побайтовая проверка пользовательских данных.",
+        "en": "21:58:40 UTC+02: official installer 84 exited 0 during repair of the existing installation; size and last-modified timestamps of three databases (events/settings/hive) were unchanged. Bootstrap updater 178 UI launched at 21:58:50. At 22:02:56 ready, retry_count=0, error=null were verified; health=true (22:02:32). Installed updater 178/Core 964/Hive 179/UI 550/Shell 250. All 24 installed inventory entries matched cached compatibility bundle 1303; listener-runtime 47 marker separately verified (25/25). Application, supervisor, Core and Hive processes were running; native updater drained, pending marker absent, database sizes preserved. This verifies recovery through installer 84, not a direct 177→179 update or byte-for-byte user-data verification."
       }
     },
     {
@@ -3380,20 +3424,24 @@
     {
       "id": "hive-survey-basis-retry-2026-12-26",
       "area": "hive",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Улей: неполный Survey и повтор разведки после смены базы",
         "en": "Hive: incomplete Survey and repeated research after base change"
       },
       "note": {
-        "ru": "Core 963/Hive 177: реальная автономная задача дошла до модели и шести делегирований, но завершилась partial. Разбираемый blueprint не сохранён; следующий цикл начался до остановки пользователем. Анализ checkout 0edd5425: preflight fast-forward может сменить dispatch fingerprint и снять cooldown. Нужны привязка к фактически исследованной базе, проверка карты и ограниченное точечное обновление. Исправление и живой повтор не подтверждены.",
-        "en": "Core 963/Hive 177: a live autonomous task reached model execution and six delegations but ended partial. Parseable blueprint was not persisted; the next cycle began before the user stopped autonomy. Source review at checkout 0edd5425: preflight fast-forward can change the dispatch fingerprint and reset cooldown. Bind to the actual surveyed base, validate the map and bound targeted refreshes. Fix and live replay not established."
+        "ru": "Core 963/Hive 177: реальная автономная задача дошла до модели и шести делегирований, но завершилась partial. Разбираемый blueprint не сохранён; следующий цикл начался до остановки пользователем. Анализ checkout 0edd5425: preflight fast-forward может сменить dispatch fingerprint и снять cooldown. Нужны привязка к фактически исследованной базе, проверка карты и ограниченное точечное обновление. Исправление и живой повтор не подтверждены. Живой повтор Core 964/Hive 179: подтверждены приватная Git-база, scope и отсутствие немедленного повторения (71,980 с cooldown на той же базе). Но итог partial не содержит blueprint, ранее принятый архитектор вернул JSON без обязательных рабочих групп. Отклонение карты корректно; необходимо исправить контракт выдачи результата и подтвердить долговечное сохранение/повторное использование. Второй цикл остановлен пользователем.",
+        "en": "Core 963/Hive 177: a live autonomous task reached model execution and six delegations but ended partial. Parseable blueprint was not persisted; the next cycle began before the user stopped autonomy. Source review at checkout 0edd5425: preflight fast-forward can change the dispatch fingerprint and reset cooldown. Bind to the actual surveyed base, validate the map and bound targeted refreshes. Fix and live replay not established. Core 964/Hive 179 live replay verified private Git basis, scope and no immediate repetition (71.980 s cooldown on the same basis). However terminal partial lacks a blueprint and the previously accepted architect returned JSON without required worker groups. Map rejection is correct; fix result contract and verify durable persistence/reuse. The user stopped the retry."
       },
       "source": "docs/audit-hive-desktop-session-2026-12-26.md",
       "history": [
         {
           "date": "2026-12-26",
           "status": "open"
+        },
+        {
+          "date": "2026-12-26",
+          "status": "partial"
         }
       ]
     },

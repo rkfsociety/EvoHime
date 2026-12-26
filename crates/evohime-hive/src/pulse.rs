@@ -3123,13 +3123,15 @@ fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
         })
         .unwrap_or_default();
     let header = evohime_hive_contract::pulse_boundary::SURVEY_PROMPT_HEADER;
-    let objective_limit = crate::city_map::MAX_OBJECTIVE_CHARS;
+    let blueprint_requirements =
+        evohime_hive_contract::city_blueprint::SURVEY_BLUEPRINT_REQUIREMENTS;
     format!(
         "{header}\n\n\
          Изучи проект и построй карту системы Улья, не выполняя работу по улучшению продукта:\n\
-         1. В каждом вызове, включая повторные, передавай поля role и prompt. Для исследования используй `\"role\":\"researcher\"`, для карты — `\"role\":\"architect\"`. В первом ответе назначь работу дважды параллельно с ролью `researcher` и разными именами: если доступен `eva_delegate_batch`, оба поручения в одном его вызове; в Model Gateway без него — два вызова `hive_delegate_agent` в одном ответе. Если лимит или средство параллельной отправки не позволяют это, выполни их последовательно, не подменяя последовательную работу параллельной. Один исследователь проверяет структуру, ключевые файлы и границы модулей, второй — правила проекта, планы и историю Git. При обновлении оба проверяют изменения и необходимые непроверенные области; если достоверная база неизвестна, сначала уточняют её. После получения отчётов передай встроенному `architect` отдельную задачу на проектирование карты системы по найденным фактам. Укажи человекочитаемое имя `Архитектор системы` в поле `agent_name`, сохрани роль `architect`. В вызове `hive_delegate_agent` для архитектора укажи `max_steps: 8`, чтобы он успел свести отчёты и проверить корни модулей. Архитектор выбирает реальные границы модулей, имена и типы модулей, порядок и подтверждённые связи; не копирует список каталогов без анализа.\n\
-         2. Передай архитектору контракт результата: один блок `<hive_city_blueprint>...</hive_city_blueprint>` с JSON без Markdown-ограждений: `schema_version: 2`, `modules: [{{path, name, kind, sector_id, language}}]`, `sectors: [{{id, label, accent_hue}}]`, `worker_groups: [{{role_id, label, objective, module_paths, capacity}}]`, `edges: [{{from, to, kind}}]`. Архитектор сам выбирает полезные для этого проекта виды модулей, визуальные секторы, связи и специализации рабочих; не ограничивай его заранее заданным каталогом типов или ролей. `role_id` — короткий slug из строчных латинских букв, цифр, `_` и `-`; `accent_hue` — число от 0 до 359; `capacity` — желаемое число параллельных работников. В `sector_id` укажи сектор каждого модуля; в `module_paths` каждой рабочей группы перечисли точные пути модулей, за которые она отвечает. Передай архитектору ограничения: objective до {objective_limit} символов, названия и подписи до 128 символов, без управляющих символов. Попроси использовать только существующие корни и подтверждённые связи. Не выдумывай пути и связи. Если надёжные границы модулей определить нельзя, не создавай блок.\n\
-         3. Включи в финальный ответ сам блок карты ровно один раз, без упоминания тегов в пояснениях. Сама оцени предложение архитектора по отчётам исследователей и утверди итоговую карту. Не завершай Survey без блока карты, если исследовательские отчёты и манифесты содержат подтверждённые корни модулей. Каждый `modules[].path` обязан указывать на существующий каталог проекта, а не на файл; для исходников, лежащих прямо в корне, используй каталог `.`. Для остальных модулей перечисляй только существующие каталоги. Пиши пути со слэшами `/`, без обратных слэшей и без завершающего слэша.\n\
+         1. В каждом вызове, включая повторные, передавай поля role и prompt. Для исследования используй `\"role\":\"researcher\"`, для карты — `\"role\":\"architect\"`. При первичном изучении назначь работу дважды параллельно с ролью `researcher` и разными именами: если доступен `eva_delegate_batch`, оба поручения в одном его вызове; в Model Gateway без него — два вызова `hive_delegate_agent` в одном ответе. Если лимит или средство параллельной отправки не позволяют это, выполни необходимые поручения последовательно, не подменяя последовательную работу параллельной. Один исследователь проверяет структуру, ключевые файлы и границы модулей, второй — правила проекта, планы и историю Git. При обновлении проверяй только актуальные правила, изменения и необходимые непроверенные области; если достоверная база неизвестна, сначала уточни её. После получения отчётов передай встроенному `architect` отдельную задачу на проектирование карты системы по найденным фактам. Передай ему уже установленные конкретные пути, границы модулей и ссылки на доказательства; не отправляй заново исследовать весь проект. Укажи человекочитаемое имя `Архитектор системы` в поле `agent_name`, сохрани роль `architect`, `max_steps: 8`. Архитектор проверяет лишь недостающие сведения и собирает артефакт, а не повторяет исследование.\n\
+         2. Контракт артефакта архитектора, проверяемый Core:\n{blueprint_requirements}\n\
+         Предложенные рабочие группы обозначают области ответственности над подтверждёнными модулями, а не существующих сотрудников. Если подробное разделение не обосновано, допустима одна осмысленная группа с capacity=1, а не пустой список. Не выдумывай связи; при отсутствии подтверждённых связей edges=[] допустимо. Каждый `modules[].path` обязан указывать на существующий каталог проекта, а не на файл; для исходников, лежащих прямо в корне, используй каталог `.`. Пиши пути со слэшами `/`, без обратных слэшей и без завершающего слэша.\n\
+         3. До финального ответа получи от архитектора артефакт, проверенный Core. Учитывай `status` и `survey_blueprint_error`: результат accepted без полного блока карты не является готовым артефактом, а конкретную ошибку в survey_blueprint_error передавай на исправление. Сама оцени проверенный блок по отчётам исследователей. Включи в финальный ответ точный проверенный блок карты ровно один раз, не сокращая, не пересказывая и не пересобирая JSON; не упоминай теги карты в пояснениях. Если Core отклонил артефакт, передай тому же архитектору ровно одно точечное поручение исправить указанную причину: приложи прежний результат и уже подтверждённые факты, не повторяй успешные исследования и не меняй имя агента. Если артефакт требуется дочитать из существующего отчёта, используй его доступную выдачу (`eva_delegate_result`, если она доступна в Codex), не делегируй исследование снова. Не объявляй Survey успешным без проверенного блока карты. Если и точечное исправление не дало проверенного артефакта или закончился бюджет, сообщи конкретную причину неполного результата; не выдавай отвергнутый или выдуманный блок за утверждённую карту.\n\
          4. Делегируй только `researcher` и `architect`. Не запускай `planner`, `implementer`, `tester`, `reviewer` или `releaser`, не вызывай инструмент `goal_create` и не продолжай в автономное улучшение проекта. Не меняй файлы, не запускай команды и тесты, не создавай коммиты и не используй инструменты изменения состояния.\n\
          5. Верни краткий отчёт о проекте, текущем состоянии и рисках. Это конкретное исследование с результатом в виде карты, а не задача на изменение кода; отсутствие изменений и коммита ожидаемо. Не проси уточнить, что менять, и не завершай ответ сообщением об отсутствии коммита. Карта системы строится по утверждённому JSON-блоку, а статистика и привязка файлов проверяются локальным сканером. Если достоверные границы модулей определить нельзя, объясни это в отчёте; не заменяй результат отчётом о тестировании, коммите или релизе.\n\n\
          {previous}"
@@ -3312,7 +3314,7 @@ fn check_survey_summary(summary: &str) -> Result<(), String> {
     {
         return Err("survey skipped or refused".to_owned());
     }
-    crate::city_map::checked_city_blueprint(trimmed).map(|_| ())
+    evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(trimmed).map(|_| ())
 }
 
 fn verified_commit_id(raw: &str) -> bool {
@@ -3409,9 +3411,11 @@ fn validate_terminal_survey(
         if !matches!(status.as_str(), "" | "completed" | "partial") {
             return Err("survey_terminal_status_not_supported".to_owned());
         }
-        let summary = survey_summary_for_task(records, &entry.task_id);
-        check_survey_summary(&summary)?;
-        let blueprint = crate::city_map::checked_city_blueprint(&summary)?;
+        // Validate the exact terminal event before any presentation bounding:
+        // a clipped earlier block must never turn multiple maps into one.
+        let summary = checked_terminal_survey_summary(terminal, &entry.task_id)?;
+        let blueprint =
+            evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(&summary)?;
         let blueprint = crate::city_map::checked_blueprint_checkout(&root, &blueprint)
             .ok_or("survey_module_paths_not_verified")?;
         if let Some(head) = current_commit {
@@ -3540,21 +3544,22 @@ fn validate_terminal_survey(
     (result, retry_fingerprint)
 }
 
-fn survey_summary_for_task(records: &[HiveEventRecord], task_id: &str) -> String {
-    let mut summary = None;
-    for record in records {
-        if record.event_type != "task.completed" {
-            continue;
-        }
-        if extract_event_task_id(&record.payload).as_deref() != Some(task_id) {
-            continue;
-        }
-        let message = extract_event_text_field(&record.payload, "TaskCompleted", "final_message");
-        summary = Some(bounded_survey_summary(&message));
+fn checked_terminal_survey_summary(
+    terminal: &HiveEventRecord,
+    task_id: &str,
+) -> Result<String, String> {
+    if terminal.event_type != "task.completed"
+        || terminal.task_id != task_id
+        || extract_event_task_id(&terminal.payload).as_deref() != Some(task_id)
+    {
+        return Err("survey_terminal_identity_mismatch".to_owned());
     }
-    summary
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "Изучение завершено без текстового отчёта.".to_owned())
+    let raw = extract_event_text_field(&terminal.payload, "TaskCompleted", "final_message");
+    check_survey_summary(&raw)?;
+    let summary = bounded_survey_summary(&raw);
+    // Keep the bounded report subject to the same parser as the raw report.
+    check_survey_summary(&summary)?;
+    Ok(summary)
 }
 
 fn bounded_survey_summary(text: &str) -> String {
@@ -5264,6 +5269,23 @@ mod tests {
             .unwrap();
         terminal.payload = serde_json::to_vec(&serde_json::json!({"task_id":"survey-task","terminal_status":"partial","final_message":"No artifact"})).unwrap();
         assert!(validate_terminal_survey(&invalid, &pending).0.is_err());
+        let long_duplicate = format!(
+            "{}\n{survey_summary}\n{survey_summary}",
+            "пояснение ".repeat(MAX_SURVEY_SUMMARY_CHARS)
+        );
+        // The old bounding code would retain only the last valid block.
+        assert!(is_valid_survey_summary(&bounded_survey_summary(
+            &long_duplicate
+        )));
+        let duplicate_terminal = invalid
+            .iter_mut()
+            .find(|record| record.event_type == "task.completed")
+            .unwrap();
+        duplicate_terminal.payload = serde_json::to_vec(&serde_json::json!({
+            "task_id": "survey-task", "terminal_status": "partial", "final_message": long_duplicate
+        }))
+        .unwrap();
+        assert!(validate_terminal_survey(&invalid, &pending).0.is_err());
 
         // A completed task must not trigger a fresh study if the city rejects its map.
         let rejecting_probe = JournalObservationProbe::new(
@@ -5773,13 +5795,24 @@ mod tests {
         assert!(prompt.contains("без внесения изменений"));
         assert!(prompt.contains("Делегируй только `researcher` и `architect`"));
         assert!(prompt.contains("max_steps: 8"));
-        assert!(prompt.contains("schema_version: 2"));
+        assert!(prompt.contains("schema_version"));
         assert!(prompt.contains("worker_groups"));
-        assert!(prompt.contains("objective до 1024"));
+        assert!(
+            prompt.contains(evohime_hive_contract::city_blueprint::SURVEY_BLUEPRINT_REQUIREMENTS)
+        );
+        assert!(prompt.contains("Предложенные рабочие группы"));
+        assert!(prompt.contains("capacity=1"));
+        assert!(prompt.contains("edges=[] допустимо"));
+        assert!(prompt.contains("точный проверенный блок карты ровно один раз"));
+        assert!(prompt.contains("не сокращая, не пересказывая и не пересобирая JSON"));
+        assert!(prompt.contains("ровно одно точечное поручение"));
+        assert!(prompt.contains("не повторяй успешные исследования"));
+        assert!(prompt.contains("не выдавай отвергнутый или выдуманный блок"));
         assert!(prompt.contains("без завершающего слэша"));
         assert!(prompt.contains("module_paths"));
         assert!(!prompt.contains("Допустимые `kind`"));
-        assert!(prompt.contains("Не завершай Survey без блока карты"));
+        assert!(prompt.contains("Не объявляй Survey успешным без проверенного блока карты"));
+        assert!(prompt.contains("survey_blueprint_error"));
         let directory_path_rule =
             "Каждый `modules[].path` обязан указывать на существующий каталог проекта";
         assert!(prompt.contains(directory_path_rule));
@@ -5798,6 +5831,29 @@ mod tests {
     fn survey_summary_requires_a_valid_city_blueprint() {
         let valid = "Обзор проекта.\n<hive_city_blueprint>{\"schema_version\":2,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\",\"sector_id\":\"app\",\"language\":\"rust\"}],\"sectors\":[{\"id\":\"app\",\"label\":\"Приложение\",\"accent_hue\":210}],\"worker_groups\":[{\"role_id\":\"app_builder\",\"label\":\"Разработка приложения\",\"objective\":\"Разрабатывать приложение\",\"module_paths\":[\".\"],\"capacity\":1}],\"edges\":[]}</hive_city_blueprint>";
         assert!(is_valid_survey_summary(valid));
+        let raw = valid
+            .split_once("<hive_city_blueprint>")
+            .expect("opening tag")
+            .1
+            .split_once("</hive_city_blueprint>")
+            .expect("closing tag")
+            .0;
+        assert!(
+            !is_valid_survey_summary(raw),
+            "raw JSON is not the final artifact"
+        );
+        let mut no_groups: serde_json::Value = serde_json::from_str(raw).expect("fixture JSON");
+        no_groups["worker_groups"] = serde_json::json!([]);
+        let invalid = format!("<hive_city_blueprint>{no_groups}</hive_city_blueprint>");
+        assert!(
+            !is_valid_survey_summary(&invalid),
+            "worker groups are required"
+        );
+        let duplicate = format!("{valid}\n{valid}");
+        assert!(
+            !is_valid_survey_summary(&duplicate),
+            "ambiguous duplicate artifacts"
+        );
         let with_objective = |value: &str| valid.replace("Разрабатывать приложение", value);
         let limit = "я".repeat(1024);
         assert!(is_valid_survey_summary(&with_objective(&limit)));
