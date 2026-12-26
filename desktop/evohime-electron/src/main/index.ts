@@ -238,6 +238,9 @@ if (process.argv.includes('--evohime-browser-backend')) {
     client.on('core-event', (event) => {
       lastCoreEventAtMs = Date.now()
       if (event.eventType === 'typed_agent_handoff_contract.result') {
+        // Source history is consumed only by the correlated main-process
+        // request. Never broadcast final answer excerpts to other windows.
+        try { if (JSON.parse(event.payload)?.status === 'source_history') return } catch { /* existing invalid-receipt path */ }
         // The authenticated direct receipt may carry an exact child seed.
         // Persist it in ChatStore before projecting status to the renderer,
         // never retain the seed in general diagnostic/recent-event buffers.

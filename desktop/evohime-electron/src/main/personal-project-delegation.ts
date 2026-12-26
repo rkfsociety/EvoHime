@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { CoreEvent, PersonalDelegationProposal, PersonalDelegationResult } from '@shared/api'
+import type { CoreEvent, PersonalDelegationHistoryItem, PersonalDelegationProposal, PersonalDelegationResult } from '@shared/api'
 import type { CorePipeClient } from './ipc/pipe-client'
 import type { ChatStore } from './chat-store'
 import type { WorkspaceService } from './workspace-service'
@@ -9,7 +9,7 @@ const digestPattern = /^[a-f0-9]{64}$/
 const handoffPattern = /^personal-project-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 
-type HandoffOperation = 'propose' | 'prepare_project' | 'confirm_project' | 'launch_project' | 'get'
+type HandoffOperation = 'propose' | 'prepare_project' | 'confirm_project' | 'launch_project' | 'get' | 'list_source'
 
 /** One request-correlated authenticated reply, not the shared metadata event. */
 function requestHandoff(client: CorePipeClient, operation: HandoffOperation, id: string, version: number, packet: object = {}): Promise<Record<string, unknown>> {
@@ -36,7 +36,7 @@ function requestHandoff(client: CorePipeClient, operation: HandoffOperation, id:
       requestId,
       typedAgentHandoffContract: {
         schemaVersion: 1, requestId, operation, handoffId: id,
-        packetJson: Buffer.from(operation === 'get' ? '' : JSON.stringify(packet), 'utf8'),
+        packetJson: Buffer.from(operation === 'get' || operation === 'list_source' ? '' : JSON.stringify(packet), 'utf8'),
         actor: 'local-controller', reason: 'explicit personal project delegation',
         expectedVersion: version, idempotencyKey: requestId
       }
@@ -86,6 +86,37 @@ export function parsePersonalProposal(raw: unknown, id: string): PersonalDelegat
   return {handoffId:id, version, projectId, projectTitle, canonicalWorkspace, identityDigest, sourceTaskId, objective, proposalDigest, phase}
 }
 
+/** Validate and project only the bounded source-correlated history response. */
+export function parsePersonalHistory(raw: unknown, sourceTaskId: string): Extract<PersonalDelegationResult, {kind:'history'}> | null {
+  const value = record(raw)
+  if (value['status'] !== 'source_history' || value['handoff_id'] !== sourceTaskId
+      || !Array.isArray(value['rows']) || value['rows'].length > 16 || typeof value['has_more'] !== 'boolean') return null
+  const rows: PersonalDelegationHistoryItem[] = []
+  const ids = new Set<string>()
+  for (const rawRow of value['rows']) {
+    const row = record(rawRow), execution = record(row['execution'])
+    const handoffId = row['handoff_id'], projectTitle = row['project_title'], objective = row['objective']
+    const recordState = row['record_state'], dispatchState = row['dispatch_state'], executionState = execution['state']
+    const updatedAtMs = row['updated_at_ms'], observedAtMs = execution['observed_at_ms'], excerpt = execution['excerpt'], truncated = execution['excerpt_truncated']
+    if (typeof handoffId !== 'string' || !handoffPattern.test(handoffId) || ids.has(handoffId)
+      || typeof projectTitle !== 'string' || !projectTitle || Buffer.byteLength(projectTitle,'utf8') > 1024
+      || !boundedObjective(objective) || typeof recordState !== 'string'
+      || !['proposed','accepted','active','completed','rejected','expired','failed','returned','revoked'].includes(recordState)
+      || (dispatchState !== null && dispatchState !== 'claimed' && dispatchState !== 'dispatched' && dispatchState !== 'failed')
+      || (executionState !== 'unknown' && executionState !== 'started' && executionState !== 'completed' && executionState !== 'failed' && executionState !== 'stopped')
+      || (dispatchState !== 'dispatched' && executionState !== 'unknown')
+      || typeof updatedAtMs !== 'number' || !Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0
+      || (observedAtMs !== undefined && (typeof observedAtMs !== 'number' || !Number.isSafeInteger(observedAtMs) || observedAtMs < 0))
+      || (excerpt !== undefined && (executionState !== 'completed' || typeof excerpt !== 'string' || [...excerpt].length > 1000 || typeof truncated !== 'boolean'))
+      || (excerpt === undefined && truncated !== undefined)) return null
+    ids.add(handoffId)
+    rows.push({handoffId,projectTitle,objective,recordState,dispatchState,executionState,updatedAtMs,
+      ...(typeof observedAtMs === 'number' ? {observedAtMs} : {}),
+      ...(typeof excerpt === 'string' ? {excerpt,excerptTruncated:truncated === true} : {})})
+  }
+  return {kind:'history',sourceTaskId,rows,hasMore:value['has_more']}
+}
+
 function exactReceipt(expected: Record<string, unknown>, actual: PersonalDelegationProposal | null): actual is PersonalDelegationProposal {
   return actual !== null && (Object.keys(actual) as (keyof PersonalDelegationProposal)[]).every(key => expected[key] === actual[key])
 }
@@ -97,6 +128,13 @@ export async function executePersonalDelegation(
 ): Promise<PersonalDelegationResult> {
   const value = record(input)
   const operation = value['operation']
+  if (operation === 'history') {
+    const sourceTaskId = value['sourceTaskId']
+    if (typeof sourceTaskId !== 'string' || !/^[a-zA-Z0-9._:-]{1,128}$/.test(sourceTaskId)) throw new Error('invalid-handoff-request')
+    const history = parsePersonalHistory(await requestHandoff(client,'list_source',sourceTaskId,0),sourceTaskId)
+    if (!history) throw new Error('handoff-history-unavailable')
+    return history
+  }
   if (operation === 'prepare') {
     const projectId = value['projectId'], sourceTaskId = value['sourceTaskId'], objective = value['objective']
     if (typeof projectId !== 'string' || typeof sourceTaskId !== 'string' || !/^[a-zA-Z0-9._:-]{1,128}$/.test(sourceTaskId)

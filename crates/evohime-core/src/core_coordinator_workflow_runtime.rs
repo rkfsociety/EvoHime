@@ -47,6 +47,152 @@ fn project_launch_response(
     .map_err(|error| error.to_string())
 }
 
+/// Reads only the exact accepted and dispatched initial child task. A later
+/// message in the same child chat cannot replace the original task outcome.
+fn delegated_execution(
+    db: &rusqlite::Connection,
+    launch: &crate::typed_agent_handoff_contract::ProjectHandoffLaunch,
+) -> Result<serde_json::Value, String> {
+    use crate::typed_agent_handoff_contract::ProjectLaunchState;
+    use rusqlite::OptionalExtension;
+    let seed = &launch.seed;
+    let unknown = serde_json::json!({"state":"unknown"});
+    if launch.dispatch_state != ProjectLaunchState::Dispatched {
+        return Ok(unknown);
+    }
+    let workspace = crate::task_memory::project_scope_id(&seed.workspace_path);
+    if !evohime_local_storage::domains::audit::is_bound_message_dispatched(
+        db,
+        &seed.task_id,
+        &seed.chat_id,
+        &seed.client_message_id,
+        &workspace,
+    )
+    .map_err(|error| error.to_string())?
+    {
+        return Ok(unknown);
+    }
+    let state: Option<(String, u64, i64)> = db
+        .query_row(
+            "SELECT kind,sequence,timestamp_ms FROM conversation_log_events
+             WHERE conversation_id=?1 AND task_id=?2
+             AND kind IN ('task_started','task_completed','task_failed','task_stopped')
+             ORDER BY sequence DESC LIMIT 1",
+            [&seed.chat_id, &seed.task_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((kind, sequence, timestamp)) = state else {
+        return Ok(unknown);
+    };
+    let phase = match kind.as_str() {
+        "task_started" => "started",
+        "task_completed" => "completed",
+        "task_failed" => "failed",
+        "task_stopped" => "stopped",
+        _ => "unknown",
+    };
+    let mut result = serde_json::json!({"state":phase,"observed_at_ms":timestamp});
+    if phase == "completed" {
+        // Renderer-safe final answer only; never raw tool logs or hidden reasoning.
+        let payload: Option<Vec<u8>> = db
+            .query_row(
+                "SELECT renderer_payload FROM conversation_log_events
+                 WHERE conversation_id=?1 AND task_id=?2
+                 AND kind='assistant_message_finalized' AND sequence<?3
+                 ORDER BY sequence DESC LIMIT 1",
+                rusqlite::params![seed.chat_id, seed.task_id, sequence],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if let Some(payload) = payload {
+            let value: serde_json::Value =
+                serde_json::from_slice(&payload).map_err(|error| error.to_string())?;
+            if let Some(content) = value.get("content").and_then(serde_json::Value::as_str) {
+                let text: String = content.chars().take(1000).collect();
+                result["excerpt_truncated"] = serde_json::json!(text.len() < content.len());
+                result["excerpt"] = serde_json::json!(text);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// A bounded, principal-scoped view of the existing durable handoff records.
+/// No claim, transition, task creation, or source chat history is performed.
+fn personal_source_history(
+    db: &rusqlite::Connection,
+    task_id: &str,
+    principal: &str,
+) -> Result<Vec<u8>, String> {
+    use crate::typed_agent_handoff_contract as handoff;
+    let binding = evohime_local_storage::domains::audit::task_binding(db, task_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "personal_source_task_not_found".to_owned())?;
+    let source =
+        handoff::verify_personal_source(task_id, binding).map_err(|error| error.to_string())?;
+    // CAST handles the existing BLOB JSON storage and CASE skips malformed
+    // legacy rows without treating their unverified identity as authoritative.
+    let mut statement = db
+        .prepare(
+            "SELECT handoff_id,packet_json,state_json,version,updated_at_ms
+         FROM typed_agent_handoffs
+         WHERE CASE WHEN json_valid(CAST(state_json AS TEXT))
+           THEN json_extract(CAST(state_json AS TEXT),'$.project_target.source.task_id') END=?1
+         AND CASE WHEN json_valid(CAST(state_json AS TEXT))
+           THEN json_extract(CAST(state_json AS TEXT),'$.provenance.source_principal') END=?2
+         ORDER BY updated_at_ms DESC,handoff_id DESC LIMIT 17",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut rows = statement
+        .query(rusqlite::params![task_id, principal])
+        .map_err(|error| error.to_string())?;
+    let mut history = Vec::new();
+    let mut has_more = false;
+    while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+        if history.len() >= 16 {
+            has_more = true;
+            break;
+        }
+        let id: String = row.get(0).map_err(|error| error.to_string())?;
+        let packet_bytes: Vec<u8> = row.get(1).map_err(|error| error.to_string())?;
+        let bytes: Vec<u8> = row.get(2).map_err(|error| error.to_string())?;
+        let version: u64 = row.get(3).map_err(|error| error.to_string())?;
+        let updated_at: i64 = row.get(4).map_err(|error| error.to_string())?;
+        let packet: handoff::HandoffPacket =
+            serde_json::from_slice(&packet_bytes).map_err(|error| error.to_string())?;
+        let record: handoff::HandoffRecord =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        handoff::require_principal(&record, principal).map_err(|error| error.to_string())?;
+        if record.packet != packet || packet.handoff_id != id || record.version != version {
+            return Err("handoff_identity_or_revision_corrupt".to_owned());
+        }
+        let Some(target) = record.project_target.as_ref() else {
+            continue;
+        };
+        if target.source != source {
+            continue;
+        }
+        let launch = record.project_launch.as_ref();
+        let execution = match launch {
+            Some(launch) => delegated_execution(db, launch)?,
+            None => serde_json::json!({"state":"unknown"}),
+        };
+        history.push(serde_json::json!({
+            "handoff_id":id,"record_state":record.state,"updated_at_ms":updated_at,
+            "project_title":target.project.project_title,"objective":target.objective,
+            "dispatch_state":launch.map(|value|value.dispatch_state),
+            "execution":execution
+        }));
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "status":"source_history","handoff_id":task_id,"rows":history,"has_more":has_more
+    }))
+    .map_err(|error| error.to_string())
+}
+
 /// One coordinator-owned dispatch, using the same acceptance and claim as
 /// StartTask. A previously durable launch claim is never auto-replayed.
 async fn dispatch_claimed_project(
@@ -475,6 +621,9 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     key: &idempotency_key,
                     now_ms: now,
                 };
+                if operation == "list_source" {
+                    return personal_source_history(db, &handoff_id, &principal);
+                }
                 let stored = store::load(db, &handoff_id).map_err(|e| e.to_string())?;
                 if operation == "propose" && stored.is_none() {
                     let packet: handoff::HandoffPacket = serde_json::from_slice(&packet_json).map_err(|_| "invalid handoff packet".to_string())?;
@@ -638,6 +787,11 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     )
                 }
                 .await;
+            }
+            // History is a direct authenticated read, not a lifecycle event.
+            if event_operation == "list_source" {
+                let _ = reply.send(result);
+                return;
             }
             let event_value = result
                 .as_ref()
@@ -1030,6 +1184,145 @@ mod handoff_projection_tests {
                 &crate::task_memory::project_scope_id(path)
             )
             .unwrap()
+        );
+        let history: serde_json::Value = serde_json::from_slice(
+            &personal_source_history(
+                database.connection(),
+                "personal-source",
+                "local-shell-controller",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(history["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(history["rows"][0]["handoff_id"], "local-project-review");
+        assert_eq!(history["rows"][0]["dispatch_state"], "dispatched");
+        assert_eq!(history["rows"][0]["objective"], "Review src structure");
+        assert!(!history.to_string().contains("private context"));
+        let foreign: serde_json::Value = serde_json::from_slice(
+            &personal_source_history(database.connection(), "personal-source", "other-controller")
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(foreign["rows"].as_array().unwrap().is_empty());
+        assert!(personal_source_history(
+            database.connection(),
+            "missing-source",
+            "local-shell-controller"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn delegated_history_exposes_only_exact_bound_task_events() {
+        use crate::typed_agent_handoff_contract::{
+            DelegatedProjectChatSeed, ProjectHandoffLaunch, ProjectLaunchState,
+        };
+        use evohime_local_storage::domains::audit;
+        let directory = tempfile::tempdir().unwrap();
+        let db = evohime_local_storage::LocalDatabase::open(directory.path().join("history.db"))
+            .unwrap();
+        let connection = db.connection();
+        let workspace_path = directory.path().to_str().unwrap();
+        let scope = crate::task_memory::project_scope_id(workspace_path);
+        let seed = DelegatedProjectChatSeed {
+            chat_id: "child-chat".into(),
+            workspace_path: workspace_path.into(),
+            task_id: "original-task".into(),
+            client_message_id: "original-message".into(),
+            prompt: "read only".into(),
+        };
+        let launch = ProjectHandoffLaunch {
+            proposal_digest: "unused".into(),
+            launch_revision: 3,
+            seed: seed.clone(),
+            dispatch_state: ProjectLaunchState::Dispatched,
+        };
+        assert_eq!(
+            delegated_execution(connection, &launch).unwrap()["state"],
+            "unknown"
+        );
+        let body = br#"{"content":"read only"}"#;
+        audit::accept_message(
+            connection,
+            audit::AcceptMessageInput {
+                conversation_id: &seed.chat_id,
+                workspace_id: &scope,
+                task_id: &seed.task_id,
+                client_message_id: &seed.client_message_id,
+                authoritative_payload: body,
+                renderer_payload: body,
+                content_hash: &"a".repeat(64),
+                timestamp_ms: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            delegated_execution(connection, &launch).unwrap()["state"],
+            "unknown"
+        );
+        // Use the ordinary durable dispatch state, not the metadata flag alone.
+        assert!(
+            audit::claim_message_dispatch(connection, &seed.chat_id, &seed.client_message_id)
+                .unwrap()
+        );
+        audit::finish_message_dispatch(connection, &seed.chat_id, &seed.client_message_id, true)
+            .unwrap();
+        let record = |task: &str, kind: &str, payload: &[u8], timestamp_ms| {
+            audit::append_event(
+                connection,
+                audit::NewConversationEvent {
+                    conversation_id: &seed.chat_id,
+                    workspace_id: &scope,
+                    kind,
+                    category: "message",
+                    authoritative_payload: payload,
+                    renderer_payload: payload,
+                    correlation_id: Some(task),
+                    causation_id: None,
+                    task_id: Some(task),
+                    run_id: None,
+                    turn_id: None,
+                    client_message_id: None,
+                    persistence_class: "durable",
+                    sensitivity: "user_content",
+                    timestamp_ms,
+                },
+            )
+            .unwrap()
+        };
+        record(&seed.task_id, "task_started", b"{}", 2);
+        assert_eq!(
+            delegated_execution(connection, &launch).unwrap()["state"],
+            "started"
+        );
+        record(
+            &seed.task_id,
+            "assistant_message_finalized",
+            br#"{"content":"review done"}"#,
+            3,
+        );
+        record(&seed.task_id, "task_completed", b"{}", 4);
+        record(
+            "other-task",
+            "assistant_message_finalized",
+            br#"{"content":"unrelated secret"}"#,
+            5,
+        );
+        record("other-task", "task_completed", b"{}", 6);
+        let outcome = delegated_execution(connection, &launch).unwrap();
+        assert_eq!(outcome["state"], "completed");
+        assert_eq!(outcome["excerpt"], "review done");
+        assert!(!outcome.to_string().contains("unrelated"));
+        record(&seed.task_id, "task_failed", b"{}", 7);
+        let failure = delegated_execution(connection, &launch).unwrap();
+        assert_eq!(failure["state"], "failed");
+        assert!(failure.get("excerpt").is_none());
+        let mut wrong = launch.clone();
+        wrong.seed.task_id = "other-task".into();
+        assert_eq!(
+            delegated_execution(connection, &wrong).unwrap()["state"],
+            "unknown"
         );
     }
 

@@ -1945,13 +1945,28 @@ export interface PersonalDelegationProposal {
   readonly proposalDigest: string
   readonly phase: 'proposed' | 'accepted'
 }
+/** Read-only projection of an exact source-bound delegated task, not a grant. */
+export interface PersonalDelegationHistoryItem {
+  readonly handoffId: string
+  readonly projectTitle: string
+  readonly objective: string
+  readonly recordState: string
+  readonly dispatchState: 'claimed' | 'dispatched' | 'failed' | null
+  readonly executionState: 'unknown' | 'started' | 'completed' | 'failed' | 'stopped'
+  readonly updatedAtMs: number
+  readonly observedAtMs?: number
+  readonly excerpt?: string
+  readonly excerptTruncated?: boolean
+}
 export type PersonalDelegationRequest =
   | { operation: 'prepare'; projectId: string; sourceTaskId: string; objective: string }
   | { operation: 'confirm'; receipt: PersonalDelegationProposal }
   | { operation: 'launch'; receipt: PersonalDelegationProposal; confirmReadOnlyExecution: true }
   | { operation: 'status'; handoffId: string }
+  | { operation: 'history'; sourceTaskId: string }
 export type PersonalDelegationResult =
   | { kind: 'proposal'; proposal: PersonalDelegationProposal }
+  | { kind: 'history'; sourceTaskId: string; rows: readonly PersonalDelegationHistoryItem[]; hasMore: boolean }
   | { kind: 'outcome'; handoffId: string; state: 'dispatched' | 'claimed' | 'failed' | 'unknown' | 'not_launched'; localChatId?: string }
 
 export interface WorkspaceOption {

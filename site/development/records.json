@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "windows-personal-delegation-history-938-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "История поручений и итог рабочего чата",
+        "en": "Delegation history and project-chat outcome"
+      },
+      "summary": {
+        "ru": "Кандидат Core 938 / Shell 241 / UI 532: история до 16 точных поручений исходного сообщения, подтверждённый статус начальной дочерней задачи и ограниченный финальный ответ; проверка и поиск чата без повторного запуска. CI и живая приёмка ожидаются.",
+        "en": "Core 938 / Shell 241 / UI 532 candidate: up to 16 exact source-message delegations, recorded initial child-task outcome and bounded final answer; history refresh and chat reconciliation never relaunch work. CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "android-image-attachment-216-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Camera, photos and files in one menu"
       },
       "summary": {
-        "ru": "Кандидат Core 937 / Android 217 (216 не собрался, исправлен приём сообщения): выбранное фото нормализуется, доступно для предварительного просмотра и отправляется в один раунд анализа только при подтверждённой поддержке точной модели. Неизвестная поддержка блокирует отправку; CI и живая приёмка ожидаются.",
-        "en": "Core 937 / Android 217 candidate (216 failed compilation; message admission corrected): normalized photo preview and one analysis-only model round, admitted only with explicit support for the exact model. Unknown capability blocks submission; CI and live acceptance pending."
+        "ru": "Core 937 / Android 217 опубликованы (216 не собрался, исправлен приём сообщения): выбранное фото нормализуется, доступно для предварительного просмотра и отправляется в один раунд анализа только при подтверждённой поддержке точной модели. Неизвестная поддержка блокирует отправку; 238 Java и 81 native тест прошли, приёмка на устройстве ожидается.",
+        "en": "Core 937 / Android 217 published (216 failed compilation; message admission corrected): normalized photo preview and one analysis-only model round, admitted only with explicit support for the exact model. Unknown capability blocks submission; 238 Java and 81 native tests passed, live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
     },

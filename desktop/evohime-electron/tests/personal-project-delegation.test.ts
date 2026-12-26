@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import type { CorePipeClient } from '../src/main/ipc/pipe-client'
 import type { WorkspaceService } from '../src/main/workspace-service'
 import type { ChatStore } from '../src/main/chat-store'
-import { executePersonalDelegation, parsePersonalProposal, personalHandoffPacket } from '../src/main/personal-project-delegation'
+import { executePersonalDelegation, parsePersonalHistory, parsePersonalProposal, personalHandoffPacket } from '../src/main/personal-project-delegation'
 
 const id = 'personal-project-12345678-1234-4123-a123-123456789abc'
 const projectId = 'shell-project-'+'a'.repeat(64)
@@ -62,4 +62,16 @@ it('fails closed without registered target and requires exact Core source before
   expect(send.mock.calls.map(([command])=>command.typedAgentHandoffContract.operation)).toEqual(['propose','prepare_project'])
   const prepare=JSON.parse(send.mock.calls[1]![0].typedAgentHandoffContract.packetJson.toString())
   expect(prepare).toEqual({project_id:projectId,source_task_id:'accepted-source',expected_identity_digest:'b'.repeat(64)})
+})
+
+it('projects only bounded exact source history and rejects unknown execution provenance',()=>{
+  const row={handoff_id:id,project_title:'Project',objective:'Read package.json',record_state:'active',dispatch_state:'dispatched',updated_at_ms:1000,execution:{state:'completed',excerpt:'Verified output',excerpt_truncated:false},chat_seed:'must not leak'}
+  const response={status:'source_history',handoff_id:'accepted-source',rows:[row],has_more:false}
+  const projected=parsePersonalHistory(response,'accepted-source')
+  expect(projected?.rows[0]).toMatchObject({handoffId:id,executionState:'completed',excerpt:'Verified output'})
+  expect(JSON.stringify(projected)).not.toContain('must not leak')
+  expect(parsePersonalHistory(response,'different-source')).toBeNull()
+  expect(parsePersonalHistory({...response,rows:[row,row]},'accepted-source')).toBeNull()
+  expect(parsePersonalHistory({...response,rows:[{...row,dispatch_state:'claimed'}]},'accepted-source')).toBeNull()
+  expect(parsePersonalHistory({...response,rows:[{...row,execution:{state:'completed',excerpt:'a'.repeat(1001),excerpt_truncated:true}}]},'accepted-source')).toBeNull()
 })

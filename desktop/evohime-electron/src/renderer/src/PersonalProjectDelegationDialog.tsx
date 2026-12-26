@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import type { PersonalDelegationProposal, PersonalDelegationRequest, PersonalDelegationResult, WorkspaceOption } from '@shared/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { PersonalDelegationHistoryItem, PersonalDelegationProposal, PersonalDelegationRequest, PersonalDelegationResult, WorkspaceOption } from '@shared/api'
 import { useShellApi } from './shell-api'
 import { useT } from './i18n'
 
@@ -25,6 +25,24 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
   const [launchAttempted,setLaunchAttempted] = useState(false)
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
+  const [history,setHistory] = useState<readonly PersonalDelegationHistoryItem[]>([])
+  const [historyLoading,setHistoryLoading] = useState(true)
+  const [historyError,setHistoryError] = useState(false)
+  const [historyMore,setHistoryMore] = useState(false)
+  const historyGeneration = useRef(0)
+  const refreshHistory = useCallback(async () => {
+    const generation = ++historyGeneration.current
+    if (!api) { setHistoryLoading(false); return }
+    setHistoryLoading(true);setHistoryError(false)
+    try {
+      const result = await api.invoke('workspace.personalDelegation',{operation:'history',sourceTaskId})
+      if (!alive.current || generation !== historyGeneration.current) return
+      if (result.ok && result.value.kind === 'history' && result.value.sourceTaskId === sourceTaskId) {
+        setHistory(result.value.rows);setHistoryMore(result.value.hasMore)
+      } else setHistoryError(true)
+    } catch { if (alive.current && generation === historyGeneration.current) setHistoryError(true) }
+    finally { if (alive.current && generation === historyGeneration.current) setHistoryLoading(false) }
+  }, [api,sourceTaskId])
   useEffect(() => {
     alive.current = true
     const element = dialog.current
@@ -36,9 +54,10 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
     }).catch(() => { if (alive.current) setError('Не удалось получить проекты.') })
       .finally(() => { if (alive.current) setLoading(false) })
     else setLoading(false)
-    return () => { alive.current = false; element?.close() }
+    void refreshHistory()
+    return () => { alive.current = false; ++historyGeneration.current; element?.close() }
   // The dialog is mounted for one source turn only.
-  }, [api])
+  }, [api,refreshHistory])
 
   const send = async (request: PersonalDelegationRequest) => {
     if (!api || busy) return
@@ -53,10 +72,11 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
         return
       }
       if (result.value.kind === 'proposal') setProposal(result.value.proposal)
-      else {
+      else if (result.value.kind === 'outcome') {
         setOutcome(result.value)
         if (result.value.localChatId) onChatCreated()
       }
+      void refreshHistory()
     } catch {
       if (alive.current) {
         setError('Ответ ядра не получен.')
@@ -98,6 +118,33 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
         : 'Исход запуска неизвестен. Повторный запуск заблокирован.')}</p>
       {(!outcome.localChatId && outcome.state !== 'failed') ? <button type="button" disabled={busy} onClick={()=>void send({operation:'status',handoffId:outcome.handoffId})}>{t('Проверить состояние')}</button> : null}
     </section> : null}
+    <section aria-label={t('История переданных задач')} style={{marginTop:16,borderTop:'1px solid var(--border, #625477)',paddingTop:12}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}>
+        <strong>{t('История переданных задач')}</strong>
+        <button type="button" disabled={historyLoading||busy} onClick={()=>void refreshHistory()}>{t('Обновить историю')}</button>
+      </div>
+      {historyLoading ? <p role="status">{t('Загрузка истории…')}</p> : null}
+      {historyError ? <p role="alert">{t('Не удалось получить историю. Можно повторить проверку.')}</p> : null}
+      {!historyLoading && !historyError && history.length===0 ? <p>{t('Переданных задач пока нет.')}</p> : null}
+      {history.map(row=><article key={row.handoffId} style={{padding:'10px 0',borderBottom:'1px solid var(--border, #625477)'}}>
+        <strong>{row.projectTitle}</strong>
+        <p style={{margin:'4px 0',overflowWrap:'anywhere'}}>{row.objective}</p>
+        <small>{new Date(row.observedAtMs ?? row.updatedAtMs).toLocaleString()}</small>
+        <p role="status">{t(row.executionState === 'completed' ? 'Задача завершена'
+          : row.executionState === 'failed' ? 'Рабочая задача завершилась ошибкой'
+          : row.executionState === 'stopped' ? 'Рабочая задача остановлена'
+          : row.executionState === 'started' ? 'Старт зафиксирован; итог ещё не известен'
+          : row.dispatchState === 'dispatched' ? 'Передача подтверждена; итог ещё не известен'
+          : row.dispatchState === 'claimed' ? 'Исход запуска неизвестен. Повторный запуск заблокирован.'
+          : row.dispatchState === 'failed' ? 'Ядро не смогло запустить работу.'
+          : row.recordState === 'revoked' ? 'Предложение отозвано'
+          : row.recordState === 'expired' ? 'Предложение просрочено'
+          : 'Запуск не найден. Автоматического повтора не будет.')}</p>
+        {row.excerpt !== undefined ? <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{row.excerpt}{row.excerptTruncated?'…':''}</p> : null}
+        {row.dispatchState==='dispatched'||row.dispatchState==='claimed' ? <button type="button" disabled={busy} onClick={()=>void send({operation:'status',handoffId:row.handoffId})}>{t('Найти рабочий чат')}</button> : null}
+      </article>)}
+      {historyMore ? <small>{t('Показаны 16 последних передач этой задачи.')}</small> : null}
+    </section>
     {error ? <p role="alert">{t(error)}</p> : null}
     <div style={{display:'flex',justifyContent:'flex-end',marginTop:16}}><button type="button" disabled={busy} onClick={onClose}>{t('Закрыть')}</button></div>
   </dialog>

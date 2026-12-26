@@ -14,24 +14,25 @@ Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true
 Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value:function(this:HTMLDialogElement){this.removeAttribute('open')}})
 afterEach(()=>{cleanup();mock.invoke.mockReset()})
 
-it('only reads projects on open/selection and cancellation never dispatches',async()=>{
-  mock.invoke.mockResolvedValue({ok:true,value:{selected:null,options:[{name:'Registered',path:'C:\\repo',available:true,lastUsedMs:1,delegationProjectId:projectId},{name:'Unregistered',path:'C:\\other',available:true,lastUsedMs:1}]}})
+it('only reads projects and source history on open/selection; cancellation never dispatches',async()=>{
+  mock.invoke.mockImplementation(async (command:string)=>command==='workspace.personalDelegation'?{ok:true,value:{kind:'history',sourceTaskId:'accepted-source',rows:[],hasMore:false}}:{ok:true,value:{selected:null,options:[{name:'Registered',path:'C:\\repo',available:true,lastUsedMs:1,delegationProjectId:projectId},{name:'Unregistered',path:'C:\\other',available:true,lastUsedMs:1}]}})
   const onClose=vi.fn()
   render(<PersonalProjectDelegationDialog sourceTaskId="accepted-source" onClose={onClose} onChatCreated={()=>{}} />)
   await screen.findByRole('option',{name:'Registered'})
   expect(screen.queryByRole('option',{name:'Unregistered'})).toBeNull()
   fireEvent.change(screen.getByLabelText('Проект'),{target:{value:projectId}})
   fireEvent.change(screen.getByLabelText('Краткая задача'),{target:{value:'Read package.json'}})
-  expect(mock.invoke.mock.calls).toEqual([['workspace.list',{}]])
+  expect(mock.invoke.mock.calls).toEqual([['workspace.list',{}],['workspace.personalDelegation',{operation:'history',sourceTaskId:'accepted-source'}]])
   fireEvent.click(screen.getByRole('button',{name:'Закрыть'}))
   expect(onClose).toHaveBeenCalledTimes(1)
-  expect(mock.invoke).toHaveBeenCalledTimes(1)
+  expect(mock.invoke).toHaveBeenCalledTimes(2)
 })
 
 it('separately confirms exact proposal and launch; unknown outcome only checks status',async()=>{
   const created=vi.fn()
   mock.invoke.mockImplementation(async (command:string,payload:Record<string,unknown>)=>{
     if(command==='workspace.list')return {ok:true,value:{options:[{name:'Registered',path:'C:\\repo',available:true,lastUsedMs:1,delegationProjectId:projectId}]}}
+    if(payload.operation==='history')return {ok:true,value:{kind:'history',sourceTaskId:'accepted-source',rows:[],hasMore:false}}
     if(payload.operation==='prepare')return {ok:true,value:{kind:'proposal',proposal}}
     if(payload.operation==='confirm')return {ok:true,value:{kind:'proposal',proposal:{...proposal,phase:'accepted',version:3}}}
     if(payload.operation==='launch')return {ok:true,value:{kind:'outcome',handoffId:proposal.handoffId,state:'unknown'}}
@@ -55,4 +56,15 @@ it('separately confirms exact proposal and launch; unknown outcome only checks s
   fireEvent.click(screen.getByRole('button',{name:'Проверить состояние'}))
   await waitFor(()=>expect(created).toHaveBeenCalledTimes(1))
   expect(mock.invoke.mock.calls.filter(call=>call[1]?.operation==='launch')).toHaveLength(1)
+})
+
+it('restores a completed exact delegation after reopening without dispatching',async()=>{
+  const history={kind:'history',sourceTaskId:'accepted-source',hasMore:false,rows:[{handoffId:proposal.handoffId,projectTitle:'Registered',objective:'Read package.json',recordState:'active',dispatchState:'dispatched',executionState:'completed',updatedAtMs:1000,excerpt:'Actual child answer',excerptTruncated:false}]}
+  mock.invoke.mockImplementation(async (command:string)=>command==='workspace.list'?{ok:true,value:{options:[]}}:{ok:true,value:history})
+  render(<PersonalProjectDelegationDialog sourceTaskId="accepted-source" onClose={()=>{}} onChatCreated={()=>{}} />)
+  await screen.findByText('Actual child answer')
+  expect(screen.getByText('Задача завершена')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button',{name:'Обновить историю'}))
+  await waitFor(()=>expect(mock.invoke.mock.calls.filter(call=>call[1]?.operation==='history')).toHaveLength(2))
+  expect(mock.invoke.mock.calls.some(call=>['prepare','confirm','launch'].includes(call[1]?.operation))).toBe(false)
 })
