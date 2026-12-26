@@ -5153,8 +5153,12 @@ impl ToolAgent {
                         Some(manifest.canonical_hash().unwrap_or_default());
                     spec
                 });
-            crate::hive_codex_session::bounded_catalog(&session_specs, candidates)
-                .map_err(|error| AgentRunError::Internal(error.to_string()))?
+            crate::hive_codex_session::bounded_catalog(
+                &session_specs,
+                candidates,
+                hive_parallel_limit,
+            )
+            .map_err(|error| AgentRunError::Internal(error.to_string()))?
         } else {
             Vec::new()
         };
@@ -5787,6 +5791,7 @@ impl ToolAgent {
                             journal,
                             assignment.clone(),
                             &codex_catalog,
+                            hive_parallel_limit,
                         )
                         .await
                         .map_err(|error| AgentRunError::Internal(error.to_string()))?,
@@ -6659,7 +6664,7 @@ impl ToolAgent {
                             review_assignment.assignment_id = format!("{}:delivery-review-{}", task_id, delivery_review_attempts);
                             review_assignment.role = "delivery-review".into();
                             review_assignment.scope_hash = crate::sha256_hex(format!("{}:delivery-review:tools=[]", assignment.scope_hash).as_bytes());
-                            let mut reviewer = crate::hive_codex_session::HiveCodexSession::create(journal.clone(), review_assignment, &[])
+                            let mut reviewer = crate::hive_codex_session::HiveCodexSession::create(journal.clone(), review_assignment, &[], 0)
                                 .await.map_err(|error| error.to_string())?;
                             reviewer.begin_structured(&review_messages, codex_selection.as_ref().and_then(|pin|pin.effort.as_deref()), Some(&contract.schema))
                                 .await.map_err(|error|error.to_string())?;
@@ -8498,6 +8503,7 @@ impl ToolAgent {
                                             journal.clone(),
                                             review_assignment,
                                             &[],
+                                            0,
                                         )
                                         .await
                                         .map_err(
