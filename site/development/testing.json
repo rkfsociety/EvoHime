@@ -20,12 +20,11 @@
         "totalTokens": 455943,
         "cachedTokens": 221312,
         "modelRequests": 16,
-        "toolCalls": 24,
-        "readCacheHits": 6
+        "toolCalls": 24
       },
       "note": {
-        "ru": "Первое проектное изменение: четыре файла, точный commit/push и повышение версии проверены; компиляция CI упала на двух перегрузках Compose. Метрики сопоставлены по времени системного журнала. Установленная версия для задания неизвестна; результат публикации APK не подтверждён.",
-        "en": "Initial project change: four files, exact commit/push and version increment verified; CI compilation failed on two Compose overloads. Metrics matched by timestamp in diagnostics. Installed app version for this turn unknown; APK release not confirmed."
+        "ru": "Первое проектное изменение: четыре файла, точный commit/push и повышение версии проверены; компиляция CI упала на двух перегрузках Compose. Метрики сопоставлены по времени системного журнала. Установленная версия для задания неизвестна; результат публикации APK не подтверждён. Попаданий в кеш чтения файлов: 6.",
+        "en": "Initial project change: four files, exact commit/push and version increment verified; CI compilation failed on two Compose overloads. Metrics matched by timestamp in diagnostics. Installed app version for this turn unknown; APK release not confirmed. File-read cache hits: 6."
       }
     },
     {
@@ -47,8 +46,7 @@
         "totalTokens": 22972,
         "cachedTokens": 3648,
         "modelRequests": 7,
-        "toolCalls": 6,
-        "readCacheHits": 0
+        "toolCalls": 6
       },
       "note": {
         "ru": "Улей Android 214: 7 запросов, 6 инструментов; один github_invalid_path и два события tool_not_allowed, затем общий tool_budget_exhausted и publication_not_performed. 6 — число выполненных вызовов, не установленный лимит. Конкретный BudgetStop не сохранён, явного ограничения провайдера нет. Публикация не подтверждена.",
@@ -74,8 +72,7 @@
         "totalTokens": 230836,
         "cachedTokens": 91200,
         "modelRequests": 10,
-        "toolCalls": 24,
-        "readCacheHits": 0
+        "toolCalls": 24
       },
       "note": {
         "ru": "Ева самостоятельно улучшила три файла настройки CI и добавила тесты. Commit/push и зелёный запуск подтверждены независимо; публикация корректно пропущена при неизменной версии. Метрики задания сопоставлены по времени с обезличенным журналом; установленная версия в момент задания неизвестна.",
@@ -101,8 +98,7 @@
         "totalTokens": 271327,
         "cachedTokens": 154368,
         "modelRequests": 17,
-        "toolCalls": 20,
-        "readCacheHits": 0
+        "toolCalls": 20
       },
       "note": {
         "ru": "Проверка кнопки разбора CI: по точному SHA Ева исправила две перегрузки Compose без повторного повышения версии. Второй CI и подписанный релиз подтверждены после ручного запуска. Метрики одного задания сопоставлены по времени с обезличенным системным журналом; версия приложения для этого задания неизвестна. Живая приёмка и самостоятельный запуск CI не подтверждены.",

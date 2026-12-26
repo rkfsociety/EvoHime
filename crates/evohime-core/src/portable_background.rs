@@ -545,8 +545,11 @@ fn pause_uncertain_schedule(
 /// The user authorized publication, but the activity ended without a finalized plan.
 #[derive(Clone, Copy)]
 pub enum IncompletePublication {
+    /// No publication was performed before the activity ended.
     NotPerformed,
+    /// A publication tool failed without a verified receipt.
     ToolFailed,
+    /// The publication proposal was incomplete and could not be finalized.
     PlanIncomplete,
 }
 
