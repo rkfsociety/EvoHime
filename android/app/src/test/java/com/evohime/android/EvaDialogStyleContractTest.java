@@ -36,6 +36,8 @@ public class EvaDialogStyleContractTest {
         String activity = source(sourceRoot().resolve("com/evohime/android/MainActivity.java"));
         assertTrue(activity.contains("new EvaDialogBuilder().setTitle(lr(\"Новая задача Улья\""));
         assertTrue(activity.contains("new EvaDialogBuilder().setTitle(lr(\"Период системных логов\""));
+        assertTrue(activity.contains("new EvaDialogBuilder().setTitle(lr(\"Период технического отчёта\""));
+        assertTrue(activity.contains("new EvaDialogBuilder().setTitle(lr(\"Предпросмотр отчёта\""));
         assertTrue(activity.contains("Spinner.MODE_DROPDOWN"));
         assertEquals(1, activity.split("new Spinner\\(", -1).length - 1);
         assertTrue(activity.contains("styleSpinner((Spinner)view)"));

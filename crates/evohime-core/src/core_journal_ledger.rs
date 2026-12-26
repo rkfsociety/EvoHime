@@ -26,31 +26,6 @@ fn diagnostic_lifecycle(event: &CoreEvent) -> Option<(&str, &'static str)> {
     }
 }
 
-#[cfg(test)]
-mod diagnostic_lifecycle_tests {
-    use super::*;
-
-    #[test]
-    fn lifecycle_does_not_copy_message_or_treat_partial_as_success() {
-        let partial = CoreEvent::TaskCompleted {
-            task_id: "task-a".into(),
-            final_message: "private-message".into(),
-            terminal_status: Some("partial"),
-        };
-        assert_eq!(diagnostic_lifecycle(&partial), Some(("task-a", "partial")));
-        let failed = CoreEvent::TaskFailed {
-            task_id: "task-b".into(),
-            error: "private-error".into(),
-        };
-        assert_eq!(diagnostic_lifecycle(&failed), Some(("task-b", "failed")));
-        let delta = CoreEvent::AssistantDelta {
-            task_id: "task-a".into(),
-            content: "private-message".into(),
-        };
-        assert_eq!(diagnostic_lifecycle(&delta), None);
-    }
-}
-
 impl EventJournal {
     /// Replays a bounded page of selected durable events newer than `start_ms`.
     pub async fn replay_events_since_ms(
@@ -842,5 +817,30 @@ impl EventJournal {
             evidence_json: transition.evidence_json,
             decision: transition.decision,
         })
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_does_not_copy_message_or_treat_partial_as_success() {
+        let partial = CoreEvent::TaskCompleted {
+            task_id: "task-a".into(),
+            final_message: "private-message".into(),
+            terminal_status: Some("partial"),
+        };
+        assert_eq!(diagnostic_lifecycle(&partial), Some(("task-a", "partial")));
+        let failed = CoreEvent::TaskFailed {
+            task_id: "task-b".into(),
+            error: "private-error".into(),
+        };
+        assert_eq!(diagnostic_lifecycle(&failed), Some(("task-b", "failed")));
+        let delta = CoreEvent::AssistantDelta {
+            task_id: "task-a".into(),
+            content: "private-message".into(),
+        };
+        assert_eq!(diagnostic_lifecycle(&delta), None);
     }
 }

@@ -663,10 +663,27 @@ fn sync_rate_limits_from_payload(payload: &serde_json::Value) {
     else {
         return;
     };
-    evohime_model_gateway::rate_limit_signal::replace_rate_limit_hints(
+    let details = payload
+        .get("rate_limit_details")
+        .and_then(serde_json::Value::as_object)
+        .map(|details| {
+            details
+                .iter()
+                .filter_map(|(model, value)| {
+                    serde_json::from_value::<
+                            evohime_model_gateway::rate_limit_signal::RateLimitHint,
+                        >(value.clone())
+                        .ok()
+                        .map(|hint| (model.clone(), hint))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    evohime_model_gateway::rate_limit_signal::replace_rate_limit_observations(
         rate_limits
             .iter()
             .filter_map(|(model, until)| until.as_i64().map(|value| (model.clone(), value))),
+        details,
     );
 }
 
@@ -3170,6 +3187,33 @@ mod tests {
             Some(future_ms)
         );
 
+        use evohime_model_gateway::rate_limit_signal::{
+            rate_limit_hint, RateLimitHint, RateLimitHintKind,
+        };
+        assert_eq!(
+            rate_limit_hint(model).map(|h| h.kind),
+            Some(RateLimitHintKind::Unclassified)
+        );
+        sync_rate_limits_from_payload(&serde_json::json!({
+            "rate_limits": {"test-ipc-rate-limit-sync-model":future_ms},
+            "rate_limit_details":{"test-ipc-rate-limit-sync-model":{"until_ms":future_ms,"kind":"unknown_quota"}}
+        }));
+        assert_eq!(
+            rate_limit_hint(model),
+            Some(RateLimitHint {
+                until_ms: future_ms,
+                kind: RateLimitHintKind::UnknownQuota
+            })
+        );
+        // A stale or inconsistent classification must not replace the deadline.
+        sync_rate_limits_from_payload(&serde_json::json!({
+            "rate_limits": {"test-ipc-rate-limit-sync-model":future_ms},
+            "rate_limit_details":{"test-ipc-rate-limit-sync-model":{"until_ms":future_ms-1,"kind":"known_quota"}}
+        }));
+        assert_eq!(
+            rate_limit_hint(model).map(|h| h.kind),
+            Some(RateLimitHintKind::Unclassified)
+        );
         sync_rate_limits_from_payload(&serde_json::json!({
             "rate_limits": {}
         }));

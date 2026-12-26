@@ -64,17 +64,45 @@ enum WindowKind {
     UnknownQuota,
 }
 
+/// Non-secret model-only diagnostic classification. Unknown quota deadlines
+/// are a retry time, not evidence that the remote account will recover then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateLimitHintKind {
+    /// A temporary provider request/concurrency cooldown.
+    Cooldown,
+    /// A provider quota with a confirmed reset timestamp.
+    KnownQuota,
+    /// A provider quota without a confirmed reset timestamp.
+    UnknownQuota,
+    /// An older aggregate observation without a classified origin.
+    Unclassified,
+}
+
+/// Aggregate observation; never a per-credential admission decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateLimitHint {
+    /// Earliest planned recheck of the blocking window, in Unix milliseconds.
+    pub until_ms: i64,
+    /// Origin of the longest active window.
+    pub kind: RateLimitHintKind,
+}
+
 #[derive(Default)]
 struct SignalRegistry {
     // The existing Hive IPC projection has no credential identity; it remains
     // an aggregate observation, not an admission gate or a provider response.
     legacy: HashMap<String, i64>,
+    legacy_details: HashMap<String, RateLimitHint>,
     providers: HashMap<ProviderKey, ProviderWindows>,
 }
 
 impl SignalRegistry {
     fn prune(&mut self, now: i64) {
         self.legacy.retain(|_, until| *until > now);
+        self.legacy_details
+            .retain(|model, hint| self.legacy.get(model) == Some(&hint.until_ms));
         // Keep all active provider windows. Evicting a live window to make
         // space for a different model would falsely advertise recovery.
         self.providers.retain(|_, windows| windows.deadline() > now);
@@ -93,6 +121,7 @@ impl SignalRegistry {
             .collect::<Vec<_>>();
         hints.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         self.legacy.clear();
+        self.legacy_details.clear();
         for (model, until) in hints {
             if self.legacy.len() >= MAX_SIGNALS {
                 break;
@@ -153,6 +182,58 @@ impl SignalRegistry {
         until.map_or(QuotaRecovery::Clear, QuotaRecovery::WaitUntil)
     }
 
+    fn active_details(&self, now: i64) -> HashMap<String, RateLimitHint> {
+        let mut result = HashMap::new();
+        let rank = |kind: RateLimitHintKind| match kind {
+            RateLimitHintKind::Unclassified => 0,
+            RateLimitHintKind::Cooldown => 1,
+            RateLimitHintKind::KnownQuota => 2,
+            RateLimitHintKind::UnknownQuota => 3,
+        };
+        let mut merge = |model: &str, until_ms: i64, kind: RateLimitHintKind| {
+            if until_ms <= now {
+                return;
+            }
+            let candidate = RateLimitHint { until_ms, kind };
+            result
+                .entry(model.to_owned())
+                .and_modify(|previous: &mut RateLimitHint| {
+                    if (candidate.until_ms, rank(candidate.kind))
+                        > (previous.until_ms, rank(previous.kind))
+                    {
+                        *previous = candidate;
+                    }
+                })
+                .or_insert(candidate);
+        };
+        for (model, until) in &self.legacy {
+            let kind = self
+                .legacy_details
+                .get(model)
+                .filter(|hint| hint.until_ms == *until)
+                .map_or(RateLimitHintKind::Unclassified, |hint| hint.kind);
+            merge(model, *until, kind);
+        }
+        for (key, windows) in &self.providers {
+            merge(
+                &key.model,
+                windows.cooldown_until,
+                RateLimitHintKind::Cooldown,
+            );
+            merge(
+                &key.model,
+                windows.known_quota_until,
+                RateLimitHintKind::KnownQuota,
+            );
+            merge(
+                &key.model,
+                windows.unknown_quota_until,
+                RateLimitHintKind::UnknownQuota,
+            );
+        }
+        result
+    }
+
     fn active_projection(&self, now: i64) -> HashMap<String, i64> {
         let mut signals = self.legacy.clone();
         signals.retain(|_, until| *until > now);
@@ -199,6 +280,7 @@ pub fn record_rate_limit(model: &str, until_ms: i64) {
         return;
     };
     signals.prune(now);
+    signals.legacy_details.remove(model);
     if until_ms <= now {
         signals.legacy.remove(model);
         return;
@@ -211,6 +293,7 @@ pub fn record_rate_limit(model: &str, until_ms: i64) {
             .map(|(key, _)| key.clone())
         {
             signals.legacy.remove(&oldest);
+            signals.legacy_details.remove(&oldest);
         }
     }
     signals.legacy.insert(model.to_owned(), until_ms);
@@ -222,6 +305,41 @@ pub fn replace_rate_limit_hints(hints: impl IntoIterator<Item = (String, i64)>) 
     if let Ok(mut signals) = registry().lock() {
         signals.replace_legacy(hints, now_ms());
     }
+}
+
+/// Replace IPC deadlines and validated classification in one lock; older Core
+/// without typed hints stays unclassified and cannot invent source/reset data.
+pub fn replace_rate_limit_observations(
+    hints: impl IntoIterator<Item = (String, i64)>,
+    details: HashMap<String, RateLimitHint>,
+) {
+    if let Ok(mut signals) = registry().lock() {
+        let now = now_ms();
+        signals.replace_legacy(hints, now);
+        let validated = details
+            .into_iter()
+            .filter(|(model, hint)| signals.legacy.get(model) == Some(&hint.until_ms))
+            .collect();
+        signals.legacy_details = validated;
+    }
+}
+
+/// Read the aggregate observation including source, with no credential data.
+pub fn rate_limit_hint(model: &str) -> Option<RateLimitHint> {
+    let now = now_ms();
+    let mut signals = registry().lock().ok()?;
+    signals.prune(now);
+    signals.active_details(now).remove(model.trim())
+}
+
+/// Export backward-compatible timestamps and new classification atomically.
+pub fn active_rate_limit_observations() -> (HashMap<String, i64>, HashMap<String, RateLimitHint>) {
+    let now = now_ms();
+    let Ok(mut signals) = registry().lock() else {
+        return (HashMap::new(), HashMap::new());
+    };
+    signals.prune(now);
+    (signals.active_projection(now), signals.active_details(now))
 }
 
 fn record_provider_window(config: &LiteRouterConfig, model: &str, kind: WindowKind, until: i64) {
@@ -287,6 +405,7 @@ pub fn clear_rate_limit(model: &str) {
     };
     let model = model.trim();
     signals.legacy.remove(model);
+    signals.legacy_details.remove(model);
     signals.providers.retain(|key, _| key.model != model);
 }
 
@@ -416,6 +535,45 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_aggregate_preserves_unknown_quota_and_legacy_compatibility() {
+        let now = 100;
+        let mut registry = SignalRegistry::default();
+        let observed = Instant::now();
+        registry.record_provider(key("one", "a"), WindowKind::Cooldown, 300, now, observed);
+        registry.record_provider(
+            key("one", "a"),
+            WindowKind::UnknownQuota,
+            500,
+            now,
+            observed,
+        );
+        registry.record_provider(key("two", "b"), WindowKind::KnownQuota, 600, now, observed);
+        let details = registry.active_details(now);
+        assert_eq!(
+            details["a"],
+            RateLimitHint {
+                until_ms: 500,
+                kind: RateLimitHintKind::UnknownQuota
+            }
+        );
+        assert_eq!(
+            details["b"],
+            RateLimitHint {
+                until_ms: 600,
+                kind: RateLimitHintKind::KnownQuota
+            }
+        );
+        registry.replace_legacy([("c".into(), 700)], now);
+        assert_eq!(
+            registry.active_details(now)["c"].kind,
+            RateLimitHintKind::Unclassified
+        );
+        assert_eq!(registry.active_projection(now)["a"], 500);
+        registry.prune(501);
+        assert!(!registry.active_details(501).contains_key("a"));
+    }
 
     fn config(key: &str) -> LiteRouterConfig {
         LiteRouterConfig {

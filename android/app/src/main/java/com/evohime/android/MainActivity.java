@@ -5237,7 +5237,7 @@ public final class MainActivity extends Activity {
     private static final Object DEVELOPER_REPORT_EXPORT_LOCK=new Object();
     private String pendingDeveloperReport;
     private long pendingDeveloperGeneration;
-    private void chooseTechnicalPeriod(String title,String action,java.util.function.LongConsumer selectedPeriod){
+    private void chooseTechnicalPeriod(EvaDialogBuilder dialogBuilder,String action,java.util.function.LongConsumer selectedPeriod){
         String[] periods={lr("Последний час","Last hour"),lr("Последние 24 часа","Last 24 hours"),lr("Последние 7 дней","Last 7 days"),lr("Весь доступный журнал","All available logs")};
         long[] durations={3600000L,86400000L,604800000L,0L};
         final int[] selected={1};
@@ -5249,7 +5249,7 @@ public final class MainActivity extends Activity {
             row.setOnClickListener(v->selected[0]=index);
             if(i==selected[0])choices.check(row.getId());
         }
-        new EvaDialogBuilder().setTitle(title).setView(choices)
+        dialogBuilder.setView(choices)
             .setNegativeButton(lr("Отмена","Cancel"),null)
             .setPositiveButton(action,(dialog,which)->{
                 long duration=durations[selected[0]];
@@ -5257,7 +5257,7 @@ public final class MainActivity extends Activity {
             }).show();
     }
     private void chooseDiagnosticPeriod(boolean save){
-        chooseTechnicalPeriod(lr("Период системных логов","System log period"),save?lr("Сохранить","Save"):lr("Поделиться","Share"),since->{
+        chooseTechnicalPeriod(new EvaDialogBuilder().setTitle(lr("Период системных логов","System log period")),save?lr("Сохранить","Save"):lr("Поделиться","Share"),since->{
             diagnosticSince=since;
             if(save){
                 Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -5269,7 +5269,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void chooseDeveloperReportPeriod(){
-        chooseTechnicalPeriod(lr("Период технического отчёта","Technical report period"),lr("Предпросмотр","Preview"),this::prepareDeveloperReport);
+        chooseTechnicalPeriod(new EvaDialogBuilder().setTitle(lr("Период технического отчёта","Technical report period")),lr("Предпросмотр","Preview"),this::prepareDeveloperReport);
     }
     private void prepareDeveloperReport(long since){
         final long generation=DEVELOPER_REPORT_GENERATION.incrementAndGet();

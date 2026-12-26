@@ -55,8 +55,42 @@ impl EventJournal {
         turn_id: &str,
         now_ms: i64,
     ) -> Result<CodexSessionRecord, CodexSessionStoreError> {
-        let database = self.database.lock().await;
-        store::acknowledge_turn(database.connection(), record, thread_id, turn_id, now_ms)
+        let acknowledged = {
+            let database = self.database.lock().await;
+            store::acknowledge_turn(database.connection(), record, thread_id, turn_id, now_ms)?
+        };
+        // One observation per successful fenced acknowledgement. Never
+        // persist raw turn/thread IDs, prompts or outputs in the summary.
+        let mut payload = serde_json::json!({"assignment_revision":acknowledged.revision});
+        let parent = if acknowledged.assignment.role == "delivery-review" {
+            acknowledged
+                .assignment
+                .assignment_id
+                .rsplit_once(":delivery-review-")
+                .filter(|(parent, attempt)| !parent.is_empty() && attempt.parse::<u64>().is_ok())
+                .map(|(parent, _)| parent)
+        } else {
+            None
+        };
+        if let Some(parent) = parent {
+            payload["parent_task_id"] = serde_json::json!(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec(&payload) {
+            let result = self
+                .record_audit(
+                    &acknowledged.assignment.assignment_id,
+                    "hive.codex.turn_acknowledged",
+                    &bytes,
+                )
+                .await;
+            if result.is_err() {
+                // A failed metrics write cannot replay a confirmed external turn.
+                tracing::warn!(
+                    "failed to retain Hive Codex turn acknowledgement for activity summary"
+                );
+            }
+        }
+        Ok(acknowledged)
     }
 
     /// Завершает только точный подтверждённый turn.
@@ -104,6 +138,49 @@ impl EventJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn acknowledged_turn_records_one_redacted_activity_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let reserved = journal
+            .reserve_hive_codex_session(
+                &CodexAssignment {
+                    assignment_id: "parent-a:delivery-review-1".into(),
+                    role: "delivery-review".into(),
+                    model: "test-model".into(),
+                    scope_hash: "a".repeat(64),
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        let ready = journal
+            .bind_hive_codex_thread(&reserved, "private-thread", 2)
+            .await
+            .unwrap();
+        let started = journal.begin_hive_codex_turn(&ready, 3).await.unwrap();
+        let acknowledged = journal
+            .acknowledge_hive_codex_turn(&started, "private-thread", "private-turn", 4)
+            .await
+            .unwrap();
+        assert!(journal
+            .acknowledge_hive_codex_turn(&started, "private-thread", "private-turn", 5,)
+            .await
+            .is_err());
+        let events = journal
+            .replay_events_since_ms(0, &["hive.codex.turn_acknowledged"], 10)
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].task_id, "parent-a:delivery-review-1");
+        let body: serde_json::Value = serde_json::from_slice(&events[0].payload).unwrap();
+        assert_eq!(body["assignment_revision"], acknowledged.revision);
+        assert_eq!(body["parent_task_id"], "parent-a");
+        let raw = body.to_string();
+        assert!(!raw.contains("private-thread"));
+        assert!(!raw.contains("private-turn"));
+    }
 
     #[tokio::test]
     async fn concurrent_dispatch_uses_only_one_durable_revision() {

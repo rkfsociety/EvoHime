@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "ipc_bridge_hive_usage.rs"]
+mod hive_usage;
+
 /// A delegated role belongs to the task whose ID prefixes its generated ID.
 fn hive_task_is_same_or_child(id: &str, parent: &str) -> bool {
     id == parent
@@ -1453,8 +1456,10 @@ impl IpcBridge {
             None => return unavailable_observation_status_payload(),
         };
         if let Some(obj) = value.as_object_mut() {
-            let rate_limits = evohime_model_gateway::rate_limit_signal::active_rate_limits();
+            let (rate_limits, details) =
+                evohime_model_gateway::rate_limit_signal::active_rate_limit_observations();
             obj.insert("rate_limits".into(), serde_json::to_value(rate_limits)?);
+            obj.insert("rate_limit_details".into(), serde_json::to_value(details)?);
             // Model-only provider observations are aggregate scheduling hints,
             // not exact HTTP responses or the configured rolling request caps.
             obj.insert(
@@ -1515,7 +1520,8 @@ impl IpcBridge {
         &self,
         request: &generated::GetHiveModelUsageCommand,
     ) -> Result<Vec<u8>, String> {
-        let rate_limits = evohime_model_gateway::rate_limit_signal::active_rate_limits();
+        let (rate_limits, rate_limit_details) =
+            evohime_model_gateway::rate_limit_signal::active_rate_limit_observations();
         match request.operation.as_str() {
             "hive_routes" => {
                 // Observation needs live routing metadata, never executable credentials.
@@ -1560,12 +1566,14 @@ impl IpcBridge {
                         "ok": true,
                         "windows": windows,
                         "rate_limits": rate_limits,
+                        "rate_limit_details": rate_limit_details,
                     }))
                     .map_err(|error| error.to_string()),
                     Err(error) => serde_json::to_vec(&serde_json::json!({
                         "ok": false,
                         "error_code": error.to_string(),
                         "rate_limits": rate_limits,
+                        "rate_limit_details": rate_limit_details,
                     }))
                     .map_err(|serialization_error| serialization_error.to_string()),
                 }
@@ -1583,12 +1591,14 @@ impl IpcBridge {
                         "ok": true,
                         "usage": usage,
                         "rate_limits": rate_limits,
+                        "rate_limit_details": rate_limit_details,
                     }))
                     .map_err(|error| error.to_string()),
                     Err(error) => serde_json::to_vec(&serde_json::json!({
                         "ok": false,
                         "error_code": error.to_string(),
                         "rate_limits": rate_limits,
+                        "rate_limit_details": rate_limit_details,
                     }))
                     .map_err(|serialization_error| serialization_error.to_string()),
                 }
@@ -1604,12 +1614,14 @@ impl IpcBridge {
                     "ok": true,
                     "tokens": tokens,
                     "rate_limits": rate_limits,
+                    "rate_limit_details": rate_limit_details,
                 }))
                 .map_err(|error| error.to_string()),
                 Err(error) => serde_json::to_vec(&serde_json::json!({
                     "ok": false,
                     "error_code": error.to_string(),
                     "rate_limits": rate_limits,
+                    "rate_limit_details": rate_limit_details,
                 }))
                 .map_err(|serialization_error| serialization_error.to_string()),
             },
@@ -1625,12 +1637,14 @@ impl IpcBridge {
                         "ok": true,
                         "models": models,
                         "rate_limits": rate_limits,
+                        "rate_limit_details": rate_limit_details,
                     }))
                     .map_err(|error| error.to_string()),
                     Err(error) => serde_json::to_vec(&serde_json::json!({
                         "ok": false,
                         "error_code": error.to_string(),
                         "rate_limits": rate_limits,
+                        "rate_limit_details": rate_limit_details,
                     }))
                     .map_err(|serialization_error| serialization_error.to_string()),
                 }
@@ -1639,6 +1653,7 @@ impl IpcBridge {
                 "ok": false,
                 "error_code": format!("unsupported get_hive_model_usage operation: {other}"),
                 "rate_limits": rate_limits,
+                "rate_limit_details": rate_limit_details,
             }))
             .map_err(|error| error.to_string()),
         }
@@ -2031,6 +2046,7 @@ impl IpcBridge {
             "task.stopped",
             "tool.started",
             "tool.telemetry",
+            "hive.codex.turn_acknowledged",
         ];
         const DAY_MS: i64 = 24 * 60 * 60 * 1000;
         let generated_at_ms = crate::task_memory::now_millis() as i64;
@@ -2045,6 +2061,22 @@ impl IpcBridge {
             .map_err(|error| error.to_string())?;
         let truncated = events.len() == LIMIT;
         let project_by_task = hive_project_task_map(&events);
+        let model_activity = match self.journal.checkout_read_database().await {
+            Ok(lease) => tokio::task::spawn_blocking(move || {
+                lease
+                    .database()
+                    .map_or_else(hive_usage::HiveModelActivity::default, |database| {
+                        hive_usage::HiveModelActivity::read(
+                            database.connection(),
+                            generated_at_ms.saturating_sub(30 * DAY_MS),
+                            generated_at_ms,
+                        )
+                    })
+            })
+            .await
+            .unwrap_or_default(),
+            Err(_) => hive_usage::HiveModelActivity::default(),
+        };
         let mut periods = serde_json::Map::new();
         for (period, duration_ms) in [
             ("day", DAY_MS),
@@ -2138,6 +2170,12 @@ impl IpcBridge {
                 "command_calls": command_calls,
                 "read_calls": read_calls,
                 "tool_calls": tool_calls,
+                "model_activity": model_activity.project(
+                    &project_by_task, project_id, start_ms, generated_at_ms,
+                    hive_usage::codex_turn_count(
+                        &events, &project_by_task, project_id, start_ms, generated_at_ms,
+                    ),
+                ),
             });
             periods.insert(period.to_owned(), report);
         }
@@ -2171,7 +2209,20 @@ fn hive_event_in_window(created_at: &str, start_ms: i64) -> bool {
 fn hive_project_task_map(
     events: &[evohime_local_storage::EventRecord],
 ) -> std::collections::HashMap<String, String> {
-    let mut tasks = std::collections::HashMap::new();
+    use std::collections::{HashMap, HashSet};
+    let mut tasks = HashMap::<String, String>::new();
+    let mut ambiguous = HashSet::<String>::new();
+    let mut bind = |task: &str, project: &str| {
+        if task.is_empty() || project.is_empty() || ambiguous.contains(task) {
+            return;
+        }
+        if tasks.get(task).is_some_and(|known| known != project) {
+            tasks.remove(task);
+            ambiguous.insert(task.to_owned());
+        } else {
+            tasks.insert(task.to_owned(), project.to_owned());
+        }
+    };
     for event in events {
         let Some(body) = hive_event_body(&event.payload) else {
             continue;
@@ -2179,19 +2230,19 @@ fn hive_project_task_map(
         match event.event_type.as_str() {
             "hive.task.scope" => {
                 if let Some(project_id) = body.get("project_id").and_then(|v| v.as_str()) {
-                    tasks.insert(event.task_id.clone(), project_id.to_owned());
+                    bind(&event.task_id, project_id);
                 }
             }
             "child.workflow" => {
                 let Some(project_id) = body.get("project_id").and_then(|v| v.as_str()) else {
                     continue;
                 };
-                tasks.insert(event.task_id.clone(), project_id.to_owned());
+                bind(&event.task_id, project_id);
                 if let Some(parent_id) = body.get("parent_task_id").and_then(|v| v.as_str()) {
-                    tasks.insert(parent_id.to_owned(), project_id.to_owned());
+                    bind(parent_id, project_id);
                 }
                 if let Some(child_id) = body.get("child_task_id").and_then(|v| v.as_str()) {
-                    tasks.insert(child_id.to_owned(), project_id.to_owned());
+                    bind(child_id, project_id);
                 }
             }
             _ => {}
@@ -2242,13 +2293,16 @@ fn hive_tool_target_path(body: &serde_json::Value) -> Option<String> {
 }
 
 fn unavailable_observation_status_payload() -> Result<Vec<u8>, serde_json::Error> {
+    let (rate_limits, rate_limit_details) =
+        evohime_model_gateway::rate_limit_signal::active_rate_limit_observations();
     serde_json::to_vec(&serde_json::json!({
         "schema_version": 1,
         "owner": "hive_observation",
         "status": "unavailable",
         "enabled": false,
         "next_wake_at_ms": null,
-        "rate_limits": evohime_model_gateway::rate_limit_signal::active_rate_limits(),
+        "rate_limits": rate_limits,
+        "rate_limit_details": rate_limit_details,
         "rate_limits_source": "model_aggregate_hint",
         "provider_limit_windows": evohime_model_gateway::limit_windows::snapshot(),
     }))

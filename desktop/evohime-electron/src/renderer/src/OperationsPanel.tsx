@@ -1,4 +1,4 @@
-import { translate } from './i18n'
+import { formatNumber, translate } from './i18n'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -503,6 +503,45 @@ interface HiveProjectSummaryView {
 
 type HiveSummaryPeriod = 'day' | 'week' | 'month'
 
+interface HiveModelActivityView {
+  readonly input_tokens: number | null
+  readonly output_tokens: number | null
+  readonly total_tokens: number | null
+  readonly cached_input_tokens: number | null
+  readonly usage_samples: number | null
+  readonly cache_samples: number | null
+  readonly model_requests: number | null
+  readonly mean_response_ms: number | null
+  readonly latency_samples: number | null
+  readonly codex_logical_turns: number | null
+  readonly usage_available: boolean
+  readonly requests_available: boolean
+  readonly truncated: boolean
+}
+
+function readHiveModelActivity(value: unknown): HiveModelActivityView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const count = (key: string): number | null => {
+    const n = row[key]
+    return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null
+  }
+  return {
+    input_tokens: count('input_tokens'), output_tokens: count('output_tokens'),
+    total_tokens: count('total_tokens'), cached_input_tokens: count('cached_input_tokens'),
+    usage_samples: count('usage_samples'), cache_samples: count('cache_samples'),
+    model_requests: count('model_requests'), mean_response_ms: count('mean_response_ms'),
+    latency_samples: count('latency_samples'), codex_logical_turns: count('codex_logical_turns'),
+    usage_available: row['usage_available'] === true,
+    requests_available: row['requests_available'] === true,
+    truncated: row['truncated'] === true
+  }
+}
+
+function measuredSummaryNumber(value: number | null | undefined): string {
+  return typeof value === 'number' ? formatNumber(value) : '—'
+}
+
 interface HiveActivityCountsView {
   readonly tasks_started: number
   readonly tasks_completed: number
@@ -515,6 +554,7 @@ interface HiveActivityCountsView {
   readonly command_calls: number
   readonly read_calls: number
   readonly tool_calls: number
+  readonly model_activity: HiveModelActivityView | null
 }
 
 interface HiveActivitySummaryView {
@@ -535,7 +575,7 @@ function readHiveActivitySummary(event: CoreEvent | undefined, projectId: string
     const row = value as Record<string, unknown>
     const keys = ['tasks_started', 'tasks_completed', 'tasks_failed', 'tasks_stopped', 'delegated_agents', 'files_targeted', 'file_write_calls', 'successful_file_writes', 'command_calls', 'read_calls', 'tool_calls'] as const
     if (keys.some((key) => typeof row[key] !== 'number' || !Number.isFinite(row[key]))) return null
-    return row as unknown as HiveActivityCountsView
+    return { ...(row as unknown as HiveActivityCountsView), model_activity: readHiveModelActivity(row['model_activity']) }
   }
   const day = toCounts(periods['day'])
   const week = toCounts(periods['week'])
@@ -1094,6 +1134,8 @@ function hiveLimitWaitLabel(reason: string): string | null {
     case 'configured_token_quota_exhausted':
     case 'routmy_quota_exhausted': return 'Улей ждёт: настроенный лимит токенов'
     case 'provider_rate_limited': return 'Улей ждёт: сигнал ограничения провайдера'
+    case 'provider_quota_reset_known': return 'Улей ждёт: исчерпана квота модели'
+    case 'provider_quota_reset_unknown': return 'Улей ждёт: квота исчерпана, время восстановления неизвестно'
     case 'provider_account_quota_exhausted':
     case 'literouter_all_models_exhausted': return 'Улей ждёт: лимит аккаунта провайдера'
     case 'daily_budget_exhausted': return 'Улей ждёт: дневной бюджет'
@@ -4731,6 +4773,7 @@ export function HiveDashboard({
     ? readHiveActivitySummary(hiveDetailEvent, selectedProjectIdForDetail)
     : null
   const periodSummary = hiveActivitySummary?.periods[hiveSummaryPeriod] ?? null
+  const modelActivity = periodSummary?.model_activity ?? null
 
   useEffect(() => {
     if (!api || !connected || !selectedProjectIdForDetail) {
@@ -5061,6 +5104,35 @@ export function HiveDashboard({
                       <span>{translate('С ошибкой')}</span>
                     </div>
                   </div>
+                  <section className="hive-summary-group" aria-label={translate('Модели и токены')}>
+                    <h3>{translate('Модели и токены')}</h3>
+                    <div className="hive-summary-group__row">
+                      <div><strong>{measuredSummaryNumber(modelActivity?.total_tokens)}</strong><span>{translate('Всего токенов API')}</span></div>
+                      <div><strong>{measuredSummaryNumber(modelActivity?.input_tokens)}</strong><span>{translate('Входные')}</span></div>
+                      <div><strong>{measuredSummaryNumber(modelActivity?.output_tokens)}</strong><span>{translate('Выходные')}</span></div>
+                    </div>
+                    <div className="hive-summary-group__row">
+                      <div><strong>{measuredSummaryNumber(modelActivity?.cached_input_tokens)}</strong><span>{translate('Из кеша')}</span></div>
+                      <div><strong>{measuredSummaryNumber(modelActivity?.model_requests)}</strong><span>{translate('Отправок API')}</span></div>
+                      <div><strong>{modelActivity?.mean_response_ms == null ? '—' : `${formatNumber(modelActivity.mean_response_ms)} ${translate('мс')}`}</strong><span>{translate('Средний ответ')}</span></div>
+                    </div>
+                    <div className="hive-summary-card__note">
+                      {translate('Запущенные ходы Codex')}: <strong>{measuredSummaryNumber(modelActivity?.codex_logical_turns)}</strong>
+                    </div>
+                    {modelActivity?.usage_samples != null || modelActivity?.latency_samples != null ? (
+                      <p className="hive-summary-card__note">
+                        {modelActivity?.usage_samples != null ? `${translate('Отчёты о токенах')}: ${formatNumber(modelActivity.usage_samples)} · ${translate('кеш')}: ${measuredSummaryNumber(modelActivity.cache_samples)}` : translate('Расход токенов не подтверждён')}
+                        {' · '}
+                        {modelActivity?.latency_samples != null ? `${translate('Ответы с временем')}: ${formatNumber(modelActivity.latency_samples)}/${measuredSummaryNumber(modelActivity.model_requests)}` : translate('Время ответа не подтверждено')}
+                      </p>
+                    ) : <p className="hive-summary-card__note">{translate(modelActivity && (!modelActivity.usage_available || !modelActivity.requests_available)
+                      ? 'Часть журнала измерений недоступна.' : 'Нет подтверждённых измерений моделей за период.')}</p>}
+                    {modelActivity?.truncated || hiveActivitySummary?.truncated ? <p className="hive-summary-card__note">{translate('Показана только доступная часть истории.')}</p> : null}
+                    <details className="hive-summary-card__details">
+                      <summary>{translate('Как считаются метрики')}</summary>
+                      <p className="hive-summary-card__note">{translate('Токены — только записанные отчёты API, кеш входит во входные. Запросы — подтверждённые отправки Core, не скрытые HTTP-повторы. Ходы Codex считаются отдельно; их токены и время не оценены. Прежняя история может быть неполной.')}</p>
+                    </details>
+                  </section>
                   <section className="hive-summary-group" aria-label={translate('Работа агентов')}>
                     <h3>{translate('Работа агентов')}</h3>
                     <div className="hive-summary-group__row">

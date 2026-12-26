@@ -183,6 +183,8 @@ pub struct ObservationCycleReport {
     pub provider_window_wake_at_ms: Option<i64>,
     /// Aggregate provider model signal from Core (cooldown or quota); no HTTP code is projected.
     pub rate_limited_until_ms: Option<i64>,
+    /// Typed model-only reason when Core has published it; legacy is unknown.
+    pub rate_limit_hint_kind: Option<evohime_model_gateway::rate_limit_signal::RateLimitHintKind>,
     /// Newly terminal child workers that still need a decision.
     pub failed_workers: Vec<String>,
     /// Enriched diagnostic contexts for `failed_workers`.
@@ -761,6 +763,7 @@ impl Inner {
                         "spent_nano_usd": report.daily_cost_nano_usd,
                         "provider_profile": report.selected_provider.as_deref(),
                         "provider_signal_until_ms": report.rate_limited_until_ms,
+                        "provider_signal_kind": report.rate_limit_hint_kind,
                         // The model-only projection merges cooldown and quota signals
                         // across route credentials; it proves no specific HTTP response.
                         "provider_signal_scope": report.rate_limited_until_ms.map(|_| "aggregate_model_hint"),
@@ -1231,7 +1234,15 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
     if let Some(until) = report.rate_limited_until_ms {
         return ObservationDecision::WaitingForLimits {
             wake_at_ms: Some(until),
-            reason: "provider_rate_limited",
+            reason: match report.rate_limit_hint_kind {
+                Some(evohime_model_gateway::rate_limit_signal::RateLimitHintKind::KnownQuota) => {
+                    "provider_quota_reset_known"
+                }
+                Some(evohime_model_gateway::rate_limit_signal::RateLimitHintKind::UnknownQuota) => {
+                    "provider_quota_reset_unknown"
+                }
+                _ => "provider_rate_limited",
+            },
         };
     }
     let budget_exhausted = report.daily_cost_nano_usd.is_some_and(|spent| {
@@ -2319,11 +2330,13 @@ impl ObservationProbe for JournalObservationProbe {
             };
             let survey_summary = survey_record.map(|record| record.summary);
             let rate_limit_model = observation.model.as_str();
-            let rate_limited_until_ms = if codex || rate_limit_model.is_empty() {
+            let rate_limit_hint = if codex || rate_limit_model.is_empty() {
                 None
             } else {
-                evohime_model_gateway::rate_limited_until(rate_limit_model)
+                evohime_model_gateway::rate_limit_signal::rate_limit_hint(rate_limit_model)
             };
+            let rate_limited_until_ms = rate_limit_hint.map(|hint| hint.until_ms);
+            let rate_limit_hint_kind = rate_limit_hint.map(|hint| hint.kind);
             let allow_paid_fallback = !codex
                 && std::env::var("MODEL_FREE_ACCESS_ALLOW_PAID_FALLBACK")
                     .ok()
@@ -2395,6 +2408,7 @@ impl ObservationProbe for JournalObservationProbe {
                 provider_window_sources,
                 provider_window_wake_at_ms,
                 rate_limited_until_ms,
+                rate_limit_hint_kind,
                 failed_workers,
                 failed_worker_contexts,
                 route_is_primary,
@@ -3488,6 +3502,7 @@ mod tests {
             provider_window_sources: ObservationWindowSources::default(),
             provider_window_wake_at_ms: None,
             rate_limited_until_ms: None,
+            rate_limit_hint_kind: None,
             failed_workers: Vec::new(),
             failed_worker_contexts: Vec::new(),
             route_is_primary: true,
@@ -3535,6 +3550,39 @@ mod tests {
             ObservationDecision::WaitingForLimits {
                 wake_at_ms: None,
                 reason: "codex_limits_unavailable"
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_provider_quota_is_classified_without_guessing_a_reset() {
+        let mut report = healthy_report();
+        report.proactive_evolution_enabled = true;
+        report.rate_limited_until_ms = Some(20_000);
+        report.rate_limit_hint_kind =
+            Some(evohime_model_gateway::rate_limit_signal::RateLimitHintKind::UnknownQuota);
+        assert_eq!(
+            decide(&report, 10_000),
+            ObservationDecision::WaitingForLimits {
+                wake_at_ms: Some(20_000),
+                reason: "provider_quota_reset_unknown"
+            }
+        );
+        report.rate_limit_hint_kind =
+            Some(evohime_model_gateway::rate_limit_signal::RateLimitHintKind::KnownQuota);
+        assert_eq!(
+            decide(&report, 10_000),
+            ObservationDecision::WaitingForLimits {
+                wake_at_ms: Some(20_000),
+                reason: "provider_quota_reset_known"
+            }
+        );
+        report.rate_limit_hint_kind = None;
+        assert_eq!(
+            decide(&report, 10_000),
+            ObservationDecision::WaitingForLimits {
+                wake_at_ms: Some(20_000),
+                reason: "provider_rate_limited"
             }
         );
     }

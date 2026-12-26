@@ -499,6 +499,50 @@ describe('hive dashboard', () => {
       && (call.payload as { projectId: string }).projectId === 'project-a')).toBe(true)
   })
 
+  it('displays project-specific measured tokens, request latency and separate Codex turns without inventing zero', async () => {
+    const project = { project_id: 'project-a', path: 'C:/project-a', name: 'Проект А', permissions: {}, queen: { status: 'active' } }
+    const counts = (model_activity: Record<string, unknown> | null) => ({
+      tasks_started: 1, tasks_completed: 0, tasks_failed: 0, tasks_stopped: 0,
+      delegated_agents: 1, files_targeted: 0, file_write_calls: 0,
+      successful_file_writes: 0, command_calls: 0, read_calls: 2, tool_calls: 2, model_activity
+    })
+    const model = {
+      input_tokens: 100, output_tokens: 20, cached_input_tokens: 40, total_tokens: 120,
+      model_requests: 3, mean_response_ms: 510, usage_samples: 2, cache_samples: 1,
+      latency_samples: 2, codex_logical_turns: 4, usage_available: true, requests_available: true, truncated: false
+    }
+    const detail = event('hive_project.detail', {
+      project_id: 'project-a', found: true,
+      history: { project_id: 'project-a', truncated: false, periods: {
+        day: counts(model), week: counts({ ...model, input_tokens: 500, output_tokens: 25, total_tokens: 525,
+          cached_input_tokens: null, cache_samples: 0, model_requests: null, mean_response_ms: null,
+          latency_samples: null, codex_logical_turns: 6 }),
+        month: counts(null)
+      } }
+    })
+    render(<HiveDashboard connection="connected" events={[detail, event('hive_state.snapshot', snapshot({ projects: [project] }))]} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
+    const summary = await screen.findByRole('region', { name: 'Сводка работы Улья' })
+    const metrics = within(summary).getByRole('region', { name: 'Модели и токены' })
+    const value = (label: string) => within(metrics).getByText(label).parentElement?.querySelector('strong')?.textContent
+    expect(value('Всего токенов API')).toBe('120')
+    expect(value('Входные')).toBe('100')
+    expect(value('Выходные')).toBe('20')
+    expect(value('Из кеша')).toBe('40')
+    expect(value('Отправок API')).toBe('3')
+    expect(value('Средний ответ')).toBe('510 мс')
+    expect(metrics.textContent).toContain('Запущенные ходы Codex: 4')
+    expect(metrics.textContent).toContain('Ответы с временем: 2/3')
+    await userEvent.click(within(summary).getByRole('button', { name: 'Неделя' }))
+    expect(value('Всего токенов API')).toBe('525')
+    expect(value('Из кеша')).toBe('—')
+    expect(value('Отправок API')).toBe('—')
+    expect(value('Средний ответ')).toBe('—')
+    await userEvent.click(within(summary).getByRole('button', { name: 'Месяц' }))
+    expect(value('Всего токенов API')).toBe('—')
+    expect(metrics.textContent).toContain('Нет подтверждённых измерений моделей за период.')
+  })
+
   it('does not render watched repositories panel in the hive dock', async () => {
     render(
       <HiveDashboard
@@ -720,6 +764,8 @@ describe('hive dashboard', () => {
     ['configured_rph_window', 'Улей ждёт: часовой лимит настроек'],
     ['configured_token_quota_exhausted', 'Улей ждёт: настроенный лимит токенов'],
     ['provider_rate_limited', 'Улей ждёт: сигнал ограничения провайдера'],
+    ['provider_quota_reset_known', 'Улей ждёт: исчерпана квота модели'],
+    ['provider_quota_reset_unknown', 'Улей ждёт: квота исчерпана, время восстановления неизвестно'],
     ['provider_account_quota_exhausted', 'Улей ждёт: лимит аккаунта провайдера'],
     ['daily_budget_exhausted', 'Улей ждёт: дневной бюджет']
   ])('различает причины ожидания %s', async (reason, label) => {

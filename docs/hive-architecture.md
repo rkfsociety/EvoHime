@@ -99,16 +99,21 @@ safety contract:
 старый daemon без поля остаётся совместимым. Заполненное настроенное окно
 RPM/RPH/RP4H/RPD, настроенная квота токенов, наблюдение аккаунта провайдера
 и дневной бюджет отображаются отдельно. Сигнал `provider_rate_limited`
-означает агрегированный cooldown/квоту модели из Core; конкретный HTTP-код
-в старой проекции недоступен. `rate_limits_source=model_aggregate_hint`
+означает агрегированный cooldown либо старый неклассифицированный сигнал модели.
+Дополнительное поле `rate_limit_details` передаёт тип окна без сведений о ключах:
+`known_quota` с подтверждённым временем сброса и `unknown_quota` без него.
+Во втором случае `wake_at_ms` обозначает следующую проверку, а не гарантированный
+сброс квоты. Старый Core даёт только общий статус. Ни один агрегированный
+сигнал сам по себе не подтверждает конкретный HTTP-код. `rate_limits_source=model_aggregate_hint`
 не заменяет подтверждённые окна `provider_limit_windows` с источником
 `provider` или `local_estimate`. Порог, порядок допуска, fallback и
 интервалы наблюдения/запросов не изменены.
 
 EN: Hive distinguishes configured request windows/token quota and provider
 account/model signals. The model-level hint is not proof of an HTTP 429
-response or actual quota use. The additive reason is compatible with older
-modules; admission and pacing remain unchanged.
+response or actual quota use. Typed quota hints distinguish observed reset times
+from unknown recovery; the latter schedules a recheck, not a promised reset.
+The additive reason is compatible with older modules; admission and pacing remain unchanged.
 
 Для `Recover`, `Survey` или `Evolve` формируется bounded `EvaPulseSignal` без raw
 prompt, ответа модели и секретов. После проверки TTL, identity и idempotency его

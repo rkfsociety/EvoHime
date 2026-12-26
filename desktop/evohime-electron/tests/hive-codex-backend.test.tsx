@@ -68,11 +68,11 @@ describe('Hive Codex executor settings', () => {
   it('reports the rejected request without claiming the executor changed', async () => {
     const { invoke, props, rendered } = setup()
     const apply = screen.getByRole('button', { name: 'Применить исполнителя' })
-    await waitFor(() => expect(apply).not.toBeDisabled())
+    await waitFor(() => expect((apply as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(apply)
     await waitFor(() => expect(invoke).toHaveBeenCalled())
     rendered.rerender(<HiveExecutionBackendSettings {...props} resultEvent={event(2, false)} />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('Core отклонил исполнителя Улья.')
+    expect((await screen.findByRole('alert')).textContent).toContain('Core отклонил исполнителя Улья.')
     expect(screen.queryByText('Исполнитель Улья сохранён')).toBeNull()
   })
 
@@ -81,7 +81,7 @@ describe('Hive Codex executor settings', () => {
     const old = event(5, true)
     rendered.rerender(<HiveExecutionBackendSettings {...props} resultEvent={old} />)
     const apply = screen.getByRole('button', { name: 'Применить исполнителя' })
-    await waitFor(() => expect(apply).not.toBeDisabled())
+    await waitFor(() => expect((apply as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(apply)
     rendered.rerender(<HiveExecutionBackendSettings {...props} resultEvent={old} />)
     expect(props.requestSnapshot).not.toHaveBeenCalled()
