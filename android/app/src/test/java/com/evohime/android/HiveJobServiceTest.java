@@ -39,7 +39,7 @@ public class HiveJobServiceTest {
         }
         assertNotNull(source);
         String code=new String(Files.readAllBytes(source),StandardCharsets.UTF_8);
-        int start=code.indexOf("private void renderHiveDashboard("),end=code.indexOf("private void addScreenHeading(",start);
+        int start=code.indexOf("private void renderTasks("),end=code.indexOf("private void addTaskScheduleControls(",start);
         assertTrue(start>=0&&end>start);
         String renderer=code.substring(start,end);
         assertFalse(renderer.contains("HiveJobService.schedule("));
@@ -47,6 +47,15 @@ public class HiveJobServiceTest {
         assertFalse(renderer.contains("hive_wakeups"));
         assertFalse(renderer.contains("hiveRequest(\"enable\""));
         assertFalse(renderer.contains("hiveRequest(\"delete\""));
+        int hiveStart=code.indexOf("private TextView screen("),hiveEnd=code.indexOf("private void addTasksPage(",hiveStart);
+        assertTrue(hiveStart>=0&&hiveEnd>hiveStart);
+        String hive=code.substring(hiveStart,hiveEnd);
+        assertFalse(hive.contains("createHiveSchedule("));
+        assertFalse(hive.contains("hiveScheduleRows"));
+        assertFalse(code.contains("refreshHiveDashboard("));
+        int tasks=code.indexOf("private void addTasksPage("),refresh=code.indexOf("private void refreshTasks(",tasks);
+        assertTrue(tasks>=0&&refresh>tasks);
+        assertTrue(code.substring(tasks,refresh).contains("createHiveSchedule()"));
     }
     @Test public void refusedBackgroundJobCannotCrashActivity(){
         assertFalse(HiveJobService.scheduleWithGuard(()->{throw new SecurityException("platform denial");}));

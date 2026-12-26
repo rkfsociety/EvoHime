@@ -660,6 +660,36 @@ impl RunActivity {
             self.metrics.insert(code, number);
         } else if matches!(
             code,
+            "provider_api"
+                | "provider_timeout"
+                | "provider_unreachable"
+                | "provider_transport"
+                | "provider_stream"
+                | "provider_configuration"
+                | "provider_context_length_exceeded"
+                | "provider_quota_exhausted"
+                | "provider_rate_limited"
+                | "provider_model_not_found"
+                | "provider_auth_rejected"
+                | "provider_unavailable"
+                | "provider_request_rejected"
+        ) {
+            let mut event = json!({"at_ms":now(),"kind":"diagnostic","reason":code});
+            if (100..=599).contains(&number) {
+                event["http_status"] = json!(number);
+            }
+            self.push(event);
+        } else if code == "provider_rate_retry_wait_s" && (60..=120).contains(&number) {
+            self.push(
+                json!({"at_ms":now(),"kind":"diagnostic","reason":code,"wait_seconds":number}),
+            );
+        } else if code == "provider_rate_retry_attempt" && number == 1 {
+            // An additional physical attempt is not an additional logical
+            // round or a tool call. Keep the two counters distinguishable.
+            self.metrics.insert(code, number);
+            self.push(json!({"at_ms":now(),"kind":"diagnostic","reason":code}));
+        } else if matches!(
+            code,
             "github_invalid_path"
                 | "github_invalid_query"
                 | "github_invalid_range"
@@ -1121,6 +1151,25 @@ mod tests {
         let view = list(&journal).await.unwrap();
         assert_eq!(view["runs"][0]["state"], "blocked");
         assert_eq!(view["runs"][0]["outcome"]["result"], "evidence");
+    }
+
+    #[test]
+    fn run_activity_keeps_only_safe_provider_rate_limit_evidence() {
+        let mut activity = RunActivity::default();
+        activity.diagnostic("provider_rate_limited", 429);
+        activity.diagnostic("provider_timeout", 0);
+        activity.diagnostic("provider_rate_retry_wait_s", 60);
+        activity.diagnostic("provider_rate_retry_attempt", 1);
+        activity.diagnostic("provider_rate_retry_wait_s", 121);
+        activity.diagnostic("provider_rate_retry_attempt", 2);
+        activity.diagnostic("provider_private_detail", 429);
+        let value = serde_json::to_value(&activity).unwrap();
+        assert_eq!(value["events"].as_array().unwrap().len(), 4);
+        assert_eq!(value["events"][0]["http_status"], 429);
+        assert!(value["events"][1]["http_status"].is_null());
+        assert_eq!(value["events"][2]["wait_seconds"], 60);
+        assert_eq!(value["metrics"]["provider_rate_retry_attempt"], 1);
+        assert!(!value.to_string().contains("provider_private_detail"));
     }
 
     #[tokio::test]

@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "android-hive-rate-limit-tasks-225-2026-12-26",
+      "kind": "decision",
+      "status": "progress",
+      "title": {
+        "ru": "Единые задачи и ожидание лимита",
+        "en": "Unified tasks and rate-limit recovery"
+      },
+      "summary": {
+        "ru": "Кандидат Core 944 / Android 225: карта не дублирует расписания, управление и история находятся в Задачах. HTTP 429 отображается по подтверждённым кодам; одна ограниченная попытка того же запроса ведущего агента после ожидания, без повторного запуска инструментов и публикации. CI и живая приёмка ожидаются.",
+        "en": "Core 944 / Android 225 candidate: the map no longer duplicates schedules; controls and history live in Tasks. HTTP 429 is displayed from confirmed codes, and the leader may retry the same rejected request once after a bounded wait, without rerunning tools or publication. CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "android-hive-ci-observation-224-2026-12-26",
       "kind": "decision",
       "status": "progress",

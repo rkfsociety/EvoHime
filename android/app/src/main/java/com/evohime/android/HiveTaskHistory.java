@@ -96,6 +96,7 @@ final class HiveTaskHistory {
     static String activePhase(String phase,boolean en){
         switch(phase){
             case "model":return en?"Waiting for model response":"Ожидание ответа модели";
+            case "provider_wait":return en?"Waiting for provider rate limit":"Ожидание ограничения частоты запросов";
             case "tool":return en?"Executing a tool":"Выполняется инструмент";
             case "tool_completed":return en?"Tool returned a result":"Получен результат инструмента";
             case "tool_blocked":return en?"Tool was restricted or failed":"Инструмент ограничен или вернул ошибку";
@@ -126,20 +127,58 @@ final class HiveTaskHistory {
         String tool=event.optString("tool","");
         if(tool.matches("[A-Za-z0-9_.-]{1,80}"))name+=" · "+tool;
         String reason=event.optString("reason","");
+        String provider=providerFailure(reason,en);
+        if(!provider.isEmpty()){
+            int http=event.optInt("http_status",0);
+            return name+" · "+provider+(http>=100&&http<=599?" · HTTP "+http:"");
+        }
         switch(reason){
+            case "provider_rate_retry_wait_s":
+                int seconds=event.optInt("wait_seconds",0);
+                return name+" · "+(en?"Waiting before retry":"Ожидание перед повтором")+(seconds>=60&&seconds<=120?" · "+seconds+(en?" s":" с"):"");
+            case "provider_rate_retry_attempt":
+                return name+" · "+(en?"Same model request retried once":"Один повтор того же запроса к модели");
             case "github_invalid_path":return name+" · "+(en?"Invalid repository path":"Некорректный путь в репозитории");
             case "tool_not_allowed":return name+" · "+(en?"Tool not permitted":"Нет разрешения на инструмент");
             case "task_strategy_changed":return name+" · "+(en?"Strategy changed":"Стратегия изменена");
             default:return name;
         }
     }
+    private static String providerFailure(String code,boolean en){
+        final String prefix="Ошибка провайдера: ";
+        if(code.startsWith(prefix))code=code.substring(prefix.length());
+        switch(code){
+            case "provider_rate_limited":return en?"Provider request rate limited.":"Провайдер ограничил частоту запросов.";
+            case "provider_quota_exhausted":return en?"Provider quota exhausted.":"Квота провайдера исчерпана.";
+            case "provider_timeout":return en?"Provider request timed out.":"Истекло время ожидания провайдера.";
+            case "provider_unreachable":return en?"Provider unreachable.":"Провайдер недоступен по сети.";
+            case "provider_transport":return en?"Provider connection error.":"Ошибка соединения с провайдером.";
+            case "provider_stream":return en?"Provider response stream failed.":"Ошибка потока ответа провайдера.";
+            case "provider_configuration":return en?"Provider configuration error.":"Ошибка конфигурации провайдера.";
+            case "provider_context_length_exceeded":return en?"Provider context limit exceeded.":"Превышен размер контекста провайдера.";
+            case "provider_model_not_found":return en?"Selected model was not found.":"Выбранная модель не найдена.";
+            case "provider_auth_rejected":return en?"Provider rejected authorization.":"Провайдер отклонил авторизацию.";
+            case "provider_unavailable":return en?"Provider unavailable.":"Провайдер недоступен.";
+            case "provider_request_rejected":return en?"Provider rejected the request.":"Провайдер отклонил запрос.";
+            case "provider_api":return en?"Provider API error.":"Ошибка API провайдера.";
+            default:return "";
+        }
+    }
     static String errorDescription(String code,boolean en){
         if(code==null||code.isEmpty())return "";
+        String provider=providerFailure(code,en);
+        if(!provider.isEmpty())return provider;
         String known=ChatFailureText.describeHivePublication(code,en);
         if(!known.equals(code))return known;
         switch(code){
             case "publication_not_performed":return en?"Publication was requested but not performed.":"Публикация запрошена, но не выполнена.";
             case "tool_failed":return en?"A required tool failed.":"Обязательный инструмент завершился ошибкой.";
+            case "publication_tool_failed":return en?"A publishing tool failed.":"Инструмент подготовки публикации завершился ошибкой.";
+            case "task_timeout":return en?"Task time limit reached.":"Достигнут лимит времени задачи.";
+            case "cancelled_by_system":return en?"Android stopped the current run.":"Android остановил текущий запуск.";
+            case "github_scope_mismatch":return en?"Project GitHub access changed.":"Изменился доступ проекта к GitHub.";
+            case "publication_preflight_failed":return en?"Publication checks failed.":"Предварительная проверка публикации не пройдена.";
+            case "publication_busy":return en?"Another publication is in progress.":"Уже выполняется другая публикация.";
             case "unpublished_incomplete_plan":return en?"The plan was not completed; changes were not published.":"План не завершён; изменения не опубликованы.";
             default:return en?"The run reported an error. Its precise cause is not available here.":"Запуск сообщил об ошибке. Точная причина здесь недоступна.";
         }

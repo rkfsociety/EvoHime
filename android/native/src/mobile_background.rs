@@ -99,6 +99,66 @@ fn append_live_activity(view: &mut Value, root: &str, run: &str) {
     }
 }
 
+// Only the scheduled leader may retry a rejected model round once. No
+// tool execution or publication is replayed, no provider/model is changed.
+const MAX_HIVE_RATE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+const MIN_HIVE_RATE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn hive_rate_retry_delay(
+    error: &evohime_model_gateway::providers::ProviderError,
+    used: bool,
+    observed_wait: std::time::Duration,
+) -> Option<std::time::Duration> {
+    if used || error.http_status() != Some(429) || error.failure_code() != "provider_rate_limited" {
+        return None;
+    }
+    let delay = observed_wait.max(MIN_HIVE_RATE_WAIT);
+    (delay <= MAX_HIVE_RATE_WAIT).then_some(delay)
+}
+
+struct ScheduledLeaderRound<'a, M> {
+    inner: &'a mut M,
+    run: &'a str,
+    root: &'a Path,
+    activity: &'a Mutex<background::RunActivity>,
+    retry_used: bool,
+}
+
+impl<M: portable_agent::PortableModelRound> portable_agent::PortableModelRound for ScheduledLeaderRound<'_, M> {
+    async fn chat(
+        &mut self,
+        messages: &[ChatMessage],
+        tools: &[evohime_model_gateway::ToolSpec],
+        options: ChatRequestOptions,
+    ) -> Result<(evohime_model_gateway::ChatResult, bool), evohime_model_gateway::providers::ProviderError> {
+        let options = ChatRequestOptions { max_retries: Some(0), ..options };
+        let error = match self.inner.chat(messages, tools, options).await {
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+        let Some(delay) = hive_rate_retry_delay(&error, self.retry_used,
+            evohime_model_gateway::request_cooldown_wait_duration()) else { return Err(error); };
+        self.retry_used = true;
+        let seconds = delay.as_secs().saturating_add(if delay.subsec_nanos() != 0 { 1 } else { 0 });
+        if let Ok(mut activity) = self.activity.lock() {
+            activity.diagnostic("provider_rate_limited", 429);
+            activity.diagnostic("provider_rate_retry_wait_s", seconds);
+        }
+        super::mobile_tools::diagnostic(self.root, "agent_provider_rate_limited", 429);
+        super::mobile_tools::diagnostic(self.root, "agent_provider_rate_retry_wait_s", seconds);
+        set_phase(self.run, "provider_wait");
+        // Outer occurrence timeout and stop signal govern this sleep as well
+        // as the gateway's own longer reported cooldown on the next attempt.
+        tokio::time::sleep(delay).await;
+        if let Ok(mut activity) = self.activity.lock() {
+            activity.diagnostic("provider_rate_retry_attempt", 1);
+        }
+        super::mobile_tools::diagnostic(self.root, "agent_provider_rate_retry_attempt", 1);
+        set_phase(self.run, "model");
+        self.inner.chat(messages, tools, options).await
+    }
+}
+
 const MAX_PUBLICATION_CI_SAMPLES: usize = 5;
 
 // A scoped, complete observation of a not-yet-started or running workflow
@@ -395,7 +455,10 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                             }
                         }
                     };
-                    let result = portable_agent::run(&mut session, &def.model, messages, options, &specs,
+                    let mut leader_round = ScheduledLeaderRound {
+                        inner: &mut session, run: &run, root: Path::new(&root), activity: &activity, retry_used: false,
+                    };
+                    let result = portable_agent::run(&mut leader_round, &def.model, messages, options, &specs,
                         &registry, &mut host, TaskBudget::from_profile(0), &mut progress).await?;
                     if def.publish && !partial && !host.write_failed {
                         if let (Some(account), Some(plan)) = (account_ref, host.proposal.as_ref()) {
@@ -500,6 +563,22 @@ fn stop_run_id(run: &str) -> jni::sys::jboolean {
 #[cfg(test)]
 mod live_history_tests {
     use super::*;
+
+    #[test]
+    fn scheduled_leader_rate_retry_is_once_and_only_for_exact_http_429() {
+        use evohime_model_gateway::providers::ProviderError;
+        use std::time::Duration;
+        let limited = ProviderError::Api("429: rate limit".into());
+        let quota = ProviderError::Api("429: insufficient quota".into());
+        let unavailable = ProviderError::Api("503: unavailable".into());
+        assert_eq!(hive_rate_retry_delay(&limited,false,Duration::ZERO),Some(Duration::from_secs(60)));
+        assert_eq!(hive_rate_retry_delay(&limited,false,Duration::from_secs(90)),Some(Duration::from_secs(90)));
+        assert_eq!(hive_rate_retry_delay(&limited,true,Duration::ZERO),None);
+        assert_eq!(hive_rate_retry_delay(&limited,false,Duration::from_secs(121)),None);
+        assert_eq!(hive_rate_retry_delay(&quota,false,Duration::ZERO),None);
+        assert_eq!(hive_rate_retry_delay(&unavailable,false,Duration::ZERO),None);
+        assert_eq!(hive_rate_retry_delay(&ProviderError::Api("rate limit".into()),false,Duration::ZERO),None);
+    }
 
     #[test]
     fn publication_ci_waits_for_matching_active_runs_but_respects_bounds() {

@@ -4,19 +4,79 @@
     {
       "date": "2026-12-26",
       "platform": "Android",
-      "version": null,
-      "model": null,
-      "provider": null,
+      "version": "0.0.223",
+      "model": "qwen/qwen4-35b",
+      "provider": "rout.my",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
+      "id": "android-hive-rate-limit-0948-2026-12-26",
+      "outcome": "failed",
+      "metrics": {
+        "durationSeconds": 69.319,
+        "inputTokens": 180514,
+        "outputTokens": 9228,
+        "totalTokens": 189742,
+        "cachedTokens": 58368,
+        "modelRequests": 14,
+        "toolCalls": 15
+      },
+      "note": {
+        "ru": "Цикл завершился в 09:48 GMT+2 после HTTP 429 provider_rate_limited; метрики фазы агента подтверждены экспортом. Не подтверждён точный лимит провайдера или время его сброса. Новый коммит не обнаружен.",
+        "en": "Cycle ended at 09:48 GMT+2 with HTTP 429 provider_rate_limited; agent-phase metrics confirmed by the export. Exact provider limit and reset time not confirmed. No new commit observed."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Android",
+      "version": "0.0.223",
+      "model": "qwen/qwen4-35b",
+      "provider": "rout.my",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
+      "id": "android-hive-rate-limit-1003-2026-12-26",
+      "outcome": "failed",
+      "metrics": {
+        "durationSeconds": 49.897,
+        "inputTokens": 107812,
+        "outputTokens": 6706,
+        "totalTokens": 114518,
+        "cachedTokens": 52288,
+        "modelRequests": 11,
+        "toolCalls": 14
+      },
+      "note": {
+        "ru": "Цикл завершился в 10:03 GMT+2 после HTTP 429 provider_rate_limited; метрики фазы агента подтверждены экспортом. Не подтверждён точный лимит провайдера или время его сброса. Новый коммит не обнаружен.",
+        "en": "Cycle ended at 10:03 GMT+2 with HTTP 429 provider_rate_limited; agent-phase metrics confirmed by the export. Exact provider limit and reset time not confirmed. No new commit observed."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Android",
+      "version": "0.0.223",
+      "model": "qwen/qwen4-35b",
+      "provider": "rout.my",
       "component": "hive",
       "phase": "after",
       "series": null,
       "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
       "id": "android-hive-publication-ci-live-2026-12-26",
       "outcome": "partial",
-      "metrics": {},
+      "metrics": {
+        "durationSeconds": 76.336,
+        "inputTokens": 228558,
+        "outputTokens": 11550,
+        "totalTokens": 240108,
+        "cachedTokens": 77824,
+        "modelRequests": 15,
+        "toolCalls": 19
+      },
       "note": {
-        "ru": "Повторный запуск Улья: самостоятельная публикация изменения четырёх файлов, включая тест и версию проекта, подтверждена GitHub. Компиляция CI упала на неверном импорте Compose Stroke; новый релиз не опубликован. Самостоятельное восстановление на момент проверки не подтверждено. Точный номер установленной версии, метрики и терминальный локальный журнал не предоставлены.",
-        "en": "Hive retest: GitHub confirms independent publication of four changed files, including a test and project version. CI compilation failed on an incorrect Compose Stroke import; no new release was published. Autonomous recovery was not confirmed at the observation time. Exact installed version, metrics and terminal local trace were not provided."
+        "ru": "Повторный запуск Улья Android 223: самостоятельная публикация четырёх файлов подтверждена. Компиляция CI упала на неверном импорте Compose Stroke; новый релиз не опубликован. Метрики фазы агента подтверждены экспортом, время ожидания CI не включено. Автоматический ремонт не подтверждён.",
+        "en": "Android 223 Hive retest: independent publication of four changed files verified. CI compilation failed on an incorrect Compose Stroke import; no new release. Export confirms agent-phase metrics, excluding CI wait. Autonomous repair not confirmed."
       }
     },
     {

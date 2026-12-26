@@ -61,6 +61,20 @@ public class HiveTaskHistoryTest {
         assertFalse(HiveTaskHistory.shouldPoll(true,true,"run",run));
         run.put("state","running").put("activity",JSONObject.NULL);assertFalse(HiveTaskHistory.liveActivity(run));
     }
+    @Test public void rateLimitHistoryShowsOnlyRecordedEvidence()throws Exception{
+        assertTrue(HiveTaskHistory.errorDescription("Ошибка провайдера: provider_rate_limited",false).contains("частоту"));
+        assertTrue(HiveTaskHistory.errorDescription("provider_quota_exhausted",true).contains("quota"));
+        assertFalse(HiveTaskHistory.errorDescription("Ошибка провайдера: private-token",true).contains("private"));
+        JSONObject event=new JSONObject().put("kind","diagnostic").put("reason","provider_rate_limited").put("http_status",429);
+        assertTrue(HiveTaskHistory.activityLabel(event,true).contains("HTTP 429"));
+        event.put("http_status",0);
+        assertFalse(HiveTaskHistory.activityLabel(event,true).contains("HTTP"));
+        assertTrue(HiveTaskHistory.activePhase("provider_wait",true).contains("rate limit"));
+        JSONObject wait=new JSONObject().put("kind","diagnostic").put("reason","provider_rate_retry_wait_s").put("wait_seconds",60);
+        assertTrue(HiveTaskHistory.activityLabel(wait,true).contains("60 s"));
+        wait.put("wait_seconds",9999);
+        assertFalse(HiveTaskHistory.activityLabel(wait,true).contains("9999"));
+    }
     @Test public void presentationDoesNotClaimUnknownOrUnperformedPublication()throws Exception{
         assertEquals("Status unavailable",HiveTaskHistory.status("unrecognized_internal",true));
         assertEquals("Требуется внимание",HiveTaskHistory.status("blocked",false));

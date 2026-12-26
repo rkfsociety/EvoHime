@@ -23,15 +23,11 @@ import java.util.List;
 
 public final class MainActivity extends Activity {
     private TextView status, nativeStatus, homeState, hiveState, agentsState;
-    private LinearLayout hiveScheduleRows;
-    private TextView hiveScheduleStatus;
     private TextView hiveMapProject,hiveMapCaption;
     private HiveCityDiagram hiveMap;
     private String hiveMapProjectId="";
     private boolean hiveMapEnglish;
     private long hiveMapAt;
-    private boolean hiveDashboardBusy;
-    private long hiveDashboardAt;
     private LinearLayout pages, moduleRows, moduleOverviewRows, hiveRows, agentRows, memoryRows;
     private LinearLayout developerContent;
     private EvaDialog developerDialog;
@@ -3454,15 +3450,6 @@ public final class MainActivity extends Activity {
             hiveMap.bindChrome(zoomTools,legend,mapHeight);
             styleSection(mapPanel);
             showHiveMapProject();
-            LinearLayout controls=section(content,"Автономная работа",18);
-            hiveScheduleStatus=label("Загрузка расписания…",14,0xffdbeafe);controls.addView(hiveScheduleStatus);
-            controls.addView(label("Android запускает отдельные циклы по расписанию; Doze, сеть и системные ограничения могут задержать их. Это не непрерывная круглосуточная служба.",12,MUTED));
-            Button start=action("Начать цикл для проекта"),refresh=action("Обновить состояние");
-            controls.addView(start);controls.addView(refresh);
-            start.setOnClickListener(v->{selectPage(MobileNavigation.TASKS);createHiveSchedule(true);});
-            refresh.setOnClickListener(v->refreshHiveDashboard(true));
-            styleSection(controls);stylePrimaryButton(start);
-            hiveScheduleRows=vertical();content.addView(hiveScheduleRows);
             hiveRows=vertical();content.addView(hiveRows);
             addGroupHeading(content,"Рабочие пространства");
             LinearLayout projects=section(content,"Проекты",5);hiveProjects=label("Локальные проекты: "+catalog.projects().size(),14,0xffdbeafe);projects.addView(hiveProjects);
@@ -3499,6 +3486,7 @@ public final class MainActivity extends Activity {
         LinearLayout automation=section(taskListPane,lr("Автономные задачи","Scheduled tasks"),18);
         taskProject=label("",14,0xffb6cadd);automation.addView(taskProject);
         taskStatus=label("",12,MUTED);automation.addView(taskStatus);
+        automation.addView(label(lr("Android запускает отдельные задачи по расписанию. Сеть и режим энергосбережения могут задержать запуск.","Android starts individual scheduled tasks. Connectivity and power-saving modes may delay them."),12,MUTED));
         LinearLayout actions=new LinearLayout(this);
         Button create=action(lr("Создать задачу","Create task")),refresh=action(lr("Обновить","Refresh"));
         actions.addView(create,new LinearLayout.LayoutParams(0,-2,2f));
@@ -3609,6 +3597,7 @@ public final class MainActivity extends Activity {
             card.addView(status);
             if(schedule!=null&&definition==null)card.addView(label(lr("Настройки задачи повреждены или недоступны.","Task settings are damaged or unavailable."),12,0xffffd18c));
             String model=taskModelLabel(definition);card.addView(label(taskProjectLabel(definition)+(model.isEmpty()?"":" · "+model),12,0xffb6cadd));
+            if(schedule!=null&&definition!=null)addTaskProviderLimits(card,definition,data.optJSONArray("provider_limits"));
             String interval=definition==null?"":HiveTaskHistory.interval(definition.optLong("interval_ms",0),taskEnglish());
             if(!interval.isEmpty())card.addView(label(interval,12,MUTED));
             if(on){
@@ -3624,6 +3613,27 @@ public final class MainActivity extends Activity {
             styleSection(card);
         }
         if(runCount>=40)taskRows.addView(label(lr("Показаны 40 последних доступных запусков.","Showing the latest 40 available runs."),12,MUTED));
+    }
+    // Observed model-wide limits remain advisory: the projection has no
+    // selected credential identity. Show them alongside the scheduled model,
+    // never on the Hive map and never as an authorization or guaranteed quota.
+    private void addTaskProviderLimits(LinearLayout card,JSONObject definition,JSONArray limits){
+        String model=definition.optString("model","");
+        if(model.isEmpty()||limits==null)return;
+        JSONObject matched=null;int matches=0;
+        for(int i=0;i<limits.length();i++){
+            JSONObject row=limits.optJSONObject(i);
+            if(row!=null&&model.equals(row.optString("model"))){matched=row;matches++;}
+        }
+        JSONArray windows=matches==1?matched.optJSONArray("windows"):null;
+        if(windows==null||windows.length()==0)return;
+        card.addView(label(lr("Наблюдаемые лимиты модели · ключ не подтверждён","Observed model limits · key not confirmed"),12,MUTED));
+        for(int i=0;i<windows.length();i++){
+            JSONObject w=windows.optJSONObject(i);if(w==null)continue;
+            card.addView(label(w.optString("kind").toUpperCase(java.util.Locale.ROOT)+" · "+w.optLong("remaining")+"/"+w.optLong("limit")+
+                (w.optLong("reset_at_ms",0)>0?" · "+hiveTime(w.optLong("reset_at_ms",0)):"")+
+                ("provider".equals(w.optString("source"))?"":lr(" · оценка"," · estimate")),12,0xffb6cadd));
+        }
     }
     private void addTaskRunRow(LinearLayout card,JSONObject run,JSONObject snapshot){
         final String runId=run.optString("id","");
@@ -3804,6 +3814,7 @@ public final class MainActivity extends Activity {
             if(metrics!=null){
                 long modelRequests=metrics.optLong("task_metric_model_requests",-1),toolCalls=metrics.optLong("task_metric_tool_calls",-1);
                 if(modelRequests>=0)activity.addView(label(lr("Запросы к модели","Model requests")+" · "+modelRequests,12,MUTED));
+                if(metrics.optLong("provider_rate_retry_attempt",0)==1)activity.addView(label(lr("Дополнительная попытка после лимита","Additional rate-limit retry")+" · 1",12,MUTED));
                 if(toolCalls>=0)activity.addView(label(lr("Вызовы инструментов","Tool calls")+" · "+toolCalls,12,MUTED));
                 long input=metrics.optLong("task_metric_input_tokens",-1),output=metrics.optLong("task_metric_output_tokens",-1),cached=metrics.optLong("task_metric_cached_tokens",-1),elapsed=metrics.optLong("task_metric_elapsed_ms",-1);
                 if(input>=0)activity.addView(label(lr("Входящие токены","Input tokens")+" · "+input,12,MUTED));
@@ -3844,8 +3855,7 @@ public final class MainActivity extends Activity {
         }
         styleSection(card);
     }
-    private void createHiveSchedule(){createHiveSchedule(false);}
-    private void createHiveSchedule(boolean roadmap){
+    private void createHiveSchedule(){
         ChatCatalog.Item project=catalog.activeProject();
         if(project==null){Toast.makeText(this,lr("Выберите проект","Select a project"),Toast.LENGTH_LONG).show();return;}
         ArrayList<RouterProvider> routes=new ArrayList<>();ArrayList<String> routeLabels=new ArrayList<>();
@@ -3918,7 +3928,6 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         EditText task=new EditText(this);task.setHint(lr("Что проверять регулярно?","What should I check regularly?"));task.setGravity(android.view.Gravity.TOP|android.view.Gravity.START);
-        if(roadmap)task.setText(lr("Продолжай утверждённую дорожную карту выбранного проекта. Начни с проверки текущего состояния и ранее завершённых шагов. Выбери один следующий незавершённый, проверяемый пункт. Действуй только в пределах разрешений; не повторяй выполненное. Зафиксируй результат, доказательства и следующую задачу.","Continue the approved roadmap of the selected project. First check the current state and previously completed steps. Choose one unfinished, verifiable next step. Stay within granted permissions; do not repeat completed work. Record the result, evidence and next task."));
         task.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);task.setMinLines(3);task.setMaxLines(6);form.addView(task);
         Spinner interval=evaSpinner();interval.setAdapter(pickerAdapter(java.util.Arrays.asList(lr("Каждые 15 минут","Every 15 minutes"),lr("Каждый час","Every hour"),lr("Каждые 6 часов","Every 6 hours"),lr("Каждые 24 часа","Every 24 hours"))));form.addView(interval);
         CheckBox network=new CheckBox(this);network.setText(lr("Разрешить публичный поиск","Allow public search"));form.addView(network);
@@ -3965,7 +3974,6 @@ public final class MainActivity extends Activity {
                     dialog.dismiss();hiveRequest("create",def,result->{
                         boolean scheduled=result.optBoolean("wakeups_scheduled",false);
                         if(currentPage==MobileNavigation.TASKS)refreshTasks();
-                        if(currentPage==1)refreshHiveDashboard(true);
                         Toast.makeText(this,scheduled?"Задача создана":"Задача сохранена, Android не разрешил запуск",Toast.LENGTH_LONG).show();
                     });
                 };
@@ -3994,114 +4002,9 @@ public final class MainActivity extends Activity {
             }
         },"eva-hive-management").start();
     }
-    private void refreshHiveDashboard(boolean force){
-        if(hiveScheduleRows==null||currentPage!=1||hiveDashboardBusy)return;
-        long now=android.os.SystemClock.elapsedRealtime();
-        if(!force&&now-hiveDashboardAt<15000)return;
-        hiveDashboardAt=now;hiveDashboardBusy=true;
-        final android.content.Context app=getApplicationContext();
-        new Thread(()->{
-            JSONObject data=null;
-            try{data=HiveJobService.request(app,"list",new JSONObject());}
-            catch(Exception|LinkageError ignored){}
-            final JSONObject result=data;
-            runOnUiThread(()->{
-                hiveDashboardBusy=false;
-                if(isDestroyed()||isFinishing()||currentPage!=1)return;
-                if(result==null){hiveScheduleStatus.setText("Состояние расписания недоступно · данные могут устареть");return;}
-                renderHiveDashboard(result);
-            });
-        },"eva-hive-dashboard").start();
-    }
     private String hiveTime(long millis){
         return millis>0?java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(millis)):"—";
     }
-    private String hiveRunState(String state){
-        switch(state){
-            case "queued":return "В очереди";
-            case "starting":return "Запуск";
-            case "running":return "Работает";
-            case "blocked":return "Заблокирована";
-            case "completed":return "Завершена";
-            case "cancelled":return "Остановлена";
-            case "failed":return "Ошибка";
-            default:return state.isEmpty()?"Запусков пока нет":"Состояние: "+state;
-        }
-    }
-    private void renderHiveDashboard(JSONObject data){
-        JSONArray schedules=data.optJSONArray("schedules"),runs=data.optJSONArray("runs"),limits=data.optJSONArray("provider_limits");
-        if(schedules==null||runs==null){hiveScheduleStatus.setText("Состояние недоступно");return;}
-        hiveScheduleRows.removeAllViews();
-        ChatCatalog.Item project=catalog.activeProject();
-        String selected=project==null?"":project.id;
-        int count=0;
-        for(int i=0;i<schedules.length();i++){
-            JSONObject row=schedules.optJSONObject(i),def=row==null?null:row.optJSONObject("definition");
-            if(def==null)continue;
-            if(!selected.equals(def.optString("project")))continue;
-            count++;
-            String id=row.optString("id"),model=def.optString("model");
-            boolean on=row.optBoolean("enabled");
-            JSONObject latest=null;
-            for(int j=0;j<runs.length();j++){
-                JSONObject run=runs.optJSONObject(j);
-                if(run!=null&&id.equals(run.optString("schedule"))){latest=run;break;}
-            }
-            String state=latest==null?"":latest.optString("state");
-            LinearLayout card=section(hiveScheduleRows,on?"Цикл включён":"На паузе",18);
-            card.addView(label(def.optString("task"),14,TEXT));
-            card.addView(label(lr("Модель","Model")+" · "+def.optString("provider")+" · "+model,12,0xffb6cadd));
-            card.addView(label("Последний цикл · "+hiveRunState(state),13,0xffdbeafe));
-            if(latest!=null&&"running".equals(state)&&latest.optString("id").equals(data.optString("active_run"))){
-                String phase=data.optString("active_phase");
-                switch(phase){
-                    case "model":phase="Модель · запрос или ожидание провайдера";break;
-                    case "tool":phase="Выполняется инструмент";break;
-                    case "tool_completed":phase="Получен результат инструмента";break;
-                    case "tool_blocked":phase="Инструмент ограничен или вернул ошибку";break;
-                    case "partial":phase="Частичный результат";break;
-                    case "publication_readback":phase=lr("Проверяем опубликованные файлы","Verifying published files");break;
-                    case "publication_ci":phase=lr("Проверяем результаты CI","Checking CI results");break;
-                    default:phase="Подготовка";
-                }
-                card.addView(label(phase,12,0xffb6cadd));
-            }
-            long started=latest==null?0:latest.optLong("started_at_ms",0),ended=latest==null?0:latest.optLong("last_event_at_ms",0);
-            if(started>0){
-                long elapsed=Math.max(0,("running".equals(state)?System.currentTimeMillis():ended)-started)/1000;
-                card.addView(label("Начало · "+hiveTime(started)+" · "+(elapsed/60)+" мин "+(elapsed%60)+" с",12,0xffb6cadd));
-            }
-            if(on)card.addView(label("Следующая отметка · "+hiveTime(row.optLong("next_cycle_at_ms",0)),12,0xffb6cadd));
-            JSONObject outcome=latest==null?null:latest.optJSONObject("outcome");
-            String error=outcome==null?"":outcome.optString("error","");
-            if(!error.isEmpty())card.addView(label(ChatFailureText.describeHivePublication(error,"en".equals(java.util.Locale.getDefault().getLanguage())),12,0xffffd18c));
-            if(latest!=null&&!latest.optString("id","").isEmpty()){
-                Button result=action(lr("История запуска","Run history"));
-                card.addView(result);final String exactRunId=latest.optString("id","");
-                result.setOnClickListener(v->{selectPage(MobileNavigation.TASKS);openTaskRunDetail(exactRunId);});
-            }
-            JSONObject windows=null;int matches=0;
-            if(limits!=null)for(int j=0;j<limits.length();j++){
-                JSONObject item=limits.optJSONObject(j);
-                if(item!=null&&model.equals(item.optString("model"))){windows=item;matches++;}
-            }
-            JSONArray observed=matches==1?windows.optJSONArray("windows"):null;
-            if(observed==null||observed.length()==0)card.addView(label("Лимиты: нет однозначных наблюдений в текущем процессе",12,0xffb6cadd));
-            else{
-                card.addView(label("Наблюдаемые лимиты модели · не подтверждают выбранный ключ",12,0xffb6cadd));
-                for(int j=0;j<observed.length();j++){
-                    JSONObject w=observed.optJSONObject(j);if(w==null)continue;
-                    card.addView(label(w.optString("kind").toUpperCase(java.util.Locale.ROOT)+" · "+w.optLong("remaining")+"/"+w.optLong("limit")+(w.optLong("reset_at_ms",0)>0?" · "+hiveTime(w.optLong("reset_at_ms",0)):"")+("provider".equals(w.optString("source"))?"":" · оценка"),12,0xffb6cadd));
-                }
-            }
-            styleSection(card);
-        }
-        hiveScheduleStatus.setText("Проект · "+(project==null?"—":project.name)+" · "+count+" расписаний");
-        if(count==0)hiveScheduleRows.addView(label("Нет автономных циклов для выбранного проекта.",14,MUTED));
-        if(HiveJobService.enabledScheduleCount(data)>0&&Boolean.FALSE.equals(data.opt("wakeups_registered")))
-            hiveScheduleStatus.append("\n"+lr("Фоновый запуск не зарегистрирован. Откройте Задачи.","Background scheduling is not registered. Open Tasks."));
-    }
-
     private void addScreenHeading(LinearLayout parent,String eyebrow,String title){
         LinearLayout banner=vertical();
         boolean portrait=title.equals("Агенты")||title.equals("Задачи")||title.equals("Tasks");
@@ -4497,7 +4400,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void selectPage(int index){boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){closeActivityJournal();rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==4)refreshProviderAccount();if(currentPage==1||currentPage==2)ensureCore();
-        if(currentPage==1){showHiveMapProject();refreshHiveDashboard(true);}
+        if(currentPage==1)showHiveMapProject();
         if(currentPage==MobileNavigation.TASKS)refreshTasks();else closeTaskRunDetail(false);
     }
     @Override protected void onResume(){
@@ -4542,7 +4445,6 @@ public final class MainActivity extends Activity {
                 coreChanging=false;if(isDestroyed()||isFinishing())return;
                 int state=CoreReport.state(report);
                 showReport(report==null?"Состояние недоступно":report,moduleSnapshot);
-                if(currentPage==1)refreshHiveDashboard(false);
                 if(state==1&&currentPage==4&&!memoryLoaded)refreshMemory();
                 coreSummary.setText(state==1?"●  Ядро работает":"●  Восстановление ядра…");
                 coreSummary.setTextColor(state==1?0xff80dfb4:0xffffc38a);
