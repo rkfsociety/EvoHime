@@ -1768,6 +1768,15 @@ impl ToolRegistry {
             })?;
         let arguments = declared_arguments(input);
         crate::input_schema::validate(name, schema, &arguments).map_err(|message| {
+            // The same declared anyOf gate already rejects this shape. Give a
+            // precise, input-independent explanation instead of the generic
+            // schema validator error (which can include rejected arguments).
+            let message =
+                if name == tools::shell::NAME && tools::shell::missing_invocation(&arguments) {
+                    tools::shell::INVOCATION_REQUIRED_MESSAGE.into()
+                } else {
+                    message
+                };
             ToolError::InvalidInput {
                 tool: name.to_string(),
                 message,

@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 /// Registry identifier for direct program execution.
 pub const NAME: &str = "bash";
 /// Short user-facing summary shown in tool catalogs.
-pub const DESCRIPTION: &str = "Execute a permitted direct program inside the workspace. For Node/Python/PowerShell test scripts use run_script with a workspace-relative script path, not bash. Prefer typed cargo_* / git_* tools.";
+pub const DESCRIPTION: &str = "Execute one permitted direct executable inside the workspace. Supply program + args (preferred) or command; args/timeout alone are invalid. No shell/script interpreters or inline code. Use run_script only for an existing approved workspace-relative Node/Python/PowerShell script or test; never as a bypass. Prefer typed cargo_* / git_* tools.";
 /// Permission required before a process may be started.
 pub const PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
 /// Maximum execution deadline accepted by the registry for `bash`.
@@ -26,6 +26,36 @@ pub const TIMEOUT: Duration =
     Duration::from_millis(crate::execution_policy_profiles::MAX_TIMEOUT_MS);
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 const MAX_OUTPUT: usize = 1024 * 1024;
+
+/// Stable input rejection for a missing direct invocation.
+pub const INVOCATION_REQUIRED_MESSAGE: &str =
+    "program or command is required: provide program (direct executable) with optional args, or a single command string; args/timeout_ms alone are not an invocation";
+
+/// Stable recovery code for an absent invocation.
+pub const INVOCATION_REQUIRED_CODE: &str = "bash_invocation_required";
+/// Stable recovery code for a rejected interpreter or path-bearing executable.
+pub const DIRECT_PROGRAM_REQUIRED_CODE: &str = "bash_direct_program_required";
+
+/// Detects missing invocation fields after registry argument normalization.
+pub(crate) fn missing_invocation(value: &Value) -> bool {
+    value.as_object().is_some_and(|arguments| {
+        !arguments.contains_key("program") && !arguments.contains_key("command")
+    })
+}
+
+/// Projects only the exact application-owned rejection messages into safe codes.
+/// Unrelated validation errors never inherit script execution guidance.
+pub fn input_recovery_code(message: &str) -> Option<&'static str> {
+    if message == INVOCATION_REQUIRED_MESSAGE {
+        Some(INVOCATION_REQUIRED_CODE)
+    } else if message.strip_prefix("invalid execution profile: ")
+        == Some(crate::execution_policy_profiles::DIRECT_PROGRAM_REQUIRED_MESSAGE)
+    {
+        Some(DIRECT_PROGRAM_REQUIRED_CODE)
+    } else {
+        None
+    }
+}
 
 #[derive(Deserialize)]
 struct Input {
@@ -60,7 +90,7 @@ pub async fn execute(
     let (program, args, cwd) =
         resolve_invocation_from_input(&input).ok_or_else(|| ToolError::InvalidInput {
             tool: NAME.into(),
-            message: "program or command is required".into(),
+            message: INVOCATION_REQUIRED_MESSAGE.into(),
         })?;
     let resolved =
         ExecutionPolicyProfile::resolve(NAME).map_err(|error| ToolError::InvalidInput {
@@ -430,7 +460,37 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(result, Err(ToolError::InvalidInput { .. })));
+        let error = result.expect_err("shell interpreter forbidden");
+        match error {
+            ToolError::InvalidInput { message, .. } => {
+                assert_eq!(
+                    input_recovery_code(&message),
+                    Some(DIRECT_PROGRAM_REQUIRED_CODE)
+                );
+            }
+            other => panic!("expected invalid input, got {other:?}"),
+        }
+        // Both argument forms remain rejected before any interpreter can spawn,
+        // even when a plausible workspace test path is supplied.
+        for value in [
+            json!({"program":"node","args":["tests/example.js"]}),
+            json!({"command":"python tests/example.py"}),
+            json!({"program":"python3","args":["tests/example.py"]}),
+        ] {
+            let error = execute(&ctx, value, CancellationToken::new())
+                .await
+                .expect_err("direct interpreter forbidden");
+            match error {
+                ToolError::InvalidInput { message, .. } => {
+                    assert_eq!(
+                        input_recovery_code(&message),
+                        Some(DIRECT_PROGRAM_REQUIRED_CODE)
+                    );
+                }
+                other => panic!("expected invalid input, got {other:?}"),
+            }
+        }
+        assert_eq!(input_recovery_code("unknown field"), None);
     }
 
     #[tokio::test]

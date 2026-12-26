@@ -80,8 +80,17 @@ pub fn recovery_hint(
         ),
         ToolFailureKind::InvalidInput => {
             if tool_name == crate::TOOL_BASH {
+                use evohime_tool_runtime::shell::{DIRECT_PROGRAM_REQUIRED_CODE, INVOCATION_REQUIRED_CODE};
+                let correction = match structured.get("error_code").and_then(Value::as_str) {
+                    Some(DIRECT_PROGRAM_REQUIRED_CODE) =>
+                        "bash отклонил пустое имя, интерпретатор или путь к executable до запуска. Не повторяй тот же вызов и не меняй оболочку для обхода ограничения.",
+                    Some(INVOCATION_REQUIRED_CODE) =>
+                        "bash не получил program или command. Если нужна разрешённая прямая команда, передай program (строка) и необязательный args (массив), либо command (строка); args/timeout_ms без program или command недостаточно.",
+                    _ =>
+                        "bash принимает разрешённый прямой executable: program с необязательным args либо command. Исправь конкретную ошибку, не повторяй прежние аргументы и не передавай env.",
+                };
                 format!(
-                    "Проверь ограничения и схему {tool_name}: для изменения или создания файлов используй `edit` или `write` (не запускай `node`, `python` и другие скриптовые интерпретаторы через `{tool_name}` и не передавай `env`). Схема: {schema}"
+                    "{correction} Для существующего разрешённого скрипта или теста внутри workspace используй run_script с поддерживаемым interpreter и workspace-relative script, только если инструмент доступен и правила проекта/ScriptExecute разрешают действие. Если инструмент не в списке, обнаружь его только через разрешённый tool_search; при отсутствии доступа сообщи ограничение. Не запускай inline-код, не создавай скрипт-обёртку и не используй shell для обхода отказа. Для изменения файлов используй edit или write."
                 )
             } else if schema.get("additionalProperties") == Some(&Value::Bool(true)) {
                 format!("Проверь обязательные поля инструмента {tool_name}: {description}")
@@ -957,6 +966,11 @@ impl ToolOutcome {
                 reason,
                 allowed,
             } => serde_json::json!({ "rule": rule, "reason": reason, "allowed": allowed }),
+            ToolError::InvalidInput { tool, message } if tool == crate::TOOL_BASH => {
+                evohime_tool_runtime::shell::input_recovery_code(message)
+                    .map(|code| serde_json::json!({"error_code":code,"retry_identical":false}))
+                    .unwrap_or(Value::Null)
+            }
             _ => Value::Null,
         };
         Self {
@@ -1454,6 +1468,64 @@ mod tests {
         );
         assert!(hint.contains("заблокирован"));
         assert!(hint.contains("2 шаг"));
+    }
+
+    #[test]
+    fn bash_recovery_distinguishes_direct_rejection_from_missing_invocation() {
+        use evohime_tool_runtime::shell::{
+            DIRECT_PROGRAM_REQUIRED_CODE, INVOCATION_REQUIRED_CODE, INVOCATION_REQUIRED_MESSAGE,
+        };
+        let rejected =
+            evohime_tool_runtime::execution_policy_profiles::validate_program_name("node")
+                .expect_err("interpreter remains denied");
+        let direct = ToolOutcome::from_error(ToolError::InvalidInput {
+            tool: "bash".into(),
+            message: rejected.to_string(),
+        });
+        assert_eq!(direct.kind, Some(ToolFailureKind::InvalidInput));
+        assert_eq!(
+            direct.structured["error_code"],
+            DIRECT_PROGRAM_REQUIRED_CODE
+        );
+        assert_eq!(direct.structured["retry_identical"], false);
+        let schema = evohime_tool_runtime::builtin_input_schema("bash");
+        let hint = recovery_hint(
+            "bash",
+            ToolFailureKind::InvalidInput,
+            &direct.structured,
+            &schema,
+            "",
+        );
+        for expected in [
+            "Не повторяй",
+            "run_script",
+            "существующего разрешённого",
+            "interpreter",
+            "workspace-relative script",
+            "ScriptExecute",
+            "не используй shell",
+        ] {
+            assert!(hint.contains(expected), "missing {expected}");
+        }
+        let missing = ToolOutcome::from_error(ToolError::InvalidInput {
+            tool: "bash".into(),
+            message: INVOCATION_REQUIRED_MESSAGE.into(),
+        });
+        assert_eq!(missing.structured["error_code"], INVOCATION_REQUIRED_CODE);
+        let hint = recovery_hint(
+            "bash",
+            ToolFailureKind::InvalidInput,
+            &missing.structured,
+            &schema,
+            "",
+        );
+        assert!(hint.contains("program или command"));
+        assert!(hint.contains("args/timeout_ms"));
+        let unrelated = ToolOutcome::from_error(ToolError::InvalidInput {
+            tool: "bash".into(),
+            message: "other invalid input".into(),
+        });
+        assert!(unrelated.structured.is_null());
     }
 
     #[test]

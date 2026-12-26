@@ -2100,6 +2100,46 @@ fn execute_rejects_arguments_outside_the_declared_input_schema() {
 }
 
 #[test]
+fn bash_missing_invocation_reports_required_alternative_without_echoing_arguments() {
+    let registry = ToolRegistry::bootstrap();
+    for input in [
+        serde_json::json!({"args":["opaque-fixture"],"timeout_ms":1000}),
+        serde_json::json!({"program":null,"command":null,"args":["opaque-fixture"]}),
+    ] {
+        let error = registry
+            .validate_declared_input("bash", &input)
+            .expect_err("missing invocation must fail the declared anyOf");
+        match error {
+            ToolError::InvalidInput { tool, message } => {
+                assert_eq!(tool, "bash");
+                assert_eq!(message, tools::shell::INVOCATION_REQUIRED_MESSAGE);
+                assert_eq!(
+                    tools::shell::input_recovery_code(&message),
+                    Some(tools::shell::INVOCATION_REQUIRED_CODE)
+                );
+                assert!(!message.contains("opaque-fixture"));
+            }
+            other => panic!("expected invalid input, got {other:?}"),
+        }
+    }
+    for input in [
+        serde_json::json!({"program":"git","args":["status"]}),
+        serde_json::json!({"command":"git status"}),
+    ] {
+        assert!(registry.validate_declared_input("bash", &input).is_ok());
+    }
+    let invalid = registry
+        .validate_declared_input(
+            "bash",
+            &serde_json::json!({"program":"git","unsupported":1}),
+        )
+        .expect_err("additional fields remain rejected");
+    assert!(
+        matches!(invalid, ToolError::InvalidInput { message, .. } if tools::shell::input_recovery_code(&message).is_none())
+    );
+}
+
+#[test]
 fn post_approval_path_rejects_arguments_outside_the_declared_input_schema() {
     run_async_test_with_large_stack(async {
         let registry = ToolRegistry::bootstrap();

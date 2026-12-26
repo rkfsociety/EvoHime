@@ -197,6 +197,11 @@ impl ExecutionPolicyProfile {
     }
 }
 
+/// Stable error message for the direct-program-only execution boundary.
+/// This is a rejection, not permission to run a different tool.
+pub const DIRECT_PROGRAM_REQUIRED_MESSAGE: &str =
+    "program must be a direct executable name; script interpreters like node/python are disallowed here. Do not retry the same bash invocation or use shell/inline code as a workaround. For an existing approved workspace script or test only, use run_script with a supported interpreter and workspace-relative script path, subject to project rules and permissions; use edit or write to edit files";
+
 /// Rejects shell interpreters and path-bearing names; callers must execute a direct program.
 pub fn validate_program_name(program: &str) -> Result<(), ExecutionPolicyError> {
     if program.is_empty()
@@ -241,7 +246,7 @@ pub fn validate_program_name(program: &str) -> Result<(), ExecutionPolicyError> 
         )
     {
         return Err(ExecutionPolicyError::InvalidProfile(
-            "program must be a direct executable name; script interpreters like node/python are disallowed here. For an existing workspace script or test use run_script with a supported interpreter; use edit or write to edit files",
+            DIRECT_PROGRAM_REQUIRED_MESSAGE,
         ));
     }
     Ok(())

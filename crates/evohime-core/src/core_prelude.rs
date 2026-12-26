@@ -767,6 +767,20 @@ pub(crate) fn request_mentions_scripts(prompt: &str) -> bool {
     ]
     .iter()
     .any(|marker| prompt.contains(marker))
+        || prompt
+            .split(|ch: char| {
+                ch.is_whitespace()
+                    || matches!(
+                        ch,
+                        '"' | '\'' | '`' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '?' | '!'
+                    )
+            })
+            .map(|part| part.trim_end_matches('.'))
+            .any(|part| {
+                [".js", ".mjs", ".cjs"]
+                    .iter()
+                    .any(|extension| part.ends_with(*extension))
+            })
 }
 
 #[cfg(test)]
@@ -944,6 +958,22 @@ const STATIC_PROMPT_SECTIONS: &[PromptSectionRule] = &[
         text: "- Для изучения проекта не используй shell: read-only filesystem-инструменты безопаснее и достаточно информативны.",
     },
     SHELL_USAGE_SECTION,
+    PromptSectionRule {
+        id: "bash_direct_invocation_contract",
+        requires_all: &[TOOL_BASH],
+        requires_any: &[],
+        excludes_any: &[],
+        hive_world: None,
+        text: "- bash — только разрешённый прямой executable: program с необязательным args либо command. args/timeout_ms сами по себе не запускают команду. Интерпретаторы и inline-код запрещены; не повторяй отказанный вызов и не используй shell или скрипт-обёртку для обхода ограничения.",
+    },
+    PromptSectionRule {
+        id: "existing_workspace_script_contract",
+        requires_all: &["run_script"],
+        requires_any: &[],
+        excludes_any: &[],
+        hive_world: None,
+        text: "- run_script используй только для существующего разрешённого workspace-relative скрипта или теста: передай поддерживаемый interpreter и script. Соблюдай ScriptExecute и правила проекта; не создавай/запускай обёртку для обхода отказа и не передавай inline-код.",
+    },
     PromptSectionRule {
         id: "workspace_already_selected",
         requires_all: &[],
@@ -1896,10 +1926,48 @@ pub(crate) fn delivery_next_step_for_agent(
     } else if !progress.mutation_done && requirements.mutation {
         "НЕМЕДЛЕННО внеси требуемое изменение через edit или write (если для expected_hash или уточнения текста нужно сначала прочитать целевой файл через read — прочитай его и сразу внеси правку). Не пиши отчёт и не задавай вопросов."
     } else if !progress.verification_done && requirements.verification {
-        "НЕМЕДЛЕННО выполни проверку: для прямых команд (например git diff --check или cargo) используй bash с полным JSON-объектом, а для скриптов проверки (.ps1/.py/.js) — run_script. Не запускай интерпретаторы через bash и не пиши отчёт."
+        "НЕМЕДЛЕННО выполни разрешённую проектом проверку: используй специализированный инструмент или bash для прямого executable с program/args либо command. Для существующего разрешённого скрипта проверки используй доступный run_script с interpreter и workspace-relative script; не запускай интерпретаторы через bash, не обходи отказ через shell и не нарушай запрет локальных сборок/тестов. Если разрешённая проверка доступна, выполни её до отчёта."
     } else if !progress.commit_done && requirements.commit {
         "НЕМЕДЛЕННО вызови git_commit с task-only сообщением и явным списком paths текущей задачи. Не пиши отчёт."
     } else {
         "НЕМЕДЛЕННО вызови следующий нужный read-only инструмент с полным JSON и продолжи исследование. Не пиши отчёт."
+    }
+}
+
+#[cfg(test)]
+mod direct_process_prompt_contract_tests {
+    use super::*;
+
+    #[test]
+    fn directs_workspace_script_execution_only_when_tool_is_available() {
+        let direct = build_agent_system_prompt_profile(&[TOOL_BASH.to_owned()], false);
+        assert!(direct
+            .section_ids
+            .contains(&"bash_direct_invocation_contract"));
+        assert!(!direct
+            .section_ids
+            .contains(&"existing_workspace_script_contract"));
+        assert!(direct.text.contains("args/timeout_ms"));
+        let with_script =
+            build_agent_system_prompt_profile(&[TOOL_BASH.to_owned(), "run_script".into()], false);
+        assert!(with_script
+            .section_ids
+            .contains(&"existing_workspace_script_contract"));
+        assert!(with_script.text.contains("ScriptExecute"));
+        let readonly = build_agent_system_prompt_profile(&[TOOL_READ.to_owned()], false);
+        assert!(!readonly
+            .section_ids
+            .contains(&"bash_direct_invocation_contract"));
+        assert!(!readonly
+            .section_ids
+            .contains(&"existing_workspace_script_contract"));
+        assert!(
+            adaptive_catalog_query_for_intent("проверь existing.mjs", false, false)
+                .contains("run_script")
+        );
+        assert!(
+            !adaptive_catalog_query_for_intent("прочитай config.json", false, false)
+                .contains("run_script")
+        );
     }
 }

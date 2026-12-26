@@ -546,9 +546,9 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         "bash" => serde_json::json!({
             "type": "object",
             "properties": {
-                "program": string("Direct executable name only (no path or script interpreter); for Node/Python tests use run_script with a workspace-relative script"),
-                "command": string("Legacy single command string (e.g. 'cargo test' or 'cd dir && cargo test'); prefer program + args"),
-                "args": {"type": "array", "items": {"type": "string"}},
+                "program": string("Required unless command is supplied. Direct executable name only (no path or interpreter); for an existing authorized workspace script or test use run_script, not bash or inline code"),
+                "command": string("Required unless program is supplied. Legacy single direct command string; prefer program + args. No shell/interpreter or inline code"),
+                "args": {"type": "array", "items": {"type": "string"}, "description":"Optional arguments for program; args alone do not form an invocation"},
                 "cwd": string("Working directory"),
                 "timeout_ms": integer()
             },
@@ -569,8 +569,8 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         ),
         "run_script" => object(
             serde_json::json!({
-                "interpreter": {"type":"string","enum":crate::tools::script::interpreter_ids(),"description":"Interpreter to run the script with"},
-                "script": string("Workspace-relative path to the script file"),
+                "interpreter": {"type":"string","enum":crate::tools::script::interpreter_ids(),"description":"Allow-listed interpreter for an existing approved workspace script; all execution permissions still apply"},
+                "script": string("Existing workspace-relative script or test file; no inline code or wrapper to bypass rejected execution"),
                 "args": {"type":"array","items":{"type":"string"},"description":"Extra arguments passed to the script"},
                 "cwd": string("Optional workspace-relative working directory"),
                 "timeout_ms": integer()

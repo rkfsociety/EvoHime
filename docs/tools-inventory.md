@@ -20,6 +20,16 @@ raw CDP имён остаются retired. / No arbitrary selectors, credentials
 desktop input, or upload/download. The historical table below predates these
 additions.
 
+`bash` принимает `program` с необязательным `args` либо `command`, но не
+интерпретатор или путь к executable. Ошибки отсутствующей команды и запрещённого
+прямого запуска интерпретатора имеют раздельные коды `bash_invocation_required`
+и `bash_direct_program_required`; модель получает точную подсказку вместо повторной
+полной схемы. Только существующий разрешённый скрипт может исполняться через
+`run_script` с обычным `ScriptExecute` и правилами проекта. Ни один код ошибки
+не разрешает обход, inline-код, автоматическое исполнение или новый script-wrapper.
+EN: Missing invocation and forbidden direct executable now have separate recovery
+codes; existing authorized scripts use `run_script` under the original policy.
+
 ## 0.1 Что именно описано
 
 Инструмент (tool / function call) — функция, которую модель вызывает через Core. Каждый инструмент:
