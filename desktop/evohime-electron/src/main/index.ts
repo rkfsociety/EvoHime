@@ -12,6 +12,7 @@ import { JsonlLogger } from './diagnostics/logger'
 import { guardDiagnosticStdio } from './diagnostics/stdio-guard'
 import { diagnosticDeviceId } from './diagnostics/device-id'
 import { buildSupportBundleFiles, serializeSupportBundle } from './diagnostics/support-bundle'
+import { collectRunHistory, type DiagnosticHours } from './diagnostics/run-history'
 import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from './ipc/launch-context'
 import { confirmCoreRestart, missingSupervisorContext, SupervisorRecovery } from './ipc/supervisor-recovery'
 import { CorePipeClient } from './ipc/pipe-client'
@@ -352,12 +353,15 @@ if (process.argv.includes('--evohime-browser-backend')) {
       }
     })
 
-    const buildCurrentSupportBundle = async (snapshotEvent: import('@shared/api').CoreEvent): Promise<{ readonly archive: Buffer; readonly issueDraft: string }> => {
+    const buildCurrentSupportBundle = async (snapshotEvent: import('@shared/api').CoreEvent | null, hours?: DiagnosticHours): Promise<{ readonly archive: Buffer; readonly issueDraft: string }> => {
       const shellLogsFlushed = await logger.flush()
-      let snapshot: unknown
-      try { snapshot = JSON.parse(snapshotEvent.payload) as unknown } catch { throw new Error('Core diagnostic snapshot was malformed.') }
+      let snapshot: unknown = { snapshotAvailable: false }
+      if (snapshotEvent) {
+        try { snapshot = JSON.parse(snapshotEvent.payload) as unknown } catch { throw new Error('Core diagnostic snapshot was malformed.') }
+      }
       const files = buildSupportBundleFiles({
         snapshot,
+        ...(hours !== undefined ? { runHistory: await collectRunHistory(logDirectory(), hours) } : {}),
         runtime: {
           appVersion: app.getVersion(), platform: process.platform, architecture: process.arch,
           state: lastShellState, update: lastUpdateStatus, repair: lastRepairStatus,
@@ -429,13 +433,15 @@ if (process.argv.includes('--evohime-browser-backend')) {
           log('warn', 'shell.window_theme_save_failed', {})
         }
       },
-      exportDiagnostics: async () => {
+      exportDiagnostics: async (hours = 24) => {
         const window = BrowserWindow.getFocusedWindow()
         const save = window
           ? await dialog.showSaveDialog(window, { defaultPath: 'evohime-support-bundle.zip', filters: [{ name: 'ZIP archive', extensions: ['zip'] }] })
           : await dialog.showSaveDialog({ defaultPath: 'evohime-support-bundle.zip', filters: [{ name: 'ZIP archive', extensions: ['zip'] }] })
         if (save.canceled || !save.filePath) return { cancelled: true, path: '' }
-        writeFileSync(save.filePath, (await buildCurrentSupportBundle(await requestDiagnosticSnapshot())).archive, { mode: 0o600 })
+        // A restart/disconnection must not prevent access to retained run history.
+        const snapshot = await requestDiagnosticSnapshot().catch(() => null)
+        writeFileSync(save.filePath, (await buildCurrentSupportBundle(snapshot, hours)).archive, { mode: 0o600 })
         return { cancelled: false, path: save.filePath }
       },
       submitDiagnostics: async () => ({ url: await submitSupportBundle() }),

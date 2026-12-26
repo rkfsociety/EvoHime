@@ -11,14 +11,12 @@ afterEach(() => {
 })
 
 describe('клики по сцене', () => {
-  it('разворачивает карту в окне без API полноэкранного режима и закрывает по Escape', () => {
+  it('не показывает лишнее полноэкранное управление, сохраняет масштабирование и вписывание карты', () => {
     render(<StudioApp />)
-    const scene = screen.getByTestId('hive-city-scene')
-    Object.defineProperty(scene, 'requestFullscreen', { value: undefined })
-    fireEvent.click(screen.getByRole('button', { name: 'На весь экран' }))
-    expect(scene.getAttribute('data-overlay')).toBe('true')
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(scene.getAttribute('data-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: 'На весь экран' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Свернуть карту' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Вписать карту' })).toBeTruthy()
+    expect(screen.getByTestId('hive-camera-zoom')).toBeTruthy()
   })
 
   it('клик по центру открывает панель Королевы на стенде', () => {

@@ -2034,7 +2034,7 @@ export interface ComposerAttachmentUpload {
 export interface CommandPayloads {
   'shell.getState': Record<string, never>
   'shell.requestResync': Record<string, never>
-  'shell.exportDiagnostics': Record<string, never>
+  'shell.exportDiagnostics': { hours?: 1 | 24 | 168 | 336 }
   'shell.submitDiagnostics': Record<string, never>
   'trace.export': { content: string; kind?: 'repair' | 'jsonl' }
   'trace.submitIssue': import('./task-issue-report').TaskIssueInput

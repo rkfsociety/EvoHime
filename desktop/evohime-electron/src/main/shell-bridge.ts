@@ -215,7 +215,7 @@ export interface ShellBridgeOptions {
   readonly setTheme?: (theme: AppTheme, palette?: WindowPalette) => void
   /** Enables native task sounds without exposing an audio or shell primitive. */
   readonly setNotificationSounds?: (enabled: boolean) => void
-  readonly exportDiagnostics: () => Promise<{ cancelled: boolean; path: string }>
+  readonly exportDiagnostics: (hours?: 1 | 24 | 168 | 336) => Promise<{ cancelled: boolean; path: string }>
   readonly submitDiagnostics?: () => Promise<{ url: string }>
   readonly submitTraceIssue?: (input: import('@shared/task-issue-report').TaskIssueInput) => Promise<{ url: string }>
   readonly log: ShellLog
@@ -296,10 +296,15 @@ function dispatch(
     case 'shell.requestResync':
       return accepted(client.requestResync(true))
 
-    case 'shell.exportDiagnostics':
-      return exportDiagnostics()
+    case 'shell.exportDiagnostics': {
+      const hours = (payload as { hours?: unknown } | null)?.hours
+      if (hours !== undefined && hours !== 1 && hours !== 24 && hours !== 168 && hours !== 336) {
+        return failure('protocol-error', 'Недопустимый период диагностики.')
+      }
+      return exportDiagnostics(hours)
         .then((value) => ({ ok: true, value }))
         .catch(() => failure('protocol-error', 'Не удалось сохранить диагностический bundle.'))
+    }
 
     case 'shell.submitDiagnostics':
       return submitDiagnostics

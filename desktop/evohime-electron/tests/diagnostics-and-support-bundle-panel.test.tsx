@@ -44,8 +44,21 @@ describe('diagnostics and support bundle panel', () => {
     Object.defineProperty(window, 'evohime', { value: { v1: api }, configurable: true })
     render(<DiagnosticsAndSupportBundlePanel connection="connected" events={[]} />)
     invoke.mockClear()
+    await userEvent.click(screen.getByText('Дополнительные сведения и отправка'))
     await userEvent.click(screen.getByRole('button', { name: 'Обновить preview' }))
     expect(invoke).toHaveBeenCalledWith('core.createDiagnosticsSnapshot', { maxEventCount: 200, maxLogBytes: 65536 })
+  })
+
+  it('saves retained history without a selected chat or Core connection', async () => {
+    const invoke = vi.fn().mockResolvedValue({ ok: true, value: { cancelled: false, path: 'report.zip' } })
+    const api = { apiVersion: 1, invoke, subscribe: () => () => {}, writeClipboardText: vi.fn(), openExternal: vi.fn(), pathForFile: () => '' } as unknown as EvoHimeApiV1
+    Object.defineProperty(window, 'evohime', { value: { v1: api }, configurable: true })
+    render(<DiagnosticsAndSupportBundlePanel connection="degraded" events={[]} />)
+    await userEvent.selectOptions(screen.getByLabelText('Период отчёта'), '168')
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить диагностический отчёт' }))
+    expect(invoke).toHaveBeenCalledWith('shell.exportDiagnostics', { hours: 168 })
+    expect(invoke).not.toHaveBeenCalledWith('shell.submitDiagnostics', {})
+    expect((await screen.findByRole('alert')).textContent).toContain('report.zip')
   })
 
   it('sends the redacted bundle only after explicit confirmation', async () => {
@@ -56,6 +69,7 @@ describe('diagnostics and support bundle panel', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
 
     render(<DiagnosticsAndSupportBundlePanel connection="connected" events={[{ eventType: 'diagnostics.snapshot', payload: '{}' } as CoreEvent]} />)
+    await userEvent.click(screen.getByText('Дополнительные сведения и отправка'))
     await userEvent.click(screen.getByRole('button', { name: 'Отправить в GitHub issue' }))
 
     expect(invoke).toHaveBeenCalledWith('shell.submitDiagnostics', {})

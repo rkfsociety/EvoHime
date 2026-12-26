@@ -51,6 +51,12 @@ fn tool_event(root:&Path,call:&NativeToolCall,number:u64,specialist:bool){
     }
 }
 fn allowed(name: &str) -> bool { ALLOWED.iter().any(|(id, _)| *id == name) }
+/// Returns the exact dispatch allowlist name only, discarding detail targets.
+pub(super) fn diagnostic_tool_name(detail:&str)->Option<&str>{
+    let name=detail.split('|').next()?;
+    if allowed(name)||super::mobile_github::is_tool(name)||super::mobile_network::is_network_tool(name)||super::mobile_evals::is_tool(name)
+        ||matches!(name,"hive_delegate"|"memory_recall"|"tool_search"|"tool_describe"){Some(name)}else{None}
+}
 fn specs() -> Vec<ToolSpec> {
     ALLOWED.iter().map(|(id, description)|
         ToolSpec::function(*id, *description, evohime_tool_runtime::builtin_input_schema(id))

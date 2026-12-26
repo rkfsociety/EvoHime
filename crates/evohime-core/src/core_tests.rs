@@ -96,6 +96,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paused_hive_queen_stops_before_another_model_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(directory.path().join("events.db")).unwrap();
+        let mut settings = crate::hive_settings::HiveSettings::default();
+        let path = directory.path().canonicalize().unwrap();
+        let project_id = settings
+            .register_project(&path.to_string_lossy(), Some("paused"), Default::default())
+            .unwrap()
+            .project_id
+            .clone();
+        journal.save_hive_settings(&settings).await.unwrap();
+        journal
+            .set_hive_project_paused(&project_id, true)
+            .await
+            .unwrap();
+        let agent = ToolAgent::new(
+            Arc::new(ModelGateway::from_provider(Arc::new(MockProvider::new(
+                "mock",
+                vec!["unexpected model answer".into()],
+            )))),
+            Arc::new(ToolRegistry::bootstrap()),
+        )
+        .with_journal(journal);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(128);
+        let result = agent
+            .execute_in_conversation(
+                "pause-test".into(),
+                "test".into(),
+                path.clone(),
+                crate::ConversationExecutionContext {
+                    preferred_route_hint: Some("hive".into()),
+                    hive_project_root: Some(path),
+                    hive_project_id: Some(project_id),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+                EventSink::new(tx),
+            )
+            .await;
+        assert!(matches!(result, Err(AgentRunError::Cancelled)));
+        while let Ok(event) = rx.try_recv() {
+            assert!(!matches!(
+                event,
+                CoreEvent::ModelTrace { .. } | CoreEvent::ToolStarted { .. }
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn codex_jsonl_agent_message_becomes_chat_event() {
         let line = r#"{"type":"item.completed","item":{"type":"agent_message","text":"Готово"}}"#;
         let (events, mut received) = tokio::sync::mpsc::channel(2);

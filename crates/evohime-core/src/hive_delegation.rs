@@ -682,6 +682,24 @@ fn scoped_path_metadata(
     Ok(last)
 }
 
+/// Live project participation check shared by the assignment and iteration gates.
+pub(super) fn project_run_paused(
+    settings: &crate::hive_settings::HiveSettings,
+    project_id: Option<&str>,
+    project_root: Option<&std::path::Path>,
+    workspace_root: &std::path::Path,
+) -> bool {
+    project_id.is_some_and(|id| settings.is_project_paused(id))
+        || project_root
+            .into_iter()
+            .chain(std::iter::once(workspace_root))
+            .any(|path| {
+                settings
+                    .project_by_path(&path.to_string_lossy())
+                    .is_some_and(|project| settings.is_project_paused(&project.project_id))
+            })
+}
+
 /// A file or directory boundary fixed for the lifetime of a delegated run.
 pub(super) struct HiveChildScope {
     root: std::path::PathBuf,
@@ -1288,16 +1306,7 @@ impl ToolAgent {
                 .hive_settings()
                 .await
                 .map_err(ToolError::Execution)?;
-            if project_id.is_some_and(|id| settings.is_project_paused(id))
-                || project_root.is_some_and(|root| {
-                    settings
-                        .project_by_path(&root.to_string_lossy())
-                        .is_some_and(|project| settings.is_project_paused(&project.project_id))
-                })
-                || settings
-                    .project_by_path(&context.workspace_root.to_string_lossy())
-                    .is_some_and(|project| settings.is_project_paused(&project.project_id))
-            {
+            if project_run_paused(&settings, project_id, project_root, &context.workspace_root) {
                 return Err(ToolError::Execution("hive_project_paused".into()));
             }
         }

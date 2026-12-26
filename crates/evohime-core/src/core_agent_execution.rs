@@ -2951,6 +2951,29 @@ impl ToolAgent {
                 "hive_codex_project_required".into(),
             ));
         }
+        if hive_world
+            && execution_context.agent_depth == 0
+            && execution_context.child_role.is_none()
+            && loaded_hive_settings.as_ref().is_some_and(|settings| {
+                super::hive_delegation::project_run_paused(
+                    settings,
+                    resolved_project_id.as_deref(),
+                    execution_context.hive_project_root.as_deref(),
+                    &workspace_root,
+                )
+            })
+        {
+            if let Some(journal) = &self.journal {
+                let _ = journal
+                    .record_audit(
+                        &task_id,
+                        "hive.project.paused_task",
+                        br#"{"reason_code":"hive_project_paused","stage":"before_model"}"#,
+                    )
+                    .await;
+            }
+            return Err(AgentRunError::Cancelled);
+        }
         let hive_project_permissions = if project_permission_session {
             loaded_hive_settings
                 .as_ref()
@@ -5146,6 +5169,46 @@ impl ToolAgent {
         let mut desktop_followup = false;
         let mut desktop_text_visual_receipt = crate::window_snapshot::TextVisualReceipt::default();
         loop {
+            // Pause is an operator scheduling decision, not an instrument
+            // error. Finish the already-dispatched step, then stop the Queen
+            // before another model call or delegation can be attempted.
+            if is_hive_queen {
+                if let Some(journal) = &self.journal {
+                    let settings = journal.hive_settings().await.map_err(|_| {
+                        AgentRunError::Internal("hive_project_state_unavailable".into())
+                    })?;
+                    let paused = super::hive_delegation::project_run_paused(
+                        &settings,
+                        resolved_project_id.as_deref(),
+                        hive_project_root.as_deref(),
+                        &context.workspace_root,
+                    );
+                    if paused {
+                        if let Some(session) = codex_session
+                            .as_mut()
+                            .filter(|session| !session.needs_new_turn())
+                        {
+                            session
+                                .interrupt()
+                                .await
+                                .map_err(|error| AgentRunError::Internal(error.to_string()))?;
+                        }
+                        let receipt = serde_json::json!({"reason_code":"hive_project_paused", "commit_created":commit_done, "verification_done":verification_done, "pushed_revision":pushed_revision});
+                        let _ = journal
+                            .record_audit(
+                                &task_id,
+                                "hive.project.paused_task",
+                                receipt.to_string().as_bytes(),
+                            )
+                            .await;
+                        write_model_trace(
+                            "hive.project.paused_task",
+                            serde_json::json!({"task_id":task_id,"reason_code":"hive_project_paused"}),
+                        );
+                        return Err(AgentRunError::Cancelled);
+                    }
+                }
+            }
             // Non-file tools cool down for a bounded number of model turns.
             // File mutations remain unavailable until a successful read.
             advance_tool_recovery_cooldowns(&mut escalation_remaining, &failed_file_paths);
@@ -6553,6 +6616,7 @@ impl ToolAgent {
                             let mut review_assignment = assignment.clone();
                             review_assignment.assignment_id = format!("{}:delivery-review-{}", task_id, delivery_review_attempts);
                             review_assignment.role = "delivery-review".into();
+                            review_assignment.scope_hash = crate::sha256_hex(format!("{}:delivery-review:tools=[]", assignment.scope_hash).as_bytes());
                             let mut reviewer = crate::hive_codex_session::HiveCodexSession::create(journal.clone(), review_assignment, &[])
                                 .await.map_err(|error| error.to_string())?;
                             reviewer.begin_structured(&review_messages, codex_selection.as_ref().and_then(|pin|pin.effort.as_deref()), Some(&contract.schema))
@@ -8345,6 +8409,10 @@ impl ToolAgent {
                                     review_assignment.assignment_id =
                                         format!("{}:goal-review-{}", task_id, uuid::Uuid::new_v4());
                                     review_assignment.role = "goal-review".into();
+                                    review_assignment.scope_hash = crate::sha256_hex(
+                                        format!("{}:goal-review:tools=[]", assignment.scope_hash)
+                                            .as_bytes(),
+                                    );
                                     let mut reviewer =
                                         crate::hive_codex_session::HiveCodexSession::create(
                                             journal.clone(),

@@ -3,6 +3,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { deflateRawSync } from 'node:zlib'
 
 import { REDACTED, type RedactedValue } from './redact'
+import type { collectRunHistory } from './run-history'
 
 export interface SupportBundleFiles {
   readonly manifest: Record<string, unknown>
@@ -13,6 +14,7 @@ export interface SupportBundleFiles {
   readonly logs: string
   readonly issueDraft: string
   readonly redactionReport: Record<string, unknown>
+  readonly runHistory?: Awaited<ReturnType<typeof collectRunHistory>>
 }
 
 const FORBIDDEN = /(?:bearer\s+|sk-|ghp_|gho_|github_pat_|xoxb-)[A-Za-z0-9._+\-/=]+|(?:[A-Za-z]:\\|\\\\\.\\pipe\\)[^\s"'<>|]+/i
@@ -219,6 +221,7 @@ export function buildSupportBundleFiles(input: {
   readonly runtime: unknown
   readonly events: readonly { readonly sequenceId: number; readonly eventType: string; readonly payload: string }[]
   readonly logs: readonly string[]
+  readonly runHistory?: Awaited<ReturnType<typeof collectRunHistory>>
 }): SupportBundleFiles {
   const anonymize = bundleIdentifiers()
   const health = anonymize(projectDiagnostic(input.snapshot))
@@ -259,7 +262,7 @@ export function buildSupportBundleFiles(input: {
     observed_markers: observedMarkers,
     raw_values_included: false
   }
-  const filesWithoutManifest = { 'health.json': health, 'runtime.json': runtime, 'errors.jsonl': errors, 'events.jsonl': events, 'logs.txt': logs, 'issue-draft.md': issueDraft, 'redaction-report.json': redactionReport }
+  const filesWithoutManifest = { 'health.json': health, 'runtime.json': runtime, 'errors.jsonl': errors, 'events.jsonl': events, 'logs.txt': logs, 'issue-draft.md': issueDraft, 'redaction-report.json': redactionReport, ...(input.runHistory ? { 'run-history.json': input.runHistory } : {}) }
   const manifest = {
     schema: 'evohime-support-bundle-v2',
     included_sections: Object.keys(filesWithoutManifest),
@@ -267,7 +270,7 @@ export function buildSupportBundleFiles(input: {
     truncation: redactionReport.truncated_sections,
     file_hashes: Object.fromEntries(Object.entries(filesWithoutManifest).map(([name, value]) => [name, sha256(entryBytes(value))]))
   }
-  return { manifest, health, runtime, errors, events, logs, issueDraft, redactionReport }
+  return { manifest, health, runtime, errors, events, logs, issueDraft, redactionReport, ...(input.runHistory ? { runHistory: input.runHistory } : {}) }
 }
 
 function redactEventPayload(eventType: string, payload: string): RedactedValue {
@@ -351,7 +354,8 @@ export function serializeSupportBundle(files: SupportBundleFiles): Buffer {
     'events.jsonl': files.events,
     'logs.txt': files.logs,
     'issue-draft.md': files.issueDraft,
-    'redaction-report.json': files.redactionReport
+    'redaction-report.json': files.redactionReport,
+    ...(files.runHistory ? { 'run-history.json': files.runHistory } : {})
   }
   const contents = Object.entries(entries).map(([name, value]) => [name, entryBytes(value)] as const)
   const allText = contents.map(([, content]) => content.toString('utf8')).join('\n')

@@ -23,6 +23,8 @@ final class NativeBridge {
     static native String voiceRequest(String capability,String text);
     static native String history(String root,String chatId,String pendingTurnIds);
     static native String exportChat(String root,String chatId);
+    static native String developerReport(String root,long sinceUtcMs);
+    static native String clearDeveloperReports(String root);
     static native String deleteChat(String root,String chatId);
     private NativeBridge() {}
 }

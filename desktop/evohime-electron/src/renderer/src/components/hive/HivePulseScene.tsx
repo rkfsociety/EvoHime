@@ -1243,7 +1243,6 @@ export function HivePulseScene({
   }, [])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const containerRef = useRef<HTMLDivElement | null>(null)
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.5 })
   const cameraUserAdjustedRef = useRef(false)
   const cameraTarget = useRef<PulseCamera | null>(null)
@@ -1269,33 +1268,6 @@ export function HivePulseScene({
   onDispatchArrivedRef.current = onDispatchArrived
   oneShotRef.current = oneShotDispatches
 
-  const [expanded, setExpanded] = useState(false)
-  const [overlay, setOverlay] = useState(false)
-  useEffect(() => {
-    const sync = (): void => setExpanded(document.fullscreenElement === containerRef.current)
-    const escape = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOverlay(false)
-    }
-    document.addEventListener('fullscreenchange', sync)
-    document.addEventListener('keydown', escape)
-    return () => {
-      document.removeEventListener('fullscreenchange', sync)
-      document.removeEventListener('keydown', escape)
-    }
-  }, [])
-  const toggleView = async (): Promise<void> => {
-    if (overlay) return setOverlay(false)
-    if (expanded) return document.exitFullscreen()
-    const container = containerRef.current
-    if (!container) return
-    if (!container.requestFullscreen) return setOverlay(true)
-    try {
-      await container.requestFullscreen()
-    } catch {
-      // Electron может запретить HTML fullscreen. Разворачиваем в пределах окна.
-      setOverlay(true)
-    }
-  }
   const [zoomUi, setZoomUi] = useState(0.5)
   const [mapSelection, setMapSelection] = useState<SelectedTarget | null>(null)
   const [mmbPanning, setMmbPanning] = useState(false)
@@ -2449,7 +2421,7 @@ export function HivePulseScene({
   // A static canvas is repainted when its inputs change, not on a timer.
   useEffect(() => {
     invalidateFrameRef.current()
-  }, [world, layout, visuals, selected, timeScale, oneShotDispatches, expanded, overlay])
+  }, [world, layout, visuals, selected, timeScale, oneShotDispatches])
 
   // Пауза: прятать пульсы — journeys очищаются в stepPulseJourneys при paused.
 
@@ -2534,8 +2506,6 @@ export function HivePulseScene({
       className={`hive-city-scene${mmbPanning ? ' hive-city-scene--panning' : ''}`}
       data-testid="hive-city-scene"
       data-mode="2d-canvas"
-      data-expanded={overlay || expanded}
-      data-overlay={overlay}
       data-focused-agent={selectedNodeId}
       data-status={normalizedStatus}
       data-visible-active-agents={layout.primary.agents.filter((agent) => agent.busy).length}
@@ -2544,7 +2514,6 @@ export function HivePulseScene({
       data-project-building-count={layout.primary.city.modules.length}
       data-city-id={hasAvailableWorld ? world.primaryCityId : undefined}
       data-paused={world.paused}
-      ref={containerRef}
     >
       <canvas
         ref={canvasRef}
@@ -2612,9 +2581,6 @@ export function HivePulseScene({
         ) : null}
         <button type="button" onClick={() => fitCamera(true)} aria-label={translate('Вписать карту')}>
           {translate('Вписать')}
-        </button>
-        <button type="button" aria-pressed={expanded || overlay} onClick={() => void toggleView()}>
-          {translate(expanded || overlay ? 'Свернуть карту' : 'На весь экран')}
         </button>
         <span data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
       </div>

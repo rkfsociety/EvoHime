@@ -2,6 +2,49 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-live-1200-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000945",
+      "model": "qwen/qwen4-35b",
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 12,
+        "toolCalls": 14
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Срез 11:52–12:00: 12 новых запросов, 14/14 результатов инструментов успешны, без ошибок провайдера и повторов paused. Один агент исчерпал бюджет итераций, итоговая задача без коммита.",
+        "en": "11:52–12:00 interval: 12 new requests, 14/14 tool results succeeded, no provider errors or repeated paused refusals. One agent exhausted iteration budget, task without commit."
+      }
+    },
+    {
+      "id": "windows-hive-live-1150-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000945",
+      "model": null,
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 94,
+        "toolCalls": 137,
+        "errors": 3
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Срез 11:00–11:50: 91 успешный ответ, 130 успешных инструментов, два HTTP 402 и тайм-аут, без HTTP 429. Подтверждён commit/push; отдельные задания ещё активны. Позже три повторных отказа hive_project_paused без нового назначения; задача partial.",
+        "en": "11:00–11:50 interval: 91 successful model responses, 130 successful tool results, two HTTP 402 and a timeout, no HTTP 429. Commit/push observed; other tasks remained active. Three later hive_project_paused refusals without new assignment, partial task."
+      }
+    },
+    {
       "id": "windows-hive-project-stroke-ci-repair-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",

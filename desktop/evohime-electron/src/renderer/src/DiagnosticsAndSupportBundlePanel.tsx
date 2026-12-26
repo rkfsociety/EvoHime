@@ -17,6 +17,8 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
   const api = useShellApi()
   const [notice, setNotice] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [hours, setHours] = useState<1 | 24 | 168 | 336>(24)
   const [checking, setChecking] = useState(false)
   const [conversationId, setConversationId] = useState('')
   const [runId, setRunId] = useState('')
@@ -63,9 +65,14 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
   }
 
   async function save(): Promise<void> {
-    if (!api) return
-    const result = await api.invoke('shell.exportDiagnostics', {})
-    setNotice(result.ok ? (result.value.cancelled ? 'Сохранение отменено.' : `Bundle сохранён: ${result.value.path}`) : result.message)
+    if (!api || saving) return
+    setSaving(true)
+    try {
+      const result = await api.invoke('shell.exportDiagnostics', { hours })
+      setNotice(result.ok ? (result.value.cancelled ? translate('Сохранение отменено.') : `${translate('Диагностика сохранена')}: ${result.value.path}`) : result.message)
+    } catch {
+      setNotice(translate('Не удалось сохранить диагностический отчёт.'))
+    } finally { setSaving(false) }
   }
 
   async function copyDraft(): Promise<void> {
@@ -95,6 +102,23 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
     <section className="settings-info diagnostics-settings" aria-label={translate("Диагностика и support bundle")}>
       <h3>{translate("Диагностика и support bundle")}</h3>
       <p>{translate("Проверяйте состояние приложения и сохраняйте обезличенный отчёт. Он отправляется в GitHub только по вашему решению.")}</p>
+      <p>{translate('История запусков берётся из локальных журналов за последние 14 дней, включая удалённые чаты, если записи ещё сохранены. Отсутствующие данные не восстанавливаются.')}</p>
+      <label className="settings-field">
+        <span>{translate('Период отчёта')}</span>
+        <select value={hours} onChange={(event) => {
+          const value = Number(event.target.value)
+          if (value === 1 || value === 24 || value === 168 || value === 336) setHours(value)
+        }}>
+          <option value={1}>{translate('Последний час')}</option>
+          <option value={24}>{translate('Последние сутки')}</option>
+          <option value={168}>{translate('Последние 7 дней')}</option>
+          <option value={336}>{translate('Последние 14 дней')}</option>
+        </select>
+      </label>
+      <div className="safety__actions diagnostics-settings__actions">
+        <button type="button" disabled={!api || saving} onClick={() => void save()}>{translate(saving ? 'Сохраняю…' : 'Сохранить диагностический отчёт')}</button>
+      </div>
+      <p>{translate('ZIP остаётся на вашем устройстве. Имена моделей и инструментов заменяются псевдонимами; содержимое сообщений и файлов не включается в историю запусков.')}</p>
       <h4>{translate('Совместимость модулей')}</h4>
       <p>{translate('Проверяет установленные версии и наличие совместимых обновлений.')}</p>
       <button type="button" disabled={!api || checking} onClick={() => void checkModules()}>
@@ -108,6 +132,9 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
           })}
         </dl>
       ) : <p>{translate('Установленные версии модулей ещё не получены.')}</p>}
+      <details className="settings-advanced">
+        <summary>{translate('Дополнительные сведения и отправка')}</summary>
+        <p>{translate('Публичная отправка требует отдельного подтверждения и не включает историю запусков из локального ZIP.')}</p>
       <div className="diagnostics-settings__filters">
         <label>
           <span>{translate("Идентификатор conversation")}</span>
@@ -120,10 +147,10 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
       </div>
       <div className="safety__actions diagnostics-settings__actions">
         <button type="button" disabled={!api || !connected} onClick={() => void refresh()}>{translate("Обновить preview")}</button>
-        <button type="button" disabled={!api || !connected || !snapshot} onClick={() => void save()}>{translate("Сохранить support bundle")}</button>
         <button type="button" disabled={!api || !connected || !snapshot || sending} onClick={() => void submit()}>{translate(sending ? translate("Отправка…") : translate("Отправить в GitHub issue"))}</button>
         <button type="button" disabled={!api || !snapshot} onClick={() => void copyDraft()}>{translate("Скопировать issue draft")}</button>
       </div>
+      </details>
       {snapshot ? <details className="settings-advanced">
         <summary>{translate("Сведения о диагностике")}</summary>
         <p role="status">schema v{translate(String(snapshot['schema_version'] ?? '?'))} · scope {translate(String(snapshot['scope'] ?? 'unknown'))} · duration {translate(health[0] ? String(health[0]['duration_ms'] ?? 0) : '0')} ms · run {translate(String((snapshot['selected_run'] as Record<string, unknown> | undefined)?.['run_status'] ?? translate("не выбран")))}</p>

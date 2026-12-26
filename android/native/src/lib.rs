@@ -13,6 +13,7 @@ mod mobile_github;
 mod mobile_identity;
 mod mobile_history;
 mod mobile_usage;
+mod mobile_developer_report;
 use evohime_core::{CoreVersion, EventJournal};
 use std::sync::Mutex;
 use evohime_hive::{honeycomb_db::{HiveDatabase, HIVE_DB_SCHEMA_VERSION}, honeycomb_engine::HoneycombEngine};
@@ -842,6 +843,12 @@ fn chat_impl(
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         runtime.block_on(async {
             let route=android_provider_route(&provider_id,key,model.clone()).await?;
+            // Private technical history is independent of the conversation and optional
+            // under the existing detailed diagnostics preference.
+            let mut developer_report=if detailed!=jni::sys::JNI_FALSE{
+                let profile=route.provider_profile_id.map(|p|p.as_str()).unwrap_or(provider_id.as_str());
+                mobile_developer_report::Recorder::begin(Path::new(&root),profile,route.provider.as_str(),&route.literouter.model,&effort)
+            }else{None};
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
             let team_route = route.clone();
             let mut provider=evohime_core::portable_model_session::PortableModelSession::new_scoped(
@@ -849,12 +856,16 @@ fn chat_impl(
                 evohime_local_storage::domains::receipts::DispatchTrafficScope::Chat,
             ).map_err(|_|"Provider configuration error")?;
             if image_input {
-                provider.confirm_image_input().await.map_err(|_|"Поддержка фото выбранной моделью не подтверждена")?;
+                if provider.confirm_image_input().await.is_err(){
+                    if let Some(report)=developer_report.as_mut(){report.finish("failed","image_preflight_rejected");}
+                    return Err("Поддержка фото выбранной моделью не подтверждена".into());
+                }
             }
             let task=evohime_core::portable_task::PortableTask{chat:&chat_id,workspace:"android-local",turn:&turn};
             let registry=linked_registry()?;
             if let Some(receipt)=mobile_history::published_receipt(Path::new(&root),&chat_id,&turn)?{
                 if image_input { return Err("Этот идентификатор уже принадлежит публикации".into()); }
+                if let Some(report)=developer_report.as_mut(){report.finish("reused_saved_answer","saved_answer_reused");}
                 // Never re-run a mutation after an authoritative publication receipt.
                 // A pending verifier is resumed via the existing GitHub status action.
                 let hash=receipt["sha"].as_str().ok_or("github_invalid_ref")?;
@@ -867,6 +878,7 @@ fn chat_impl(
             let (registration,cancel)=mobile_trace::register(&chat_id,&turn)?;
             chat_progress(&mut env, &progress, "accepted", "");
             if let evohime_core::portable_task::Admission::Completed(text)=admission{
+                if let Some(report)=developer_report.as_mut(){report.finish("reused_saved_answer","saved_answer_reused");}
                 let stored=mobile_history::turn_usage(Path::new(&root),&chat_id,&turn)?;
                 chat_progress(&mut env,&progress,"usage_total",&stored.to_string());
                 return Ok(format!("OK\n{text}"));
@@ -916,6 +928,7 @@ fn chat_impl(
             let mut model_start=None::<std::time::Instant>;
             let mut tool_starts=std::collections::VecDeque::<(u64,std::time::Instant)>::new();
             let mut report = |kind: &str, detail: &str| {
+                if let Some(report)=developer_report.as_mut(){report.progress(kind,detail);}
                 if kind=="tool_start"{calls+=1;tool_starts.push_back((calls,std::time::Instant::now()));}
                 if kind=="partial"||kind=="budget"{partial=true;}
                 if kind=="usage_start"||kind=="usage"{
@@ -978,10 +991,12 @@ fn chat_impl(
             drop(registration);
             drop(report);
             let Some(completed)=completed else{
+                if let Some(report)=developer_report.as_mut(){report.finish("cancelled","user_cancelled");}
                 task.cancel(&journal,&registry).await?;
                 let saved=mobile_history::activity(root_path,&chat_id,&turn,"cancelled",previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps).is_ok();
                 return Ok(if saved&&activity_saved&&usage_saved{"CANCELLED"}else{"CANCELLED_PARTIAL"}.into());
             };
+            let provider_timeout=completed.is_err();
             let completed=completed.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 let _=mobile_history::turn_diagnostic(root_path,&chat_id,&turn,"chat_timeout",0);
@@ -995,6 +1010,7 @@ fn chat_impl(
             let (response,proposal)=match completed {
                 Ok(value)=>value,
                 Err(error)=>{
+                    if let Some(report)=developer_report.as_mut(){report.finish("failed",mobile_developer_report::execution_reason(&error,provider_timeout));}
                     task.block(&journal,&registry).await?;
                     mobile_history::activity(root_path,&chat_id,&turn,"failed",previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
                     return Err(error.into());
@@ -1003,6 +1019,7 @@ fn chat_impl(
             chat_progress(&mut env,&progress,"saving","");
             let text = response.content;
             if text.trim().is_empty() {
+                if let Some(report)=developer_report.as_mut(){report.finish("failed","empty_response");}
                 let _=mobile_history::turn_diagnostic(root_path,&chat_id,&turn,"provider_empty_response",0);
                 task.block(&journal,&registry).await?;
                 mobile_history::activity(root_path,&chat_id,&turn,"failed",previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
@@ -1018,6 +1035,9 @@ fn chat_impl(
                 let _=modules::capture_preference(&journal,&prompt).await;
             }
             mobile_history::activity(root_path,&chat_id,&turn,if partial{"partial"}else if proposal.is_some(){"prepared"}else{"completed"},previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
+            if let Some(report)=developer_report.as_mut(){
+                if partial{report.finish("partial","partial_result");}else if proposal.is_some(){report.finish("awaiting_publication","publication_pending");}else{report.finish("completed","answer_saved");}
+            }
             if proposal.is_some(){chat_progress(&mut env,&progress,"prepared","");}
             if personal_draft && !partial && proposal.is_none(){
                 // Only after the exact task completed and its answer was saved.
@@ -1258,6 +1278,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_modelCatalog(
         rt.block_on(async{
             let route=android_provider_route(&id,key,String::new()).await?;
             let entries=evohime_model_gateway::fetch_model_catalog_with_tier(&route).await.map_err(|e|format!("Ошибка каталога: {}",e.failure_code()))?;
+            mobile_developer_report::observe_catalog(&id,&entries);
             serde_json::to_string(&entries).map_err(|_|"Catalog encoding failed".into())
         })
     }));
@@ -1266,6 +1287,33 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_modelCatalog(
         Ok(Err(error))=>format!("ERR\n{error}"),
         Err(_)=>"ERR\nCatalog unavailable".to_owned(),
     };
+    env.new_string(value).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+// Separate voluntary technical report: no chat data, raw content or export upload.
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_developerReport(
+    mut env:JNIEnv,_class:JClass,root:JString,since:jni::sys::jlong,
+)->jstring{
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
+        let root:String=env.get_string(&root).map_err(|_|"Report unavailable")?.into();
+        let since=u64::try_from(since).map_err(|_|"Invalid report period")?;
+        let report=mobile_developer_report::export(Path::new(&root),since)?;
+        serde_json::to_string(&report).map_err(|_|"Report encoding failed".into())
+    }));
+    let value=match result{Ok(Ok(text))=>format!("OK\n{text}"),_=>"ERR\nReport unavailable".to_owned()};
+    env.new_string(value).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_clearDeveloperReports(
+    mut env:JNIEnv,_class:JClass,root:JString,
+)->jstring{
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+        let root:String=env.get_string(&root).map_err(|_|"Report unavailable")?.into();
+        mobile_developer_report::clear(Path::new(&root))
+    }));
+    let value=match result{Ok(Ok(()))=>"OK",_=>"ERR\nReport clear failed"};
     env.new_string(value).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 

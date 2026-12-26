@@ -127,15 +127,16 @@ describe('settings modal', () => {
     }
   })
 
-  it('keeps diagnostic identifiers in a separate full-width form row from its actions', () => {
+  it('keeps diagnostic identifiers in a separate full-width form row from its actions', async () => {
     render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
       initialTab="diagnostics" appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    await userEvent.click(screen.getByText('Дополнительные сведения и отправка'))
     const conversation = screen.getByRole('textbox', { name: 'Идентификатор conversation' })
     const run = screen.getByRole('textbox', { name: 'Идентификатор failed run' })
     expect(conversation.closest('.diagnostics-settings__filters')).toBe(run.closest('.diagnostics-settings__filters'))
     expect(conversation.closest('.diagnostics-settings__actions')).toBeNull()
     expect(screen.getByRole('button', { name: 'Обновить preview' }).closest('.diagnostics-settings__actions')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Сохранить support bundle' }).closest('.diagnostics-settings__actions')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Сохранить диагностический отчёт' }).closest('.diagnostics-settings__actions')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Отправить в GitHub issue' }).closest('.diagnostics-settings__actions')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Скопировать issue draft' }).closest('.diagnostics-settings__actions')).toBeTruthy()
   })

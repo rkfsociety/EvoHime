@@ -204,7 +204,16 @@ pub(super) async fn handle(
             {
                 state_guard.tasks.remove(&task_id);
                 drop(state_guard);
-                emit_task_failed(&events, task_id, "hive_project_paused".into(), queen_task).await;
+                if let Some(journal) = journal.as_ref() {
+                    let _ = journal
+                        .record_audit(
+                            &task_id,
+                            "hive.project.paused_task",
+                            br#"{"reason_code":"hive_project_paused","stage":"queued"}"#,
+                        )
+                        .await;
+                }
+                let _ = events.send(CoreEvent::TaskStopped { task_id }).await;
                 return;
             }
             let resolved_project_id = hive_project_id

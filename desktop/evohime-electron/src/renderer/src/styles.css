@@ -11412,19 +11412,6 @@ body {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='41.57' viewBox='0 0 72 41.57'%3E%3Cpath fill='none' stroke='%23b5a2ff' stroke-opacity='.055' d='M0 0H24L36 20.785H60L72 0M24 41.57L36 20.785M60 20.785L72 41.57'/%3E%3C/svg%3E");
 }
 
-.hive-city-scene[data-expanded='true'] {
-  width: 100vw;
-  height: 100vh;
-  background: var(--hive-map-background);
-  border-radius: 0;
-}
-
-.hive-city-scene[data-overlay='true'] {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-}
-
 .hive-city-scene__camera-hud {
   position: absolute;
   right: var(--hive-scene-safe-right, 16px);

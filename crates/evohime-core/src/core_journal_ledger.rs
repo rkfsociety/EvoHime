@@ -4,6 +4,53 @@ fn serialize_payload<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, StorageE
     serde_json::to_vec(value).map_err(|error| StorageError::InvalidInput(error.to_string()))
 }
 
+fn diagnostic_lifecycle(event: &CoreEvent) -> Option<(&str, &'static str)> {
+    match event {
+        CoreEvent::TaskStarted { task_id, .. } => Some((task_id, "started")),
+        CoreEvent::TaskCompleted {
+            task_id,
+            terminal_status,
+            ..
+        } => {
+            let state = match terminal_status {
+                None => "completed",
+                Some("budget_exhausted") => "budget_exhausted",
+                Some("partial") => "partial",
+                Some(_) => "unknown",
+            };
+            Some((task_id, state))
+        }
+        CoreEvent::TaskFailed { task_id, .. } => Some((task_id, "failed")),
+        CoreEvent::TaskStopped { task_id } => Some((task_id, "stopped")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_does_not_copy_message_or_treat_partial_as_success() {
+        let partial = CoreEvent::TaskCompleted {
+            task_id: "task-a".into(),
+            final_message: "private-message".into(),
+            terminal_status: Some("partial"),
+        };
+        assert_eq!(diagnostic_lifecycle(&partial), Some(("task-a", "partial")));
+        let failed = CoreEvent::TaskFailed {
+            task_id: "task-b".into(),
+            error: "private-error".into(),
+        };
+        assert_eq!(diagnostic_lifecycle(&failed), Some(("task-b", "failed")));
+        let delta = CoreEvent::AssistantDelta {
+            task_id: "task-a".into(),
+            content: "private-message".into(),
+        };
+        assert_eq!(diagnostic_lifecycle(&delta), None);
+    }
+}
+
 impl EventJournal {
     /// Replays a bounded page of selected durable events newer than `start_ms`.
     pub async fn replay_events_since_ms(
@@ -388,6 +435,16 @@ impl EventJournal {
         .await
         .map_err(|error| StorageError::InvalidInput(format!("journal worker failed: {error}")))?;
         tracing::debug!(event_type, "core event SQL write completed");
+        // Metadata-only lifecycle survives chat removal in the dated Core trace.
+        // Never copy the final message, prompt or provider error.
+        if result.is_ok() {
+            if let Some((task_id, state)) = diagnostic_lifecycle(event) {
+                crate::logging::write_model_trace(
+                    "diagnostic.run.lifecycle",
+                    serde_json::json!({"task_id": task_id, "state": state}),
+                );
+            }
+        }
         result
     }
 
@@ -399,16 +456,28 @@ impl EventJournal {
     ///
     /// Returns [`StorageError`] if the metric cannot be written.
     pub async fn record_tool_metric(&self, metric: ToolMetric<'_>) -> Result<i64, StorageError> {
-        let database = self.database.lock().await;
-        database.record_tool_metric(evohime_local_storage::ToolMetricInput {
-            task_id: metric.task_id,
-            tool_name: metric.tool_name,
-            iteration: metric.iteration.min(i64::MAX as usize) as i64,
-            ok: metric.ok,
-            failure_kind: metric.failure_kind,
-            recovery_hint: metric.recovery_hint,
-            escalated: metric.escalated,
-        })
+        let result = {
+            let database = self.database.lock().await;
+            database.record_tool_metric(evohime_local_storage::ToolMetricInput {
+                task_id: metric.task_id,
+                tool_name: metric.tool_name,
+                iteration: metric.iteration.min(i64::MAX as usize) as i64,
+                ok: metric.ok,
+                failure_kind: metric.failure_kind,
+                recovery_hint: metric.recovery_hint,
+                escalated: metric.escalated,
+            })
+        };
+        if result.is_ok() {
+            crate::logging::write_model_trace(
+                "diagnostic.tool_metric",
+                serde_json::json!({
+                    "task_id": metric.task_id, "tool_name": metric.tool_name,
+                    "iteration": metric.iteration, "ok": metric.ok, "failure_kind": metric.failure_kind
+                }),
+            );
+        }
+        result
     }
 
     /// Reads up to `limit` tool metrics associated with a task.

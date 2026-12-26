@@ -468,6 +468,11 @@ public final class MainActivity extends Activity {
         export.setOnClickListener(v->chooseDiagnosticPeriod(false));
         Button saveLogs=action("Сохранить системные логи");diagnostics.addView(saveLogs);
         saveLogs.setOnClickListener(v->chooseDiagnosticPeriod(true));
+        diagnostics.addView(label(lr("Технические отчёты сохраняются отдельно от чатов вместе с подробным журналом. Без текстов сообщений, результатов инструментов и ключей; только показатели выполнения.", "Technical reports are retained separately from chats when detailed diagnostics are enabled. No messages, tool results or keys; only execution metrics."),12,MUTED));
+        Button developerReport=action(lr("Отчёт разработчику","Developer report"));diagnostics.addView(developerReport);
+        developerReport.setOnClickListener(v->chooseDeveloperReportPeriod());
+        Button clearReports=action(lr("Очистить технические отчёты","Clear technical reports"));diagnostics.addView(clearReports);
+        clearReports.setOnClickListener(v->confirmClearDeveloperReports());
         styleSection(diagnostics);stylePrimaryButton(export);
         addGroupHeading(advanced,"Подробные состояния компонентов");advanced.addView(moduleOverviewRows);
         styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
@@ -5227,7 +5232,12 @@ public final class MainActivity extends Activity {
         if(android.os.Build.VERSION.SDK_INT<33)Toast.makeText(this,"Сообщение скопировано",Toast.LENGTH_SHORT).show();
     }
     private long diagnosticSince;
-    private void chooseDiagnosticPeriod(boolean save){
+    private static final int DEVELOPER_REPORT_EXPORT_REQUEST=6042;
+    private static final java.util.concurrent.atomic.AtomicLong DEVELOPER_REPORT_GENERATION=new java.util.concurrent.atomic.AtomicLong();
+    private static final Object DEVELOPER_REPORT_EXPORT_LOCK=new Object();
+    private String pendingDeveloperReport;
+    private long pendingDeveloperGeneration;
+    private void chooseTechnicalPeriod(String title,String action,java.util.function.LongConsumer selectedPeriod){
         String[] periods={lr("Последний час","Last hour"),lr("Последние 24 часа","Last 24 hours"),lr("Последние 7 дней","Last 7 days"),lr("Весь доступный журнал","All available logs")};
         long[] durations={3600000L,86400000L,604800000L,0L};
         final int[] selected={1};
@@ -5239,19 +5249,106 @@ public final class MainActivity extends Activity {
             row.setOnClickListener(v->selected[0]=index);
             if(i==selected[0])choices.check(row.getId());
         }
-        new EvaDialogBuilder().setTitle(lr("Период системных логов","System log period"))
-            .setView(choices)
+        new EvaDialogBuilder().setTitle(title).setView(choices)
             .setNegativeButton(lr("Отмена","Cancel"),null)
-            .setPositiveButton(save?lr("Сохранить","Save"):lr("Поделиться","Share"),(dialog,which)->{
+            .setPositiveButton(action,(dialog,which)->{
                 long duration=durations[selected[0]];
-                diagnosticSince=duration==0?0:Math.max(0,System.currentTimeMillis()-duration);
-                if(save){
-                    Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/markdown");
-                    intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-diagnostics-"+System.currentTimeMillis()+".md");
-                    try{startActivityForResult(intent,DiagnosticLog.EXPORT_REQUEST);}
-                    catch(android.content.ActivityNotFoundException e){Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();}
-                }else shareSystemDiagnostics(diagnosticSince);
+                selectedPeriod.accept(duration==0?0:Math.max(0,System.currentTimeMillis()-duration));
+            }).show();
+    }
+    private void chooseDiagnosticPeriod(boolean save){
+        chooseTechnicalPeriod(lr("Период системных логов","System log period"),save?lr("Сохранить","Save"):lr("Поделиться","Share"),since->{
+            diagnosticSince=since;
+            if(save){
+                Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/markdown");
+                intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-diagnostics-"+System.currentTimeMillis()+".md");
+                try{startActivityForResult(intent,DiagnosticLog.EXPORT_REQUEST);}
+                catch(android.content.ActivityNotFoundException e){Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();}
+            }else shareSystemDiagnostics(diagnosticSince);
+        });
+    }
+    private void chooseDeveloperReportPeriod(){
+        chooseTechnicalPeriod(lr("Период технического отчёта","Technical report period"),lr("Предпросмотр","Preview"),this::prepareDeveloperReport);
+    }
+    private void prepareDeveloperReport(long since){
+        final long generation=DEVELOPER_REPORT_GENERATION.incrementAndGet();
+        new Thread(()->{
+            String markdown=null;
+            try{
+                String reply=NativeBridge.developerReport(getFilesDir().getAbsolutePath(),since);
+                if(reply==null||!reply.startsWith("OK\n")||reply.length()>1024*1024)throw new IOException("Report unavailable");
+                JSONObject report=new JSONObject(reply.substring(3));
+                markdown="# EvoHime · "+lr("Технический отчёт","Technical report")+"\n\nAndroid "+BuildConfig.VERSION_NAME+
+                    " · UTC "+java.time.Instant.now()+"\n\n"+
+                    lr("Только локальные попытки выполнения в чатах. Последние 64 записи, до 30 дней. Модель указана лишь при подтверждении в каталоге провайдера; сведения о токенах и времени могут отсутствовать. Ожидание публикации не доказывает push. Отдельная история чатов и системные логи не включены.",
+                        "Foreground chat attempts only. Last 64 records, up to 30 days. Model identifiers are included only after catalog observation; token and timing data may be unavailable. Publication pending does not prove a push. Chat history and system logs are excluded.")+
+                    "\n\n```json\n"+report.toString(2)+"\n```\n";
+                if(markdown.length()>1024*1024)throw new IOException("Report exceeds preview bound");
+            }catch(IOException|JSONException|RuntimeException|LinkageError ignored){markdown=null;}
+            final String preview=markdown;
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing()||generation!=DEVELOPER_REPORT_GENERATION.get())return;
+                if(preview==null){Toast.makeText(this,lr("Не удалось подготовить отчёт","Could not prepare report"),Toast.LENGTH_LONG).show();return;}
+                showDeveloperReportPreview(preview,generation);
+            });
+        }).start();
+    }
+    private void showDeveloperReportPreview(String report,long generation){
+        LinearLayout content=vertical();
+        content.addView(label(lr("Проверьте содержимое перед отправкой. Ничего не отправляется автоматически. Это весь подготовленный файл.", "Review the contents before sharing. Nothing is sent automatically. This is the complete prepared file."),12,MUTED));
+        ScrollView scroll=new ScrollView(this);
+        TextView text=label(report,12,TEXT);text.setTypeface(android.graphics.Typeface.MONOSPACE);text.setTextIsSelectable(true);
+        scroll.addView(text,new ScrollView.LayoutParams(-1,-2));content.addView(scroll,new LinearLayout.LayoutParams(-1,dp(300)));
+        new EvaDialogBuilder().setTitle(lr("Предпросмотр отчёта","Report preview")).setView(content)
+            .setNegativeButton(lr("Закрыть","Close"),null)
+            .setNeutralButton(lr("Сохранить","Save"),(dialog,which)->saveDeveloperReport(report,generation))
+            .setPositiveButton(lr("Поделиться","Share"),(dialog,which)->shareDeveloperReport(report,generation)).show();
+    }
+    private void saveDeveloperReport(String report,long generation){
+        if(generation!=DEVELOPER_REPORT_GENERATION.get())return;
+        pendingDeveloperReport=report;pendingDeveloperGeneration=generation;
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/markdown");
+        intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-developer-report-"+System.currentTimeMillis()+".md");
+        try{startActivityForResult(intent,DEVELOPER_REPORT_EXPORT_REQUEST);}
+        catch(android.content.ActivityNotFoundException error){pendingDeveloperReport=null;Toast.makeText(this,lr("Не удалось открыть сохранение","Could not open save dialog"),Toast.LENGTH_LONG).show();}
+    }
+    private void shareDeveloperReport(String report,long generation){
+        if(generation!=DEVELOPER_REPORT_GENERATION.get())return;
+        new Thread(()->{
+            Uri shared=null;
+            synchronized(DEVELOPER_REPORT_EXPORT_LOCK){
+                if(generation!=DEVELOPER_REPORT_GENERATION.get())return;
+                try{shared=ChatExportProvider.write(getApplicationContext(),report,"developer");}catch(IOException|RuntimeException ignored){}
+            }
+            final Uri file=shared;
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing()||generation!=DEVELOPER_REPORT_GENERATION.get())return;
+                if(file==null){Toast.makeText(this,lr("Не удалось подготовить файл","Could not prepare file"),Toast.LENGTH_LONG).show();return;}
+                Intent send=new Intent(Intent.ACTION_SEND);send.setType(ChatExportProvider.MIME);send.putExtra(Intent.EXTRA_STREAM,file);
+                send.setClipData(android.content.ClipData.newUri(getContentResolver(),"EvoHime developer report",file));send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(send,lr("Поделиться техническим отчётом","Share technical report")));}
+                catch(android.content.ActivityNotFoundException|SecurityException error){Toast.makeText(this,lr("Нет приложения для отправки","No sharing application available"),Toast.LENGTH_LONG).show();}
+            });
+        }).start();
+    }
+    private void confirmClearDeveloperReports(){
+        new EvaDialogBuilder().setTitle(lr("Очистить технические отчёты?","Clear technical reports?")).setDangerousPositive()
+            .setMessage(lr("Будут удалены только локальные отчёты и их временные копии. Чаты и уже отправленные файлы не изменятся.","Only local technical reports and temporary copies will be removed. Chats and already shared files will not change."))
+            .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Очистить","Clear"),(dialog,which)->{
+                DEVELOPER_REPORT_GENERATION.incrementAndGet();pendingDeveloperReport=null;
+                new Thread(()->{
+                    boolean cleared=false;
+                    try{
+                        synchronized(DEVELOPER_REPORT_EXPORT_LOCK){
+                            boolean history="OK".equals(NativeBridge.clearDeveloperReports(getFilesDir().getAbsolutePath()));
+                            boolean cache=ChatExportProvider.clearDeveloperReports(getApplicationContext());cleared=history&&cache;
+                        }
+                    }catch(RuntimeException|LinkageError ignored){}
+                    final boolean ok=cleared;
+                    runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,ok?lr("Технические отчёты очищены","Technical reports cleared"):lr("Не удалось полностью очистить отчёты","Could not fully clear technical reports"),Toast.LENGTH_LONG).show();});
+                }).start();
             }).show();
     }
     private void shareSystemDiagnostics(long since){
@@ -5319,6 +5416,23 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode,resultCode,data);
         if(requestCode==ATTACH_DOCUMENT_REQUEST){receiveAttachmentDocuments(resultCode,data);return;}
         if(requestCode==ATTACH_PHOTO_REQUEST||requestCode==ATTACH_CAMERA_REQUEST){receiveChatImage(requestCode==ATTACH_CAMERA_REQUEST,resultCode,data);return;}
+        if(requestCode==DEVELOPER_REPORT_EXPORT_REQUEST){
+            final String report=pendingDeveloperReport;final long generation=pendingDeveloperGeneration;pendingDeveloperReport=null;
+            if(resultCode!=RESULT_OK||data==null||data.getData()==null)return;
+            if(report==null||generation!=DEVELOPER_REPORT_GENERATION.get()){Toast.makeText(this,lr("Предпросмотр устарел, сформируйте отчёт заново","Preview expired; prepare the report again"),Toast.LENGTH_LONG).show();return;}
+            final Uri target=data.getData();
+            new Thread(()->{
+                boolean ok=false;
+                synchronized(DEVELOPER_REPORT_EXPORT_LOCK){
+                    if(generation==DEVELOPER_REPORT_GENERATION.get()){
+                        try(OutputStream output=getContentResolver().openOutputStream(target,"w")){
+                            if(output!=null){output.write(report.getBytes(StandardCharsets.UTF_8));ok=true;}
+                        }catch(IOException|RuntimeException ignored){}
+                    }
+                }
+                final boolean saved=ok;runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,saved?lr("Отчёт сохранён","Report saved"):lr("Не удалось сохранить отчёт","Could not save report"),Toast.LENGTH_LONG).show();});
+            }).start();return;
+        }
         if(requestCode!=DiagnosticLog.EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
         final Uri target=data.getData();
         final long since=diagnosticSince;
