@@ -469,6 +469,16 @@ impl FrozenScenario {
         request: super::SimulationRequest,
         contract: Option<&super::ResponseContract>,
     ) -> Result<super::SimulationResult, SimulationError> {
+        self.resolve_fixture(runtime, request, contract)
+            .map(|(result, _)| result)
+    }
+
+    fn resolve_fixture(
+        &self,
+        runtime: &mut ToolSimulationRuntime,
+        request: super::SimulationRequest,
+        contract: Option<&super::ResponseContract>,
+    ) -> Result<(super::SimulationResult, String), SimulationError> {
         if request.run_id != self.snapshot.run_id
             || request.policy_hash != self.snapshot.policy_hash
         {
@@ -490,7 +500,7 @@ impl FrozenScenario {
         if !self.contains_fixture(&reference) {
             return Err(SimulationError::InvalidRequest("scenario_fixture_scope"));
         }
-        runtime.simulate(request, contract)
+        Ok((runtime.simulate(request, contract)?, reference.input_hash))
     }
 
     /// Selects one deterministic edge for a known observation of a committed turn.
@@ -1225,6 +1235,42 @@ mod tests {
         trace
     }
 
+    #[test]
+    fn successful_calls_must_match_the_current_claim_exactly() {
+        use evohime_service_contract::execution_trace_evaluation::TraceEventOutcome;
+        use journal::ScenarioJournalError;
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let mut test = TestScenario::new();
+        let frozen = test.freeze(1).unwrap();
+        for attempt in ["forged", "missing", "duplicate", "exact"] {
+            let mut claim = frozen.claim_next_turn(&db, attempt, MODEL, None).unwrap();
+            let mut trace = denied_gate_trace(&claim);
+            trace.events[0].outcome = TraceEventOutcome::Succeeded;
+            if attempt != "forged" {
+                claim
+                    .simulate_fixture(&mut test.runtime, approval_fixture_request(), None)
+                    .unwrap();
+            }
+            if attempt == "missing" {
+                trace = trace_for_claim(&claim, trace.terminal_state);
+            }
+            if attempt == "duplicate" {
+                let mut extra = trace.events[0].clone();
+                extra.sequence = 2;
+                extra.event_id = "extra".into();
+                trace.events.push(extra);
+            }
+            let result = claim.commit(TurnObservation::ClarificationRequested, &trace);
+            if attempt == "exact" {
+                assert!(matches!(result, Ok(TransitionTarget::Next { .. })));
+            } else {
+                assert!(matches!(result, Err(ScenarioJournalError::Evidence)));
+            }
+        }
+    }
+
     fn claim_after_gate<'a>(
         frozen: &'a FrozenScenario,
         db: &'a evohime_local_storage::LocalDatabase,
@@ -1260,6 +1306,27 @@ mod tests {
         call.outcome = TraceEventOutcome::Succeeded;
         trace.events.push(call);
         trace
+    }
+
+    #[test]
+    fn denied_calls_count_toward_the_frozen_step_limit() {
+        use journal::ScenarioJournalError;
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let frozen = TestScenario::new().freeze(1).unwrap();
+        let claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let mut trace = denied_gate_trace(&claim);
+        for step in 1..=frozen.bounds().max_steps_per_turn {
+            let mut event = trace.events[0].clone();
+            event.sequence = u64::from(step) + 1;
+            event.event_id = format!("denied-{step}");
+            trace.events.push(event);
+        }
+        assert!(matches!(
+            claim.commit(TurnObservation::ClarificationRequested, &trace),
+            Err(ScenarioJournalError::Evidence)
+        ));
     }
 
     #[test]

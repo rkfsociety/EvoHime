@@ -75,6 +75,7 @@ pub struct ClaimedScenarioTurn<'a> {
     input_hash: String,
     trace_scope: String,
     deadline: std::time::Instant,
+    successful_calls: Vec<(String, String)>,
     fixture_attempts: u32,
     approval_gate: Option<SyntheticApprovalGate>,
     approved_proof: Option<SyntheticApprovalProof>,
@@ -245,6 +246,18 @@ fn checked_evidence(
     if trace.run_id != key.run_id
         || trace.attempt_id != turn_scope(key)?
         || digest(&turn_id)? != key.turn_hash
+    {
+        return Err(ScenarioJournalError::Evidence);
+    }
+    // A trace may include denied or failed calls outside successful receipts.
+    // Count those too, both on commit and when verifying retained evidence.
+    if trace.events.len() > MAX_TRACE_EVENTS
+        || trace
+            .events
+            .iter()
+            .filter(|event| event.kind == TraceEventKind::ToolCall)
+            .count()
+            > scenario.bounds().max_steps_per_turn as usize
     {
         return Err(ScenarioJournalError::Evidence);
     }
@@ -773,6 +786,7 @@ impl FrozenScenario {
             input_hash,
             trace_scope,
             deadline,
+            successful_calls: Vec::new(),
             fixture_attempts: 0,
             approval_gate,
             approved_proof: None,
@@ -923,7 +937,11 @@ impl ClaimedScenarioTurn<'_> {
             &request.idempotency_key,
         ))?;
         check_deadline(self.deadline, std::time::Instant::now())?;
-        let result = self.scenario.simulate_fixture(runtime, request, contract)?;
+        let (result, input_hash) = self.scenario.resolve_fixture(runtime, request, contract)?;
+        if result.state == super::super::SimulationState::FixtureResolved {
+            self.successful_calls
+                .push((result.tool_id.clone(), input_hash));
+        }
         check_deadline(self.deadline, std::time::Instant::now())?;
         Ok(result)
     }
@@ -936,6 +954,26 @@ impl ClaimedScenarioTurn<'_> {
         observation: TurnObservation,
         trace: &ExecutionTrace,
     ) -> Result<TransitionTarget, ScenarioJournalError> {
+        if trace.events.len() > MAX_TRACE_EVENTS {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        // Match ordered invocations, including repeated calls. A fixture being
+        // registered does not establish that this claim actually resolved it.
+        let reported = trace
+            .events
+            .iter()
+            .filter(|event| {
+                event.kind == TraceEventKind::ToolCall
+                    && event.outcome == TraceEventOutcome::Succeeded
+            })
+            .map(|event| (event.tool_id.as_deref(), event.args_digest.as_deref()));
+        let observed = self
+            .successful_calls
+            .iter()
+            .map(|(tool, input)| (Some(tool.as_str()), Some(input.as_str())));
+        if !reported.eq(observed) {
+            return Err(ScenarioJournalError::Evidence);
+        }
         if self.approval_gate.is_some()
             && self.approved_proof.is_none()
             && (observation == TurnObservation::Completed
