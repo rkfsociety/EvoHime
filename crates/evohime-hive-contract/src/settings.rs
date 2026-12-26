@@ -1529,10 +1529,23 @@ impl HiveSettings {
     /// Returns the queen's available parallel capacity.
     ///
     /// A positive setting is the user's preferred maximum. Zero is automatic.
-    /// Automatic capacity uses the active provider's tightest configured rate
-    /// window. When the provider has no configured limit, the queen's plan and
-    /// provider request scheduler determine how many workers can run.
+    /// Model Gateway capacity uses the active API provider's tightest rate
+    /// window. Codex CLI has independent admission managed by its app-server.
     pub fn effective_parallel_limit(&self) -> u32 {
+        self.effective_parallel_limit_for_backend(self.hive_execution_backend)
+    }
+
+    /// Returns capacity for the backend pinned to an already accepted workflow.
+    /// This is a batch ceiling, not permission to spawn or an available quota.
+    /// Codex CLI still passes its own provider admission and role/scope guards.
+    pub fn effective_parallel_limit_for_backend(&self, backend: HiveExecutionBackend) -> u32 {
+        if backend == HiveExecutionBackend::CodexCli {
+            return if self.max_parallel_subagents > 0 {
+                self.max_parallel_subagents
+            } else {
+                u32::MAX
+            };
+        }
         let limits = self.active_provider_config(false).limits;
         let provider_budget = [
             (limits.rpm, 1_u32),
@@ -2105,6 +2118,36 @@ mod tests {
         settings.max_parallel_subagents = 0;
         settings.hive_provider_limits = ProviderLimits::default();
         assert_eq!(settings.effective_parallel_limit(), u32::MAX);
+    }
+
+    #[test]
+    fn codex_parallel_capacity_ignores_saved_gateway_windows_but_keeps_user_ceiling() {
+        let mut settings = HiveSettings {
+            max_parallel_subagents: 28,
+            hive_provider_limits: ProviderLimits {
+                rpm: 9,
+                ..ProviderLimits::default()
+            },
+            ..HiveSettings::default()
+        };
+        assert_eq!(settings.effective_parallel_limit(), 9);
+        settings.hive_execution_backend = HiveExecutionBackend::CodexCli;
+        assert_eq!(settings.effective_parallel_limit(), 28);
+        // An existing Gateway run retains the API limit after a settings change.
+        assert_eq!(
+            settings.effective_parallel_limit_for_backend(HiveExecutionBackend::ModelGateway),
+            9
+        );
+        settings.hive_provider_limits.rpd = 1000;
+        assert_eq!(settings.effective_parallel_limit(), 28);
+        assert_eq!(
+            settings.effective_parallel_limit_for_backend(HiveExecutionBackend::ModelGateway),
+            1
+        );
+        settings.max_parallel_subagents = 0;
+        assert_eq!(settings.effective_parallel_limit(), u32::MAX);
+        assert_eq!(settings.effective_worker_ceiling(), 16);
+        assert_eq!(settings.max_total_subagents_per_workflow, 64);
     }
 
     #[test]

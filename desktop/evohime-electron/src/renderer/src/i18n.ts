@@ -2183,6 +2183,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Метрики улья': 'Hive metrics',
   'Агенты работают': 'Agents working',
   'слотов': 'slots',
+  'активно / настроено': 'active / configured',
+  'Активные агенты во всех проектах / настроенный предел одного пакета. Фактическая параллельность зависит от исполнителя, лимитов и независимости задач.': 'Active agents across projects / configured maximum per batch. Actual concurrency depends on the backend, limits and independent work.',
   'Панель Улья': 'Hive panel',
   'Активность': 'Activity',
   'Все настройки Улья': 'All Hive settings',

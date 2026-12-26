@@ -2,6 +2,55 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-codex-live-1403-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000950",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 0,
+        "toolCalls": 21,
+        "errors": 3
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "14:00–14:03: Codex CLI выбран и реально использован, medium, 9 подтверждённых логических turns к 14:03:13; обычных API запросов 0, токены неизвестны. Наблюдавшаяся параллельность дочерних — 1, из 39 шагов ни одного с несколькими tool calls. Настроено 28, UI ошибочно показывает 16, сохранённый API RPM9 неправильно участвует в потолке Codex. 18/21 инструментов успешны, один partial и один agent_runtime_failed; транспорт подтверждён, успешный итог задачи нет.",
+        "en": "14:00–14:03: actual Codex CLI backend, medium, nine acknowledged logical turns by 14:03:13; zero regular API requests, token usage unknown. Observed child concurrency one; none of 39 Codex steps had multiple tool calls. Configured 28; UI incorrectly shows 16 and saved API RPM9 incorrectly constrains Codex capacity. 18/21 tool results succeeded; one partial, one agent_runtime_failed. Transport verified, full successful task outcome not verified."
+      }
+    },
+    {
+      "id": "windows-hive-live-1400-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000950",
+      "model": "qwen/qwen4-35b",
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 39,
+        "toolCalls": 93,
+        "inputTokens": 599375,
+        "outputTokens": 28146,
+        "totalTokens": 627521,
+        "cachedTokens": 336768,
+        "errors": 2,
+        "completedTasks": 1
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "13:30–14:00: активирован Core950 в 13:46. 38/39 успешных ответов, один в работе, ошибок провайдера нет; кеш в 23/38. 91/93 успешных результатов инструментов. Пауза подтверждена: hive_project_paused → stopped через 87 мс после уже отправленных инструментов, без дальнейших запросов той задачи. Коммит/push не наблюдался.",
+        "en": "13:30–14:00 window: Core950 started at 13:46; 38/39 successful model responses, one in flight, no provider errors; cache in 23/38. 91/93 successful tool results. Pause verified: hive_project_paused → stopped in 87 ms after already dispatched tools, no further requests for that task. No commit/push observed."
+      }
+    },
+    {
       "id": "windows-hive-live-1330-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",

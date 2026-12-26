@@ -4430,14 +4430,18 @@ impl ToolAgent {
             };
         if hive_world && is_hive_queen {
             if let Some(settings) = hive_settings_loaded.as_ref() {
-                let request_limits = settings.active_provider_config(false).limits;
+                let provider_guidance = if codex_selection.is_some() {
+                    "Лимиты Codex CLI проверяются его собственным admission; сохранённые лимиты API-провайдера к этой сессии не применяются.".to_owned()
+                } else {
+                    let request_limits = settings.active_provider_config(false).limits;
+                    format!(
+                        "Настроенные лимиты активного провайдера — RPM {}, RPH {}, RP4H {}, RPD {}.",
+                        request_limits.rpm, request_limits.rph, request_limits.rp4h, request_limits.rpd,
+                    )
+                };
                 system_prompt.push_str(&format!(
-                    "\n\nВыбирай число параллельных агентов по сложности задачи и числу независимых частей; указанные значения — только потолки, а не план заполнения. Пользовательский максимум: {} (0 означает автоматический выбор). Настроенные лимиты активного провайдера — RPM {}, RPH {}, RP4H {}, RPD {}. Запускай независимые делегирования вместе, если это оправдано задачей и укладывается в эти лимиты. Параллельные implementer допускаются только для непересекающихся workspace-relative scope: каждому Core ограничивает файлы его каталога, выдаёт отдельную роль-сессию и убирает команды и Git. Передавай scope явно; пересекающиеся или неизвестные области выполняй последовательно.",
+                    "\n\nВыбирай число параллельных агентов по сложности задачи и числу независимых частей; указанные значения — только потолки, а не план заполнения. Пользовательский максимум: {} (0 означает автоматический выбор). {provider_guidance} Запускай независимые делегирования вместе, если это оправдано задачей и укладывается в эти лимиты. Параллельные implementer допускаются только для непересекающихся workspace-relative scope: каждому Core ограничивает файлы его каталога, выдаёт отдельную роль-сессию и убирает команды и Git. Передавай scope явно; пересекающиеся или неизвестные области выполняй последовательно.",
                     settings.max_parallel_subagents,
-                    request_limits.rpm,
-                    request_limits.rph,
-                    request_limits.rp4h,
-                    request_limits.rpd,
                 ));
             }
         }
@@ -5057,23 +5061,14 @@ impl ToolAgent {
         let mut goal_completed_in_run = false;
         let mut created_goal_id_in_run: Option<String> = None;
         let hive_parallel_limit = hive_settings_loaded.as_ref().map_or(1, |settings| {
-            let configured = settings.effective_parallel_limit().max(1) as usize;
-            let provider_limits = settings.active_provider_config(false).limits;
-            let rpm_budget = [
-                (provider_limits.rpm, 1_u32),
-                (provider_limits.rph, 60),
-                (provider_limits.rp4h, 240),
-                (provider_limits.rpd, 1_440),
-            ]
-            .into_iter()
-            .filter(|(limit, _)| *limit > 0)
-            .map(|(limit, minutes)| (limit / minutes).max(1) as usize)
-            .min();
-            if let Some(budget) = rpm_budget {
-                configured.min(budget)
+            let backend = if codex_selection.is_some() {
+                crate::hive_settings::HiveExecutionBackend::CodexCli
             } else {
-                configured
-            }
+                crate::hive_settings::HiveExecutionBackend::ModelGateway
+            };
+            settings
+                .effective_parallel_limit_for_backend(backend)
+                .max(1) as usize
         });
         let mut survey_pair_pending = is_hive_queen
             && project_read_allowed
@@ -5819,7 +5814,14 @@ impl ToolAgent {
                         serde_json::json!({"task_id":task_id,"model":assignment.model,"role":assignment.role,"logical_turn":true}),
                     );
                 }
-                let result = session.next(&cancellation, &specs).await.map_err(|error| {
+                let result = if is_hive_queen && !final_iteration {
+                    session
+                        .next_with_batch_limit(&cancellation, &specs, hive_parallel_limit)
+                        .await
+                } else {
+                    session.next(&cancellation, &specs).await
+                }
+                .map_err(|error| {
                     if cancellation.is_cancelled() {
                         AgentRunError::Cancelled
                     } else {
@@ -7100,7 +7102,18 @@ impl ToolAgent {
             if tool_calls.iter().any(|call| call.name == delegate_name) {
                 survey_pair_pending = false;
             }
+            // Codex's explicit batch is all-or-refused. If the common
+            // duplicate/budget filter removed any assignment, do not execute
+            // the remaining subset or silently fall back to sequential jobs.
+            let codex_explicit_batch = codex_session
+                .as_ref()
+                .is_some_and(|session| session.has_pending_batch());
             let delegate_allowed_for_batch = is_hive_queen
+                && (!codex_explicit_batch
+                    || codex_session.as_ref().is_some_and(|session| {
+                        session.pending_batch_matches(&tool_calls)
+                            && tool_calls.len() <= hive_parallel_limit
+                    }))
                 && project_read_allowed
                 && hive_parallel_limit > 1
                 && tool_calls.len() > 1
@@ -7131,6 +7144,11 @@ impl ToolAgent {
                         &sensitive_data_guardrails::default_policy("tool"),
                         &raw_input,
                     ) {
+                        // Do not execute a modified subset of an explicit
+                        // batch after the sensitive-data boundary.
+                        if codex_explicit_batch && redacted != raw_input {
+                            continue;
+                        }
                         if let Some(scope) =
                             redacted.get("scope").and_then(serde_json::Value::as_str)
                         {
@@ -8309,6 +8327,11 @@ impl ToolAgent {
                     } else if call.name == evohime_tool_runtime::agent::HIVE_DELEGATE_NAME {
                         if let Some(prefetched) = prefetched_hive_delegations.remove(&call_idx) {
                             prefetched
+                        } else if codex_explicit_batch {
+                            Err(evohime_tool_runtime::ToolError::InvalidInput {
+                                tool: call.name.clone(),
+                                message: "Core refused the independent delegation batch: capacity, active permissions, duplicate filtering or independence validation did not allow the full batch. This assignment was not dispatched. Revise the work or use an ordinary sequential delegate.".into(),
+                            })
                         } else {
                             let request = super::hive_delegation::HiveDelegateRequest {
                                 context: &context,

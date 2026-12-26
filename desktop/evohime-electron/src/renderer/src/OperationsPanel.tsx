@@ -407,7 +407,7 @@ interface HiveStateView {
     }
   }[]
   readonly taskFlow: { readonly processing: number; readonly analyzing: number; readonly generatingPlan: number }
-  readonly limits: { readonly maxSubagentsPerWorker: number; readonly maxParallelSubagents: number }
+  readonly limits: { readonly maxSubagentsPerWorker: number; readonly maxParallelSubagents: number | null }
   readonly budget: {
     readonly provider: string
     readonly historyAvailable: boolean
@@ -906,7 +906,9 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     },
     limits: {
       maxSubagentsPerWorker: count(limits['max_subagents_per_worker'], 65_535),
-      maxParallelSubagents: count(limits['max_parallel_subagents'], 4_294_967_295)
+      maxParallelSubagents: typeof limits['max_parallel_subagents'] === 'number' &&
+        Number.isSafeInteger(limits['max_parallel_subagents']) && limits['max_parallel_subagents'] >= 0
+        ? count(limits['max_parallel_subagents'], 4_294_967_295) : null
     },
     budget: {
       provider: text(budget['provider'], 64),
@@ -2749,7 +2751,7 @@ export function HiveDashboard({
   const hiveCodexView = useHiveCodexStatus(connected && (codexHiveActive || codexHiveSelected))
   useEffect(() => { setHiveBackendDraft(savedHiveBackend.backend) }, [savedHiveBackend.backend, hiveSettingsOpen])
   const hiveBackendResult = useMemo(() => events.find((event) => readHiveBackendResult(event) !== null), [events])
-  const hiveParallelLimitFromSnapshot = hive?.limits.maxParallelSubagents
+  const hiveParallelLimitFromSnapshot = backendOwner?.limits.maxParallelSubagents ?? hive?.limits.maxParallelSubagents
   useEffect(() => {
     if (typeof hiveParallelLimitFromSnapshot === 'number') {
       setHiveParallelLimitDraft(String(hiveParallelLimitFromSnapshot))
@@ -4394,18 +4396,17 @@ export function HiveDashboard({
   const departments = useMemo(() => departmentView(hive?.departments ?? []), [hive])
   const agentsOnline = hive?.metrics.totalAgentsOnline ?? 0
   const activeTasks = hive?.metrics.activeTasks ?? 0
-  const hiveCapacity = Math.max(
-    0,
-    ...departments.map((department) => department.maxCapacity),
-    hive?.limits.maxSubagentsPerWorker ?? 0
-  )
-  const capacityLabel = hiveCapacity > 0 ? hiveCapacity : agentsOnline
+  // Per-worker/department ceilings count delegated work, not parallel slots.
+  // This is the saved per-batch maximum, not a claim about backend admission.
+  const configuredParallelLimit = hiveParallelLimitFromSnapshot
+  const capacityLabel = configuredParallelLimit == null ? '—'
+    : configuredParallelLimit === 0 ? translate('Авто') : String(configuredParallelLimit)
   const showingConnectedIdleState = connected && hive !== null && hive.activeAgents.length === 0
   // An invalid legacy snapshot is intentionally rendered as an empty projection
   // for compatibility. A missing projection, however, is a loading state: never
   // present transport defaults as real metrics while Core is unavailable.
   const hiveLoading = hive === null && (!connected || !hasHiveSnapshot)
-  const workerSummaryLabel = showingConnectedIdleState ? '— / —' : `${agentsOnline} / ${capacityLabel}`
+  const workerSummaryLabel = `${showingConnectedIdleState || hiveLoading ? '—' : agentsOnline} / ${capacityLabel}`
   const paused = codexHiveActive ? hiveCodexAdmission?.limited === true : hive?.queen.status === 'budget_exhausted' && budget.historyAvailable
   const waitingApproval = effectiveActiveApprovals.length > 0
   const wakeAtMs = codexHiveActive ? hiveCodexAdmission?.retryAtMs ?? null : hive?.queen.wakeAtMs ?? null
@@ -4856,8 +4857,8 @@ export function HiveDashboard({
             {workingAgentCount > 0 && !paused && !waitingApproval && observationStatus ? (
               <span className={`hive-toolbar__indicator${observationStatus === 'waiting_for_limits' ? ' is-waiting' : ''}`}>{translate(observationStatusLabel)}</span>
             ) : null}
-            <span className="hive-toolbar__workers" title={translate('Воркеры')}>
-              <span>{workerSummaryLabel}</span> {translate('слотов')}
+            <span className="hive-toolbar__workers" title={translate('Активные агенты во всех проектах / настроенный предел одного пакета. Фактическая параллельность зависит от исполнителя, лимитов и независимости задач.')} data-testid="hive-parallel-capacity">
+              <span>{workerSummaryLabel}</span> {translate('активно / настроено')}
             </span>
           </div>
           <div className="hive-console__controls">

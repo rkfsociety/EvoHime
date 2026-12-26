@@ -560,6 +560,22 @@ describe('hive dashboard', () => {
     expect(screen.queryByRole('region', { name: 'Проекты под наблюдением' })).toBeNull()
   })
 
+  it('shows the saved parallel limit, not the unrelated per-worker ceiling', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({
+          limits: { max_subagents_per_worker: 16, max_parallel_subagents: 28 },
+          departments: [{ role: 'researcher', active_count: 2, max_capacity: 16 }]
+        }))]}
+      />
+    )
+    const capacity = await screen.findByTestId('hive-parallel-capacity')
+    expect(within(capacity).getByText('2 / 28')).toBeTruthy()
+    expect(capacity.textContent).toContain('активно / настроено')
+    expect(screen.queryByText('2 / 16')).toBeNull()
+  })
+
   it('hive_dashboard_renders_all_sections', async () => {
     render(
       <HiveDashboard
@@ -587,7 +603,7 @@ describe('hive dashboard', () => {
     const legend = within(map.getByRole('list', { name: 'Цвета пульсов' }))
     expect(legend.getAllByRole('listitem').map((item) => item.textContent))
       .toEqual(['Чтение', 'Запись', 'Отчёт', 'Анализ', 'Решение'])
-    expect(screen.getByText('2 / 16')).toBeTruthy()
+    expect(screen.getByText('2 / Авто')).toBeTruthy()
     const agents = screen.getByRole('region', { name: 'Активные агенты' })
     expect(within(agents).getAllByRole('button')).toHaveLength(2)
     expect(within(agents).getAllByRole('listitem').map((row) => row.querySelector('strong')?.textContent))
@@ -1360,7 +1376,7 @@ describe('hive dashboard', () => {
     await userEvent.click(screen.getByText('Лимиты', { selector: 'summary' }))
     expect(screen.getByText('лимиты запросов не настроены')).toBeTruthy()
     expect(screen.getByText('история отправок недоступна')).toBeTruthy()
-    expect(screen.getByText('1 / 4')).toBeTruthy()
+    expect(screen.getByText('1 / —')).toBeTruthy()
   })
 
   it('показывает проект, провайдера и лимит модели из снимка Улья v9', async () => {

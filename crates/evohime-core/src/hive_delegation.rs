@@ -1946,6 +1946,48 @@ mod tests {
         assert_eq!(run_read_batch(jobs, 1, &cancel).await.len(), 1);
     }
 
+    #[tokio::test]
+    async fn five_independent_read_assignments_reach_the_same_barrier() {
+        use std::cell::Cell;
+        let inputs = (0..5)
+            .map(|index| {
+                serde_json::json!({
+                    "role": "researcher",
+                    "prompt": format!("audit independent component {index}"),
+                    "agent_name": format!("Аудит Модуль {index}"),
+                    "max_steps": 4,
+                })
+            })
+            .collect::<Vec<_>>();
+        assert!(parallel_batch_allowed(&inputs));
+        let barrier = tokio::sync::Barrier::new(inputs.len());
+        let active = Cell::new(0);
+        let peak = Cell::new(0);
+        let cancel = CancellationToken::new();
+        let jobs = (0..inputs.len()).map(|index| {
+            let (barrier, active, peak) = (&barrier, &active, &peak);
+            async move {
+                active.set(active.get() + 1);
+                peak.set(peak.get().max(active.get()));
+                // No worker can finish until all five have entered; sequential
+                // dispatch therefore fails the bounded timeout below.
+                barrier.wait().await;
+                active.set(active.get() - 1);
+                index
+            }
+        });
+        let mut results = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_read_batch(jobs, 5, &cancel),
+        )
+        .await
+        .expect("all five independent workers must overlap");
+        results.sort_unstable();
+        assert_eq!(results, [0, 1, 2, 3, 4]);
+        assert_eq!(peak.get(), 5);
+        assert_eq!(active.get(), 0);
+    }
+
     #[test]
     fn only_known_read_only_roles_can_run_together() {
         for role in ["researcher", "architect", "planner", "reviewer"] {
