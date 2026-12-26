@@ -2,6 +2,32 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android-hive-diagnostics-last-cycle-1420-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Android",
+      "version": "0.0.229",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 127.981,
+        "modelRequests": 15,
+        "toolCalls": 16,
+        "inputTokens": 184003,
+        "outputTokens": 10050,
+        "totalTokens": 194053,
+        "cachedTokens": 93312
+      },
+      "source": "docs/audit-android-diagnostics-2026-12-26.md",
+      "note": {
+        "ru": "Последний цикл выгрузки к 14:20: 15 запросов, 16 инструментов, HTTP 429 и исчерпание бюджета; итог цели не подтверждён. Агрегат всей выгрузки в аудите, не суммируется с ранее внесёнными циклами. Модель и провайдер исторического события не маркированы.",
+        "en": "Last cycle in the 14:20 export: 15 requests, 16 tools, HTTP 429 and tool budget exhaustion; goal outcome unverified. Aggregate export in audit; not summed with previously recorded cycles. Event-level model and provider unlabelled."
+      }
+    },
+    {
       "id": "windows-hive-codex-live-1403-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",
@@ -3791,6 +3817,26 @@
         {
           "date": "2026-12-25",
           "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "android229-diagnostics-invalid-tools-quota",
+      "area": "hive",
+      "status": "open",
+      "title": {
+        "ru": "Повторные ошибки инструментов и ожидания квоты Android",
+        "en": "Repeated Android tool errors and quota waits"
+      },
+      "note": {
+        "ru": "В обезличенном отчёте 17 уникальных HTTP 429, 5 исчерпаний бюджета и 4 ошибочных CI ID подряд. Недостаточно идентификаторов для связи отдельных агентов и их исходов. Требуются проверяемые исправления и повторный тест с соблюдением лимитов.",
+        "en": "An anonymized report contains 17 distinct HTTP 429 events, five tool budget exhaustions, and four consecutive invalid CI IDs. Agent correlation and outcomes are insufficient. Verified fixes and a replay respecting provider limits are needed."
+      },
+      "source": "docs/audit-android-diagnostics-2026-12-26.md",
+      "history": [
+        {
+          "date": "2026-12-26",
+          "status": "open"
         }
       ]
     }

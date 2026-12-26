@@ -1323,49 +1323,6 @@ function latest(events: readonly CoreEvent[], eventType: string): CoreEvent | un
   return events.find((event) => event.eventType === eventType)
 }
 
-/**
- * Канонические карточки департаментов. Core отдаёт роли свободным текстом
- * (`researcher`, `reviewer`, …), поэтому роль сопоставляется с карточкой по
- * списку псевдонимов; незнакомая роль не подменяется догадкой, а добавляется
- * отдельной карточкой с именем роли.
- */
-interface HiveDepartmentCard {
-  readonly key: string
-  readonly label: string
-  readonly subtitle: string
-  readonly icon: UiIconName
-  readonly aliases: readonly string[]
-}
-
-const HIVE_DEPARTMENT_CARDS: readonly HiveDepartmentCard[] = [
-  { key: 'analytics', label: 'Аналитика', subtitle: 'Анализ данных', icon: 'activity', aliases: ['analyst', 'analytics', 'analysis', 'review'] },
-  { key: 'development', label: 'Разработка', subtitle: 'Разработка кода', icon: 'terminal', aliases: ['developer', 'engineer', 'coder', 'implementer', 'dev'] },
-  { key: 'testing', label: 'Тестирование', subtitle: 'Проверка качества', icon: 'check-circle', aliases: ['qa', 'tester', 'test', 'verifier', 'validation'] },
-  { key: 'planning', label: 'Планирование', subtitle: 'Планирование задач', icon: 'compass', aliases: ['planner', 'architect', 'plan'] },
-  { key: 'research', label: 'Исследования', subtitle: 'Поиск решений', icon: 'target', aliases: ['researcher', 'research', 'scout', 'investigator'] },
-  { key: 'integrations', label: 'Интеграции', subtitle: 'Инфраструктура и API', icon: 'link', aliases: ['integrator', 'integration', 'connector', 'adapter'] },
-  { key: 'documentation', label: 'Документация', subtitle: 'База знаний и доки', icon: 'folder', aliases: ['documenter', 'documentation', 'docs', 'writer'] },
-  { key: 'support', label: 'Поддержка', subtitle: 'Помощь и сервис', icon: 'message', aliases: ['support', 'assistant', 'responder', 'helper'] }
-]
-
-interface DepartmentView {
-  readonly key: string
-  readonly label: string
-  readonly subtitle: string
-  readonly icon: UiIconName
-  readonly activeCount: number
-  readonly maxCapacity: number
-}
-
-/** Сопоставляет роли Core с карточками; порядок карточек стабилен. */
-function matchDepartmentCard(role: string): HiveDepartmentCard | null {
-  const normalized = role.trim().toLowerCase()
-  if (normalized.length === 0) return null
-  return HIVE_DEPARTMENT_CARDS.find((card) =>
-    card.aliases.some((alias) => normalized === alias || normalized.includes(alias))
-  ) ?? null
-}
-
 const FINISHED_AGENT_ACTIONS = new Set([
   'completed', 'failed', 'rejected', 'aborted', 'timed out', 'cancelled'
 ])
@@ -1411,47 +1368,6 @@ function dispatchLabel(dispatch: import('@shared/hive-city-map').HoneycombPulseD
 function hiveAgentActionLabel(action: string): string {
   const normalized = action.trim().toLowerCase()
   return translate(HIVE_AGENT_ACTION_LABELS[normalized] ?? TOOL_ACTION_LABELS[normalized] ?? action)
-}
-
-function departmentView(departments: HiveStateView['departments']): readonly DepartmentView[] {
-  const buckets = new Map<string, { active: number; max: number }>()
-  const extra: HiveStateView['departments'][number][] = []
-  for (const department of departments) {
-    const card = matchDepartmentCard(department.role)
-    if (!card) {
-      extra.push(department)
-      continue
-    }
-    const bucket = buckets.get(card.key) ?? { active: 0, max: 0 }
-    // Несколько ролей могут попасть в одну карточку: нагрузка складывается,
-    // ёмкость берётся по максимуму — это один и тот же потолок Core.
-    buckets.set(card.key, {
-      active: bucket.active + department.activeCount,
-      max: Math.max(bucket.max, department.maxCapacity)
-    })
-  }
-  const cards: DepartmentView[] = HIVE_DEPARTMENT_CARDS.map((card) => {
-    const bucket = buckets.get(card.key)
-    return {
-      key: card.key,
-      label: card.label,
-      subtitle: card.subtitle,
-      icon: card.icon,
-      activeCount: bucket?.active ?? 0,
-      maxCapacity: bucket?.max ?? 0
-    }
-  })
-  for (const department of extra) {
-    cards.push({
-      key: `role:${department.role}`,
-      label: department.role || 'unknown',
-      subtitle: 'Агент улья',
-      icon: 'box',
-      activeCount: department.activeCount,
-      maxCapacity: department.maxCapacity
-    })
-  }
-  return cards
 }
 
 const HIVE_REFRESH_INTERVAL_MS = 2000
@@ -4393,7 +4309,6 @@ export function HiveDashboard({
   }, [api, chatDraft, connected, onChatTouched, sendingMessage])
 
   const budget = hive?.budget ?? EMPTY_BUDGET
-  const departments = useMemo(() => departmentView(hive?.departments ?? []), [hive])
   const agentsOnline = hive?.metrics.totalAgentsOnline ?? 0
   const activeTasks = hive?.metrics.activeTasks ?? 0
   // Per-worker/department ceilings count delegated work, not parallel slots.
