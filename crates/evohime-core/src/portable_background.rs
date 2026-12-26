@@ -565,7 +565,7 @@ impl IncompletePublication {
 
 /// Bounded, non-secret observations from the portable agent. Never accepts
 /// reasoning, model text, tool arguments, tool results or provider credentials.
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct RunActivity {
     events: Vec<Value>,
     omitted: usize,

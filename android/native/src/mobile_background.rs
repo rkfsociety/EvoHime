@@ -11,11 +11,13 @@ use jni::{
 };
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
 struct Active {
     run: String,
+    root: String,
+    activity: Arc<Mutex<background::RunActivity>>,
     stop: oneshot::Sender<()>,
     phase: &'static str,
 }
@@ -30,7 +32,11 @@ impl Drop for Registration {
         }
     }
 }
-fn register(run: &str) -> Result<(Registration, oneshot::Receiver<()>), String> {
+fn register(
+    run: &str,
+    root: &str,
+    activity: Arc<Mutex<background::RunActivity>>,
+) -> Result<(Registration, oneshot::Receiver<()>), String> {
     let (stop, rx) = oneshot::channel();
     let mut active = ACTIVE.lock().map_err(|_| "Остановка недоступна")?;
     let cancelled = CANCELLED
@@ -44,6 +50,8 @@ fn register(run: &str) -> Result<(Registration, oneshot::Receiver<()>), String> 
     }
     *active = Some(Active {
         run: run.into(),
+        root: root.into(),
+        activity,
         stop,
         phase: "starting",
     });
@@ -53,6 +61,40 @@ fn set_phase(run: &str, phase: &'static str) {
     if let Ok(mut active) = ACTIVE.lock() {
         if let Some(active) = active.as_mut().filter(|active| active.run == run) {
             active.phase = phase;
+        }
+    }
+}
+
+// The journal first proves ownership and returns the exact occurrence. Only
+// then may the same process expose its bounded in-memory observations. A
+// persisted snapshot or a terminal run always takes precedence.
+fn live_activity_source(
+    active: &Active,
+    root: &str,
+    run: &str,
+    view: &Value,
+) -> Option<(&'static str, Arc<Mutex<background::RunActivity>>)> {
+    if active.root != root || active.run != run || view["id"].as_str() != Some(run)
+        || view["state"].as_str() != Some("running") || !view["activity"].is_null()
+    {
+        return None;
+    }
+    Some((active.phase, Arc::clone(&active.activity)))
+}
+
+fn append_live_activity(view: &mut Value, root: &str, run: &str) {
+    let source = ACTIVE.lock().ok().and_then(|active| {
+        live_activity_source(active.as_ref()?, root, run, view)
+    });
+    // Never hold the global registration lock while reading the activity or
+    // awaiting the journal. Both the writer and stop path remain unblocked.
+    if let Some((phase, activity)) = source {
+        let snapshot = activity.lock().ok()
+            .and_then(|record| serde_json::to_value(&*record).ok());
+        if let Some(value) = snapshot {
+            view["activity"] = value;
+            view["activity_live"] = json!(true);
+            view["active_phase"] = json!(phase);
         }
     }
 }
@@ -166,7 +208,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRequest(
                         let value: Value =
                             serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
                         let id = value["id"].as_str().ok_or("Нет ID")?;
-                        background::run_history(&journal, id).await
+                        let mut view = background::run_history(&journal, id).await?;
+                        append_live_activity(&mut view, &root, id);
+                        Ok(view)
                     }
                     "list" => {
                         let mut view = background::list(&journal).await?;
@@ -249,8 +293,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                     }
                     Some(account)
                 };
-                let (registration, stop) = register(&run)?;
-                let activity = Mutex::new(background::RunActivity::default());
+                let activity = Arc::new(Mutex::new(background::RunActivity::default()));
+                let (registration, stop) = register(&run, &root, Arc::clone(&activity))?;
                 let execute = async {
                     let route = super::android_provider_route(&provider, key, def.model.clone()).await?;
                     let mut session = evohime_core::portable_model_session::PortableModelSession::new_scoped(
@@ -362,8 +406,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                 };
                 // Store observed activity even after a timeout; a cancelled or
                 // fenced run cannot append new evidence. Failure does not replay work.
-                let activity = activity.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let _ = background::record_activity(&journal, &run, &activity).await;
+                let snapshot = activity.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                let _ = background::record_activity(&journal, &run, &snapshot).await;
                 drop(registration);
                 outcome
             }.await;
@@ -408,4 +452,35 @@ fn stop_run_id(run: &str) -> jni::sys::jboolean {
         ids.insert(run.to_owned());
     }
     0
+}
+
+#[cfg(test)]
+mod live_history_tests {
+    use super::*;
+
+    #[test]
+    fn live_activity_requires_exact_running_occurrence_and_storage_root() {
+        let (stop, _) = oneshot::channel();
+        let activity = Arc::new(Mutex::new(background::RunActivity::default()));
+        activity.lock().unwrap().record("tool_start", "github_read_file", &["github_read_file".into()]);
+        activity.lock().unwrap().record("reasoning", "private text", &[]);
+        let active = Active { run:"run-a".into(), root:"root-a".into(), activity, stop, phase:"tool" };
+        let mut view = json!({"id":"run-a","state":"running","activity":null});
+        let (phase,snapshot) = live_activity_source(&active,"root-a","run-a",&view).unwrap();
+        let payload = serde_json::to_value(&*snapshot.lock().unwrap()).unwrap();
+        assert_eq!(phase,"tool");
+        assert_eq!(payload["events"].as_array().unwrap().len(),1);
+        assert_eq!(payload["events"][0]["tool"],"github_read_file");
+        assert!(!payload.to_string().contains("private text"));
+        assert!(live_activity_source(&active,"root-b","run-a",&view).is_none());
+        assert!(live_activity_source(&active,"root-a","run-b",&view).is_none());
+        view["id"] = json!("run-b");
+        assert!(live_activity_source(&active,"root-a","run-a",&view).is_none());
+        view["id"] = json!("run-a");
+        view["activity"] = payload;
+        assert!(live_activity_source(&active,"root-a","run-a",&view).is_none());
+        view["activity"] = Value::Null;
+        view["state"] = json!("completed");
+        assert!(live_activity_source(&active,"root-a","run-a",&view).is_none());
+    }
 }

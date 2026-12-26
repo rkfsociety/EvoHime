@@ -3472,10 +3472,12 @@ public final class MainActivity extends Activity {
     // run is an exact backend identity, never a title or a current-task guess.
     private LinearLayout taskRows,taskMetrics,taskListPane,taskDetailPane;
     private ScrollView taskScroll;
-    private TextView taskProject,taskStatus;
+    private TextView taskProject,taskStatus,taskDetailStatus,taskDetailDuration;
     private int taskGeneration,taskDetailGeneration,taskScrollY;
     private String selectedTaskRunId;
-    private JSONObject taskSnapshot;
+    private JSONObject taskSnapshot,taskDetailSnapshot;
+    private boolean taskDetailBusy;
+    private final Runnable taskDetailTick=()->refreshTaskRunDetail(false);
 
     private boolean taskEnglish(){return "en".equals(java.util.Locale.getDefault().getLanguage());}
     private void addTasksPage(){
@@ -3662,7 +3664,8 @@ public final class MainActivity extends Activity {
     private void openTaskRunDetail(String runId){
         if(runId==null||runId.isEmpty()||taskDetailPane==null||currentPage!=MobileNavigation.TASKS)return;
         if(selectedTaskRunId==null)taskScrollY=taskScroll.getScrollY();
-        selectedTaskRunId=runId;
+        coreHandler.removeCallbacks(taskDetailTick);
+        selectedTaskRunId=runId;taskDetailGeneration++;taskDetailBusy=false;taskDetailSnapshot=null;
         taskListPane.setVisibility(View.GONE);taskDetailPane.setVisibility(View.VISIBLE);
         renderTaskDetailHeader();
         taskDetailPane.addView(label(lr("Загрузка истории…","Loading history…"),14,MUTED));
@@ -3670,7 +3673,8 @@ public final class MainActivity extends Activity {
     }
     private void closeTaskRunDetail(boolean reload){
         if(selectedTaskRunId==null)return;
-        selectedTaskRunId=null;taskDetailGeneration++;
+        coreHandler.removeCallbacks(taskDetailTick);
+        selectedTaskRunId=null;taskDetailGeneration++;taskDetailBusy=false;taskDetailSnapshot=null;
         taskDetailPane.setVisibility(View.GONE);taskListPane.setVisibility(View.VISIBLE);
         taskDetailPane.removeAllViews();
         if(taskSnapshot!=null)renderTasks(taskSnapshot);
@@ -3678,28 +3682,60 @@ public final class MainActivity extends Activity {
         if(reload)refreshTasks();
     }
     private void renderTaskDetailHeader(){
-        taskDetailPane.removeAllViews();
+        taskDetailPane.removeAllViews();taskDetailDuration=null;
         LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);taskDetailPane.addView(bar);
         Button back=action(lr("‹ Задачи","‹ Tasks")),refresh=action(lr("Обновить","Refresh"));
         bar.addView(back,new LinearLayout.LayoutParams(0,-2,1f));bar.addView(refresh,new LinearLayout.LayoutParams(0,-2,1f));
         back.setOnClickListener(v->closeTaskRunDetail(true));refresh.setOnClickListener(v->refreshTaskRunDetail());
-        addScreenHeading(taskDetailPane,lr("Фактические данные запуска","Recorded run data"),lr("История запуска","Run history"));
+        addScreenHeading(taskDetailPane,lr("Данные выбранного запуска","Selected run data"),lr("История запуска","Run history"));
+        taskDetailStatus=label("",12,MUTED);taskDetailPane.addView(taskDetailStatus);
     }
-    private void refreshTaskRunDetail(){
+    private void refreshTaskRunDetail(){refreshTaskRunDetail(true);}
+    private void scheduleTaskDetailRefresh(long delay){
+        coreHandler.removeCallbacks(taskDetailTick);
+        if(!isDestroyed()&&!isFinishing()&&HiveTaskHistory.shouldPoll(updateForeground,currentPage==MobileNavigation.TASKS,selectedTaskRunId,taskDetailSnapshot))
+            coreHandler.postDelayed(taskDetailTick,delay);
+    }
+    private void refreshTaskRunDetail(boolean manual){
         final String id=selectedTaskRunId;
-        if(id==null||currentPage!=MobileNavigation.TASKS)return;
-        final int generation=++taskDetailGeneration;
+        if(id==null||currentPage!=MobileNavigation.TASKS||taskDetailBusy||(!manual&&!updateForeground))return;
+        coreHandler.removeCallbacks(taskDetailTick);
+        final int generation=++taskDetailGeneration;taskDetailBusy=true;
+        if(manual&&taskDetailStatus!=null)taskDetailStatus.setText(lr("Обновление…","Refreshing…"));
         try{hiveRequest("run_history",new JSONObject().put("id",id),run->{
             if(currentPage!=MobileNavigation.TASKS||generation!=taskDetailGeneration||!id.equals(selectedTaskRunId))return;
-            if(!HiveTaskHistory.exactRun(run,id)){showTaskRunUnavailable();return;}
-            int y=taskScroll.getScrollY();renderTaskRunDetail(run);
-            taskScroll.post(()->{if(id.equals(selectedTaskRunId))taskScroll.scrollTo(0,y);});
-        },()->{if(generation==taskDetailGeneration&&id.equals(selectedTaskRunId)&&currentPage==MobileNavigation.TASKS)showTaskRunUnavailable();});}
-        catch(JSONException invalid){showTaskRunUnavailable();}
+            taskDetailBusy=false;
+            if(!HiveTaskHistory.exactRun(run,id)){taskRunRefreshFailed();return;}
+            // Avoid rebuilding an unchanged detail view and preserve the reader's scroll.
+            if(taskDetailSnapshot==null||!taskDetailSnapshot.toString().equals(run.toString())){
+                int y=taskScroll.getScrollY();taskDetailSnapshot=run;renderTaskRunDetail(run);
+                taskScroll.post(()->{if(generation==taskDetailGeneration&&id.equals(selectedTaskRunId))taskScroll.scrollTo(0,y);});
+            }
+            refreshTaskDetailDuration(run);
+            taskDetailStatus.setText((HiveTaskHistory.liveActivity(run)?lr("В реальном времени","Live activity"):lr("Обновлено","Updated"))+" · "+hiveTime(System.currentTimeMillis()));
+            scheduleTaskDetailRefresh(5000L);
+        },()->{if(generation==taskDetailGeneration&&id.equals(selectedTaskRunId)&&currentPage==MobileNavigation.TASKS){taskDetailBusy=false;taskRunRefreshFailed();}},false);}
+        catch(JSONException invalid){taskDetailBusy=false;taskRunRefreshFailed();}
+    }
+    private void taskRunRefreshFailed(){
+        if(taskDetailSnapshot==null)showTaskRunUnavailable();
+        else{
+            taskDetailStatus.setText(lr("Обновить не удалось. Показаны последние данные.","Refresh failed. Showing the last available data."));
+            scheduleTaskDetailRefresh(10000L);
+        }
     }
     private void showTaskRunUnavailable(){
         renderTaskDetailHeader();
         taskDetailPane.addView(label(lr("История этого запуска недоступна. Повторите обновление.","History for this exact run is unavailable. Try refreshing."),14,MUTED));
+    }
+    private void refreshTaskDetailDuration(JSONObject run){
+        if(taskDetailDuration==null)return;
+        long start=run.optLong("started_at_ms",0),last=run.optLong("last_event_at_ms",0);
+        String state=run.optString("state","");
+        if(start>0&&(HiveTaskHistory.active(state)||last>=start)){
+            long elapsed=Math.max(0,(HiveTaskHistory.active(state)?System.currentTimeMillis():last)-start)/1000L;
+            taskDetailDuration.setText(lr("Длительность","Duration")+" · "+elapsed/60+lr(" мин "," min ")+elapsed%60+lr(" с"," s"));
+        }
     }
     private void renderTaskRunDetail(JSONObject run){
         renderTaskDetailHeader();
@@ -3716,11 +3752,11 @@ public final class MainActivity extends Activity {
         if(start>0)summary.addView(label(lr("Начало","Started")+" · "+hiveTime(start),13,TEXT));
         if(last>0)summary.addView(label((HiveTaskHistory.terminal(state)?lr("Последняя отметка завершения","Last recorded completion"):lr("Последняя отметка","Last recorded activity"))+" · "+hiveTime(last),13,MUTED));
         if(start>0&&(HiveTaskHistory.active(state)||last>=start)){
-            long elapsed=Math.max(0,(HiveTaskHistory.active(state)?System.currentTimeMillis():last)-start)/1000L;
-            summary.addView(label(lr("Длительность","Duration")+" · "+elapsed/60+lr(" мин "," min ")+elapsed%60+lr(" с"," s"),12,MUTED));
+            taskDetailDuration=label("",12,MUTED);summary.addView(taskDetailDuration);
+            refreshTaskDetailDuration(run);
         }
-        if(taskSnapshot!=null&&run.optString("id").equals(taskSnapshot.optString("active_run"))&&HiveTaskHistory.active(state)){
-            String phase=HiveTaskHistory.activePhase(taskSnapshot.optString("active_phase",""),taskEnglish());
+        if(HiveTaskHistory.liveActivity(run)){
+            String phase=HiveTaskHistory.activePhase(run.optString("active_phase",""),taskEnglish());
             if(!phase.isEmpty())summary.addView(label(phase,13,TEXT));
         }
         styleSection(summary);
@@ -3737,11 +3773,12 @@ public final class MainActivity extends Activity {
         LinearLayout activity=section(taskDetailPane,lr("Журнал действий","Activity history"),10);
         JSONObject history=run.optJSONObject("activity");
         JSONArray events=history==null?null:history.optJSONArray("events");
+        if(HiveTaskHistory.liveActivity(run))activity.addView(label(lr("Текущие действия. Журнал сохраняется в конце запуска.","Live observations. The journal is saved after the run."),12,MUTED));
         if(events==null)activity.addView(label(HiveTaskHistory.active(state)?
             lr("Журнал ещё не сохранён. Сейчас доступен только подтверждённый статус запуска.","The journal has not been saved yet. Only the recorded run status is available."):
             lr("Подробный журнал для этого запуска не сохранён.","A detailed journal was not saved for this run."),13,MUTED));
         else{
-            if(events.length()==0)activity.addView(label(lr("Сохранённых действий нет.","No recorded actions."),13,MUTED));
+            if(events.length()==0)activity.addView(label(HiveTaskHistory.liveActivity(run)?lr("Действий пока не получено.","No observations yet."):lr("Сохранённых действий нет.","No recorded actions."),13,MUTED));
             for(int i=0;i<events.length();i++){
                 JSONObject event=events.optJSONObject(i);if(event==null)continue;
                 TextView name=label(HiveTaskHistory.activityLabel(event,taskEnglish()),14,TEXT);name.setPadding(0,dp(7),0,dp(2));activity.addView(name);
@@ -3931,6 +3968,9 @@ public final class MainActivity extends Activity {
         hiveRequest(action,payload,done,()->{});
     }
     private void hiveRequest(String action,JSONObject payload,java.util.function.Consumer<JSONObject> done,Runnable failed){
+        hiveRequest(action,payload,done,failed,true);
+    }
+    private void hiveRequest(String action,JSONObject payload,java.util.function.Consumer<JSONObject> done,Runnable failed,boolean showErrorToast){
         new Thread(()->{
             try{
                 JSONObject result=HiveJobService.request(this,action,payload);
@@ -3938,7 +3978,7 @@ public final class MainActivity extends Activity {
                     HiveJobService.syncWakeups(getApplicationContext(),"create".equals(action)||("enable".equals(action)&&payload.optBoolean("enabled")));
                 runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())done.accept(result);});
             }catch(Exception|LinkageError e){
-                runOnUiThread(()->{if(!isDestroyed()&&!isFinishing()){failed.run();Toast.makeText(this,lr("Улей недоступен. Повторите попытку.","Hive unavailable. Try again."),Toast.LENGTH_LONG).show();}});
+                runOnUiThread(()->{if(!isDestroyed()&&!isFinishing()){failed.run();if(showErrorToast)Toast.makeText(this,lr("Улей недоступен. Повторите попытку.","Hive unavailable. Try again."),Toast.LENGTH_LONG).show();}});
             }
         },"eva-hive-management").start();
     }
@@ -4450,7 +4490,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause(){
         rememberDraft();
         if(currentPage==0)deactivateChatInput();
-        updateForeground=false;coreHandler.removeCallbacks(chatQuotaTick);updateHandler.removeCallbacks(updateTick);coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
+        updateForeground=false;coreHandler.removeCallbacks(taskDetailTick);coreHandler.removeCallbacks(chatQuotaTick);updateHandler.removeCallbacks(updateTick);coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
     }
     private void ensureCore(){
         if(!coreMonitoring||coreChanging||isDestroyed()||isFinishing())return;
@@ -4990,6 +5030,7 @@ public final class MainActivity extends Activity {
         }).start();
     }
     @Override protected void onDestroy(){
+        coreHandler.removeCallbacks(taskDetailTick);
         coreHandler.removeCallbacks(chatQuotaTick);
         if(githubLogin!=null){githubLogin.cancel();githubLogin=null;}
         dismissGithubLoginDialog();

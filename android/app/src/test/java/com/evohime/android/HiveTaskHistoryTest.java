@@ -41,6 +41,18 @@ public class HiveTaskHistoryTest {
         assertNull(groups.get(1).definition());
         assertEquals(1,groups.get(2).runs.size());assertEquals(1,groups.get(3).runs.size());
     }
+    @Test public void liveActivityIsNotInferredForStoredOrTerminalRuns()throws Exception{
+        JSONObject run=new JSONObject().put("id","run").put("state","running").put("activity",new JSONObject().put("events",new JSONArray()));
+        assertFalse(HiveTaskHistory.liveActivity(run));
+        run.put("activity_live",true);assertTrue(HiveTaskHistory.liveActivity(run));
+        assertTrue(HiveTaskHistory.shouldPoll(true,true,"run",run));
+        assertFalse(HiveTaskHistory.shouldPoll(false,true,"run",run));
+        assertFalse(HiveTaskHistory.shouldPoll(true,false,"run",run));
+        assertFalse(HiveTaskHistory.shouldPoll(true,true,"another",run));
+        run.put("state","completed");assertFalse(HiveTaskHistory.liveActivity(run));
+        assertFalse(HiveTaskHistory.shouldPoll(true,true,"run",run));
+        run.put("state","running").put("activity",JSONObject.NULL);assertFalse(HiveTaskHistory.liveActivity(run));
+    }
     @Test public void presentationDoesNotClaimUnknownOrUnperformedPublication()throws Exception{
         assertEquals("Status unavailable",HiveTaskHistory.status("unrecognized_internal",true));
         assertEquals("Требуется внимание",HiveTaskHistory.status("blocked",false));

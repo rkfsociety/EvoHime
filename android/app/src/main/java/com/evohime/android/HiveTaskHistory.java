@@ -62,6 +62,13 @@ final class HiveTaskHistory {
         long start=run.optLong("started_at_ms",0);
         return start>0?start:run.optLong("last_event_at_ms",0);
     }
+    static boolean liveActivity(JSONObject run){
+        return run!=null&&"running".equals(run.optString("state"))&&run.optBoolean("activity_live",false)&&
+            run.optJSONObject("activity")!=null&&run.optJSONObject("activity").optJSONArray("events")!=null;
+    }
+    static boolean shouldPoll(boolean foreground,boolean detailVisible,String selectedRun,JSONObject snapshot){
+        return foreground&&detailVisible&&exactRun(snapshot,selectedRun)&&active(snapshot.optString("state"));
+    }
     static boolean active(String state){
         return "queued".equals(state)||"starting".equals(state)||"running".equals(state);
     }
