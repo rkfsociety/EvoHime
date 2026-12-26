@@ -2656,6 +2656,41 @@ fn unavailable_observation_status_payload() -> Result<Vec<u8>, serde_json::Error
     }))
 }
 
+// Configured upper bounds, not actual free slots or provider quota. The Core
+// owns the direct adapter and must not infer these from a daemon's event counts.
+fn core_codex_batch_limit(settings: &crate::hive_settings::HiveSettings) -> Option<u16> {
+    (settings.hive_execution_backend == crate::hive_settings::HiveExecutionBackend::CodexCli)
+        .then_some(crate::hive_codex_session::MAX_BATCH_ASSIGNMENTS as u16)
+}
+
+fn set_core_batch_limit(
+    limits: &mut crate::hive_state::HiveLimits,
+    settings: &crate::hive_settings::HiveSettings,
+) {
+    limits.codex_cli_batch_limit = core_codex_batch_limit(settings);
+    limits.codex_cli_batch_limit_reason = limits
+        .codex_cli_batch_limit
+        .map(|_| crate::hive_state::HiveCodexBatchLimitReason::Adapter);
+}
+
+fn core_direct_batch_ceiling(
+    settings: &crate::hive_settings::HiveSettings,
+    project_id: &str,
+) -> u16 {
+    settings
+        .effective_project_parallel_limit_for_backend(
+            settings.hive_execution_backend,
+            Some(project_id),
+        )
+        .min(settings.effective_worker_ceiling())
+        .min(crate::hive_settings::MAX_SUBAGENT_HARD_LIMIT)
+        .min(
+            core_codex_batch_limit(settings)
+                .map(u32::from)
+                .unwrap_or(u32::MAX),
+        ) as u16
+}
+
 #[cfg(test)]
 mod hive_task_projection_tests {
     use super::{
@@ -2760,39 +2795,4 @@ mod hive_task_projection_tests {
         assert!(!hive_task_is_same_or_child("pulse-other:role-a", "pulse"));
         assert!(!hive_task_is_same_or_child("pulse", "pulse:role-a"));
     }
-}
-
-// Configured upper bounds, not actual free slots or provider quota. The Core
-// owns the direct adapter and must not infer these from a daemon's event counts.
-fn core_codex_batch_limit(settings: &crate::hive_settings::HiveSettings) -> Option<u16> {
-    (settings.hive_execution_backend == crate::hive_settings::HiveExecutionBackend::CodexCli)
-        .then_some(crate::hive_codex_session::MAX_BATCH_ASSIGNMENTS as u16)
-}
-
-fn set_core_batch_limit(
-    limits: &mut crate::hive_state::HiveLimits,
-    settings: &crate::hive_settings::HiveSettings,
-) {
-    limits.codex_cli_batch_limit = core_codex_batch_limit(settings);
-    limits.codex_cli_batch_limit_reason = limits
-        .codex_cli_batch_limit
-        .map(|_| crate::hive_state::HiveCodexBatchLimitReason::Adapter);
-}
-
-fn core_direct_batch_ceiling(
-    settings: &crate::hive_settings::HiveSettings,
-    project_id: &str,
-) -> u16 {
-    settings
-        .effective_project_parallel_limit_for_backend(
-            settings.hive_execution_backend,
-            Some(project_id),
-        )
-        .min(settings.effective_worker_ceiling())
-        .min(crate::hive_settings::MAX_SUBAGENT_HARD_LIMIT)
-        .min(
-            core_codex_batch_limit(settings)
-                .map(u32::from)
-                .unwrap_or(u32::MAX),
-        ) as u16
 }
