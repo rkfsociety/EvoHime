@@ -1483,6 +1483,58 @@ mod tests {
     }
 
     #[test]
+    fn audit_topics_do_not_require_executing_tests_or_builds() {
+        for prompt in [
+            "Проведи аудит пятью исследователями: архитектура, производительность, надёжность, тесты и интерфейс. Не изменяй файлы. Объедини результаты в отчёт.",
+            "Проверь архитектуру, тесты и сборку; изучи cargo test и npm test как часть CI.",
+            "Audit the project: architecture, reliability, tests and build pipeline; report findings only.",
+            "Review test coverage and cargo test configuration.",
+            "Изучи тесты. Не запускай тесты.",
+            "Review tests. Do not run cargo test.",
+        ] {
+            let mut requirements = super::DeliveryRequirements::from_prompt(prompt);
+            super::reconcile_delivery_requirements(&mut requirements, false);
+            assert!(!requirements.verification_command, "{prompt}");
+            assert!(!requirements.verification, "{prompt}");
+            assert!(
+                requirements.missing(true, false, false, false).is_empty(),
+                "{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_verification_commands_remain_required_without_mutation() {
+        for prompt in [
+            "Изучи архитектуру и запусти тесты.",
+            "Проверь, проходят ли тесты.",
+            "Ничего не изменяй. Выполни cargo test.",
+            "Do not change anything. Run the tests.",
+            "Run `dotnet test`.",
+            "cargo test --workspace",
+            "`cargo test`.",
+            "Выполни npm run lint.",
+            "Проведи тестирование.",
+            "pytest",
+            "Собери проект.",
+        ] {
+            let mut requirements = super::DeliveryRequirements::from_prompt(prompt);
+            super::reconcile_delivery_requirements(&mut requirements, false);
+            assert!(requirements.verification_command, "{prompt}");
+            assert!(requirements.verification, "{prompt}");
+            assert_eq!(
+                requirements.missing(true, false, false, false),
+                vec!["проверить результат"],
+                "{prompt}"
+            );
+            assert!(
+                requirements.missing(true, false, true, false).is_empty(),
+                "{prompt}"
+            );
+        }
+    }
+
+    #[test]
     fn read_only_survey_prompt_does_not_require_mutation_or_commit() {
         let requirements = super::DeliveryRequirements::from_prompt(
             "ПЕРЕД ТЕМ КАК ПЛАНИРОВАТЬ ИЗМЕНЕНИЯ: проверь checkout, перед коммитом перечитай правила. \

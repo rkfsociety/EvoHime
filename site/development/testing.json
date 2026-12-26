@@ -2,6 +2,30 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-codex-automatic-batch-1607-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000956",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "durationSeconds": 105.002,
+        "modelRequests": 0,
+        "toolCalls": 31,
+        "errors": 3,
+        "activeAgents": 5
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Обычная задача аудита без названия инструмента: опубликованный Core 956 объявил ёмкость 8; Королева сама запросила пакет из пяти, адаптер принял. Пять агентов работали одновременно 32,534 с. Четыре результата приняты, два требовали доработки (включая отдельное последующее поручение). После первого ответа шлюз завершения потребовал проверку; следующий ход после дополнительного поручения завершился agent_runtime_failed. 28 из 31 результата инструментов успешны, без изменений проекта. Параллельность подтверждена, итоговый отчёт не доставлен; точная первопричина сбоя неизвестна. Токены Codex не сообщены.",
+        "en": "Ordinary audit without naming a tool: released Core 956 advertised capacity 8; Queen selected a batch of five and the adapter accepted. Five children overlapped for 32.534 s. Four accepted results and two returned for revision, including a separate follow-up. Delivery gate required verification after the first answer; next turn after follow-up failed with agent_runtime_failed. 28 of 31 tool results succeeded, no project mutations. Concurrency verified; final report not delivered, underlying cause unknown. Codex token usage unreported."
+      }
+    },
+    {
       "date": "2026-12-26",
       "platform": "Windows",
       "version": "0.0.000954",
@@ -3173,6 +3197,26 @@
   ],
   "issues": [
     {
+      "id": "codex-hive-audit-finalization-2026-12-26",
+      "area": "hive",
+      "status": "open",
+      "title": {
+        "ru": "Улей: финализация отчёта после пакетного аудита",
+        "en": "Hive: report finalization after batched audit"
+      },
+      "note": {
+        "ru": "Королева сформировала ответ после пяти детей, но шлюз потребовал проверку результата; после дополнительного поручения следующий ход завершился общим agent_runtime_failed. Маршрут read_only_fallback, реальных записей нет. Требуется различать исследование тестов и явный запуск тестов; точная причина последующего сбоя не зарегистрирована.",
+        "en": "Queen produced an answer after five children, but the delivery gate required result verification; after an additional assignment the next turn ended in generic agent_runtime_failed. read_only_fallback route, no actual writes. Distinguish research about tests from requests to execute tests; downstream failure cause not recorded."
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "history": [
+        {
+          "date": "2026-12-26",
+          "status": "open"
+        }
+      ]
+    },
+    {
       "id": "codex-cli-hive-automatic-batch-choice",
       "area": "hive",
       "status": "partial",
@@ -3181,14 +3225,18 @@
         "en": "Automatic choice of batch delegation"
       },
       "note": {
-        "ru": "На Core 954 обычный запрос дал пять последовательных делегирований; явный диагностический запрос подтвердил один фактический пакет из пяти и пик пяти одновременно. Диспетчеризация работает; самостоятельный выбор Королевой требует повторной проверки.",
-        "en": "Core 954 ordinary request produced five sequential delegations; explicit diagnostic request verified a real batch of five and peak five concurrent children. Dispatch works; Queen's automatic choice requires a replay."
+        "ru": "На Core 954 обычный запрос дал пять последовательных делегирований; явный диагностический запрос подтвердил один фактический пакет из пяти и пик пяти одновременно. Диспетчеризация работает; самостоятельный выбор Королевой требует повторной проверки. Core 956 подтвердил автоматический выбор пакета из пяти в обычной задаче и пик 5, но итоговый отчёт не доставлен из-за отдельного сбоя финализации.",
+        "en": "Core 954 ordinary request produced five sequential delegations; explicit diagnostic request verified a real batch of five and peak five concurrent children. Dispatch works; Queen's automatic choice requires a replay. Core 956 verified automatic selection of a five-child batch for an ordinary request and peak five, but final delivery failed due to a separate finalization failure."
       },
       "source": "docs/audit-hive-desktop-session-2026-12-26.md",
       "history": [
         {
           "date": "2026-12-26",
           "status": "open"
+        },
+        {
+          "date": "2026-12-26",
+          "status": "partial"
         },
         {
           "date": "2026-12-26",

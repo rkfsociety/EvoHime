@@ -1399,22 +1399,8 @@ impl DeliveryRequirements {
                 "permitted static checks",
             ],
         );
-        let verification_command = contains_unnegated_marker(
-            &prompt,
-            &[
-                "тест",
-                "test",
-                "собери",
-                "сборк",
-                "прогон",
-                "cargo",
-                "npm",
-                "pytest",
-                "gradle",
-                "dotnet",
-                "ctest",
-            ],
-        );
+        // A test suite may be a research topic, not a command to execute.
+        let verification_command = !static_checks_only && requests_verification_command(&prompt);
         Self {
             research: contains_unnegated_marker(
                 &prompt,
@@ -1437,12 +1423,13 @@ impl DeliveryRequirements {
                         "убер",
                     ],
                 ),
-            verification: (!read_only_survey || verification_command)
-                && contains_unnegated_marker(
-                    &prompt,
-                    &["проверь", "провер", "тест", "test", "собери", "запусти"],
-                ),
-            verification_command: !read_only_survey && !static_checks_only && verification_command,
+            verification: verification_command
+                || (!read_only_survey
+                    && contains_unnegated_marker(
+                        &prompt,
+                        &["проверь", "провер", "тест", "test", "собери", "запусти"],
+                    )),
+            verification_command,
             diff_check: !read_only_survey && prompt.contains("git diff --check"),
             // A mention of historical commits, e.g. "последние три коммита",
             // is not a request to create one.
@@ -1568,6 +1555,105 @@ pub(crate) fn reconcile_delivery_requirements(
         result.verification_skipped_inspection = true;
     }
     result
+}
+
+/// Recognize requested execution, not a test/build topic in a research report.
+/// Keep actual commands and explicit run/check imperatives as verification gates.
+/// The vocabulary uses the same negation-aware routing helper as other intents.
+fn requests_verification_command(prompt: &str) -> bool {
+    const COMMANDS: &[&str] = &[
+        "cargo test",
+        "cargo build",
+        "cargo check",
+        "cargo clippy",
+        "npm test",
+        "npm run test",
+        "npm run build",
+        "npm run lint",
+        "npx vitest",
+        "pnpm test",
+        "yarn test",
+        "pytest",
+        "python -m pytest",
+        "python3 -m pytest",
+        "gradle test",
+        "gradle build",
+        "gradlew test",
+        "./gradlew test",
+        "dotnet test",
+        "dotnet build",
+        "ctest",
+    ];
+    // A standalone command is an execution request; mentioning that command
+    // inside an architecture/test-coverage audit is not.
+    let standalone =
+        prompt.trim_matches(|c: char| c.is_whitespace() || matches!(c, '`' | '.' | '!'));
+    if matches!(
+        standalone,
+        "собери" | "build" | "прогони тесты" | "run tests"
+    ) || COMMANDS.iter().any(|command| {
+        standalone == *command
+            || standalone
+                .strip_prefix(*command)
+                .is_some_and(|tail| tail.starts_with(" -"))
+    }) {
+        return true;
+    }
+    if contains_unnegated_marker(
+        prompt,
+        &[
+            "запусти тест",
+            "запустить тест",
+            "выполни тест",
+            "выполнить тест",
+            "прогони тест",
+            "прогнать тест",
+            "проведи тестирование",
+            "запусти проверку",
+            "проверь тесты",
+            "проверь, проходят ли тесты",
+            "проверь проходят ли тесты",
+            "запусти сборк",
+            "выполни сборк",
+            "собери проект",
+            "собери приложение",
+            "собери пакет",
+            "run tests",
+            "run the tests",
+            "run a test",
+            "run unit tests",
+            "run integration tests",
+            "run the checks",
+            "run verification",
+            "execute tests",
+            "execute the tests",
+            "check whether the tests pass",
+            "check if the tests pass",
+            "build the project",
+            "build project",
+            "build the application",
+            "run the build",
+        ],
+    ) {
+        return true;
+    }
+    // A concrete command following an execution verb remains mandatory even
+    // when the user separately forbids edits (some runners are read-only).
+    [
+        "выполни",
+        "выполнить",
+        "запусти",
+        "запустить",
+        "run",
+        "execute",
+    ]
+    .iter()
+    .any(|verb| {
+        COMMANDS.iter().any(|command| {
+            contains_unnegated_marker(prompt, &[&format!("{verb} {command}")])
+                || contains_unnegated_marker(prompt, &[&format!("{verb} `{command}")])
+        })
+    })
 }
 
 /// Recognize a requested commit operation rather than a mention of history.

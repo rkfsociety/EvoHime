@@ -617,15 +617,41 @@ fn is_safe_failure_token(candidate: &str) -> bool {
         && !candidate.to_ascii_lowercase().contains("sk-")
 }
 
+// Codex's private runtime and transport enums expose only these stable codes.
+// Match the entire first token, never a substring of arbitrary provider text.
+fn classify_codex_failure(error: &str) -> Option<&'static str> {
+    let candidate = error
+        .strip_prefix("agent runtime failed: ")
+        .unwrap_or(error)
+        .split(':')
+        .next()?;
+    Some(match candidate {
+        "hive_codex_recovery_required" => "hive_codex_recovery_required",
+        "hive_codex_storage_error" => "hive_codex_storage_error",
+        "hive_codex_isolation_unavailable" => "hive_codex_isolation_unavailable",
+        "hive_codex_invalid_tool_catalog" => "hive_codex_invalid_tool_catalog",
+        "hive_codex_invalid_turn" => "hive_codex_invalid_turn",
+        "hive_codex_turn_failed" => "hive_codex_turn_failed",
+        "hive_codex_turn_interrupted" => "hive_codex_turn_interrupted",
+        "hive_codex_input_limit" => "hive_codex_input_limit",
+        "hive_codex_included_limit_reached" => "hive_codex_included_limit_reached",
+        "hive_codex_limits_unavailable" => "hive_codex_limits_unavailable",
+        "hive_codex_transport_closed" => "hive_codex_transport_closed",
+        "hive_codex_protocol_error" => "hive_codex_protocol_error",
+        "hive_codex_protocol_frame_limit" => "hive_codex_protocol_frame_limit",
+        "hive_codex_protocol_capacity" => "hive_codex_protocol_capacity",
+        "hive_codex_protocol_timeout" => "hive_codex_protocol_timeout",
+        "hive_codex_rpc_rejected" => "hive_codex_rpc_rejected",
+        _ => return None,
+    })
+}
+
 fn classify_failure_error(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
     // Отказ egress-guardrail обязан сохранить причину: размер payload и
     // найденный секрет — разные события, и generic `task_failed` их скрывал.
-    if lower == "hive_codex_recovery_required"
-        || lower.starts_with("hive_codex_recovery_required:")
-        || lower == "agent runtime failed: hive_codex_recovery_required"
-    {
-        "hive_codex_recovery_required"
+    if let Some(code) = classify_codex_failure(&lower) {
+        code
     } else if lower.contains("sensitive_data_blocked") {
         "sensitive_data_blocked"
     } else if lower.contains("egress_payload_too_large") {
@@ -749,11 +775,12 @@ fn classify_failure_operation(error: &str) -> &'static str {
         "ollama.download"
     } else if lower.contains("err_blocked_by_client") {
         "network.request"
-    } else if lower == "hive_codex_recovery_required"
-        || lower.starts_with("hive_codex_recovery_required:")
-        || lower == "agent runtime failed: hive_codex_recovery_required"
-    {
-        "hive.codex.recovery"
+    } else if let Some(code) = classify_codex_failure(&lower) {
+        if code == "hive_codex_recovery_required" {
+            "hive.codex.recovery"
+        } else {
+            "hive.codex.execute"
+        }
     } else if lower.contains("hive_autonomous_preflight") || lower.contains("hive_project_busy") {
         "hive.admission"
     } else if lower.contains("request_source_changed") || lower.contains("request_source_missing") {
@@ -1055,6 +1082,42 @@ mod tests {
         )
         .get("http_status")
         .is_none());
+    }
+
+    #[test]
+    fn codex_terminal_categories_survive_runtime_error_projection() {
+        use crate::hive_codex_protocol::ProtocolError;
+        use crate::hive_codex_session::HiveCodexError;
+        for error in [
+            HiveCodexError::Storage,
+            HiveCodexError::Isolation,
+            HiveCodexError::Catalog,
+            HiveCodexError::Turn,
+            HiveCodexError::Failed,
+            HiveCodexError::Interrupted,
+            HiveCodexError::Limit,
+            HiveCodexError::IncludedLimit,
+            HiveCodexError::LimitsUnavailable,
+            HiveCodexError::Protocol(ProtocolError::Closed),
+            HiveCodexError::Protocol(ProtocolError::Malformed),
+            HiveCodexError::Protocol(ProtocolError::Oversized),
+            HiveCodexError::Protocol(ProtocolError::Capacity),
+            HiveCodexError::Protocol(ProtocolError::Timeout),
+            HiveCodexError::Protocol(ProtocolError::Rejected),
+        ] {
+            let code = error.to_string();
+            let runtime = crate::AgentRunError::Internal(code.clone());
+            let projected = failure_projection(&serde_json::json!({
+                "error": terminal_agent_failure_summary(&runtime)
+            }));
+            assert_eq!(projected["error_code"], code);
+            assert_eq!(projected["operation"], "hive.codex.execute");
+            assert_eq!(projected["source"], "core");
+        }
+        let forged = failure_projection(&serde_json::json!({
+            "error": "agent runtime failed: unrelated hive_codex_input_limit text"
+        }));
+        assert_eq!(forged["error_code"], "agent_runtime_failed");
     }
 
     #[test]
