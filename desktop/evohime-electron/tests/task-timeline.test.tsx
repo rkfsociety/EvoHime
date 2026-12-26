@@ -748,10 +748,16 @@ describe('task timeline', () => {
     expect(screen.queryByRole('button',{name:'Передать ответ в проект'})).toBeNull()
     const finalized=conversationPage('live',{...conversationProjection(2,'final','assistant_message_finalized','personal-task',{content:'Изучи структуру проекта'}),conversationId:PERSONAL_CHAT_ID})
     const completed=conversationPage('live',{...conversationProjection(3,'completed','task_completed','personal-task',{}),conversationId:PERSONAL_CHAT_ID})
-    view.rerender(<TaskTimeline {...props} events={[accepted,finalized,completed]} />)
+    // App supplies its newest-first Core event window. A finalized message
+    // alone does not establish a successful terminal task.
+    view.rerender(<TaskTimeline {...props} events={[finalized,accepted]} />)
+    await screen.findByText('Изучи структуру проекта')
+    expect(screen.queryByRole('button',{name:'Передать ответ в проект'})).toBeNull()
+    view.rerender(<TaskTimeline {...props} events={[completed,finalized,accepted]} />)
     await screen.findByRole('button',{name:'Передать ответ в проект'})
+    expect(screen.getAllByRole('button',{name:'Передать ответ в проект'})).toHaveLength(1)
     expect(calls.some(call=>call.command==='workspace.personalDelegation')).toBe(false)
-    view.rerender(<TaskTimeline {...props} chatId="chat-1" events={[accepted,finalized,completed]} />)
+    view.rerender(<TaskTimeline {...props} chatId="chat-1" events={[completed,finalized,accepted]} />)
     await waitFor(()=>expect(screen.queryByRole('button',{name:'Передать в проект'})).toBeNull())
     expect(screen.queryByRole('button',{name:'Передать ответ в проект'})).toBeNull()
   })
