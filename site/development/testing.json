@@ -2,6 +2,26 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-updater-175-direct-running-shell-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.0175",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "updateFailures": 1
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Попытка прямого запуска updater для комплекта 1296 при работающей, но простаивающей оболочке завершилась Windows 32 после ограниченного ожидания освобождения файлов. Core 958 остался работоспособным, контрольная сумма данных чатов не изменилась. Штатный запуск обновления из самой оболочки в этом прогоне не проверялся.",
+        "en": "Direct launch of the updater for compatibility bundle 1296 while the shell was running but idle ended in Windows error 32 after the bounded file-unlock wait. Core 958 remained healthy and the chat-data checksum was unchanged. The normal in-shell update flow was not exercised in this run."
+      }
+    },
+    {
       "id": "windows-hive-codex-automatic-finalization-1647-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",

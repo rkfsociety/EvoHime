@@ -271,6 +271,18 @@ describe('sidebar update indicator', () => {
 })
 
 describe('standalone updater window', () => {
+  it('explains a late native sharing violation without classifying it as a download failure', () => {
+    const raw = 'updater: встроенное применение модулей не удалось: C:\\EvoHime\\EvoHime.exe is still in use: (os error 32)'
+    const view = updaterUiStatus(status({
+      phase: 'failed', error: raw, activeModule: 'shell-host'
+    }))
+    expect(view.phase).toBe('failed')
+    expect(view.message).toContain('Файлы установки ещё используются')
+    expect(view.message).not.toContain('Не удалось скачать')
+    expect(view.detail).toBe(raw)
+    expect(view.canApply).toBe(false)
+  })
+
   it('renders a minimal ready state without launch or module controls', async () => {
     installUpdaterApi(updaterStatus({ detail: 'Recovery: committed; слот A; fallback сохранён' }))
     render(<UpdaterApp />)

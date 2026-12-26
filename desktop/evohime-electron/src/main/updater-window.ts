@@ -13,6 +13,7 @@ import { ModuleUpdateService, shouldApplyBootstrap } from './update/module-updat
 import { updaterUiStatus, type UpdaterUiStatus } from '@shared/updater'
 import { clearUpdaterStart, recordUpdaterStart } from './update/crash-loop'
 import { updaterInstallDirectory } from './updater-instance'
+import { preflightStandaloneApply } from './updater-install-preflight'
 
 const STATUS_CHANNEL = 'updater.status'
 const CHECK_INTERVAL_MS = 350
@@ -82,6 +83,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     updaterPath: join(installDirectory, 'evohime-updater.exe'),
     installDirectory,
     intervalMs: CHECK_INTERVAL_MS,
+    beforeBlockingApply: () => preflightStandaloneApply(installDirectory, { isCancelled: () => shuttingDown }),
     emit: () => publish(),
     quitForApply: () => {
       options.log('info', 'updater.quit_for_apply', {})
@@ -188,7 +190,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
   ipcMain.removeHandler('updater.skip')
   ipcMain.removeHandler('updater.copy-error')
   ipcMain.removeHandler('updater.resize')
-  ipcMain.handle('updater.get-status', () => updaterUiStatus(service.status))
+  ipcMain.handle('updater.get-status', () => withSkipFlag(updaterUiStatus(service.status)))
   ipcMain.handle('updater.close', () => {
     shuttingDown = true
     updaterTray?.destroy()
@@ -207,8 +209,10 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     }
   })
   ipcMain.handle('updater.copy-error', () => {
-    const error = service.status.error ?? service.status.detail
-    if (typeof error === 'string' && error.length > 0) clipboard.writeText(error)
+    const error = service.status.error ?? ''
+    const detail = service.status.detail
+    const text = error && detail && error !== detail ? `${error}\n${detail}` : error || detail
+    if (text.length > 0) clipboard.writeText(text)
   })
   ipcMain.handle('updater.skip', () => {
     if (shuttingDown || gateRunning) return

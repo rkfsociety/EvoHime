@@ -10,8 +10,8 @@
         "en": "Hive: finish current autonomous cycles"
       },
       "summary": {
-        "ru": "Отдельный режим приостанавливает только новые автономные назначения, не отменяя уже допущенные. Явное продолжение возобновляет выбор, основной выключатель сохраняет отмену. Состояние защищено от устаревших снимков и автоматического восстановления соединения. CI и живой тест ожидаются.",
-        "en": "A separate mode pauses new autonomous admissions without cancelling accepted work. Explicit resume restores selection; the main switch retains cancellation. State is protected from stale settings and reconnect restoration. CI and live replay pending."
+        "ru": "Отдельный режим приостанавливает только новые автономные назначения, не отменяя уже допущенные. Явное продолжение возобновляет выбор, основной выключатель сохраняет отмену. Состояние защищено от устаревших снимков и автоматического восстановления соединения. Комплект 1296 и CI подтверждены; живой тест ожидается.",
+        "en": "A separate mode pauses new autonomous admissions without cancelling accepted work. Explicit resume restores selection; the main switch retains cancellation. State is protected from stale settings and reconnect restoration. Compatibility bundle 1296 and CI verified; live replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

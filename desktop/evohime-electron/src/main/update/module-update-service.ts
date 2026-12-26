@@ -7,6 +7,7 @@ import { disabledUpdateStatus, initialUpdateSteps, type UpdateStatus } from '@sh
 import { parsePercent } from '@shared/updater'
 import { redactError, redactText } from '../diagnostics/redact'
 import { readInstalledModules } from './installed-modules'
+import { SHELL_FILE_UNAVAILABLE, WAITING_FOR_SHELL_FILE, type UpdaterApplyBlock } from '../updater-install-preflight'
 
 export interface ModuleUpdaterStatus {
   readonly schema?: string
@@ -59,6 +60,8 @@ export interface ModuleUpdateServiceOptions {
   readonly onApplyComplete?: (succeeded: boolean) => void
   /** Launches the standalone updater UI and exits the shell instead of applying in-process. */
   readonly launchUpdaterOnApply?: () => boolean
+  /** Standalone updater only: fail before starting the apply worker if shell files are still in use. */
+  readonly beforeBlockingApply?: () => Promise<UpdaterApplyBlock | null>
 }
 
 function joinNativePath(root: string, ...parts: string[]): string {
@@ -146,11 +149,29 @@ export class ModuleUpdateService {
     const availableModules = checked.availableModules ?? []
     if (availableModules.length === 0) return this.releaseGate()
 
+    if (this.options.beforeBlockingApply) {
+      // A retry may have left polling active after a prior worker failure.
+      // Do not let a stale worker status overwrite this local, pre-apply block.
+      this.stop()
+      this.patchLocal({ phase: 'checking', message: WAITING_FOR_SHELL_FILE, detail: '', error: null })
+      let blocked: UpdaterApplyBlock | null
+      try {
+        blocked = await this.options.beforeBlockingApply()
+      } catch {
+        blocked = { message: SHELL_FILE_UNAVAILABLE, detail: 'EvoHime.exe · unavailable' }
+      }
+      if (blocked) {
+        this.patchLocal({ phase: 'failed', blocking: false, message: blocked.message,
+          error: blocked.message, detail: blocked.detail })
+        return 'failed'
+      }
+    }
+
     // A module update is part of launching EvoHime. There is deliberately no
     // user choice here: the regular shell remains closed until the detached
     // worker has taken ownership of the apply transaction.
     await this.prepareComponents(availableModules)
-    return 'applying'
+    return this.current.phase === 'failed' ? 'failed' : 'applying'
   }
 
   async check(): Promise<UpdateStatus> {
@@ -158,7 +179,7 @@ export class ModuleUpdateService {
     this.checkInFlight = true
     try {
       this.lastSerialized = ''
-      this.patchLocal({ phase: 'checking', message: 'Проверяю версии и целостность модулей…', error: null })
+      this.patchLocal({ phase: 'checking', message: 'Проверяю версии и целостность модулей…', detail: '', error: null })
       await this.startUpdater('--check')
     } finally {
       this.checkInFlight = false

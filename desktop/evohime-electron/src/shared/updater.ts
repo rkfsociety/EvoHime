@@ -365,6 +365,14 @@ function formatFailureCopy(
   activeModuleId: string | null,
   existingDetail: string
 ): { readonly message: string; readonly detail: string } {
+  // Native late preflight can still encounter a process that opened the
+  // installation after the standalone UI's early probe.
+  if (/is still in use:.*(?:os error 32|sharing violation)/i.test(rawMessage)) {
+    return {
+      message: 'Файлы установки ещё используются. Если Ева запущена, закройте её обычным способом, затем нажмите «Повторить».',
+      detail: existingDetail || rawMessage
+    }
+  }
   const isNetworkOrDownload = /timeout|timed out|connection|network|dns|econn|enotfound|http|5\d\d|404|скач|загруз|github|сбой сети|ошибка сети/i.test(rawMessage)
   if (isNetworkOrDownload && activeModuleId) {
     const friendly = `Не удалось скачать ${activeModuleId}`

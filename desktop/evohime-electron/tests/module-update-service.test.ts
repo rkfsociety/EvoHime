@@ -64,6 +64,53 @@ describe('ModuleUpdateService', () => {
     expect(quitForApply).toBe(false)
   })
 
+  it('does not spawn an apply worker until standalone shell access is confirmed; Retry rechecks', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'evohime-early-shell-access-'))
+    try {
+      const state = join(root, 'update-state')
+      mkdirSync(state)
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({
+        phase: 'available',
+        available: [{ module: 'shell-host', installed: '1', available: '2' }]
+      }))
+      const probeGate: { resolve?: (value: { message: string; detail: string } | null) => void } = {}
+      const beforeBlockingApply = vi.fn(() => new Promise<{ message: string; detail: string } | null>((resolve) => {
+        probeGate.resolve = resolve
+      }))
+      const service = new ModuleUpdateService({
+        dataDirectory: root,
+        branch: 'main',
+        enabled: true,
+        updaterPath: 'C:\\EvoHime\\evohime-updater.exe',
+        installDirectory: join(root, 'install'),
+        emit: () => {},
+        intervalMs: 60_000,
+        beforeBlockingApply
+      })
+      const blockedGate = service.runLaunchGate()
+      await vi.waitFor(() => expect(beforeBlockingApply).toHaveBeenCalledTimes(1))
+      expect(spawnMock.mock.calls.map(call => call[1]?.[0])).toEqual(['--check'])
+      const resolveProbe = probeGate.resolve
+      expect(resolveProbe).toBeTypeOf('function')
+      if (!resolveProbe) throw new Error('Standalone preflight did not start')
+      resolveProbe({ message: 'EvoHime.exe занят', detail: 'sharing violation' })
+      await expect(blockedGate).resolves.toBe('failed')
+      expect(service.status.phase).toBe('failed')
+      expect(service.status.error).toBe('EvoHime.exe занят')
+      expect(service.status.detail).toBe('sharing violation')
+      expect(service.status.blocking).toBe(false)
+      expect(spawnMock.mock.calls.map(call => call[1]?.[0])).toEqual(['--check'])
+
+      beforeBlockingApply.mockResolvedValueOnce(null)
+      await expect(service.runLaunchGate()).resolves.toBe('applying')
+      expect(beforeBlockingApply).toHaveBeenCalledTimes(2)
+      expect(spawnMock.mock.calls.map(call => call[1]?.[0])).toEqual(['--check', '--check', '--apply'])
+      service.stop()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('skips the recursive launch gate after a transaction relaunch', async () => {
     const root = mkdtempSync(join(tmpdir(), 'evohime-post-update-launch-'))
     try {
