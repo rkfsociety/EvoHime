@@ -7,6 +7,7 @@ final class NativeBridge {
     static native boolean initialize(android.content.Context context);
     interface ChatProgress { void onProgress(String kind,String detail); }
     static native String chat(String key,String model,String prompt,String root,String turn,String chatId,String projectId,String provider,String effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubToken,String githubScope,boolean automaticPublish,boolean detailed,ChatProgress progress);
+    static native String chatWithImage(String key,String model,String prompt,String root,String turn,String chatId,String projectId,String provider,String effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubToken,String githubScope,boolean automaticPublish,boolean detailed,ChatProgress progress,String imageMime,byte[] imageBytes,String imageSha);
     static String githubAccountRequest(String root,String action,String token,String scope,String plan){
         return githubAccountRequestWithTurn(root,action,token,scope,plan,"","");
     }

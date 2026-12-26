@@ -210,6 +210,56 @@ impl PortableModelRound for PortableModelSession {
     }
 }
 
+/// Executes exactly one tool-free model round for a previously admitted image.
+/// The caller must validate the exact route capability and verified user binding first.
+/// No model-proposed action, reasoning preview or recovery loop is accepted.
+///
+/// # Errors
+/// Rejects invalid image scope, provider errors or non-text/tool responses.
+pub async fn analyze_image_once(
+    provider: &mut impl PortableModelRound,
+    messages: Vec<ChatMessage>,
+    options: ChatRequestOptions,
+    progress: &mut impl FnMut(&str, &str),
+) -> Result<ChatResult, String> {
+    let Some(last) = messages.last() else {
+        return Err("Missing image message".into());
+    };
+    if last.role != ChatRole::User
+        || last.images.len() != 1
+        || messages[..messages.len() - 1]
+            .iter()
+            .any(|message| !message.images.is_empty())
+    {
+        return Err("Invalid image message scope".into());
+    }
+    progress("model", "");
+    progress(
+        "usage_start",
+        &portable_context_projection(&messages, &[], false).to_string(),
+    );
+    let (mut result, saved) = provider
+        .chat(&messages, &[], options)
+        .await
+        .map_err(|error| format!("Image analysis failed: {}", error.failure_code()))?;
+    report_usage(progress, result.usage);
+    if !saved {
+        progress("usage_warning", "Не удалось записать расход в журнал ядра");
+    }
+    result.thinking = None;
+    let (visible, leaked) = visible_provider_text(&result.content);
+    if !result.tool_calls.is_empty()
+        || leaked
+        || visible.trim().is_empty()
+        || ["<think>", "</think>", "<analysis>", "</analysis>"]
+            .iter()
+            .any(|marker| visible.contains(*marker))
+    {
+        return Err("Модель не вернула безопасный текстовый ответ на фото".into());
+    }
+    Ok(result)
+}
+
 /// Validates the complete native batch through the registered adapter module.
 pub async fn validate_native_tool_batch(
     registry: &ModuleRegistry,
@@ -1831,6 +1881,75 @@ mod tests {
             name: name.into(),
             arguments: arguments.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn image_analysis_never_dispatches_tool_or_repeats_model_request() {
+        struct ImageModel {
+            calls: usize,
+            tool_response: bool,
+        }
+        impl PortableModelRound for ImageModel {
+            async fn chat(
+                &mut self,
+                messages: &[ChatMessage],
+                tools: &[ToolSpec],
+                _options: ChatRequestOptions,
+            ) -> Result<(ChatResult, bool), ProviderError> {
+                self.calls += 1;
+                assert!(tools.is_empty());
+                assert_eq!(messages.last().expect("user").images.len(), 1);
+                let mut result = ChatResult {
+                    content: "image description".into(),
+                    thinking: Some("hidden".into()),
+                    ..Default::default()
+                };
+                if self.tool_response {
+                    result.tool_calls.push(call("forbidden", "write", "{}"));
+                }
+                Ok((result, true))
+            }
+        }
+        let mut user = ChatMessage::text(ChatRole::User, "describe");
+        user.images
+            .push(evohime_model_gateway::providers::ChatImage {
+                mime_type: "image/jpeg".into(),
+                data_base64: "example".into(),
+            });
+        let mut model = ImageModel {
+            calls: 0,
+            tool_response: false,
+        };
+        let answer = analyze_image_once(
+            &mut model,
+            vec![user.clone()],
+            ChatRequestOptions::default(),
+            &mut |_, _| {},
+        )
+        .await
+        .expect("answer");
+        assert_eq!(answer.content, "image description");
+        assert!(answer.thinking.is_none());
+        assert_eq!(model.calls, 1);
+        model.tool_response = true;
+        assert!(analyze_image_once(
+            &mut model,
+            vec![user.clone()],
+            ChatRequestOptions::default(),
+            &mut |_, _| {}
+        )
+        .await
+        .is_err());
+        assert_eq!(model.calls, 2);
+        assert!(analyze_image_once(
+            &mut model,
+            vec![user.clone(), user],
+            ChatRequestOptions::default(),
+            &mut |_, _| {}
+        )
+        .await
+        .is_err());
+        assert_eq!(model.calls, 2);
     }
 
     #[derive(Default)]

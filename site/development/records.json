@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "android-image-attachment-216-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Камера, фото и файлы в одном меню",
+        "en": "Camera, photos and files in one menu"
+      },
+      "summary": {
+        "ru": "Кандидат Core 936 / Android 216: выбранное фото нормализуется, доступно для предварительного просмотра и отправляется в один раунд анализа только при подтверждённой поддержке точной модели. Неизвестная поддержка блокирует отправку; CI и живая приёмка ожидаются.",
+        "en": "Core 936 / Android 216 candidate: normalized photo preview and one analysis-only model round, admitted only with explicit support for the exact model. Unknown capability blocks submission; CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
+    },
+    {
       "id": "android-hive-unified-run-history-215-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Unified Hive task and run history"
       },
       "summary": {
-        "ru": "Кандидат Core 935 / Android 215: единая карточка расписания, точная история запуска с подтверждёнными этапами, метриками и причиной остановки. Незавершённая публикация не считается успехом. CI и живая приёмка ожидаются.",
-        "en": "Core 935 / Android 215 candidate: unified schedule card and exact run history with recorded steps, metrics and stop reason. Incomplete publication does not count as success. CI and installed-app acceptance pending."
+        "ru": "Core 935 / Android 215 опубликованы: единая карточка расписания, точная история запуска с подтверждёнными этапами, метриками и причиной остановки. Незавершённая публикация не считается успехом. Живая приёмка ожидается.",
+        "en": "Core 935 / Android 215 published: unified schedule card and exact run history with recorded steps, metrics and stop reason. Incomplete publication does not count as success. Installed-app acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

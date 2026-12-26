@@ -7,7 +7,7 @@ import java.util.UUID;
 final class ChatSendQueue {
     static final int LIMIT=20;
     static final class Item {
-        final String chatId,model,prompt,turnId;
+        final String chatId,model,prompt,turnId,imageDigest;
         final RouterProvider provider;
         final ChatEffort effort;
         final boolean useMemory,useTools,useNetwork;
@@ -49,8 +49,18 @@ final class ChatSendQueue {
             Item item=new Item(chat,provider,model,prompt,effort,useMemory,useTools,useNetwork,session,repo,branch,accountId,0,turn);
             item.persisted=true;return item;
         }
+        static Item image(String chat,RouterProvider provider,String model,String prompt,ChatEffort effort,String digest){
+            return restoredImage(chat,UUID.randomUUID().toString(),provider,model,prompt,effort,digest);
+        }
+        static Item restoredImage(String chat,String turn,RouterProvider provider,String model,String prompt,ChatEffort effort,String digest){
+            if(provider==null||!ChatPendingDrafts.validImageReference(digest,provider.id,model)||digest.isEmpty())throw new IllegalArgumentException("Invalid image binding");
+            return new Item(chat,provider,model,prompt,effort,false,false,false,"","","",0,0,turn,digest);
+        }
         private Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubSession,String repository,String branch,long accountId,long accessGrant,String turnId){
-            this.turnId=turnId;
+            this(chatId,provider,model,prompt,effort,useMemory,useTools,useNetwork,githubSession,repository,branch,accountId,accessGrant,turnId,"");
+        }
+        private Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubSession,String repository,String branch,long accountId,long accessGrant,String turnId,String imageDigest){
+            this.turnId=turnId;this.imageDigest=imageDigest;
             this.accessGrant=accessGrant;this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;this.effort=effort;this.useMemory=useMemory;this.useTools=useTools;this.useNetwork=useNetwork;this.githubSession=githubSession;this.githubRepository=repository;this.githubBranch=branch;this.githubAccountId=accountId;
         }
     }

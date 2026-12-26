@@ -22,6 +22,8 @@
     <application android:label="EvoHime" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@style/EvaTheme">
         <provider android:name=".ChatExportProvider" android:authorities="${applicationId}.chat-export"
             android:exported="false" android:grantUriPermissions="true"/>
+        <provider android:name=".ChatImageCameraProvider" android:authorities="${applicationId}.chat-camera"
+            android:exported="false" android:grantUriPermissions="true"/>
         <receiver android:name=".InstallResultReceiver" android:exported="false"/>
         <service android:name=".HiveJobService" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE"/>

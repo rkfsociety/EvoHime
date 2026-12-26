@@ -473,6 +473,7 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
     let mut activities=HashMap::<String,Value>::new();
     let mut outcomes=HashMap::<String,Value>::new();
     let mut task_states=HashMap::<String,String>::new();
+    let mut image_turns=std::collections::HashSet::<String>::new();
     for event in pages.into_iter().rev().flatten() {
         let turn=event.turn_id.or(event.task_id).unwrap_or_default();
         if !matches!(event.kind.as_str(),"user_message_accepted"|"assistant_message_finalized"|"portable_task_state"|ACTIVITY|GITHUB) {continue;}
@@ -510,6 +511,7 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
             _=>{
                 let content=data["content"].as_str().ok_or("Missing message content")?;
                 let role=if event.kind=="user_message_accepted" {"user"} else {"assistant"};
+                if role=="user" && data.get("image_binding").is_some(){image_turns.insert(turn.clone());}
                 // A publication receipt can replace a prepared assistant answer.
                 // Keep one final answer per turn, in its original chat position.
                 if role=="assistant"{
@@ -525,7 +527,10 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
     let latest_user=transcript.iter().rfind(|(_,role,_)|*role=="user").map(|(turn,_,_)|turn.as_str());
     let mut result=Vec::new();
     for (index,(turn,role,content)) in transcript.iter().enumerate() {
-        result.push(json!({"role":role,"content":content,"turn":turn}));
+        let image_attached=*role=="user"&&image_turns.contains(turn);
+        let mut row=json!({"role":role,"content":content,"turn":turn});
+        if image_attached{row["image_attached"]=json!(true);}
+        result.push(row);
         if *role=="user" {
             let answered=transcript.iter().any(|(id,role,_)|id==turn&&*role=="assistant");
             let task_state=task_states.get(turn).map(String::as_str);
@@ -564,7 +569,9 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
                         _=>{},
                     }
                 }
-                if !active&&can_recover&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
+                if !active&&can_recover&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){
+                    if image_attached {activity["recover_image_unavailable"]=json!(true);} else {activity["recover_prompt"]=json!(content);}
+                }
                 result.push(json!({"role":"activity","data":activity,"turn":turn}));
             }
         }

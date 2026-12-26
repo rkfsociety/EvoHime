@@ -140,6 +140,16 @@ public final class MainActivity extends Activity {
     private LinearLayout attachmentRows;
     private ChatAttachmentDrafts attachmentDrafts;
     private String attachmentPickerChat="",attachmentReadingChat="";
+    private static final int ATTACH_PHOTO_REQUEST=7346,ATTACH_CAMERA_REQUEST=7347,ATTACH_CAMERA_PERMISSION=7348;
+    private ChatImageDrafts imageDrafts;
+    private final java.util.Map<String,ChatImageDrafts.Image> imageDraftCache=new java.util.HashMap<>();
+    private final java.util.Set<String> loadedImageDrafts=new java.util.HashSet<>(),brokenImageDrafts=new java.util.HashSet<>();
+    private final java.util.Set<String> visionModels=new java.util.HashSet<>();
+    private RouterProvider visionCatalogProvider;
+    private String cameraPermissionChat="";
+    private Uri cameraCaptureUri;
+    private int attachmentPickerType;
+    private final java.util.Set<String> importPollScheduled=new java.util.HashSet<>();
     private static final int ATTACH_DOCUMENT_REQUEST=7345;
 
     private final HashSet<String> accessPersistenceFailed=new HashSet<>();
@@ -266,7 +276,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         boolean liveNavigation=state!=null&&MobileNavigation.liveRecreation(
             state.getString("navigation_session"),MobileNavigation.processSession());
-        if(state!=null){diagnosticSince=state.getLong("diagnosticSince",0);updatePermissionPending=state.getBoolean("update_permission_pending",false);attachmentPickerChat=state.getString("attachment_picker_chat","");}
+        if(state!=null){diagnosticSince=state.getLong("diagnosticSince",0);updatePermissionPending=state.getBoolean("update_permission_pending",false);attachmentPickerChat=state.getString("attachment_picker_chat","");attachmentPickerType=state.getInt("attachment_picker_type",attachmentPickerChat.isEmpty()?0:ATTACH_DOCUMENT_REQUEST);String capture=state.getString("camera_capture_uri","");if(!capture.isEmpty()){Uri candidate=Uri.parse(capture);if(ChatImageCameraProvider.belongsToApp(this,candidate))cameraCaptureUri=candidate;}}
         if(state!=null){
             String name=state.getString("verified_update_file","");
             if(name.matches("android-update-[0-9]+\\.apk")){
@@ -280,13 +290,15 @@ public final class MainActivity extends Activity {
         DiagnosticLog.initialize(getApplicationContext());
         DiagnosticLog.record(DiagnosticLog.Event.APP_OPEN,android.os.Build.VERSION.SDK_INT);
         catalog=new ChatCatalog(getPreferences(0));
-        if(!catalog.hasChat(attachmentPickerChat))attachmentPickerChat="";
+        if(!catalog.hasChat(attachmentPickerChat)){attachmentPickerChat="";attachmentPickerType=0;if(cameraCaptureUri!=null){ChatImageCameraProvider.cleanup(this,cameraCaptureUri);cameraCaptureUri=null;}}
         ui=runtimeFor(catalog.chatId());
         if(getPreferences(0).getBoolean("hive_wakeups",false))HiveJobService.schedule(this,false);
         expandedProjects.addAll(getPreferences(0).getStringSet("home_expanded_projects",Collections.singleton(catalog.activeProject().id)));
         expandedArchives.addAll(getPreferences(0).getStringSet("home_expanded_archives",Collections.emptySet()));
         android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
         pendingDrafts=new ChatPendingDrafts(new AndroidPendingDraftStore(draftPrefs));
+        imageDrafts=new ChatImageDrafts(this);
+        if(cameraCaptureUri==null&&!imageDrafts.anyImporting())try{ChatImageCameraProvider.pruneAbandoned(this);}catch(IOException ignored){}
         android.content.SharedPreferences attachmentPrefs=getSharedPreferences("chat_attachment_drafts",MODE_PRIVATE);
         attachmentDrafts=new ChatAttachmentDrafts(id->attachmentPrefs.getString(id,""),(id,value)->{
             android.content.SharedPreferences.Editor edit=attachmentPrefs.edit();
@@ -364,7 +376,7 @@ public final class MainActivity extends Activity {
                 requestPermissions(new String[]{android.Manifest.permission.CAMERA},ASSISTANT_TORCH_REQUEST);
             else Toast.makeText(this,"Управление фонариком разрешено",Toast.LENGTH_SHORT).show();
         });
-        assistantPanel.addView(label("Разрешение камеры требуется только для фонарика; Ева не снимает фото или видео.",12,MUTED));
+        assistantPanel.addView(label("Камера используется для фонарика или снимка по вашему явному запросу. Ева не снимает фото или видео самостоятельно.",12,MUTED));
         addAssistantProfileSettings(assistantPanel);
         styleSection(assistantPanel);assistantSettingsBody=foldSection(assistantPanel,false,()->assistantState.getText().toString(),refresh->assistantSettingsSummary=refresh);
         refreshAssistantStatus();
@@ -651,6 +663,7 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
         if(requestCode==ASSISTANT_MIC_REQUEST||requestCode==ASSISTANT_TORCH_REQUEST)refreshAssistantStatus();
+        if(requestCode==ATTACH_CAMERA_PERMISSION){String chat=cameraPermissionChat;cameraPermissionChat="";if(grantResults.length>0&&grantResults[0]==android.content.pm.PackageManager.PERMISSION_GRANTED&&chat.equals(catalog.chatId()))chooseChatImage(true);else if(!chat.isEmpty())Toast.makeText(this,companionText("Камера недоступна без разрешения.","Camera permission was not granted."),Toast.LENGTH_SHORT).show();}
     }
     private void consumeAssistantIntent(Intent intent){
         if(intent==null)return;
@@ -735,7 +748,7 @@ public final class MainActivity extends Activity {
         if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else if(EvaBackgroundService.hasWork())moveTaskToBack(true);else super.onBackPressed();
     }
     @Override protected void onSaveInstanceState(Bundle out){
-        rememberDraft();super.onSaveInstanceState(out);out.putLong("diagnosticSince",diagnosticSince);out.putString("navigation_session",MobileNavigation.processSession());out.putInt("page",currentPage);out.putString("attachment_picker_chat",attachmentPickerChat);
+        rememberDraft();super.onSaveInstanceState(out);out.putLong("diagnosticSince",diagnosticSince);out.putString("navigation_session",MobileNavigation.processSession());out.putInt("page",currentPage);out.putString("attachment_picker_chat",attachmentPickerChat);out.putInt("attachment_picker_type",attachmentPickerType);if(cameraCaptureUri!=null)out.putString("camera_capture_uri",cameraCaptureUri.toString());
         if(verifiedUpdateFile!=null){
             out.putString("verified_update_file",verifiedUpdateFile.getName());
             if(verifiedMetadata!=null){
@@ -1096,7 +1109,7 @@ public final class MainActivity extends Activity {
         if(providerSelection.settings()==RouterProvider.LITEROUTER)fetch.run();
     }
     private void invalidateChatCatalog(){
-        catalogRequests.keyChanged();modelCatalog.clear();routFreeModels.clear();modelCatalogLoaded=false;modelCatalogError="";
+        catalogRequests.keyChanged();modelCatalog.clear();routFreeModels.clear();visionModels.clear();visionCatalogProvider=null;modelCatalogLoaded=false;modelCatalogError="";
         refreshComposerOptions();
     }
     private void switchChatProvider(RouterProvider next){
@@ -1127,12 +1140,14 @@ public final class MainActivity extends Activity {
                 if(response==null||!response.startsWith("OK\n"))
                     throw new IOException(response!=null&&response.startsWith("ERR\n")?response.substring(4):"Каталог недоступен.");
                 JSONArray data=new JSONArray(response.substring(3));
-                ArrayList<String> result=new ArrayList<>();HashSet<String> free=new HashSet<>();
+                ArrayList<String> result=new ArrayList<>();HashSet<String> free=new HashSet<>(),vision=new HashSet<>();
                 for(int i=0;i<data.length();i++){
                     JSONObject item=data.getJSONObject(i);String id=item.getString("id");result.add(id);
                     if(item.optBoolean("free_hint"))free.add(id);
+                    JSONObject input=item.optJSONObject("image_input");
+                    if(input!=null&&"supported".equals(input.optString("state")))vision.add(id);
                 }
-                runOnUiThread(()->{if(isFinishing()||isDestroyed()||!catalogRequests.isCurrent(request))return;modelCatalog.clear();modelCatalog.addAll(result);routFreeModels.clear();routFreeModels.addAll(free);modelCatalogLoaded=true;modelCatalogError="";refreshComposerOptions();});
+                runOnUiThread(()->{if(isFinishing()||isDestroyed()||!catalogRequests.isCurrent(request))return;modelCatalog.clear();modelCatalog.addAll(result);routFreeModels.clear();routFreeModels.addAll(free);visionModels.clear();visionModels.addAll(vision);visionCatalogProvider=route;modelCatalogLoaded=true;modelCatalogError="";refreshComposerOptions();});
             }catch(Exception e){
                 String message=e instanceof IOException?e.getMessage():"Не удалось прочитать ответ провайдера.";
                 runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()&&catalogRequests.isCurrent(request)){modelCatalogError=message==null?"Не удалось загрузить модели.":message;refreshComposerOptions();}});
@@ -1494,7 +1509,7 @@ public final class MainActivity extends Activity {
         attachmentButton=iconAction("📎",companionText("Прикрепить текстовый файл","Attach a text file"));
         attachmentButton.setTooltipText(companionText("Текстовые файлы, код, JSON, CSV, Markdown","Text files, code, JSON, CSV, Markdown"));
         row.addView(attachmentButton,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
-        attachmentButton.setOnClickListener(v->chooseAttachmentDocuments());
+        attachmentButton.setOnClickListener(v->showAttachmentChoices());
         composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
         composer.setBackground(null);composer.setMinHeight(dp(TOUCH_SIZE));
         composer.setPadding(dp(12),dp(10),dp(12),dp(10));
@@ -2154,6 +2169,9 @@ public final class MainActivity extends Activity {
     }
     private void deleteChat(ChatCatalog.Item chat){
         if(!canManageChat(chat.id))return;
+        if(attachmentPickerChat.equals(chat.id)||attachmentReadingChat.equals(chat.id)||imageDrafts.isImporting(chat.id)){
+            Toast.makeText(this,companionText("Дождитесь завершения выбора вложения.","Wait for attachment selection to finish."),Toast.LENGTH_SHORT).show();return;
+        }
         if(chat.id.equals(catalog.chatId()))rememberDraft();
         deletingChats.add(chat.id);updateHomeAvailability();updateSendAvailability();
         new Thread(()->{
@@ -2170,6 +2188,7 @@ public final class MainActivity extends Activity {
                     if(AssistantPrompt.CHAT_ID.equals(chat.id)&&!AssistantConversation.resetDisplay(this))
                         Toast.makeText(this,"Не удалось очистить незавершённый голосовой запрос.",Toast.LENGTH_LONG).show();
                     try{pendingDrafts.clear(chat.id);}catch(Exception ignored){}
+                    try{imageDrafts.clearChat(chat.id);}catch(IOException ignored){}imageDraftCache.remove(chat.id);loadedImageDrafts.remove(chat.id);brokenImageDrafts.remove(chat.id);
                     if(selected){restoreDraft();updateChatTitles();}
                     chats.remove(chat.id);
                     Toast.makeText(this,"Чат удалён",Toast.LENGTH_SHORT).show();
@@ -2336,13 +2355,104 @@ public final class MainActivity extends Activity {
     }
 
     private boolean hasAttachmentDraft(){
-        return attachmentDrafts!=null&&catalog!=null&&attachmentDrafts.has(catalog.chatId());
+        return attachmentDrafts!=null&&catalog!=null&&(attachmentDrafts.has(catalog.chatId())||hasImageDraft(catalog.chatId()));
     }
     private void updateAttachmentAvailability(){
-        if(attachmentButton==null||attachmentDrafts==null||catalog==null)return;
+        if(attachmentButton==null||attachmentDrafts==null||imageDrafts==null||catalog==null)return;
         String id=catalog.chatId();
         attachmentButton.setEnabled(id!=null&&!id.isEmpty()&&!deletingChats.contains(id)&&attachmentPickerChat.isEmpty()
-            &&attachmentReadingChat.isEmpty()&&attachmentDrafts.get(id).size()<ChatAttachmentDrafts.MAX_FILES);
+            &&attachmentReadingChat.isEmpty()&&!imageDrafts.isImporting(id));
+    }
+    private ChatImageDrafts.Image imageDraft(String chat){
+        if(imageDrafts==null||chat==null||chat.isEmpty())return null;
+        if(imageDrafts.isImporting(chat)){
+            if(attachmentRows!=null&&importPollScheduled.add(chat))attachmentRows.postDelayed(()->{importPollScheduled.remove(chat);if(!isDestroyed()&&chat.equals(catalog.chatId()))refreshAttachmentDraft();},500);
+            return null;
+        }
+        if(loadedImageDrafts.add(chat)){
+            try{ChatImageDrafts.Image image=imageDrafts.draft(chat);if(image!=null)imageDraftCache.put(chat,image);}
+            catch(IOException error){brokenImageDrafts.add(chat);}
+        }
+        return imageDraftCache.get(chat);
+    }
+    private boolean hasImageDraft(String chat){return imageDraft(chat)!=null||brokenImageDrafts.contains(chat);}
+    private boolean imageRouteSupported(RouterProvider route,String model){
+        return route==visionCatalogProvider&&modelCatalogLoaded&&modelCatalogError.isEmpty()&&visionModels.contains(model);
+    }
+    private void showAttachmentChoices(){
+        if(catalog==null||ui==null||!ui.id.equals(catalog.chatId())||ui.id.isEmpty())return;
+        EvaPopupMenu menu=new EvaPopupMenu(attachmentButton);
+        menu.getMenu().add(0,1,0,companionText("Камера","Camera"));
+        menu.getMenu().add(0,2,1,companionText("Фото","Photos"));
+        menu.getMenu().add(0,3,2,companionText("Файлы","Files"));
+        menu.setOnMenuItemClickListener(row->{if(row.getItemId()==3)chooseAttachmentDocuments();else chooseChatImage(row.getItemId()==1);return true;});
+        menu.show();
+    }
+    private void chooseChatImage(boolean camera){
+        if(imageDrafts==null||!ui.id.equals(catalog.chatId())||ui.id.isEmpty()||deletingChats.contains(ui.id)
+            ||!attachmentPickerChat.isEmpty()||!attachmentReadingChat.isEmpty())return;
+        if(imageDrafts.isImporting(ui.id)||(camera&&imageDrafts.anyImporting()))return;
+        if(hasImageDraft(ui.id)){Toast.makeText(this,companionText("Удалите текущее фото перед выбором нового.","Remove the current photo first."),Toast.LENGTH_SHORT).show();return;}
+        if(camera&&checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            cameraPermissionChat=ui.id;requestPermissions(new String[]{android.Manifest.permission.CAMERA},ATTACH_CAMERA_PERMISSION);return;
+        }
+        closeComposerMenu();
+        Intent intent;
+        if(camera){
+            try{cameraCaptureUri=ChatImageCameraProvider.prepare(this);}catch(IOException error){Toast.makeText(this,companionText("Не удалось подготовить камеру.","Could not prepare camera."),Toast.LENGTH_LONG).show();return;}
+            intent=new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(android.provider.MediaStore.EXTRA_OUTPUT,cameraCaptureUri);
+            intent.setClipData(android.content.ClipData.newRawUri("Eva photo",cameraCaptureUri));
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        else if(android.os.Build.VERSION.SDK_INT>=33){intent=new Intent("android.provider.action.PICK_IMAGES");intent.setType("image/*");}
+        else {intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("image/*");}
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        attachmentPickerChat=ui.id;attachmentPickerType=camera?ATTACH_CAMERA_REQUEST:ATTACH_PHOTO_REQUEST;updateAttachmentAvailability();
+        try{startActivityForResult(intent,attachmentPickerType);}
+        catch(android.content.ActivityNotFoundException|SecurityException error){
+            if(cameraCaptureUri!=null){ChatImageCameraProvider.cleanup(this,cameraCaptureUri);cameraCaptureUri=null;}
+            if(!camera&&android.os.Build.VERSION.SDK_INT>=33){
+                Intent fallback=new Intent(Intent.ACTION_OPEN_DOCUMENT);fallback.addCategory(Intent.CATEGORY_OPENABLE);fallback.setType("image/*");fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivityForResult(fallback,ATTACH_PHOTO_REQUEST);return;}catch(android.content.ActivityNotFoundException|SecurityException ignored){}
+            }
+            attachmentPickerChat="";attachmentPickerType=0;updateAttachmentAvailability();
+            Toast.makeText(this,companionText("Не удалось открыть фото или камеру.","Could not open photo or camera picker."),Toast.LENGTH_LONG).show();
+        }
+    }
+    private void receiveChatImage(boolean camera,int resultCode,Intent data){
+        if(attachmentPickerType!=(camera?ATTACH_CAMERA_REQUEST:ATTACH_PHOTO_REQUEST))return;
+        final String chat=attachmentPickerChat;attachmentPickerChat="";attachmentPickerType=0;
+        final Uri capture=camera?cameraCaptureUri:null;
+        if(camera)cameraCaptureUri=null;
+        if(capture!=null)ChatImageCameraProvider.revoke(this,capture);
+        if(resultCode!=RESULT_OK||(!camera&&data==null)||(camera&&capture==null)||chat.isEmpty()||!catalog.hasChat(chat)||deletingChats.contains(chat)){
+            if(capture!=null)ChatImageCameraProvider.cleanup(this,capture);
+            updateAttachmentAvailability();return;
+        }
+        final Uri uri=camera?capture:data.getData();
+        try{imageDrafts.beginImport(chat);}catch(IOException error){
+            if(capture!=null)ChatImageCameraProvider.cleanup(this,capture);
+            Toast.makeText(this,companionText("Не удалось сохранить фото.","Could not save photo."),Toast.LENGTH_LONG).show();updateAttachmentAvailability();return;
+        }
+        attachmentReadingChat=chat;updateSendAvailability();
+        new Thread(()->{
+            ChatImageDrafts.Image selected=null;
+            try{
+                selected=imageDrafts.normalize(getContentResolver(),uri);
+                imageDrafts.saveDraft(chat,selected);
+            }catch(IOException|RuntimeException error){selected=null;}
+            finally{try{if(capture!=null)ChatImageCameraProvider.cleanup(this,capture);}finally{imageDrafts.endImport(chat,selected!=null);}}
+            final ChatImageDrafts.Image image=selected;
+            runOnUiThread(()->{
+                if(isDestroyed())return;attachmentReadingChat="";
+                loadedImageDrafts.add(chat);
+                if(catalog.hasChat(chat)&&!deletingChats.contains(chat)&&image!=null){imageDraftCache.put(chat,image);brokenImageDrafts.remove(chat);}
+                else if(image==null){brokenImageDrafts.add(chat);Toast.makeText(this,companionText("Фото не удалось подготовить.","Could not prepare photo."),Toast.LENGTH_LONG).show();}
+                else {try{imageDrafts.clearDraft(chat);}catch(IOException ignored){}}
+                refreshAttachmentDraft();updateSendAvailability();
+            });
+        }).start();
     }
     private void refreshAttachmentDraft(){
         if(attachmentRows==null||attachmentDrafts==null||catalog==null)return;
@@ -2368,23 +2478,44 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,-2);cp.setMarginEnd(dp(SMALL_SPACE));
             attachmentRows.addView(chip,cp);
         }
-        attachmentScroll.setVisibility(files.isEmpty()?View.GONE:View.VISIBLE);
+        if(hasImageDraft(chat)){
+            ChatImageDrafts.Image image=imageDraft(chat);
+            LinearLayout chip=new LinearLayout(this);chip.setGravity(Gravity.CENTER_VERTICAL);chip.setBackground(rounded(SURFACE,BORDER,CONTROL_RADIUS));chip.setPadding(dp(6),dp(3),dp(3),dp(3));
+            if(image!=null){
+                android.graphics.BitmapFactory.Options options=new android.graphics.BitmapFactory.Options();options.inSampleSize=8;
+                android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(image.jpeg,0,image.jpeg.length,options);
+                android.widget.ImageView preview=new android.widget.ImageView(this);preview.setImageBitmap(bitmap);preview.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);preview.setContentDescription(companionText("Выбранное фото","Selected photo"));
+                chip.addView(preview,new LinearLayout.LayoutParams(dp(40),dp(40)));
+                preview.setOnClickListener(v->{
+                    if(!chat.equals(catalog.chatId()))return;
+                    android.graphics.BitmapFactory.Options reviewOptions=new android.graphics.BitmapFactory.Options();reviewOptions.inSampleSize=2;
+                    android.widget.ImageView review=new android.widget.ImageView(this);review.setAdjustViewBounds(true);review.setMaxHeight(dp(420));review.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                    review.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(image.jpeg,0,image.jpeg.length,reviewOptions));
+                    new EvaDialogBuilder().setTitle(companionText("Фото · анализ без инструментов","Photo · analysis without tools")).setView(review).setPositiveButton(companionText("Закрыть","Close"),null).show();
+                });
+            }
+            chip.addView(label(image==null?companionText("Фото недоступно","Photo unavailable"):companionText("Фото · без инструментов","Photo · no tools"),12,TEXT));
+            Button remove=iconAction("×",companionText("Удалить фото","Remove photo"));chip.addView(remove,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+            remove.setOnClickListener(v->{if(chat.equals(catalog.chatId())){try{imageDrafts.clearDraft(chat);}catch(IOException error){return;}imageDraftCache.remove(chat);brokenImageDrafts.remove(chat);refreshAttachmentDraft();}});
+            attachmentRows.addView(chip,new LinearLayout.LayoutParams(-2,-2));
+        }
+        attachmentScroll.setVisibility(files.isEmpty()&&!hasImageDraft(chat)?View.GONE:View.VISIBLE);
         updateSendAvailability();
     }
     private void chooseAttachmentDocuments(){
         if(attachmentDrafts==null||ui==null||!ui.id.equals(catalog.chatId())||ui.id.isEmpty()
             ||deletingChats.contains(ui.id)||!attachmentPickerChat.isEmpty()||!attachmentReadingChat.isEmpty()
-            ||attachmentDrafts.get(ui.id).size()>=ChatAttachmentDrafts.MAX_FILES)return;
+            ||imageDrafts.isImporting(ui.id)||attachmentDrafts.get(ui.id).size()>=ChatAttachmentDrafts.MAX_FILES)return;
         closeComposerMenu();
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        attachmentPickerChat=ui.id;
+        attachmentPickerChat=ui.id;attachmentPickerType=ATTACH_DOCUMENT_REQUEST;
         updateAttachmentAvailability();
         try{startActivityForResult(intent,ATTACH_DOCUMENT_REQUEST);}
         catch(android.content.ActivityNotFoundException|SecurityException error){
-            attachmentPickerChat="";updateAttachmentAvailability();
+            attachmentPickerChat="";attachmentPickerType=0;updateAttachmentAvailability();
             Toast.makeText(this,companionText("Не удалось открыть выбор файлов","Could not open the file picker"),Toast.LENGTH_LONG).show();
         }
     }
@@ -2416,7 +2547,8 @@ public final class MainActivity extends Activity {
         try(InputStream input=getContentResolver().openInputStream(uri)){return ChatAttachmentDrafts.read(name,mime,input);}
     }
     private void receiveAttachmentDocuments(int resultCode,Intent data){
-        final String chat=attachmentPickerChat;attachmentPickerChat="";
+        if(attachmentPickerType!=ATTACH_DOCUMENT_REQUEST)return;
+        final String chat=attachmentPickerChat;attachmentPickerChat="";attachmentPickerType=0;
         if(resultCode!=RESULT_OK||data==null||chat.isEmpty()||!catalog.hasChat(chat)||deletingChats.contains(chat)){
             updateSendAvailability();return;
         }
@@ -2480,7 +2612,7 @@ public final class MainActivity extends Activity {
         return ChatSendQueue.showStop(ui.activeTurn,catalog.chatId(),hasAttachmentDraft()?"attachment":composer.getText());
     }
     private void updateSendAvailability(){
-        if(send==null||composer==null)return;
+        if(send==null||composer==null||imageDrafts==null)return;
         updateAttachmentAvailability();updateExportAvailability();
         boolean stop=showStop();
         if(sendShowsStop!=stop){
@@ -2494,7 +2626,7 @@ public final class MainActivity extends Activity {
         }
         send.setContentDescription(stop?(ui.stopRequested?"Останавливаю задачу":"Остановить задачу"):"Отправить сообщение");
         if(stop){send.setEnabled(!ui.stopRequested);return;}
-        send.setEnabled(!ui.id.isEmpty()&&ui.id.equals(catalog.chatId())&&ui.historyReady&&tlsVerifierReady&&!ui.githubReview&&!githubAccountBusy&&!deletingChats.contains(catalog.chatId())&&!ui.sendQueue.isFull()&&!attachmentReadingChat.equals(ui.id)&&(!composer.getText().toString().trim().isEmpty()||hasAttachmentDraft()));
+        send.setEnabled(!ui.id.isEmpty()&&ui.id.equals(catalog.chatId())&&ui.historyReady&&tlsVerifierReady&&!ui.githubReview&&!githubAccountBusy&&!deletingChats.contains(catalog.chatId())&&!ui.sendQueue.isFull()&&!attachmentReadingChat.equals(ui.id)&&!imageDrafts.isImporting(ui.id)&&(!composer.getText().toString().trim().isEmpty()||hasAttachmentDraft()));
     }
     private void scrollToLatest(){
         final ChatRuntime run=ui;
@@ -2548,6 +2680,11 @@ public final class MainActivity extends Activity {
                     }
                     if(!reconciled)throw new IOException("Missing pending reconciliation");
                     List<ChatPendingDrafts.Entry> recovered=pendingDrafts.reconcile(id,acceptedPending);
+                    if(ui.sendQueue.isEmpty()&&ui.activeTurn==null&&!EvaBackgroundService.hasWork()){
+                        java.util.List<String> keepImageTurns=new java.util.ArrayList<>();
+                        for(ChatPendingDrafts.Entry entry:recovered)if(!entry.imageDigest.isEmpty())keepImageTurns.add(entry.turn);
+                        try{imageDrafts.reconcileChat(id,keepImageTurns);}catch(IOException ignored){}
+                    }
                     resetJournals();ui.messages.removeAllViews();ui.resumeCard=null;ui.interruptedRecovery=null;ui.recoveryResumeButton=null;ui.emptyChat=null;
                     for(int i=0;i<rows.length();i++){
                         JSONObject item=rows.getJSONObject(i);
@@ -2558,7 +2695,7 @@ public final class MainActivity extends Activity {
                         if(body instanceof String&&!((String)body).isEmpty()){
                             boolean user=item.optString("role").equalsIgnoreCase("user");
                             if(user)nameChatFromPrompt(id,(String)body);
-                            TextView bubble=addBubble(ui.messages,user?displayPrompt((String)body):(String)body,user);
+                            TextView bubble=addBubble(ui.messages,user?(item.optBoolean("image_attached")?companionText("Фото","Photo")+" · ":"")+displayPrompt((String)body):(String)body,user);
                             ChatActivityPanel journal=ui.turnJournals.get(item.optString("turn"));
                             if(!user&&journal!=null)ui.messageJournals.put(bubble,journal);
                         }
@@ -2594,11 +2731,12 @@ public final class MainActivity extends Activity {
         for(ChatPendingDrafts.Entry entry:recovered){
             LinearLayout card=vertical();card.setPadding(dp(12),dp(8),dp(12),dp(8));card.setBackground(glass());
             card.addView(heading("Неотправленное сообщение",15));
-            TextView preview=label(entry.prompt,14,0xffd5e0f5);preview.setMaxLines(3);
+            TextView preview=label((entry.imageDigest.isEmpty()?"":companionText("Фото","Photo")+" · ")+entry.prompt,14,0xffd5e0f5);preview.setMaxLines(3);
             preview.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(preview);
-            TextView info=label("Ева ещё не получила этот запрос. Он не будет отправлен автоматически.",12,MUTED);card.addView(info);
+            TextView info=label(entry.imageDigest.isEmpty()?"Ева ещё не получила этот запрос. Он не будет отправлен автоматически.":companionText("Фото ещё не отправлено. Для восстановления нужна прежняя модель и сохранённое фото.","Photo has not been sent. Recovery requires the original model and saved photo."),12,MUTED);card.addView(info);
             LinearLayout controls=new LinearLayout(this);controls.setGravity(android.view.Gravity.END|android.view.Gravity.CENTER_VERTICAL);
             ImageButton restore=queueIcon(R.drawable.ic_queue_edit,"Редактировать сообщение",false);
+            restore.setEnabled(entry.imageDigest.isEmpty());
             ImageButton discard=queueIcon(R.drawable.ic_queue_cancel,"Удалить сообщение",true);
             controls.addView(restore,new LinearLayout.LayoutParams(dp(48),dp(48)));
             LinearLayout.LayoutParams discardLp=new LinearLayout.LayoutParams(dp(48),dp(48));discardLp.leftMargin=dp(6);controls.addView(discard,discardLp);card.addView(controls);
@@ -2623,6 +2761,7 @@ public final class MainActivity extends Activity {
                         if(!ui.historyReady||!chat.equals(catalog.chatId())||card.getParent()!=ui.messages)return;
                         try{
                             if(!pendingDrafts.remove(chat,entry.turn))throw new IOException();
+                            if(!entry.imageDigest.isEmpty())imageDrafts.removeTurn(chat,entry.turn);
                             removeRecoveredCard(entry,card);
                         }catch(Exception e){info.setText("Не удалось удалить сообщение. Повторите попытку.");}
                     }).show();
@@ -2655,7 +2794,14 @@ public final class MainActivity extends Activity {
             java.util.List<String> ids=pendingDrafts.ids(chat);
             for(ChatPendingDrafts.Entry entry:ui.recoveredCards.keySet()){
                 if(!ids.contains(entry.turn))throw new IOException("Pending entry changed");
-                batch.add(ChatSendQueue.Item.restoredPending(chat,entry.turn,route,model,entry.prompt,ui.effort,
+                if(!entry.imageDigest.isEmpty()){
+                    if(!route.id.equals(entry.imageProvider)||!model.equals(entry.imageModel)||!imageRouteSupported(route,model)){
+                        if(!catalogRequests.busy())loadModelCatalog();
+                        Toast.makeText(this,companionText("Для восстановления фото выберите исходную модель с подтверждённой поддержкой изображений.","Select the original image-capable model to recover the photo."),Toast.LENGTH_LONG).show();return false;
+                    }
+                    if(imageDrafts.readTurn(chat,entry.turn,entry.imageDigest)==null){Toast.makeText(this,companionText("Фото потеряно. Удалите сообщение из сохранённой очереди.","Photo is missing. Remove the message from the recovered queue."),Toast.LENGTH_LONG).show();return false;}
+                    batch.add(ChatSendQueue.Item.restoredImage(chat,entry.turn,route,model,entry.prompt,ui.effort,entry.imageDigest));
+                }else batch.add(ChatSendQueue.Item.restoredPending(chat,entry.turn,route,model,entry.prompt,ui.effort,
                     automaticMemoryEnabled(),true,
                     true,chatGithubSession(catalog.chatId()),
                     project.repository,project.branch,project.githubAccountId));
@@ -2667,7 +2813,7 @@ public final class MainActivity extends Activity {
         ui.recoveredCards.clear();syncRecoveredQueue();
         for(ChatSendQueue.Item item:batch){
             nameChatFromPrompt(item.chatId,item.prompt);
-            TextView bubble=addBubble(ui.messages,displayPrompt(item.prompt),true);ui.pendingBubbles.put(item,bubble);
+            TextView bubble=addBubble(ui.messages,displayItemPrompt(item),true);ui.pendingBubbles.put(item,bubble);
             setPendingLabel(item,"Ожидает отправки");
             addPendingActions(item);
         }
@@ -2682,6 +2828,11 @@ public final class MainActivity extends Activity {
         ChatActivityPanel panel=new ChatActivityPanel(this,this::beginChatExport);panel.restore(data);
         rememberJournal(turn,panel);
         String recover=data.optString("recover_prompt","");
+        if(data.optBoolean("recover_image_unavailable")){
+            ui.messages.addView(label(companionText("Задача с фото прервана. Повторный платный запрос автоматически не выполняется. При необходимости отправьте фото заново.","Photo task interrupted. No paid request is automatically repeated. Send the photo again if needed."),13,MUTED));
+            try{imageDrafts.removeTurn(ui.id,turn);}catch(IOException ignored){}
+            return;
+        }
         if(!recover.isEmpty()&&!hasSavedPlan&&!turn.isEmpty()&&last instanceof TextView&&!"/continue".equals(recover.trim())){
             LinearLayout recovery=vertical();ui.interruptedRecovery=recovery;
             recovery.setPadding(dp(12),dp(10),dp(12),dp(10));recovery.setBackground(glass());
@@ -2833,6 +2984,7 @@ public final class MainActivity extends Activity {
         if(initial)controller.inspect(false);
         else if(!actions.canCheck())status.setText("CI: действие уже отправлено. Следующие действия появятся в новом ответе.");
     }
+    private String displayItemPrompt(ChatSendQueue.Item item){return (item.imageDigest.isEmpty()?"":companionText("Фото","Photo")+" · ")+displayPrompt(item.prompt);}
     private String displayPrompt(String prompt){return "/continue".equals(prompt)?companionText("Продолжить сохранённую задачу","Continue saved task"):ChatMessageReply.display(prompt,"en".equals(java.util.Locale.getDefault().getLanguage()));}
     private void clearResumeCard(){clearResumeCard(ui);}
     private void clearResumeCard(ChatRuntime run){
@@ -2919,11 +3071,11 @@ public final class MainActivity extends Activity {
     }
     private void submitChat(){
         String userPrompt=composer.getText().toString().trim();
-        if(attachmentReadingChat.equals(catalog.chatId()))return;
+        if(attachmentReadingChat.equals(catalog.chatId())||imageDrafts.isImporting(catalog.chatId()))return;
         List<ChatAttachmentDrafts.FileData> files=attachmentDrafts.get(catalog.chatId());
-        if(userPrompt.isEmpty()&&files.isEmpty())return;
+        if(userPrompt.isEmpty()&&files.isEmpty()&&!hasImageDraft(catalog.chatId()))return;
         String title=userPrompt.isEmpty()?companionText("Вложения","Attachments"):userPrompt;
-        String textualRequest=userPrompt.isEmpty()?companionText("Файлы приложены для контекста. Уточни, что с ними нужно сделать.","Files are attached for context. Ask what I want to do with them."):userPrompt;
+        String textualRequest=userPrompt.isEmpty()?(hasImageDraft(catalog.chatId())?companionText("Опиши это фото.","Describe this image."):companionText("Файлы приложены для контекста. Уточни, что с ними нужно сделать.","Files are attached for context. Ask what I want to do with them.")):userPrompt;
         String withReply=ChatMessageReply.compose(textualRequest,replyDrafts.get(catalog.chatId()));
         try{submitChat(ChatAttachmentDrafts.compose(withReply,files),true,title);}
         catch(ChatAttachmentDrafts.AttachmentException error){composer.setError(attachmentError(error.reason));}
@@ -2943,23 +3095,34 @@ public final class MainActivity extends Activity {
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return false;}
         restoreChatAccess();
         ChatCatalog.Item project=catalog.activeChatProject();
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,ui.effort,automaticMemoryEnabled(),true,true,chatGithubSession(catalog.chatId()),project.repository,project.branch,project.githubAccountId,(ChatCatalog.isPersonalChat(catalog.chatId())||AssistantPrompt.CHAT_ID.equals(catalog.chatId()))?0:ui.accessMode.grant());
+        ChatImageDrafts.Image image=consumeAttachments?imageDraft(catalog.chatId()):null;
+        if(consumeAttachments&&brokenImageDrafts.contains(catalog.chatId())){composer.setError(companionText("Фото недоступно. Удалите или выберите его заново.","Photo unavailable. Remove or select it again."));return false;}
+        if(image!=null&&prompt.trim().startsWith("/")){composer.setError(companionText("Команды с фото не поддерживаются.","Commands with photos are not supported."));return false;}
+        if(image!=null&&!imageRouteSupported(route,model)){
+            if(!catalogRequests.busy())loadModelCatalog();
+            composer.setError(companionText("Поддержка фото не подтверждена. Выберите модель с поддержкой изображений.","Photo support unconfirmed. Select an image-capable model."));return false;
+        }
+        ChatSendQueue.Item item=image!=null?ChatSendQueue.Item.image(catalog.chatId(),route,model,prompt,ui.effort,image.digest):
+            new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,ui.effort,automaticMemoryEnabled(),true,true,chatGithubSession(catalog.chatId()),project.repository,project.branch,project.githubAccountId,(ChatCatalog.isPersonalChat(catalog.chatId())||AssistantPrompt.CHAT_ID.equals(catalog.chatId()))?0:ui.accessMode.grant());
         if(!ui.sendQueue.canOffer(item))return false;
         if(!"/continue".equals(prompt)){
             try{
-                if(!pendingDrafts.enqueue(item.chatId,item.turnId,item.prompt))throw new IOException();
+                if(image!=null)imageDrafts.stageTurn(item.chatId,item.turnId,image.digest);
+                if(!pendingDrafts.enqueue(item.chatId,item.turnId,item.prompt,item.imageDigest,image==null?"":item.provider.id,image==null?"":item.model))throw new IOException();
             }catch(Exception e){
+                if(image!=null)try{imageDrafts.removeTurn(item.chatId,item.turnId);}catch(IOException ignored){}
                 composer.setError("Не удалось сохранить очередь. Восстановите черновики или повторите попытку.");return false;
             }
         }
         if(!ui.sendQueue.offer(item))return false;
+        if(image!=null){try{imageDrafts.clearDraft(item.chatId);}catch(IOException ignored){}imageDraftCache.remove(item.chatId);brokenImageDrafts.remove(item.chatId);}
         saveChatRoute();nameChatFromPrompt(item.chatId,titlePrompt);
         if(consumeAttachments&&ChatMessageReply.hasReply(prompt)){replyDrafts.put(item.chatId,"");refreshReplyBanner();}
         clearInterruptedRecovery();
         requestTaskNotices(false);
         closeComposerMenu();
         if(ui.emptyChat!=null){ui.messages.removeView(ui.emptyChat);ui.emptyChat=null;applyCompanionSettings();}
-        TextView bubble=addBubble(ui.messages,displayPrompt(prompt),true);ui.pendingBubbles.put(item,bubble);
+        TextView bubble=addBubble(ui.messages,displayItemPrompt(item),true);ui.pendingBubbles.put(item,bubble);
         setPendingLabel(item,"Ожидает отправки");
         addPendingActions(item);
         if(consumeAttachments&&!attachmentDrafts.clear(item.chatId))Toast.makeText(this,companionText("Не удалось очистить вложения черновика","Could not clear draft attachments"),Toast.LENGTH_LONG).show();
@@ -2998,11 +3161,11 @@ public final class MainActivity extends Activity {
         JSONObject previousData=run.retryActivity.remove(item);
         if(previousData!=null)activity.resume(previousData);
         rememberJournal(run,item.turnId,activity);run.activeJournal=activity;
-        if(outgoing!=null)outgoing.setText(displayPrompt(item.prompt));
+        if(outgoing!=null)outgoing.setText(displayItemPrompt(item));
         if(ui==run)refreshJournalBubble();
         updateQueueUi(run);
         restoreChatAccess(run);
-        final boolean automatic=run.accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
+        final boolean automatic=item.imageDigest.isEmpty()&&run.accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
         final boolean[] resumeSaved={false};
         final String projectId=catalog.projectForChat(item.chatId);
         try{EvaBackgroundService.execute(getApplicationContext(),()->{
@@ -3013,7 +3176,7 @@ public final class MainActivity extends Activity {
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
                 if(isDestroyed()||isFinishing())throw new IllegalStateException("Activity unavailable before dispatch");
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,getPreferences(0).getBoolean("trace_metrics",true),(kind,detail)->{
+                NativeBridge.ChatProgress progress=(kind,detail)->{
                     if("accepted".equals(kind)){
                         // Native has durably accepted the turn; remove the UI-only draft even if the screen is gone.
                         try{pendingDrafts.remove(item.chatId,item.turnId);}catch(Exception ignored){}
@@ -3037,7 +3200,14 @@ public final class MainActivity extends Activity {
                         }
                         if(follow)scrollToLatest();
                     });
-                });
+                };
+                if(item.imageDigest.isEmpty()){
+                    reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,getPreferences(0).getBoolean("trace_metrics",true),progress);
+                }else{
+                    ChatImageDrafts.Image staged=imageDrafts.readTurn(item.chatId,item.turnId,item.imageDigest);
+                    if(staged==null)reply="ERR\n"+companionText("Фото недоступно. Отправка без него запрещена.","Photo unavailable. Sending without it is blocked.");
+                    else reply=NativeBridge.chatWithImage(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,false,false,false,"","",false,getPreferences(0).getBoolean("trace_metrics",true),progress,"image/jpeg",staged.jpeg,staged.digest);
+                }
             }catch(GithubDeviceLogin.ReauthRequired e){reply="ERR\nСессия GitHub истекла. Отмените очередь, отключите аккаунт и войдите снова в настройках.";}
             catch(Exception|LinkageError e){reply=null;}
             JSONObject proposal=null;
@@ -3050,6 +3220,7 @@ public final class MainActivity extends Activity {
             if(result!=null&&result.startsWith("OK\n")){
                 try{pendingDrafts.remove(item.chatId,item.turnId);}catch(Exception ignored){}
             }
+            if(!item.imageDigest.isEmpty()&&result!=null&&(result.startsWith("OK\n")||result.startsWith("CANCELLED")))try{imageDrafts.removeTurn(item.chatId,item.turnId);}catch(IOException ignored){}
             runOnUiThread(()->{
                 if(isDestroyed()){
                     EvaTaskNotice.post(getApplicationContext(),item.chatId,item.turnId,
@@ -3114,7 +3285,7 @@ public final class MainActivity extends Activity {
     private void setPendingLabel(ChatSendQueue.Item item,String state){setPendingLabel(ui,item,state);}
     private void setPendingLabel(ChatRuntime run,ChatSendQueue.Item item,String state){
         TextView bubble=run.pendingBubbles.get(item);if(bubble==null)return;
-        String prompt=displayPrompt(item.prompt);
+        String prompt=displayItemPrompt(item);
         android.text.SpannableString text=new android.text.SpannableString(prompt+"\n"+state);
         int start=prompt.length()+1;
         text.setSpan(new android.text.style.RelativeSizeSpan(.72f),start,text.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -3163,6 +3334,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams rowLp=new LinearLayout.LayoutParams(-2,-2);
         rowLp.gravity=android.view.Gravity.END;rowLp.topMargin=dp(4);
         ui.messages.addView(row,index+1,rowLp);ui.pendingActions.put(item,row);
+        edit.setEnabled(item.imageDigest.isEmpty());
         edit.setOnClickListener(v->editWaitingMessage(item));
         cancel.setOnClickListener(v->confirmCancelWaiting(item));
     }
@@ -3180,6 +3352,7 @@ public final class MainActivity extends Activity {
         if(ime!=null)ime.showSoftInput(composer,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
     }
     private void editWaitingMessage(ChatSendQueue.Item item){
+        if(!item.imageDigest.isEmpty())return;
         if(!ui.sendQueue.canCancelWaiting(item)||!item.chatId.equals(catalog.chatId())){
             Toast.makeText(this,"Сообщение уже выполняется или недоступно.",Toast.LENGTH_SHORT).show();return;
         }
@@ -3207,6 +3380,7 @@ public final class MainActivity extends Activity {
                 }
                 try{if(!ui.sendQueue.discardWaiting(item,pendingDrafts))throw new IOException();}
                 catch(Exception e){Toast.makeText(this,"Не удалось удалить сообщение. Повторите попытку.",Toast.LENGTH_LONG).show();return;}
+                if(!item.imageDigest.isEmpty())try{imageDrafts.removeTurn(item.chatId,item.turnId);}catch(IOException ignored){}
                 removeWaitingBubble(item);
                 Toast.makeText(this,"Сообщение удалено из очереди",Toast.LENGTH_SHORT).show();
                 updateQueueUi();startNextMessage();
@@ -3222,6 +3396,7 @@ public final class MainActivity extends Activity {
                 java.util.List<ChatSendQueue.Item> cancelled=ui.sendQueue.clearPaused();
                 for(ChatSendQueue.Item item:cancelled){
                     setPendingLabel(item,item.persisted?"Отменено":"Отменено · сохранено отдельно");
+                    if(item.persisted&&!item.imageDigest.isEmpty())try{imageDrafts.removeTurn(item.chatId,item.turnId);}catch(IOException ignored){}
                     if(item.persisted&&!saveChatOutcome(item,"cancelled_turn"))Toast.makeText(this,"Не удалось сохранить статус отмены",Toast.LENGTH_LONG).show();
                     EvaTaskNotice.clear(getApplicationContext(),item.chatId,item.turnId);
                 }
@@ -5169,6 +5344,7 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
         if(requestCode==ATTACH_DOCUMENT_REQUEST){receiveAttachmentDocuments(resultCode,data);return;}
+        if(requestCode==ATTACH_PHOTO_REQUEST||requestCode==ATTACH_CAMERA_REQUEST){receiveChatImage(requestCode==ATTACH_CAMERA_REQUEST,resultCode,data);return;}
         if(requestCode!=DiagnosticLog.EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
         final Uri target=data.getData();
         final long since=diagnosticSince;

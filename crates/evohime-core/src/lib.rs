@@ -386,3 +386,4 @@ pub mod portable_model_session;
 /// Durable foreground turn lifecycle for embedded runtimes.
 pub mod portable_task;
 pub mod target_contract;
+pub mod user_chat_image;

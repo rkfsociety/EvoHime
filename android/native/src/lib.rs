@@ -785,7 +785,21 @@ fn chat_progress(env: &mut JNIEnv, callback: &JObject, kind: &str, detail: &str)
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
+    env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, project_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, detailed: jni::sys::jboolean, progress: JObject,
+) -> jstring {
+    chat_impl(env, _class, key, model, prompt, root, turn, chat_id, project_id, provider_id, effort, use_memory, use_tools, use_network, github_token, github_scope, automatic_publish, detailed, progress, None)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_chatWithImage(
+    env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, project_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, detailed: jni::sys::jboolean, progress: JObject, image_mime: JString, image_bytes: jni::objects::JByteArray, image_sha: JString,
+) -> jstring {
+    chat_impl(env, _class, key, model, prompt, root, turn, chat_id, project_id, provider_id, effort, use_memory, use_tools, use_network, github_token, github_scope, automatic_publish, detailed, progress, Some((image_mime, image_bytes, image_sha)))
+}
+
+fn chat_impl(
     mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, project_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, detailed: jni::sys::jboolean, progress: JObject,
+    image_args: Option<(JString, jni::objects::JByteArray, JString)>,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::providers::{ChatMessage, ChatRole, ChatRequestOptions, ReasoningEffort};
@@ -811,6 +825,19 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         if key.trim().is_empty() || model.trim().is_empty() || prompt.trim().is_empty() || prompt.len()>16000 {
             return Err("Заполните ключ, модель и сообщение".into());
         }
+        let image = if let Some((mime, bytes, sha))=image_args {
+            if use_memory!=jni::sys::JNI_FALSE || use_tools!=jni::sys::JNI_FALSE || use_network!=jni::sys::JNI_FALSE || automatic_publish!=jni::sys::JNI_FALSE || account.is_some() {
+                return Err("Для фото выберите режим без инструментов, памяти и публикации".into());
+            }
+            if prompt.trim_start().starts_with('/') { return Err("Команды не поддерживаются в сообщении с фото".into()); }
+            let length=env.get_array_length(&bytes).map_err(|_|"Image length unavailable")?;
+            if length<=0 || length as usize>evohime_core::user_chat_image::MAX_USER_IMAGE_BYTES {return Err("Размер фото превышает лимит".into());}
+            let mime:String=env.get_string(&mime).map_err(|_|"Image format unavailable")?.into();
+            let sha:String=env.get_string(&sha).map_err(|_|"Image digest unavailable")?.into();
+            let bytes=env.convert_byte_array(&bytes).map_err(|_|"Image bytes unavailable")?;
+            Some(evohime_core::user_chat_image::UserChatImage::prepare(&bytes,&mime,&sha).map_err(str::to_owned)?)
+        } else {None};
+        let image_input=image.is_some();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         runtime.block_on(async {
             let route=android_provider_route(&provider_id,key,model.clone()).await?;
@@ -820,9 +847,13 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 &provider_id,route,journal.clone(),turn.clone(),chat_id.clone(),
                 evohime_local_storage::domains::receipts::DispatchTrafficScope::Chat,
             ).map_err(|_|"Provider configuration error")?;
+            if image_input {
+                provider.confirm_image_input().await.map_err(|_|"Поддержка фото выбранной моделью не подтверждена")?;
+            }
             let task=evohime_core::portable_task::PortableTask{chat:&chat_id,workspace:"android-local",turn:&turn};
             let registry=linked_registry()?;
             if let Some(receipt)=mobile_history::published_receipt(Path::new(&root),&chat_id,&turn)?{
+                if image_input { return Err("Этот идентификатор уже принадлежит публикации".into()); }
                 // Never re-run a mutation after an authoritative publication receipt.
                 // A pending verifier is resumed via the existing GitHub status action.
                 let hash=receipt["sha"].as_str().ok_or("github_invalid_ref")?;
@@ -830,7 +861,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 let ci=match receipt["ci_state"].as_str(){Some("success")=>"CI: наблюдаемые проверки успешны.",Some("failed")=>"CI: есть ошибки.",_=>"CI: результат не подтверждён."};
                 return Ok(format!("OK\nПубликация коммита {hash} подтверждена. {proof} {ci} Повторная публикация не требуется."));
             }
-            let admission=task.begin(&journal,&registry,&prompt).await?;
+            let admission=if let Some(ref image)=image {task.begin_with_image(&journal,&registry,&prompt,image).await?} else {task.begin(&journal,&registry,&prompt).await?};
             let detailed=detailed!=jni::sys::JNI_FALSE;
             let (registration,cancel)=mobile_trace::register(&chat_id,&turn)?;
             chat_progress(&mut env, &progress, "accepted", "");
@@ -853,7 +884,11 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 steps.push(step);
             }
             mobile_history::activity(root_path,&chat_id,&turn,"interrupted",previous_seconds,calls,&steps)?;
-            let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
+            let mut messages=if let Some(image)=image {
+                let mut history=journal.portable_turn_history_before(&chat_id,"android-local",&turn).await.map_err(|_|"Не удалось прочитать историю")?;
+                history.push(image.into_user_message(&prompt));
+                history
+            } else {journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?};
             // Public tools are advertised independently of the prompt wording.
             // Private notes are not injected into a network-capable model round.
             let network=use_network!=jni::sys::JNI_FALSE && account.is_none();
@@ -927,7 +962,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 use futures_util::future::{select,Either};
                 let work = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, private_memory, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, team_route, journal.clone(), &project_id, budget, detailed, &mut report),
+                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, private_memory, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, team_route, journal.clone(), &project_id, budget, detailed, image_input, &mut report),
                 );
                 futures_util::pin_mut!(work);
                 let outcome=match select(cancel,work).await{

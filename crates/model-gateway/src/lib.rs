@@ -459,6 +459,12 @@ struct ProviderModelEntry {
     endpoints: serde_json::Value,
     #[serde(default)]
     token_multiplier: serde_json::Value,
+    /// Optional explicit model input metadata. Parse defensively: a malformed
+    /// claim makes vision unknown, not the whole text catalog unusable.
+    #[serde(default)]
+    input_modalities: serde_json::Value,
+    #[serde(default)]
+    architecture: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -503,7 +509,7 @@ pub(crate) async fn read_bounded_response(
 
 /// A model as the provider describes it: identifier plus the limits that decide
 /// whether a request can fit at all.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCatalogEntry {
     /// Stable model identifier assigned by the provider.
     pub id: String,
@@ -513,14 +519,215 @@ pub struct ModelCatalogEntry {
     pub max_output_tokens: Option<u32>,
 }
 
+/// An actual input-image capability, separate from image generation/output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelImageInputState {
+    /// Explicit provider metadata confirms image input for this model.
+    Supported,
+    /// The input modality or adapter explicitly excludes image input.
+    Unsupported,
+    /// The metadata is missing, malformed, contradictory or ambiguous.
+    Unknown,
+}
+
+/// Bounded provenance for a model input-image decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelImageInputProvenance {
+    /// Explicit input modalities on the model catalogue entry.
+    CatalogInputModalities,
+    /// Explicit input modalities on the model architecture.
+    CatalogArchitectureInputModalities,
+    /// An architecture modality descriptor distinguishes input from output.
+    CatalogArchitectureModality,
+    /// Multiple metadata fields agree on the result.
+    CatalogConsistentMetadata,
+    /// No usable model input modality was supplied.
+    CatalogMissing,
+    /// The observed modality metadata is malformed or unrecognized.
+    CatalogInvalid,
+    /// Input modality declarations disagree.
+    CatalogConflict,
+    /// Duplicate entries for the exact model disagree.
+    DuplicateModelConflict,
+    /// The configured adapter has no supported input-image wire format.
+    AdapterUnsupported,
+}
+
+/// Scope is the exact item ID in the catalog fetched from one validated route.
+/// A display hint is not a permission grant; execution must revalidate it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelImageInputCapability {
+    /// Whether the selected model accepts image input.
+    pub state: ModelImageInputState,
+    /// Evidence used to determine the capability state.
+    pub provenance: ModelImageInputProvenance,
+}
+
+impl ModelImageInputCapability {
+    fn new(state: ModelImageInputState, provenance: ModelImageInputProvenance) -> Self {
+        Self { state, provenance }
+    }
+
+    fn unknown(provenance: ModelImageInputProvenance) -> Self {
+        Self::new(ModelImageInputState::Unknown, provenance)
+    }
+
+    /// True only for a positive, explicitly observed model capability.
+    pub fn is_supported(self) -> bool {
+        self.state == ModelImageInputState::Supported
+    }
+}
+
+impl Default for ModelImageInputCapability {
+    fn default() -> Self {
+        Self::unknown(ModelImageInputProvenance::CatalogMissing)
+    }
+}
+
+/// Only adapters whose existing chat wire serializes ChatMessage.images may
+/// admit input images. Image-output support is deliberately not consulted.
+pub fn chat_image_wire_supported(provider: ProviderKind) -> bool {
+    matches!(
+        provider,
+        ProviderKind::LiteRouter | ProviderKind::OpenAICompatible | ProviderKind::OpenAIResponses
+    )
+}
+
+fn missing_catalog_image_input(provider: ProviderKind) -> ModelImageInputCapability {
+    if chat_image_wire_supported(provider) {
+        ModelImageInputCapability::unknown(ModelImageInputProvenance::CatalogMissing)
+    } else {
+        ModelImageInputCapability::new(
+            ModelImageInputState::Unsupported,
+            ModelImageInputProvenance::AdapterUnsupported,
+        )
+    }
+}
+
+fn modality_list<'a>(values: impl Iterator<Item = &'a str>) -> Result<bool, ()> {
+    let mut count = 0;
+    let mut image = false;
+    for value in values {
+        count += 1;
+        if count > 16 || value.len() > 32 {
+            return Err(());
+        }
+        let value = value.trim().to_ascii_lowercase();
+        if !matches!(
+            value.as_str(),
+            "text" | "image" | "audio" | "video" | "file" | "document"
+        ) {
+            return Err(());
+        }
+        image |= value == "image";
+    }
+    if count == 0 {
+        Err(())
+    } else {
+        Ok(image)
+    }
+}
+
+fn input_modalities(value: &serde_json::Value) -> Option<Result<bool, ()>> {
+    if value.is_null() {
+        return None;
+    }
+    Some((|| {
+        let values = value.as_array().ok_or(())?;
+        if values.is_empty() || values.len() > 16 {
+            return Err(());
+        }
+        let texts = values
+            .iter()
+            .map(|value| value.as_str().ok_or(()))
+            .collect::<Result<Vec<_>, _>>()?;
+        modality_list(texts.into_iter())
+    })())
+}
+
+fn architecture_modality(value: &serde_json::Value) -> Option<Result<bool, ()>> {
+    if value.is_null() {
+        return None;
+    }
+    Some((|| {
+        let modality = value.as_str().ok_or(())?;
+        if modality.len() > 128 {
+            return Err(());
+        }
+        let (input, output) = modality.split_once("->").ok_or(())?;
+        // An image appearing on the output side never implies vision input.
+        let _ = modality_list(output.split('+'))?;
+        modality_list(input.split('+'))
+    })())
+}
+
+fn normalize_catalog_image_input(
+    provider: ProviderKind,
+    modalities: &serde_json::Value,
+    architecture: &serde_json::Value,
+) -> ModelImageInputCapability {
+    use ModelImageInputProvenance as Provenance;
+    use ModelImageInputState as State;
+    if !chat_image_wire_supported(provider) {
+        return missing_catalog_image_input(provider);
+    }
+    let mut observations = Vec::new();
+    if let Some(value) = input_modalities(modalities) {
+        observations.push((value, Provenance::CatalogInputModalities));
+    }
+    if !architecture.is_null() {
+        let Some(architecture) = architecture.as_object() else {
+            return ModelImageInputCapability::unknown(Provenance::CatalogInvalid);
+        };
+        if let Some(value) = architecture
+            .get("input_modalities")
+            .and_then(input_modalities)
+        {
+            observations.push((value, Provenance::CatalogArchitectureInputModalities));
+        }
+        if let Some(value) = architecture.get("modality").and_then(architecture_modality) {
+            observations.push((value, Provenance::CatalogArchitectureModality));
+        }
+    }
+    if observations.is_empty() {
+        return ModelImageInputCapability::unknown(Provenance::CatalogMissing);
+    }
+    if observations.iter().any(|(value, _)| value.is_err()) {
+        return ModelImageInputCapability::unknown(Provenance::CatalogInvalid);
+    }
+    let first = observations[0].0;
+    if observations.iter().any(|(value, _)| *value != first) {
+        return ModelImageInputCapability::unknown(Provenance::CatalogConflict);
+    }
+    let provenance = if observations.len() > 1 {
+        Provenance::CatalogConsistentMetadata
+    } else {
+        observations[0].1
+    };
+    ModelImageInputCapability::new(
+        if first == Ok(true) {
+            State::Supported
+        } else {
+            State::Unsupported
+        },
+        provenance,
+    )
+}
+
 /// Catalog entry with a provider-specific free-tier display hint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCatalogItem {
     /// Canonical catalog data.
     #[serde(flatten)]
     pub entry: ModelCatalogEntry,
     /// Catalog tier hint, not proof of zero billing.
+    #[serde(default)]
     pub free_hint: bool,
+    /// Explicit input-image modality for this exact route/model, or unknown.
+    #[serde(default)]
+    pub image_input: ModelImageInputCapability,
 }
 
 /// Redacted pricing observation from the fixed OpenRouter model-detail API.
@@ -707,6 +914,7 @@ pub async fn fetch_model_catalog_with_tier(
             .map(|entry| ModelCatalogItem {
                 entry,
                 free_hint: false,
+                image_input: missing_catalog_image_input(route.provider),
             })
             .collect()
     };
@@ -738,6 +946,7 @@ pub async fn fetch_model_catalog_with_tier(
                     max_output_tokens: None,
                 },
                 free_hint: false,
+                image_input: missing_catalog_image_input(route.provider),
             }]
         });
     }
@@ -816,6 +1025,11 @@ fn normalize_hosted_catalog(
             } else {
                 suffix_hint && config::is_free_tier_model(&entry.id)
             };
+            let image_input = normalize_catalog_image_input(
+                route.provider,
+                &entry.input_modalities,
+                &entry.architecture,
+            );
             ModelCatalogItem {
                 entry: ModelCatalogEntry {
                     id: entry.id.trim().to_string(),
@@ -826,12 +1040,98 @@ fn normalize_hosted_catalog(
                         .and_then(clamp_tokens),
                 },
                 free_hint,
+                image_input,
             }
         })
         .collect();
     models.sort_unstable_by(|left, right| left.entry.id.cmp(&right.entry.id));
-    models.dedup_by(|left, right| left.entry.id == right.entry.id);
-    Ok(models)
+    // The same exact ID must not become vision-capable due to arbitrary
+    // ordering of contradictory/duplicate catalog rows.
+    let mut unique: Vec<ModelCatalogItem> = Vec::with_capacity(models.len());
+    for model in models {
+        if let Some(previous) = unique
+            .last_mut()
+            .filter(|previous| previous.entry.id == model.entry.id)
+        {
+            if previous.image_input != model.image_input {
+                previous.image_input = ModelImageInputCapability::unknown(
+                    ModelImageInputProvenance::DuplicateModelConflict,
+                );
+            }
+        } else {
+            unique.push(model);
+        }
+    }
+    Ok(unique)
+}
+
+fn confirmed_catalog_image_input(
+    route: &ModelRouteConfig,
+    model: &str,
+    catalog: &[ModelCatalogItem],
+) -> Result<ModelImageInputCapability, ProviderError> {
+    if !chat_image_wire_supported(route.provider)
+        || model.is_empty()
+        || model != route.literouter.model
+    {
+        return Err(ProviderError::Config(
+            "image input route/model is not supported".into(),
+        ));
+    }
+    let mut matching = catalog.iter().filter(|entry| entry.entry.id == model);
+    let capability = matching.next().map(|entry| entry.image_input);
+    if matching.next().is_some() {
+        return Err(ProviderError::Config(
+            "image input capability is ambiguous".into(),
+        ));
+    }
+    capability
+        .filter(|capability| capability.is_supported())
+        .ok_or_else(|| ProviderError::Config("image input capability is not confirmed".into()))
+}
+
+/// Revalidate the exact selected route and model against current provider
+/// metadata before any user-selected image may enter an outbound model call.
+/// Unknown/missing/unsupported capability fails closed without sending images.
+pub async fn require_confirmed_model_image_input(
+    route: &ModelRouteConfig,
+    model: &str,
+) -> Result<ModelImageInputCapability, ProviderError> {
+    route.validate_provider_profile()?;
+    if !chat_image_wire_supported(route.provider)
+        || model.is_empty()
+        || model != route.literouter.model
+    {
+        return Err(ProviderError::Config(
+            "image input route/model is not supported".into(),
+        ));
+    }
+    let (capability, _) = fetch_confirmed_model_image_catalog(route, model).await?;
+    Ok(capability)
+}
+
+/// Returns one fresh, positively verified image-capability catalog observation.
+/// This lets the existing portable session reuse the same provider metadata
+/// for route preflight without a second discovery request.
+///
+/// # Errors
+/// Returns an error when the exact route/model image support cannot be verified.
+pub async fn fetch_confirmed_model_image_catalog(
+    route: &ModelRouteConfig,
+    model: &str,
+) -> Result<(ModelImageInputCapability, Vec<ModelCatalogItem>), ProviderError> {
+    route.validate_provider_profile()?;
+    if !chat_image_wire_supported(route.provider)
+        || model.is_empty()
+        || model != route.literouter.model
+    {
+        return Err(ProviderError::Config(
+            "image input route/model is not supported".into(),
+        ));
+    }
+    let catalog = fetch_model_catalog_with_tier(route).await?;
+    let capability = confirmed_catalog_image_input(route, model, &catalog)?;
+    Ok((capability, catalog))
 }
 
 /// A window that does not fit `u32` is a provider bug, and a zero window would
@@ -2240,6 +2540,143 @@ mod tests {
         assert_eq!(catalog[0].entry.id, "free");
         assert!(catalog[0].free_hint);
         assert!(!catalog[1].free_hint);
+    }
+
+    #[test]
+    fn catalog_image_input_requires_explicit_consistent_model_metadata() {
+        use ModelImageInputProvenance as Provenance;
+        use ModelImageInputState as State;
+        let route = ModelGatewayConfig::build_profile_route(
+            "test-key".into(),
+            Some("rout"),
+            None,
+            "vision-model".into(),
+        );
+        let data = serde_json::json!({"data": [
+            {"id":"vision-model","input_modalities":["text","image"]},
+            {"id":"architecture-image","architecture":{"input_modalities":["text","image"]}},
+            {"id":"modality-image","architecture":{"modality":"text+image->text"}},
+            {"id":"image-output","architecture":{"modality":"text->image"}},
+            {"id":"text-only","input_modalities":["text"]},
+            {"id":"missing"},
+            {"id":"malformed","input_modalities":"text+image"},
+            {"id":"conflict","input_modalities":["text","image"],"architecture":{"modality":"text->text"}},
+            {"id":"agree","input_modalities":["text","image"],"architecture":{"input_modalities":["image","text"],"modality":"text+image->text"}},
+            {"id":"too-many","input_modalities": vec!["image"; 17]},
+            {"id":"duplicate","input_modalities":["text","image"]},
+            {"id":"duplicate","input_modalities":["text"]}
+        ]});
+        let catalog =
+            normalize_hosted_catalog(&route, serde_json::from_value(data).unwrap()).unwrap();
+        let capability = |id: &str| {
+            catalog
+                .iter()
+                .find(|item| item.entry.id == id)
+                .unwrap()
+                .image_input
+        };
+        assert_eq!(
+            capability("vision-model"),
+            ModelImageInputCapability::new(State::Supported, Provenance::CatalogInputModalities)
+        );
+        assert_eq!(
+            capability("architecture-image"),
+            ModelImageInputCapability::new(
+                State::Supported,
+                Provenance::CatalogArchitectureInputModalities
+            )
+        );
+        assert_eq!(
+            capability("modality-image"),
+            ModelImageInputCapability::new(
+                State::Supported,
+                Provenance::CatalogArchitectureModality
+            )
+        );
+        assert_eq!(capability("image-output").state, State::Unsupported);
+        assert_eq!(capability("text-only").state, State::Unsupported);
+        assert_eq!(
+            capability("missing"),
+            ModelImageInputCapability::unknown(Provenance::CatalogMissing)
+        );
+        assert_eq!(
+            capability("malformed"),
+            ModelImageInputCapability::unknown(Provenance::CatalogInvalid)
+        );
+        assert_eq!(
+            capability("too-many"),
+            ModelImageInputCapability::unknown(Provenance::CatalogInvalid)
+        );
+        assert_eq!(
+            capability("conflict"),
+            ModelImageInputCapability::unknown(Provenance::CatalogConflict)
+        );
+        assert_eq!(
+            capability("agree"),
+            ModelImageInputCapability::new(State::Supported, Provenance::CatalogConsistentMetadata)
+        );
+        assert_eq!(
+            capability("duplicate"),
+            ModelImageInputCapability::unknown(Provenance::DuplicateModelConflict)
+        );
+        assert!(confirmed_catalog_image_input(&route, "vision-model", &catalog).is_ok());
+        // A different positive model, name substring, or case change is not
+        // authority to send an image to the selected model.
+        assert!(confirmed_catalog_image_input(&route, "architecture-image", &catalog).is_err());
+        assert!(confirmed_catalog_image_input(&route, "Vision-Model", &catalog).is_err());
+        let unknown = ModelGatewayConfig::build_profile_route(
+            "test-key".into(),
+            Some("rout"),
+            None,
+            "missing".into(),
+        );
+        assert!(confirmed_catalog_image_input(&unknown, "missing", &catalog).is_err());
+    }
+
+    #[test]
+    fn input_image_gate_only_admits_adapters_with_a_verified_image_wire_shape() {
+        for provider in [
+            ProviderKind::LiteRouter,
+            ProviderKind::OpenAICompatible,
+            ProviderKind::OpenAIResponses,
+        ] {
+            assert!(chat_image_wire_supported(provider));
+            assert!(normalize_catalog_image_input(
+                provider,
+                &serde_json::json!(["text", "image"]),
+                &serde_json::Value::Null,
+            )
+            .is_supported());
+        }
+        for provider in [
+            ProviderKind::Ollama,
+            ProviderKind::Local,
+            ProviderKind::Mock,
+        ] {
+            assert!(!chat_image_wire_supported(provider));
+            let capability = normalize_catalog_image_input(
+                provider,
+                &serde_json::json!(["text", "image"]),
+                &serde_json::Value::Null,
+            );
+            assert_eq!(capability.state, ModelImageInputState::Unsupported);
+            assert_eq!(
+                capability.provenance,
+                ModelImageInputProvenance::AdapterUnsupported
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_catalog_projection_without_image_metadata_remains_unknown() {
+        let legacy: ModelCatalogItem = serde_json::from_value(serde_json::json!({
+            "id": "legacy", "context_tokens": null, "max_output_tokens": null, "free_hint": false
+        }))
+        .unwrap();
+        assert_eq!(legacy.image_input, ModelImageInputCapability::default());
+        let projection = serde_json::to_value(legacy).unwrap();
+        assert_eq!(projection["image_input"]["state"], "unknown");
+        assert_eq!(projection["image_input"]["provenance"], "catalog_missing");
     }
 
     #[test]

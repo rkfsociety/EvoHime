@@ -85,9 +85,34 @@ impl PortableTask<'_> {
         registry: &ModuleRegistry,
         prompt: &str,
     ) -> Result<Admission, String> {
+        self.begin_bound(journal, registry, prompt, None).await
+    }
+
+    /// Accepts an explicitly selected image and binds it to this user turn.
+    ///
+    /// # Errors
+    /// Rejects conflicting turn identity or failed lifecycle admission.
+    pub async fn begin_with_image(
+        &self,
+        journal: &EventJournal,
+        registry: &ModuleRegistry,
+        prompt: &str,
+        image: &crate::user_chat_image::UserChatImage,
+    ) -> Result<Admission, String> {
+        self.begin_bound(journal, registry, prompt, Some(image.binding()))
+            .await
+    }
+
+    async fn begin_bound(
+        &self,
+        journal: &EventJournal,
+        registry: &ModuleRegistry,
+        prompt: &str,
+        image: Option<&crate::user_chat_image::UserImageBinding>,
+    ) -> Result<Admission, String> {
         use RunState::*;
         journal
-            .accept_hive_agent_turn(self.chat, self.workspace, self.turn, prompt)
+            .accept_hive_agent_turn_bound(self.chat, self.workspace, self.turn, prompt, image)
             .await
             .map_err(|_| "Не удалось сохранить сообщение")?;
         if let Some(answer) = journal
@@ -325,6 +350,92 @@ mod tests {
             Admission::Completed(text) => assert_eq!(text, "verified sha"),
             Admission::Ready => panic!("publication replayed"),
         }
+    }
+
+    #[tokio::test]
+    async fn image_turn_retry_binds_exact_bytes_and_history_cursor_after_restart() {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("evohime.db");
+        let journal = EventJournal::open(&path).expect("journal");
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let task = PortableTask {
+            chat: "portable-chat",
+            workspace: "workspace-a",
+            turn: "turn-image",
+        };
+        let prior = PortableTask {
+            turn: "turn-prior",
+            ..task
+        };
+        prior
+            .begin(&journal, &registry, "before")
+            .await
+            .expect("prior");
+        prior
+            .complete(&journal, &registry, "before-answer")
+            .await
+            .expect("prior answer");
+        let data = vec![
+            0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 10, 0, 10, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1,
+            0, 0, 63, 0, 1, 0xff, 0xd9,
+        ];
+        let image = crate::user_chat_image::UserChatImage::prepare(
+            &data,
+            "image/jpeg",
+            &hex::encode(Sha256::digest(&data)),
+        )
+        .expect("image");
+        task.begin_with_image(&journal, &registry, "photo", &image)
+            .await
+            .expect("begin");
+        task.block(&journal, &registry).await.expect("block");
+        drop(journal);
+        let reopened = EventJournal::open(&path).expect("reopen");
+        assert!(task.begin(&reopened, &registry, "photo").await.is_err());
+        let mut changed = data;
+        changed[25] = 2;
+        let other = crate::user_chat_image::UserChatImage::prepare(
+            &changed,
+            "image/jpeg",
+            &hex::encode(Sha256::digest(&changed)),
+        )
+        .expect("other");
+        assert!(task
+            .begin_with_image(&reopened, &registry, "photo", &other)
+            .await
+            .is_err());
+        task.begin_with_image(&reopened, &registry, "photo", &image)
+            .await
+            .expect("same retry");
+        let history = reopened
+            .portable_turn_history_before(task.chat, task.workspace, task.turn)
+            .await
+            .expect("history");
+        assert_eq!(history.last().expect("answer").content, "before-answer");
+        assert!(history.iter().all(|message| message.images.is_empty()));
+        let payload = reopened
+            .portable_turn_payload(
+                task.chat,
+                task.workspace,
+                task.turn,
+                "user_message_accepted",
+            )
+            .await
+            .expect("query")
+            .expect("accepted");
+        assert_eq!(payload["content"], "photo");
+        assert!(payload["image_binding"]["sha256"].is_string());
+        assert!(payload["image_binding"].get("data_base64").is_none());
+        task.complete(&reopened, &registry, "answer")
+            .await
+            .expect("complete");
+        assert!(matches!(
+            task.begin_with_image(&reopened, &registry, "photo", &image)
+                .await
+                .expect("saved"),
+            Admission::Completed(_)
+        ));
     }
 
     #[tokio::test]

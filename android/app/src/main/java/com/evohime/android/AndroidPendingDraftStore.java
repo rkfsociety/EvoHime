@@ -21,17 +21,21 @@ final class AndroidPendingDraftStore implements ChatPendingDrafts.Store {
         for(int i=0;i<data.length();i++){
             JSONObject row=data.getJSONObject(i);
             String turn=row.getString("turn"),prompt=row.getString("prompt");
+            for(String field:new String[]{"image_digest","image_provider","image_model"})if(row.has(field)&&!(row.opt(field) instanceof String))throw new JSONException("Invalid image binding");
+            String imageDigest=row.optString("image_digest","");
+            String imageProvider=row.optString("image_provider",""),imageModel=row.optString("image_model","");
+            if(!ChatPendingDrafts.validImageReference(imageDigest,imageProvider,imageModel))throw new JSONException("Invalid image binding");
             if(turn.isEmpty()||turn.length()>64||!ids.add(turn)||prompt.trim().isEmpty()
                     ||prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>16000)
                 throw new JSONException("Invalid pending draft");
-            entries.add(new ChatPendingDrafts.Entry(turn,prompt));
+            entries.add(new ChatPendingDrafts.Entry(turn,prompt,imageDigest,imageProvider,imageModel));
         }
         return entries;
     }
     @Override public String draft(String chat){return preferences.getString(chat,"");}
     @Override public boolean write(String chat,List<ChatPendingDrafts.Entry> entries,String draft)throws JSONException{
         JSONArray data=new JSONArray();
-        for(ChatPendingDrafts.Entry entry:entries)data.put(new JSONObject().put("turn",entry.turn).put("prompt",entry.prompt));
+        for(ChatPendingDrafts.Entry entry:entries)data.put(new JSONObject().put("turn",entry.turn).put("prompt",entry.prompt).put("image_digest",entry.imageDigest).put("image_provider",entry.imageProvider).put("image_model",entry.imageModel));
         SharedPreferences.Editor edit=preferences.edit();
         if(entries.isEmpty())edit.remove(key(chat));else edit.putString(key(chat),data.toString());
         if(draft!=null){

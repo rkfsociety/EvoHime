@@ -9,8 +9,9 @@ final class ChatPendingDrafts {
     static final int LIMIT=20;
     private static final Object LOCK=new Object();
     static final class Entry {
-        final String turn,prompt;
-        Entry(String turn,String prompt){this.turn=turn;this.prompt=prompt;}
+        final String turn,prompt,imageDigest,imageProvider,imageModel;
+        Entry(String turn,String prompt){this(turn,prompt,"","","");}
+        Entry(String turn,String prompt,String imageDigest,String imageProvider,String imageModel){this.turn=turn;this.prompt=prompt;this.imageDigest=imageDigest;this.imageProvider=imageProvider;this.imageModel=imageModel;}
     }
     interface Store {
         List<Entry> read(String chat)throws Exception;
@@ -27,14 +28,21 @@ final class ChatPendingDrafts {
             return ids;
         }
     }
-    boolean enqueue(String chat,String turn,String prompt)throws Exception{
+    boolean enqueue(String chat,String turn,String prompt)throws Exception{return enqueue(chat,turn,prompt,"","","");}
+    boolean enqueue(String chat,String turn,String prompt,String imageDigest,String imageProvider,String imageModel)throws Exception{
         synchronized(LOCK){
+            if(!validImageReference(imageDigest,imageProvider,imageModel))return false;
             List<Entry> entries=new ArrayList<>(store.read(chat));
             if(entries.size()>=LIMIT||chat.isEmpty()||turn.isEmpty()||prompt.trim().isEmpty())return false;
             for(Entry entry:entries)if(entry.turn.equals(turn))return false;
-            entries.add(new Entry(turn,prompt));
+            entries.add(new Entry(turn,prompt,imageDigest,imageProvider,imageModel));
             return store.write(chat,entries,"");
         }
+    }
+    static boolean validImageReference(String digest,String provider,String model){
+        if(digest==null||provider==null||model==null)return false;
+        if(digest.isEmpty())return provider.isEmpty()&&model.isEmpty();
+        return digest.matches("[0-9a-f]{64}")&&!provider.isEmpty()&&provider.length()<=80&&!model.isEmpty()&&model.length()<=256;
     }
     boolean remove(String chat,String turn)throws Exception{
         synchronized(LOCK){
@@ -58,6 +66,7 @@ final class ChatPendingDrafts {
             for(int i=0;i<entries.size();i++){
                 Entry entry=entries.get(i);
                 if(entry.turn.equals(turn)){
+                    if(!entry.imageDigest.isEmpty())return false; // Image drafts must not silently become text-only.
                     entries.remove(i);
                     return store.write(chat,entries,entry.prompt);
                 }

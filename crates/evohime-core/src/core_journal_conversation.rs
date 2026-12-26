@@ -74,11 +74,35 @@ impl EventJournal {
         ),
         StorageError,
     > {
+        self.accept_hive_agent_turn_bound(conversation_id, workspace_id, turn_id, content, None)
+            .await
+    }
+
+    /// Accepts the user message with the exact selected image identity.
+    /// Retries without the same image binding are conflicting submissions.
+    pub(crate) async fn accept_hive_agent_turn_bound(
+        &self,
+        conversation_id: &str,
+        workspace_id: &str,
+        turn_id: &str,
+        content: &str,
+        image: Option<&crate::user_chat_image::UserImageBinding>,
+    ) -> Result<(), StorageError> {
         use sha2::{Digest, Sha256};
 
-        let draft = crate::conversation_event_log::user_message_draft(content)
+        let mut draft = crate::conversation_event_log::user_message_draft(content)
             .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
-        let content_hash = hex::encode(Sha256::digest(content.as_bytes()));
+        let content_hash = if let Some(binding) = image {
+            let payload = serde_json::json!({"content": content, "image_binding": binding});
+            draft.authoritative_payload = serde_json::to_vec(&payload)?;
+            // Domain separation preserves existing text-only idempotency hashes.
+            let mut hash = Sha256::new();
+            hash.update(b"portable-user-image-v1\\0");
+            hash.update(&draft.authoritative_payload);
+            hex::encode(hash.finalize())
+        } else {
+            hex::encode(Sha256::digest(content.as_bytes()))
+        };
         let database = self.database.lock().await;
         let acceptance = evohime_local_storage::domains::audit::accept_message(
             database.connection(),
@@ -238,6 +262,33 @@ impl EventJournal {
             },
         )?;
         Ok(())
+    }
+
+    /// Reads only the exact accepted turn's prior text messages.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown workspace/turn or failed history lookup.
+    pub async fn portable_turn_history_before(
+        &self,
+        chat: &str,
+        workspace: &str,
+        turn: &str,
+    ) -> Result<Vec<evohime_model_gateway::providers::ChatMessage>, StorageError> {
+        let sequence: u64 = {
+            let database = self.database.lock().await;
+            database
+                .connection()
+                .query_row(
+                    "SELECT e.sequence FROM conversation_log_events e
+                 JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id
+                 WHERE e.conversation_id=?1 AND m.workspace_id=?2 AND e.turn_id=?3
+                 AND e.kind='user_message_accepted'",
+                    [chat, workspace, turn],
+                    |row| row.get(0),
+                )
+                .map_err(|_| StorageError::InvalidInput("unknown portable turn".into()))?
+        };
+        self.model_conversation_history_before(chat, sequence).await
     }
 
     /// Stores the final answer of a Hive role-agent session.

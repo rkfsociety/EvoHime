@@ -35,6 +35,7 @@ pub struct PortableModelSession {
     session_id: String,
     traffic_scope: DispatchTrafficScope,
     catalog_observed: bool,
+    image_input_confirmed: bool,
 }
 
 impl PortableModelSession {
@@ -83,6 +84,7 @@ impl PortableModelSession {
             session_id,
             traffic_scope,
             catalog_observed: false,
+            image_input_confirmed: false,
         })
     }
 
@@ -162,6 +164,59 @@ impl PortableModelSession {
         Ok(())
     }
 
+    /// Confirms image input against the exact route before accepting a user image turn.
+    /// The same catalog observation is used for ordinary route preflight.
+    /// Only the next model round can consume this confirmation.
+    ///
+    /// # Errors
+    /// Returns an error if image support, catalog metadata or preflight cannot be verified.
+    pub async fn confirm_image_input(&mut self) -> Result<(), ProviderError> {
+        self.image_input_confirmed = false;
+        let (_, catalog) = evohime_model_gateway::fetch_confirmed_model_image_catalog(
+            &self.route,
+            &self.route.literouter.model,
+        )
+        .await?;
+        let entries: Vec<_> = catalog.into_iter().map(|item| item.entry).collect();
+        let profile = ProviderProfile::from_route_config(&self.route)
+            .map_err(|error| ProviderError::Config(error.into()))?;
+        let hash =
+            catalog_content_hash(&entries).map_err(|error| ProviderError::Config(error.into()))?;
+        let now = crate::task_memory::now_millis();
+        let snapshot = ProviderCatalogSnapshot::fresh_from_catalog(
+            &profile,
+            &entries,
+            1,
+            hash,
+            now,
+            now.saturating_add(24 * 60 * 60 * 1000),
+        )
+        .map_err(|error| ProviderError::Config(error.into()))?;
+        self.catalog
+            .write()
+            .map_err(|_| ProviderError::Config("provider_catalog_lock_failed".into()))?
+            .insert(provider_catalog_scope_key(&profile), snapshot);
+        self.catalog_observed = true;
+        self.image_input_confirmed = true;
+        Ok(())
+    }
+
+    fn consume_image_confirmation(
+        &mut self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+    ) -> Result<(), ProviderError> {
+        let confirmed = std::mem::take(&mut self.image_input_confirmed);
+        if messages.iter().any(|message| !message.images.is_empty())
+            && (!confirmed || !tools.is_empty())
+        {
+            return Err(ProviderError::Config(
+                "image input requires a confirmed tool-free route".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Sends a single logical request and records reported usage.
     ///
     /// The boolean is false if post-response accounting could not be saved.
@@ -172,6 +227,7 @@ impl PortableModelSession {
         tools: &[ToolSpec],
         options: ChatRequestOptions,
     ) -> Result<(ChatResult, bool), ProviderError> {
+        self.consume_image_confirmation(messages, tools)?;
         self.observe_catalog().await?;
         let route_id = self.gateway.default_route_id();
         let model = self.route.literouter.model.as_str();
@@ -324,6 +380,46 @@ mod tests {
         assert!(!serde_json::to_string(&ledger)
             .unwrap()
             .contains("private first"));
+    }
+
+    #[test]
+    fn image_confirmation_is_one_use_and_tool_free_without_network() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let journal = EventJournal::open(directory.path().join("evohime.db")).expect("journal");
+        let route =
+            ModelRouteConfig::literouter("fixture-key", "https://api.literouter.com/v1", "fixture");
+        let mut session =
+            PortableModelSession::new("fixture", route, journal, "turn".into(), "chat".into())
+                .expect("session");
+        let mut message = ChatMessage::text(ChatRole::User, "image");
+        message
+            .images
+            .push(evohime_model_gateway::providers::ChatImage {
+                mime_type: "image/jpeg".into(),
+                data_base64: "private-image-bytes".into(),
+            });
+        let messages = [message];
+        assert!(session.consume_image_confirmation(&messages, &[]).is_err());
+        session.image_input_confirmed = true;
+        assert!(session
+            .consume_image_confirmation(
+                &messages,
+                &[ToolSpec::function(
+                    "write",
+                    "Write",
+                    serde_json::json!({"type":"object"})
+                )]
+            )
+            .is_err());
+        assert!(session.consume_image_confirmation(&messages, &[]).is_err());
+        session.image_input_confirmed = true;
+        assert!(session.consume_image_confirmation(&messages, &[]).is_ok());
+        assert!(session.consume_image_confirmation(&messages, &[]).is_err());
+        let ledger = request_ledger("turn", "chat", "provider", "model", &messages, &[], None)
+            .expect("ledger");
+        assert!(!serde_json::to_string(&ledger)
+            .unwrap()
+            .contains("private-image-bytes"));
     }
 
     #[tokio::test]

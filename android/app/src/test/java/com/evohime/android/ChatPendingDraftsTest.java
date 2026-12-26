@@ -79,4 +79,27 @@ public class ChatPendingDraftsTest {
         for(int i=0;i<ChatPendingDrafts.LIMIT;i++)assertTrue(queue.enqueue("chat","id"+i,"text"+i));
         assertFalse(queue.enqueue("chat","overflow","text"));assertEquals(ChatPendingDrafts.LIMIT,queue.ids("chat").size());
     }
+    @Test public void imagePendingRecoveryPreservesExactBindingAndCannotBecomeText()throws Exception{
+        Store store=new Store();ChatPendingDrafts queue=new ChatPendingDrafts(store);
+        String digest="a".repeat(64);
+        ChatSendQueue.Item item=ChatSendQueue.Item.image("chat",RouterProvider.LITEROUTER,"vision","describe",ChatEffort.AUTO,digest);
+        assertEquals(digest,item.imageDigest);assertFalse(item.useTools);assertFalse(item.useMemory);assertFalse(item.useNetwork);
+        assertTrue(queue.enqueue("chat",item.turnId,item.prompt,digest,item.provider.id,item.model));
+        assertFalse(queue.enqueue("chat","bad","text","broken",item.provider.id,item.model));
+        assertFalse(queue.enqueue("chat","bad2","text",digest,"",item.model));
+        ChatPendingDrafts reopened=new ChatPendingDrafts(store);
+        ChatPendingDrafts.Entry entry=reopened.reconcile("chat",Set.of()).get(0);
+        assertEquals(digest,entry.imageDigest);assertEquals(item.provider.id,entry.imageProvider);assertEquals(item.model,entry.imageModel);
+        assertFalse(reopened.moveToDraft("chat",item.turnId));assertEquals("",store.draft("chat"));
+        ChatSendQueue.Item restored=ChatSendQueue.Item.restoredImage("chat",entry.turn,item.provider,item.model,entry.prompt,entry.imageDigest);
+        assertEquals(item.turnId,restored.turnId);assertEquals(digest,restored.imageDigest);assertEquals(0,restored.accessGrant);
+        assertTrue(reopened.reconcile("chat",Set.of(item.turnId)).isEmpty());
+    }
+    @Test public void imageByteReaderRejectsOversizeRatherThanTruncating()throws Exception{
+        byte[] source={1,2,3,4};
+        assertArrayEquals(source,ChatImageDrafts.readBounded(new java.io.ByteArrayInputStream(source),4));
+        try{ChatImageDrafts.readBounded(new java.io.ByteArrayInputStream(source),3);fail("size limit ignored");}
+        catch(java.io.IOException expected){}
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",ChatImageDrafts.sha256(new byte[0]));
+    }
 }
