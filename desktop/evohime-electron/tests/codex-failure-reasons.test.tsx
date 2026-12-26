@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { failureReasonText } from '../src/renderer/src/recovery-state'
 import { translate } from '../src/renderer/src/i18n'

@@ -1583,6 +1583,7 @@ fn requests_verification_command(prompt: &str) -> bool {
         "dotnet test",
         "dotnet build",
         "ctest",
+        "git diff --check",
     ];
     // A standalone command is an execution request; mentioning that command
     // inside an architecture/test-coverage audit is not.
@@ -1644,8 +1645,11 @@ fn requests_verification_command(prompt: &str) -> bool {
         "выполнить",
         "запусти",
         "запустить",
+        "проверь",
+        "проверить",
         "run",
         "execute",
+        "check",
     ]
     .iter()
     .any(|verb| {
