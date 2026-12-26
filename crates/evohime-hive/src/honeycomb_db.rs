@@ -28,17 +28,25 @@ const MAX_STORED_EVENTS: i64 = 2_000;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSurveyBasis {
+    /// Actual Git commit from which the isolated Survey workspace was created.
     pub git_commit: String,
+    /// Digest binding the canonical base root to the stable project identifier.
     pub scope_digest: String,
+    /// Root Survey task associated with the durable acceptance evidence.
     pub task_id: String,
+    /// Worktree lease identified by the authenticated dispatch receipt.
     pub worktree_id: String,
+    /// Terminal report status, distinct from completeness of the project map.
     pub report_status: SurveyReportStatus,
 }
 
+/// Coverage context for an accepted Survey artifact, not proof of exhaustive inventory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SurveyReportStatus {
+    /// The Survey task reported completion; listed paths were independently checked.
     CompletedReport,
+    /// The task ended partially; only the separately validated map is retained.
     PartialArtifact,
 }
 
