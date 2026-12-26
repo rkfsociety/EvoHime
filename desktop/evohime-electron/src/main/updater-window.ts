@@ -161,11 +161,11 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     }
   }
 
-  const runGate = async (): Promise<void> => {
+  const runGate = async (retryBootstrap = false): Promise<void> => {
     if (shuttingDown || gateRunning) return
     gateRunning = true
     try {
-      const gate = await service.runLaunchGate()
+      const gate = await service.runLaunchGate(retryBootstrap)
       const availableCount = (service.status.availableModules ?? []).length
       options.log('info', 'updater.gate_result', {
         gate,
@@ -205,7 +205,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
   ipcMain.handle('updater.retry', () => {
     if (!shuttingDown && !gateRunning && !service.applyInProgress && !crashGuard.blocked) {
       options.log('info', 'updater.retry_requested', {})
-      void runGate()
+      void runGate(true)
     }
   })
   ipcMain.handle('updater.copy-error', () => {

@@ -133,7 +133,7 @@ export class ModuleUpdateService {
     return this.applyInFlight
   }
 
-  async runLaunchGate(): Promise<'continue' | 'applying' | 'failed'> {
+  async runLaunchGate(retryBootstrap = false): Promise<'continue' | 'applying' | 'failed'> {
     // A repeated Retry while the same native apply waits for the stage lock
     // must not stop its status polling or preflight a second handoff.
     if (this.applyInFlight) return 'applying'
@@ -152,7 +152,7 @@ export class ModuleUpdateService {
     }
 
     this.patchLocal({ blocking: true })
-    const checked = await this.check()
+    const checked = await this.check(retryBootstrap)
     if (checked.phase === 'failed') {
       this.patchLocal({ blocking: false })
       this.scheduleRefresh()
@@ -187,7 +187,7 @@ export class ModuleUpdateService {
     return this.current.phase === 'failed' ? 'failed' : 'applying'
   }
 
-  async check(): Promise<UpdateStatus> {
+  async check(retryBootstrap = false): Promise<UpdateStatus> {
     if (this.checkInFlight || this.stageInFlight || this.applyInFlight) return this.current
     this.checkInFlight = true
     // An explicit check/Retry is the only way to dismiss a failed standalone
@@ -196,7 +196,7 @@ export class ModuleUpdateService {
     try {
       this.lastSerialized = ''
       this.patchLocal({ phase: 'checking', message: 'Проверяю версии и целостность модулей…', detail: '', error: null })
-      await this.startUpdater('--check')
+      await this.startUpdater('--check', retryBootstrap)
     } finally {
       this.checkInFlight = false
     }
@@ -400,13 +400,14 @@ export class ModuleUpdateService {
     return 'continue'
   }
 
-  private startUpdater(mode: '--check' | '--stage' | '--apply'): Promise<boolean> {
+  private startUpdater(mode: '--check' | '--stage' | '--apply', retryBootstrap = false): Promise<boolean> {
     if (!this.options.enabled) return Promise.resolve(false)
     const args = [
       mode,
       '--install-dir',
       this.options.installDirectory
     ]
+    if (mode === '--check' && retryBootstrap) args.push('--retry-bootstrap')
     if (mode === '--apply') {
       args.push(
         '--wait-pid', String(process.pid),

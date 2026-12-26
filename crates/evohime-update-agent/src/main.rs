@@ -96,6 +96,10 @@ fn acquire_apply_lock(data_dir: &Path, timeout: Duration) -> Result<UpdaterLock,
 fn control_update(args: &[String]) -> ExitCode {
     let is_check = args.iter().any(|arg| arg == "--check");
     let is_stage = args.iter().any(|arg| arg == "--stage");
+    let verify_bootstrap = args.iter().any(|arg| arg == "--verify-bootstrap");
+    if verify_bootstrap && (!is_check || is_stage || args.iter().any(|arg| arg == "--apply")) {
+        return fail("updater: invalid bootstrap verification mode");
+    }
     let Some(install_dir) = argument_value(args, "--install-dir")
         .map(PathBuf::from)
         .or_else(|| {
@@ -107,10 +111,25 @@ fn control_update(args: &[String]) -> ExitCode {
         return fail("cannot determine install directory");
     };
     let data_dir = data_directory(&install_dir);
-    let _lock = if is_check || is_stage {
+    let _lock = if (is_check || is_stage) && !verify_bootstrap {
         match UpdaterLock::try_acquire(&data_dir) {
             Ok(Some(lock)) => lock,
-            Ok(None) => return ExitCode::SUCCESS,
+            Ok(None) => {
+                // A check skipped during handoff is not a successful verification.
+                if !matches!(
+                    bootstrap_path_metadata(
+                        &data_dir
+                            .join("update-state")
+                            .join("updater-relaunch.pending"),
+                        false
+                    ),
+                    Ok(None)
+                ) {
+                    eprintln!("updater: ожидается завершение транзакции самообновления");
+                    return ExitCode::from(APPLY_LOCK_BUSY_EXIT_CODE);
+                }
+                return ExitCode::SUCCESS;
+            }
             Err(error) => return fail(error),
         }
     } else {
@@ -119,6 +138,82 @@ fn control_update(args: &[String]) -> ExitCode {
             Err(exit) => return exit,
         }
     };
+    // Detached bootstrap failure is durable across the old UI/worker restart.
+    // Only the explicit Retry button may acknowledge it, never a periodic check.
+    let bootstrap_state = data_dir.join("update-state");
+    let pending_bootstrap = bootstrap_state.join("updater-relaunch.pending");
+    let bootstrap_failure = bootstrap_state.join("updater-relaunch.pending.failure");
+    let pending_present = match bootstrap_path_metadata(&pending_bootstrap, false) {
+        Ok(metadata) => metadata.is_some(),
+        Err(error) => return fail(error),
+    };
+    if verify_bootstrap {
+        let Some(expected_size) =
+            argument_value(args, "--bootstrap-size").and_then(|value| value.parse::<u64>().ok())
+        else {
+            return fail("updater: missing expected bootstrap package size");
+        };
+        let Some(expected_sha256) = argument_value(args, "--bootstrap-sha256") else {
+            return fail("updater: missing expected bootstrap package digest");
+        };
+        if let Err(error) = verify_bootstrap_installation(
+            &install_dir,
+            &pending_bootstrap,
+            expected_size,
+            expected_sha256,
+        ) {
+            return fail(error);
+        }
+    } else {
+        // Detached bootstrap owns the staging set even after releasing
+        // updater.lock. Do not let a normal check/stage race the handoff.
+        match active_bootstrap_owner(&bootstrap_state, &install_dir) {
+            Ok(false) => {}
+            Ok(true) => {
+                eprintln!("updater: ожидается завершение транзакции самообновления");
+                return ExitCode::from(APPLY_LOCK_BUSY_EXIT_CODE);
+            }
+            Err(error) => return fail(error),
+        }
+    }
+    let unresolved_backups = if verify_bootstrap {
+        false
+    } else {
+        match has_unresolved_bootstrap_backups(&bootstrap_state) {
+            Ok(present) => present,
+            Err(error) => return fail(error),
+        }
+    };
+    if unresolved_backups {
+        // A live detached owner may legitimately have backups during its
+        // verification. Other workers must not overwrite that owner's status.
+        if pending_present {
+            return fail("updater: ожидается завершение транзакции самообновления");
+        }
+        let detail = "Самообновление оставило резервные файлы. Восстановите установку официальным установщиком.";
+        write_recovery_phase(
+            &data_dir,
+            "manual-recovery",
+            Some("self-bootstrap-unresolved-backup"),
+        );
+        write_status(&data_dir, "failed", detail, &[]);
+        return fail(detail);
+    }
+    let retry_bootstrap = is_check && args.iter().any(|arg| arg == "--retry-bootstrap");
+    let failed_bootstrap = match bootstrap_path_metadata(&bootstrap_failure, false) {
+        Ok(metadata) => metadata.is_some(),
+        Err(error) => return fail(error),
+    };
+    if failed_bootstrap
+        && (!retry_bootstrap
+            || pending_present
+            || bootstrap_failure_requires_repair(&bootstrap_failure))
+    {
+        let detail = bootstrap_failure_message(&bootstrap_failure);
+        write_recovery_phase(&data_dir, "manual-recovery", Some("self-bootstrap-failed"));
+        write_status(&data_dir, "failed", &detail, &[]);
+        return fail(detail);
+    }
     let wait_pid = match optional_process_id(args, "--wait-pid") {
         Ok(value) => value,
         Err(error) => return fail(error),
@@ -141,6 +236,13 @@ fn control_update(args: &[String]) -> ExitCode {
         }
     };
     if is_check {
+        if failed_bootstrap {
+            if let Err(error) = fs::remove_file(&bootstrap_failure) {
+                let detail = format!("Не удалось подтвердить повтор обновления: {error}");
+                write_status(&data_dir, "failed", &detail, &[]);
+                return fail(detail);
+            }
+        }
         // Only a successful real check may promote the installed worker to
         // latest known-good fallback. A fallback invocation never copies itself.
         if let Err(error) = refresh_verified_fallback(&install_dir, &data_dir) {
@@ -312,17 +414,193 @@ fn control_update(args: &[String]) -> ExitCode {
     }
 }
 
+// Only a genuine NotFound is absence. A dangling symlink, reparse point,
+// wrong object type or metadata access error is ambiguous ownership.
+fn bootstrap_path_metadata(path: &Path, directory: bool) -> Result<Option<fs::Metadata>, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err("updater: не удалось проверить файл транзакции самообновления".to_owned())
+        }
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(
+                "updater: неожиданная точка перенаправления транзакции самообновления".to_owned(),
+            );
+        }
+    }
+    let kind = metadata.file_type();
+    if (directory && !kind.is_dir()) || (!directory && !kind.is_file()) {
+        return Err("updater: неожиданный тип файла транзакции самообновления".to_owned());
+    }
+    Ok(Some(metadata))
+}
+
+fn has_unresolved_bootstrap_backups(state: &Path) -> Result<bool, String> {
+    let mut present = false;
+    for (name, directory) in [
+        ("updater-previous.exe", false),
+        ("updater-previous", true),
+        ("updater-package-previous.zip", false),
+        ("updater-legacy-previous.exe", false),
+        ("components-previous.json", false),
+    ] {
+        present |= bootstrap_path_metadata(&state.join(name), directory)?.is_some();
+    }
+    Ok(present)
+}
+
+fn valid_bootstrap_artifact(size: u64, sha256: &str) -> bool {
+    size > 0
+        && size <= MAX_UPDATE_ARTIFACT_BYTES
+        && sha256.len() == 64
+        && sha256.as_bytes().iter().all(u8::is_ascii_hexdigit)
+}
+
+fn verify_bootstrap_installation(
+    install_dir: &Path,
+    pending: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    if !valid_bootstrap_artifact(expected_size, expected_sha256) {
+        return Err("updater: invalid bootstrap package receipt".to_owned());
+    }
+    if bootstrap_path_metadata(pending, false)?.is_none() {
+        return Err("updater: bootstrap owner marker missing".to_owned());
+    }
+    let marker = read_bounded_text(pending)?;
+    let mut lines = marker.lines();
+    let version = lines.next().unwrap_or_default();
+    let pid = lines.next().and_then(|line| line.strip_prefix("pid:"));
+    if !is_valid_semver(version)
+        || !compare_semver(version, RUNNING_UPDATER_VERSION.trim()).is_eq()
+        || pid
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .filter(|pid| *pid > 0)
+            .is_none()
+        || lines.next().is_some()
+    {
+        return Err(
+            "updater: bootstrap version or marker does not match the running worker".to_owned(),
+        );
+    }
+    let installed = read_installed_module_manifest(install_dir)?;
+    let mut records = installed
+        .components
+        .iter()
+        .filter(|component| component.id == "updater");
+    let Some(record) = records.next() else {
+        return Err("updater: installed bootstrap record is missing".to_owned());
+    };
+    if records.next().is_some()
+        || !compare_semver(&record.version, version).is_eq()
+        || !install_dir.join("updater.zip").is_file()
+        || !install_dir
+            .join("updater")
+            .join("EvoHimeUpdater.exe")
+            .is_file()
+        || !install_dir
+            .join("updater")
+            .join("resources")
+            .join("app.asar")
+            .is_file()
+    {
+        return Err("updater: incomplete installed bootstrap package".to_owned());
+    }
+    let archive_path = install_dir.join("updater.zip");
+    if fs::metadata(&archive_path)
+        .map_err(|error| error.to_string())?
+        .len()
+        != expected_size
+    {
+        return Err("updater: installed bootstrap package size mismatch".to_owned());
+    }
+    let (size, sha256) = stream_file_hash(&archive_path)?;
+    if size != expected_size || !sha256.eq_ignore_ascii_case(expected_sha256) {
+        return Err("updater: installed bootstrap package digest mismatch".to_owned());
+    }
+    Ok(())
+}
+
+fn bootstrap_failure_requires_repair(path: &Path) -> bool {
+    !matches!(
+        read_bounded_text(path).unwrap_or_default().trim(),
+        "wait-timeout"
+            | "staged-package"
+            | "backup-worker"
+            | "replace-worker"
+            | "backup-ui"
+            | "replace-ui"
+            | "backup-legacy"
+            | "backup-package"
+            | "replace-package"
+            | "backup-manifest"
+            | "replace-manifest"
+            | "verify-worker"
+    )
+}
+
+/// Читаем только фиксированный код шага; неизвестное содержимое не показываем.
+fn bootstrap_failure_message(path: &Path) -> String {
+    let code = read_bounded_text(path).unwrap_or_default();
+    let phase = match code.trim() {
+        "wait-timeout" => "закрытие процессов",
+        "staged-package" => "проверка подготовленного пакета",
+        "backup-worker" => "создание резервной копии",
+        "replace-worker" => "замена программы обновления",
+        "backup-ui" => "освобождение прежнего окна обновления",
+        "replace-ui" => "замена окна обновления",
+        "backup-legacy" => "резервирование старого окна",
+        "backup-package" => "резервирование пакета",
+        "replace-package" => "замена пакета",
+        "backup-manifest" => "резервирование списка компонентов",
+        "replace-manifest" => "замена списка компонентов",
+        "verify-worker" => "проверка нового обновляющего модуля",
+        "rollback-incomplete" => "не удалось полностью восстановить прежние файлы",
+        "unresolved-backup" => "остались резервные файлы предыдущей транзакции",
+        _ => "неизвестный шаг",
+    };
+    if bootstrap_failure_requires_repair(path) {
+        format!("Самообновление не завершилось ({phase}). Восстановите установку официальным установщиком.")
+    } else {
+        format!("Самообновление не завершилось ({phase}). Повторите вручную или восстановите установку официальным установщиком.")
+    }
+}
+
 /// Возвращает цель незавершённого самообновления только если его
 /// bootstrap и защитная копия исходного worker уже отсутствуют.
 /// LF и CRLF допустимы при чтении старых маркеров. Если предыдущая
 /// транзакция ещё может владеть установкой, новую не запускаем.
 fn orphaned_updater_handoff(state: &Path) -> Result<Option<String>, String> {
-    let path = state.join("updater-relaunch.pending");
-    if !path.exists() {
+    let Some((version, pid)) = read_pending_bootstrap(state)? else {
         return Ok(None);
+    };
+    let script_present =
+        bootstrap_path_metadata(&state.join(format!("updater-bootstrap-{pid}.cmd")), false)?
+            .is_some();
+    let guard_present = bootstrap_path_metadata(
+        &state.join(format!("updater-replace-source-{pid}.exe")),
+        false,
+    )?
+    .is_some();
+    if script_present || guard_present {
+        return Err(
+            "updater: предыдущая транзакция ещё может быть активна, повторите проверку".to_owned(),
+        );
     }
-    if !path.is_file() {
-        return Err("updater: маркер самообновления не является файлом".to_owned());
+    Ok(Some(version))
+}
+
+/// Valid legacy markers without either owner artifact remain recoverable.
+fn read_pending_bootstrap(state: &Path) -> Result<Option<(String, u32)>, String> {
+    let path = state.join("updater-relaunch.pending");
+    if bootstrap_path_metadata(&path, false)?.is_none() {
+        return Ok(None);
     }
     let marker = read_bounded_text(&path)?;
     let mut lines = marker.lines();
@@ -338,16 +616,71 @@ fn orphaned_updater_handoff(state: &Path) -> Result<Option<String>, String> {
     if !is_valid_semver(version) || lines.next().is_some() {
         return Err("updater: повреждён маркер прошлого самообновления".to_owned());
     }
-    if state.join(format!("updater-bootstrap-{pid}.cmd")).exists()
-        || state
-            .join(format!("updater-replace-source-{pid}.exe"))
-            .exists()
-    {
-        return Err(
-            "updater: предыдущая транзакция ещё может быть активна, повторите проверку".to_owned(),
-        );
+    Ok(Some((version.to_owned(), pid)))
+}
+
+/// The marker alone does not establish a live handoff. Bind both PID-named
+/// artifacts to the script's declared owner and the exact installed/backup
+/// worker snapshot. Partial/ambiguous ownership fails closed, not as success.
+fn active_bootstrap_owner(state: &Path, install_dir: &Path) -> Result<bool, String> {
+    let Some((_, pid)) = read_pending_bootstrap(state)? else {
+        return Ok(false);
+    };
+    let script = state.join(format!("updater-bootstrap-{pid}.cmd"));
+    let guard = state.join(format!("updater-replace-source-{pid}.exe"));
+    let script_metadata = bootstrap_path_metadata(&script, false)?;
+    let guard_metadata = bootstrap_path_metadata(&guard, false)?;
+    if script_metadata.is_none() && guard_metadata.is_none() {
+        return Ok(false);
     }
-    Ok(Some(version.to_owned()))
+    let ambiguous = || {
+        "updater: неполная транзакция самообновления, дождитесь завершения или восстановите установку".to_owned()
+    };
+    let Some(guard_metadata) = guard_metadata else {
+        return Err(ambiguous());
+    };
+    if script_metadata.is_none() {
+        return Err(ambiguous());
+    }
+    let text = read_bounded_text(&script)?;
+    let expected_owner = format!("set \"SCRIPT_PID={pid}\"");
+    let expected_guard = format!(
+        "set \"SOURCE_GUARD={}\"",
+        guard.display().to_string().replace('%', "%%")
+    );
+    let expected_marker = format!(
+        "set \"MARKER={}\"",
+        state
+            .join("updater-relaunch.pending")
+            .display()
+            .to_string()
+            .replace('%', "%%")
+    );
+    if ![expected_owner, expected_guard, expected_marker]
+        .iter()
+        .all(|expected| text.lines().any(|line| line == expected.as_str()))
+    {
+        return Err(ambiguous());
+    }
+    let size = guard_metadata.len();
+    if size == 0 || size > MAX_UPDATE_ARTIFACT_BYTES {
+        return Err(ambiguous());
+    }
+    let receipt = stream_file_hash(&guard).map_err(|_| ambiguous())?;
+    for candidate in [
+        install_dir.join("evohime-updater.exe"),
+        state.join("updater-previous.exe"),
+    ] {
+        let Some(metadata) = bootstrap_path_metadata(&candidate, false)? else {
+            continue;
+        };
+        if metadata.len() == size
+            && stream_file_hash(&candidate).map_err(|_| ambiguous())? == receipt
+        {
+            return Ok(true);
+        }
+    }
+    Err(ambiguous())
 }
 
 struct VerifiedRecoveryWorker {
@@ -2033,7 +2366,20 @@ fn stage_updates_into_cache_with(
                     Some((&update.module, downloaded, update.size)),
                 );
             };
-            download(update, &destination, &on_progress)?;
+            // Rollback can consume only the extracted .next worker while retaining
+            // the verified ZIP. Restore extraction locally rather than fetching it
+            // again. Check the copied bytes too, not just the original cache path.
+            let cached = staging.join("updater.zip");
+            let restored = update.module == "updater"
+                && verify_file_matches_candidate(&cached, update)
+                && fs::copy(&cached, &destination).is_ok()
+                && verify_file_matches_candidate(&destination, update);
+            if restored {
+                progress("Восстанавливаю подготовленный модуль обновления", 100, None);
+            } else {
+                let _ = fs::remove_file(&destination);
+                download(update, &destination, &on_progress)?;
+            }
             match update.module.as_str() {
                 "shell-host" => {
                     extract_shell_host(&destination, &work.join("shell-host"))?;
@@ -2619,6 +2965,9 @@ fn schedule_updater_replacement(
     update: &UpdateCandidate,
     wait_pid: Option<u32>,
 ) -> Result<(), String> {
+    if !valid_bootstrap_artifact(update.size, &update.sha256) {
+        return Err("updater: invalid bootstrap package receipt".to_owned());
+    }
     let state_dir = data_dir.join("update-state");
     fs::create_dir_all(&state_dir).map_err(|error| error.to_string())?;
     let script = state_dir.join(format!("updater-bootstrap-{}.cmd", std::process::id()));
@@ -2660,6 +3009,8 @@ fn schedule_updater_replacement(
         manifest_backup: &manifest_backup,
         marker: &marker,
         install_dir,
+        expected_size: update.size,
+        expected_sha256: &update.sha256,
         wait_pid,
         parent_pid: optional_process_id(&env::args().collect::<Vec<_>>(), "--resume-parent-pid")?,
     };
@@ -2727,17 +3078,315 @@ struct UpdaterBootstrapPaths<'a> {
     manifest_backup: &'a Path,
     marker: &'a Path,
     install_dir: &'a Path,
+    expected_size: u64,
+    expected_sha256: &'a str,
     wait_pid: Option<u32>,
     parent_pid: Option<u32>,
 }
 
 fn updater_bootstrap_script(pid: u32, paths: &UpdaterBootstrapPaths<'_>) -> String {
-    // The surrounding `set "NAME=value"` syntax supplies the quoting. Adding
-    // another pair here produces values such as `"C:\\..."` and makes every
-    // later `%NAME%` expansion an invalid double-quoted path.
+    // All paths are quoted once and delayed expansion is disabled. A move
+    // helper receives paths through environment variables, not CALL arguments
+    // (which would expand percent signs a second time). No unrelated process
+    // is killed. Failed rollback retains any surviving backup for Repair.
     let quote = |path: &Path| path.display().to_string().replace('%', "%%");
     format!(
-        "@echo off\r\nsetlocal\r\nset \"UPDATER={updater}\"\r\nset \"SOURCE_GUARD={source_guard}\"\r\nset \"UPDATER_UI_DIR={updater_ui_dir}\"\r\nset \"LEGACY_UI={legacy_updater_ui}\"\r\nset \"STAGED={staged}\"\r\nset \"STAGING_DIR={staging_dir}\"\r\nset \"STAGED_UI_DIR={staged_ui_dir}\"\r\nset \"STAGED_PACKAGE={staged_package}\"\r\nset \"INSTALLED_PACKAGE={installed_package}\"\r\nset \"BACKUP={backup}\"\r\nset \"UI_BACKUP={ui_backup}\"\r\nset \"PACKAGE_BACKUP={package_backup}\"\r\nset \"LEGACY_BACKUP={legacy_backup}\"\r\nset \"MANIFEST={manifest}\"\r\nset \"MANIFEST_NEXT={manifest_next}\"\r\nset \"MANIFEST_BACKUP={manifest_backup}\"\r\nset \"MARKER={marker}\"\r\nset \"INSTALL_DIR={install_dir}\"\r\n:wait\r\nset /A WAIT_COUNT+=1 >NUL\r\nif %WAIT_COUNT% GTR 120 goto wait_timeout\r\ntasklist /FI \"PID eq {pid}\" 2>NUL | findstr /C:\"{pid}\" >NUL\r\nif not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait)\r\nif not exist \"%STAGED%\" goto fail\r\nif not exist \"%STAGED_UI_DIR%\\EvoHimeUpdater.exe\" goto fail\r\nif not exist \"%STAGED_UI_DIR%\\resources\\app.asar\" goto fail\r\nif not exist \"%STAGED_PACKAGE%\" goto fail\r\ndel /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" 2>NUL\r\nif exist \"%UI_BACKUP%\" rmdir /S /Q \"%UI_BACKUP%\" 2>NUL\r\ncopy /Y \"%UPDATER%\" \"%BACKUP%\" >NUL\r\nif errorlevel 1 goto fail\r\nmove /Y \"%STAGED%\" \"%UPDATER%\" >NUL\r\nif errorlevel 1 goto restore\r\nif exist \"%UPDATER_UI_DIR%\" move /Y \"%UPDATER_UI_DIR%\" \"%UI_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore\r\nmove /Y \"%STAGED_UI_DIR%\" \"%UPDATER_UI_DIR%\" >NUL\r\nif errorlevel 1 goto restore_ui\r\nif exist \"%LEGACY_UI%\" move /Y \"%LEGACY_UI%\" \"%LEGACY_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_ui\r\nif exist \"%INSTALLED_PACKAGE%\" move /Y \"%INSTALLED_PACKAGE%\" \"%PACKAGE_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_legacy\r\nmove /Y \"%STAGED_PACKAGE%\" \"%INSTALLED_PACKAGE%\" >NUL\r\nif errorlevel 1 goto restore_package\r\nif exist \"%MANIFEST%\" copy /Y \"%MANIFEST%\" \"%MANIFEST_BACKUP%\" >NUL\r\nif errorlevel 1 goto restore_package\r\nmove /Y \"%MANIFEST_NEXT%\" \"%MANIFEST%\" >NUL\r\nif errorlevel 1 goto restore_manifest\r\n\"%UPDATER%\" --check --install-dir \"%INSTALL_DIR%\" >NUL 2>NUL\r\nif errorlevel 1 goto restore_manifest\r\ndel /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" \"%MARKER%\" 2>NUL\r\nstart \"\" \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\ngoto cleanup\r\n:wait_timeout\r\nif not exist \"%MARKER%\" goto stale\r\nfindstr /X /C:\"pid:%SCRIPT_PID%\" \"%MARKER%\" >NUL\r\nif errorlevel 1 goto stale\r\nfc /B \"%UPDATER%\" \"%SOURCE_GUARD%\" >NUL\r\nif errorlevel 1 goto stale\r\ngoto fail\r\n:restore_manifest\r\nif exist \"%MANIFEST%\" del /Q \"%MANIFEST%\" 2>NUL\r\nif exist \"%MANIFEST_BACKUP%\" move /Y \"%MANIFEST_BACKUP%\" \"%MANIFEST%\" >NUL\r\n:restore_package\r\nif exist \"%INSTALLED_PACKAGE%\" del /Q \"%INSTALLED_PACKAGE%\" 2>NUL\r\nif exist \"%PACKAGE_BACKUP%\" move /Y \"%PACKAGE_BACKUP%\" \"%INSTALLED_PACKAGE%\" >NUL\r\n:restore_legacy\r\nif exist \"%LEGACY_UI%\" del /Q \"%LEGACY_UI%\" 2>NUL\r\nif exist \"%LEGACY_BACKUP%\" move /Y \"%LEGACY_BACKUP%\" \"%LEGACY_UI%\" >NUL\r\n:restore_ui\r\nif exist \"%UPDATER_UI_DIR%\" rmdir /S /Q \"%UPDATER_UI_DIR%\" 2>NUL\r\nif exist \"%UI_BACKUP%\" move /Y \"%UI_BACKUP%\" \"%UPDATER_UI_DIR%\" >NUL\r\n:restore\r\nif exist \"%UPDATER%\" del /Q \"%UPDATER%\" 2>NUL\r\nif exist \"%BACKUP%\" move /Y \"%BACKUP%\" \"%UPDATER%\" >NUL\r\n:fail\r\ndel /Q \"%MARKER%\" 2>NUL\r\nif exist \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" start \"\" \"%UPDATER_UI_DIR%\\EvoHimeUpdater.exe\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\nif exist \"%LEGACY_UI%\" start \"\" \"%LEGACY_UI%\" --evohime-updater --install-dir \"%INSTALL_DIR%\"\r\n:cleanup\r\nrmdir /S /Q \"%UI_BACKUP%\" 2>NUL\r\nrmdir /S /Q \"%STAGING_DIR%\" 2>NUL\r\ndel /Q \"%~f0\" 2>NUL\r\n",
+        r#"@echo off
+setlocal DisableDelayedExpansion
+set "UPDATER={updater}"
+set "SOURCE_GUARD={source_guard}"
+set "UPDATER_UI_DIR={updater_ui_dir}"
+set "LEGACY_UI={legacy_updater_ui}"
+set "STAGED={staged}"
+set "STAGING_DIR={staging_dir}"
+set "STAGED_UI_DIR={staged_ui_dir}"
+set "STAGED_PACKAGE={staged_package}"
+set "INSTALLED_PACKAGE={installed_package}"
+set "BACKUP={backup}"
+set "UI_BACKUP={ui_backup}"
+set "PACKAGE_BACKUP={package_backup}"
+set "LEGACY_BACKUP={legacy_backup}"
+set "MANIFEST={manifest}"
+set "MANIFEST_NEXT={manifest_next}"
+set "MANIFEST_BACKUP={manifest_backup}"
+set "MARKER={marker}"
+set "FAILURE=%MARKER%.failure"
+set "INSTALL_DIR={install_dir}"
+set "SCRIPT_PID={pid}"
+set "UI_PID={ui_pid}"
+set "PARENT_PID={parent_pid}"
+set "COMMITTED=0"
+set "WAIT_COUNT=0"
+set "RETURN_CODE=0"
+set "ROLLBACK_INCOMPLETE=0"
+set "WORKER_BACKED=0"
+set "WORKER_REPLACED=0"
+set "UI_BACKED=0"
+set "UI_REPLACED=0"
+set "LEGACY_BACKED=0"
+set "PACKAGE_BACKED=0"
+set "PACKAGE_REPLACED=0"
+set "MANIFEST_BACKED=0"
+set "MANIFEST_REPLACED=0"
+set "HAD_UI=0"
+set "HAD_LEGACY=0"
+set "HAD_PACKAGE=0"
+set "HAD_MANIFEST=0"
+goto wait
+:wait_tick
+timeout /t 1 /nobreak >NUL 2>NUL
+if errorlevel 1 ping -n 2 127.0.0.1 >NUL 2>NUL
+exit /b 0
+:move_path_wait
+setlocal
+set "MOVE_TRIES=0"
+:move_path_retry
+if not exist "%MOVE_SOURCE%" (endlocal & exit /b 1)
+if exist "%MOVE_TARGET%" (endlocal & exit /b 1)
+set /A MOVE_TRIES+=1 >NUL
+rem .NET moves to the exact absent destination; CMD MOVE can nest a directory if a target appears during a race.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "try {{ if ([IO.Directory]::Exists($env:MOVE_SOURCE)) {{ [IO.Directory]::Move($env:MOVE_SOURCE,$env:MOVE_TARGET) }} else {{ [IO.File]::Move($env:MOVE_SOURCE,$env:MOVE_TARGET) }}; exit 0 }} catch {{ exit 1 }}" >NUL 2>NUL
+if errorlevel 1 goto move_path_failed
+if exist "%MOVE_SOURCE%" (endlocal & exit /b 1)
+if not exist "%MOVE_TARGET%" (endlocal & exit /b 1)
+endlocal & exit /b 0
+:move_path_failed
+if not exist "%MOVE_SOURCE%" (endlocal & exit /b 1)
+if exist "%MOVE_TARGET%" (endlocal & exit /b 1)
+if %MOVE_TRIES% GEQ 20 (endlocal & exit /b 1)
+call :wait_tick
+goto move_path_retry
+:wait
+set /A WAIT_COUNT+=1 >NUL
+if %WAIT_COUNT% GTR 120 goto wait_timeout
+tasklist /FI "PID eq {pid}" 2>NUL | findstr /C:"{pid}" >NUL
+if not errorlevel 1 (call :wait_tick & goto wait)
+:wait_parent
+set /A WAIT_COUNT+=1 >NUL
+if %WAIT_COUNT% GTR 120 goto wait_timeout
+if "%PARENT_PID%"=="" goto wait_ui
+tasklist /FI "PID eq %PARENT_PID%" 2>NUL | findstr /C:"%PARENT_PID%" >NUL
+if not errorlevel 1 (call :wait_tick & goto wait_parent)
+:wait_ui
+set /A WAIT_COUNT+=1 >NUL
+if %WAIT_COUNT% GTR 120 goto wait_timeout
+if "%UI_PID%"=="" goto after_wait_ui
+tasklist /FI "PID eq %UI_PID%" 2>NUL | findstr /C:"%UI_PID%" >NUL
+if not errorlevel 1 (call :wait_tick & goto wait_ui)
+:after_wait_ui
+if not exist "%MARKER%" goto stale
+findstr /X /C:"pid:%SCRIPT_PID%" "%MARKER%" >NUL
+if errorlevel 1 goto stale
+fc /B "%UPDATER%" "%SOURCE_GUARD%" >NUL
+if errorlevel 1 goto stale
+set "FAILURE_PHASE=unresolved-backup"
+if exist "%BACKUP%" goto fail
+if exist "%UI_BACKUP%" goto fail
+if exist "%PACKAGE_BACKUP%" goto fail
+if exist "%LEGACY_BACKUP%" goto fail
+if exist "%MANIFEST_BACKUP%" goto fail
+set "FAILURE_PHASE=staged-package"
+if not exist "%STAGED%" goto fail
+if not exist "%STAGED_UI_DIR%\EvoHimeUpdater.exe" goto fail
+if not exist "%STAGED_UI_DIR%\resources\app.asar" goto fail
+if not exist "%STAGED_PACKAGE%" goto fail
+if not exist "%MANIFEST_NEXT%" goto fail
+if exist "%UPDATER_UI_DIR%" set "HAD_UI=1"
+if exist "%LEGACY_UI%" set "HAD_LEGACY=1"
+if exist "%INSTALLED_PACKAGE%" set "HAD_PACKAGE=1"
+if exist "%MANIFEST%" set "HAD_MANIFEST=1"
+set "FAILURE_PHASE=backup-worker"
+copy /Y "%UPDATER%" "%BACKUP%" >NUL
+if errorlevel 1 goto rollback
+fc /B "%UPDATER%" "%BACKUP%" >NUL
+if errorlevel 1 goto rollback
+set "WORKER_BACKED=1"
+set "FAILURE_PHASE=replace-worker"
+move /Y "%STAGED%" "%UPDATER%" >NUL
+if errorlevel 1 goto rollback
+set "WORKER_REPLACED=1"
+set "FAILURE_PHASE=backup-ui"
+if "%HAD_UI%"=="0" goto replace_ui
+set "MOVE_SOURCE=%UPDATER_UI_DIR%"
+set "MOVE_TARGET=%UI_BACKUP%"
+call :move_path_wait
+if errorlevel 1 goto rollback
+set "UI_BACKED=1"
+:replace_ui
+set "FAILURE_PHASE=replace-ui"
+set "MOVE_SOURCE=%STAGED_UI_DIR%"
+set "MOVE_TARGET=%UPDATER_UI_DIR%"
+call :move_path_wait
+if errorlevel 1 goto rollback
+set "UI_REPLACED=1"
+set "FAILURE_PHASE=backup-legacy"
+if "%HAD_LEGACY%"=="0" goto backup_package
+set "MOVE_SOURCE=%LEGACY_UI%"
+set "MOVE_TARGET=%LEGACY_BACKUP%"
+call :move_path_wait
+if errorlevel 1 goto rollback
+set "LEGACY_BACKED=1"
+:backup_package
+set "FAILURE_PHASE=backup-package"
+if "%HAD_PACKAGE%"=="0" goto replace_package
+set "MOVE_SOURCE=%INSTALLED_PACKAGE%"
+set "MOVE_TARGET=%PACKAGE_BACKUP%"
+call :move_path_wait
+if errorlevel 1 goto rollback
+set "PACKAGE_BACKED=1"
+:replace_package
+set "FAILURE_PHASE=replace-package"
+set "MOVE_SOURCE=%STAGED_PACKAGE%"
+set "MOVE_TARGET=%INSTALLED_PACKAGE%"
+call :move_path_wait
+if errorlevel 1 goto rollback
+set "PACKAGE_REPLACED=1"
+set "FAILURE_PHASE=backup-manifest"
+if "%HAD_MANIFEST%"=="0" goto replace_manifest
+copy /Y "%MANIFEST%" "%MANIFEST_BACKUP%" >NUL
+if errorlevel 1 goto rollback
+fc /B "%MANIFEST%" "%MANIFEST_BACKUP%" >NUL
+if errorlevel 1 goto rollback
+set "MANIFEST_BACKED=1"
+:replace_manifest
+set "FAILURE_PHASE=replace-manifest"
+move /Y "%MANIFEST_NEXT%" "%MANIFEST%" >NUL
+if errorlevel 1 goto rollback
+set "MANIFEST_REPLACED=1"
+set "FAILURE_PHASE=verify-worker"
+"%UPDATER%" --check --install-dir "%INSTALL_DIR%" --verify-bootstrap --bootstrap-size {expected_size} --bootstrap-sha256 {expected_sha256} >NUL 2>NUL
+if errorlevel 1 goto rollback
+set "COMMITTED=1"
+del /Q "%BACKUP%" "%PACKAGE_BACKUP%" "%LEGACY_BACKUP%" "%MANIFEST_BACKUP%" 2>NUL
+if "%COMMITTED%"=="1" rmdir /S /Q "%UI_BACKUP%" 2>NUL
+if "%COMMITTED%"=="1" rmdir /S /Q "%STAGING_DIR%" 2>NUL
+del /Q "%MARKER%" 2>NUL
+start "" "%UPDATER_UI_DIR%\EvoHimeUpdater.exe" --evohime-updater --install-dir "%INSTALL_DIR%"
+goto stale
+:wait_timeout
+if not exist "%MARKER%" goto stale
+findstr /X /C:"pid:%SCRIPT_PID%" "%MARKER%" >NUL
+if errorlevel 1 goto stale
+fc /B "%UPDATER%" "%SOURCE_GUARD%" >NUL
+if errorlevel 1 goto stale
+set "FAILURE_PHASE=wait-timeout"
+goto fail
+:rollback
+call :restore_manifest
+call :restore_package
+call :restore_legacy
+call :restore_ui
+call :restore_worker
+if "%ROLLBACK_INCOMPLETE%"=="1" set "FAILURE_PHASE=rollback-incomplete"
+goto fail
+:restore_manifest
+if "%MANIFEST_BACKED%"=="0" goto restore_manifest_unbacked
+if not exist "%MANIFEST_BACKUP%" goto restore_error
+if "%MANIFEST_REPLACED%"=="0" goto check_manifest
+copy /Y "%MANIFEST_BACKUP%" "%MANIFEST%" >NUL
+if errorlevel 1 goto restore_error
+:check_manifest
+fc /B "%MANIFEST%" "%MANIFEST_BACKUP%" >NUL
+if errorlevel 1 goto restore_error
+del /Q "%MANIFEST_BACKUP%" 2>NUL
+if exist "%MANIFEST_BACKUP%" goto restore_error
+exit /b 0
+:restore_manifest_unbacked
+if exist "%MANIFEST_BACKUP%" goto restore_error
+if "%HAD_MANIFEST%"=="1" (
+  if not exist "%MANIFEST%" goto restore_error
+  exit /b 0
+)
+if "%MANIFEST_REPLACED%"=="0" (
+  if exist "%MANIFEST%" goto restore_error
+  exit /b 0
+)
+set "MOVE_SOURCE=%MANIFEST%"
+set "MOVE_TARGET=%MANIFEST_NEXT%"
+call :move_path_wait
+if errorlevel 1 goto restore_error
+exit /b 0
+:restore_package
+if "%PACKAGE_REPLACED%"=="0" goto restore_package_backup
+if "%HAD_PACKAGE%"=="1" if not exist "%PACKAGE_BACKUP%" goto restore_error
+set "MOVE_SOURCE=%INSTALLED_PACKAGE%"
+set "MOVE_TARGET=%STAGED_PACKAGE%"
+call :move_path_wait
+if errorlevel 1 goto restore_error
+:restore_package_backup
+if "%PACKAGE_BACKED%"=="0" goto check_package
+set "MOVE_SOURCE=%PACKAGE_BACKUP%"
+set "MOVE_TARGET=%INSTALLED_PACKAGE%"
+call :move_path_wait
+if errorlevel 1 goto restore_error
+:check_package
+if exist "%PACKAGE_BACKUP%" goto restore_error
+if "%HAD_PACKAGE%"=="1" if not exist "%INSTALLED_PACKAGE%" goto restore_error
+if "%HAD_PACKAGE%"=="0" if exist "%INSTALLED_PACKAGE%" goto restore_error
+exit /b 0
+:restore_legacy
+if "%LEGACY_BACKED%"=="0" goto check_legacy
+set "MOVE_SOURCE=%LEGACY_BACKUP%"
+set "MOVE_TARGET=%LEGACY_UI%"
+call :move_path_wait
+if errorlevel 1 goto restore_error
+:check_legacy
+if exist "%LEGACY_BACKUP%" goto restore_error
+if "%HAD_LEGACY%"=="1" if not exist "%LEGACY_UI%" goto restore_error
+if "%HAD_LEGACY%"=="0" if exist "%LEGACY_UI%" goto restore_error
+exit /b 0
+:restore_ui
+if "%UI_REPLACED%"=="0" goto restore_ui_backup
+if "%HAD_UI%"=="1" if not exist "%UI_BACKUP%" goto restore_error
+set "MOVE_SOURCE=%UPDATER_UI_DIR%"
+set "MOVE_TARGET=%STAGED_UI_DIR%"
+call :move_path_wait
+if errorlevel 1 goto restore_error
+:restore_ui_backup
+if "%UI_BACKED%"=="0" goto check_ui
+set "MOVE_SOURCE=%UI_BACKUP%"
+set "MOVE_TARGET=%UPDATER_UI_DIR%"
+call :move_path_wait
+if errorlevel 1 goto restore_error
+:check_ui
+if exist "%UI_BACKUP%" goto restore_error
+if "%HAD_UI%"=="1" if not exist "%UPDATER_UI_DIR%" goto restore_error
+if "%HAD_UI%"=="0" if exist "%UPDATER_UI_DIR%" goto restore_error
+exit /b 0
+:restore_worker
+if "%WORKER_BACKED%"=="0" goto check_worker
+if not exist "%BACKUP%" goto restore_error
+if "%WORKER_REPLACED%"=="0" goto verify_backup
+copy /Y "%BACKUP%" "%UPDATER%" >NUL
+if errorlevel 1 goto restore_error
+:verify_backup
+fc /B "%BACKUP%" "%UPDATER%" >NUL
+if errorlevel 1 goto restore_error
+fc /B "%BACKUP%" "%SOURCE_GUARD%" >NUL
+if errorlevel 1 goto restore_error
+del /Q "%BACKUP%" 2>NUL
+:check_worker
+if exist "%BACKUP%" goto restore_error
+fc /B "%UPDATER%" "%SOURCE_GUARD%" >NUL
+if errorlevel 1 goto restore_error
+exit /b 0
+:restore_error
+set "ROLLBACK_INCOMPLETE=1"
+exit /b 1
+:fail
+set "RETURN_CODE=1"
+>"%FAILURE%.next" echo %FAILURE_PHASE%
+if errorlevel 1 goto journal_unwritten
+move /Y "%FAILURE%.next" "%FAILURE%" >NUL 2>NUL
+if errorlevel 1 goto journal_unwritten
+del /Q "%MARKER%" 2>NUL
+rem Never restart into another automatic apply after rollback. Retry is explicit.
+:stale
+del /Q "%SOURCE_GUARD%" 2>NUL
+:journal_unwritten
+rem Keep the source guard and owning pending marker if the failure record could not be published.
+del /Q "%~f0" 2>NUL & exit /b %RETURN_CODE%
+"#,
         pid = pid,
         updater = quote(paths.updater),
         source_guard = quote(paths.source_guard),
@@ -2757,27 +3406,12 @@ fn updater_bootstrap_script(pid: u32, paths: &UpdaterBootstrapPaths<'_>) -> Stri
         manifest_backup = quote(paths.manifest_backup),
         marker = quote(paths.marker),
         install_dir = quote(paths.install_dir),
+        expected_size = paths.expected_size,
+        expected_sha256 = paths.expected_sha256,
+        ui_pid = paths.wait_pid.map(|pid| pid.to_string()).unwrap_or_default(),
+        parent_pid = paths.parent_pid.map(|pid| pid.to_string()).unwrap_or_default(),
     )
-    .replace(
-        "setlocal\r\n",
-        &format!(
-            "setlocal\r\nset \"COMMITTED=0\"\r\nset \"WAIT_COUNT=0\"\r\nset \"SCRIPT_PID={pid}\"\r\nset \"UI_PID={}\"\r\nset \"PARENT_PID={}\"\r\n",
-            paths.wait_pid.map(|pid| pid.to_string()).unwrap_or_default(),
-            paths.parent_pid.map(|pid| pid.to_string()).unwrap_or_default()
-        ),
-    )
-    .replace(
-        "if not exist \"%STAGED%\" goto fail",
-        ":wait_parent\r\nset /A WAIT_COUNT+=1 >NUL\r\nif %WAIT_COUNT% GTR 120 goto wait_timeout\r\nif \"%PARENT_PID%\"==\"\" goto wait_ui\r\ntasklist /FI \"PID eq %PARENT_PID%\" 2>NUL | findstr /C:\"%PARENT_PID%\" >NUL\r\nif not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait_parent)\r\n:wait_ui\r\nset /A WAIT_COUNT+=1 >NUL\r\nif %WAIT_COUNT% GTR 120 goto wait_timeout\r\nif \"%UI_PID%\"==\"\" goto after_wait_ui\r\ntasklist /FI \"PID eq %UI_PID%\" 2>NUL | findstr /C:\"%UI_PID%\" >NUL\r\nif not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait_ui)\r\n:after_wait_ui\r\nif not exist \"%MARKER%\" goto stale\r\nfindstr /X /C:\"pid:%SCRIPT_PID%\" \"%MARKER%\" >NUL\r\nif errorlevel 1 goto stale\r\nfc /B \"%UPDATER%\" \"%SOURCE_GUARD%\" >NUL\r\nif errorlevel 1 goto stale\r\nif not exist \"%STAGED%\" goto fail",
-    )
-    .replace(
-        "del /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" \"%MARKER%\" 2>NUL\r\nstart",
-        "del /Q \"%BACKUP%\" \"%PACKAGE_BACKUP%\" \"%LEGACY_BACKUP%\" \"%MANIFEST_BACKUP%\" \"%MARKER%\" 2>NUL\r\nset \"COMMITTED=1\"\r\nstart",
-    )
-    .replace(
-        ":cleanup\r\nrmdir /S /Q \"%UI_BACKUP%\" 2>NUL\r\nrmdir /S /Q \"%STAGING_DIR%\" 2>NUL",
-        ":cleanup\r\nif \"%COMMITTED%\"==\"1\" rmdir /S /Q \"%UI_BACKUP%\" 2>NUL\r\nif \"%COMMITTED%\"==\"1\" rmdir /S /Q \"%STAGING_DIR%\" 2>NUL\r\n:stale\r\ndel /Q \"%SOURCE_GUARD%\" 2>NUL",
-    )
+    .replace('\n', "\r\n")
 }
 
 #[derive(Debug, Clone, Default)]

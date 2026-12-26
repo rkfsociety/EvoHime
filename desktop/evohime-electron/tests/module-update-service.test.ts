@@ -80,6 +80,40 @@ describe('ModuleUpdateService', () => {
     expect(quitForApply).toBe(false)
   })
 
+  it('does not acknowledge detached bootstrap failure on startup; explicit Retry sends the acknowledgement', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'evohime-bootstrap-failure-'))
+    let service: ModuleUpdateService | undefined
+    try {
+      const state = join(root, 'update-state')
+      mkdirSync(state)
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({
+        phase: 'failed',
+        message: 'Самообновление не завершилось',
+        available: []
+      }))
+      service = new ModuleUpdateService({
+        dataDirectory: root,
+        branch: 'main',
+        enabled: true,
+        updaterPath: 'C:\\EvoHime\\evohime-updater.exe',
+        installDirectory: join(root, 'install'),
+        emit: () => {},
+        intervalMs: 60_000
+      })
+      await expect(service.runLaunchGate()).resolves.toBe('failed')
+      expect(spawnMock.mock.calls[0]?.[1]).toEqual(['--check', '--install-dir', join(root, 'install')])
+      expect(service.status.phase).toBe('failed')
+
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({ phase: 'ready', available: [] }))
+      await expect(service.runLaunchGate(true)).resolves.toBe('continue')
+      expect(spawnMock.mock.calls[1]?.[1]).toEqual(['--check', '--install-dir', join(root, 'install'), '--retry-bootstrap'])
+      expect(spawnMock.mock.calls.map(call => call[1]?.[0])).toEqual(['--check', '--check'])
+    } finally {
+      service?.stop()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('does not spawn an apply worker until standalone shell access is confirmed; Retry rechecks', async () => {
     const root = mkdtempSync(join(tmpdir(), 'evohime-early-shell-access-'))
     try {

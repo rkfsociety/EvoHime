@@ -455,6 +455,40 @@ fn updater_package_requires_worker_and_electron_ui() {
         fs::read(staging.join("updater/resources/app.asar")).unwrap(),
         b"asar"
     );
+    // A detached rollback consumed the worker .next but left the archive.
+    fs::remove_file(staging.join("evohime-updater.exe.next")).unwrap();
+    fs::write(staging.join("updater/resources/app.asar"), b"stale").unwrap();
+    super::stage_updates_into_cache_with(
+        &root,
+        &[update.clone()],
+        &|_, _, _| {},
+        &mut |_, _, _| panic!("the verified cached ZIP must not be downloaded again"),
+    )
+    .expect("restore worker and UI from cached archive");
+    assert_eq!(
+        fs::read(staging.join("evohime-updater.exe.next")).unwrap(),
+        worker
+    );
+    assert_eq!(
+        fs::read(staging.join("updater/resources/app.asar")).unwrap(),
+        b"asar"
+    );
+
+    // A corrupt retained ZIP is not trusted and must use the verified download.
+    fs::remove_file(staging.join("evohime-updater.exe.next")).unwrap();
+    fs::write(staging.join("updater.zip"), b"corrupt").unwrap();
+    let mut downloads = 0;
+    super::stage_updates_into_cache_with(&root, &[update], &|_, _, _| {}, &mut |_, target, _| {
+        downloads += 1;
+        fs::copy(&archive_path, target).map_err(|error| error.to_string())?;
+        Ok(())
+    })
+    .expect("replace corrupt archive");
+    assert_eq!(downloads, 1);
+    assert_eq!(
+        fs::read(staging.join("evohime-updater.exe.next")).unwrap(),
+        worker
+    );
     fs::remove_dir_all(root).expect("remove temporary updater package directory");
 }
 
@@ -1275,6 +1309,8 @@ fn updater_bootstrap_validates_new_worker_before_removing_backup() {
         manifest_backup,
         marker,
         install_dir: Path::new(r"C:\Program Files\EvoHime"),
+        expected_size: 1234,
+        expected_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         wait_pid: Some(4242),
         parent_pid: Some(3131),
     };
@@ -1288,11 +1324,12 @@ fn updater_bootstrap_validates_new_worker_before_removing_backup() {
         .expect("backup cleanup");
     assert!(verify < cleanup_backup);
     assert!(script.contains(":restore_manifest"));
-    assert!(script.contains("if exist \"%MANIFEST%\" copy /Y \"%MANIFEST%\" \"%MANIFEST_BACKUP%\""));
-    assert!(script.contains("if exist \"%MANIFEST%\" del /Q \"%MANIFEST%\""));
-    assert!(script
-        .contains("if exist \"%MANIFEST_BACKUP%\" move /Y \"%MANIFEST_BACKUP%\" \"%MANIFEST%\""));
-    assert!(script.contains("move /Y \"%BACKUP%\" \"%UPDATER%\""));
+    assert!(script.contains("copy /Y \"%MANIFEST%\" \"%MANIFEST_BACKUP%\""));
+    assert!(script.contains("copy /Y \"%MANIFEST_BACKUP%\" \"%MANIFEST%\""));
+    assert!(script.contains("copy /Y \"%BACKUP%\" \"%UPDATER%\""));
+    assert!(!script.contains("del /Q \"%UPDATER%\""));
+    assert!(!script.contains("del /Q \"%MANIFEST%\""));
+    assert!(!script.contains("rmdir /S /Q \"%UPDATER_UI_DIR%\""));
     assert!(script.contains("%STAGED_UI_DIR%\\EvoHimeUpdater.exe"));
     assert!(script.contains("%UPDATER_UI_DIR%\\EvoHimeUpdater.exe"));
     assert!(script.contains("%STAGED_PACKAGE%"));
@@ -1309,9 +1346,197 @@ fn updater_bootstrap_validates_new_worker_before_removing_backup() {
     assert!(script.contains("goto stale"));
     assert!(script.contains("PID eq %UI_PID%"));
     assert!(script.contains("if \"%COMMITTED%\"==\"1\" rmdir /S /Q \"%STAGING_DIR%\""));
+    assert!(script.contains("if %MOVE_TRIES% GEQ 20"));
+    assert!(script.contains("set \"MOVE_SOURCE=%UPDATER_UI_DIR%\""));
+    assert!(script.contains("set \"MOVE_TARGET=%UI_BACKUP%\""));
+    assert!(script.contains("if exist \"%MOVE_TARGET%\" (endlocal & exit /b 1)"));
+    assert!(script.contains("call :move_path_wait"));
+    assert!(script.contains("[IO.Directory]::Move($env:MOVE_SOURCE,$env:MOVE_TARGET)"));
+    assert!(script.contains("[IO.File]::Move($env:MOVE_SOURCE,$env:MOVE_TARGET)"));
+    assert!(script.contains("set \"FAILURE_PHASE=backup-ui\""));
+    assert!(script.contains("--verify-bootstrap --bootstrap-size 1234 --bootstrap-sha256 aaaa"));
+    assert!(script.contains("if exist \"%BACKUP%\" goto fail"));
+    assert!(script.contains("if exist \"%UI_BACKUP%\" goto fail"));
+    assert!(script
+        .contains("if \"%ROLLBACK_INCOMPLETE%\"==\"1\" set \"FAILURE_PHASE=rollback-incomplete\""));
+    assert!(script.contains("fc /B \"%BACKUP%\" \"%SOURCE_GUARD%\""));
+    let failure = script
+        .split(":fail\r\n")
+        .nth(1)
+        .expect("failure branch")
+        .split(":stale\r\n")
+        .next()
+        .unwrap();
+    assert!(failure.contains("%FAILURE_PHASE%"));
+    assert!(!failure.contains("start \"\""));
+    let journal = failure.find("move /Y \"%FAILURE%.next\"").unwrap();
+    let marker_delete = failure.find("del /Q \"%MARKER%\"").unwrap();
+    assert!(journal < marker_delete);
+    assert!(failure[journal..marker_delete].contains("if errorlevel 1 goto journal_unwritten"));
     assert!(script.contains("Program Files"));
     assert!(script.contains("set \"UPDATER=C:\\Program Files\\EvoHime\\evohime-updater.exe\""));
     assert!(!script.contains("set \"UPDATER=\"C:\\Program Files"));
+}
+
+#[test]
+fn bootstrap_failure_diagnostic_is_typed_and_does_not_repeat_raw_data() {
+    let root = test_temp_dir("bootstrap-failure");
+    let path = root.join("updater-relaunch.pending.failure");
+    fs::write(&path, "backup-ui\r\n").unwrap();
+    assert!(super::bootstrap_failure_message(&path).contains("освобождение прежнего окна"));
+    assert!(!super::bootstrap_failure_requires_repair(&path));
+    fs::write(&path, "rollback-incomplete\r\n").unwrap();
+    assert!(super::bootstrap_failure_requires_repair(&path));
+    fs::write(&path, "unresolved-backup\r\n").unwrap();
+    assert!(super::bootstrap_failure_requires_repair(&path));
+    fs::write(&path, "arbitrary private text").unwrap();
+    let message = super::bootstrap_failure_message(&path);
+    assert!(message.contains("неизвестный шаг"));
+    assert!(!message.contains("arbitrary"));
+    assert!(super::bootstrap_failure_requires_repair(&path));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn bootstrap_verification_requires_exact_running_worker_and_complete_record() {
+    let root = test_temp_dir("bootstrap-verification");
+    let state = root.join("state");
+    let install = root.join("install");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(install.join("updater/resources")).unwrap();
+    let pending = state.join("updater-relaunch.pending");
+    let version = super::RUNNING_UPDATER_VERSION.trim();
+    super::write_updater_relaunch_marker(&pending, version, 42).unwrap();
+    fs::write(install.join("updater.zip"), b"package").unwrap();
+    fs::write(install.join("updater/EvoHimeUpdater.exe"), b"ui").unwrap();
+    fs::write(install.join("updater/resources/app.asar"), b"asar").unwrap();
+    fs::write(
+        install.join("evohime.components.json"),
+        serde_json::json!({
+            "components": [{"id":"updater", "version":version, "dependencies":[]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (size, sha256) = super::stream_file_hash(&install.join("updater.zip")).unwrap();
+    assert!(super::verify_bootstrap_installation(&install, &pending, size, &sha256).is_ok());
+    fs::write(install.join("updater.zip"), b"garbage").unwrap();
+    assert!(super::verify_bootstrap_installation(&install, &pending, size, &sha256).is_err());
+    fs::write(install.join("updater.zip"), b"package").unwrap();
+    super::write_updater_relaunch_marker(&pending, "0.0.0001", 42).unwrap();
+    assert!(super::verify_bootstrap_installation(&install, &pending, size, &sha256).is_err());
+    super::write_updater_relaunch_marker(&pending, version, 42).unwrap();
+    fs::remove_file(install.join("updater.zip")).unwrap();
+    assert!(super::verify_bootstrap_installation(&install, &pending, size, &sha256).is_err());
+    assert!(!super::has_unresolved_bootstrap_backups(&state).unwrap());
+    fs::write(state.join("updater-previous.exe"), b"last copy").unwrap();
+    assert!(super::has_unresolved_bootstrap_backups(&state).unwrap());
+    assert_eq!(
+        fs::read(state.join("updater-previous.exe")).unwrap(),
+        b"last copy"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn detached_bootstrap_ownership_blocks_before_first_backup_and_preserves_orphan_recovery() {
+    let root = test_temp_dir("detached-owner");
+    let state = root.join("state");
+    let install = root.join("install");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let pending = state.join("updater-relaunch.pending");
+    let script = state.join("updater-bootstrap-42.cmd");
+    let guard = state.join("updater-replace-source-42.exe");
+    let worker = install.join("evohime-updater.exe");
+    super::write_updater_relaunch_marker(&pending, "0.0.0178", 42).unwrap();
+    assert!(!super::active_bootstrap_owner(&state, &install).unwrap());
+    assert_eq!(
+        super::orphaned_updater_handoff(&state).unwrap().as_deref(),
+        Some("0.0.0178")
+    );
+
+    fs::write(&script, "not an owner").unwrap();
+    assert!(super::active_bootstrap_owner(&state, &install).is_err());
+    fs::write(&worker, b"old worker").unwrap();
+    fs::write(&guard, b"old worker").unwrap();
+    assert!(super::active_bootstrap_owner(&state, &install).is_err());
+
+    let quote = |path: &Path| path.display().to_string().replace('%', "%%");
+    fs::write(
+        &script,
+        format!(
+            "set \"SCRIPT_PID=42\"\r\nset \"SOURCE_GUARD={}\"\r\nset \"MARKER={}\"\r\n",
+            quote(&guard),
+            quote(&pending)
+        ),
+    )
+    .unwrap();
+    assert!(!super::has_unresolved_bootstrap_backups(&state).unwrap());
+    assert!(super::active_bootstrap_owner(&state, &install).unwrap());
+    assert!(super::orphaned_updater_handoff(&state).is_err());
+
+    // Once the worker is replaced, its verified previous snapshot still proves ownership.
+    fs::rename(&worker, state.join("updater-previous.exe")).unwrap();
+    fs::write(&worker, b"new worker").unwrap();
+    assert!(super::active_bootstrap_owner(&state, &install).unwrap());
+    fs::write(&guard, b"unrelated").unwrap();
+    assert!(super::active_bootstrap_owner(&state, &install).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn bootstrap_metadata_rejects_unexpected_objects_instead_of_guessing_absence() {
+    let root = test_temp_dir("bootstrap-metadata");
+    let state = root.join("state");
+    let install = root.join("install");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let pending = state.join("updater-relaunch.pending");
+    assert!(super::bootstrap_path_metadata(&pending, false)
+        .unwrap()
+        .is_none());
+
+    fs::create_dir(&pending).unwrap();
+    assert!(super::read_pending_bootstrap(&state).is_err());
+    assert!(super::active_bootstrap_owner(&state, &install).is_err());
+    fs::remove_dir(&pending).unwrap();
+
+    super::write_updater_relaunch_marker(&pending, "0.0.0178", 42).unwrap();
+    let guard = state.join("updater-replace-source-42.exe");
+    fs::create_dir(&guard).unwrap();
+    assert!(super::active_bootstrap_owner(&state, &install).is_err());
+    assert!(super::orphaned_updater_handoff(&state).is_err());
+    fs::remove_dir(&guard).unwrap();
+
+    let script = state.join("updater-bootstrap-42.cmd");
+    fs::create_dir(&script).unwrap();
+    assert!(super::active_bootstrap_owner(&state, &install).is_err());
+    assert!(super::orphaned_updater_handoff(&state).is_err());
+    fs::remove_dir(&script).unwrap();
+
+    fs::create_dir(state.join("updater-previous.exe")).unwrap();
+    assert!(super::has_unresolved_bootstrap_backups(&state).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn bootstrap_metadata_dangling_symlink_and_non_directory_parent_are_not_absence() {
+    use std::os::unix::fs::symlink;
+    let root = test_temp_dir("bootstrap-symlink");
+    let pending = root.join("updater-relaunch.pending");
+    symlink(root.join("missing-target"), &pending).unwrap();
+    assert!(super::read_pending_bootstrap(&root).is_err());
+    fs::remove_file(&pending).unwrap();
+
+    super::write_updater_relaunch_marker(&pending, "0.0.0178", 42).unwrap();
+    let guard = root.join("updater-replace-source-42.exe");
+    symlink(root.join("missing-guard"), &guard).unwrap();
+    assert!(super::active_bootstrap_owner(&root, &root).is_err());
+    assert!(super::orphaned_updater_handoff(&root).is_err());
+    assert!(super::bootstrap_path_metadata(&pending.join("child"), false).is_err());
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn test_temp_dir(label: &str) -> PathBuf {
