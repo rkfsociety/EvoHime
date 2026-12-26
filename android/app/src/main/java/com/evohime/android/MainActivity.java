@@ -292,7 +292,6 @@ public final class MainActivity extends Activity {
         catalog=new ChatCatalog(getPreferences(0));
         if(!catalog.hasChat(attachmentPickerChat)){attachmentPickerChat="";attachmentPickerType=0;if(cameraCaptureUri!=null){ChatImageCameraProvider.cleanup(this,cameraCaptureUri);cameraCaptureUri=null;}}
         ui=runtimeFor(catalog.chatId());
-        if(getPreferences(0).getBoolean("hive_wakeups",false))HiveJobService.schedule(this,false);
         expandedProjects.addAll(getPreferences(0).getStringSet("home_expanded_projects",Collections.singleton(catalog.activeProject().id)));
         expandedArchives.addAll(getPreferences(0).getStringSet("home_expanded_archives",Collections.emptySet()));
         android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
@@ -323,7 +322,7 @@ public final class MainActivity extends Activity {
         } catch (LinkageError | RuntimeException e) {
             tlsVerifierReady = false;
         }
-        // Reconcile durable schedules after native initialization, even if the UI flag was lost.
+        // Reconcile durable schedules after native initialization, not from cached UI preferences.
         new Thread(()->HiveJobService.syncWakeups(getApplicationContext(),false),"eva-hive-restore").start();
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -3454,7 +3453,7 @@ public final class MainActivity extends Activity {
             controls.addView(label("Android запускает отдельные циклы по расписанию; Doze, сеть и системные ограничения могут задержать их. Это не непрерывная круглосуточная служба.",12,MUTED));
             Button start=action("Начать цикл для проекта"),refresh=action("Обновить состояние");
             controls.addView(start);controls.addView(refresh);
-            start.setOnClickListener(v->createHiveSchedule(true));
+            start.setOnClickListener(v->{selectPage(MobileNavigation.TASKS);createHiveSchedule(true);});
             refresh.setOnClickListener(v->refreshHiveDashboard(true));
             styleSection(controls);stylePrimaryButton(start);
             hiveScheduleRows=vertical();content.addView(hiveScheduleRows);
@@ -3473,6 +3472,7 @@ public final class MainActivity extends Activity {
     private LinearLayout taskRows,taskMetrics,taskListPane,taskDetailPane;
     private ScrollView taskScroll;
     private TextView taskProject,taskStatus,taskDetailStatus,taskDetailDuration;
+    private Button taskRepairWakeups;
     private int taskGeneration,taskDetailGeneration,taskScrollY;
     private String selectedTaskRunId;
     private JSONObject taskSnapshot,taskDetailSnapshot;
@@ -3498,6 +3498,12 @@ public final class MainActivity extends Activity {
         actions.addView(create,new LinearLayout.LayoutParams(0,-2,2f));
         actions.addView(refresh,new LinearLayout.LayoutParams(0,-2,1f));
         automation.addView(actions);
+        taskRepairWakeups=action(lr("Восстановить фоновый запуск","Restore background scheduling"));
+        taskRepairWakeups.setVisibility(View.GONE);automation.addView(taskRepairWakeups);
+        taskRepairWakeups.setOnClickListener(v->{
+            taskRepairWakeups.setEnabled(false);
+            hiveRequest("reconcile_wakeups",new JSONObject(),result->{taskRepairWakeups.setEnabled(true);refreshTasks();},()->taskRepairWakeups.setEnabled(true));
+        });
         create.setOnClickListener(v->createHiveSchedule());
         refresh.setOnClickListener(v->refreshTasks());
         styleSection(automation);stylePrimaryButton(create);
@@ -3522,7 +3528,10 @@ public final class MainActivity extends Activity {
                 int y=taskScroll.getScrollY();renderTasks(data);
                 taskScroll.post(()->{if(selectedTaskRunId==null)taskScroll.scrollTo(0,y);});
             }
-            taskStatus.setText(lr("Обновлено","Updated")+" · "+hiveTime(System.currentTimeMillis()));
+            boolean needsWakeups=HiveJobService.enabledScheduleCount(data)>0&&Boolean.FALSE.equals(data.opt("wakeups_registered"));
+            taskRepairWakeups.setVisibility(needsWakeups?View.VISIBLE:View.GONE);
+            taskStatus.setText(needsWakeups?lr("Фоновый запуск не зарегистрирован в Android.","Background scheduling is not registered in Android."):
+                lr("Обновлено","Updated")+" · "+hiveTime(System.currentTimeMillis()));
         },()->{if(generation==taskGeneration&&currentPage==MobileNavigation.TASKS)
             taskStatus.setText(lr("Не удалось обновить. Показаны последние доступные данные.","Refresh failed. Showing the last available data."));});
     }
@@ -3592,6 +3601,7 @@ public final class MainActivity extends Activity {
             TextView title=(TextView)card.getChildAt(0);title.setMaxLines(3);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             TextView status=label(schedule==null?lr("Расписание удалено","Schedule removed"):on?lr("Включено","Enabled"):lr("На паузе","Paused"),13,schedule==null?MUTED:on?0xff80dfb4:0xffffd18c);
             card.addView(status);
+            if(schedule!=null&&definition==null)card.addView(label(lr("Настройки задачи повреждены или недоступны.","Task settings are damaged or unavailable."),12,0xffffd18c));
             String model=taskModelLabel(definition);card.addView(label(taskProjectLabel(definition)+(model.isEmpty()?"":" · "+model),12,0xffb6cadd));
             String interval=definition==null?"":HiveTaskHistory.interval(definition.optLong("interval_ms",0),taskEnglish());
             if(!interval.isEmpty())card.addView(label(interval,12,MUTED));
@@ -3636,12 +3646,11 @@ public final class MainActivity extends Activity {
         LinearLayout actions=new LinearLayout(this);card.addView(actions);
         Button toggle=action(on?lr("Пауза и стоп","Pause and stop"):lr("Продолжить","Resume"));
         actions.addView(toggle,new LinearLayout.LayoutParams(0,-2,1f));
+        toggle.setEnabled(on||schedule.optJSONObject("definition")!=null);
         toggle.setOnClickListener(v->{
             Runnable change=()->{
                 toggle.setEnabled(false);
                 try{hiveRequest("enable",new JSONObject().put("id",id).put("enabled",!on).put("confirmed_publication",!on&&uncertain),result->{
-                    if(on)HiveJobService.stopSchedule(id);
-                    else {getPreferences(0).edit().putBoolean("hive_wakeups",true).apply();HiveJobService.schedule(this,true);}
                     toggle.setEnabled(true);refreshTasks();
                 },()->toggle.setEnabled(true));}catch(JSONException e){toggle.setEnabled(true);}
             };
@@ -3948,8 +3957,7 @@ public final class MainActivity extends Activity {
                     .put("interval_ms",intervals[interval.getSelectedItemPosition()]);
                 Runnable save=()->{
                     dialog.dismiss();hiveRequest("create",def,result->{
-                        getPreferences(0).edit().putBoolean("hive_wakeups",true).apply();
-                        boolean scheduled=HiveJobService.schedule(this,true);
+                        boolean scheduled=result.optBoolean("wakeups_scheduled",false);
                         if(currentPage==MobileNavigation.TASKS)refreshTasks();
                         if(currentPage==1)refreshHiveDashboard(true);
                         Toast.makeText(this,scheduled?"Задача создана":"Задача сохранена, Android не разрешил запуск",Toast.LENGTH_LONG).show();
@@ -3974,8 +3982,6 @@ public final class MainActivity extends Activity {
         new Thread(()->{
             try{
                 JSONObject result=HiveJobService.request(this,action,payload);
-                if("create".equals(action)||"enable".equals(action)||"delete".equals(action))
-                    HiveJobService.syncWakeups(getApplicationContext(),"create".equals(action)||("enable".equals(action)&&payload.optBoolean("enabled")));
                 runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())done.accept(result);});
             }catch(Exception|LinkageError e){
                 runOnUiThread(()->{if(!isDestroyed()&&!isFinishing()){failed.run();if(showErrorToast)Toast.makeText(this,lr("Улей недоступен. Повторите попытку.","Hive unavailable. Try again."),Toast.LENGTH_LONG).show();}});
@@ -4022,11 +4028,10 @@ public final class MainActivity extends Activity {
         hiveScheduleRows.removeAllViews();
         ChatCatalog.Item project=catalog.activeProject();
         String selected=project==null?"":project.id;
-        int enabled=0,count=0;
+        int count=0;
         for(int i=0;i<schedules.length();i++){
             JSONObject row=schedules.optJSONObject(i),def=row==null?null:row.optJSONObject("definition");
             if(def==null)continue;
-            if(row.optBoolean("enabled"))enabled++;
             if(!selected.equals(def.optString("project")))continue;
             count++;
             String id=row.optString("id"),model=def.optString("model");
@@ -4083,36 +4088,12 @@ public final class MainActivity extends Activity {
                     card.addView(label(w.optString("kind").toUpperCase(java.util.Locale.ROOT)+" · "+w.optLong("remaining")+"/"+w.optLong("limit")+(w.optLong("reset_at_ms",0)>0?" · "+hiveTime(w.optLong("reset_at_ms",0)):"")+("provider".equals(w.optString("source"))?"":" · оценка"),12,0xffb6cadd));
                 }
             }
-            Button toggle=action(on?"Пауза · остановить цикл":"Продолжить");
-            card.addView(toggle);
-            toggle.setOnClickListener(v->{
-                Runnable change=()->{
-                    toggle.setEnabled(false);
-                    try{hiveRequest("enable",new JSONObject().put("id",id).put("enabled",!on).put("confirmed_publication",!on&&"publication_uncertain_check_github".equals(error)),ignored->{
-                        if(on)HiveJobService.stopSchedule(id);
-                        else {getPreferences(0).edit().putBoolean("hive_wakeups",true).apply();HiveJobService.schedule(this,true);}
-                        toggle.setEnabled(true);refreshHiveDashboard(true);
-                    });}catch(JSONException e){toggle.setEnabled(true);}
-                };
-                if(!on&&"publication_uncertain_check_github".equals(error))
-                    new EvaDialogBuilder().setTitle(lr("Проверили результат в GitHub?","Checked the result on GitHub?")).setMessage(lr("Не запускайте новый цикл, пока не подтвердите предыдущую публикацию.","Do not start a new cycle until you have verified the previous publication.")).setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Продолжить","Continue"),(dialog,which)->change.run()).show();
-                else change.run();
-            });
-            if(!on){
-                Button remove=action("Удалить расписание (история останется)");card.addView(remove);
-                remove.setOnClickListener(v->new EvaDialogBuilder().setTitle(lr("Остановить и удалить расписание?","Stop and remove schedule?")).setDangerousPositive().setMessage(lr("История запусков сохранится.","Run history will be kept.")).setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Удалить","Remove"),(dialog,which)->{
-                    try{hiveRequest("delete",new JSONObject().put("id",id),ignored->refreshHiveDashboard(true));}catch(JSONException ignored){}
-                }).show());
-            }
             styleSection(card);
         }
         hiveScheduleStatus.setText("Проект · "+(project==null?"—":project.name)+" · "+count+" расписаний");
         if(count==0)hiveScheduleRows.addView(label("Нет автономных циклов для выбранного проекта.",14,MUTED));
-        getPreferences(0).edit().putBoolean("hive_wakeups",enabled>0).apply();
-        if(enabled>0){
-            if(!HiveJobService.schedule(this,false))hiveScheduleStatus.append("\n"+lr(
-                "Android не разрешил фоновый запуск","Android did not allow background scheduling"));
-        }else HiveJobService.cancelWakeups(this);
+        if(HiveJobService.enabledScheduleCount(data)>0&&Boolean.FALSE.equals(data.opt("wakeups_registered")))
+            hiveScheduleStatus.append("\n"+lr("Фоновый запуск не зарегистрирован. Откройте Задачи.","Background scheduling is not registered. Open Tasks."));
     }
 
     private void addScreenHeading(LinearLayout parent,String eyebrow,String title){

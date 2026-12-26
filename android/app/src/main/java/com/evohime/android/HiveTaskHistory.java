@@ -16,8 +16,7 @@ final class HiveTaskHistory {
         final ArrayList<JSONObject> runs=new ArrayList<>();
         Group(JSONObject schedule){this.schedule=schedule;}
         JSONObject definition(){
-            JSONObject def=schedule==null?null:schedule.optJSONObject("definition");
-            if(def!=null)return def;
+            if(schedule!=null)return schedule.optJSONObject("definition");
             for(JSONObject run:runs){def=run.optJSONObject("definition");if(def!=null)return def;}
             return null;
         }
@@ -26,7 +25,7 @@ final class HiveTaskHistory {
         LinkedHashMap<String,Group> current=new LinkedHashMap<>(),historical=new LinkedHashMap<>();
         if(schedules!=null)for(int i=0;i<schedules.length();i++){
             JSONObject row=schedules.optJSONObject(i);
-            if(row==null||row.optJSONObject("definition")==null)continue;
+            if(row==null)continue;
             String id=row.optString("id","");
             if(!id.isEmpty()&&!current.containsKey(id))current.put(id,new Group(row));
         }

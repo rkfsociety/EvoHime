@@ -41,6 +41,14 @@ public class HiveTaskHistoryTest {
         assertNull(groups.get(1).definition());
         assertEquals(1,groups.get(2).runs.size());assertEquals(1,groups.get(3).runs.size());
     }
+    @Test public void damagedCurrentScheduleRemainsVisibleWithoutAssumingHistoricalDefinition()throws Exception{
+        JSONObject schedule=new JSONObject().put("id","damaged").put("enabled",true).put("definition",JSONObject.NULL);
+        JSONArray oldRuns=new JSONArray().put(run("old","damaged",5,6,"Historical task"));
+        List<HiveTaskHistory.Group> groups=HiveTaskHistory.groups(new JSONArray().put(schedule),oldRuns);
+        assertEquals(1,groups.size());assertEquals("damaged",groups.get(0).schedule.optString("id"));
+        assertTrue(groups.get(0).schedule.optBoolean("enabled"));
+        assertNull(groups.get(0).definition());assertEquals(1,groups.get(0).runs.size());
+    }
     @Test public void liveActivityIsNotInferredForStoredOrTerminalRuns()throws Exception{
         JSONObject run=new JSONObject().put("id","run").put("state","running").put("activity",new JSONObject().put("events",new JSONArray()));
         assertFalse(HiveTaskHistory.liveActivity(run));

@@ -144,6 +144,28 @@ pub async fn enable(
     if !id_valid(id) {
         return Err("Неверный ID команды".into());
     }
+    if enabled {
+        let db = journal.database.lock().await;
+        let schedule = schedules::list_background_schedules(db.connection(), SCOPE, 256)
+            .map_err(failure)?
+            .into_iter()
+            .find(|schedule| schedule.schedule_id == id)
+            .ok_or("Расписание недоступно")?;
+        let record = runs::get_definition(
+            db.connection(),
+            &schedule.definition_id,
+            schedule.revision,
+            SCOPE,
+        )
+        .map_err(failure)?
+        .ok_or("Определение не найдено")?;
+        if hex::encode(Sha256::digest(record.definition_json.as_bytes())) != record.definition_hash
+            || !serde_json::from_str::<AgentDefinition>(&record.definition_json)
+                .is_ok_and(|definition| definition.valid())
+        {
+            return Err("Определение повреждено".into());
+        }
+    }
     if enabled && !confirmed_publication {
         let db = journal.database.lock().await;
         for run in runs::list_runs(db.connection(), SCOPE, id, 256).map_err(failure)? {
@@ -957,38 +979,47 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
     let db = journal.database.lock().await;
     let schedules =
         schedules::list_background_schedules(db.connection(), SCOPE, 256).map_err(failure)?;
+    let enabled_schedule_count = schedules.iter().filter(|schedule| schedule.enabled).count();
     let mut definitions = Vec::new();
     for schedule in schedules {
-        if let Some(record) = runs::get_definition(
+        // A missing or damaged definition must not make its schedule disappear.
+        // Preserve the actual ID/enabled state so the owner can pause or remove
+        // it, without loading a task or treating the definition as valid.
+        let definition = runs::get_definition(
             db.connection(),
             &schedule.definition_id,
             schedule.revision,
             SCOPE,
         )
         .map_err(failure)?
-        {
-            if let Ok(definition) = serde_json::from_str::<AgentDefinition>(&record.definition_json)
+        .and_then(|record| {
+            if hex::encode(Sha256::digest(record.definition_json.as_bytes()))
+                != record.definition_hash
             {
-                let next_cycle_at_ms = if schedule.enabled {
-                    match serde_json::from_str::<contract::ScheduleSpec>(&schedule.spec_json) {
-                        Ok(contract::ScheduleSpec::Interval {
-                            every_ms,
-                            first_at_ms,
-                        }) if every_ms > 0 => Some(
-                            schedule
-                                .last_slot
-                                .as_deref()
-                                .and_then(|slot| slot.parse::<i64>().ok())
-                                .map_or(first_at_ms, |slot| slot.saturating_add(every_ms)),
-                        ),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                definitions.push(json!({"id":schedule.schedule_id,"enabled":schedule.enabled,"definition":definition_view(&definition),"next_cycle_at_ms":next_cycle_at_ms}));
+                return None;
             }
-        }
+            serde_json::from_str::<AgentDefinition>(&record.definition_json)
+                .ok()
+                .filter(AgentDefinition::valid)
+        });
+        let next_cycle_at_ms = if schedule.enabled && definition.is_some() {
+            match serde_json::from_str::<contract::ScheduleSpec>(&schedule.spec_json) {
+                Ok(contract::ScheduleSpec::Interval {
+                    every_ms,
+                    first_at_ms,
+                }) if every_ms > 0 => Some(
+                    schedule
+                        .last_slot
+                        .as_deref()
+                        .and_then(|slot| slot.parse::<i64>().ok())
+                        .map_or(first_at_ms, |slot| slot.saturating_add(every_ms)),
+                ),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        definitions.push(json!({"id":schedule.schedule_id,"enabled":schedule.enabled,"definition":definition.as_ref().map(definition_view),"next_cycle_at_ms":next_cycle_at_ms}));
     }
     let mut history = Vec::new();
     for run in runs::list_runs(db.connection(), SCOPE, "", 40).map_err(failure)? {
@@ -1009,7 +1040,9 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
                 });
         history.push(project_run(&run, &events, definition.as_ref()));
     }
-    Ok(json!({"schedules":definitions,"runs":history}))
+    Ok(
+        json!({"schedules":definitions,"enabled_schedule_count":enabled_schedule_count,"runs":history}),
+    )
 }
 
 #[cfg(test)]
@@ -1047,6 +1080,35 @@ mod tests {
         assert_eq!(view["runs"][0]["outcome"]["result"], "result");
         assert_eq!(view["schedules"][0]["enabled"], false);
     }
+    #[tokio::test]
+    async fn damaged_definition_does_not_hide_enabled_schedule_or_its_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        let id = create(&journal, definition()).await.unwrap();
+        {
+            let db = journal.database.lock().await;
+            db.connection().execute(
+                "UPDATE automation_definitions SET definition_json='{}' WHERE definition_id=?1 AND owner_scope=?2",
+                rusqlite::params![id, SCOPE],
+            ).unwrap();
+        }
+        let view = list(&journal).await.unwrap();
+        assert_eq!(view["enabled_schedule_count"], 1);
+        assert_eq!(view["schedules"][0]["id"], id);
+        assert_eq!(view["schedules"][0]["enabled"], true);
+        assert!(view["schedules"][0]["definition"].is_null());
+        enable(&journal, &id, false, false).await.unwrap();
+        let paused = list(&journal).await.unwrap();
+        assert_eq!(paused["enabled_schedule_count"], 0);
+        assert_eq!(paused["schedules"][0]["enabled"], false);
+        assert!(enable(&journal, &id, true, true).await.is_err());
+        delete(&journal, &id).await.unwrap();
+        assert!(list(&journal).await.unwrap()["schedules"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
     #[tokio::test]
     async fn partial_background_result_is_not_completed() {
         let dir = tempfile::tempdir().unwrap();

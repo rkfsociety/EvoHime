@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "android-hive-schedule-reliability-219-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Надёжность фоновых циклов Улья",
+        "en": "Hive background scheduling reliability"
+      },
+      "summary": {
+        "ru": "Кандидат Android 219 / Core 942: устранена гонка отмены пробуждений из устаревшей отрисовки, повреждённые расписания остаются доступны для паузы и удаления, восстановление регистрации Android находится в Задачах. CI и приёмка ожидаются.",
+        "en": "Android 219 / Core 942 candidate: stale rendering no longer cancels background wakeups, damaged schedules remain available to pause/remove, and Android registration recovery lives in Tasks. CI and acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "android-hive-live-history-218-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Live history of an active Hive occurrence"
       },
       "summary": {
-        "ru": "Кандидат Android 218 / Core 941: текущие действия выбранного запуска доступны в его истории, локальное автообновление сохраняет позицию чтения и останавливается после завершения или ухода с экрана. Отдельно помечены временные наблюдения. CI и приёмка ожидаются.",
-        "en": "Android 218 / Core 941 candidate: live observations in the exact run history, local polling preserves reading position and stops on completion or leaving the view. Temporary observations are marked explicitly. CI and acceptance pending."
+        "ru": "Android 218 / Core 941 опубликованы: текущие действия выбранного запуска доступны в истории, автообновление сохраняет позицию чтения и прекращается вне активной карточки. CI зелёный, живая приёмка ожидается.",
+        "en": "Android 218 / Core 941 published: live observations in the exact run history, local polling preserves reading position and stops on completion or leaving the view. CI passed, live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

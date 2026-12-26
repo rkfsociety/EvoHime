@@ -14,13 +14,14 @@ import java.util.function.BooleanSupplier;
 /** Android supplies wake-ups; Core owns schedule, claims and durable outcomes. */
 public final class HiveJobService extends JobService {
     private static final int PERIODIC=48120, NOW=48121;
-    private static volatile String currentRun="",currentSchedule="";
+    private static volatile String currentRun="";
     private static final AtomicBoolean running=new AtomicBoolean();
+    private static final Object scheduleLock=new Object();
     private int activeJob=-1;
     private volatile boolean stopped;
     private Thread worker;
 
-    static boolean schedule(Context context,boolean immediate){
+    private static boolean schedule(Context context,boolean immediate){
         return scheduleWithGuard(()->scheduleJobs(context,immediate));
     }
     // A platform denial must never escape into Activity rendering or a job callback.
@@ -48,34 +49,70 @@ public final class HiveJobService extends JobService {
         }
         return ok;
     }
-    static void syncWakeups(Context context,boolean immediate){
+    // Only confirmed durable schedule state can change OS wakeups. Mutations
+    // and reconciliation share this lock; a delayed UI read is never a command.
+    static boolean syncWakeups(Context context,boolean immediate){
+        synchronized(scheduleLock){return reconcileWakeups(context,immediate);}
+    }
+    static int enabledScheduleCount(JSONObject view){
+        JSONArray rows=view==null?null:view.optJSONArray("schedules");
+        if(rows==null)return -1;
+        Object declared=view.opt("enabled_schedule_count");
+        if(!(declared instanceof Number))return -1;
+        int count=((Number)declared).intValue(),actual=0;
+        if(count<0||count>rows.length()||((Number)declared).doubleValue()!=count)return -1;
+        java.util.HashSet<String> ids=new java.util.HashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null||!(row.opt("id") instanceof String)||row.optString("id","").isEmpty()||!ids.add(row.optString("id"))||!(row.opt("enabled") instanceof Boolean))return -1;
+            if(row.optBoolean("enabled"))actual++;
+        }
+        return actual==count?count:-1;
+    }
+    private static boolean reconcileWakeups(Context context,boolean immediate){
         try{
-            JSONArray schedules=request(context,"list",new JSONObject()).optJSONArray("schedules");
-            if(schedules==null)return;
-            boolean enabled=false;
-            for(int i=0;i<schedules.length();i++){
-                JSONObject row=schedules.optJSONObject(i);
-                if(row!=null&&row.optBoolean("enabled")){enabled=true;break;}
-            }
-            context.getSharedPreferences(MainActivity.class.getSimpleName(),0).edit().putBoolean("hive_wakeups",enabled).apply();
-            if(enabled)schedule(context,immediate);else cancelWakeups(context);
+            int enabled=enabledScheduleCount(rawRequest(context,"list",new JSONObject()));
+            // An unavailable or malformed snapshot must never cancel wakeups.
+            if(enabled<0)return false;
+            return enabled>0?schedule(context,immediate):cancelWakeups(context);
         }catch(Exception|LinkageError ignored){
             DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,5);
+            return false;
         }
     }
-    static void cancelWakeups(Context context){
+    private static boolean cancelWakeups(Context context){
         try{
             JobScheduler scheduler=context.getSystemService(JobScheduler.class);
-            if(scheduler!=null){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);}
+            if(scheduler==null)return false;
+            scheduler.cancel(PERIODIC);scheduler.cancel(NOW);
+            return true;
         }catch(RuntimeException refused){
             DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,9);
+            return false;
         }
     }
-    static void stopSchedule(String id){
-        String run=currentRun;
-        if(id.equals(currentSchedule)&&!run.isEmpty())NativeBridge.stopBackground(run);
+    private static Boolean wakeupsRegistered(Context context){
+        try{
+            JobScheduler scheduler=context.getSystemService(JobScheduler.class);
+            return scheduler==null?null:scheduler.getPendingJob(PERIODIC)!=null;
+        }catch(RuntimeException unavailable){return null;}
     }
     static JSONObject request(Context context,String action,JSONObject payload)throws Exception{
+        if("create".equals(action)||"enable".equals(action)||"delete".equals(action)||"reconcile_wakeups".equals(action)){
+            synchronized(scheduleLock){
+                JSONObject result="reconcile_wakeups".equals(action)?new JSONObject():rawRequest(context,action,payload);
+                boolean immediate="create".equals(action)||"reconcile_wakeups".equals(action)||("enable".equals(action)&&payload.optBoolean("enabled"));
+                return result.put("wakeups_scheduled",reconcileWakeups(context,immediate));
+            }
+        }
+        JSONObject result=rawRequest(context,action,payload);
+        if("list".equals(action)){
+            Boolean registered=wakeupsRegistered(context);
+            if(registered!=null)result.put("wakeups_registered",registered);
+        }
+        return result;
+    }
+    private static JSONObject rawRequest(Context context,String action,JSONObject payload)throws Exception{
         String raw=NativeBridge.backgroundRequest(context.getFilesDir().getAbsolutePath(),action,payload.toString());
         if(raw==null||!raw.startsWith("OK\n"))throw new IllegalStateException(raw==null?"Ядро недоступно":raw.substring(Math.min(4,raw.length())));
         return new JSONObject(raw.substring(3));
@@ -101,7 +138,7 @@ public final class HiveJobService extends JobService {
                 for(int i=0;i<pending.length()&&!stopped;i++){
                     JSONObject entry=pending.getJSONObject(i),def=entry.getJSONObject("definition");
                     String run=entry.getString("run");
-                    currentSchedule=runSchedule(run);currentRun=run;
+                    currentRun=run;
                     String provider=def.getString("provider"),key="",token="",scope="";
                     try{
                         android.content.SharedPreferences prefs=getSharedPreferences(MainActivity.class.getSimpleName(),0);
@@ -129,29 +166,22 @@ public final class HiveJobService extends JobService {
                     String result=NativeBridge.backgroundRun(getFilesDir().getAbsolutePath(),run,provider,key,token,scope);
                     if(result==null||!result.startsWith("OK\n"))DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,4);
                     else more=i+1<pending.length();
-                    currentRun="";currentSchedule="";
+                    currentRun="";
                     // One bounded occurrence per wake. A successful dispatch can request another OS wake for already-due work.
                     break;
                 }
             }catch(Exception|LinkageError ignored){
                 DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,3);
             }finally{
-                currentRun="";currentSchedule="";running.set(false);
+                currentRun="";running.set(false);
                 if(!stopped){
                     jobFinished(params,false);
-                    if(more)schedule(this,true);
+                    syncWakeups(getApplicationContext(),more);
                 }
             }
         },"eva-hive-job");
         worker.start();
         return true;
-    }
-    // Schedule ID is the definition ID encoded in the durable run ID.
-    private static String runSchedule(String run){
-        String prefix="schedule:";
-        if(!run.startsWith(prefix))return "";
-        int end=run.indexOf(':',prefix.length());
-        return end<0?"":run.substring(prefix.length(),end);
     }
     @Override public boolean onStopJob(JobParameters params){
         if(params.getJobId()!=activeJob)return false;
