@@ -29,6 +29,10 @@ use artifacts::*;
 // This is the module release version, not the crate package version. It is
 // compiled into the worker and cannot be changed by an installer marker/cache.
 const RUNNING_UPDATER_VERSION: &str = include_str!("../../../release-versions/updater.txt");
+// A detached background stage can still be downloading after the shell exits.
+// Let the lock owner finish, but never block the visible launcher indefinitely.
+const APPLY_LOCK_WAIT: Duration = Duration::from_secs(120);
+const APPLY_LOCK_BUSY_EXIT_CODE: u8 = 75;
 
 type DownloadProgress<'a> = (&'a str, u64, u64);
 type ProgressCallback<'a> = &'a dyn Fn(&str, u8, Option<DownloadProgress<'_>>);
@@ -76,6 +80,19 @@ fn main() -> ExitCode {
     }
 }
 
+fn acquire_apply_lock(data_dir: &Path, timeout: Duration) -> Result<UpdaterLock, ExitCode> {
+    match UpdaterLock::acquire_with_wait(data_dir, timeout) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => {
+            // We do NOT own updater.lock. Do not overwrite the active stage or
+            // transaction's updater.json (including its requires_exit handoff).
+            eprintln!("updater: Другой процесс обновления ещё выполняется. Дождитесь его завершения и повторите установку.");
+            Err(ExitCode::from(APPLY_LOCK_BUSY_EXIT_CODE))
+        }
+        Err(error) => Err(fail(error)),
+    }
+}
+
 fn control_update(args: &[String]) -> ExitCode {
     let is_check = args.iter().any(|arg| arg == "--check");
     let is_stage = args.iter().any(|arg| arg == "--stage");
@@ -97,14 +114,9 @@ fn control_update(args: &[String]) -> ExitCode {
             Err(error) => return fail(error),
         }
     } else {
-        match UpdaterLock::acquire_with_wait(&data_dir, Duration::from_secs(15)) {
-            Ok(Some(lock)) => lock,
-            Ok(None) => {
-                let message = "Другой процесс обновления уже выполняется.";
-                write_status(&data_dir, "failed", message, &[]);
-                return fail(message);
-            }
-            Err(error) => return fail(error),
+        match acquire_apply_lock(&data_dir, APPLY_LOCK_WAIT) {
+            Ok(lock) => lock,
+            Err(exit) => return exit,
         }
     };
     let wait_pid = match optional_process_id(args, "--wait-pid") {
@@ -247,12 +259,10 @@ fn control_update(args: &[String]) -> ExitCode {
                 // ждёт его завершения уже без блокировки; окно получает
                 // прежний handoff-id, но только после настоящего handoff.
                 drop(_lock);
-                let result = run_verified_recovery_worker(prepared, args, &install_dir);
-                if let Err(error) = result {
-                    write_status(&data_dir, "failed", &error, &updates);
-                    return fail(error);
-                }
-                return ExitCode::SUCCESS;
+                // Only the child can publish status after taking the lock.
+                // Preserve its busy exit code; the parent must not overwrite
+                // another owner's stage or handoff even if the child fails.
+                return run_verified_recovery_worker(prepared, args, &install_dir);
             }
         }
     }
@@ -385,11 +395,21 @@ fn prepare_verified_recovery_worker(
     result
 }
 
+fn recovery_worker_exit_code(code: Option<i32>) -> ExitCode {
+    match code {
+        Some(0) => ExitCode::SUCCESS,
+        Some(code) if code == i32::from(APPLY_LOCK_BUSY_EXIT_CODE) => {
+            ExitCode::from(APPLY_LOCK_BUSY_EXIT_CODE)
+        }
+        _ => ExitCode::FAILURE,
+    }
+}
+
 fn run_verified_recovery_worker(
     prepared: VerifiedRecoveryWorker,
     args: &[String],
     install_dir: &Path,
-) -> Result<(), String> {
+) -> ExitCode {
     let mut command = Command::new(&prepared.executable);
     command
         .args(args.iter().skip(1))
@@ -404,11 +424,14 @@ fn run_verified_recovery_worker(
     let status = command.status();
     let _ = fs::remove_dir_all(&prepared.directory);
     match status {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!(
-            "updater: восстановление завершилось с кодом {status}"
-        )),
-        Err(error) => Err(format!(
+        Ok(status) => {
+            let code = status.code();
+            if !status.success() && code != Some(i32::from(APPLY_LOCK_BUSY_EXIT_CODE)) {
+                eprintln!("updater: восстановление завершилось с кодом {status}");
+            }
+            recovery_worker_exit_code(code)
+        }
+        Err(error) => fail(format!(
             "updater: не удалось запустить worker восстановления: {error}"
         )),
     }

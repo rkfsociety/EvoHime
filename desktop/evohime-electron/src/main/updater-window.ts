@@ -133,7 +133,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
 
   const withSkipFlag = (status: UpdaterUiStatus): UpdaterUiStatus => ({
     ...status,
-    canSkip: status.phase === 'failed' && shellExists()
+    canSkip: status.phase === 'failed' && !service.applyInProgress && shellExists()
   })
 
   const launchShell = (): void => {
@@ -203,7 +203,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     updaterWindow?.hide()
   })
   ipcMain.handle('updater.retry', () => {
-    if (!shuttingDown && !gateRunning && !crashGuard.blocked) {
+    if (!shuttingDown && !gateRunning && !service.applyInProgress && !crashGuard.blocked) {
       options.log('info', 'updater.retry_requested', {})
       void runGate()
     }
@@ -215,7 +215,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     if (text.length > 0) clipboard.writeText(text)
   })
   ipcMain.handle('updater.skip', () => {
-    if (shuttingDown || gateRunning) return
+    if (shuttingDown || gateRunning || service.applyInProgress || service.status.phase !== 'failed') return
     if (!shellExists()) return
     options.log('info', 'updater.skip_requested', {})
     service.stop()

@@ -22,6 +22,22 @@ import {
   shouldApplyBootstrap
 } from '../src/main/update/module-update-service'
 
+function mockCheckThenHoldApply(): { close: (code: number | null, signal: NodeJS.Signals | null) => void } {
+  let closeApply: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined
+  spawnMock.mockImplementationOnce(() => ({
+    once: vi.fn((event: string, listener: (code?: number | null, signal?: NodeJS.Signals | null) => void) => {
+      if (event === 'close') queueMicrotask(() => listener(0, null))
+    }),
+    unref: vi.fn()
+  })).mockImplementationOnce(() => ({
+    once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
+      if (event === 'close') closeApply = listener
+    }),
+    unref: vi.fn()
+  }))
+  return { close: (code, signal) => closeApply?.(code, signal) }
+}
+
 describe('ModuleUpdateService', () => {
   beforeEach(() => spawnMock.mockClear())
 
@@ -102,9 +118,13 @@ describe('ModuleUpdateService', () => {
       expect(spawnMock.mock.calls.map(call => call[1]?.[0])).toEqual(['--check'])
 
       beforeBlockingApply.mockResolvedValueOnce(null)
+      const pendingApply = mockCheckThenHoldApply()
       await expect(service.runLaunchGate()).resolves.toBe('applying')
       expect(beforeBlockingApply).toHaveBeenCalledTimes(2)
       expect(spawnMock.mock.calls.map(call => call[1]?.[0])).toEqual(['--check', '--check', '--apply'])
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({ phase: 'ready', available: [] }))
+      pendingApply.close(0, null)
+      await Promise.resolve()
       service.stop()
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -352,6 +372,7 @@ describe('ModuleUpdateService', () => {
         quitForApply: () => { quitForApply = true }
       })
 
+      const pendingApply = mockCheckThenHoldApply()
       await expect(service.runLaunchGate()).resolves.toBe('applying')
 
       expect(quitForApply).toBe(false)
@@ -373,6 +394,10 @@ describe('ModuleUpdateService', () => {
         '--handoff-id',
         expect.any(String)
       ])
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({ phase: 'ready', available: [] }))
+      pendingApply.close(0, null)
+      await Promise.resolve()
+      service.stop()
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -899,6 +924,162 @@ describe('ModuleUpdateService', () => {
       expect(spawnMock).toHaveBeenCalledTimes(2)
       service.stop()
     } finally {
+      vi.useRealTimers()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('lets a detached stage finish after fifteen seconds without starting a second apply', async () => {
+    vi.useFakeTimers()
+    const root = mkdtempSync(join(tmpdir(), 'evohime-standalone-stage-handoff-'))
+    const state = join(root, 'update-state')
+    mkdirSync(state)
+    const statusPath = join(state, 'updater.json')
+    const available = [{ module: 'core', installed: '1', available: '2' }]
+    const closes: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
+    spawnMock.mockImplementation(() => ({
+      once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
+        if (event === 'close') closes.push(listener)
+      }),
+      unref: vi.fn()
+    }))
+    const quitForApply = vi.fn()
+    const completed = vi.fn()
+    const preflight = vi.fn(async () => null)
+    const service = new ModuleUpdateService({
+      dataDirectory: root,
+      branch: 'main',
+      enabled: true,
+      updaterPath: 'updater.exe',
+      installDirectory: join(root, 'install'),
+      emit: () => {},
+      intervalMs: 1_000,
+      beforeBlockingApply: preflight,
+      quitForApply,
+      onApplyComplete: completed
+    })
+    try {
+      const gate = service.runLaunchGate()
+      // The standalone check saw the old shell's detached stage and its
+      // available modules. The new native apply waits on the same lock.
+      writeFileSync(statusPath, JSON.stringify({ phase: 'preparing', available }))
+      closes.shift()?.(0, null)
+      await expect(gate).resolves.toBe('applying')
+      expect(spawnMock.mock.calls.map(call => call[1]?.[0])).toEqual(['--check', '--apply'])
+
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(service.status.phase).toBe('preparing')
+      expect(quitForApply).not.toHaveBeenCalled()
+      expect(completed).not.toHaveBeenCalled()
+
+      // A stale Retry event while waiting must not clear the apply poller.
+      await expect(service.runLaunchGate()).resolves.toBe('applying')
+      expect(preflight).toHaveBeenCalledTimes(1)
+      expect(spawnMock).toHaveBeenCalledTimes(2)
+      expect(service.status.phase).toBe('preparing')
+
+      // Terminal status from the other owner cannot enable Retry/Skip or
+      // claim completion while our native apply process is still waiting.
+      writeFileSync(statusPath, JSON.stringify({ phase: 'failed', error: 'foreign stage failed', available }))
+      await vi.advanceTimersByTimeAsync(350)
+      expect(service.status.phase).toBe('preparing')
+      expect(service.status.error).toBeNull()
+      expect(service.applyInProgress).toBe(true)
+      writeFileSync(statusPath, JSON.stringify({ phase: 'ready', available: [] }))
+      await vi.advanceTimersByTimeAsync(350)
+      expect(service.status.phase).toBe('preparing')
+      expect(service.applyInProgress).toBe(true)
+
+      writeFileSync(statusPath, JSON.stringify({ phase: 'staged', available }))
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(service.status.phase).toBe('preparing')
+      expect(service.restart()).toBe(false)
+      expect(spawnMock).toHaveBeenCalledTimes(2)
+
+      const args = spawnMock.mock.calls[1]?.[1] ?? []
+      const handoffId = args[args.indexOf('--handoff-id') + 1]
+      expect(handoffId).toBeTruthy()
+      writeFileSync(statusPath, JSON.stringify({
+        phase: 'applying', available, requires_exit: true, handoff_id: handoffId
+      }))
+      await vi.advanceTimersByTimeAsync(350)
+      expect(quitForApply).toHaveBeenCalledTimes(1)
+      closes.shift()?.(0, null)
+      await Promise.resolve()
+      expect(completed).toHaveBeenCalledWith(true)
+      expect(spawnMock).toHaveBeenCalledTimes(2)
+    } finally {
+      service.stop()
+      vi.useRealTimers()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves a busy apply diagnostic when a late stage overwrites status until explicit Retry', async () => {
+    vi.useFakeTimers()
+    const root = mkdtempSync(join(tmpdir(), 'evohime-standalone-apply-lock-timeout-'))
+    const state = join(root, 'update-state')
+    mkdirSync(state)
+    const statusPath = join(state, 'updater.json')
+    const available = [{ module: 'core', installed: '1', available: '2' }]
+    const closes: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
+    spawnMock.mockImplementation(() => ({
+      once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
+        if (event === 'close') closes.push(listener)
+      }),
+      unref: vi.fn()
+    }))
+    const quitForApply = vi.fn()
+    const completed = vi.fn()
+    const service = new ModuleUpdateService({
+      dataDirectory: root,
+      branch: 'main',
+      enabled: true,
+      updaterPath: 'updater.exe',
+      installDirectory: join(root, 'install'),
+      emit: () => {},
+      intervalMs: 1_000,
+      beforeBlockingApply: async () => null,
+      quitForApply,
+      onApplyComplete: completed
+    })
+    try {
+      const gate = service.runLaunchGate()
+      writeFileSync(statusPath, JSON.stringify({ phase: 'preparing', available }))
+      closes.shift()?.(0, null)
+      await expect(gate).resolves.toBe('applying')
+      await vi.advanceTimersByTimeAsync(120_000)
+      // A foreign legacy owner publishes a handoff immediately before the
+      // busy exit. This apply never held the lock, so it must not parse it.
+      writeFileSync(statusPath, JSON.stringify({
+        phase: 'applying', available, requires_exit: true
+      }))
+      closes.shift()?.(75, null)
+      await Promise.resolve()
+      expect(service.status.phase).toBe('failed')
+      expect(service.status.blocking).toBe(false)
+      expect(service.status.error).toContain('повторите')
+      expect(completed).toHaveBeenCalledWith(false)
+      expect(service.applyInProgress).toBe(false)
+
+      // The stage still owns the updater status and can finish later.
+      writeFileSync(statusPath, JSON.stringify({ phase: 'staged', available }))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(service.status.phase).toBe('failed')
+      expect(spawnMock).toHaveBeenCalledTimes(2)
+      expect(quitForApply).not.toHaveBeenCalled()
+
+      const retry = service.runLaunchGate()
+      closes.shift()?.(0, null)
+      await expect(retry).resolves.toBe('applying')
+      expect(spawnMock.mock.calls.map(call => call[1]?.[0])).toEqual(['--check', '--apply', '--check', '--apply'])
+      writeFileSync(statusPath, JSON.stringify({ phase: 'ready', available: [] }))
+      closes.shift()?.(0, null)
+      await Promise.resolve()
+      expect(completed).toHaveBeenLastCalledWith(true)
+      expect(service.status.phase).toBe('up-to-date')
+    } finally {
+      service.stop()
       vi.useRealTimers()
       rmSync(root, { recursive: true, force: true })
     }

@@ -1339,6 +1339,74 @@ fn updater_lock_prevents_concurrent_access_until_dropped() {
 }
 
 #[test]
+fn apply_lock_timeout_preserves_stage_owned_status_and_reports_busy() {
+    use std::{process::ExitCode, time::Duration};
+
+    let root = test_temp_dir("apply-waits-for-stage");
+    let staging_lock = UpdaterLock::try_acquire(&root)
+        .expect("acquire stage")
+        .expect("stage owns lock");
+    let status_path = root.join("update-state").join("updater.json");
+    let status = br#"{"phase":"preparing","message":"stage in progress"}"#;
+    fs::write(&status_path, status).expect("stage status");
+
+    // A competing apply must never write the owner's shared status, even on timeout.
+    let busy = match super::acquire_apply_lock(&root, Duration::ZERO) {
+        Ok(_) => panic!("apply must not acquire the stage-owned lock"),
+        Err(exit) => exit,
+    };
+    assert_eq!(busy, ExitCode::from(super::APPLY_LOCK_BUSY_EXIT_CODE));
+    assert_eq!(
+        fs::read(&status_path)
+            .expect("continued stage status")
+            .as_slice(),
+        status
+    );
+
+    drop(staging_lock);
+    let apply_lock =
+        super::acquire_apply_lock(&root, Duration::ZERO).expect("apply can acquire after stage");
+    drop(apply_lock);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn apply_wait_bound_allows_stage_longer_than_old_fifteen_second_deadline() {
+    use std::{thread, time::Duration};
+
+    // Assert the production wait policy, then exercise actual lock handoff
+    // using a short equivalent delay so the regression does not slow down CI.
+    assert!(super::APPLY_LOCK_WAIT > Duration::from_secs(15));
+    assert_eq!(super::APPLY_LOCK_WAIT, Duration::from_secs(120));
+    let root = test_temp_dir("apply-stage-handoff");
+    let stage_lock = UpdaterLock::try_acquire(&root)
+        .expect("acquire stage")
+        .expect("stage owns lock");
+    let stage = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(250));
+        drop(stage_lock);
+    });
+    let apply_lock =
+        super::acquire_apply_lock(&root, Duration::from_secs(3)).expect("apply waits for stage");
+    stage.join().expect("stage completed");
+    drop(apply_lock);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn recovery_child_exit_preserves_lock_contention_without_generic_failure() {
+    use std::process::ExitCode;
+
+    assert_eq!(super::recovery_worker_exit_code(Some(0)), ExitCode::SUCCESS);
+    assert_eq!(
+        super::recovery_worker_exit_code(Some(i32::from(super::APPLY_LOCK_BUSY_EXIT_CODE))),
+        ExitCode::from(super::APPLY_LOCK_BUSY_EXIT_CODE)
+    );
+    assert_eq!(super::recovery_worker_exit_code(Some(1)), ExitCode::FAILURE);
+    assert_eq!(super::recovery_worker_exit_code(None), ExitCode::FAILURE);
+}
+
+#[test]
 fn staged_cache_validates_matching_artifacts_and_rejects_stale_versions() {
     let root = test_temp_dir("staged-cache");
     let staging = root.join("update-staging");

@@ -61,6 +61,50 @@ describe('updaterUiStatus', () => {
     })
   })
 
+  it('keeps waiting and downloading preparation distinct from installed completion', () => {
+    const waiting = updaterUiStatus(status({
+      phase: 'preparing',
+      message: 'Ожидаю завершения фоновой загрузки и освобождения установщика…',
+      availableModules: ['core'],
+      availableModuleVersions: { core: '1.3.0' },
+      recovery: { phase: 'verified', active_slot: 'active', active_version: '1.2.0',
+        fallback_available: true, retry_count: 1, reason_code: null }
+    }))
+    expect(waiting.phase).toBe('preparing')
+    expect(waiting.heading).toBe('Готовлю обновление')
+    expect(waiting.badge).toBe('Подготовка')
+    expect(waiting.percent).toBeNull()
+    expect(waiting.canApply).toBe(false)
+    expect(waiting.modules[0]?.state).toBe('pending')
+
+    const transfer = updaterUiStatus(status({
+      phase: 'preparing',
+      message: 'Скачивание core — 40%',
+      availableModules: ['core'],
+      availableModuleVersions: { core: '1.3.0' },
+      activeModule: 'core',
+      downloadProgress: 0.4
+    }))
+    expect(transfer.phase).toBe('preparing')
+    expect(transfer.heading).toBe('Скачиваю обновление')
+    expect(transfer.percent).toBe(40)
+    expect(transfer.canApply).toBe(false)
+    expect(transfer.modules[0]?.state).toBe('active')
+  })
+
+  it('explains a busy apply as contention rather than a download failure', () => {
+    const view = updaterUiStatus(status({
+      phase: 'failed',
+      error: 'Другой процесс обновления ещё выполняется. Дождитесь его завершения и повторите установку.',
+      availableModules: ['core'],
+      availableModuleVersions: { core: '1.3.0' },
+      activeModule: 'core'
+    }))
+    expect(view.phase).toBe('failed')
+    expect(view.message).toBe('Другой процесс обновления ещё выполняется. Дождитесь его завершения и нажмите «Повторить».')
+    expect(view.canApply).toBe(false)
+  })
+
   it('extracts bounded progress from the worker status and formats download telemetry without tautology', () => {
     const first = updaterUiStatus(status({ phase: 'applying', message: 'Скачивание core — 74%' }))
     expect(first.percent).toBe(74)

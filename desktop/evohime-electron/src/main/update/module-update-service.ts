@@ -9,6 +9,11 @@ import { redactError, redactText } from '../diagnostics/redact'
 import { readInstalledModules } from './installed-modules'
 import { SHELL_FILE_UNAVAILABLE, WAITING_FOR_SHELL_FILE, type UpdaterApplyBlock } from '../updater-install-preflight'
 
+// Native updater exit code for a bounded lock acquisition timeout. The
+// active staging worker may still be writing updater.json, so its status must
+// not be treated as this apply attempt's error or success.
+const UPDATER_APPLY_BUSY_EXIT_CODE = 75
+
 export interface ModuleUpdaterStatus {
   readonly schema?: string
   readonly phase?: string
@@ -98,6 +103,7 @@ export class ModuleUpdateService {
   private checkInFlight = false
   private stageInFlight = false
   private applyInFlight = false
+  private retainStandaloneApplyFailure = false
   private stageFailureCount = 0
   private stageBackoffUntilMs = 0
   private lastStageFingerprint = ''
@@ -123,7 +129,14 @@ export class ModuleUpdateService {
     return this.current
   }
 
+  get applyInProgress(): boolean {
+    return this.applyInFlight
+  }
+
   async runLaunchGate(): Promise<'continue' | 'applying' | 'failed'> {
+    // A repeated Retry while the same native apply waits for the stage lock
+    // must not stop its status polling or preflight a second handoff.
+    if (this.applyInFlight) return 'applying'
     if (!this.options.enabled) {
       this.scheduleRefresh()
       return 'continue'
@@ -177,6 +190,9 @@ export class ModuleUpdateService {
   async check(): Promise<UpdateStatus> {
     if (this.checkInFlight || this.stageInFlight || this.applyInFlight) return this.current
     this.checkInFlight = true
+    // An explicit check/Retry is the only way to dismiss a failed standalone
+    // apply; the previous stage may have published a newer successful status.
+    this.retainStandaloneApplyFailure = false
     try {
       this.lastSerialized = ''
       this.patchLocal({ phase: 'checking', message: 'Проверяю версии и целостность модулей…', detail: '', error: null })
@@ -204,32 +220,41 @@ export class ModuleUpdateService {
     this.exitRequested = false
     this.applyHandoffId = randomUUID()
     this.applyStatusBaseline = this.readStatusText()
-    this.patchLocal({ phase: 'applying', message: 'Передаю обновление updater worker…' })
+    this.patchLocal(this.options.beforeBlockingApply
+      ? { phase: 'preparing', message: 'Ожидаю завершения фоновой загрузки и готовлю установку…' }
+      : { phase: 'applying', message: 'Передаю обновление updater worker…' })
     this.scheduleRefresh()
     this.startApplyPolling()
-    void this.startUpdater('--apply').then((succeeded) => {
-      this.applyInFlight = false
-      this.applyHandoffId = null
-      this.stopApplyPolling()
-      if (succeeded) {
-        this.applyFailureCount = 0
-        this.applyBackoffUntilMs = 0
-      } else {
-        this.applyFailureCount += 1
-        const backoffMs = Math.min(30 * 60_000, 300_000 * 2 ** (this.applyFailureCount - 1))
-        this.applyBackoffUntilMs = Date.now() + backoffMs
-      }
-      this.options.onApplyComplete?.(succeeded)
-    }, () => {
-      this.applyInFlight = false
-      this.applyHandoffId = null
-      this.stopApplyPolling()
+    void this.startUpdater('--apply').then(
+      (succeeded) => this.finishApply(succeeded),
+      () => this.finishApply(false)
+    )
+    return this.current
+  }
+
+  private finishApply(succeeded: boolean): void {
+    this.applyInFlight = false
+    this.applyHandoffId = null
+    this.stopApplyPolling()
+    if (succeeded) {
+      this.applyFailureCount = 0
+      this.applyBackoffUntilMs = 0
+    } else {
       this.applyFailureCount += 1
       const backoffMs = Math.min(30 * 60_000, 300_000 * 2 ** (this.applyFailureCount - 1))
       this.applyBackoffUntilMs = Date.now() + backoffMs
-      this.options.onApplyComplete?.(false)
-    })
-    return this.current
+      if (this.options.beforeBlockingApply) {
+        // A detached stage can finish *after* our apply failed and publish
+        // staged/ready. Do not lose the local apply error or re-enter the gate
+        // from a periodic refresh. Retry rechecks the verified stage.
+        this.retainStandaloneApplyFailure = true
+        this.stop()
+        this.patchLocal(this.current.phase === 'failed'
+          ? { blocking: false }
+          : { phase: 'failed', blocking: false, message: 'Не удалось установить обновление.', error: 'Повторите проверку и установку обновления.' })
+      }
+    }
+    this.options.onApplyComplete?.(succeeded)
   }
 
   restart(): boolean {
@@ -413,7 +438,18 @@ export class ModuleUpdateService {
       })
       child.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
         if (spawnFailed) return
-        const workerStatus = this.refresh()
+        if (mode === '--apply' && code === UPDATER_APPLY_BUSY_EXIT_CODE) {
+          // The worker never acquired the lock: even a changed status file
+          // belongs to the other owner, not to this attempt.
+          this.patchLocal({
+            phase: 'failed',
+            message: 'Другой процесс обновления ещё выполняется.',
+            error: diagnostic.trim() ? redactText(diagnostic.trim()) : 'Другой процесс обновления ещё выполняется. Дождитесь его завершения и повторите установку.'
+          })
+          resolveCompletion(false)
+          return
+        }
+        const workerStatus = this.refresh(mode === '--apply')
         if (mode === '--stage') {
           resolveCompletion(code === 0)
           return
@@ -421,9 +457,11 @@ export class ModuleUpdateService {
         // The worker deliberately exits with code 0 after writing
         // requires_exit=true for updater self-replacement. The bootstrap
         // script then waits for this UI to close before replacing files.
-        if (code === 0 && (
-          !['checking', 'applying'].includes(this.current.phase) ||
-          (mode === '--apply' && workerStatus?.phase === 'applying' && this.exitRequested)
+        const applyFinished = workerStatus?.phase === 'ready' &&
+          (workerStatus.available ?? []).length === 0
+        if (code === 0 && (mode === '--apply'
+          ? (applyFinished || (workerStatus?.phase === 'applying' && this.exitRequested))
+          : !['checking', 'applying'].includes(this.current.phase)
         )) {
           resolveCompletion(true)
           return
@@ -470,8 +508,8 @@ export class ModuleUpdateService {
     try { return readFileSync(path, 'utf8') } catch { return null }
   }
 
-  private refresh(): ModuleUpdaterStatus | null {
-    if (!this.options.enabled) return null
+  private refresh(readApplyResult = false): ModuleUpdaterStatus | null {
+    if (!this.options.enabled || this.retainStandaloneApplyFailure) return null
     const raw = this.readStatusText()
     if (raw === null) return null
     let parsed: ModuleUpdaterStatus
@@ -488,6 +526,11 @@ export class ModuleUpdateService {
       (parsed.handoff_id === this.applyHandoffId ||
         (parsed.handoff_id === undefined && raw !== this.applyStatusBaseline))
     if (parsed.requires_exit === true && !ownedHandoff) return null
+    // A detached stage (or the apply worker just finishing) may publish a
+    // terminal status while our own native process is still alive. Do not
+    // expose Retry, Skip or a completed view until its close event.
+    if (!readApplyResult && this.applyInFlight && this.options.beforeBlockingApply &&
+        (parsed.phase === 'ready' || parsed.phase === 'failed')) return parsed
     const available = (parsed.available ?? []).filter(
       (item): item is Required<Pick<typeof item, 'module' | 'installed' | 'available'>> & typeof item =>
         typeof item.module === 'string' && typeof item.installed === 'string' && typeof item.available === 'string'
@@ -496,8 +539,15 @@ export class ModuleUpdateService {
       ...readInstalledModules(this.options.installDirectory),
       ...Object.fromEntries(available.map((item) => [item.module, item.installed]))
     }
-    const phase = toUpdatePhase(parsed.phase, available.length > 0)
-    const message = parsed.message ?? 'Состояние модульных обновлений обновлено.'
+    // The standalone apply may be waiting for an earlier stage's exclusive
+    // native lock. Show preparation/actual download status, never an install
+    // in progress or an enabled Apply button based on the other worker.
+    const waitingForStage = this.applyInFlight && Boolean(this.options.beforeBlockingApply) &&
+      ['checking', 'preparing', 'available', 'staged'].includes(parsed.phase ?? '')
+    const phase = waitingForStage ? 'preparing' : toUpdatePhase(parsed.phase, available.length > 0)
+    const message = waitingForStage && parsed.phase !== 'preparing'
+      ? 'Ожидаю завершения фоновой загрузки и освобождения установщика…'
+      : parsed.message ?? 'Состояние модульных обновлений обновлено.'
     const parsedPercent = phase === 'applying' ? parsePercent(message) : null
     const downloadedBytes = asNonNegativeNumber(parsed.downloaded_bytes)
     const totalBytes = asPositiveNumber(parsed.total_bytes)

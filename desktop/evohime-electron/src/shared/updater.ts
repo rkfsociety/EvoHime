@@ -1,6 +1,6 @@
 import type { UpdateStatus } from './update'
 
-export type UpdaterUiPhase = 'checking' | 'ready' | 'available' | 'applying' | 'recovering' | 'manual-recovery' | 'failed'
+export type UpdaterUiPhase = 'checking' | 'ready' | 'available' | 'preparing' | 'applying' | 'recovering' | 'manual-recovery' | 'failed'
 
 export type UpdaterModuleState = 'pending' | 'active' | 'done' | 'error'
 
@@ -105,17 +105,19 @@ export function updaterUiStatus(status: UpdateStatus): UpdaterUiStatus {
     changes: changesMap[id] ?? []
   }))
 
-  const percent = phase === 'applying'
+  const progressing = phase === 'applying' || phase === 'preparing'
+  const percent = progressing
     ? (parsePercent(status.message) ?? (status.downloadProgress !== null ? Math.min(100, Math.round(status.downloadProgress * 100)) : null))
     : null
   const rawMessage = status.error ?? status.message
-  const strippedMessage = status.error || phase !== 'applying' ? rawMessage : stripPercentSuffix(rawMessage)
+  const strippedMessage = status.error || !progressing ? rawMessage : stripPercentSuffix(rawMessage)
 
   // The `applying` phase covers both downloading module artifacts and swapping
   // them on disk. Headings and badges must follow the actual sub-step, same way
   // the step list already does, otherwise the panel reads "Установка" while
   // the message says "Скачивание shell-host".
-  const downloading = phase === 'applying' && !isInstallPhaseMessage(rawMessage) && isDownloadPhaseMessage(rawMessage)
+  const downloading = progressing && !isInstallPhaseMessage(rawMessage) && isDownloadPhaseMessage(rawMessage) &&
+    !(phase === 'preparing' && /^Ожидаю/i.test(rawMessage))
 
   const activeModuleId = status.activeModule ?? (downloading ? extractDownloadModule(strippedMessage) : null)
   const activeModuleInfo = findActiveModuleInfo(modules, activeModuleId)
@@ -172,6 +174,7 @@ export function updaterUiStatus(status: UpdateStatus): UpdaterUiStatus {
 
 function toUiPhase(phase: UpdateStatus['phase'], recovery: UpdateStatus['recovery']): UpdaterUiPhase {
   if (phase === 'available') return 'available'
+  if (phase === 'preparing') return 'preparing'
   if (phase === 'applying') return 'applying'
   if (phase === 'failed') return 'failed'
   if (recovery?.phase === 'manual-recovery') return 'manual-recovery'
@@ -182,7 +185,7 @@ function toUiPhase(phase: UpdateStatus['phase'], recovery: UpdateStatus['recover
 
 function phaseHeading(phase: UpdaterUiPhase): string {
   if (phase === 'checking') return 'Проверяю обновления'
-  if (phase === 'available') return 'Готовлю обновление'
+  if (phase === 'available' || phase === 'preparing') return 'Готовлю обновление'
   if (phase === 'applying') return 'Устанавливаю обновление'
   if (phase === 'failed') return 'Обновление не завершено'
   if (phase === 'recovering') return 'Восстанавливаю обновление'
@@ -193,6 +196,7 @@ function phaseHeading(phase: UpdaterUiPhase): string {
 function phaseBadge(phase: UpdaterUiPhase): string {
   if (phase === 'checking') return 'Проверка'
   if (phase === 'available') return 'Доступно'
+  if (phase === 'preparing') return 'Подготовка'
   if (phase === 'applying') return 'Установка'
   if (phase === 'failed') return 'Ошибка'
   if (phase === 'recovering') return 'Восстановление'
@@ -345,9 +349,9 @@ function resolveModuleState(input: {
   if (input.phase === 'recovering') {
     return 'done'
   }
-  if (input.phase === 'applying') {
+  if (input.phase === 'applying' || input.phase === 'preparing') {
     if (!input.downloading) {
-      return 'done'
+      return input.phase === 'applying' ? 'done' : 'pending'
     }
     if (input.completedSet.has(input.id)) {
       return 'done'
@@ -370,6 +374,12 @@ function formatFailureCopy(
   if (/is still in use:.*(?:os error 32|sharing violation)/i.test(rawMessage)) {
     return {
       message: 'Файлы установки ещё используются. Если Ева запущена, закройте её обычным способом, затем нажмите «Повторить».',
+      detail: existingDetail || rawMessage
+    }
+  }
+  if (/Другой процесс обновления (?:ещё|уже) выполняется/i.test(rawMessage)) {
+    return {
+      message: 'Другой процесс обновления ещё выполняется. Дождитесь его завершения и нажмите «Повторить».',
       detail: existingDetail || rawMessage
     }
   }

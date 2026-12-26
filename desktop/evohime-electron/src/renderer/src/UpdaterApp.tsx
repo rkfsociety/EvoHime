@@ -44,7 +44,7 @@ function resolveSteps(status: UpdaterUiStatus): readonly UpdaterStep[] {
 
   if (phase === 'checking') {
     check = 'active'
-  } else if (phase === 'available') {
+  } else if (phase === 'available' || phase === 'preparing') {
     check = 'done'
     download = 'active'
   } else if (phase === 'applying') {
@@ -210,7 +210,7 @@ export function UpdaterApp(): React.JSX.Element {
     () => status.modules.filter((module) => module.available !== null),
     [status.modules]
   )
-  const canHideToTray = (status.phase === 'applying' || status.phase === 'checking')
+  const canHideToTray = (status.phase === 'applying' || status.phase === 'checking' || status.phase === 'preparing')
     && typeof window.evohimeUpdater?.hideToTray === 'function'
 
   const densityClass = updatableModules.length <= 1
