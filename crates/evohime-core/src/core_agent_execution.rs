@@ -7179,8 +7179,12 @@ impl ToolAgent {
             > = std::collections::HashMap::new();
             let mut direct_batch_refusal: Option<String> = None;
             let delegate_name = evohime_tool_runtime::agent::HIVE_DELEGATE_NAME;
-            let single_survey_call =
-                survey_pair_pending && tool_calls.len() == 1 && tool_calls[0].name == delegate_name;
+            // Codex explicitly distinguishes one dependent assignment from a
+            // parallel batch. Never silently re-expand an advertised singleton.
+            let single_survey_call = codex_selection.is_none()
+                && survey_pair_pending
+                && tool_calls.len() == 1
+                && tool_calls[0].name == delegate_name;
             if tool_calls.iter().any(|call| call.name == delegate_name) {
                 survey_pair_pending = false;
             }

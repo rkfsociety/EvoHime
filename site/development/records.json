@@ -1,6 +1,20 @@
 {
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "items": [
+    {
+      "id": "hive-codex-singleton-routing-2026-12-27",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Одиночное делегирование после параллельного исследования",
+        "en": "Single delegation after parallel research"
+      },
+      "summary": {
+        "ru": "Core 966/Hive 182: два исследователя завершились, три одноэлементных пакета отклонены, архитектор и карта отсутствуют. Core 967/Hive 183 — явный одиночный инструмент и ограниченный совместимый путь ошибочного одиночного запроса через действующий допуск; настоящий пакет по-прежнему минимум два независимых поручения. CI и живой повтор ожидаются.",
+        "en": "Core 966/Hive 182: two researchers completed, three single-item batches were refused, no architect or map. Core 967/Hive 183 adds an explicit singleton tool and a bounded compatibility route for an erroneous single-item request through existing admission; real batches remain at least two independent assignments. CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-desktop-session-2026-12-26.md"
+    },
     {
       "id": "hive-verified-project-memory-plan-215",
       "kind": "decision",

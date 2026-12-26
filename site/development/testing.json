@@ -2,6 +2,28 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-survey-singleton-routing-0025-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.000966",
+      "model": null,
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 251.028,
+        "toolCalls": 18,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Core 966/Hive 182, 00:21–00:25 UTC+02. Два исследователя accepted, пик 2; три одноэлементных запроса к пакетному инструменту отклонены, архитектор не запускался. 4 подтверждения Codex turn, 18 инструментальных операций (16 успешных), токены неизвестны. Итог partial, 679 символов без размеченной карты, свежей строки Survey нет. Пользователь остановил Улей. Core 967/Hive 183 — исходный кандидат, живая приёмка ожидается.",
+        "en": "Core 966/Hive 182, 00:21–00:25 UTC+02. Two researchers accepted, peak 2; three one-item batch calls rejected and no architect dispatched. Four acknowledged Codex turns, 18 tool operations (16 successful), tokens unknown. Partial 679-character final had no tagged map; no fresh Survey row. User stopped Hive. Core 967/Hive 183 is a source candidate, live acceptance pending."
+      }
+    },
+    {
       "id": "windows-hive-autonomy-survey-2301-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",
