@@ -10,8 +10,8 @@
         "en": "Camera, photos and files in one menu"
       },
       "summary": {
-        "ru": "Кандидат Core 936 / Android 216: выбранное фото нормализуется, доступно для предварительного просмотра и отправляется в один раунд анализа только при подтверждённой поддержке точной модели. Неизвестная поддержка блокирует отправку; CI и живая приёмка ожидаются.",
-        "en": "Core 936 / Android 216 candidate: normalized photo preview and one analysis-only model round, admitted only with explicit support for the exact model. Unknown capability blocks submission; CI and live acceptance pending."
+        "ru": "Кандидат Core 937 / Android 217 (216 не собрался, исправлен приём сообщения): выбранное фото нормализуется, доступно для предварительного просмотра и отправляется в один раунд анализа только при подтверждённой поддержке точной модели. Неизвестная поддержка блокирует отправку; CI и живая приёмка ожидаются.",
+        "en": "Core 937 / Android 217 candidate (216 failed compilation; message admission corrected): normalized photo preview and one analysis-only model round, admitted only with explicit support for the exact model. Unknown capability blocks submission; CI and live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
     },

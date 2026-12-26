@@ -74,35 +74,11 @@ impl EventJournal {
         ),
         StorageError,
     > {
-        self.accept_hive_agent_turn_bound(conversation_id, workspace_id, turn_id, content, None)
-            .await
-    }
-
-    /// Accepts the user message with the exact selected image identity.
-    /// Retries without the same image binding are conflicting submissions.
-    pub(crate) async fn accept_hive_agent_turn_bound(
-        &self,
-        conversation_id: &str,
-        workspace_id: &str,
-        turn_id: &str,
-        content: &str,
-        image: Option<&crate::user_chat_image::UserImageBinding>,
-    ) -> Result<(), StorageError> {
         use sha2::{Digest, Sha256};
 
-        let mut draft = crate::conversation_event_log::user_message_draft(content)
+        let draft = crate::conversation_event_log::user_message_draft(content)
             .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
-        let content_hash = if let Some(binding) = image {
-            let payload = serde_json::json!({"content": content, "image_binding": binding});
-            draft.authoritative_payload = serde_json::to_vec(&payload)?;
-            // Domain separation preserves existing text-only idempotency hashes.
-            let mut hash = Sha256::new();
-            hash.update(b"portable-user-image-v1\\0");
-            hash.update(&draft.authoritative_payload);
-            hex::encode(hash.finalize())
-        } else {
-            hex::encode(Sha256::digest(content.as_bytes()))
-        };
+        let content_hash = hex::encode(Sha256::digest(content.as_bytes()));
         let database = self.database.lock().await;
         let acceptance = evohime_local_storage::domains::audit::accept_message(
             database.connection(),
@@ -242,11 +218,35 @@ impl EventJournal {
         turn_id: &str,
         content: &str,
     ) -> Result<(), StorageError> {
+        self.accept_hive_agent_turn_bound(conversation_id, workspace_id, turn_id, content, None)
+            .await
+    }
+
+    /// Accepts the user message with the exact selected image identity.
+    /// Retries without the same image binding are conflicting submissions.
+    pub(crate) async fn accept_hive_agent_turn_bound(
+        &self,
+        conversation_id: &str,
+        workspace_id: &str,
+        turn_id: &str,
+        content: &str,
+        image: Option<&crate::user_chat_image::UserImageBinding>,
+    ) -> Result<(), StorageError> {
         use sha2::{Digest, Sha256};
 
-        let draft = crate::conversation_event_log::user_message_draft(content)
+        let mut draft = crate::conversation_event_log::user_message_draft(content)
             .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
-        let content_hash = hex::encode(Sha256::digest(content.as_bytes()));
+        let content_hash = if let Some(binding) = image {
+            let payload = serde_json::json!({"content": content, "image_binding": binding});
+            draft.authoritative_payload = serde_json::to_vec(&payload)?;
+            // Domain separation preserves existing text-only idempotency hashes.
+            let mut hash = Sha256::new();
+            hash.update(b"portable-user-image-v1\0");
+            hash.update(&draft.authoritative_payload);
+            hex::encode(hash.finalize())
+        } else {
+            hex::encode(Sha256::digest(content.as_bytes()))
+        };
         let database = self.database.lock().await;
         evohime_local_storage::domains::audit::accept_message(
             database.connection(),
