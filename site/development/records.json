@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "android-hive-ci-observation-224-2026-12-26",
+      "kind": "decision",
+      "status": "progress",
+      "title": {
+        "ru": "Ожидание результата CI в Улье",
+        "en": "Waiting for Hive CI results"
+      },
+      "summary": {
+        "ru": "Android 224 кандидат: до пяти ограниченных наблюдений для опубликованного SHA при выполняющемся CI или пока пустом списке. Следующий цикл должен сначала разобраться со сбоем текущего HEAD. Общий лимит и проверки успеха не ослаблены; CI кандидата и живая приёмка ожидаются.",
+        "en": "Android 224 candidate: up to five bounded observations for the published SHA when workflows are active or not yet listed. The next cycle must inspect current HEAD failures first. Whole-task limits and success evidence remain unchanged; candidate CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "portable-tree-path-correction-223-2026-12-26",
       "kind": "decision",
       "status": "partial",

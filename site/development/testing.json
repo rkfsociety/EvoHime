@@ -5,6 +5,24 @@
       "date": "2026-12-26",
       "platform": "Android",
       "version": null,
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
+      "id": "android-hive-publication-ci-live-2026-12-26",
+      "outcome": "partial",
+      "metrics": {},
+      "note": {
+        "ru": "Повторный запуск Улья: самостоятельная публикация изменения четырёх файлов, включая тест и версию проекта, подтверждена GitHub. Компиляция CI упала на неверном импорте Compose Stroke; новый релиз не опубликован. Самостоятельное восстановление на момент проверки не подтверждено. Точный номер установленной версии, метрики и терминальный локальный журнал не предоставлены.",
+        "en": "Hive retest: GitHub confirms independent publication of four changed files, including a test and project version. CI compilation failed on an incorrect Compose Stroke import; no new release was published. Autonomous recovery was not confirmed at the observation time. Exact installed version, metrics and terminal local trace were not provided."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Android",
+      "version": null,
       "model": "qwen/qwen4-35b",
       "provider": "rout.my",
       "component": "ui",
