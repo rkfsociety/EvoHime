@@ -53,6 +53,14 @@ pub fn get(c: &Connection, id: &str) -> rusqlite::Result<Option<TaskWorktreeReco
     c.query_row("SELECT worktree_id,task_id,repository_scope,branch,root_ref,base_commit,state,version,idempotency_key,updated_at_ms FROM task_worktrees WHERE worktree_id=?1", params![id], |row| Ok(TaskWorktreeRecord { worktree_id: row.get(0)?,task_id: row.get(1)?,repository_scope: row.get(2)?,branch: row.get(3)?,root_ref: row.get(4)?,base_commit: row.get(5)?,state: row.get(6)?,version: row.get::<_,i64>(7)? as u64,idempotency_key: row.get(8)?,updated_at_ms: row.get(9)? })).optional()
 }
 
+/// Loads the exact durable idempotency receipt, including terminal or unresolved states.
+pub fn get_worktree_by_idempotency_key(
+    c: &Connection,
+    key: &str,
+) -> rusqlite::Result<Option<TaskWorktreeRecord>> {
+    c.query_row("SELECT worktree_id,task_id,repository_scope,branch,root_ref,base_commit,state,version,idempotency_key,updated_at_ms FROM task_worktrees WHERE idempotency_key=?1", params![key], |row| Ok(TaskWorktreeRecord { worktree_id: row.get(0)?,task_id: row.get(1)?,repository_scope: row.get(2)?,branch: row.get(3)?,root_ref: row.get(4)?,base_commit: row.get(5)?,state: row.get(6)?,version: row.get::<_,i64>(7)? as u64,idempotency_key: row.get(8)?,updated_at_ms: row.get(9)? })).optional()
+}
+
 /// Returns the most recently updated ready worktree for a task, if present.
 pub fn get_ready_for_task(
     c: &Connection,
@@ -79,7 +87,7 @@ pub fn list_active_by_idempotency_prefix(
     let pattern = format!("{prefix}%");
     let mut stmt = c.prepare(
         "SELECT worktree_id,task_id,repository_scope,branch,root_ref,base_commit,state,version,idempotency_key,updated_at_ms \
-         FROM task_worktrees WHERE idempotency_key LIKE ?1 AND state IN ('ready', 'recovery_pending') \
+         FROM task_worktrees WHERE idempotency_key LIKE ?1 AND state IN ('planned', 'ready', 'recovery_pending', 'reconciliation_required') \
          ORDER BY updated_at_ms ASC",
     )?;
     let rows = stmt.query_map(params![pattern], |row| {
@@ -120,6 +128,17 @@ mod tests {
         };
         assert!(create(&c, &r).unwrap());
         assert!(!create(&c, &r).unwrap());
+        assert_eq!(
+            get_worktree_by_idempotency_key(&c, "i").unwrap(),
+            Some(r.clone())
+        );
+        assert!(get_worktree_by_idempotency_key(&c, "other")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            list_active_by_idempotency_prefix(&c, "i").unwrap(),
+            vec![r.clone()]
+        );
         assert!(!transition(&c, "w", 0, "ready", 2).unwrap());
         assert!(transition(&c, "w", 1, "ready", 2).unwrap());
     }

@@ -358,17 +358,51 @@ pub(super) async fn handle(
             };
             let mut worktree_bound = false;
             if let Some(journal) = &state_guard.journal {
-                let database = journal.database().lock().await;
-                if let Ok(Some(binding)) =
-                    evohime_local_storage::domains::workflow::get_ready_for_task(
+                let binding = {
+                    let database = journal.database().lock().await;
+                    let claim_key = crate::chat_worktree::chat_worktree_claim_key(&task_id);
+                    match evohime_local_storage::domains::workflow::get_worktree_by_idempotency_key(
                         database.connection(),
-                        &task_id,
+                        &claim_key,
+                    ) {
+                        Ok(Some(_)) => Err(crate::chat_worktree::reconciliation_error()),
+                        Ok(None) => evohime_local_storage::domains::workflow::get_ready_for_task(
+                            database.connection(),
+                            &task_id,
+                        )
+                        .map_err(|_| {
+                            "isolated_worktree_unavailable: durable registry unavailable".to_owned()
+                        }),
+                        Err(_) => Err(
+                            "isolated_worktree_unavailable: durable registry unavailable"
+                                .to_owned(),
+                        ),
+                    }
+                };
+                // A prior ordinary-chat receipt is never silently adopted or
+                // bypassed by selecting shared mode. The separate registered
+                // workflow path still needs its exact bounded checkout.
+                let validated = match binding {
+                    Ok(Some(binding)) => crate::chat_worktree::validate_registered_worktree_root(
+                        &workspace_root,
+                        &binding,
                     )
-                {
-                    let candidate = workspace_root.join(&binding.root_ref);
-                    if candidate.is_dir() {
+                    .await
+                    .map(Some),
+                    Ok(None) => Ok(None),
+                    Err(error) => Err(error),
+                };
+                match validated {
+                    Ok(Some(candidate)) => {
                         workspace_root = candidate;
                         worktree_bound = true;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        state_guard.tasks.remove(&task_id);
+                        drop(state_guard);
+                        emit_task_failed(&events, task_id, error, queen_task).await;
+                        return;
                     }
                 }
             }
@@ -387,7 +421,7 @@ pub(super) async fn handle(
                 .await
                 {
                     Ok(lease) => {
-                        workspace_root = lease.worktree_root.clone();
+                        workspace_root = lease.execution_root.clone();
                         Some(lease)
                     }
                     Err(error) => {

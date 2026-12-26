@@ -20,6 +20,8 @@ const IDEMPOTENCY_PREFIX: &str = "chat_session:";
 pub(crate) struct ChatWorktreeLease {
     pub(crate) base_root: PathBuf,
     pub(crate) worktree_root: PathBuf,
+    /// Exact selected subdirectory inside the isolated checkout (or its root).
+    pub(crate) execution_root: PathBuf,
     pub(crate) worktree_id: String,
     pub(crate) task_id: String,
     pub(crate) base_commit: String,
@@ -35,17 +37,322 @@ pub(crate) struct ChatWorktreeSummary {
     pub(crate) diff_stat: String,
 }
 
-fn sanitize_worktree_id(task_id: &str) -> String {
-    let suffix: String = task_id
-        .bytes()
-        .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        .take(48)
-        .map(char::from)
-        .collect();
-    if suffix.is_empty() {
-        format!("chat-{}", uuid::Uuid::new_v4())
-    } else {
-        format!("chat-{suffix}")
+fn chat_worktree_id(task_id: &str) -> String {
+    // Full identity, not a sanitized/truncated user-supplied path. Distinct
+    // case and punctuation also remain distinct on Windows filesystems.
+    format!("chat-{}", crate::sha256_hex(task_id.as_bytes()))
+}
+
+pub(crate) fn chat_worktree_claim_key(task_id: &str) -> String {
+    format!("{IDEMPOTENCY_PREFIX}{task_id}")
+}
+
+pub(crate) fn reconciliation_error() -> String {
+    "isolated_worktree_reconciliation_required: предыдущая рабочая копия или её создание требуют сверки; черновик сохранён, повтор автоматически не запускается".into()
+}
+
+async fn exact_git_path(root: &Path, args: &[&str]) -> Result<PathBuf, String> {
+    let output = run_git(root, args).await.map_err(unavailable_error)?;
+    if !output.status.success() {
+        return Err(unavailable_error("Git workspace identity unavailable"));
+    }
+    let path = std::str::from_utf8(&output.stdout)
+        .map_err(unavailable_error)?
+        .trim_end_matches(['\r', '\n']);
+    if path.is_empty() {
+        return Err(unavailable_error("Git workspace identity is empty"));
+    }
+    tokio::fs::canonicalize(path)
+        .await
+        .map_err(unavailable_error)
+}
+
+async fn verify_git_root(root: &Path) -> Result<PathBuf, String> {
+    let canonical = tokio::fs::canonicalize(root)
+        .await
+        .map_err(unavailable_error)?;
+    if exact_git_path(root, &["rev-parse", "--show-toplevel"]).await? != canonical {
+        return Err(unavailable_error(
+            "workspace is not the Git repository root",
+        ));
+    }
+    Ok(canonical)
+}
+
+// A user may legitimately select a tracked subdirectory of a repository.
+// Resolve its physical identity and retain its exact repository-relative scope.
+async fn selected_git_scope(selected: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let identity = tokio::fs::canonicalize(selected)
+        .await
+        .map_err(unavailable_error)?;
+    let repo = exact_git_path(selected, &["rev-parse", "--show-toplevel"]).await?;
+    let relative = identity
+        .strip_prefix(&repo)
+        .map_err(|_| unavailable_error("selected workspace is outside its Git root"))?
+        .to_path_buf();
+    if !identity.is_dir() {
+        return Err(unavailable_error("selected workspace is not a directory"));
+    }
+    Ok((repo, relative))
+}
+
+fn git_treeish(commit: &str, relative: &Path) -> Result<String, String> {
+    if relative.as_os_str().is_empty() {
+        return Ok(commit.to_owned());
+    }
+    let parts = relative
+        .components()
+        .map(|component| match component {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| unavailable_error("selected subdirectory has no safe Git path"))?;
+    Ok(format!("{commit}:{}", parts.join("/")))
+}
+
+async fn verify_tracked_scope_at_head(
+    root: &Path,
+    relative: &Path,
+    commit: &str,
+) -> Result<(), String> {
+    if relative.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let object = git_treeish(commit, relative)?;
+    let output = run_git(root, &["cat-file", "-t", &object])
+        .await
+        .map_err(unavailable_error)?;
+    if !output.status.success()
+        || std::str::from_utf8(&output.stdout).map(str::trim).ok() != Some("tree")
+    {
+        return Err(unavailable_error(
+            "selected subdirectory does not exist in the pinned Git commit",
+        ));
+    }
+    Ok(())
+}
+
+fn ancestor_guidance_error() -> String {
+    "isolated_worktree_unavailable: правила родительской папки не входят в выбранный scope; выбери согласованный режим в корне проекта, чтобы не обходить инструкции".into()
+}
+
+async fn tracked_tree_names(
+    root: &Path,
+    commit: &str,
+    relative: &Path,
+) -> Result<Vec<String>, String> {
+    let treeish = git_treeish(commit, relative)?;
+    let output = run_git(
+        root,
+        &["ls-tree", "-z", "--name-only", "--full-tree", &treeish],
+    )
+    .await
+    .map_err(|_| ancestor_guidance_error())?;
+    if !output.status.success() || output.stdout.len() > 256 * 1024 {
+        return Err(ancestor_guidance_error());
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| ancestor_guidance_error())?;
+    Ok(text
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+// Core's current instruction stack reads the selected root and descendants,
+// not its ancestors. Until ancestor guidance is separately pinned/transported,
+// reject a subdirectory whose applicable instructions would otherwise vanish.
+async fn verify_no_unrepresented_ancestor_guidance(
+    root: &Path,
+    repo: &Path,
+    relative: &Path,
+    commit: &str,
+) -> Result<(), String> {
+    if relative.as_os_str().is_empty() {
+        return Ok(());
+    }
+    if relative.components().count() > 64 {
+        return Err(ancestor_guidance_error());
+    }
+    for ancestor in relative.ancestors().skip(1) {
+        let directory = repo.join(ancestor);
+        for rule in [
+            directory.join("AGENTS.md"),
+            directory.join(".evohime").join("rules"),
+        ] {
+            match tokio::fs::symlink_metadata(rule).await {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(ancestor_guidance_error()),
+            }
+        }
+        let names = tracked_tree_names(root, commit, ancestor).await?;
+        if names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("AGENTS.md"))
+        {
+            return Err(ancestor_guidance_error());
+        }
+        if let Some(directory) = names
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(".evohime"))
+        {
+            let rule_names = tracked_tree_names(root, commit, &ancestor.join(directory)).await?;
+            if rule_names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("rules"))
+            {
+                return Err(ancestor_guidance_error());
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn git_common_dir(root: &Path) -> Result<PathBuf, String> {
+    exact_git_path(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await
+}
+
+async fn current_git_head(root: &Path) -> Result<String, String> {
+    let output = run_git(root, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .map_err(unavailable_error)?;
+    let commit = std::str::from_utf8(&output.stdout)
+        .map_err(unavailable_error)?
+        .trim();
+    if !output.status.success()
+        || !matches!(commit.len(), 40 | 64)
+        || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(unavailable_error("Git HEAD is not a verified commit"));
+    }
+    Ok(commit.to_owned())
+}
+
+// Verify the actual checkout identity, not merely the existence of a directory.
+async fn verify_detached_draft(lease: &ChatWorktreeLease) -> Result<(), String> {
+    let (_, relative_scope) = selected_git_scope(&lease.base_root).await?;
+    let metadata = tokio::fs::symlink_metadata(&lease.worktree_root)
+        .await
+        .map_err(unavailable_error)?;
+    let parent = lease
+        .worktree_root
+        .parent()
+        .ok_or_else(reconciliation_error)?;
+    let name = lease
+        .worktree_root
+        .file_name()
+        .ok_or_else(reconciliation_error)?;
+    let expected = tokio::fs::canonicalize(parent)
+        .await
+        .map_err(unavailable_error)?
+        .join(name);
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || verify_git_root(&lease.worktree_root).await? != expected
+        || lease.execution_root != lease.worktree_root.join(&relative_scope)
+        || tokio::fs::canonicalize(&lease.execution_root)
+            .await
+            .map_err(unavailable_error)?
+            != expected.join(&relative_scope)
+        || !lease.execution_root.is_dir()
+    {
+        return Err(reconciliation_error());
+    }
+    if git_common_dir(&lease.base_root).await? != git_common_dir(&lease.worktree_root).await?
+        || current_git_head(&lease.worktree_root).await? != lease.base_commit
+    {
+        return Err(reconciliation_error());
+    }
+    let symbolic = run_git(&lease.worktree_root, &["symbolic-ref", "-q", "HEAD"])
+        .await
+        .map_err(unavailable_error)?;
+    if symbolic.status.code() != Some(1) {
+        return Err(reconciliation_error());
+    }
+    Ok(())
+}
+
+// The separate registered workflow feature stores only this bounded relative
+// root format. Never adopt an absolute, traversal or symlink-escaped root.
+pub(crate) async fn validate_registered_worktree_root(
+    base_root: &Path,
+    binding: &evohime_local_storage::domains::workflow::TaskWorktreeRecord,
+) -> Result<PathBuf, String> {
+    let relative = Path::new(&binding.root_ref);
+    // The existing tool accepts nested IDs; retain their normal relative
+    // spelling, while rejecting aliases, traversal and absolute destinations.
+    let safe_id = !binding.worktree_id.is_empty()
+        && binding.worktree_id.len() <= 128
+        && !binding.worktree_id.starts_with('-')
+        && binding.worktree_id.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        });
+    if binding.idempotency_key.starts_with(IDEMPOTENCY_PREFIX)
+        || binding.state != "ready"
+        || !safe_id
+        || binding.root_ref != format!(".evohime/worktrees/{}", binding.worktree_id)
+        || !relative
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(reconciliation_error());
+    }
+    let canonical_base = verify_git_root(base_root).await?;
+    let candidate = base_root.join(relative);
+    let canonical_candidate = verify_git_root(&candidate).await?;
+    if canonical_candidate == canonical_base
+        || canonical_candidate != canonical_base.join(relative)
+        || git_common_dir(base_root).await? != git_common_dir(&candidate).await?
+        || current_git_head(&candidate).await? != binding.base_commit
+    {
+        return Err(reconciliation_error());
+    }
+    Ok(candidate)
+}
+
+// Resolve the closest existing parent before creating service directories.
+// This rejects an isolation destination inside the primary checkout without
+// first creating even an empty directory there.
+async fn prospective_service_identity(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(unavailable_error(
+            "worktree service directory must be absolute and normalized",
+        ));
+    }
+    let mut existing = path;
+    loop {
+        match tokio::fs::symlink_metadata(existing).await {
+            Ok(_) => {
+                let identity = tokio::fs::canonicalize(existing)
+                    .await
+                    .map_err(unavailable_error)?;
+                if !identity.is_dir() {
+                    return Err(unavailable_error(
+                        "worktree service parent is not a directory",
+                    ));
+                }
+                let pending = path.strip_prefix(existing).map_err(unavailable_error)?;
+                return Ok(identity.join(pending));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                existing = existing
+                    .parent()
+                    .ok_or_else(|| unavailable_error("worktree service parent unavailable"))?;
+            }
+            Err(error) => return Err(unavailable_error(error)),
+        }
     }
 }
 
@@ -86,69 +393,152 @@ pub(crate) async fn prepare_for_chat_task(
     base_root: &Path,
     worktree_base_dir: Option<&Path>,
 ) -> Result<ChatWorktreeLease, String> {
-    let head_output = run_git(base_root, &["rev-parse", "--verify", "HEAD"])
-        .await
-        .map_err(unavailable_error)?;
-    if !head_output.status.success() {
-        let stderr = String::from_utf8_lossy(&head_output.stderr);
-        return Err(unavailable_error(stderr.trim()));
+    let (base_identity, relative_scope) = selected_git_scope(base_root).await?;
+    let base_commit = current_git_head(base_root).await?;
+    verify_tracked_scope_at_head(base_root, &relative_scope, &base_commit).await?;
+    verify_no_unrepresented_ancestor_guidance(
+        base_root,
+        &base_identity,
+        &relative_scope,
+        &base_commit,
+    )
+    .await?;
+    let journal =
+        journal.ok_or_else(|| unavailable_error("durable worktree registry unavailable"))?;
+    {
+        let database = journal.database().lock().await;
+        if evohime_local_storage::domains::workflow::get_worktree_by_idempotency_key(
+            database.connection(),
+            &chat_worktree_claim_key(task_id),
+        )
+        .map_err(unavailable_error)?
+        .is_some()
+        {
+            return Err(reconciliation_error());
+        }
     }
-    let base_commit = String::from_utf8_lossy(&head_output.stdout)
-        .trim()
-        .to_owned();
-    if base_commit.is_empty() {
-        return Err(unavailable_error("HEAD commit is empty"));
-    }
-
-    let worktree_id = sanitize_worktree_id(task_id);
+    let worktree_id = chat_worktree_id(task_id);
     let service_parent = worktree_base_dir
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_chat_worktree_base_dir(base_root));
+    let service_identity = prospective_service_identity(&service_parent).await?;
+    if service_identity
+        .join(&worktree_id)
+        .starts_with(&base_identity)
+    {
+        return Err(unavailable_error(
+            "chat worktree must be outside the base checkout",
+        ));
+    }
+    tokio::fs::create_dir_all(&service_parent)
+        .await
+        .map_err(unavailable_error)?;
+    if tokio::fs::canonicalize(&service_parent)
+        .await
+        .map_err(unavailable_error)?
+        != service_identity
+    {
+        return Err(reconciliation_error());
+    }
     let worktree_root = service_parent.join(&worktree_id);
-
-    if !worktree_root.exists() {
-        if let Some(parent) = worktree_root.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(unavailable_error)?;
+    let execution_root = worktree_root.join(&relative_scope);
+    let lease = ChatWorktreeLease {
+        base_root: base_root.to_path_buf(),
+        worktree_root,
+        execution_root,
+        worktree_id,
+        task_id: task_id.to_owned(),
+        base_commit,
+    };
+    // Persist the claim *before* creating the checkout. The unique task
+    // idempotency key also fences legacy differently named receipts.
+    {
+        let database = journal.database().lock().await;
+        let record = evohime_local_storage::domains::workflow::TaskWorktreeRecord {
+            worktree_id: lease.worktree_id.clone(),
+            task_id: lease.task_id.clone(),
+            repository_scope: crate::task_memory::workspace_scope_id(base_root),
+            branch: "detached".into(),
+            root_ref: lease.worktree_root.to_string_lossy().into_owned(),
+            base_commit: lease.base_commit.clone(),
+            state: "planned".into(),
+            version: 1,
+            idempotency_key: chat_worktree_claim_key(task_id),
+            updated_at_ms: crate::task_memory::now_millis() as i64,
+        };
+        if !evohime_local_storage::domains::workflow::create(database.connection(), &record)
+            .map_err(unavailable_error)?
+        {
+            return Err(reconciliation_error());
         }
-        let worktree_str = worktree_root.to_string_lossy().into_owned();
+    }
+
+    let prepared = async {
+        // Atomic directory creation refuses any existing entry, including
+        // dangling symlinks. Git may only populate this newly reserved dir.
+        tokio::fs::create_dir(&lease.worktree_root)
+            .await
+            .map_err(|_| reconciliation_error())?;
+        let worktree_str = lease.worktree_root.to_string_lossy().into_owned();
         let add_output = run_git(
             base_root,
-            &["worktree", "add", "--detach", &worktree_str, &base_commit],
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                &worktree_str,
+                &lease.base_commit,
+            ],
         )
         .await
         .map_err(unavailable_error)?;
         if !add_output.status.success() {
-            let stderr = String::from_utf8_lossy(&add_output.stderr);
-            return Err(unavailable_error(stderr.trim()));
+            return Err(reconciliation_error());
         }
-    }
-
-    if let Some(journal) = journal {
+        if tokio::fs::canonicalize(&lease.worktree_root)
+            .await
+            .map_err(unavailable_error)?
+            != service_identity.join(&lease.worktree_id)
+        {
+            return Err(reconciliation_error());
+        }
+        verify_detached_draft(&lease).await?;
+        verify_no_unrepresented_ancestor_guidance(
+            base_root,
+            &base_identity,
+            &relative_scope,
+            &lease.base_commit,
+        )
+        .await?;
         let database = journal.database().lock().await;
-        let record = evohime_local_storage::domains::workflow::TaskWorktreeRecord {
-            worktree_id: worktree_id.clone(),
-            task_id: task_id.to_owned(),
-            repository_scope: crate::task_memory::workspace_scope_id(base_root),
-            branch: "detached".into(),
-            root_ref: worktree_root.to_string_lossy().into_owned(),
-            base_commit: base_commit.clone(),
-            state: "ready".into(),
-            version: 1,
-            idempotency_key: format!("{IDEMPOTENCY_PREFIX}{task_id}"),
-            updated_at_ms: crate::task_memory::now_millis() as i64,
-        };
-        let _ = evohime_local_storage::domains::workflow::create(database.connection(), &record);
+        let transitioned = evohime_local_storage::domains::workflow::transition(
+            database.connection(),
+            &lease.worktree_id,
+            1,
+            "ready",
+            crate::task_memory::now_millis() as i64,
+        )
+        .map_err(unavailable_error)?;
+        if !transitioned {
+            return Err(reconciliation_error());
+        }
+        Ok(())
     }
-
-    Ok(ChatWorktreeLease {
-        base_root: base_root.to_path_buf(),
-        worktree_root,
-        worktree_id,
-        task_id: task_id.to_owned(),
-        base_commit,
-    })
+    .await;
+    if prepared.is_err() {
+        // No deletion or retry after unknown effects. Even a failed status
+        // update leaves the durable planned claim as a replay fence.
+        let database = journal.database().lock().await;
+        let _ = evohime_local_storage::domains::workflow::transition(
+            database.connection(),
+            &lease.worktree_id,
+            1,
+            "reconciliation_required",
+            crate::task_memory::now_millis() as i64,
+        );
+        return Err(reconciliation_error());
+    }
+    Ok(lease)
 }
 
 async fn collect_worktree_summary(
@@ -195,7 +585,7 @@ async fn collect_worktree_summary(
     }))
 }
 
-async fn remove_and_prune_worktree(
+async fn remove_chat_worktree(
     base_root: &Path,
     worktree_root: &Path,
     force: bool,
@@ -214,7 +604,8 @@ async fn remove_and_prune_worktree(
                 .to_owned());
         }
     }
-    let _ = run_git(base_root, &["worktree", "prune"]).await;
+    // An exact removal is sufficient. A repository-wide prune can erase
+    // Git metadata belonging to another unresolved draft.
     Ok(())
 }
 
@@ -246,12 +637,18 @@ pub(crate) async fn finalize_chat_worktree(
     journal: Option<&EventJournal>,
     lease: &ChatWorktreeLease,
 ) -> Result<Option<ChatWorktreeSummary>, String> {
+    // A detached commit is a draft too, even if Git status is clean. An
+    // unknown/changed checkout must not be pruned as an empty worktree.
+    if verify_detached_draft(lease).await.is_err() {
+        transition_worktree_state(journal, &lease.worktree_id, "reconciliation_required").await;
+        return Err(reconciliation_error());
+    }
     if let Some(summary) =
         collect_worktree_summary(&lease.worktree_root, &lease.worktree_id, &lease.task_id).await?
     {
         return Ok(Some(summary));
     }
-    remove_and_prune_worktree(&lease.base_root, &lease.worktree_root, false).await?;
+    remove_chat_worktree(&lease.base_root, &lease.worktree_root, false).await?;
     transition_worktree_state(journal, &lease.worktree_id, "cleaned").await;
     Ok(None)
 }
@@ -262,6 +659,11 @@ pub(crate) async fn apply_chat_worktree(
     journal: Option<&EventJournal>,
     lease: &ChatWorktreeLease,
 ) -> Result<(), String> {
+    // The existing full-tree apply has no scoped transactional importer.
+    // Do not silently integrate outside the selected subdirectory.
+    if lease.execution_root != lease.worktree_root {
+        return Err("isolated_worktree_scoped_integration_required: нужен проверенный импорт изменений выбранной папки; черновик сохранён".into());
+    }
     let diff_output = run_git(&lease.worktree_root, &["diff", "--binary", "HEAD"]).await?;
     if !diff_output.status.success() {
         return Err(String::from_utf8_lossy(&diff_output.stderr)
@@ -325,7 +727,7 @@ pub(crate) async fn apply_chat_worktree(
         }
     }
 
-    remove_and_prune_worktree(&lease.base_root, &lease.worktree_root, true).await?;
+    remove_chat_worktree(&lease.base_root, &lease.worktree_root, true).await?;
     transition_worktree_state(journal, &lease.worktree_id, "applied").await;
     Ok(())
 }
@@ -335,13 +737,13 @@ pub(crate) async fn discard_chat_worktree(
     journal: Option<&EventJournal>,
     lease: &ChatWorktreeLease,
 ) -> Result<(), String> {
-    remove_and_prune_worktree(&lease.base_root, &lease.worktree_root, true).await?;
+    remove_chat_worktree(&lease.base_root, &lease.worktree_root, true).await?;
     transition_worktree_state(journal, &lease.worktree_id, "discarded").await;
     Ok(())
 }
 
 /// Inspects persisted `chat_session:` worktree records after restart/recovery:
-/// cleans up missing or clean worktrees and marks dirty ones `recovery_pending`.
+/// cleans only verified clean worktrees and preserves dirty or unknown effects.
 pub(crate) async fn recover_orphaned_chat_worktrees(
     journal: &EventJournal,
     active_task_ids: &HashSet<String>,
@@ -361,8 +763,58 @@ pub(crate) async fn recover_orphaned_chat_worktrees(
             continue;
         }
         let worktree_root = PathBuf::from(&record.root_ref);
-        if !worktree_root.exists() {
-            transition_worktree_state(Some(journal), &record.worktree_id, "cleaned").await;
+        // Planned/unknown effects are not proven safe by the presence or
+        // absence of a directory; never inspect, adopt, prune or mark clean.
+        if matches!(record.state.as_str(), "planned" | "reconciliation_required") {
+            if record.state == "planned" {
+                transition_worktree_state(
+                    Some(journal),
+                    &record.worktree_id,
+                    "reconciliation_required",
+                )
+                .await;
+            }
+            continue;
+        }
+        let Some(base_root) = base_root_hint
+            .filter(|root| crate::task_memory::workspace_scope_id(root) == record.repository_scope)
+        else {
+            // No verified repository binding available for automatic cleanup.
+            transition_worktree_state(
+                Some(journal),
+                &record.worktree_id,
+                "reconciliation_required",
+            )
+            .await;
+            continue;
+        };
+        let relative_scope = match selected_git_scope(base_root).await {
+            Ok((_, relative)) => relative,
+            Err(_) => {
+                transition_worktree_state(
+                    Some(journal),
+                    &record.worktree_id,
+                    "reconciliation_required",
+                )
+                .await;
+                continue;
+            }
+        };
+        let lease = ChatWorktreeLease {
+            base_root: base_root.to_path_buf(),
+            worktree_root: worktree_root.clone(),
+            execution_root: worktree_root.join(relative_scope),
+            worktree_id: record.worktree_id.clone(),
+            task_id: record.task_id.clone(),
+            base_commit: record.base_commit.clone(),
+        };
+        if !worktree_root.is_absolute() || verify_detached_draft(&lease).await.is_err() {
+            transition_worktree_state(
+                Some(journal),
+                &record.worktree_id,
+                "reconciliation_required",
+            )
+            .await;
             continue;
         }
         match collect_worktree_summary(&worktree_root, &record.worktree_id, &record.task_id).await {
@@ -378,10 +830,15 @@ pub(crate) async fn recover_orphaned_chat_worktrees(
                 pending.push(summary);
             }
             Ok(None) => {
-                if let Some(base_root) = base_root_hint {
-                    let _ = remove_and_prune_worktree(base_root, &worktree_root, false).await;
-                }
-                transition_worktree_state(Some(journal), &record.worktree_id, "cleaned").await;
+                let next_state = if remove_chat_worktree(base_root, &worktree_root, false)
+                    .await
+                    .is_ok()
+                {
+                    "cleaned"
+                } else {
+                    "reconciliation_required"
+                };
+                transition_worktree_state(Some(journal), &record.worktree_id, next_state).await;
             }
             Err(_) => {
                 if record.state != "recovery_pending" {
@@ -474,6 +931,442 @@ mod tests {
             .expect("discard B");
         assert!(!lease_b.worktree_root.exists());
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn chat_worktree_ids_keep_the_full_case_sensitive_task_identity() {
+        for (left, right) in [
+            ("ab", "a:b"),
+            ("Task", "task"),
+            ("任务", "任务二"),
+            (
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-a",
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-b",
+            ),
+        ] {
+            assert_ne!(chat_worktree_id(left), chat_worktree_id(right));
+        }
+        let id = chat_worktree_id("task:α");
+        assert_eq!(id.len(), 69);
+        assert!(id.starts_with("chat-"));
+        assert_eq!(id, chat_worktree_id("task:α"));
+    }
+
+    #[tokio::test]
+    async fn preexisting_path_is_not_adopted_and_unknown_claim_is_durable() {
+        let root = std::env::temp_dir().join(format!(
+            "evohime-chat-wt-collision-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repo = root.join("repo");
+        let service = root.join("worktrees");
+        let journal = EventJournal::open(root.join("journal.db")).expect("journal");
+        init_git_repo(&repo).await;
+        let existing = service.join(chat_worktree_id("collision"));
+        std::fs::create_dir_all(&existing).expect("existing path");
+        std::fs::write(existing.join("owner.txt"), "preserve this").expect("existing contents");
+
+        let error = prepare_for_chat_task(Some(&journal), "collision", &repo, Some(&service))
+            .await
+            .expect_err("cannot adopt arbitrary directory");
+        assert!(error.contains("isolated_worktree_reconciliation_required"));
+        assert_eq!(
+            std::fs::read_to_string(existing.join("owner.txt")).unwrap(),
+            "preserve this"
+        );
+        {
+            let database = journal.database().lock().await;
+            let claim = evohime_local_storage::domains::workflow::get_worktree_by_idempotency_key(
+                database.connection(),
+                &chat_worktree_claim_key("collision"),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(claim.state, "reconciliation_required");
+        }
+        let pending = recover_orphaned_chat_worktrees(&journal, &HashSet::new(), Some(&repo)).await;
+        assert!(pending.is_empty());
+        assert!(existing.join("owner.txt").is_file());
+        assert!(
+            prepare_for_chat_task(Some(&journal), "collision", &repo, Some(&service))
+                .await
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn service_path_failure_does_not_create_git_checkout_or_fake_ready_receipt() {
+        let root =
+            std::env::temp_dir().join(format!("evohime-chat-wt-service-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let journal = EventJournal::open(root.join("journal.db")).expect("journal");
+        init_git_repo(&repo).await;
+        let inside = repo.join("forbidden-service");
+        assert!(
+            prepare_for_chat_task(Some(&journal), "inside", &repo, Some(&inside))
+                .await
+                .is_err()
+        );
+        assert!(!inside.exists());
+        let file = root.join("not-a-directory");
+        std::fs::write(&file, "preserve").unwrap();
+        assert!(
+            prepare_for_chat_task(Some(&journal), "file-parent", &repo, Some(&file))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "preserve");
+        let database = journal.database().lock().await;
+        for task in ["inside", "file-parent"] {
+            assert!(
+                evohime_local_storage::domains::workflow::get_worktree_by_idempotency_key(
+                    database.connection(),
+                    &chat_worktree_claim_key(task)
+                )
+                .unwrap()
+                .is_none()
+            );
+        }
+        drop(database);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn unfinished_planned_receipt_remains_reconciliation_fence_after_recovery() {
+        let root =
+            std::env::temp_dir().join(format!("evohime-chat-wt-planned-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let service = root.join("worktrees");
+        let journal = EventJournal::open(root.join("journal.db")).expect("journal");
+        init_git_repo(&repo).await;
+        let task = "planned-task";
+        let record = evohime_local_storage::domains::workflow::TaskWorktreeRecord {
+            // Legacy naming is intentionally different: the durable task
+            // key still blocks a new checkout under the hashed name.
+            worktree_id: "chat-legacy".into(),
+            task_id: task.into(),
+            repository_scope: crate::task_memory::workspace_scope_id(&repo),
+            branch: "detached".into(),
+            root_ref: service.join("chat-legacy").to_string_lossy().into_owned(),
+            base_commit: current_git_head(&repo).await.unwrap(),
+            state: "planned".into(),
+            version: 1,
+            idempotency_key: chat_worktree_claim_key(task),
+            updated_at_ms: 0,
+        };
+        {
+            let database = journal.database().lock().await;
+            assert!(evohime_local_storage::domains::workflow::create(
+                database.connection(),
+                &record
+            )
+            .unwrap());
+        }
+        assert!(
+            recover_orphaned_chat_worktrees(&journal, &HashSet::new(), Some(&repo))
+                .await
+                .is_empty()
+        );
+        assert!(
+            prepare_for_chat_task(Some(&journal), task, &repo, Some(&service))
+                .await
+                .is_err()
+        );
+        assert!(!service.join(chat_worktree_id(task)).exists());
+        let database = journal.database().lock().await;
+        let claim = evohime_local_storage::domains::workflow::get_worktree_by_idempotency_key(
+            database.connection(),
+            &chat_worktree_claim_key(task),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(claim.state, "reconciliation_required");
+        drop(database);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn duplicate_task_receipt_preserves_valid_dirty_draft_without_reopening() {
+        let root =
+            std::env::temp_dir().join(format!("evohime-chat-wt-replay-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let service = root.join("worktrees");
+        let journal = EventJournal::open(root.join("journal.db")).expect("journal");
+        init_git_repo(&repo).await;
+        let lease = prepare_for_chat_task(Some(&journal), "same-task", &repo, Some(&service))
+            .await
+            .unwrap();
+        std::fs::write(lease.worktree_root.join("shared.txt"), "previous draft").unwrap();
+        assert!(
+            prepare_for_chat_task(Some(&journal), "same-task", &repo, Some(&service))
+                .await
+                .is_err()
+        );
+        let pending = recover_orphaned_chat_worktrees(&journal, &HashSet::new(), Some(&repo)).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(lease.worktree_root.join("shared.txt")).unwrap(),
+            "previous draft"
+        );
+        assert!(
+            prepare_for_chat_task(Some(&journal), "same-task", &repo, Some(&service))
+                .await
+                .is_err()
+        );
+        // A new task in the same project still has a distinct durable receipt.
+        let another =
+            prepare_for_chat_task(Some(&journal), "same-chat-new-task", &repo, Some(&service))
+                .await
+                .unwrap();
+        assert_ne!(lease.worktree_root, another.worktree_root);
+        discard_chat_worktree(Some(&journal), &lease).await.unwrap();
+        discard_chat_worktree(Some(&journal), &another)
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn selected_tracked_subdirectory_keeps_exact_execution_scope() {
+        let root =
+            std::env::temp_dir().join(format!("evohime-chat-wt-subdir-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let service = root.join("worktrees");
+        let journal = EventJournal::open(root.join("journal.db")).expect("journal");
+        init_git_repo(&repo).await;
+        let selected = repo.join("nested").join("scope");
+        std::fs::create_dir_all(&selected).unwrap();
+        std::fs::write(selected.join("task.txt"), "base\n").unwrap();
+        for args in [
+            vec!["add", "nested/scope/task.txt"],
+            vec!["commit", "-m", "nested scope"],
+        ] {
+            assert!(run_git(&repo, &args).await.unwrap().status.success());
+        }
+        let lease = prepare_for_chat_task(Some(&journal), "nested-task", &selected, Some(&service))
+            .await
+            .unwrap();
+        assert_eq!(
+            lease.execution_root,
+            lease.worktree_root.join("nested").join("scope")
+        );
+        assert_ne!(lease.execution_root, lease.worktree_root);
+        std::fs::write(lease.execution_root.join("task.txt"), "draft\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(selected.join("task.txt")).unwrap(),
+            "base\n"
+        );
+        assert!(finalize_chat_worktree(Some(&journal), &lease)
+            .await
+            .unwrap()
+            .is_some());
+        // The existing full-tree apply cannot be used to circumvent scope.
+        assert!(apply_chat_worktree(Some(&journal), &lease).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(selected.join("task.txt")).unwrap(),
+            "base\n"
+        );
+        assert!(lease.execution_root.is_dir());
+        discard_chat_worktree(Some(&journal), &lease).await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn untracked_selected_subdirectory_is_rejected_before_claim() {
+        let root = std::env::temp_dir().join(format!(
+            "evohime-chat-wt-untracked-scope-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repo = root.join("repo");
+        let service = root.join("worktrees");
+        let journal = EventJournal::open(root.join("journal.db")).expect("journal");
+        init_git_repo(&repo).await;
+        let selected = repo.join("untracked");
+        std::fs::create_dir_all(&selected).unwrap();
+        std::fs::write(selected.join("private.txt"), "preserve").unwrap();
+        let error =
+            prepare_for_chat_task(Some(&journal), "untracked-scope", &selected, Some(&service))
+                .await
+                .expect_err("not in HEAD");
+        assert!(error.contains("isolated_worktree_unavailable"));
+        assert!(!service.exists());
+        assert_eq!(
+            std::fs::read_to_string(selected.join("private.txt")).unwrap(),
+            "preserve"
+        );
+        let database = journal.database().lock().await;
+        assert!(
+            evohime_local_storage::domains::workflow::get_worktree_by_idempotency_key(
+                database.connection(),
+                &chat_worktree_claim_key("untracked-scope")
+            )
+            .unwrap()
+            .is_none()
+        );
+        drop(database);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn subdirectory_does_not_skip_ancestor_guidance_even_when_deleted_locally() {
+        let root = std::env::temp_dir().join(format!(
+            "evohime-chat-wt-parent-rules-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repo = root.join("repo");
+        let service = root.join("worktrees");
+        let journal = EventJournal::open(root.join("journal.db")).expect("journal");
+        init_git_repo(&repo).await;
+        let selected = repo.join("nested");
+        std::fs::create_dir_all(&selected).unwrap();
+        std::fs::write(selected.join("task.txt"), "base\n").unwrap();
+        std::fs::write(
+            repo.join("AGENTS.md"),
+            "Parent instructions must not be skipped.",
+        )
+        .unwrap();
+        for args in [
+            vec!["add", "nested/task.txt", "AGENTS.md"],
+            vec!["commit", "-m", "root rules"],
+        ] {
+            assert!(run_git(&repo, &args).await.unwrap().status.success());
+        }
+        // Dirty deletion does not remove the instructions from the pinned HEAD.
+        std::fs::remove_file(repo.join("AGENTS.md")).unwrap();
+        let error =
+            prepare_for_chat_task(Some(&journal), "ancestor-rules", &selected, Some(&service))
+                .await
+                .expect_err("cannot skip ancestor rules");
+        assert!(error.contains("isolated_worktree_unavailable"));
+        assert!(!service.exists());
+        let database = journal.database().lock().await;
+        assert!(
+            evohime_local_storage::domains::workflow::get_worktree_by_idempotency_key(
+                database.connection(),
+                &chat_worktree_claim_key("ancestor-rules")
+            )
+            .unwrap()
+            .is_none()
+        );
+        drop(database);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn clean_detached_commit_is_preserved_instead_of_pruned() {
+        let root =
+            std::env::temp_dir().join(format!("evohime-chat-wt-commit-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let service = root.join("worktrees");
+        let journal = EventJournal::open(root.join("journal.db")).expect("journal");
+        init_git_repo(&repo).await;
+        let lease = prepare_for_chat_task(Some(&journal), "committed", &repo, Some(&service))
+            .await
+            .unwrap();
+        std::fs::write(lease.worktree_root.join("shared.txt"), "committed draft\n").unwrap();
+        for args in [vec!["add", "shared.txt"], vec!["commit", "-m", "draft"]] {
+            assert!(run_git(&lease.worktree_root, &args)
+                .await
+                .unwrap()
+                .status
+                .success());
+        }
+        assert!(finalize_chat_worktree(Some(&journal), &lease)
+            .await
+            .is_err());
+        assert!(lease.worktree_root.is_dir());
+        let pending = recover_orphaned_chat_worktrees(&journal, &HashSet::new(), Some(&repo)).await;
+        assert!(pending.is_empty());
+        assert!(lease.worktree_root.is_dir());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn registered_worktree_path_is_bounded_and_matches_git_identity() {
+        let root =
+            std::env::temp_dir().join(format!("evohime-registered-wt-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        init_git_repo(&repo).await;
+        let commit = current_git_head(&repo).await.unwrap();
+        let relative = ".evohime/worktrees/team/registered";
+        let target = repo.join(relative);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        assert!(run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                &target.to_string_lossy(),
+                &commit
+            ]
+        )
+        .await
+        .unwrap()
+        .status
+        .success());
+        let mut record = evohime_local_storage::domains::workflow::TaskWorktreeRecord {
+            worktree_id: "team/registered".into(),
+            task_id: "task".into(),
+            repository_scope: "project".into(),
+            branch: "detached".into(),
+            root_ref: relative.into(),
+            base_commit: commit,
+            state: "ready".into(),
+            version: 1,
+            idempotency_key: "registered-task".into(),
+            updated_at_ms: 0,
+        };
+        assert_eq!(
+            validate_registered_worktree_root(&repo, &record)
+                .await
+                .unwrap(),
+            target
+        );
+        for invalid in [
+            target.to_string_lossy().into_owned(),
+            "../outside".into(),
+            ".evohime/worktrees/other".into(),
+        ] {
+            record.root_ref = invalid;
+            assert!(validate_registered_worktree_root(&repo, &record)
+                .await
+                .is_err());
+        }
+        for invalid in [
+            "team//registered",
+            "team/../registered",
+            "/team/registered",
+            "team/./registered",
+            "team\\registered",
+        ] {
+            record.worktree_id = invalid.into();
+            record.root_ref = format!(".evohime/worktrees/{invalid}");
+            assert!(validate_registered_worktree_root(&repo, &record)
+                .await
+                .is_err());
+        }
+        record.worktree_id = "team/registered".into();
+        record.root_ref = relative.into();
+        let base_commit = record.base_commit.clone();
+        record.base_commit = "HEAD".into();
+        assert!(validate_registered_worktree_root(&repo, &record)
+            .await
+            .is_err());
+        record.base_commit = base_commit;
+        std::fs::write(target.join("shared.txt"), "new detached commit\n").unwrap();
+        for args in [vec!["add", "shared.txt"], vec!["commit", "-m", "draft"]] {
+            assert!(run_git(&target, &args).await.unwrap().status.success());
+        }
+        assert!(validate_registered_worktree_root(&repo, &record)
+            .await
+            .is_err());
+        assert_eq!(
+            std::fs::read_to_string(target.join("shared.txt")).unwrap(),
+            "new detached commit\n"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
