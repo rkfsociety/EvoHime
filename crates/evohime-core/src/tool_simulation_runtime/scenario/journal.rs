@@ -74,6 +74,7 @@ pub struct ClaimedScenarioTurn<'a> {
     snapshot_hash: String,
     input_hash: String,
     trace_scope: String,
+    deadline: std::time::Instant,
     fixture_attempts: u32,
     approval_gate: Option<SyntheticApprovalGate>,
     approved_proof: Option<SyntheticApprovalProof>,
@@ -753,6 +754,11 @@ impl FrozenScenario {
             input_hash: &input_hash,
         };
         let trace_scope = turn_scope(key)?;
+        let deadline = std::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(
+                self.bounds().timeout_ms_per_turn,
+            ))
+            .ok_or(SimulationError::Limit("scenario_turn_timeout"))?;
         if !begin_scenario_turn(database.connection(), key)? {
             return Err(ScenarioJournalError::NotReserved);
         }
@@ -766,6 +772,7 @@ impl FrozenScenario {
             snapshot_hash,
             input_hash,
             trace_scope,
+            deadline,
             fixture_attempts: 0,
             approval_gate,
             approved_proof: None,
@@ -775,6 +782,11 @@ impl FrozenScenario {
 }
 
 impl ClaimedScenarioTurn<'_> {
+    #[cfg(test)]
+    pub(super) fn expire_for_test(&mut self) {
+        self.deadline = std::time::Instant::now();
+    }
+
     /// Exact graph node reserved for this turn.
     pub fn turn_id(&self) -> &str {
         &self.turn_id
@@ -870,6 +882,7 @@ impl ClaimedScenarioTurn<'_> {
     }
 
     fn begin_fixture_attempt(&mut self) -> Result<(), ScenarioJournalError> {
+        check_deadline(self.deadline, std::time::Instant::now())?;
         // Recheck the existing run and durable claim before each synthetic
         // invocation. The eventual turn owner still handles cancellation races.
         let running = get_run(self.database.connection(), &self.scenario.snapshot.run_id)?
@@ -909,7 +922,10 @@ impl ClaimedScenarioTurn<'_> {
             &self.trace_scope,
             &request.idempotency_key,
         ))?;
-        Ok(self.scenario.simulate_fixture(runtime, request, contract)?)
+        check_deadline(self.deadline, std::time::Instant::now())?;
+        let result = self.scenario.simulate_fixture(runtime, request, contract)?;
+        check_deadline(self.deadline, std::time::Instant::now())?;
+        Ok(result)
     }
 
     /// Commits the trusted observation and validated scoped trace once.
@@ -946,6 +962,10 @@ impl ClaimedScenarioTurn<'_> {
             trace,
             self.approved_proof.as_ref(),
         )?;
+        // Keep expired claims pending. Only explicit cancellation may close one.
+        if observation != TurnObservation::Cancelled {
+            check_deadline(self.deadline, std::time::Instant::now())?;
+        }
         let result = commit_scenario_turn_with_evidence(
             self.database.connection(),
             key,
@@ -961,4 +981,23 @@ impl ClaimedScenarioTurn<'_> {
         }
         Ok(evidence.target)
     }
+}
+
+fn check_deadline(
+    deadline: std::time::Instant,
+    now: std::time::Instant,
+) -> Result<(), ScenarioJournalError> {
+    if now >= deadline {
+        return Err(SimulationError::Limit("scenario_turn_timeout").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn scenario_deadline_excludes_the_boundary_without_sleeping() {
+    let start = std::time::Instant::now();
+    let deadline = start + std::time::Duration::from_millis(1);
+    assert!(check_deadline(deadline, start).is_ok());
+    assert!(check_deadline(deadline, deadline).is_err());
+    assert!(check_deadline(deadline, deadline + std::time::Duration::from_nanos(1)).is_err());
 }

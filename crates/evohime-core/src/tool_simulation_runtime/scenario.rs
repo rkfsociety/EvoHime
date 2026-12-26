@@ -859,6 +859,29 @@ mod tests {
     }
 
     #[test]
+    fn expired_turn_cannot_commit_or_be_replayed_after_reopen() {
+        use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
+        use journal::ScenarioJournalError;
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("scenario.db");
+        let frozen = TestScenario::new().freeze(1).unwrap();
+        let db = journal_db(&db_path);
+        let mut claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let trace = trace_for_claim(&claim, TraceTerminalState::Partial);
+        claim.expire_for_test();
+        assert!(claim
+            .commit(TurnObservation::ClarificationRequested, &trace)
+            .is_err());
+        drop(db);
+        let reopened = evohime_local_storage::LocalDatabase::open(&db_path).unwrap();
+        assert!(matches!(
+            frozen.claim_next_turn(&reopened, "a", MODEL, None),
+            Err(ScenarioJournalError::Pending)
+        ));
+    }
+
+    #[test]
     fn journal_claim_resume_and_terminal_require_scoped_trace() {
         use evohime_service_contract::execution_trace_evaluation::TraceTerminalState;
         use journal::{PriorScenarioEvidence, ScenarioJournalError};
