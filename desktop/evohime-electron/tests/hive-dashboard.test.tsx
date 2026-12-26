@@ -362,7 +362,7 @@ describe('hive dashboard', () => {
               permissions: projectPermissions,
               queen: { status: 'active' },
               active_agents_count: 0,
-              attention_count: 0,
+              attention_count: 5,
               daily_cost_nano_usd: null,
               requests_today: 0,
               survey_stale: false
@@ -391,6 +391,8 @@ describe('hive dashboard', () => {
       expect(onProjectSelected).toHaveBeenLastCalledWith({ name: 'EvoHime', path: 'C:/Repos/EvoHime' })
     })
 
+    expect(screen.getByRole('option', { name: 'EvoHime' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'EvoHime (!5)' })).toBeNull()
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-codexgui')
     await waitFor(() => {
       const scene = screen.getByTestId('hive-city-scene')

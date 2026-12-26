@@ -146,6 +146,40 @@ pub(crate) fn routing_failure_trace(
             ROUTING_REASON_REROUTE_APPROVAL_DECLINED,
             Some(evohime_model_gateway::SafeNextAction::ManualReview),
         ),
+        AgentRunError::Internal(code)
+            if matches!(
+                code.as_str(),
+                "hive_codex_included_limit_reached" | "hive_codex_limits_unavailable"
+            ) =>
+        {
+            (
+                evohime_model_gateway::TerminalStatus::BothRoutesUnavailable,
+                code.as_str(),
+                Some(evohime_model_gateway::SafeNextAction::RetryLater),
+            )
+        }
+        AgentRunError::Internal(code)
+            if matches!(
+                code.as_str(),
+                "hive_codex_recovery_required"
+                    | "hive_codex_transport_closed"
+                    | "hive_codex_isolation_unavailable"
+                    | "hive_codex_protocol_timeout"
+                    | "hive_codex_project_required"
+                    | "hive_codex_fallback_forbidden"
+                    | "hive_codex_invalid_tool_catalog"
+                    | "hive_codex_storage_error"
+                    | "hive_codex_turn_failed"
+                    | "hive_codex_input_limit"
+                    | "hive_codex_rpc_rejected"
+            ) =>
+        {
+            (
+                evohime_model_gateway::TerminalStatus::InternalError,
+                code.as_str(),
+                Some(evohime_model_gateway::SafeNextAction::ManualReview),
+            )
+        }
         AgentRunError::Internal(_) => (
             evohime_model_gateway::TerminalStatus::InternalError,
             ROUTING_REASON_INTERNAL_ERROR,

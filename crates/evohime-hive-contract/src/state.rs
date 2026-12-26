@@ -144,6 +144,20 @@ pub struct HiveAgentSessionProjection {
     pub updated_at_ms: i64,
 }
 
+/// Подтверждённое состояние допуска Codex по штатному account API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveCodexAdmission {
+    /// Штатный аккаунт и известный разрешённый включённый лимит.
+    pub available: bool,
+    /// Доступное состояние исчерпания лимита.
+    pub limited: bool,
+    /// Короткий безопасный код причины, без данных аккаунта.
+    pub reason: String,
+    /// Подтверждённое время следующей проверки, не гарантия восстановления.
+    pub retry_at_ms: Option<i64>,
+}
+
 /// One active agent rendered in the inspector list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -472,6 +486,13 @@ pub struct HiveStateSnapshot {
     /// Выбранная Codex-модель независимо от API-профиля.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_codex_model: Option<String>,
+    /// Уровень рассуждений независимой Codex-модели.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hive_codex_reasoning_effort: Option<String>,
+    /// Допуск Codex отсутствует у обычного API режима.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hive_codex_status: Option<HiveCodexAdmission>,
+
     /// Isolated provider profile configured for the hive, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -579,6 +600,8 @@ impl Default for HiveStateSnapshot {
             projects: Vec::new(),
             hive_execution_backend: HiveExecutionBackend::ModelGateway,
             hive_codex_model: None,
+            hive_codex_reasoning_effort: None,
+            hive_codex_status: None,
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,

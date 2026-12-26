@@ -345,6 +345,41 @@ pub fn finish_turn(
     )
 }
 
+/// Подготовка следующего явно порученного turn в той же ЖИВОЙ ephemeral
+/// сессии. Вызывать только из живого Core owner после точного completed;
+/// загрузка записи после restart не является разрешением на продолжение.
+pub fn prepare_live_followup(
+    connection: &Connection,
+    record: &CodexSessionRecord,
+    now_ms: i64,
+) -> Result<CodexSessionRecord, CodexSessionStoreError> {
+    if record.phase != CodexSessionPhase::Completed
+        || record.thread_id.is_none()
+        || record.turn_id.is_none()
+        || now_ms < record.updated_at_ms
+    {
+        return Err(CodexSessionStoreError::TransitionConflict);
+    }
+    let count = connection.execute(
+        "UPDATE hive_codex_sessions SET phase='ready',turn_id=NULL,
+            revision=revision+1,updated_at_ms=?1
+         WHERE assignment_id=?2 AND revision=?3 AND phase='completed'
+             AND thread_id=?4 AND turn_id=?5 AND role=?6 AND model=?7
+             AND scope_hash=?8 AND updated_at_ms<=?1",
+        params![
+            now_ms,
+            record.assignment.assignment_id,
+            record.revision,
+            record.thread_id,
+            record.turn_id,
+            record.assignment.role,
+            record.assignment.model,
+            record.assignment.scope_hash
+        ],
+    )?;
+    updated(connection, record, count)
+}
+
 /// Отмечает неподтверждённый исход, не освобождая identity для повтора.
 pub fn require_recovery(
     connection: &Connection,
@@ -353,7 +388,7 @@ pub fn require_recovery(
 ) -> Result<CodexSessionRecord, CodexSessionStoreError> {
     if !matches!(
         record.phase,
-        CodexSessionPhase::Dispatching | CodexSessionPhase::Running
+        CodexSessionPhase::Ready | CodexSessionPhase::Dispatching | CodexSessionPhase::Running
     ) {
         return Err(CodexSessionStoreError::TransitionConflict);
     }
@@ -508,6 +543,32 @@ mod tests {
         )
         .is_err());
         assert!(begin_turn(&c, &terminal, 6).is_err());
+    }
+
+    #[test]
+    fn known_completed_turn_allows_only_explicit_same_live_thread_followup() {
+        let c = Connection::open_in_memory().unwrap();
+        install_schema(&c).unwrap();
+        let a = reserve(&c, &assignment("a"), 1).unwrap();
+        let a = bind_thread(&c, &a, "thread-a", 2).unwrap();
+        let a = begin_turn(&c, &a, 3).unwrap();
+        let a = acknowledge_turn(&c, &a, "thread-a", "turn-a", 4).unwrap();
+        let done = finish_turn(
+            &c,
+            &a,
+            "thread-a",
+            "turn-a",
+            CodexSessionPhase::Completed,
+            5,
+        )
+        .unwrap();
+        assert!(begin_turn(&c, &done, 6).is_err());
+        let next = prepare_live_followup(&c, &done, 6).unwrap();
+        assert_eq!(next.thread_id.as_deref(), Some("thread-a"));
+        assert!(next.turn_id.is_none());
+        assert!(prepare_live_followup(&c, &done, 7).is_err());
+        let dispatch = begin_turn(&c, &next, 7).unwrap();
+        assert!(prepare_live_followup(&c, &dispatch, 8).is_err());
     }
 
     #[test]

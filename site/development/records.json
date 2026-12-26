@@ -1704,8 +1704,8 @@
         "en": "Codex CLI sessions for Hive"
       },
       "summary": {
-        "ru": "Кандидат этапа 1: отдельный backend и модель Codex, уникальная долговечная привязка назначения и защита от повторной отправки при неизвестном исходе. Реальный runtime и выбор в UI не включены до проверки разрешений; CI ожидается. Проверено: установленный протокол 0.179.0 поддерживает изолированные ephemeral-сессии, но не resume; при потере процесса нужен безопасный статус восстановления.",
-        "en": "Stage 1 candidate: separate backend and Codex model, unique durable assignment binding, and protection against replay after an unknown outcome. Runtime and UI selection remain disabled pending permission checks; CI pending. Installed 0.179.0 protocol supports isolated ephemeral threads but not resume; process loss requires an explicit recovery state."
+        "ru": "Этап 1 опубликован; установленный CLI 0.179.0 подтвердил ChatGPT, отдельный допуск и изолированную временную сессию без запроса модели. Кандидат Core/Hive/UI содержит мост разрешённых инструментов и выбор исполнителя. CI и живое выполнение заданий ещё не подтверждены; после потери процесса безопасное восстановление требует сверки.",
+        "en": "Stage 1 shipped; installed CLI 0.179.0 confirmed ChatGPT account, separate admission and an isolated ephemeral session without a model turn. Core/Hive/UI candidate adds the authorized tool bridge and backend selection. CI and live task execution remain unverified; process loss requires manual reconciliation."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/209-0-core-codex-cli-hive-agent-sessions.md"
     },

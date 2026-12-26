@@ -2,6 +2,66 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-project-stroke-ci-repair-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-android-project-ci-repair-2026-12-26.md",
+      "note": {
+        "ru": "Независимый коммит Евы исправил ошибку Kotlin-импорта после её изменения игры. CI 51928958845 зелёный, релиз тестового проекта 0.1.5 опубликован; живой запуск APK и метрики Евы не проверены.",
+        "en": "Eva co-authored an independent repair of a Kotlin import after a generated game change. CI 51928958845 green; test-project release 0.1.5 published. Live APK launch and Eva metrics unverified."
+      }
+    },
+    {
+      "id": "windows-codex-isolation-probe-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "modelRequests": 0,
+        "toolCalls": 0
+      },
+      "source": "docs/plans/209-2-core-codex-cli-hive-agent-sessions.md",
+      "note": {
+        "ru": "CLI 0.179.0: подтверждены штатная авторизация ChatGPT, доступность включённого лимита, точная модель и изолированный ephemeral thread, затем unsubscribe. Ни одного turn/start, инструментального вызова или передачи данных проекта. Интеграция Core ещё не протестирована живой задачей.",
+        "en": "CLI 0.179.0 confirmed ChatGPT authentication, included usage admission, exact model and isolated ephemeral thread, then unsubscribe. No turn/start, dynamic tool calls or project data. Core integration has not yet been verified by live task."
+      }
+    },
+    {
+      "id": "windows-support-report-945-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000945",
+      "model": "deepseek-flash-cheap:free",
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "errors": 1,
+        "toolCalls": 13
+      },
+      "source": "docs/diagnostic-telemetry.md",
+      "note": {
+        "ru": "Ограниченный пользовательский отчёт: 200 событий, 91 строка журнала, 7/7 хешей ZIP. 8/8 завершённых маршрутизаций успешны, 12/13 наблюдаемых результатов инструментов успешны, один InvalidInput. Числовые токены скрыты старой редакцией, полная задача и итог неизвестны. Исправление экспорта не является повторным тестом.",
+        "en": "Bounded user report: 200 events, 91 log lines, 7/7 ZIP hashes. 8/8 observed terminal routes succeeded; 12/13 tool results succeeded, one InvalidInput. Numeric token values unavailable in legacy export, full task and outcome unknown. Export fix is not a replay."
+      }
+    },
+    {
       "date": "2026-12-26",
       "platform": "Windows",
       "version": null,

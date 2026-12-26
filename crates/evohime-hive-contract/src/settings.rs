@@ -328,6 +328,10 @@ pub struct HiveSettings {
     /// Отдельный выбор Codex-модели (не профиль Model Gateway).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_codex_model: Option<String>,
+    /// Отдельный уровень рассуждений Codex. None означает каталог по умолчанию.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hive_codex_reasoning_effort: Option<String>,
+
     /// Optional isolated provider profile for Hive (e.g. `"literouter"`, `"rout"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -438,6 +442,7 @@ impl Default for HiveSettings {
             paused_project_ids: std::collections::BTreeSet::new(),
             hive_execution_backend: HiveExecutionBackend::ModelGateway,
             hive_codex_model: None,
+            hive_codex_reasoning_effort: None,
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,
@@ -994,6 +999,19 @@ impl HiveSettings {
                 })
         }) || (self.hive_execution_backend == HiveExecutionBackend::CodexCli
             && self.hive_codex_model.is_none())
+        {
+            return Err(HiveSettingsError::InvalidCodexModel);
+        }
+        if self
+            .hive_codex_reasoning_effort
+            .as_deref()
+            .is_some_and(|effort| {
+                effort.is_empty()
+                    || effort.len() > 32
+                    || !effort
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
         {
             return Err(HiveSettingsError::InvalidCodexModel);
         }
@@ -1712,6 +1730,7 @@ impl HiveSettings {
                 {"name": "watched_repositories", "type": "list_of_existing_project_directories", "default": []},
                 {"name": "hive_execution_backend", "type": "enum", "values": ["model_gateway", "codex_cli"], "default": "model_gateway"},
                 {"name": "hive_codex_model", "type": "optional_string", "default": null},
+                {"name": "hive_codex_reasoning_effort", "type": "optional_string", "default": null},
                 {"name": "hive_provider_profile", "type": "optional_string", "default": null},
                 {"name": "hive_model", "type": "optional_string", "default": null},
                 {"name": "hive_fallback_provider_profile", "type": "optional_string", "default": null},

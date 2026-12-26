@@ -211,6 +211,8 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
             projects,
             hive_execution_backend: settings.hive_execution_backend,
             hive_codex_model: settings.hive_codex_model.clone(),
+            hive_codex_reasoning_effort: settings.hive_codex_reasoning_effort.clone(),
+            hive_codex_status: None,
             hive_provider_profile: settings.hive_provider_profile.clone(),
             hive_model: settings.hive_model.clone(),
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),

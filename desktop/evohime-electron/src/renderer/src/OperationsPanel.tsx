@@ -18,6 +18,8 @@ import { useShellApi } from './shell-api'
 import { useProviderState } from './provider-state'
 import { ModelPicker } from './ModelPicker'
 import { HiveCatalogDropdown } from './HiveCatalogDropdown'
+import { HiveCodexLimitView, HiveExecutionBackendSettings, hiveCodexEffortLabel, readHiveBackendResult, useHiveCodexStatus } from './HiveExecutionBackendSettings'
+import type { HiveCodexAdmissionView, HiveExecutionBackend } from './HiveExecutionBackendSettings'
 import './hive-settings.css'
 import { HiveProjectInstructionEditor } from './HiveProjectInstructionEditor'
 import { AnalysisKernelPanel } from './AnalysisKernelPanel'
@@ -366,6 +368,12 @@ interface RetainedChildProjection {
   readonly last_delivery_outcome?: string
 }
 
+const HIVE_SESSION_STATUS_LABELS: Record<string, string> = {
+  starting: 'Запуск сессии', waiting: 'Сессия ожидает', running: 'Сессия выполняется',
+  completed: 'Сессия завершена', failed: 'Ошибка сессии', interrupted: 'Сессия прервана',
+  recovery_required: 'Требуется сверка результата', unavailable: 'Сессия недоступна'
+}
+
 /** Normalized, bounded view of Core's `hive_state.snapshot` payload. */
 interface HiveStateView {
   readonly queen: { readonly status: string; readonly name: string; readonly reason: string; readonly wakeAtMs: number | null }
@@ -390,6 +398,13 @@ interface HiveStateView {
     readonly depth: number
     readonly spawnedSubagents: number
     readonly ceiling: number
+    readonly session?: {
+      readonly backend: HiveExecutionBackend
+      readonly model: string
+      readonly status: string
+      readonly startedAtMs: number
+      readonly updatedAtMs: number
+    }
   }[]
   readonly taskFlow: { readonly processing: number; readonly analyzing: number; readonly generatingPlan: number }
   readonly limits: { readonly maxSubagentsPerWorker: number; readonly maxParallelSubagents: number }
@@ -427,6 +442,10 @@ interface HiveStateView {
   readonly projects: readonly HiveProjectSummaryView[]
   readonly hiveProviderProfile: string | null
   readonly hiveModel: string | null
+  readonly hiveExecutionBackend: HiveExecutionBackend
+  readonly hiveCodexModel: string | null
+  readonly hiveCodexReasoningEffort: string | null
+  readonly hiveCodexStatus: HiveCodexAdmissionView | null
   readonly hiveFallbackProviderProfile: string | null
   readonly hiveFallbackModel: string | null
   readonly hiveProviderLimits: ProviderLimits
@@ -675,6 +694,8 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const root = parsed as Record<string, unknown>
+  const backend = root['hive_execution_backend']
+  if (backend !== undefined && backend !== 'model_gateway' && backend !== 'codex_cli') return null
   // Оболочка и Core выпускаются отдельными модулями, поэтому опубликованный
   // Core может отставать от UI. Известные версии проекции читаются с defaults
   // для отсутствующих секций; неизвестная версия отклоняется целиком.
@@ -783,6 +804,15 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
   const limits = record(root['limits'])
   const budget = record(root['budget'])
   const rawLimits = record(budget['limits'])
+  const codexStatus = record(root['hive_codex_status'])
+  const codexReason = text(codexStatus['reason'], 80)
+  const codexRetry = codexStatus['retry_at_ms']
+  const hiveCodexStatus: HiveCodexAdmissionView | null = typeof codexStatus['available'] === 'boolean' &&
+    typeof codexStatus['limited'] === 'boolean' ? {
+      available: codexStatus['available'], limited: codexStatus['limited'],
+      reason: /^[a-z0-9_]{1,80}$/.test(codexReason) ? codexReason : '',
+      retryAtMs: typeof codexRetry === 'number' && Number.isSafeInteger(codexRetry) && codexRetry > 0 ? codexRetry : null
+    } : null
   return {
     queen: {
       status: text(queen['status'], 32),
@@ -805,6 +835,18 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     activeAgents: list(root['active_agents'], 64).map((item) => {
       const displayName = typeof item['display_name'] === 'string' ? item['display_name'].trim() : ''
       const projectId = text(item['project_id'], 128)
+      const session = record(item['session'])
+      const sessionBackend = session['backend']
+      const sessionStatus = text(session['status'], 32)
+      const sessionModel = text(session['model'], 128)
+      const started = session['started_at_ms']
+      const updated = session['updated_at_ms']
+      const sessionView: HiveStateView['activeAgents'][number]['session'] | null = (sessionBackend === 'codex_cli' || sessionBackend === 'model_gateway') &&
+        ['starting', 'waiting', 'running', 'completed', 'failed', 'interrupted', 'recovery_required', 'unavailable'].includes(sessionStatus) &&
+        sessionModel && typeof started === 'number' && Number.isSafeInteger(started) && started > 0 &&
+        typeof updated === 'number' && Number.isSafeInteger(updated) && updated >= started
+        ? { backend: sessionBackend, model: sessionModel, status: sessionStatus, startedAtMs: started, updatedAtMs: updated }
+        : null
       return {
         id: text(item['id']),
         ...(displayName ? { displayName } : {}),
@@ -813,7 +855,8 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
         currentAction: text(item['current_action'], 64),
         depth: count(item['depth'], 255),
         spawnedSubagents: count(item['spawned_subagents'], 65_535),
-        ceiling: count(item['ceiling'], 65_535)
+        ceiling: count(item['ceiling'], 65_535),
+        ...(sessionView ? { session: sessionView } : {})
       }
     }),
     taskFlow: {
@@ -941,6 +984,10 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
           }]
         })
       : [],
+    hiveExecutionBackend: backend === 'codex_cli' ? 'codex_cli' : 'model_gateway',
+    hiveCodexModel: text(root['hive_codex_model'], 128).trim() || null,
+    hiveCodexReasoningEffort: text(root['hive_codex_reasoning_effort'], 24).trim() || null,
+    hiveCodexStatus,
     hiveProviderProfile: typeof root['hive_provider_profile'] === 'string' && root['hive_provider_profile'].trim().length > 0
       ? root['hive_provider_profile'].slice(0, 128)
       : null,
@@ -2611,6 +2658,7 @@ export function HiveDashboard({
   const [proactiveEvolutionBusy, setProactiveEvolutionBusy] = useState(false)
   const [proactiveEvolutionError, setProactiveEvolutionError] = useState<string | null>(null)
   const [hiveSettingsOpen, setHiveSettingsOpen] = useState(false)
+  const [hiveBackendDraft, setHiveBackendDraft] = useState<HiveExecutionBackend>('model_gateway')
   const [hiveSettingsTab, setHiveSettingsTab] = useState<'projects' | 'providers' | 'limits'>('projects')
   const hiveSettingsTriggerRef = useRef<HTMLButtonElement>(null)
   const closeHiveSettings = useCallback(() => {
@@ -2645,6 +2693,20 @@ export function HiveDashboard({
   const hiveEventSource = directHiveStateEvent ?? coreHiveStateEvent
   const observationEventSource = directObservationEvent ?? latest(events, 'hive.observation_status')
   const hive = useMemo(() => parseHiveState(hiveEventSource), [hiveEventSource])
+  // Backend settings are owned by Core; a daemon snapshot may lag a settings acknowledgement.
+  const backendOwner = coreHiveState ?? hive
+  const savedHiveBackend = {
+    backend: backendOwner?.hiveExecutionBackend ?? 'model_gateway',
+    model: backendOwner?.hiveCodexModel ?? null,
+    effort: backendOwner?.hiveCodexReasoningEffort ?? null
+  } as const
+  const codexHiveActive = savedHiveBackend.backend === 'codex_cli'
+  const hiveCodexAdmission = codexHiveActive ? hive?.hiveCodexStatus ?? backendOwner?.hiveCodexStatus ?? null : null
+  const codexHiveSelected = hiveSettingsOpen && hiveBackendDraft === 'codex_cli'
+  const hideHiveApiSettings = codexHiveActive || codexHiveSelected
+  const hiveCodexView = useHiveCodexStatus(connected && (codexHiveActive || codexHiveSelected))
+  useEffect(() => { setHiveBackendDraft(savedHiveBackend.backend) }, [savedHiveBackend.backend, hiveSettingsOpen])
+  const hiveBackendResult = useMemo(() => events.find((event) => readHiveBackendResult(event) !== null), [events])
   const hiveParallelLimitFromSnapshot = hive?.limits.maxParallelSubagents
   useEffect(() => {
     if (typeof hiveParallelLimitFromSnapshot === 'number') {
@@ -2842,7 +2904,7 @@ export function HiveDashboard({
     )
   }, [Boolean(hive), selectedFallbackConfigKey])
   const loadHiveCatalog = useCallback((): void => {
-    if (!api || !connected || !hiveSettingsOpen) return
+    if (!api || !connected || !hiveSettingsOpen || hideHiveApiSettings) return
     setHiveCatalogModels([])
     setHiveCatalogError(null)
     setHiveCatalogLoading(true)
@@ -2858,12 +2920,12 @@ export function HiveDashboard({
     }).catch(() => {
       setHiveCatalogError('Не удалось получить каталог моделей.')
     }).finally(() => setHiveCatalogLoading(false))
-  }, [api, connected, hiveProviderProfile, hiveTier, hiveSettingsOpen])
+  }, [api, connected, hiveProviderProfile, hiveTier, hiveSettingsOpen, hideHiveApiSettings])
   useEffect(() => {
     loadHiveCatalog()
   }, [loadHiveCatalog])
   const loadHiveFallbackCatalog = useCallback(async (): Promise<void> => {
-    if (!api || !connected || !hiveSettingsOpen) return
+    if (!api || !connected || !hiveSettingsOpen || hideHiveApiSettings) return
     const trimmedProfile = hiveFallbackProviderProfile.trim()
     if (!trimmedProfile) {
       setHiveFallbackCatalogModels([])
@@ -2888,7 +2950,7 @@ export function HiveDashboard({
     } finally {
       setHiveFallbackCatalogLoading(false)
     }
-  }, [api, connected, hiveFallbackProviderProfile, hiveFallbackTier, hiveSettingsOpen])
+  }, [api, connected, hiveFallbackProviderProfile, hiveFallbackTier, hiveSettingsOpen, hideHiveApiSettings])
   useEffect(() => {
     void loadHiveFallbackCatalog()
   }, [loadHiveFallbackCatalog])
@@ -3159,6 +3221,11 @@ export function HiveDashboard({
       })
       .catch(() => api.invoke('core.getHiveObservationStatus', {}).catch(() => undefined))
   }, [api])
+
+  const requestBackendSnapshot = useCallback((): void => {
+    if (api) void api.invoke('core.getHiveState', {}).catch(() => undefined)
+    requestSnapshot()
+  }, [api, requestSnapshot])
 
   // Snapshot polling uses a fixed read-only interval. Autonomous observation
   // runs independently inside Core/daemon.
@@ -4297,9 +4364,9 @@ export function HiveDashboard({
   // present transport defaults as real metrics while Core is unavailable.
   const hiveLoading = hive === null && (!connected || !hasHiveSnapshot)
   const workerSummaryLabel = showingConnectedIdleState ? '— / —' : `${agentsOnline} / ${capacityLabel}`
-  const paused = hive?.queen.status === 'budget_exhausted' && budget.historyAvailable
+  const paused = codexHiveActive ? hiveCodexAdmission?.limited === true : hive?.queen.status === 'budget_exhausted' && budget.historyAvailable
   const waitingApproval = effectiveActiveApprovals.length > 0
-  const wakeAtMs = hive?.queen.wakeAtMs ?? null
+  const wakeAtMs = codexHiveActive ? hiveCodexAdmission?.retryAtMs ?? null : hive?.queen.wakeAtMs ?? null
   const observationNextWakeAtMs = observationState?.nextWakeAtMs ?? hive?.nextWakeAtMs ?? null
   const observationStatus = observationState?.status ?? hive?.observationStatus ?? ''
   const observationLimitLabel = observationStatus === 'waiting_for_limits'
@@ -4707,7 +4774,7 @@ export function HiveDashboard({
     && (selectedHoneycombCity?.modules.length ?? 0) === 0
     ? selectedProjectMap
     : null
-  const minuteLimit = budget.historyAvailable && budget.limits.rpm > 0
+  const minuteLimit = !codexHiveActive && budget.historyAvailable && budget.limits.rpm > 0
     ? { used: budget.requestsLastMinute, cap: budget.limits.rpm }
     : null
 
@@ -4729,7 +4796,6 @@ export function HiveDashboard({
                 {hiveProjects.map((project) => (
                   <option key={project.projectId} value={project.projectId}>
                     {project.name}
-                    {project.attentionCount > 0 ? ` (!${project.attentionCount})` : ''}
                   </option>
                 ))}
               </select>
@@ -4855,7 +4921,10 @@ export function HiveDashboard({
                   ? hiveAgentActionLabel(agent.currentAction) : ''
                 const primaryText = dispatchText || actionText
                 const secondaryText = dispatch?.filePath || (dispatchText ? actionText : '')
-                const cardLabel = [agentName, dispatchText, dispatch?.filePath, actionText].filter(Boolean).join(' · ')
+                const session = agent.session
+                const sessionLabel = session ? [session.backend === 'codex_cli' ? 'Codex CLI' : translate('API-провайдер'),
+                  session.model, translate(HIVE_SESSION_STATUS_LABELS[session.status] ?? session.status)].join(' · ') : ''
+                const cardLabel = [agentName, dispatchText, dispatch?.filePath, actionText, sessionLabel].filter(Boolean).join(' · ')
                 return (
                   <li key={agent.id}>
                     <button
@@ -4874,7 +4943,11 @@ export function HiveDashboard({
                         <small className={`hive-agent-button__primary${dispatchText ? ' hive-agent-dispatch' : ''}`}
                           title={primaryText || undefined} aria-hidden={!primaryText || undefined}>{primaryText}</small>
                         <small className={`hive-agent-button__detail${dispatch?.filePath ? ' hive-agent-path' : ''}`}
-                          title={secondaryText || undefined} aria-hidden={!secondaryText || undefined}>{secondaryText}</small>
+                          title={[sessionLabel, secondaryText].filter(Boolean).join(' · ') || undefined} aria-hidden={!secondaryText && !session || undefined}>
+                          {session ? <span className="hive-agent-session-badge" data-session-status={session.status}
+                            data-testid="hive-agent-session" title={sessionLabel}>{session.backend === 'codex_cli' ? 'Codex CLI' : 'API'}</span> : null}
+                          {secondaryText}
+                        </small>
                       </span>
                       <span className="hive-agent-button__activity" aria-hidden="true">
                         {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) ? (
@@ -4947,6 +5020,11 @@ export function HiveDashboard({
                 </div>
                 <span className="hive-summary-card__scope">{translate('по проекту')}</span>
               </div>
+              {selectedHiveProject && selectedHiveProject.attentionCount > 0 ? (
+                <div className="hive-summary-card__scope" title={translate('Недавние задания: ошибка, отклонение или превышение времени ожидания')}>
+                  {translate('Недавние неудачные задания')}: {selectedHiveProject.attentionCount}
+                </div>
+              ) : null}
               <div className="hive-summary-card__periods" role="group" aria-label={translate('Период сводки')}>
                 {([
                   ['day', 'Сутки'],
@@ -5042,7 +5120,7 @@ export function HiveDashboard({
           </div>
           <div className="hive-work-panel__body hive-work-panel__body--settings" hidden={hivePanel !== 'settings'}>
             <div className="hive-settings-quick-controls">
-              <label className="hive-settings-toggle" htmlFor="hive-reasoning-effort-select">
+              {!codexHiveActive ? <label className="hive-settings-toggle" htmlFor="hive-reasoning-effort-select">
                 <span>{translate('Уровень рассуждений')}</span>
                 <select
                   id="hive-reasoning-effort-select"
@@ -5060,11 +5138,12 @@ export function HiveDashboard({
                   <option value="high">{translate('Высокий')}</option>
                   <option value="max">{translate('Максимальный')}</option>
                 </select>
-              </label>
+              </label> : <span>Codex CLI · {savedHiveBackend.model || translate('Модель ещё не известна')}{savedHiveBackend.effort ? ` · ${hiveCodexEffortLabel(savedHiveBackend.effort)}` : ''}</span>}
             </div>
             <div className="hive-settings-quick-controls">
-              <strong>{translate('Лимиты провайдеров')}</strong>
-              {providerWindows.length ? providerWindows.map((line, index) => <div key={index}>{line}</div>) :
+              <strong>{translate(codexHiveActive ? 'Лимиты Codex' : 'Лимиты провайдеров')}</strong>
+              {codexHiveActive ? <HiveCodexLimitView view={hiveCodexView} admission={hiveCodexAdmission} /> :
+                providerWindows.length ? providerWindows.map((line, index) => <div key={index}>{line}</div>) :
                 <span>{translate('Нет данных о лимитах')}</span>}
             </div>
             <button type="button" className="hive-link-button" onClick={() => setHiveSettingsOpen(true)}>{translate('Все настройки Улья')}</button>
@@ -5209,8 +5288,8 @@ export function HiveDashboard({
         </aside>
 
         <footer className="hive-provider-bar">
-          <span className="hive-budget-card__provider-tag">{snapshotBudgetLabel}</span>
-          <span title={budget.model}>{budget.model ? `${translate('Текущая модель:')} ${budget.model}` : translate('Модель ещё не известна')}</span>
+          <span className="hive-budget-card__provider-tag">{codexHiveActive ? 'Codex CLI' : snapshotBudgetLabel}</span>
+          <span title={codexHiveActive ? savedHiveBackend.model ?? undefined : budget.model}>{(codexHiveActive ? savedHiveBackend.model : budget.model) ? `${translate('Текущая модель:')} ${codexHiveActive ? savedHiveBackend.model : budget.model}` : translate('Модель ещё не известна')}</span>
           <details className="hive-provider-bar__details">
             <summary>
               {minuteLimit ? (
@@ -5229,8 +5308,9 @@ export function HiveDashboard({
             <section className="hive-dock__card hive-dock__card--budget" aria-label={translate('Провайдер и лимиты')}>
               <div className="hive-budget-card">
                 <div className="hive-budget-card__head">
-                  <h3>{translate(budget.dailyCostAvailable ? 'Бюджет и провайдер' : 'Провайдер и лимиты')}</h3>
+                  <h3>{translate(codexHiveActive ? 'Лимиты Codex' : budget.dailyCostAvailable ? 'Бюджет и провайдер' : 'Провайдер и лимиты')}</h3>
                 </div>
+                {codexHiveActive ? <HiveCodexLimitView view={hiveCodexView} admission={hiveCodexAdmission} /> : <>
                 {hiveLoading ? (
                   <div className="hive-budget-skeleton" aria-label={translate('Загрузка бюджета')}>
                     <HiveSkeleton className="hive-skeleton--line" /><HiveSkeleton className="hive-skeleton--bar" /><HiveSkeleton className="hive-skeleton--line hive-skeleton--wide" />
@@ -5296,6 +5376,7 @@ export function HiveDashboard({
                 {tokenQuotaStatusText ? <p className="hive-budget-card__routmy">{tokenQuotaStatusText}</p> : null}
                 {fallbackStatusText ? <p className="hive-budget-card__routmy">{fallbackStatusText}</p> : null}
                 {budget.exhausted ? <p className="hive-budget-card__notice">{translate('Лимит запросов исчерпан — Core приостановит отправку до сброса окна.')}</p> : null}
+                </>}
               </div>
             </section>
           </details>
@@ -5677,7 +5758,11 @@ export function HiveDashboard({
               ) : null}
 
               {hiveSettingsTab === 'providers' ? (
-                <div className="hive-settings-columns hive-provider-routes">
+                <>
+                <HiveExecutionBackendSettings connected={connected && backendOwner !== null} saved={savedHiveBackend}
+                  draftBackend={hiveBackendDraft} onBackendChange={setHiveBackendDraft} view={hiveCodexView}
+                  admission={hiveCodexAdmission} resultEvent={hiveBackendResult} requestSnapshot={requestBackendSnapshot} />
+                {!hideHiveApiSettings ? <div className="hive-settings-columns hive-provider-routes">
                   <section className="hive-settings-section hive-provider-route">
                     <h3 className="hive-settings-section__title"><UiIcon name="globe" size={17} />{translate('Основной маршрут')}</h3>
                 <div className={`hive-settings-modal__grid${(hiveProviderProfile.trim() === 'literouter' || hiveProviderProfile.trim() === 'unorouter') ? ' hive-settings-modal__grid--with-tier' : ''}`}>
@@ -5990,12 +6075,19 @@ export function HiveDashboard({
                   <small role="status" className="hive-settings-hint">✓ {translate('Резервный API-ключ Улья сохранён')}</small>
                 ) : null}
               </section>
-                </div>
+                </div> : null}
+                </>
               ) : null}
 
               {hiveSettingsTab === 'limits' ? (
                 <>
-                  <section className="hive-settings-section hive-settings-limits-card">
+                  {hideHiveApiSettings ? (
+                    <section className="hive-settings-section hive-settings-limits-card">
+                      <h3>{translate('Лимиты Codex')}</h3>
+                      <HiveCodexLimitView view={hiveCodexView} admission={hiveCodexAdmission} />
+                      <small className="hive-settings-hint">{translate('Настройки API сохранены и вернутся при выборе API-провайдера.')}</small>
+                    </section>
+                  ) : <section className="hive-settings-section hive-settings-limits-card">
                     <h3>{translate('Лимиты запросов и токенов Улья')}</h3>
                     <small className="hive-settings-hint">{translate('Настройки действуют только на изолированные основной и резервный маршруты Улья. Ноль означает без ограничения.')}</small>
                     <div className="hive-settings-columns hive-limit-routes">
@@ -6076,12 +6168,12 @@ export function HiveDashboard({
                 </button>
                 {hiveLimitsError ? <p role="alert" className="hive-console__error">{translate(hiveLimitsError)}</p> : null}
                 {hiveLimitsSaved ? <small role="status" className="hive-settings-hint">✓ {translate('Лимиты Улья сохранены')}</small> : null}
-              </section>
+              </section>}
 
               <div className="hive-settings-columns hive-settings-compact-cards">
                   <section className="hive-settings-section hive-settings-compact-card">
                     <h3 className="hive-settings-section__title"><UiIcon name="target" size={17} />{translate('Количество одновременных агентов')}</h3>
-                    <small className="hive-settings-hint">{translate('0 — Королева выбирает по сложности задачи и лимитам RPM. Положительное число задаёт ваш максимум.')}</small>
+                    <small className="hive-settings-hint">{translate(hideHiveApiSettings ? '0 — Королева выбирает число агентов по сложности задачи. Положительное число задаёт ваш максимум.' : '0 — Королева выбирает по сложности задачи и лимитам RPM. Положительное число задаёт ваш максимум.')}</small>
                     <div className="hive-settings-modal__row">
                       <input
                         id="hive-max-parallel-agents-input"
@@ -6108,7 +6200,7 @@ export function HiveDashboard({
               <section className="hive-settings-section hive-settings-compact-card">
                 <h3 className="hive-settings-section__title"><UiIcon name="activity" size={17} />{translate('Бюджет и автономность')}</h3>
                 <div className="hive-settings-modal__grid hive-settings-modal__grid--balanced">
-                  <label className="hive-provider" htmlFor="daily-budget-usd-input">
+                  {!hideHiveApiSettings ? <label className="hive-provider" htmlFor="daily-budget-usd-input">
                     <span>{translate('Дневной лимит бюджета ($)')}</span>
                     <div className="hive-settings-modal__row">
                       <input
@@ -6133,7 +6225,7 @@ export function HiveDashboard({
                         {translate(dailyBudgetBusy ? 'Сохранение…' : 'Сохранить лимит')}
                       </button>
                     </div>
-                  </label>
+                  </label> : null}
                   <label className="hive-settings-toggle" htmlFor="proactive-evolution-toggle">
                     <span>{translate('Проактивное саморазвитие')}</span>
                     <input
@@ -6147,7 +6239,7 @@ export function HiveDashboard({
                     />
                   </label>
                 </div>
-                {dailyBudgetError ? (
+                {!hideHiveApiSettings && (dailyBudgetError ? (
                   <p role="alert" className="hive-console__error">{translate(dailyBudgetError)}</p>
                 ) : dailyBudgetSaved ? (
                   <small role="status" className="hive-settings-hint">✓ {translate('Дневной лимит сохранён')}</small>
@@ -6155,7 +6247,7 @@ export function HiveDashboard({
                   <small className="hive-settings-hint">
                     {translate('Текущий провайдер не использует денежный биллинг — ограничение идёт по лимитам запросов и токенов, значение 0 не блокирует работу.')}
                   </small>
-                ) : null}
+                ) : null)}
                 {paused ? (
               <p className="hive-budget-card__notice">
                 {`${translate(QUEEN_REASON_LABELS[hive?.queen.reason ?? ''] ?? hive?.queen.reason ?? 'лимит провайдера')} · ${formatWakeAt(wakeAtMs, Date.now())}`}

@@ -165,6 +165,8 @@ impl ObservationWindowSources {
 /// Observable result of one Level 1 local observation cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationCycleReport {
+    /// Независимый подтверждённый допуск Codex; None только для API.
+    pub codex_status: Option<evohime_hive_contract::state::HiveCodexAdmission>,
     /// Level 1 local observation monitoring interval requested by persisted settings.
     pub local_observation_interval_secs: u64,
     /// Level 2 conditional LLM dispatch interval requested by persisted settings.
@@ -1208,6 +1210,24 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
     if !report.proactive_evolution_enabled {
         return ObservationDecision::AllGood;
     }
+    if let Some(status) = &report.codex_status {
+        if report.daily_budget_nano_usd == 0 {
+            return ObservationDecision::WaitingForLimits {
+                wake_at_ms: None,
+                reason: "daily_budget_exhausted",
+            };
+        }
+        if !status.available {
+            return ObservationDecision::WaitingForLimits {
+                wake_at_ms: status.retry_at_ms.filter(|time| *time > now_ms),
+                reason: if status.limited {
+                    "codex_included_limit_reached"
+                } else {
+                    "codex_limits_unavailable"
+                },
+            };
+        }
+    }
     if let Some(until) = report.rate_limited_until_ms {
         return ObservationDecision::WaitingForLimits {
             wake_at_ms: Some(until),
@@ -2072,28 +2092,65 @@ impl ObservationProbe for JournalObservationProbe {
             let settings = load_hive_settings(&*self.journal).await;
             let now_ms = now_millis();
             let _selected_model = self.workspace_provider.selected_model_name();
-            let adjusted_config = observation::effective_hive_gateway_config(
-                self.journal.as_ref(),
-                self.gateway_config.as_ref(),
-                &settings,
-            )
-            .await;
-            let observation = observation::build_hive_observation_for_hive(
-                &*self.journal,
-                adjusted_config.as_ref(),
-                Some(&*self.workspace_provider),
-                settings.hive_provider_profile.as_deref(),
-                settings.hive_model.as_deref(),
-                now_ms,
-            )
-            .await;
-            let account_quota = observation::hive_literouter_quota_state(
-                adjusted_config.as_ref(),
-                settings.hive_provider_profile.as_deref(),
-                settings.hive_model.as_deref(),
-                now_ms,
-            )
-            .await;
+            let codex = !settings.hive_execution_backend.is_model_gateway();
+            let codex_status = if codex {
+                Some(
+                    self.journal
+                        .codex_runtime_snapshot()
+                        .await
+                        .filter(|r| {
+                            r.hive_execution_backend == settings.hive_execution_backend
+                                && r.hive_codex_model == settings.hive_codex_model
+                                && r.hive_codex_reasoning_effort
+                                    == settings.hive_codex_reasoning_effort
+                        })
+                        .and_then(|r| r.hive_codex_status)
+                        .unwrap_or(evohime_hive_contract::state::HiveCodexAdmission {
+                            available: false,
+                            limited: false,
+                            reason: "codex_runtime_unavailable".into(),
+                            retry_at_ms: None,
+                        }),
+                )
+            } else {
+                None
+            };
+            let (adjusted_config, observation, account_quota) = if codex {
+                (
+                    None,
+                    evohime_hive_contract::state::HiveObservation {
+                        provider: "codex_cli".into(),
+                        model: settings.hive_codex_model.clone().unwrap_or_default(),
+                        now_ms,
+                        ..Default::default()
+                    },
+                    None,
+                )
+            } else {
+                let adjusted_config = observation::effective_hive_gateway_config(
+                    self.journal.as_ref(),
+                    self.gateway_config.as_ref(),
+                    &settings,
+                )
+                .await;
+                let observation = observation::build_hive_observation_for_hive(
+                    &*self.journal,
+                    adjusted_config.as_ref(),
+                    Some(&*self.workspace_provider),
+                    settings.hive_provider_profile.as_deref(),
+                    settings.hive_model.as_deref(),
+                    now_ms,
+                )
+                .await;
+                let account_quota = observation::hive_literouter_quota_state(
+                    adjusted_config.as_ref(),
+                    settings.hive_provider_profile.as_deref(),
+                    settings.hive_model.as_deref(),
+                    now_ms,
+                )
+                .await;
+                (adjusted_config, observation, account_quota)
+            };
             let projection_records = self
                 .journal
                 .replay_recent_events_by_types(
@@ -2136,6 +2193,10 @@ impl ObservationProbe for JournalObservationProbe {
             let (completed_surveys, mut survey_rejection) =
                 self.reconcile_pending_evolutions(&records, now_ms);
             let mut failed_workers = self.new_failures(&projections, &in_flight);
+            // Не повторяем автоматически назначение с неизвестным результатом Codex.
+            if codex {
+                failed_workers.clear();
+            }
             // Apply persistence failures before selecting a project for this cycle.
             for completed in completed_surveys {
                 if let Some(store) = self.survey_store.as_ref() {
@@ -2258,25 +2319,27 @@ impl ObservationProbe for JournalObservationProbe {
             };
             let survey_summary = survey_record.map(|record| record.summary);
             let rate_limit_model = observation.model.as_str();
-            let rate_limited_until_ms = if rate_limit_model.is_empty() {
+            let rate_limited_until_ms = if codex || rate_limit_model.is_empty() {
                 None
             } else {
                 evohime_model_gateway::rate_limited_until(rate_limit_model)
             };
-            let allow_paid_fallback = std::env::var("MODEL_FREE_ACCESS_ALLOW_PAID_FALLBACK")
-                .ok()
-                .is_some_and(|value| {
-                    let trimmed = value.trim();
-                    trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
-                });
+            let allow_paid_fallback = !codex
+                && std::env::var("MODEL_FREE_ACCESS_ALLOW_PAID_FALLBACK")
+                    .ok()
+                    .is_some_and(|value| {
+                        let trimmed = value.trim();
+                        trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
+                    });
             let selected_provider =
                 (!observation.provider.is_empty()).then(|| observation.provider.clone());
             let fallback_provider = observation
                 .fallback_provider
                 .as_deref()
                 .map(|_| evohime_model_gateway::providers::ProviderKind::OpenAICompatible);
-            let configured_rout_quota =
-                settings.hive_daily_token_quota > 0 || settings.hive_fallback_daily_token_quota > 0;
+            let configured_rout_quota = !codex
+                && (settings.hive_daily_token_quota > 0
+                    || settings.hive_fallback_daily_token_quota > 0);
             let quota_reset_utc_midnight = if observation.provider == "rout" {
                 settings.hive_quota_reset_utc_midnight
             } else {
@@ -2289,19 +2352,22 @@ impl ObservationProbe for JournalObservationProbe {
             } else {
                 snapshot.budget.fallback_tokens_remaining
             };
-            let route_is_primary = observation::hive_route_name(
-                adjusted_config.as_ref(),
-                settings.hive_provider_profile.as_deref(),
-            )
-            .is_some();
+            let route_is_primary = codex
+                || observation::hive_route_name(
+                    adjusted_config.as_ref(),
+                    settings.hive_provider_profile.as_deref(),
+                )
+                .is_some();
             let primary_token_quota_exhausted = settings.hive_daily_token_quota > 0
                 && snapshot
                     .budget
                     .daily_tokens_remaining
                     .is_some_and(|rem| rem < ROUTMY_MIN_TOKENS_THRESHOLD);
             let account_exhausted = account_quota.as_ref().is_some_and(|state| state.exhausted);
-            let provider_window_exhausted =
-                snapshot.budget.exhausted() || primary_token_quota_exhausted || account_exhausted;
+            let provider_window_exhausted = !codex
+                && (snapshot.budget.exhausted()
+                    || primary_token_quota_exhausted
+                    || account_exhausted);
             let provider_window_sources = ObservationWindowSources {
                 request_caps: snapshot.budget.limits,
                 rpm_reached: snapshot.budget.minute_exhausted,
@@ -2320,6 +2386,7 @@ impl ObservationProbe for JournalObservationProbe {
                     .and_then(|state| state.recovery_at_ms),
             );
             Ok(ObservationCycleReport {
+                codex_status,
                 local_observation_interval_secs: settings.local_observation_interval_secs,
                 llm_dispatch_interval_secs: settings.llm_dispatch_interval_secs,
                 daily_cost_nano_usd: observation.daily_cost_nano_usd,
@@ -2794,6 +2861,7 @@ impl CoordinatorObservationTaskSink {
         Box::pin(async move {
             let signal = build_hive_signal(signal_kind)?;
             let mut project_id = None;
+            let mut codex_backend = false;
             if let Some(journal) = journal.as_ref() {
                 let settings: HiveSettings = match journal.load_hive_settings_json().await {
                     Ok(Some(value)) => {
@@ -2813,19 +2881,41 @@ impl CoordinatorObservationTaskSink {
                         .project_by_path(path)
                         .map(|project| project.project_id.clone());
                 }
-                if hive_route_quota_exhausted(
-                    journal.as_ref(),
-                    "hive",
-                    settings.hive_daily_token_quota,
-                    settings.hive_quota_reset_utc_midnight,
-                    &settings.active_model_token_weights(false),
-                )
-                .await
+                codex_backend = !settings.hive_execution_backend.is_model_gateway();
+                if codex_backend {
+                    let admitted = journal
+                        .codex_runtime_snapshot()
+                        .await
+                        .filter(|r| {
+                            r.hive_execution_backend == settings.hive_execution_backend
+                                && r.hive_codex_model == settings.hive_codex_model
+                                && r.hive_codex_reasoning_effort
+                                    == settings.hive_codex_reasoning_effort
+                        })
+                        .and_then(|r| r.hive_codex_status)
+                        .is_some_and(|s| s.available);
+                    if settings.daily_budget_usd == 0.0 || !admitted {
+                        return Err("codex_limits_unavailable".into());
+                    }
+                }
+                if !codex_backend
+                    && hive_route_quota_exhausted(
+                        journal.as_ref(),
+                        "hive",
+                        settings.hive_daily_token_quota,
+                        settings.hive_quota_reset_utc_midnight,
+                        &settings.active_model_token_weights(false),
+                    )
+                    .await
                 {
                     return Err("hive_quota_exhausted".to_owned());
                 }
             }
-            let mut preferred_route_hint = explicit_hint;
+            let mut preferred_route_hint = if codex_backend {
+                Some("hive".into())
+            } else {
+                explicit_hint
+            };
             if preferred_route_hint.is_none() {
                 if let Some(journal) = journal.as_ref() {
                     let settings = load_hive_settings(journal.as_ref()).await;
@@ -2888,6 +2978,9 @@ impl CoordinatorObservationTaskSink {
                     project_id = settings
                         .project_by_path(path)
                         .map(|project| project.project_id.clone());
+                }
+                if !settings.hive_execution_backend.is_model_gateway() {
+                    return Err("codex_fallback_forbidden".into());
                 }
                 if hive_route_quota_exhausted(
                     journal.as_ref(),
@@ -3386,6 +3479,7 @@ mod tests {
 
     fn healthy_report() -> ObservationCycleReport {
         ObservationCycleReport {
+            codex_status: None,
             local_observation_interval_secs: 1,
             llm_dispatch_interval_secs: 300,
             daily_cost_nano_usd: Some(1),
@@ -3414,6 +3508,35 @@ mod tests {
             literouter_all_models_exhausted: false,
             evolution_in_flight: false,
         }
+    }
+
+    #[test]
+    fn codex_admission_pauses_without_api_fallback_or_guessed_reset() {
+        let mut report = healthy_report();
+        report.proactive_evolution_enabled = true;
+        report.codex_status = Some(evohime_hive_contract::state::HiveCodexAdmission {
+            available: false,
+            limited: true,
+            reason: "codex_included_limit_reached".into(),
+            retry_at_ms: Some(50_000),
+        });
+        assert_eq!(
+            decide(&report, 10_000),
+            ObservationDecision::WaitingForLimits {
+                wake_at_ms: Some(50_000),
+                reason: "codex_included_limit_reached"
+            }
+        );
+        let status = report.codex_status.as_mut().unwrap();
+        status.limited = false;
+        status.retry_at_ms = Some(1_000);
+        assert_eq!(
+            decide(&report, 10_000),
+            ObservationDecision::WaitingForLimits {
+                wake_at_ms: None,
+                reason: "codex_limits_unavailable"
+            }
+        );
     }
 
     fn options() -> HiveObservationOptions {

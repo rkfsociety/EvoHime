@@ -877,6 +877,83 @@ impl IpcBridge {
         .map_err(|error| error.to_string())
     }
 
+    /// Явный выбор исполнителя только из авторизованной оболочки.
+    async fn save_hive_backend(&self, value: &str, client_role: &str) -> Result<Vec<u8>, String> {
+        use crate::hive_settings::HiveExecutionBackend;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Selection {
+            backend: HiveExecutionBackend,
+            #[serde(default)]
+            model: Option<String>,
+            #[serde(default)]
+            reasoning_effort: Option<String>,
+        }
+        let reject = |code: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "setting_key": "hive_execution_backend", "accepted": false, "error_code": code,
+            }))
+            .map_err(|error| error.to_string())
+        };
+        if client_role != "shell" {
+            return reject("permission_denied");
+        }
+        let Ok(selection) = serde_json::from_str::<Selection>(value) else {
+            return reject("hive_codex_invalid_selection");
+        };
+        if selection.backend == HiveExecutionBackend::CodexCli {
+            let Some(model) = selection.model.as_deref().filter(|model| {
+                !model.is_empty()
+                    && model.len() <= 128
+                    && model
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+            }) else {
+                return reject("hive_codex_model_missing");
+            };
+            let Some(effort) = selection.reasoning_effort.as_deref().filter(|effort| {
+                !effort.is_empty()
+                    && effort.len() <= 32
+                    && effort
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            }) else {
+                return reject("hive_codex_invalid_effort");
+            };
+            let validated = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                let process = crate::hive_codex_process::owner().await?;
+                process.validate_selection(model, Some(effort)).await?;
+                crate::hive_codex_session::probe_isolation(&process, model)
+                    .await
+                    .map_err(|_| crate::hive_codex_protocol::ProtocolError::Rejected)
+            })
+            .await;
+            if !matches!(validated, Ok(Ok(()))) {
+                return reject("hive_codex_selection_unavailable");
+            }
+        }
+        if self
+            .journal
+            .save_hive_backend_selection(
+                selection.backend,
+                selection.model,
+                selection.reasoning_effort,
+            )
+            .await
+            .is_err()
+        {
+            return reject("hive_codex_settings_conflict");
+        }
+        let settings = self.journal.hive_settings().await?;
+        serde_json::to_vec(&serde_json::json!({
+            "setting_key": "hive_execution_backend", "accepted": true,
+            "hive_execution_backend": settings.hive_execution_backend,
+            "hive_codex_model": settings.hive_codex_model,
+            "hive_codex_reasoning_effort": settings.hive_codex_reasoning_effort,
+        }))
+        .map_err(|error| error.to_string())
+    }
+
     /// Updates a named HiveSettings entry in Core durable storage.
     pub(crate) async fn set_hive_setting(
         &self,
@@ -888,6 +965,7 @@ impl IpcBridge {
         let response = match normalized_key {
             "watched_repositories" => self.save_watched_repositories(value).await,
             "project_permissions" => self.save_project_permissions(value).await,
+            "hive_execution_backend" => self.save_hive_backend(value, client_role).await,
             "hive_provider_profile" => self.save_hive_provider_profile(value).await,
             "hive_model" => self.save_hive_model(value).await,
             "hive_fallback_provider_profile" => {
@@ -1037,7 +1115,11 @@ impl IpcBridge {
                     // A mixed-version daemon or stale projection must not report
                     // old scheduling participation after a durable pause/resume.
                     let settings = self.journal.hive_settings().await?;
-                    if snapshot.projects.len() == settings.projects().len()
+                    if snapshot.hive_execution_backend == settings.hive_execution_backend
+                        && snapshot.hive_codex_model == settings.hive_codex_model
+                        && snapshot.hive_codex_reasoning_effort
+                            == settings.hive_codex_reasoning_effort
+                        && snapshot.projects.len() == settings.projects().len()
                         && snapshot.projects.iter().all(|project| {
                             settings
                                 .project_by_id(&project.project_id)
@@ -1199,6 +1281,51 @@ impl IpcBridge {
         let mut active_agents: Vec<crate::hive_state::HiveActiveAgent> =
             active_agents_map.into_values().take(64).collect();
         active_agents.sort_by(|left, right| left.id.cmp(&right.id));
+        use crate::hive_state::{
+            HiveAgentSessionProjection, HiveAgentSessionStatus, HiveCodexAdmission,
+        };
+        use evohime_local_storage::hive_codex_session_store::CodexSessionPhase;
+        for agent in &mut active_agents {
+            if let Ok(Some(record)) = self.journal.hive_codex_session(&agent.id).await {
+                let status = match record.phase {
+                    CodexSessionPhase::Reserved => HiveAgentSessionStatus::Starting,
+                    CodexSessionPhase::Ready | CodexSessionPhase::Dispatching => {
+                        HiveAgentSessionStatus::Waiting
+                    }
+                    CodexSessionPhase::Running => HiveAgentSessionStatus::Running,
+                    CodexSessionPhase::Completed => HiveAgentSessionStatus::Completed,
+                    CodexSessionPhase::Failed => HiveAgentSessionStatus::Failed,
+                    CodexSessionPhase::Interrupted => HiveAgentSessionStatus::Interrupted,
+                    CodexSessionPhase::RecoveryRequired => HiveAgentSessionStatus::RecoveryRequired,
+                };
+                agent.session = Some(HiveAgentSessionProjection {
+                    backend: crate::hive_settings::HiveExecutionBackend::CodexCli,
+                    model: record.assignment.model,
+                    status,
+                    started_at_ms: record.created_at_ms,
+                    updated_at_ms: record.updated_at_ms,
+                });
+            }
+        }
+        let hive_codex_status = if !settings.hive_execution_backend.is_model_gateway() {
+            let unavailable = HiveCodexAdmission {
+                available: false,
+                limited: false,
+                reason: "codex_runtime_unavailable".into(),
+                retry_at_ms: None,
+            };
+            Some(match settings.hive_codex_model.as_deref() {
+                Some(model) => tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    crate::hive_codex_process::admission(model),
+                )
+                .await
+                .unwrap_or(unavailable),
+                None => unavailable,
+            })
+        } else {
+            None
+        };
         let mut total_active_agents = 0_u16;
         let projects: Vec<crate::hive_state::HiveProjectSummary> = settings
             .projects()
@@ -1287,6 +1414,8 @@ impl IpcBridge {
             projects,
             hive_execution_backend: settings.hive_execution_backend,
             hive_codex_model: settings.hive_codex_model.clone(),
+            hive_codex_reasoning_effort: settings.hive_codex_reasoning_effort.clone(),
+            hive_codex_status,
             hive_provider_profile: settings.hive_provider_profile.clone(),
             hive_model: settings.hive_model.clone(),
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),

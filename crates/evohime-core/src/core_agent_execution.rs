@@ -2904,13 +2904,32 @@ impl ToolAgent {
         } else {
             None
         };
-        // Не выполняем явно выбранный Codex backend через API, пока runtime
-        // не прошёл проверки разрешений. Рабочие API-настройки не изменяются.
-        if loaded_hive_settings.as_ref().is_some_and(|settings| {
-            settings.hive_execution_backend == crate::hive_settings::HiveExecutionBackend::CodexCli
-        }) {
+        // Backend is pinned once per Queen workflow, never inferred from role
+        // text or changed when a child is assigned. API profile remains separate.
+        let codex_selection = if hive_world {
+            if let Some(delivery) = self.hive_delivery.as_ref() {
+                delivery.codex.clone()
+            } else if let Some(settings) = loaded_hive_settings.as_ref().filter(|settings| {
+                settings.hive_execution_backend
+                    == crate::hive_settings::HiveExecutionBackend::CodexCli
+            }) {
+                Some(crate::hive_codex_session::CodexSelection {
+                    model: settings.hive_codex_model.clone().ok_or_else(|| {
+                        AgentRunError::Internal("hive_codex_model_missing".into())
+                    })?,
+                    effort: settings.hive_codex_reasoning_effort.clone(),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if codex_selection.is_some()
+            && execution_context.preferred_route_hint.as_deref() == Some("hive_fallback")
+        {
             return Err(AgentRunError::Internal(
-                "hive_codex_backend_unavailable".into(),
+                "hive_codex_fallback_forbidden".into(),
             ));
         }
         let resolved_project_id = execution_context.hive_project_id.clone().or_else(|| {
@@ -2923,6 +2942,15 @@ impl ToolAgent {
                         .map(|project| project.project_id.clone())
                 })
         });
+        if codex_selection.is_some()
+            && (!project_permission_session
+                || resolved_project_id.is_none()
+                || self.journal.is_none())
+        {
+            return Err(AgentRunError::Internal(
+                "hive_codex_project_required".into(),
+            ));
+        }
         let hive_project_permissions = if project_permission_session {
             loaded_hive_settings
                 .as_ref()
@@ -3071,6 +3099,7 @@ impl ToolAgent {
                     cancellation,
                     execution_context,
                     run_permission_session_id,
+                    codex_selection,
                     &mut task_metrics,
                     metrics_started,
                 )
@@ -3084,6 +3113,7 @@ impl ToolAgent {
                 cancellation,
                 execution_context,
                 run_permission_session_id,
+                codex_selection,
                 &mut task_metrics,
                 metrics_started,
             )
@@ -3130,6 +3160,7 @@ impl ToolAgent {
         cancellation: CancellationToken,
         execution_context: ConversationExecutionContext,
         run_permission_session_id: Option<uuid::Uuid>,
+        codex_selection: Option<crate::hive_codex_session::CodexSelection>,
         task_metrics: &mut crate::portable_agent::EfficiencyMetrics,
         metrics_started: Instant,
     ) -> Result<String, AgentRunError> {
@@ -3188,6 +3219,10 @@ impl ToolAgent {
                     self.selected_model.get().map(|model| model.to_string())
                 }
             });
+        let pinned_selected_model = codex_selection
+            .as_ref()
+            .map(|pin| pin.model.clone())
+            .or(pinned_selected_model);
         let ledger_route = session_route_pin.as_deref().or(preferred_route.as_deref());
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
         let is_scoped_implementer =
@@ -3200,7 +3235,10 @@ impl ToolAgent {
         let pulse_queen = pulse_task
             && is_hive_queen
             && prompt.starts_with("Ты — Королева Ева. Ты работаешь в автономном режиме 24/7");
-        let hive_delivery = Arc::new(super::hive_delegation::HiveDelivery::default());
+        let hive_delivery = Arc::new(super::hive_delegation::HiveDelivery {
+            codex: codex_selection.clone(),
+            ..Default::default()
+        });
         let pulse_survey =
             is_hive_queen && super::hive_delegation::is_pulse_survey(&task_id, &prompt);
         let explicit_user_push_request = prompt_explicitly_requests_git_push(&prompt);
@@ -3236,6 +3274,24 @@ impl ToolAgent {
                 .and_then(|settings| settings.project_by_path(&project_root))
                 .map(|project| project.project_id.clone())
         });
+        if codex_selection.is_some() {
+            let registered = hive_settings_loaded.as_ref().and_then(|settings| {
+                let id = resolved_project_id.as_deref()?;
+                let project = settings.project_by_id(id)?;
+                let root = hive_project_root
+                    .as_deref()
+                    .unwrap_or(&workspace_root)
+                    .to_string_lossy();
+                settings
+                    .project_by_path(&root)
+                    .filter(|resolved| resolved.project_id == project.project_id)
+            });
+            if registered.is_none() {
+                return Err(AgentRunError::Internal(
+                    "hive_codex_project_required".into(),
+                ));
+            }
+        }
         let effective_hive_permissions = if project_permission_session {
             hive_settings_loaded
                 .as_ref()
@@ -3791,6 +3847,13 @@ impl ToolAgent {
             reconcile_delivery_requirements(&mut delivery_requirements, mutation_intent);
         let mut authorized_manifests = Vec::new();
         for (name, decision) in &preflight {
+            if codex_selection.is_some()
+                && (*name == evohime_tool_runtime::agent::NAME
+                    || evohime_tool_runtime::tool_namespace(name) == "workflow"
+                    || *name == evohime_tool_runtime::image_generation::NAME)
+            {
+                continue;
+            }
             if *name == evohime_tool_runtime::browser_session::NAME && !browser_available {
                 continue;
             }
@@ -4432,7 +4495,9 @@ impl ToolAgent {
             &context.workspace_root,
         );
         let task_class = classify_routing_task(&user_prompt, &specs);
-        let preselected_strategy = if let Some(journal) = &self.journal {
+        let preselected_strategy = if codex_selection.is_some() {
+            None
+        } else if let Some(journal) = &self.journal {
             let database = journal.database().lock().await;
             Some(
                 crate::prompt_strategy::preselect_context_strategy(
@@ -5019,6 +5084,56 @@ impl ToolAgent {
         // Keep the original authorized schema set separate from a filtered turn.
         // A cooldown or recovery restriction must not permanently erase tools.
         let session_specs = specs.clone();
+        let codex_catalog = if codex_selection.is_some() {
+            let candidates = authorized_manifests
+                .iter()
+                .filter(|manifest| {
+                    discovery_tool_allowed(
+                        &manifest.tool_id,
+                        is_scoped_implementer,
+                        &scoped_implementer_tool_ids,
+                        read_only_subagent,
+                        true,
+                    )
+                })
+                .map(|manifest| {
+                    let mut spec = ToolSpec::function(
+                        manifest.tool_id.clone(),
+                        manifest.description.clone(),
+                        manifest.input_schema.clone(),
+                    );
+                    spec.function.manifest_hash =
+                        Some(manifest.canonical_hash().unwrap_or_default());
+                    spec
+                });
+            crate::hive_codex_session::bounded_catalog(&session_specs, candidates)
+                .map_err(|error| AgentRunError::Internal(error.to_string()))?
+        } else {
+            Vec::new()
+        };
+        let mut codex_session: Option<crate::hive_codex_session::HiveCodexSession> = None;
+        let codex_assignment = if let Some(pin) = codex_selection.as_ref() {
+            let root = context
+                .workspace_root
+                .canonicalize()
+                .map_err(|_| AgentRunError::Internal("hive_codex_workspace_unavailable".into()))?;
+            let role = child_role.as_deref().unwrap_or("queen");
+            let scope = serde_json::json!({"project":resolved_project_id,"workspace":root,
+                "role":role, "permissions":effective_hive_permissions,
+                "child_scope":child_scope.as_ref().map(|scope| scope.relative.as_str()),
+                "tool_contracts":codex_catalog.iter().map(|tool| (&tool.function.name, &tool.function.manifest_hash)).collect::<Vec<_>>()});
+            Some(
+                evohime_local_storage::hive_codex_session_store::CodexAssignment {
+                    assignment_id: task_id.clone(),
+                    role: role.to_owned(),
+                    model: pin.model.clone(),
+                    scope_hash: crate::sha256_hex(scope.to_string().as_bytes()),
+                },
+            )
+        } else {
+            None
+        };
+
         let mut next_iteration: usize = 0;
         let mut previous_window_delivery_step = None;
         let mut pending_window_image = None;
@@ -5313,17 +5428,30 @@ impl ToolAgent {
             } else {
                 Arc::clone(&self.gateway)
             };
-            let route_default_model = ledger_route
-                .and_then(|route| step_gateway.route_model_name(route).ok())
-                .unwrap_or_else(|| step_gateway.model_name());
-            let route_provider_name = ledger_route
-                .and_then(|route| step_gateway.route_provider_kind(route).ok())
-                .unwrap_or_else(|| step_gateway.provider_kind())
-                .as_str();
+            let route_default_model = codex_selection
+                .as_ref()
+                .map(|pin| pin.model.as_str())
+                .unwrap_or_else(|| {
+                    ledger_route
+                        .and_then(|route| step_gateway.route_model_name(route).ok())
+                        .unwrap_or_else(|| step_gateway.model_name())
+                });
+            let route_provider_name = if codex_selection.is_some() {
+                "codex_cli"
+            } else {
+                ledger_route
+                    .and_then(|route| step_gateway.route_provider_kind(route).ok())
+                    .unwrap_or_else(|| step_gateway.provider_kind())
+                    .as_str()
+            };
             let effective_model =
                 effective_model_name(route_default_model, pinned_selected_model.as_deref());
             write_model_trace(
-                "model.request",
+                if codex_selection.is_some() {
+                    "codex.session.step"
+                } else {
+                    "model.request"
+                },
                 serde_json::json!({
                     "task_id": task_id,
                     "model": effective_model,
@@ -5532,12 +5660,18 @@ impl ToolAgent {
                 .collect();
             drop(original_tool_content);
             let step_loadout = assembled.loadout.clone();
-            task_metrics.model_requests = task_metrics.model_requests.saturating_add(1);
+            if codex_selection.is_none() {
+                task_metrics.model_requests = task_metrics.model_requests.saturating_add(1);
+            }
             let model_call_started_at = Instant::now();
             let _ = events
                 .send(CoreEvent::ModelTrace {
                     task_id: task_id.clone(),
-                    phase: "request".into(),
+                    phase: if codex_selection.is_some() {
+                        "codex_step".into()
+                    } else {
+                        "request".into()
+                    },
                     iteration,
                     model: effective_model.clone(),
                     route: Some(route_provider_name.to_owned()),
@@ -5556,32 +5690,92 @@ impl ToolAgent {
                 })
                 .await;
 
-            let provenance_result = tokio::select! {
-                _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
-                result = self.call_model_with_strategy(CallModelInput {
-                    gateway: &step_gateway,
-                    traffic_scope: dispatch_traffic_scope,
-                    task_id: &task_id,
-                    messages: &request_messages,
-                    specs: &specs,
-                    source_refs: &provenance_source_refs,
-                    workspace_root: &context.workspace_root,
-                    ledger: assembled.ledger(),
-                    config: &resilience_config,
-                    preferred_route: preferred_route.as_deref(),
-                    task_class: Some(task_class),
-                    preselected_strategy: preselected_strategy.as_ref(),
-                    estimated_input_tokens: assembled.ledger().estimated_prompt_tokens,
-                    sample_index: None,
-                    total_token_budget: assembled.plan.profile.hard_limit_tokens,
-                    max_output_tokens: benchmark_max_output_tokens,
-                    route_pin: session_route_pin.as_deref(),
-                    selected_model: pinned_selected_model.as_deref(),
-                    reasoning_effort: session_binding
-                        .as_ref()
-                        .and_then(|binding| binding.reasoning_effort)
-                        .or(hive_reasoning_effort),
-                }) => result?,
+            let provenance_result = if let Some(assignment) = codex_assignment.as_ref() {
+                if codex_session.is_none() {
+                    let journal = self.journal.clone().ok_or_else(|| {
+                        AgentRunError::Internal("hive_codex_storage_error".into())
+                    })?;
+                    codex_session = Some(
+                        crate::hive_codex_session::HiveCodexSession::create(
+                            journal,
+                            assignment.clone(),
+                            &codex_catalog,
+                        )
+                        .await
+                        .map_err(|error| AgentRunError::Internal(error.to_string()))?,
+                    );
+                }
+                let session = codex_session.as_mut().ok_or_else(|| {
+                    AgentRunError::Internal("hive_codex_session_unavailable".into())
+                })?;
+                if cancellation.is_cancelled() {
+                    return Err(AgentRunError::Cancelled);
+                }
+                if session.needs_new_turn() {
+                    session
+                        .begin(
+                            &request_messages,
+                            codex_selection
+                                .as_ref()
+                                .and_then(|pin| pin.effort.as_deref()),
+                        )
+                        .await
+                        .map_err(|error| AgentRunError::Internal(error.to_string()))?;
+                    task_metrics.model_requests = task_metrics.model_requests.saturating_add(1);
+                    write_model_trace(
+                        "hive_codex.turn.started",
+                        serde_json::json!({"task_id":task_id,"model":assignment.model,"role":assignment.role,"logical_turn":true}),
+                    );
+                }
+                let result = session.next(&cancellation, &specs).await.map_err(|error| {
+                    if cancellation.is_cancelled() {
+                        AgentRunError::Cancelled
+                    } else {
+                        AgentRunError::Internal(error.to_string())
+                    }
+                })?;
+                ProvenancedModelResult {
+                    result: evohime_model_gateway::PolicyChatResult {
+                        selected_route: "codex_cli".into(),
+                        fallback_chain: Vec::new(),
+                        result,
+                        decision: None,
+                        snapshot_hash: None,
+                        attempt_trace: None,
+                    },
+                    // No invented API request/response identifiers or token usage.
+                    request_id: None,
+                    request_envelope_hash: None,
+                    response_id: None,
+                }
+            } else {
+                tokio::select! {
+                    _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
+                    result = self.call_model_with_strategy(CallModelInput {
+                        gateway: &step_gateway,
+                        traffic_scope: dispatch_traffic_scope,
+                        task_id: &task_id,
+                        messages: &request_messages,
+                        specs: &specs,
+                        source_refs: &provenance_source_refs,
+                        workspace_root: &context.workspace_root,
+                        ledger: assembled.ledger(),
+                        config: &resilience_config,
+                        preferred_route: preferred_route.as_deref(),
+                        task_class: Some(task_class),
+                        preselected_strategy: preselected_strategy.as_ref(),
+                        estimated_input_tokens: assembled.ledger().estimated_prompt_tokens,
+                        sample_index: None,
+                        total_token_budget: assembled.plan.profile.hard_limit_tokens,
+                        max_output_tokens: benchmark_max_output_tokens,
+                        route_pin: session_route_pin.as_deref(),
+                        selected_model: pinned_selected_model.as_deref(),
+                        reasoning_effort: session_binding
+                            .as_ref()
+                            .and_then(|binding| binding.reasoning_effort)
+                            .or(hive_reasoning_effort),
+                    }) => result?,
+                }
             };
             let _previous_request_id = std::mem::replace(
                 &mut primary_request_id,
@@ -5694,7 +5888,11 @@ impl ToolAgent {
                 .await;
             }
             write_model_trace(
-                "model.response",
+                if codex_selection.is_some() {
+                    "codex.session.step_result"
+                } else {
+                    "model.response"
+                },
                 serde_json::json!({
                     "task_id": task_id,
                     "content_bytes": result.content.len(),
@@ -5706,7 +5904,11 @@ impl ToolAgent {
             let _ = events
                 .send(CoreEvent::ModelTrace {
                     task_id: task_id.clone(),
-                    phase: "response".into(),
+                    phase: if codex_selection.is_some() {
+                        "codex_step_result".into()
+                    } else {
+                        "response".into()
+                    },
                     iteration,
                     model: effective_model.clone(),
                     route: Some(selected_route.clone()),
@@ -5736,7 +5938,7 @@ impl ToolAgent {
                     call.name = canonical_name;
                 }
             }
-            if !strategy_fanout_call && tool_calls.is_empty() {
+            if codex_selection.is_none() && !strategy_fanout_call && tool_calls.is_empty() {
                 let parsed_legacy_calls = parse_legacy_function_calls(&result.content, iteration);
                 if !parsed_legacy_calls.is_empty() {
                     write_model_trace(
@@ -5768,7 +5970,7 @@ impl ToolAgent {
                     }
                 }
             }
-            if !strategy_fanout_call && tool_calls.is_empty() {
+            if codex_selection.is_none() && !strategy_fanout_call && tool_calls.is_empty() {
                 if let Some(call) = parse_natural_tool_intent(&result.content, iteration)
                     .filter(|call| specs.iter().any(|spec| spec.function.name == call.name))
                 {
@@ -5782,7 +5984,7 @@ impl ToolAgent {
                     tool_calls.push(call);
                 }
             }
-            if !strategy_fanout_call && tool_calls.is_empty() {
+            if codex_selection.is_none() && !strategy_fanout_call && tool_calls.is_empty() {
                 if let Some(call) = parse_tagged_tool_call(&result.content, iteration) {
                     write_model_trace(
                         "tagged.tool_call.parsed",
@@ -5794,7 +5996,7 @@ impl ToolAgent {
                     tool_calls.push(call);
                 }
             }
-            if !strategy_fanout_call && tool_calls.is_empty() {
+            if codex_selection.is_none() && !strategy_fanout_call && tool_calls.is_empty() {
                 if let Some(call) = parse_plain_tool_call(&result.content, iteration) {
                     write_model_trace(
                         "plain.tool_call.parsed",
@@ -5806,7 +6008,7 @@ impl ToolAgent {
                     tool_calls.push(call);
                 }
             }
-            if !strategy_fanout_call && tool_calls.is_empty() {
+            if codex_selection.is_none() && !strategy_fanout_call && tool_calls.is_empty() {
                 if let Some(call) = parse_xml_named_tool_call(&result.content, iteration) {
                     write_model_trace(
                         "xml.tool_call.parsed",
@@ -6347,6 +6549,21 @@ impl ToolAgent {
                                 "\nCore подтвердил прямым чтением удалённый HEAD ветки {branch}: {head}; {runs}."
                             ));
                         }
+                        if let Some(assignment) = codex_assignment.as_ref() {
+                            let mut review_assignment = assignment.clone();
+                            review_assignment.assignment_id = format!("{}:delivery-review-{}", task_id, delivery_review_attempts);
+                            review_assignment.role = "delivery-review".into();
+                            let mut reviewer = crate::hive_codex_session::HiveCodexSession::create(journal.clone(), review_assignment, &[])
+                                .await.map_err(|error| error.to_string())?;
+                            reviewer.begin_structured(&review_messages, codex_selection.as_ref().and_then(|pin|pin.effort.as_deref()), Some(&contract.schema))
+                                .await.map_err(|error|error.to_string())?;
+                            task_metrics.review_attempt(None);
+                            let result = reviewer.next(&cancellation, &[]).await.map_err(|error|error.to_string())?;
+                            if result.has_tool_calls() { return Err("hive_codex_review_tool_refused".into()); }
+                            let value: serde_json::Value = serde_json::from_str(&result.content).map_err(|_|"invalid isolated review response".to_owned())?;
+                            contract.validate_value(&value).map_err(|_|"invalid isolated review response".to_owned())?;
+                            parse_delivery_review(&value)
+                        } else {
                         let response = self
                             .gateway
                             .structured_response_observed(
@@ -6359,6 +6576,7 @@ impl ToolAgent {
                             .await
                             .map_err(|_| "structured review request failed".to_owned())?;
                         parse_delivery_review(&response.value)
+                        }
                     }
                     .await;
                     match review {
@@ -6730,15 +6948,17 @@ impl ToolAgent {
                 }
                 // Extraction runs after the answer has already been sent, so
                 // it adds nothing to the turn's latency and cannot fail it.
-                self.run_memory_extraction(
-                    &task_id,
-                    Some(&context.workspace_root),
-                    &extraction_user_prompt,
-                    &final_message,
-                    extraction_source,
-                    events,
-                )
-                .await;
+                if codex_selection.is_none() {
+                    self.run_memory_extraction(
+                        &task_id,
+                        Some(&context.workspace_root),
+                        &extraction_user_prompt,
+                        &final_message,
+                        extraction_source,
+                        events,
+                    )
+                    .await;
+                }
                 return Ok(final_message);
             }
 
@@ -7789,6 +8009,7 @@ impl ToolAgent {
                                 evohime_tool_runtime::ToolError::Execution(error.to_string())
                             })?;
                             for id in &search.selected_ids {
+                                if codex_selection.is_some() && !codex_catalog.iter().any(|spec| &spec.function.name == id) { continue; }
                                 if discovered_specs.contains_key(id) {
                                     continue;
                                 }
@@ -7847,6 +8068,11 @@ impl ToolAgent {
                     } else if call.name == "tool_describe" {
                         let result = async {
                             let id = evohime_tool_runtime::parse_tool_describe(input.clone())?;
+                            if codex_selection.is_some()
+                                && !codex_catalog.iter().any(|spec| spec.function.name == id)
+                            {
+                                return Ok(evohime_tool_runtime::meta_tool_not_found(&id));
+                            }
                             let Some(manifest) = authorized_manifests
                                 .iter()
                                 .find(|manifest| manifest.tool_id == id)
@@ -8114,25 +8340,85 @@ impl ToolAgent {
                                     &parsed.objective,
                                     &parsed.success_criteria,
                                 );
-                                let review = self
-                                    .gateway
-                                    .structured_response_observed(
-                                        &selected_route,
-                                        Some(&effective_model),
-                                        &review_messages,
-                                        &review_contract,
-                                        |usage| task_metrics.review_attempt(usage),
-                                    )
-                                    .await
-                                    .map_err(|error| {
-                                        evohime_tool_runtime::ToolError::Execution(format!(
-                                            "Core goal review unavailable: {error}"
-                                        ))
-                                    })
-                                    .and_then(|response| {
-                                        parse_delivery_review(&response.value)
-                                            .map_err(evohime_tool_runtime::ToolError::Execution)
+                                let review = if let Some(assignment) = codex_assignment.as_ref() {
+                                    let mut review_assignment = assignment.clone();
+                                    review_assignment.assignment_id =
+                                        format!("{}:goal-review-{}", task_id, uuid::Uuid::new_v4());
+                                    review_assignment.role = "goal-review".into();
+                                    let mut reviewer =
+                                        crate::hive_codex_session::HiveCodexSession::create(
+                                            journal.clone(),
+                                            review_assignment,
+                                            &[],
+                                        )
+                                        .await
+                                        .map_err(
+                                            |error| {
+                                                evohime_tool_runtime::ToolError::Execution(
+                                                    error.to_string(),
+                                                )
+                                            },
+                                        )?;
+                                    reviewer
+                                        .begin_structured(
+                                            &review_messages,
+                                            codex_selection
+                                                .as_ref()
+                                                .and_then(|pin| pin.effort.as_deref()),
+                                            Some(&review_contract.schema),
+                                        )
+                                        .await
+                                        .map_err(|error| {
+                                            evohime_tool_runtime::ToolError::Execution(
+                                                error.to_string(),
+                                            )
+                                        })?;
+                                    task_metrics.review_attempt(None);
+                                    let result = reviewer.next(&cancellation, &[]).await.map_err(
+                                        |error| {
+                                            evohime_tool_runtime::ToolError::Execution(
+                                                error.to_string(),
+                                            )
+                                        },
+                                    )?;
+                                    if result.has_tool_calls() {
+                                        return Err(evohime_tool_runtime::ToolError::Execution(
+                                            "hive_codex_review_tool_refused".into(),
+                                        ));
+                                    }
+                                    let value: serde_json::Value =
+                                        serde_json::from_str(&result.content).map_err(|_| {
+                                            evohime_tool_runtime::ToolError::Execution(
+                                                "invalid isolated review response".into(),
+                                            )
+                                        })?;
+                                    review_contract.validate_value(&value).map_err(|_| {
+                                        evohime_tool_runtime::ToolError::Execution(
+                                            "invalid isolated review response".into(),
+                                        )
                                     })?;
+                                    parse_delivery_review(&value)
+                                        .map_err(evohime_tool_runtime::ToolError::Execution)?
+                                } else {
+                                    self.gateway
+                                        .structured_response_observed(
+                                            &selected_route,
+                                            Some(&effective_model),
+                                            &review_messages,
+                                            &review_contract,
+                                            |usage| task_metrics.review_attempt(usage),
+                                        )
+                                        .await
+                                        .map_err(|error| {
+                                            evohime_tool_runtime::ToolError::Execution(format!(
+                                                "Core goal review unavailable: {error}"
+                                            ))
+                                        })
+                                        .and_then(|response| {
+                                            parse_delivery_review(&response.value)
+                                                .map_err(evohime_tool_runtime::ToolError::Execution)
+                                        })?
+                                };
                                 write_model_trace(
                                     "task.goal_criteria_review",
                                     serde_json::json!({
@@ -9521,6 +9807,15 @@ impl ToolAgent {
                     {
                         previous.content = format!("{prefix}Previous browser observation expired; obtain a fresh snapshot if needed.");
                     }
+                }
+                if let Some(session) = codex_session
+                    .as_mut()
+                    .filter(|session| session.has_pending_call(&call.id))
+                {
+                    session
+                        .respond(&call.id, outcome.ok, &wrapped_output)
+                        .await
+                        .map_err(|error| AgentRunError::Internal(error.to_string()))?;
                 }
                 messages.push(ChatMessage::tool_observation(call.id, wrapped_output));
                 let push_history_diverged = hive_push_history_diverged(

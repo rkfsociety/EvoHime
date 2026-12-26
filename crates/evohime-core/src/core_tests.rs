@@ -17,7 +17,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
-    async fn unavailable_hive_codex_backend_does_not_run_api_route() {
+    async fn hive_codex_without_registered_project_does_not_run_api_route() {
         use evohime_hive_contract::settings::{HiveExecutionBackend, HiveSettings};
         let directory = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(directory.path().join("events.db")).unwrap();
@@ -28,8 +28,8 @@ mod tests {
             hive_model: Some("api-model".into()),
             ..Default::default()
         };
-        // Фикстура имитирует уже сохранённое переключение. Публичный setter
-        // пока не доступен до проверки runtime.
+        // Фикстура имитирует уже подтверждённое переключение без внешнего
+        // Codex процесса или запроса модели.
         let scope = evohime_hive_contract::settings::HIVE_SETTINGS_SCOPE;
         let prior = journal
             .schema_configuration(scope)
@@ -84,8 +84,12 @@ mod tests {
                     EventSink::new(tx),
                 )
                 .await;
-            assert!(matches!(result, Err(AgentRunError::Internal(ref code))
-                if code == "hive_codex_backend_unavailable"));
+            let expected = if route == "hive_fallback" {
+                "hive_codex_fallback_forbidden"
+            } else {
+                "hive_codex_project_required"
+            };
+            assert!(matches!(result, Err(AgentRunError::Internal(ref code)) if code == expected));
             // Отказ должен произойти до запроса к API и выполнения инструментов.
             assert!(rx.try_recv().is_err());
         }

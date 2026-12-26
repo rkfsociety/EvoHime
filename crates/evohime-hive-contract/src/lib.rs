@@ -220,6 +220,11 @@ pub trait HiveJournalProvider: Send + Sync {
         &self,
     ) -> BoxFuture<'_, Result<Option<serde_json::Value>, HiveContractError>>;
 
+    /// Подтверждённый CORE-снимок Codex без передачи исходных RPC или credentials.
+    fn codex_runtime_snapshot(&self) -> BoxFuture<'_, Option<state::HiveStateSnapshot>> {
+        Box::pin(async { None })
+    }
+
     /// Returns only non-secret live Hive route metadata owned by Core.
     /// A missing implementation lets offline adapters use their bootstrap config.
     fn active_hive_gateway_config(

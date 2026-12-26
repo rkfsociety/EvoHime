@@ -79,6 +79,17 @@ impl EventJournal {
         )
     }
 
+    /// Разрешает только явно выбранный следующий turn той же живой сессии
+    /// после подтверждённого завершения предыдущего (не restart/resume).
+    pub async fn prepare_live_hive_codex_followup(
+        &self,
+        record: &CodexSessionRecord,
+        now_ms: i64,
+    ) -> Result<CodexSessionRecord, CodexSessionStoreError> {
+        let database = self.database.lock().await;
+        store::prepare_live_followup(database.connection(), record, now_ms)
+    }
+
     /// Оставляет назначение для сверки вместо автоматического повторения.
     pub async fn require_hive_codex_recovery(
         &self,

@@ -355,6 +355,7 @@ impl EventJournal {
                 // который появится после прохождения runtime/security gate.
                 settings.hive_execution_backend = authoritative.hive_execution_backend;
                 settings.hive_codex_model = authoritative.hive_codex_model;
+                settings.hive_codex_reasoning_effort = authoritative.hive_codex_reasoning_effort;
 
                 revision
             } else {
@@ -362,6 +363,34 @@ impl EventJournal {
                 0
             };
         self.save_hive_settings_at_revision(&settings, current)
+            .await
+    }
+
+    /// Явное изменение режима Улья, не сбрасывающее API профили.
+    pub(crate) async fn save_hive_backend_selection(
+        &self,
+        backend: crate::hive_settings::HiveExecutionBackend,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<u64, String> {
+        let stored = self
+            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
+            .await?;
+        let (mut settings, revision) = if let Some((_, snapshot, revision)) = stored {
+            (
+                crate::hive_settings::HiveSettings::from_json(&snapshot)
+                    .map_err(|error| error.to_string())?,
+                revision,
+            )
+        } else {
+            (crate::hive_settings::HiveSettings::default(), 0)
+        };
+        settings.hive_execution_backend = backend;
+        if backend == crate::hive_settings::HiveExecutionBackend::CodexCli {
+            settings.hive_codex_model = model;
+            settings.hive_codex_reasoning_effort = effort;
+        }
+        self.save_hive_settings_at_revision(&settings, revision)
             .await
     }
 

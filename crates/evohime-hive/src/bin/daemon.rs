@@ -745,6 +745,7 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         project_permissions: snapshot.project_permissions.clone(),
         hive_execution_backend: snapshot.hive_execution_backend,
         hive_codex_model: snapshot.hive_codex_model.clone(),
+        hive_codex_reasoning_effort: snapshot.hive_codex_reasoning_effort.clone(),
         hive_provider_profile: snapshot.hive_provider_profile.clone(),
         hive_model: snapshot.hive_model.clone(),
         hive_fallback_provider_profile: snapshot.hive_fallback_provider_profile.clone(),
@@ -933,6 +934,10 @@ impl HiveJournalProvider for RealIpcJournalProvider {
             })?;
             Ok(Some(value))
         })
+    }
+
+    fn codex_runtime_snapshot(&self) -> BoxFuture<'_, Option<HiveStateSnapshot>> {
+        Box::pin(async move { self.client.fetch_hive_state().await.ok() })
     }
 
     fn active_hive_gateway_config(&self) -> BoxFuture<'_, Option<ModelGatewayConfig>> {
@@ -2642,6 +2647,35 @@ async fn build_hive_state_snapshot_in_daemon(
     };
     let projections = evohime_hive::observation::replay_hive_projections(journal).await;
     let roles = evohime_hive::observation::persistent_agent_roles(journal).await;
+    if !settings.hive_execution_backend.is_model_gateway() {
+        let runtime = journal.codex_runtime_snapshot().await;
+        let status = daemon.status();
+        let observation = evohime_hive_contract::state::HiveObservation {
+            provider: "codex_cli".into(),
+            model: settings.hive_codex_model.clone().unwrap_or_default(),
+            now_ms: unix_now_ms(),
+            observation_status: status.status,
+            next_observation_at_ms: status.next_wake_at_ms,
+            ..Default::default()
+        };
+        let mut snapshot =
+            HiveStateSnapshot::from_observation(&settings, &projections, &roles, &observation);
+        if let Some(runtime) = runtime.filter(|r| {
+            r.hive_execution_backend == settings.hive_execution_backend
+                && r.hive_codex_model == settings.hive_codex_model
+                && r.hive_codex_reasoning_effort == settings.hive_codex_reasoning_effort
+        }) {
+            snapshot.hive_codex_status = runtime.hive_codex_status;
+            for agent in &mut snapshot.active_agents {
+                agent.session = runtime
+                    .active_agents
+                    .iter()
+                    .find(|r| r.id == agent.id)
+                    .and_then(|r| r.session.clone());
+            }
+        }
+        return Ok(snapshot);
+    }
     let adjusted_config = evohime_hive::observation::effective_hive_gateway_config(
         journal,
         gateway_config,

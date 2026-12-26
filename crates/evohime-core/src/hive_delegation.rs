@@ -685,7 +685,7 @@ fn scoped_path_metadata(
 /// A file or directory boundary fixed for the lifetime of a delegated run.
 pub(super) struct HiveChildScope {
     root: std::path::PathBuf,
-    relative: String,
+    pub(super) relative: String,
     directory: bool,
 }
 
@@ -1048,6 +1048,7 @@ fn required_worker_history<E: std::fmt::Display>(
 #[derive(Debug, Default)]
 pub(super) struct HiveDelivery {
     pub(super) state: tokio::sync::Mutex<HiveEvidence>,
+    pub(super) codex: Option<crate::hive_codex_session::CodexSelection>,
 }
 
 #[derive(Debug, Default)]
@@ -1352,11 +1353,14 @@ impl ToolAgent {
                 )
             });
         }
-        let agent_session_id =
-            hive_agent_session_id(&project_key, &role, scoped_implementer.as_deref());
+        let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
+        let agent_session_id = if delivery.codex.is_some() {
+            child_task_id.clone()
+        } else {
+            hive_agent_session_id(&project_key, &role, scoped_implementer.as_deref())
+        };
         let workspace_id =
             hive_agent_workspace_id(project_id, project_root, &context.workspace_root);
-        let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
         let display_name = resolve_agent_display_name(parsed.agent_name.as_deref(), &role);
         let Some(_display_name_reservation) = AgentDisplayNameReservation::reserve(&display_name)
         else {
@@ -1374,13 +1378,17 @@ impl ToolAgent {
                 "child_task_id": &child_task_id,
             }),
         );
-        let agent_history = match self.journal.as_ref() {
-            Some(journal) => required_worker_history(
-                journal.hive_agent_history(&agent_session_id).await,
-                &display_name,
-                &agent_session_id,
-            )?,
-            None => Vec::new(),
+        let agent_history = if delivery.codex.is_some() {
+            Vec::new()
+        } else {
+            match self.journal.as_ref() {
+                Some(journal) => required_worker_history(
+                    journal.hive_agent_history(&agent_session_id).await,
+                    &display_name,
+                    &agent_session_id,
+                )?,
+                None => Vec::new(),
+            }
         };
         let child_started_at = std::time::Instant::now();
         self.record_child_workflow_projection(
@@ -1526,7 +1534,7 @@ impl ToolAgent {
                     },
                     HIVE_CHILD_OUTPUT_BYTES,
                 );
-                if let Some(journal) = self.journal.as_ref() {
+                if let Some(journal) = self.journal.as_ref().filter(|_| delivery.codex.is_none()) {
                     let turn_id = format!("{agent_session_id}:turn-{}", uuid::Uuid::new_v4());
                     let persisted = match journal
                         .accept_hive_agent_turn(
