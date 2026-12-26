@@ -1210,9 +1210,9 @@ impl ToolAgent {
         project_id: Option<&str>,
         role: &str,
         display_name: &str,
-        timing: (&str, std::time::Instant),
+        timing: (&str, std::time::Instant, Option<serde_json::Value>),
     ) {
-        let (state, started_at) = timing;
+        let (state, started_at, failure) = timing;
         let duration_ms = started_at.elapsed().as_millis() as u64;
         write_model_trace(
             "hive.child_lifecycle",
@@ -1241,6 +1241,12 @@ impl ToolAgent {
             "depth": 1,
             "spawned_subagents": 0,
             "planned_ceiling": 1,
+            "failure": failure.map(|value| serde_json::json!({
+                "error_code": value.get("error_code"),
+                "source": value.get("source"),
+                "operation": value.get("operation"),
+                "http_status": value.get("http_status"),
+            })),
         });
         if let Ok(bytes) = serde_json::to_vec(&payload) {
             let _ = journal
@@ -1406,7 +1412,7 @@ impl ToolAgent {
             project_id,
             &role,
             &display_name,
-            ("running", child_started_at),
+            ("running", child_started_at, None),
         )
         .await;
 
@@ -1491,7 +1497,7 @@ impl ToolAgent {
                 project_id,
                 &role,
                 &display_name,
-                ("cancelled", child_started_at),
+                ("cancelled", child_started_at, None),
             )
             .await;
             return Err(ToolError::Execution(
@@ -1590,7 +1596,12 @@ impl ToolAgent {
                             project_id,
                             &role,
                             &display_name,
-                            ("failed", child_started_at),
+                            (
+                                "failed", child_started_at,
+                                Some(crate::conversation_event_log::failure_projection(
+                                    &serde_json::json!({"error": "hive_child_result_persist_failed"}),
+                                )),
+                            ),
                         )
                         .await;
                         return Err(ToolError::Execution(
@@ -1609,7 +1620,7 @@ impl ToolAgent {
                     project_id,
                     &role,
                     &display_name,
-                    (report_state, child_started_at),
+                    (report_state, child_started_at, None),
                 )
                 .await;
                 notify_hive_visual_pulse(HiveVisualPulse::Return {
@@ -1673,13 +1684,18 @@ impl ToolAgent {
                     AgentRunError::Cancelled => "cancelled",
                     _ => "failed",
                 };
+                let failure = crate::conversation_event_log::failure_projection(
+                    &serde_json::json!({
+                        "error": crate::conversation_event_log::terminal_agent_failure_summary(&error),
+                    }),
+                );
                 self.record_child_workflow_projection(
                     parent_task_id,
                     &child_task_id,
                     project_id,
                     &role,
                     &display_name,
-                    (child_state, child_started_at),
+                    (child_state, child_started_at, Some(failure.clone())),
                 )
                 .await;
                 write_model_trace(
@@ -1689,9 +1705,7 @@ impl ToolAgent {
                         "child_task_id": child_task_id,
                         "role": role,
                         "state": child_state,
-                        "failure": crate::conversation_event_log::failure_projection(
-                            &serde_json::json!({ "error": error.to_string() }),
-                        ),
+                        "failure": failure,
                     }),
                 );
                 Err(match error {

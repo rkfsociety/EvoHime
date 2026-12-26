@@ -2086,7 +2086,10 @@ impl IpcBridge {
             let start_ms = generated_at_ms.saturating_sub(duration_ms);
             let mut started = std::collections::HashSet::new();
             let mut completed = std::collections::HashSet::new();
+            let mut completion_statuses = std::collections::BTreeMap::new();
             let mut failed = std::collections::HashSet::new();
+            let mut task_failures = std::collections::BTreeMap::new();
+            let mut child_failures = std::collections::BTreeMap::new();
             let mut stopped = std::collections::HashSet::new();
             let mut delegated = std::collections::HashSet::new();
             let mut file_paths = std::collections::HashSet::new();
@@ -2110,9 +2113,17 @@ impl IpcBridge {
                     }
                     "task.completed" => {
                         completed.insert(event.task_id.as_str());
+                        completion_statuses.insert(
+                            event.task_id.as_str(),
+                            hive_summary_completion_status(&body),
+                        );
                     }
                     "task.failed" => {
                         failed.insert(event.task_id.as_str());
+                        task_failures.insert(
+                            event.task_id.clone(),
+                            hive_summary_failure_row(&event.created_at, "failed", None, &body),
+                        );
                     }
                     "task.stopped" => {
                         stopped.insert(event.task_id.as_str());
@@ -2120,6 +2131,31 @@ impl IpcBridge {
                     "child.workflow" => {
                         if let Some(child_id) = body.get("child_task_id").and_then(|v| v.as_str()) {
                             delegated.insert(child_id.to_owned());
+                            // The child record is independently bound to this
+                            // project. A later observed state supersedes an
+                            // earlier failure on the same child in this period.
+                            if body.get("project_id").and_then(|v| v.as_str()) == Some(project_id)
+                                && project_by_task.get(child_id).map(String::as_str)
+                                    == Some(project_id)
+                            {
+                                let state = body
+                                    .get("state")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default();
+                                if matches!(state, "failed" | "rejected" | "timed_out") {
+                                    child_failures.insert(
+                                        child_id.to_owned(),
+                                        hive_summary_failure_row(
+                                            &event.created_at,
+                                            state,
+                                            body.get("role").and_then(|v| v.as_str()),
+                                            &body,
+                                        ),
+                                    );
+                                } else {
+                                    child_failures.remove(child_id);
+                                }
+                            }
                         }
                     }
                     "tool.started" => {
@@ -2158,11 +2194,24 @@ impl IpcBridge {
                     _ => {}
                 }
             }
+            let count_completion = |status| {
+                completion_statuses
+                    .values()
+                    .filter(|value| **value == status)
+                    .count()
+            };
             let report = serde_json::json!({
                 "tasks_started": started.len(),
                 "tasks_completed": completed.len(),
+                "tasks_successful": count_completion("successful"),
+                "tasks_partial": count_completion("partial"),
+                "tasks_budget_exhausted": count_completion("budget_exhausted"),
+                "tasks_other_completion": count_completion("unknown"),
                 "tasks_failed": failed.len(),
                 "tasks_stopped": stopped.len(),
+                "child_failures": child_failures.len(),
+                "task_failure_details": hive_summary_latest_failures(task_failures),
+                "child_failure_details": hive_summary_latest_failures(child_failures),
                 "delegated_agents": delegated.len(),
                 "files_targeted": file_paths.len(),
                 "file_write_calls": file_write_calls,
@@ -2186,6 +2235,151 @@ impl IpcBridge {
             "periods": periods,
         }))
     }
+}
+
+// None is the protocol's regular completion (including older journal events).
+fn hive_summary_completion_status(body: &serde_json::Value) -> &'static str {
+    match body.get("terminal_status") {
+        None | Some(serde_json::Value::Null) => "successful",
+        Some(value) => match value.as_str() {
+            Some("completed" | "success") => "successful",
+            Some("partial") => "partial",
+            Some("budget_exhausted") => "budget_exhausted",
+            _ => "unknown",
+        },
+    }
+}
+
+// Summary is a local, bounded projection; never expose raw errors, task
+// identifiers, model-written titles or workflow arguments in these rows.
+fn hive_summary_failure_row(
+    created_at: &str,
+    state: &str,
+    role: Option<&str>,
+    body: &serde_json::Value,
+) -> serde_json::Value {
+    let timestamp_ms = chrono::DateTime::parse_from_rfc3339(created_at)
+        .ok()
+        .map(|value| value.timestamp_millis());
+    let role = role.filter(|role| {
+        matches!(
+            *role,
+            "researcher"
+                | "planner"
+                | "architect"
+                | "reviewer"
+                | "implementer"
+                | "tester"
+                | "releaser"
+                | "worker"
+                | "queen"
+        )
+    });
+    // New child.workflow records carry a bounded cause projection; historical
+    // child records have state alone. Never infer a cause for those records.
+    let cause = body
+        .get("failure")
+        .filter(|value| value.is_object())
+        .unwrap_or(body);
+    let recorded = cause.get("error").is_some_and(|value| value.is_string())
+        || cause
+            .get("error_code")
+            .is_some_and(|value| value.is_string());
+    let projection = recorded.then(|| crate::conversation_event_log::failure_projection(cause));
+    let code = projection
+        .as_ref()
+        .and_then(|value| value.get("error_code"))
+        .and_then(|value| value.as_str())
+        .filter(|code| {
+            matches!(
+                *code,
+                "sensitive_data_blocked"
+                    | "egress_payload_too_large"
+                    | "egress_guardrail_unavailable"
+                    | "prompt_strategy_snapshot_unavailable"
+                    | "client_blocked"
+                    | "timeout"
+                    | "permission_denied"
+                    | "cancelled"
+                    | "tool_iteration_limit"
+                    | "hive_project_busy"
+                    | "budget_unavailable"
+                    | "reroute_approval_declined"
+                    | "run_lease_lost"
+                    | "checkpoint_persist_failed"
+                    | "hive_workspace_unavailable"
+                    | "request_source_changed"
+                    | "request_source_missing"
+                    | "hive_child_result_persist_failed"
+                    | "hive_workspace_path_misses"
+                    | "git_push_history_diverged"
+                    | "git_push_recovery_failed"
+                    | "tool_repeated_failures"
+                    | "hive_role_not_registered"
+                    | "hive_delegation_failed"
+                    | "hive_codex_recovery_required"
+                    | "agent_runtime_failed"
+                    | "task_failed"
+                    | "provider_auth_rejected"
+                    | "provider_quota_exhausted"
+                    | "provider_model_not_found"
+                    | "provider_context_length_exceeded"
+                    | "provider_unsupported_parameter"
+                    | "provider_rate_limited"
+                    | "provider_request_rejected"
+                    | "provider_timeout"
+                    | "provider_unreachable"
+                    | "provider_unavailable"
+                    | "provider_configuration"
+                    | "provider_stream"
+                    | "provider_transport"
+                    | "provider_api"
+            )
+        });
+    let phase = projection
+        .as_ref()
+        .and_then(|value| value.get("operation"))
+        .and_then(|value| value.as_str())
+        .filter(|phase| {
+            matches!(
+                *phase,
+                "task.execute"
+                    | "hive.admission"
+                    | "hive.delegate"
+                    | "hive.child.execute"
+                    | "hive.child.persist"
+                    | "hive.codex.recovery"
+                    | "model.provenance"
+                    | "checkpoint.capture"
+                    | "run.heartbeat"
+                    | "ollama.download"
+                    | "network.request"
+            )
+        });
+    serde_json::json!({
+        "timestamp_ms": timestamp_ms,
+        "state": state,
+        "role": role,
+        "error_code": code,
+        "phase": phase,
+        "http_status": projection.as_ref().and_then(|value| value.get("http_status"))
+            .and_then(|value| value.as_u64()).filter(|status| (100..=599).contains(status)),
+    })
+}
+
+fn hive_summary_latest_failures(
+    rows: std::collections::BTreeMap<String, serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    let mut rows: Vec<_> = rows.into_values().collect();
+    rows.sort_by_key(|row| {
+        std::cmp::Reverse(
+            row.get("timestamp_ms")
+                .and_then(|value| value.as_i64())
+                .unwrap_or_default(),
+        )
+    });
+    rows.truncate(20);
+    rows
 }
 
 fn hive_event_body(payload: &[u8]) -> Option<serde_json::Value> {
@@ -2310,7 +2504,100 @@ fn unavailable_observation_status_payload() -> Result<Vec<u8>, serde_json::Error
 
 #[cfg(test)]
 mod hive_task_projection_tests {
-    use super::hive_task_is_same_or_child;
+    use super::{
+        hive_summary_completion_status, hive_summary_failure_row, hive_summary_latest_failures,
+        hive_task_is_same_or_child,
+    };
+
+    #[test]
+    fn completion_breakdown_uses_typed_status_not_answer_text() {
+        let cases = [
+            (
+                serde_json::json!({"terminal_status": null, "final_message":"partial"}),
+                "successful",
+            ),
+            (serde_json::json!({"terminal_status": "partial"}), "partial"),
+            (
+                serde_json::json!({"terminal_status": "budget_exhausted"}),
+                "budget_exhausted",
+            ),
+            (
+                serde_json::json!({"terminal_status": "unexpected"}),
+                "unknown",
+            ),
+            (serde_json::json!({"final_message":"done"}), "successful"),
+        ];
+        for (body, expected) in cases {
+            assert_eq!(hive_summary_completion_status(&body), expected);
+        }
+    }
+
+    #[test]
+    fn summary_failure_projection_omits_raw_text_and_untrusted_tokens() {
+        let row = hive_summary_failure_row(
+            "2026-12-25T10:00:00Z",
+            "failed",
+            Some("private-agent-name"),
+            &serde_json::json!({
+                "error": "permission denied for C:/private/project",
+                "display_name": "private-agent-name",
+                "operation": "private-operation",
+            }),
+        );
+        assert_eq!(row["error_code"], "permission_denied");
+        assert!(row["phase"].is_null());
+        assert!(row["role"].is_null());
+        assert!(!row.to_string().contains("private"));
+        let historical = hive_summary_failure_row(
+            "2026-12-25T10:00:00Z",
+            "timed_out",
+            Some("researcher"),
+            &serde_json::json!({"state": "timed_out"}),
+        );
+        assert_eq!(historical["role"], "researcher");
+        assert!(historical["error_code"].is_null());
+
+        let recorded = hive_summary_failure_row(
+            "2026-12-25T10:00:00Z",
+            "failed",
+            Some("researcher"),
+            &serde_json::json!({
+                "failure": {
+                    "error_code": "provider_quota_exhausted",
+                    "operation": "task.execute",
+                    "http_status": 402
+                },
+                "display_name": "private-model-title"
+            }),
+        );
+        assert_eq!(recorded["error_code"], "provider_quota_exhausted");
+        assert_eq!(recorded["http_status"], 402);
+        assert!(!recorded.to_string().contains("private-model-title"));
+        let recovery = hive_summary_failure_row(
+            "2026-12-25T10:00:00Z",
+            "failed",
+            Some("researcher"),
+            &serde_json::json!({
+                "failure": {
+                    "error_code": "hive_codex_recovery_required",
+                    "operation": "hive.codex.recovery"
+                }
+            }),
+        );
+        assert_eq!(recovery["error_code"], "hive_codex_recovery_required");
+        assert_eq!(recovery["phase"], "hive.codex.recovery");
+    }
+
+    #[test]
+    fn summary_failure_history_is_newest_first_and_bounded() {
+        let rows = (0..25)
+            .map(|i| (i.to_string(), serde_json::json!({"timestamp_ms": i})))
+            .collect();
+        let latest = hive_summary_latest_failures(rows);
+        assert_eq!(latest.len(), 20);
+        assert_eq!(latest[0]["timestamp_ms"], 24);
+        assert_eq!(latest[19]["timestamp_ms"], 5);
+    }
 
     #[test]
     fn terminal_parent_matches_nested_roles_only() {

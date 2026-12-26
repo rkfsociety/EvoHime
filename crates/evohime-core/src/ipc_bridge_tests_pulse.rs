@@ -888,6 +888,50 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
         1
     );
 
+    assert_eq!(
+        detail_a_json["history"]["periods"]["day"]["child_failures"],
+        0
+    );
+    assert_eq!(
+        detail_a_json["history"]["periods"]["day"]["task_failure_details"],
+        serde_json::json!([])
+    );
+    journal
+        .record_audit(
+            "task-b-1",
+            "task.failed",
+            &serde_json::to_vec(&serde_json::json!({
+                "error": "permission denied for private-path-example",
+            }))
+            .expect("failure payload"),
+        )
+        .await
+        .expect("record failure B");
+    let detail_b = bridge
+        .hive_project_detail(&generated::HiveProjectDetailCommand {
+            schema_version: 1,
+            request_id: "d2".into(),
+            project_id: id_b.clone(),
+            include_agents: false,
+            include_chat: false,
+            chat_limit: 10,
+        })
+        .await
+        .expect("detail B");
+    let detail_b_json: serde_json::Value =
+        serde_json::from_slice(&detail_b).expect("json detail B");
+    let day_b = &detail_b_json["history"]["periods"]["day"];
+    assert_eq!(day_b["tasks_failed"], 1);
+    assert_eq!(day_b["child_failures"], 1);
+    assert_eq!(
+        day_b["task_failure_details"][0]["error_code"],
+        "permission_denied"
+    );
+    assert_eq!(day_b["child_failure_details"][0]["role"], "researcher");
+    assert!(day_b["child_failure_details"][0]["error_code"].is_null());
+    assert!(!day_b.to_string().contains("private-path-example"));
+    assert!(!day_b.to_string().contains("child-b-1"));
+
     // Pausing preserves A's active work, history and permissions. B is unaffected.
     for (operation, paused) in [("pause", true), ("resume", false), ("pause", true)] {
         let response = bridge

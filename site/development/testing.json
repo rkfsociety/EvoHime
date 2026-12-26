@@ -2,6 +2,50 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000954",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "id": "windows-hive-codex-explicit-batch-1520-2026-12-26",
+      "outcome": "success",
+      "metrics": {
+        "modelRequests": 0,
+        "toolCalls": 24,
+        "activeAgents": 5
+      },
+      "note": {
+        "ru": "Явный диагностический пакет: один шаг с пятью вызовами, пять дочерних агентов стартовали за 4 мс и одновременно работали около 29,27 с. Все 24 результата инструментов успешны, четыре результата приняты, один на доработку; ведущая задача штатно завершена. Обычных API-запросов не наблюдалось; токены неизвестны. Автоматический выбор пакета ещё не подтверждён.",
+        "en": "Explicit diagnostic batch: one step with five calls, five children started within 4 ms and overlapped for about 29.27 s. All 24 tool results succeeded, four child results accepted, one returned for revision; parent ended normally. No regular API requests observed; token usage unknown. Automatic batch selection is not yet verified."
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000954",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "id": "windows-hive-codex-implicit-parallel-1518-2026-12-26",
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 0,
+        "toolCalls": 27,
+        "activeAgents": 1
+      },
+      "note": {
+        "ru": "Независимые задания: пять делегирований последовательно, пик один дочерний агент; все 27 результатов инструментов успешны. Ведущая задача достигла ограничения итераций. Обычных API-запросов не наблюдалось, токены неизвестны. Параллельность не достигнута, изменений проекта нет.",
+        "en": "Independent assignments: five sequential delegations, peak one child; all 27 tool results succeeded. Parent reached its iteration limit. No regular API requests observed, usage unknown. Requested concurrency was not reached, no project changes."
+      }
+    },
+    {
       "id": "android-hive-diagnostics-last-cycle-1420-2026-12-26",
       "date": "2026-12-26",
       "platform": "Android",
@@ -3128,6 +3172,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "codex-cli-hive-automatic-batch-choice",
+      "area": "hive",
+      "status": "partial",
+      "title": {
+        "ru": "Автоматический выбор пакетного делегирования",
+        "en": "Automatic choice of batch delegation"
+      },
+      "note": {
+        "ru": "На Core 954 обычный запрос дал пять последовательных делегирований; явный диагностический запрос подтвердил один фактический пакет из пяти и пик пяти одновременно. Диспетчеризация работает; самостоятельный выбор Королевой требует повторной проверки.",
+        "en": "Core 954 ordinary request produced five sequential delegations; explicit diagnostic request verified a real batch of five and peak five concurrent children. Dispatch works; Queen's automatic choice requires a replay."
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "history": [
+        {
+          "date": "2026-12-26",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-26",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "core924-recommendations-unrequested-write",
       "area": "core",

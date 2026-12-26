@@ -542,9 +542,72 @@ function measuredSummaryNumber(value: number | null | undefined): string {
   return typeof value === 'number' ? formatNumber(value) : '—'
 }
 
+interface HiveSummaryFailureView {
+  readonly timestamp_ms: number | null
+  readonly state: 'failed' | 'rejected' | 'timed_out'
+  readonly role: string | null
+  readonly error_code: string | null
+  readonly phase: string | null
+  readonly http_status: number | null
+}
+
+function readHiveSummaryFailures(value: unknown): readonly HiveSummaryFailureView[] | null {
+  if (!Array.isArray(value)) return null
+  const token = (item: unknown) => typeof item === 'string' && /^[a-z][a-z0-9_.-]{0,63}$/.test(item) ? item : null
+  return value.slice(0, 20).flatMap((item): HiveSummaryFailureView[] => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+    const row = item as Record<string, unknown>
+    const state = row['state']
+    if (state !== 'failed' && state !== 'rejected' && state !== 'timed_out') return []
+    const time = row['timestamp_ms']
+    return [{
+      timestamp_ms: typeof time === 'number' && Number.isSafeInteger(time) && time > 0 && time <= 8_640_000_000_000_000 ? time : null,
+      state, role: token(row['role']), error_code: token(row['error_code']), phase: token(row['phase']),
+      http_status: typeof row['http_status'] === 'number' && Number.isInteger(row['http_status']) && row['http_status'] >= 100 && row['http_status'] <= 599 ? row['http_status'] : null
+    }]
+  })
+}
+
+function HiveSummaryFailures({ title, count, rows }: {
+  readonly title: string
+  readonly count: number | null
+  readonly rows: readonly HiveSummaryFailureView[] | null
+}) {
+  return (
+    <details className="hive-summary-failure-list" aria-label={title}>
+      <summary><span>{title}</span><strong>{count ?? '—'}</strong></summary>
+      {rows === null ? <p className="hive-summary-card__note">{translate('Подробности недоступны для этой версии журнала.')}</p>
+        : rows.length === 0 ? <p className="hive-summary-card__note">{translate('В доступной истории за период нет записей.')}</p>
+          : <ul>
+            {rows.map((row, index) => (
+              <li key={index}>
+                <div className="hive-summary-failure-list__heading">
+                  <strong>{translate(row.state === 'rejected' ? 'Отклонено' : row.state === 'timed_out' ? 'Истекло время ожидания' : 'С ошибкой')}</strong>
+                  {row.timestamp_ms == null ? <span>—</span> : <time dateTime={new Date(row.timestamp_ms).toISOString()}>
+                    {new Date(row.timestamp_ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                  </time>}
+                </div>
+                {row.role ? <span>{translate(HIVE_ROLE_AGENT_LABELS[row.role] ?? (row.role === 'queen' ? 'Королева Ева' : 'Агент'))}</span> : null}
+                <p>{row.error_code ? translate(failureReasonText(row.error_code)) : translate('Причина не записана в журнале.')}{row.http_status != null ? <span> (HTTP {row.http_status})</span> : null}</p>
+                {row.error_code || row.phase ? <small>{[row.error_code, row.phase].filter(Boolean).join(' · ')}</small> : null}
+              </li>
+            ))}
+          </ul>}
+      {rows !== null && count !== null && rows.length < count ? <p className="hive-summary-card__note">{translate('Показаны только последние доступные записи.')}</p> : null}
+    </details>
+  )
+}
+
 interface HiveActivityCountsView {
   readonly tasks_started: number
   readonly tasks_completed: number
+  readonly tasks_successful: number | null
+  readonly tasks_partial: number | null
+  readonly tasks_budget_exhausted: number | null
+  readonly tasks_other_completion: number | null
+  readonly child_failures: number | null
+  readonly task_failure_details: readonly HiveSummaryFailureView[] | null
+  readonly child_failure_details: readonly HiveSummaryFailureView[] | null
   readonly tasks_failed: number
   readonly tasks_stopped: number
   readonly delegated_agents: number
@@ -575,7 +638,16 @@ function readHiveActivitySummary(event: CoreEvent | undefined, projectId: string
     const row = value as Record<string, unknown>
     const keys = ['tasks_started', 'tasks_completed', 'tasks_failed', 'tasks_stopped', 'delegated_agents', 'files_targeted', 'file_write_calls', 'successful_file_writes', 'command_calls', 'read_calls', 'tool_calls'] as const
     if (keys.some((key) => typeof row[key] !== 'number' || !Number.isFinite(row[key]))) return null
-    return { ...(row as unknown as HiveActivityCountsView), model_activity: readHiveModelActivity(row['model_activity']) }
+    const count = (key: string) => typeof row[key] === 'number' && Number.isSafeInteger(row[key]) && (row[key] as number) >= 0 ? row[key] as number : null
+    return {
+      ...(row as unknown as HiveActivityCountsView),
+      tasks_successful: count('tasks_successful'), tasks_partial: count('tasks_partial'),
+      tasks_budget_exhausted: count('tasks_budget_exhausted'), tasks_other_completion: count('tasks_other_completion'),
+      child_failures: count('child_failures'),
+      task_failure_details: readHiveSummaryFailures(row['task_failure_details']),
+      child_failure_details: readHiveSummaryFailures(row['child_failure_details']),
+      model_activity: readHiveModelActivity(row['model_activity'])
+    }
   }
   const day = toCounts(periods['day'])
   const week = toCounts(periods['week'])
@@ -4979,11 +5051,6 @@ export function HiveDashboard({
                 </div>
                 <span className="hive-summary-card__scope">{translate('по проекту')}</span>
               </div>
-              {selectedHiveProject && selectedHiveProject.attentionCount > 0 ? (
-                <div className="hive-summary-card__scope" title={translate('Недавние задания: ошибка, отклонение или превышение времени ожидания')}>
-                  {translate('Недавние неудачные задания')}: {selectedHiveProject.attentionCount}
-                </div>
-              ) : null}
               <div className="hive-summary-card__periods" role="group" aria-label={translate('Период сводки')}>
                 {([
                   ['day', 'Сутки'],
@@ -5015,11 +5082,36 @@ export function HiveDashboard({
                       <strong>{periodSummary.tasks_completed}</strong>
                       <span>{translate('Завершено')}</span>
                     </div>
-                    <div className="is-warning">
+                    <div className={periodSummary.tasks_failed > 0 ? 'is-warning' : undefined}>
                       <strong>{periodSummary.tasks_failed}</strong>
                       <span>{translate('С ошибкой')}</span>
                     </div>
+                    <div>
+                      <strong>{periodSummary.tasks_stopped}</strong>
+                      <span>{translate('Остановлено')}</span>
+                    </div>
                   </div>
+                  {periodSummary.tasks_successful != null && periodSummary.tasks_partial != null ? (
+                    <div className="hive-summary-breakdown" aria-label={translate('Из завершённых задач')}>
+                      <span>{translate('Из завершённых задач')}</span>
+                      <div><strong>{periodSummary.tasks_successful}</strong> {translate('Успешно')}</div>
+                      <div><strong>{periodSummary.tasks_partial}</strong> {translate('Частично')}</div>
+                      {periodSummary.tasks_budget_exhausted ? <div><strong>{periodSummary.tasks_budget_exhausted}</strong> {translate('Исчерпан бюджет')}</div> : null}
+                      {periodSummary.tasks_other_completion ? <div><strong>{periodSummary.tasks_other_completion}</strong> {translate('Другой статус')}</div> : null}
+                    </div>
+                  ) : <p className="hive-summary-card__note">{translate('Завершения включают частичные результаты; разбивка статусов недоступна.')}</p>}
+                  <section className="hive-summary-group" aria-label={translate('Разбор ошибок')}>
+                    <h3>{translate('Разбор ошибок')}</h3>
+                    <HiveSummaryFailures title={translate('Ошибки задач за период')} count={periodSummary.tasks_failed} rows={periodSummary.task_failure_details} />
+                    <HiveSummaryFailures title={translate('Неудачные назначения за период')} count={periodSummary.child_failures} rows={periodSummary.child_failure_details} />
+                    <p className="hive-summary-card__note">{translate('События задач и состояния дочерних назначений могут пересекаться. Их числа не складываются.')}</p>
+                    {selectedHiveProject && selectedHiveProject.attentionCount > 0 ? (
+                      <details className="hive-summary-card__details">
+                        <summary>{translate('Недавний снимок Улья')}: {selectedHiveProject.attentionCount}</summary>
+                        <p className="hive-summary-card__note">{translate('Снимок недавних неудачных назначений ограничен последними событиями и не зависит от выбранного периода.')}</p>
+                      </details>
+                    ) : null}
+                  </section>
                   <section className="hive-summary-group" aria-label={translate('Модели и токены')}>
                     <h3>{translate('Модели и токены')}</h3>
                     <div className="hive-summary-group__row">

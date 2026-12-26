@@ -489,6 +489,44 @@ fn status_payload(value: &serde_json::Value) -> serde_json::Value {
     serde_json::Value::Object(output)
 }
 
+/// Preserve the typed terminal provider outcome before Display erases its code.
+/// The TaskFailed wire shape is unchanged: for structured provider errors, stable
+/// Core text and an already verified numeric status reach the conversation and journal.
+pub(crate) fn terminal_agent_failure_summary(error: &crate::AgentRunError) -> String {
+    use crate::AgentRunError;
+    match error {
+        AgentRunError::Provider(provider @ evohime_model_gateway::providers::ProviderError::ApiWithDiagnostics { .. }) => {
+            let (code, message) = match provider.failure_code() {
+                "provider_auth_rejected" => ("provider_auth_rejected", "Провайдер отклонил авторизацию"),
+                "provider_quota_exhausted" => ("provider_quota_exhausted", "У провайдера закончилась квота или баланс"),
+                "provider_model_not_found" => ("provider_model_not_found", "Модель недоступна у провайдера"),
+                "provider_context_length_exceeded" => ("provider_context_length_exceeded", "Превышен размер контекста модели"),
+                "provider_unsupported_parameter" => ("provider_unsupported_parameter", "Провайдер не поддерживает параметр запроса"),
+                "provider_rate_limited" => ("provider_rate_limited", "Провайдер ограничил частоту запросов"),
+                "provider_request_rejected" => ("provider_request_rejected", "Провайдер отклонил запрос"),
+                "provider_timeout" => ("provider_timeout", "Провайдер не ответил вовремя"),
+                "provider_unreachable" => ("provider_unreachable", "Нет связи с провайдером"),
+                "provider_unavailable" => ("provider_unavailable", "Провайдер временно недоступен"),
+                "provider_configuration" => ("provider_configuration", "Ошибка конфигурации провайдера"),
+                "provider_stream" => ("provider_stream", "Не удалось прочитать ответ провайдера"),
+                "provider_transport" => ("provider_transport", "Ошибка соединения с провайдером"),
+                _ => ("provider_api", "Ошибка запроса к провайдеру"),
+            };
+            let status = provider.http_status().filter(|status| (100..=599).contains(status));
+            match status {
+                Some(status) => format!("{code}: {message} (HTTP {status})"),
+                None => format!("{code}: {message}"),
+            }
+        }
+        // This is the exact constant returned by HiveCodexError::Recovery,
+        // not an attempt to infer recovery from arbitrary provider text.
+        AgentRunError::Internal(message) if message == "hive_codex_recovery_required" => {
+            "hive_codex_recovery_required: Сессия Codex требует сверки состояния; автоматический повтор запрещён".into()
+        }
+        _ => error.to_string(),
+    }
+}
+
 /// Produces the only failure details allowed in a durable conversation trace.
 ///
 /// The original error is useful inside Core diagnostics, but it is not a
@@ -514,7 +552,15 @@ pub(crate) fn failure_projection(value: &serde_json::Value) -> serde_json::Value
             .and_then(serde_json::Value::as_str)
             .is_some_and(|code| code.starts_with("provider_"))
         {
-            if let Some(status) = safe_provider_http_status(error) {
+            // A re-projection of an already sanitized durable event has no
+            // raw error text. Retain its bounded numeric status as well.
+            let status = value
+                .get("http_status")
+                .and_then(|value| value.as_u64())
+                .and_then(|value| u16::try_from(value).ok())
+                .filter(|status| (100..=599).contains(status))
+                .or_else(|| safe_provider_http_status(error));
+            if let Some(status) = status {
                 object.insert("http_status".into(), serde_json::json!(status));
             }
         }
@@ -575,7 +621,12 @@ fn classify_failure_error(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
     // Отказ egress-guardrail обязан сохранить причину: размер payload и
     // найденный секрет — разные события, и generic `task_failed` их скрывал.
-    if lower.contains("sensitive_data_blocked") {
+    if lower == "hive_codex_recovery_required"
+        || lower.starts_with("hive_codex_recovery_required:")
+        || lower == "agent runtime failed: hive_codex_recovery_required"
+    {
+        "hive_codex_recovery_required"
+    } else if lower.contains("sensitive_data_blocked") {
         "sensitive_data_blocked"
     } else if lower.contains("egress_payload_too_large") {
         "egress_payload_too_large"
@@ -698,6 +749,11 @@ fn classify_failure_operation(error: &str) -> &'static str {
         "ollama.download"
     } else if lower.contains("err_blocked_by_client") {
         "network.request"
+    } else if lower == "hive_codex_recovery_required"
+        || lower.starts_with("hive_codex_recovery_required:")
+        || lower == "agent runtime failed: hive_codex_recovery_required"
+    {
+        "hive.codex.recovery"
     } else if lower.contains("hive_autonomous_preflight") || lower.contains("hive_project_busy") {
         "hive.admission"
     } else if lower.contains("request_source_changed") || lower.contains("request_source_missing") {
@@ -964,6 +1020,63 @@ mod tests {
             assert_eq!(projection["operation"], operation);
             assert!(projection.get("error").is_none());
         }
+    }
+
+    #[test]
+    fn typed_terminal_provider_failure_survives_display_and_safe_replay() {
+        use evohime_model_gateway::providers::{ProviderError, ProviderErrorDiagnostic};
+
+        let error = crate::AgentRunError::Provider(ProviderError::ApiWithDiagnostics {
+            message: "provider request rejected".into(),
+            error_code: "provider_quota_exhausted",
+            status: 402,
+            diagnostics: Box::new(ProviderErrorDiagnostic {
+                error_type: None,
+                code: None,
+                param: None,
+                message: Some("private-provider-response".into()),
+                request_id: None,
+                response_body_bytes: 25,
+                response_body_truncated: false,
+                response_body_is_json: true,
+                provider_attempts: 1,
+            }),
+        });
+        let summary = terminal_agent_failure_summary(&error);
+        assert!(summary.contains("provider_quota_exhausted"));
+        assert!(summary.contains("HTTP 402"));
+        assert!(!summary.contains("private-provider-response"));
+        let projected = failure_projection(&serde_json::json!({"error": summary}));
+        assert_eq!(projected["error_code"], "provider_quota_exhausted");
+        assert_eq!(projected["http_status"], 402);
+        assert_eq!(failure_projection(&projected), projected);
+        assert!(failure_projection(
+            &serde_json::json!({"error_code":"provider_api","http_status":999})
+        )
+        .get("http_status")
+        .is_none());
+    }
+
+    #[test]
+    fn exact_codex_recovery_is_not_generic_runtime_failure() {
+        let error = crate::AgentRunError::Internal("hive_codex_recovery_required".into());
+        let projected = failure_projection(&serde_json::json!({
+            "error": terminal_agent_failure_summary(&error)
+        }));
+        assert_eq!(projected["error_code"], "hive_codex_recovery_required");
+        assert_eq!(projected["operation"], "hive.codex.recovery");
+        let generic = crate::AgentRunError::Internal("unclassified internal error".into());
+        assert_eq!(
+            terminal_agent_failure_summary(&generic),
+            generic.to_string()
+        );
+        let guardrail = crate::AgentRunError::Provider(
+            evohime_model_gateway::providers::ProviderError::Api("egress_payload_too_large".into()),
+        );
+        assert_eq!(
+            terminal_agent_failure_summary(&guardrail),
+            guardrail.to_string()
+        );
     }
 
     #[test]

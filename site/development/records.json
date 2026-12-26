@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "hive-codex-batch-live-2026-12-26",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: пять параллельных агентов на Codex CLI",
+        "en": "Hive: five concurrent Codex CLI agents"
+      },
+      "summary": {
+        "ru": "Core 954: обычный запрос дал пять последовательных делегирований; явный диагностический запрос — один пакет из пяти, 29,27 секунды реального параллельного исполнения. Самостоятельный выбор пакета не подтверждён; проверка и улучшение планирования продолжаются.",
+        "en": "Core 954: an ordinary request produced five sequential delegations; an explicit diagnostic request produced one batch of five, with 29.27 seconds of real concurrency. Automatic batch selection remains unverified; planning improvements and replay are pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-desktop-session-2026-12-26.md"
+    },
+    {
       "id": "hive-isolated-draft-preflight-2026-12-26",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Hive: isolated drafts and integration"
       },
       "summary": {
-        "ru": "Core 955/Hive 173 в исходниках: отмена не удаляет активную задачу до завершения, неизвестное исполнение сохраняется для сверки; сбой создания worktree не переводит задачу в основной каталог, существующие ветки не сбрасываются. Предварительная проверка черновиков и политики реализована, не подключена к параллельной записи: необходим единый владелец рабочего каталога, защищённая передача разрешений и доказательство завершения эффектов. CI и живой тест ожидаются.",
-        "en": "Core 955/Hive 173 source: cancellation retains the active task until completion; unknown drain is preserved for reconciliation; failed worktree creation cannot fall back to the primary checkout, and existing branches are not reset. Draft and policy preflight is implemented but not connected to parallel writes: a shared workspace owner, authenticated grants and confirmed effect drain are required. CI and live replay pending."
+        "ru": "Core 955/Hive 173 опубликованы: отмена не удаляет активную задачу до завершения, неизвестное исполнение сохраняется для сверки; сбой создания worktree не переводит задачу в основной каталог, существующие ветки не сбрасываются. Предварительная проверка черновиков и политики реализована, не подключена к параллельной записи: необходим единый владелец рабочего каталога, защищённая передача разрешений и доказательство завершения эффектов. CI и SHA-256 обоих модулей подтверждены; живой тест изоляции ожидается.",
+        "en": "Core 955/Hive 173 published: cancellation retains the active task until completion; unknown drain is preserved for reconciliation; failed worktree creation cannot fall back to the primary checkout, and existing branches are not reset. Draft and policy preflight is implemented but not connected to parallel writes: a shared workspace owner, authenticated grants and confirmed effect drain are required. CI and SHA-256 of both modules verified; live isolation replay pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

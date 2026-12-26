@@ -499,6 +499,49 @@ describe('hive dashboard', () => {
       && (call.payload as { projectId: string }).projectId === 'project-a')).toBe(true)
   })
 
+  it('separates completed outcomes and period failures from the recent child snapshot', async () => {
+    const project = { project_id: 'project-a', path: 'C:/project-a', name: 'Проект А', permissions: {}, queen: { status: 'active' }, attention_count: 6 }
+    const counts = {
+      tasks_started: 16, tasks_completed: 11, tasks_successful: 5, tasks_partial: 6,
+      tasks_budget_exhausted: 0, tasks_other_completion: 0, tasks_failed: 2, tasks_stopped: 3,
+      child_failures: 1, delegated_agents: 9, files_targeted: 0, file_write_calls: 0,
+      successful_file_writes: 0, command_calls: 0, read_calls: 0, tool_calls: 0,
+      task_failure_details: [
+        { timestamp_ms: 1766660000000, state: 'failed', error_code: 'provider_quota_exhausted', phase: 'task.execute', http_status: 402 },
+        { timestamp_ms: 1766660002000, state: 'failed', error_code: 'hive_codex_recovery_required', phase: 'hive.codex.recovery' }
+      ],
+      child_failure_details: [{ timestamp_ms: 1766660001000, state: 'timed_out', role: 'researcher', error_code: null }]
+    }
+    const detail = event('hive_project.detail', {
+      project_id: 'project-a', found: true,
+      history: { project_id: 'project-a', truncated: true, periods: {
+        day: counts, week: { ...counts, child_failures: 2 }, month: counts
+      } }
+    })
+    render(<HiveDashboard connection="connected" events={[detail, event('hive_state.snapshot', snapshot({ projects: [project] }))]} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
+    const summary = await screen.findByRole('region', { name: 'Сводка работы Улья' })
+    expect(within(summary).getByText('Остановлено').parentElement?.textContent).toContain('3')
+    expect(within(summary).getByText('Успешно').parentElement?.textContent).toContain('5')
+    expect(within(summary).getByText('Частично').parentElement?.textContent).toContain('6')
+    const analysis = within(summary).getByRole('region', { name: 'Разбор ошибок' })
+    const task = within(analysis).getByText('Ошибки задач за период')
+    expect(task.closest('summary')?.textContent).toContain('2')
+    await userEvent.click(task)
+    expect(within(analysis).getByText('provider_quota_exhausted · task.execute')).toBeTruthy()
+    expect(analysis.textContent).toContain('HTTP 402')
+    expect(within(analysis).getByText('hive_codex_recovery_required · hive.codex.recovery')).toBeTruthy()
+    expect(analysis.textContent).toContain('Сессия Codex требует сверки состояния')
+    const child = within(analysis).getByText('Неудачные назначения за период')
+    expect(child.closest('summary')?.textContent).toContain('1')
+    await userEvent.click(child)
+    expect(within(analysis).getByText('Причина не записана в журнале.')).toBeTruthy()
+    expect(within(analysis).getByText('Исследователь')).toBeTruthy()
+    expect(within(analysis).getByText('Недавний снимок Улья: 6')).toBeTruthy()
+    await userEvent.click(within(summary).getByRole('button', { name: 'Неделя' }))
+    expect(within(analysis).getByText('Неудачные назначения за период').closest('summary')?.textContent).toContain('2')
+  })
+
   it('displays project-specific measured tokens, request latency and separate Codex turns without inventing zero', async () => {
     const project = { project_id: 'project-a', path: 'C:/project-a', name: 'Проект А', permissions: {}, queen: { status: 'active' } }
     const counts = (model_activity: Record<string, unknown> | null) => ({

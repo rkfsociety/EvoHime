@@ -1577,7 +1577,15 @@ pub(super) async fn handle(
                             )
                             .await;
                         } else {
-                            emit_task_failed(&events, task_id, error.to_string(), queen_task).await;
+                            emit_task_failed(
+                                &events,
+                                task_id,
+                                crate::conversation_event_log::terminal_agent_failure_summary(
+                                    &error,
+                                ),
+                                queen_task,
+                            )
+                            .await;
                         }
                     }
                 }

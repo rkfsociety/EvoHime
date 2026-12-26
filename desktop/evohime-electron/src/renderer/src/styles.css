@@ -12398,23 +12398,24 @@ body {
 }
 
 .hive-work-panel .hive-summary-card__metrics--outcomes {
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
 }
 
 .hive-work-panel .hive-summary-card__metrics--outcomes > div {
-  align-items: center;
-  min-height: 88px;
-  padding: 12px 8px;
-  text-align: center;
+  align-items: flex-start;
+  min-height: 60px;
+  padding: 9px 10px;
+  text-align: start;
 }
 
 .hive-work-panel .hive-summary-card__metrics--outcomes strong {
-  font-size: 32px;
+  font-size: 25px;
   line-height: 1;
 }
 
 .hive-work-panel .hive-summary-card__metrics--outcomes span {
-  margin-top: 8px;
+  margin-top: 5px;
   color: var(--hive-hud-fg);
   font-size: 12px;
   white-space: normal;
@@ -12428,6 +12429,103 @@ body {
 .hive-work-panel .hive-summary-card__metrics--outcomes .is-warning strong,
 .hive-work-panel .hive-summary-card__metrics--outcomes .is-warning span {
   color: #e7b84d;
+}
+
+.hive-summary-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--hive-hud-border);
+  border-radius: 9px;
+  color: var(--hive-hud-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.hive-summary-breakdown > span {
+  flex-basis: 100%;
+}
+
+.hive-summary-breakdown strong {
+  color: var(--hive-hud-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.hive-summary-failure-list {
+  min-width: 0;
+  border: 1px solid var(--hive-hud-border);
+  border-radius: 9px;
+  padding: 7px 10px;
+  color: var(--hive-hud-muted);
+  font-size: 11px;
+}
+
+.hive-summary-failure-list > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--hive-hud-fg);
+}
+
+.hive-summary-failure-list > summary::before {
+  content: '›';
+  flex: none;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.hive-summary-failure-list[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.hive-summary-failure-list > summary > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hive-summary-failure-list > summary > strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.hive-summary-failure-list ul {
+  list-style: none;
+  margin: 7px 0 0;
+  padding: 0;
+}
+
+.hive-summary-failure-list li {
+  display: grid;
+  gap: 3px;
+  padding: 8px 0;
+  border-top: 1px solid var(--hive-hud-border);
+  overflow-wrap: anywhere;
+}
+
+.hive-summary-failure-list__heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 8px;
+  color: var(--hive-hud-muted);
+}
+
+.hive-summary-failure-list__heading strong {
+  color: var(--hive-hud-fg);
+}
+
+.hive-summary-failure-list p {
+  margin: 4px 0;
+  line-height: 1.45;
+}
+
+.hive-summary-failure-list small {
+  color: var(--hive-hud-faint);
+  font-size: 10px;
 }
 
 .hive-summary-group {
