@@ -34,14 +34,21 @@ const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 /// Deterministic validation of isolated child drafts (no execution or mutation).
 pub mod isolated_children;
 
+/// Attribution of an observed path for change-set validation and selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathAttribution {
+    /// A change attributed to the agent's approved edit paths.
     AgentAuthored,
+    /// A path already dirty at baseline capture; preserve the user's work.
     PreExistingUser,
+    /// A change observed outside the approved agent or generation paths.
     ExternalConcurrent,
+    /// A change attributed to an explicitly approved generation path.
     GeneratedByApprovedTool,
+    /// A sensitive path excluded from automatic change publication.
     Secret,
+    /// Attribution is unresolved and cannot justify selecting the path.
     Ambiguous,
 }
 
@@ -64,13 +71,20 @@ pub enum PendingCommitReconciliation {
     Unknown,
 }
 
+/// Snapshot of the Git HEAD and existing dirty paths before agent changes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitDirtyBaseline {
+    /// Observed HEAD commit, absent when no commit is available.
     pub head_commit: Option<String>,
+    /// Tracked paths with working-tree modifications at capture time.
     pub tracked_modified: Vec<String>,
+    /// Paths with staged changes at capture time.
     pub staged: Vec<String>,
+    /// Untracked paths present at capture time.
     pub untracked: Vec<String>,
+    /// Observed dirty-path hashes encoded as `path=hash` entries.
     pub relevant_hashes: Vec<String>,
+    /// Snapshot capture time in Unix epoch milliseconds.
     pub captured_at_ms: i64,
 }
 
