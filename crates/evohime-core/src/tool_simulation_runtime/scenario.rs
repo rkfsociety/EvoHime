@@ -1235,6 +1235,114 @@ mod tests {
         trace
     }
 
+    fn synthetic_response(
+        scope: &str,
+        iteration: usize,
+        output_tokens: Option<u64>,
+        tool_call_count: usize,
+    ) -> crate::CoreEvent {
+        crate::CoreEvent::ModelTrace {
+            task_id: scope.into(),
+            phase: "response".into(),
+            iteration,
+            model: "synthetic".into(),
+            route: None,
+            message_count: 1,
+            tool_count: 1,
+            tool_call_count,
+            estimated_input_tokens: 1,
+            input_tokens: Some(1),
+            output_tokens,
+            cache_tokens: None,
+            request_id: None,
+            response_id: None,
+            content_bytes: None,
+            latency_ms: None,
+            content_sha256: Some(MODEL.into()),
+        }
+    }
+
+    #[test]
+    fn captured_turns_bind_usage_and_fixture_events_across_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("scenario.db");
+        let db = journal_db(&path);
+        let mut test = TestScenario::new();
+        let frozen = test.freeze(1).unwrap();
+        let claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let first = synthetic_response(claim.trace_scope(), 0, Some(256), 0);
+        let capture = claim.start_capture("synthetic", MODEL).unwrap();
+        assert_eq!(capture.output_limit().unwrap(), 256);
+        let capture = capture.response(&first).unwrap();
+        assert!(capture.output_limit().is_err());
+        capture
+            .finish(TurnObservation::ClarificationRequested)
+            .unwrap();
+        drop(db);
+
+        let db = evohime_local_storage::LocalDatabase::open(&path).unwrap();
+        let claim = frozen.claim_next_turn(&db, "a", MODEL, None).unwrap();
+        let call = synthetic_response(claim.trace_scope(), 0, Some(200), 1);
+        let done = synthetic_response(claim.trace_scope(), 1, Some(56), 0);
+        let capture = claim.start_capture("synthetic", MODEL).unwrap();
+        let capture = capture.response(&call).unwrap();
+        assert!(capture.output_limit().is_err());
+        let (capture, _) = capture
+            .fixture(&mut test.runtime, approval_fixture_request(), None)
+            .unwrap();
+        assert_eq!(capture.output_limit().unwrap(), 56);
+        let target = capture
+            .response(&done)
+            .unwrap()
+            .finish(TurnObservation::Completed)
+            .unwrap();
+        assert_eq!(target, frozen.recover_committed_turn(&db, "a").unwrap());
+        assert_eq!(test.runtime.completed_count(), 1);
+    }
+
+    #[test]
+    fn ambiguous_responses_leave_a_non_replayable_claim() {
+        use journal::ScenarioJournalError;
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let frozen = TestScenario::new().freeze(1).unwrap();
+        for attempt in ["unknown", "excess", "scope", "replay", "calls", "missing"] {
+            let claim = frozen.claim_next_turn(&db, attempt, MODEL, None).unwrap();
+            let scope = claim.trace_scope().to_owned();
+            let response = synthetic_response(&scope, 0, Some(200), 0);
+            let capture = claim.start_capture("synthetic", MODEL).unwrap();
+            match attempt {
+                "excess" | "replay" => {
+                    let capture = capture.response(&response).unwrap();
+                    let next = if attempt == "excess" {
+                        synthetic_response(&scope, 1, Some(57), 0)
+                    } else {
+                        response
+                    };
+                    assert!(capture.response(&next).is_err());
+                }
+                "missing" => {
+                    let call = synthetic_response(&scope, 0, Some(1), 1);
+                    let capture = capture.response(&call).unwrap();
+                    assert!(capture.finish(TurnObservation::Completed).is_err());
+                }
+                _ => {
+                    let invalid = match attempt {
+                        "scope" => synthetic_response("other", 0, Some(1), 0),
+                        "calls" => synthetic_response(&scope, 0, Some(1), 5),
+                        _ => synthetic_response(&scope, 0, None, 0),
+                    };
+                    assert!(capture.response(&invalid).is_err());
+                }
+            }
+            assert!(matches!(
+                frozen.claim_next_turn(&db, attempt, MODEL, None),
+                Err(ScenarioJournalError::Pending)
+            ));
+        }
+    }
+
     #[test]
     fn successful_calls_must_match_the_current_claim_exactly() {
         use evohime_service_contract::execution_trace_evaluation::TraceEventOutcome;

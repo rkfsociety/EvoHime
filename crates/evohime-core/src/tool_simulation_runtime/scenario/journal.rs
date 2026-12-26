@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
 use evohime_service_contract::execution_trace_evaluation::{
-    evaluate_trace, ExecutionTrace, TraceEvaluationContract, TraceEvaluationOutcome,
+    evaluate_trace, ExecutionTrace, ExecutionTraceEvent, TraceEvaluationContract,
+    TraceEvaluationOutcome,
     TraceEvaluationReport, TraceEventKind, TraceEventOutcome, TraceTerminalState, MAX_TRACE_EVENTS,
     TRACE_SCHEMA_VERSION,
 };
@@ -795,6 +796,175 @@ impl FrozenScenario {
     }
 }
 
+/// Capture for one isolated synthetic adapter. Consuming operations leave
+/// the reservation pending on ambiguous failures. No provider is invoked.
+pub struct ScenarioCapture<'a> {
+    claim: ClaimedScenarioTurn<'a>,
+    model: String,
+    responses: usize,
+    remaining: u32,
+    outstanding: usize,
+    events: Vec<ExecutionTraceEvent>,
+}
+
+impl<'a> ClaimedScenarioTurn<'a> {
+    /// Bind the trusted owner's frozen selection before any synthetic dispatch.
+    /// The caller must route only this claim's Core events to the capture.
+    pub fn start_capture(
+        self,
+        model: &str,
+        selection_hash: &str,
+    ) -> Result<ScenarioCapture<'a>, ScenarioJournalError> {
+        self.check_active()?;
+        if selection_hash != self.scenario.snapshot.model_hash
+            || model.trim().is_empty()
+            || model.len() > 256
+            || self.fixture_attempts != 0
+            || self.approval_gate.is_some()
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        Ok(ScenarioCapture {
+            remaining: self.scenario.bounds().max_output_tokens_per_turn,
+            claim: self,
+            model: model.to_owned(),
+            responses: 0,
+            outstanding: 0,
+            events: Vec::new(),
+        })
+    }
+}
+
+impl ScenarioCapture<'_> {
+    /// Maximum permitted output for the next synthetic response.
+    pub fn output_limit(&self) -> Result<u32, ScenarioJournalError> {
+        self.claim.check_active()?;
+        if self.outstanding != 0
+            || self.responses >= self.claim.scenario.bounds().max_steps_per_turn as usize
+            || self.remaining == 0
+        {
+            return Err(SimulationError::Limit("scenario_response_budget").into());
+        }
+        Ok(self.remaining)
+    }
+
+    /// Accept an ordered response from the trusted, turn-scoped Core event sink.
+    /// Usage is mandatory. The journal stores only a deterministic receipt.
+    pub fn response(mut self, event: &crate::CoreEvent) -> Result<Self, ScenarioJournalError> {
+        let limit = self.output_limit()?;
+        let crate::CoreEvent::ModelTrace {
+            task_id,
+            phase,
+            iteration,
+            model,
+            output_tokens: Some(tokens),
+            tool_call_count,
+            content_sha256,
+            ..
+        } = event
+        else {
+            return Err(ScenarioJournalError::Evidence);
+        };
+        let calls_left = self.claim.scenario.bounds().max_steps_per_turn
+            - self.claim.fixture_attempts;
+        if task_id != self.claim.trace_scope()
+            || phase != "response"
+            || *iteration != self.responses
+            || model != &self.model
+            || *tokens > u64::from(limit)
+            || *tool_call_count > calls_left as usize
+            || content_sha256
+                .as_deref()
+                .is_some_and(|hash| !valid_digest(hash))
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        let receipt = digest(&(
+            "scenario-response-v1",
+            task_id,
+            iteration,
+            tokens,
+            tool_call_count,
+            content_sha256,
+        ))?;
+        self.remaining -= *tokens as u32;
+        self.responses += 1;
+        self.outstanding = *tool_call_count;
+        let mut event = self.event(TraceEventKind::EvidenceAttached)?;
+        event.evidence_refs.push(receipt);
+        self.events.push(event);
+        Ok(self)
+    }
+
+    fn event(&self, kind: TraceEventKind) -> Result<ExecutionTraceEvent, ScenarioJournalError> {
+        if self.events.len() >= MAX_TRACE_EVENTS {
+            return Err(SimulationError::Limit("scenario_capture_events").into());
+        }
+        let sequence = self.events.len() as u64 + 1;
+        Ok(ExecutionTraceEvent {
+            sequence,
+            event_id: format!("capture-{sequence}"),
+            kind,
+            tool_id: None,
+            args_digest: None,
+            approval_id: None,
+            effect_id: None,
+            evidence_refs: Vec::new(),
+            retry_of: None,
+            outcome: TraceEventOutcome::Succeeded,
+        })
+    }
+
+    /// Resolve a declared tool call through the exact frozen interceptor only.
+    pub fn fixture(
+        mut self,
+        runtime: &mut ToolSimulationRuntime,
+        request: SimulationRequest,
+        contract: Option<&ResponseContract>,
+    ) -> Result<(Self, SimulationResult), ScenarioJournalError> {
+        if self.outstanding == 0 {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        let mut event = self.event(TraceEventKind::ToolCall)?;
+        let result = self.claim.simulate_fixture(runtime, request, contract)?;
+        let (tool, input) = self
+            .claim
+            .successful_calls
+            .last()
+            .ok_or(ScenarioJournalError::Evidence)?;
+        event.tool_id = Some(tool.clone());
+        event.args_digest = Some(input.clone());
+        self.events.push(event);
+        self.outstanding -= 1;
+        Ok((self, result))
+    }
+
+    /// Commit only the trace built by this capture. Gate and failure paths
+    /// require separate evidence and cannot be synthesized from a response.
+    pub fn finish(
+        self,
+        observation: TurnObservation,
+    ) -> Result<TransitionTarget, ScenarioJournalError> {
+        if self.responses == 0 || self.outstanding != 0 {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        let terminal_state = match observation {
+            TurnObservation::Completed => TraceTerminalState::Completed,
+            TurnObservation::ClarificationRequested => TraceTerminalState::Partial,
+            TurnObservation::Cancelled => TraceTerminalState::Interrupted,
+            _ => return Err(ScenarioJournalError::Evidence),
+        };
+        let trace = ExecutionTrace {
+            schema_version: TRACE_SCHEMA_VERSION,
+            run_id: self.claim.scenario.snapshot.run_id.clone(),
+            attempt_id: self.claim.trace_scope.clone(),
+            terminal_state,
+            events: self.events,
+        };
+        self.claim.commit(observation, &trace)
+    }
+}
+
 impl ClaimedScenarioTurn<'_> {
     #[cfg(test)]
     pub(super) fn expire_for_test(&mut self) {
@@ -895,7 +1065,7 @@ impl ClaimedScenarioTurn<'_> {
         Ok((result, approval_id))
     }
 
-    fn begin_fixture_attempt(&mut self) -> Result<(), ScenarioJournalError> {
+    fn check_active(&self) -> Result<(), ScenarioJournalError> {
         check_deadline(self.deadline, std::time::Instant::now())?;
         // Recheck the existing run and durable claim before each synthetic
         // invocation. The eventual turn owner still handles cancellation races.
@@ -916,6 +1086,11 @@ impl ClaimedScenarioTurn<'_> {
         if !running || !pending {
             return Err(ScenarioJournalError::NotReserved);
         }
+        check_deadline(self.deadline, std::time::Instant::now())
+    }
+
+    fn begin_fixture_attempt(&mut self) -> Result<(), ScenarioJournalError> {
+        self.check_active()?;
         if self.fixture_attempts >= self.scenario.bounds().max_steps_per_turn {
             return Err(SimulationError::Limit("scenario_fixture_attempts").into());
         }
