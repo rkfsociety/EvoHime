@@ -167,10 +167,13 @@ async function captureGeneralSettings(page, origin, width, height) {
   }
   await diagnosticDisclosure.locator('summary').click()
   await page.locator('.diagnostics-settings__filters').waitFor({ state: 'visible' })
-  const diagnosticLayout = await page.locator('.diagnostics-settings').evaluate(element => {
+  const diagnosticLayout = await diagnosticDisclosure.evaluate(element => {
     const filters = element.querySelector('.diagnostics-settings__filters').getBoundingClientRect()
+    // The primary local-report action is outside this disclosure. Compare
+    // these filters only to their own export actions, not the top save button.
     const actions = element.querySelector('.diagnostics-settings__actions').getBoundingClientRect()
-    return { filterBottom: filters.bottom, actionsTop: actions.top, width: element.clientWidth, scrollWidth: element.scrollWidth }
+    const panel = element.closest('.diagnostics-settings')
+    return { filterBottom: filters.bottom, actionsTop: actions.top, width: panel.clientWidth, scrollWidth: panel.scrollWidth }
   })
   if (diagnosticLayout.actionsTop < diagnosticLayout.filterBottom - 1 || diagnosticLayout.scrollWidth > diagnosticLayout.width + 2) {
     throw new Error(`Diagnostic filter/action layout overlaps: ${JSON.stringify(diagnosticLayout)}`)
