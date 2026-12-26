@@ -727,6 +727,8 @@ struct TaskState {
     progress_units: usize,
     last_progress_round: usize,
     strategy_changed: bool,
+    tree_has_paths: bool,
+    tree_recovery_used: bool,
     last_effect_round: usize,
     recovery_attempted: bool,
     recovery_replays: HashSet<u64>,
@@ -738,6 +740,20 @@ struct TaskState {
 }
 
 impl TaskState {
+    // An invalid tree path is correctable even after the search strategy is
+    // narrowed, provided that no usable source evidence was collected yet.
+    // This is a one-shot correction, not an additional budget or permission.
+    fn can_correct_tree(&self) -> bool {
+        !self.tree_recovery_used
+            && !self.tree_has_paths
+            && !self.coverage.has_file_evidence()
+            && self.findings.is_empty()
+            && self.effects.is_empty()
+            && self.guard.failures.iter().any(|((name, _), (code, _))| {
+                name == "github_find_files" && *code == "github_invalid_path"
+            })
+    }
+
     fn observe(&mut self, call: &NativeToolCall, output: &str, round: usize) {
         if call.name == "tool_search" || call.name == "tool_describe" {
             return;
@@ -749,6 +765,15 @@ impl TaskState {
             return;
         }
         let data = &value["output"];
+        if call.name == "github_find_files"
+            && data["items"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["path"].as_str().is_some_and(|p| !p.is_empty()))
+            })
+        {
+            self.tree_has_paths = true;
+        }
         if call.name == "github_search_file" {
             if let Some(items) = data["items"].as_array() {
                 for item in items.iter().take(10) {
@@ -1326,13 +1351,19 @@ async fn run_inner(
         if removed > 0 {
             host.diagnostic("context_compacted_bytes", removed as u64);
         }
-        // A forced strategy change removes search from the advertised and accepted tools.
+        // A forced strategy change removes search from the advertised and
+        // accepted tools, except for one correction of a previously invalid
+        // tree path when no source evidence exists. Freeze this restriction
+        // for the entire response, even if an earlier call produces progress.
+        let search_paused = state.strategy_changed;
+        let tree_correction = search_paused && state.can_correct_tree();
         let available: Vec<ToolSpec> = specs
             .iter()
             .filter(|spec| {
                 host.current_tool_allowed(&spec.function.name)
                     && (!state.strategy_changed
-                        || !crate::agent_evidence::is_search(&spec.function.name))
+                        || !crate::agent_evidence::is_search(&spec.function.name)
+                        || (tree_correction && spec.function.name == "github_find_files"))
             })
             .cloned()
             .collect();
@@ -1347,6 +1378,16 @@ async fn run_inner(
                 .take_while(|message| message.role == ChatRole::System)
                 .count();
             request_messages.insert(prefix, ChatMessage::text(ChatRole::System, hint));
+        }
+        if tree_correction
+            && available
+                .iter()
+                .any(|spec| spec.function.name == "github_find_files")
+        {
+            request_messages.push(ChatMessage::text(
+                ChatRole::System,
+                "Exception to the search pause: one corrected github_find_files lookup is available because a previous tree path was invalid and no source evidence exists. Use an empty prefix for the repository root or a valid repository-relative directory, once. Do not retry the same invalid arguments. This exception does not extend the task budget.",
+            ));
         }
         if state.strategy_changed {
             request_messages.push(ChatMessage::text(
@@ -1481,6 +1522,7 @@ async fn run_inner(
                         .iter()
                         .any(|spec| spec.function.name == candidate.name)
                         && candidate.name != "tool_search"
+                        && !(tree_correction && candidate.name == "github_find_files")
                         && host.current_tool_allowed(&candidate.name)
                         && host.parallel_read(&candidate.name)
                         && host.repeatable_read(&candidate.name)
@@ -1548,7 +1590,14 @@ async fn run_inner(
             };
             state.attempts += 1;
             let advertised = specs.iter().any(|spec| spec.function.name == call.name)
-                && host.current_tool_allowed(&call.name);
+                && host.current_tool_allowed(&call.name)
+                && (!tree_correction
+                    || call.name != "github_find_files"
+                    || state.can_correct_tree());
+            if advertised && tree_correction && call.name == "github_find_files" {
+                state.tree_recovery_used = true;
+                host.diagnostic("task_tree_path_correction", state.attempts as u64);
+            }
             let name = if advertised {
                 call.name.as_str()
             } else {
@@ -1613,7 +1662,25 @@ async fn run_inner(
                 last_batch_failed = true;
                 progress("tool_error", &detail);
                 host.diagnostic("tool_not_allowed", state.calls as u64);
-                json!({"ok":false,"error":"tool_not_allowed","hint": if catalogue.owns_search() && specs.iter().any(|spec|spec.function.name=="tool_search") { "If an authorized tool schema is hidden, use tool_search with the exact ID; call it only when subsequently advertised." } else { "The tool is not available in this request." }}).to_string()
+                let hint = if tree_correction
+                    && call.name == "github_find_files"
+                    && state.tree_recovery_used
+                {
+                    "The one corrected tree lookup was already consumed. Use collected evidence or report the blocker."
+                } else if search_paused
+                    && crate::agent_evidence::is_search(&call.name)
+                    && specs.iter().all(|spec| spec.function.name != call.name)
+                    && available.iter().all(|spec| spec.function.name != call.name)
+                {
+                    "Search is paused or unavailable. Use collected evidence or report the blocker."
+                } else if catalogue.owns_search()
+                    && specs.iter().any(|spec| spec.function.name == "tool_search")
+                {
+                    "If an authorized tool schema is hidden, use tool_search with the exact ID; call it only when subsequently advertised."
+                } else {
+                    "The tool is not available in this request."
+                };
+                json!({"ok":false,"error":"tool_not_allowed","hint":hint}).to_string()
             } else if let Some(value) = covered.filter(|_| advertised) {
                 state.skipped += 1;
                 host.diagnostic("tool_range_cache_hit", state.skipped as u64);
@@ -1693,7 +1760,12 @@ async fn run_inner(
                         progress("tool_start", &detail);
                         let eligible: Vec<_> = available
                             .iter()
-                            .filter(|spec| host.current_tool_allowed(&spec.function.name))
+                            .filter(|spec| {
+                                host.current_tool_allowed(&spec.function.name)
+                                    && (!tree_correction
+                                        || spec.function.name != "github_find_files"
+                                        || state.can_correct_tree())
+                            })
                             .cloned()
                             .collect();
                         catalogue.discover(&eligible, specs, &call.arguments)
@@ -2122,6 +2194,146 @@ mod tests {
                 .ok_or_else(|| ProviderError::Config("unexpected model request".into()))?;
             Ok((response, true))
         }
+    }
+
+    #[derive(Default)]
+    struct TreeCorrectionHost {
+        paths: Vec<String>,
+        parallel_batches: usize,
+        revoke_after_failure: bool,
+    }
+
+    impl PortableToolHost for TreeCorrectionHost {
+        fn repeatable_read(&self, name: &str) -> bool {
+            name == "github_find_files"
+        }
+        fn parallel_read(&self, name: &str) -> bool {
+            self.repeatable_read(name)
+        }
+        fn current_tool_allowed(&self, name: &str) -> bool {
+            name != "github_find_files" || !self.revoke_after_failure || self.paths.is_empty()
+        }
+        async fn execute_reads(
+            &mut self,
+            calls: &[NativeToolCall],
+            first: u64,
+        ) -> Vec<Result<String, &'static str>> {
+            self.parallel_batches += 1;
+            let mut results = Vec::new();
+            for (index, call) in calls.iter().enumerate() {
+                results.push(self.execute(call, first + index as u64).await);
+            }
+            results
+        }
+        async fn execute(&mut self, call: &NativeToolCall, _: u64) -> Result<String, &'static str> {
+            let args: Value = serde_json::from_str(&call.arguments).map_err(|_| "invalid")?;
+            let path = args["prefix"].as_str().ok_or("invalid")?;
+            self.paths.push(path.to_owned());
+            if path.starts_with("../") {
+                return Err("github_invalid_path");
+            }
+            Ok(json!({"ok":true,"output":{"items":[{"path":"src/lib.rs"}]}}).to_string())
+        }
+        fn diagnostic(&self, _: &'static str, _: u64) {}
+    }
+
+    #[tokio::test]
+    async fn invalid_tree_path_can_be_corrected_once_after_search_pause() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        for (revoke, corrected) in [
+            (false, ""),
+            (true, ""),
+            (false, "../invalid"),
+            (false, "../still-invalid"),
+        ] {
+            let mut host = TreeCorrectionHost {
+                revoke_after_failure: revoke,
+                ..Default::default()
+            };
+            let mut responses: VecDeque<_> = (0..3)
+                .map(|index| ChatResult {
+                    tool_calls: vec![call(
+                        &index.to_string(),
+                        "github_find_files",
+                        r#"{"prefix":"../invalid"}"#,
+                    )],
+                    ..Default::default()
+                })
+                .collect();
+            responses.push_back(ChatResult {
+                tool_calls: vec![
+                    call(
+                        "correct",
+                        "github_find_files",
+                        &json!({"prefix":corrected}).to_string(),
+                    ),
+                    call("extra", "github_find_files", r#"{"prefix":"src"}"#),
+                ],
+                ..Default::default()
+            });
+            responses.push_back(ChatResult {
+                content: "done".into(),
+                ..Default::default()
+            });
+            let mut provider = Model {
+                responses,
+                tool_counts: Vec::new(),
+            };
+            let specs = [
+                ToolSpec::function("github_find_files", "Tree", json!({"type":"object"})),
+                ToolSpec::function("read", "Other", json!({"type":"object"})),
+            ];
+            run(
+                &mut provider,
+                "test-model",
+                Vec::new(),
+                ChatRequestOptions::default(),
+                &specs,
+                &registry,
+                &mut host,
+                TaskBudget::adaptive(),
+                &mut |_, _| {},
+            )
+            .await
+            .expect("bounded task");
+            assert_eq!(host.parallel_batches, 0);
+            if revoke {
+                assert_eq!(host.paths, ["../invalid"]);
+                assert_eq!(provider.tool_counts[3], 1);
+            } else {
+                if corrected == "../invalid" {
+                    assert_eq!(host.paths, ["../invalid"]);
+                } else {
+                    assert_eq!(host.paths, ["../invalid", corrected]);
+                }
+                assert_eq!(provider.tool_counts[3], 2);
+            }
+        }
+    }
+
+    #[test]
+    fn tree_correction_requires_invalid_path_and_no_source_evidence() {
+        let mut state = TaskState::default();
+        assert!(!state.can_correct_tree());
+        state.guard.failures.insert(
+            ("github_find_files".into(), "{}".into()),
+            ("github_auth_failed", 1),
+        );
+        assert!(!state.can_correct_tree());
+        state.guard.failures.insert(
+            ("github_find_files".into(), "{}".into()),
+            ("github_invalid_path", 1),
+        );
+        assert!(state.can_correct_tree());
+        state.observe(
+            &call("tree", "github_find_files", "{}"),
+            r#"{"ok":true,"output":{"items":[{"path":"src/lib.rs"}]}}"#,
+            0,
+        );
+        assert!(!state.can_correct_tree());
+        state.tree_has_paths = false;
+        state.tree_recovery_used = true;
+        assert!(!state.can_correct_tree());
     }
 
     #[tokio::test]

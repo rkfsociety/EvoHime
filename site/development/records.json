@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "portable-tree-path-correction-223-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Однократная коррекция поиска дерева GitHub",
+        "en": "One-shot GitHub tree lookup correction"
+      },
+      "summary": {
+        "ru": "Кандидат Core 943 / Android 223: после ошибки пути и паузы поиска только ранее разрешённая операция поиска дерева получает одну попытку с исправленными аргументами при отсутствии исходных фактов. Новых прав и увеличения бюджета нет. CI и повтор теста ожидаются.",
+        "en": "Core 943 / Android 223 candidate: after an invalid tree path and a search pause, one previously authorized tree lookup may be corrected if no source evidence exists. No new permissions or budget expansion. CI and live retest pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "android-github-tree-prefix-222-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Resilient GitHub tree search"
       },
       "summary": {
-        "ru": "Кандидат Android 222: канонический корень и директории в поиске дерева, проверка аргументов до сетевых вызовов, единая идентичность эквивалентных чтений. При этом строгие пути файлов и неизменяемый SHA сохраняются. CI и повтор теста ожидаются.",
-        "en": "Android 222 candidate: canonical root and directory filters, validation before network requests, and a shared identity for equivalent reads. Strict file paths and commit pinning remain intact. CI and live retest pending."
+        "ru": "Android 222 опубликован: канонический корень и директории в поиске дерева, проверка аргументов до сетевых вызовов, единая идентичность эквивалентных чтений. Строгие пути файлов и неизменяемый SHA сохраняются. CI зелёный, APK проверен, живой повтор теста ожидается.",
+        "en": "Android 222 published: canonical root and directory filters, validation before network requests, and a shared identity for equivalent reads. Strict file paths and commit pinning remain intact. CI passed and APK verified; live retest pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

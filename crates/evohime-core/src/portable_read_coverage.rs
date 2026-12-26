@@ -30,6 +30,10 @@ fn valid_sha(s: &str) -> bool {
 }
 
 impl Coverage {
+    pub(super) fn has_file_evidence(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
     // Bounded, revision-pinned excerpts for recovery and strategy changes.
     pub(super) fn memory(&self) -> Value {
         let files: Vec<_> = self.ranges.iter().take(16).map(|((repo, branch, sha, path), range)| {
