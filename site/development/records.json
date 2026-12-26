@@ -2,6 +2,48 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "hive-verified-project-memory-plan-215",
+      "kind": "decision",
+      "status": "planned",
+      "title": {
+        "ru": "Улей: проверяемая память проектов",
+        "en": "Hive: verified project memory"
+      },
+      "summary": {
+        "ru": "План 215: целевая выборка подтверждённых сведений, обновление по изменениям, изоляция областей доступа и защита от повторного учёта одной записи. Существующие владельцы памяти и Survey сохраняются; реализация и живая приёмка ожидаются.",
+        "en": "Plan 215: task-relevant verified retrieval, incremental freshness, scope isolation and independent evidence deduplication. Existing memory and Survey owners remain authoritative; implementation and live acceptance are pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/215-0-hive-verified-project-memory.md"
+    },
+    {
+      "id": "hive-durable-task-graph-plan-216",
+      "kind": "decision",
+      "status": "planned",
+      "title": {
+        "ru": "Улей: долговечный граф задач",
+        "en": "Hive: durable task graph"
+      },
+      "summary": {
+        "ru": "План 216: Королева определяет зависимости, runtime допускает готовые независимые задачи, сохраняет принятые результаты и восстанавливает только неудачный этап. Измеряются реальные исходы, время, ресурсы и повторы, а не формальное число агентов.",
+        "en": "Plan 216: Queen proposes dependencies, runtime admits ready independent work, persists accepted artifacts and retries only failed steps. Measure verified outcomes, time, resources and repeated work rather than agent count."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/216-0-hive-durable-task-graph.md"
+    },
+    {
+      "id": "hive-isolated-integration-plan-217",
+      "kind": "decision",
+      "status": "planned",
+      "title": {
+        "ru": "Улей: изолированные исполнители и интеграция",
+        "en": "Hive: isolated workers and integration"
+      },
+      "summary": {
+        "ru": "План 217: отдельные проверенные рабочие копии, разделение областей записи, единый владелец интеграции и публикация после независимых проверок. Не расширяет права, не обходит CI и не заявляется реализованным.",
+        "en": "Plan 217: verified isolated workspaces, disjoint write scopes, one integration owner and publication after independent verification. No permission expansion or CI bypass; not yet implemented."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/217-0-hive-isolated-implementation-integration.md"
+    },
+    {
       "id": "hive-survey-architect-artifact-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +52,8 @@
         "en": "Hive: validated architect map"
       },
       "summary": {
-        "ru": "Живой Survey Hive 179 завершился частично: первый отчёт архитектора содержал неразмеченный JSON с пустыми рабочими группами, а итоговая карта отсутствовала. Кандидат Core 965/Hive 180 требует единый размеченный блок схемы 2, отклоняет невалидный результат, закрепляет принятый артефакт в рамках задачи и направляет Королеву на точечное исправление без повторной разведки. Проверка структуры не доказывает реальное состояние Git; независимая проверка выделенной копии и базы сохраняется. CI и живой повтор ожидаются.",
-        "en": "Live Hive 179 Survey ended partial: the first architect report contained untagged JSON with empty worker groups, and the final map was missing. Candidate Core 965/Hive 180 requires one tagged schema-2 block, rejects invalid output, pins the accepted artifact within the task and directs Queen to a targeted correction without repeating research. Shape validation is not Git evidence; independent checkout and basis verification remain required. CI and live replay are pending."
+        "ru": "Живой Survey Hive 179 завершился частично: первый отчёт архитектора содержал неразмеченный JSON с пустыми рабочими группами, а итоговая карта отсутствовала. Код Core 965/Hive 181 требует единый размеченный блок схемы 2, отклоняет невалидный результат, закрепляет принятый артефакт в рамках задачи и направляет Королеву на точечное исправление без повторной разведки. Проверка структуры не доказывает реальное состояние Git; независимая проверка выделенной копии и базы сохраняется. Тесты Hive 180 прошли, выпуск остановила проверка устаревшего комментария; поправка Hive 181 и живой повтор ожидаются.",
+        "en": "Live Hive 179 Survey ended partial: the first architect report contained untagged JSON with empty worker groups, and the final map was missing. Core 965/Hive 181 code requires one tagged schema-2 block, rejects invalid output, pins the accepted artifact within the task and directs Queen to a targeted correction without repeating research. Shape validation is not Git evidence; independent checkout and basis verification remain required. Hive 180 tests passed but release was blocked by an obsolete comment lint; Hive 181 correction and live replay remain pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },
@@ -24,8 +66,8 @@
         "en": "Windows legacy self-update verification"
       },
       "summary": {
-        "ru": "Код 177 вызывает обычную проверку нового worker, тогда как 178 блокирует её при активной транзакции. Кандидат 179/installer 85 разрешает только чтение и подтверждение уже установленного комплекта по трём совпадающим квитанциям и проверке архива/worker/UI; конкурентное применение по-прежнему запрещено. CI и живой переход ожидаются.",
-        "en": "Updater 177 calls a normal check on the new worker, while 178 blocks it during an active transaction. Candidate 179/installer 85 permits only read-only verification of the already swapped set using matching receipts and archive/worker/UI bytes; concurrent apply remains blocked. CI and live transition are pending."
+        "ru": "Код 177 вызывает обычную проверку нового worker, тогда как 178 блокирует её при активной транзакции. Опубликованные updater 179/installer 85 разрешает только чтение и подтверждение уже установленного комплекта по трём совпадающим квитанциям и проверке архива/worker/UI; конкурентное применение по-прежнему запрещено. CI зелёный; восстановление через установщик 84 проверено, прямой переход 177→179 ещё требует живой проверки.",
+        "en": "Updater 177 calls a normal check on the new worker, while 178 blocks it during an active transaction. Published updater 179/installer 85 permits only read-only verification of the already swapped set using matching receipts and archive/worker/UI bytes; concurrent apply remains blocked. CI green; recovery through installer 84 verified, direct live 177→179 remains pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/shell-ui.md"
     },

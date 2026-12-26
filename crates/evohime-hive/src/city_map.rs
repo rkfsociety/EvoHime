@@ -125,8 +125,6 @@ const FALLBACK_SOURCE_DIR_NAMES: &[&str] = &[
     "src", "app", "lib", "services", "packages", "apps", "cmd", "internal", "server", "client",
 ];
 
-/// Upper bound applied to every free-form string field of the schema.
-
 /// Deterministic FNV-1a 128-bit hash (no external crypto crates).
 pub fn fnv1a_128(bytes: &[u8]) -> u128 {
     // Standard FNV-1a 128-bit offset basis.
