@@ -197,6 +197,8 @@ pub struct ObservationCycleReport {
     pub active_project_id: Option<String>,
     /// Whether proactive evolution is enabled in `HiveSettings`.
     pub proactive_evolution_enabled: bool,
+    /// New autonomous admissions paused without cancelling in-flight tasks.
+    pub autonomous_admission_paused: bool,
     /// Fingerprint of the current primary workspace state.
     pub project_fingerprint: Option<String>,
     /// Whether the project changed since the last durable survey.
@@ -408,7 +410,7 @@ struct DaemonState {
     reason: &'static str,
     last_logged_state: Option<(bool, &'static str, &'static str)>,
     last_status_emit_at: Option<std::time::Instant>,
-    last_proactive_enabled: Option<bool>,
+    last_admission_enabled: Option<bool>,
 }
 
 struct Inner {
@@ -530,7 +532,7 @@ impl HiveObservationDaemon {
                 reason: "",
                 last_logged_state: None,
                 last_status_emit_at: None,
-                last_proactive_enabled: None,
+                last_admission_enabled: None,
             }),
             last_llm_dispatch_at: std::sync::Mutex::new(None),
             notify: tokio::sync::Notify::new(),
@@ -666,9 +668,10 @@ impl Inner {
         }
         {
             let mut state = self.state();
-            let proactive_enabled = report.proactive_evolution_enabled;
-            if let Some(prev) = state.last_proactive_enabled {
-                if prev != proactive_enabled && proactive_enabled {
+            let admission_enabled =
+                report.proactive_evolution_enabled && !report.autonomous_admission_paused;
+            if let Some(prev) = state.last_admission_enabled {
+                if prev != admission_enabled && admission_enabled {
                     state.next_wake_at_ms = None;
                     if let Ok(mut last_dispatch) = self.last_llm_dispatch_at.lock() {
                         *last_dispatch = None;
@@ -676,7 +679,7 @@ impl Inner {
                     self.notify.notify_one();
                 }
             }
-            state.last_proactive_enabled = Some(proactive_enabled);
+            state.last_admission_enabled = Some(admission_enabled);
         }
 
         if !report.proactive_evolution_enabled {
@@ -1082,15 +1085,17 @@ impl Inner {
                     idle_cycle_event(&report),
                     serde_json::json!({ "cycles": self.cycle_counter.load(Ordering::SeqCst) }),
                 );
-                let status = if report.proactive_evolution_enabled {
-                    HIVE_OBSERVATION_OBSERVING
+                let (status, reason) = if !report.proactive_evolution_enabled {
+                    (HIVE_OBSERVATION_WAITING_FOR_TASKS, "waiting_for_tasks")
+                } else if report.autonomous_admission_paused && report.evolution_in_flight {
+                    (HIVE_OBSERVATION_OBSERVING, "autonomous_admission_draining")
+                } else if report.autonomous_admission_paused {
+                    (
+                        HIVE_OBSERVATION_WAITING_FOR_TASKS,
+                        "autonomous_admission_paused",
+                    )
                 } else {
-                    HIVE_OBSERVATION_WAITING_FOR_TASKS
-                };
-                let reason = if report.proactive_evolution_enabled {
-                    ""
-                } else {
-                    "waiting_for_tasks"
+                    (HIVE_OBSERVATION_OBSERVING, "")
                 };
                 self.publish(status, next_wake_at(local_interval), reason);
                 local_interval
@@ -1210,7 +1215,7 @@ impl Inner {
 /// then the daily ceiling and configured/account windows, and only then may a
 /// Level 2 LLM dispatch task be created.
 pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> ObservationDecision {
-    if !report.proactive_evolution_enabled {
+    if !report.proactive_evolution_enabled || report.autonomous_admission_paused {
         return ObservationDecision::AllGood;
     }
     if let Some(status) = &report.codex_status {
@@ -1332,6 +1337,8 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
 fn idle_cycle_event(report: &ObservationCycleReport) -> &'static str {
     if report.evolution_in_flight {
         "hive.observation_in_flight"
+    } else if report.proactive_evolution_enabled && report.autonomous_admission_paused {
+        "hive.observation_admission_paused"
     } else if report.proactive_evolution_enabled && report.project_root.is_none() {
         "hive.observation_no_ready_project"
     } else {
@@ -1847,7 +1854,7 @@ impl JournalObservationProbe {
         settings: &HiveSettings,
         project: Option<&evohime_hive_contract::settings::HiveProject>,
     ) -> Vec<RoadmapItem> {
-        if !settings.proactive_evolution_enabled {
+        if !settings.can_admit_autonomous_cycle() {
             return Vec::new();
         }
         let Some(project) = project else {
@@ -2254,7 +2261,7 @@ impl ObservationProbe for JournalObservationProbe {
             // another project. While a recovery is active, defer new autonomous
             // dispatches until its terminal outcome has been reconciled.
             let recovery_in_flight = !self.pending_recovery_task_ids().is_empty();
-            let selected_project = if recovery_in_flight {
+            let selected_project = if recovery_in_flight || settings.autonomous_admission_paused {
                 None
             } else {
                 self.select_next_autonomous_project(&settings, now_ms)
@@ -2266,7 +2273,10 @@ impl ObservationProbe for JournalObservationProbe {
                             && projection.project_id.as_deref() == Some(project.project_id.as_str())
                     })
                 });
-            } else if recovery_in_flight || !settings.projects().is_empty() {
+            } else if recovery_in_flight
+                || settings.autonomous_admission_paused
+                || !settings.projects().is_empty()
+            {
                 failed_workers.clear();
             }
             let failed_worker_contexts =
@@ -2309,7 +2319,7 @@ impl ObservationProbe for JournalObservationProbe {
                 _ => None,
             };
             let initial_survey_required = self.survey_store.is_some()
-                && settings.proactive_evolution_enabled
+                && settings.can_admit_autonomous_cycle()
                 && project_root.is_some()
                 && survey_record.as_ref().is_none_or(|record| {
                     !is_valid_survey_summary(&record.summary)
@@ -2415,6 +2425,7 @@ impl ObservationProbe for JournalObservationProbe {
                 project_root,
                 active_project_id,
                 proactive_evolution_enabled: settings.proactive_evolution_enabled,
+                autonomous_admission_paused: settings.autonomous_admission_paused,
                 project_fingerprint,
                 initial_survey_required,
                 city_built,
@@ -2884,6 +2895,9 @@ impl CoordinatorObservationTaskSink {
                     Ok(None) => HiveSettings::default(),
                     Err(error) => return Err(format!("hive_settings_unavailable: {error}")),
                 };
+                if settings.autonomous_admission_paused {
+                    return Err("hive_autonomous_admission_paused".to_owned());
+                }
                 if let Some(path) = workspace_root.as_deref() {
                     if settings
                         .project_by_path(path)
@@ -2982,6 +2996,9 @@ impl CoordinatorObservationTaskSink {
                     Ok(None) => HiveSettings::default(),
                     Err(error) => return Err(format!("hive_settings_unavailable: {error}")),
                 };
+                if settings.autonomous_admission_paused {
+                    return Err("hive_autonomous_admission_paused".to_owned());
+                }
                 if let Some(path) = workspace_root.as_deref() {
                     if settings
                         .project_by_path(path)
@@ -3519,6 +3536,7 @@ mod tests {
             project_root: None,
             active_project_id: None,
             proactive_evolution_enabled: false,
+            autonomous_admission_paused: false,
             project_fingerprint: None,
             initial_survey_required: false,
             city_built: true,
@@ -4034,6 +4052,28 @@ mod tests {
             decide(&report, 1_700_000_000_000),
             ObservationDecision::AllGood
         );
+    }
+
+    #[test]
+    fn admission_pause_fences_every_new_cycle_before_limits_or_recovery() {
+        let mut report = healthy_report();
+        report.proactive_evolution_enabled = true;
+        report.autonomous_admission_paused = true;
+        report.project_root = Some("/workspace".into());
+        report.initial_survey_required = true;
+        assert_eq!(decide(&report, 1_000), ObservationDecision::AllGood);
+        report.initial_survey_required = false;
+        report.city_built = true;
+        assert_eq!(decide(&report, 1_000), ObservationDecision::AllGood);
+        report.failed_workers = vec!["failed-child".into()];
+        assert_eq!(decide(&report, 1_000), ObservationDecision::AllGood);
+        report.rate_limited_until_ms = Some(2_000);
+        assert_eq!(decide(&report, 1_000), ObservationDecision::AllGood);
+        report.autonomous_admission_paused = false;
+        assert!(matches!(
+            decide(&report, 1_000),
+            ObservationDecision::WaitingForLimits { .. }
+        ));
     }
 
     #[test]
@@ -5819,6 +5859,44 @@ two"
     }
 
     #[tokio::test]
+    async fn late_admission_pause_fences_all_sink_routes() {
+        let journal = Arc::new(MockJournal::default());
+        let settings = HiveSettings {
+            proactive_evolution_enabled: true,
+            autonomous_admission_paused: true,
+            ..HiveSettings::default()
+        };
+        journal.save_settings(&settings);
+        let (coordinator, mut requests) = MockCoordinator::new();
+        let sink = CoordinatorObservationTaskSink::new(Arc::new(coordinator), None)
+            .with_hive_settings_source(journal, None);
+        let expected = "hive_autonomous_admission_paused";
+        assert_eq!(
+            sink.dispatch_recovery(&[], None).await.unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            sink.dispatch_evolution(&[], None, None).await.unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            sink.dispatch_initial_survey(None, None).await.unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            sink.dispatch_recovery_fallback(
+                &[],
+                None,
+                evohime_model_gateway::providers::ProviderKind::OpenAICompatible,
+            )
+            .await
+            .unwrap_err(),
+            expected
+        );
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn coordinator_pulse_sink_prefers_isolated_hive_route() {
         let journal = Arc::new(MockJournal::default());
 
@@ -6098,6 +6176,7 @@ two"
 
         struct ToggleableEvolutionProbe {
             proactive_enabled: std::sync::atomic::AtomicBool,
+            admission_paused: std::sync::atomic::AtomicBool,
             pending: std::sync::Mutex<Vec<String>>,
             pending_recovery: std::sync::Mutex<Vec<String>>,
         }
@@ -6108,6 +6187,7 @@ two"
                 let in_flight = !self.pending.lock().expect("lock").is_empty();
                 let mut report = healthy_report();
                 report.proactive_evolution_enabled = enabled;
+                report.autonomous_admission_paused = self.admission_paused.load(Ordering::SeqCst);
                 report.project_root = Some("/workspace".to_owned());
                 report.evolution_in_flight = in_flight;
                 Box::pin(async move { Ok(report) })
@@ -6179,6 +6259,7 @@ two"
 
         let probe = Arc::new(ToggleableEvolutionProbe {
             proactive_enabled: std::sync::atomic::AtomicBool::new(true),
+            admission_paused: std::sync::atomic::AtomicBool::new(false),
             pending: std::sync::Mutex::new(Vec::new()),
             pending_recovery: std::sync::Mutex::new(vec!["recovery-1".to_owned()]),
         });
@@ -6198,6 +6279,20 @@ two"
         );
         assert!(sink.cancelled.lock().expect("lock").is_empty());
 
+        probe.admission_paused.store(true, Ordering::SeqCst);
+        daemon.inner.run_observation_cycle().await;
+        assert!(sink.cancelled.lock().expect("lock").is_empty());
+        assert_eq!(
+            probe.pending.lock().expect("lock").as_slice(),
+            &["eva-pulse-evo-1".to_owned()]
+        );
+        assert_eq!(
+            probe.pending_recovery.lock().expect("lock").as_slice(),
+            &["recovery-1".to_owned()]
+        );
+        assert_eq!(daemon.status().reason, "autonomous_admission_draining");
+
+        // Explicit legacy/global OFF still cancels both, even during drain.
         probe.proactive_enabled.store(false, Ordering::SeqCst);
         daemon.inner.run_observation_cycle().await;
 

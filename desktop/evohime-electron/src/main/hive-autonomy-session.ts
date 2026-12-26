@@ -33,6 +33,15 @@ export function rememberHiveAutonomyChoice(value: string): void {
 }
 
 /**
+ * Drain/stop запрещают автоматическое возобновление после reconnect.
+ * Только явный run запоминает разрешение восстановить работающую автономность.
+ */
+export function rememberHiveAutonomyModeChoice(value: string): void {
+  if (value === 'run') rememberHiveAutonomyChoice('true')
+  else if (value === 'drain' || value === 'stop') rememberHiveAutonomyChoice('false')
+}
+
+/**
  * После подключения к Core откладывает восстановление автономности, если
  * пользователь включал её в этой сессии. Идемпотентно: повторные подключения
  * лишь переносят таймер, само значение Core получает заново.

@@ -139,6 +139,111 @@ async fn observation_daemon_reports_status_and_wakes_on_settings_change_via_ipc(
 }
 
 #[tokio::test]
+async fn autonomy_drain_survives_stale_settings_and_legacy_restart_until_explicit_resume() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let journal = EventJournal::open(directory.path().join("autonomy-mode.db")).expect("journal");
+    let bridge = IpcBridge::new(journal.clone());
+    async fn control(bridge: &IpcBridge, value: &str, role: &str) -> serde_json::Value {
+        let bytes = bridge
+            .set_hive_setting("hive_autonomy_mode", value, role)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    assert_eq!(control(&bridge, "drain", "shell").await["accepted"], false);
+    assert_eq!(control(&bridge, "run", "listener").await["accepted"], false);
+    assert_eq!(
+        control(&bridge, "invalid", "shell").await["accepted"],
+        false
+    );
+    assert_eq!(control(&bridge, "run", "shell").await["accepted"], true);
+    let stale_running = journal.hive_settings().await.unwrap();
+    assert!(stale_running.can_admit_autonomous_cycle());
+    let drained = control(&bridge, "drain", "shell").await;
+    assert_eq!(drained["accepted"], true);
+    assert_eq!(drained["proactive_evolution_enabled"], true);
+    assert_eq!(drained["autonomous_admission_paused"], true);
+    let mut stale = stale_running.clone();
+    stale.proactive_evolution_enabled = false;
+    journal.save_hive_settings(&stale).await.unwrap();
+    let persisted = journal.hive_settings().await.unwrap();
+    assert!(persisted.proactive_evolution_enabled);
+    assert!(persisted.autonomous_admission_paused);
+    assert!(!persisted.can_admit_autonomous_cycle());
+
+    // Daemon startup false and shell's legacy reconnect true cannot undo drain.
+    for value in ["false", "true"] {
+        bridge
+            .set_hive_setting("proactive_evolution_enabled", value, "shell")
+            .await
+            .unwrap();
+        let settings = journal.hive_settings().await.unwrap();
+        assert_eq!(settings.proactive_evolution_enabled, value == "true");
+        assert!(settings.autonomous_admission_paused);
+        assert!(!settings.can_admit_autonomous_cycle());
+    }
+    let snapshot = bridge.hive_state_snapshot().await.unwrap();
+    assert!(snapshot.proactive_evolution_enabled);
+    assert!(snapshot.autonomous_admission_paused);
+    assert_eq!(control(&bridge, "run", "shell").await["accepted"], true);
+    assert!(journal
+        .hive_settings()
+        .await
+        .unwrap()
+        .can_admit_autonomous_cycle());
+
+    assert_eq!(control(&bridge, "drain", "shell").await["accepted"], true);
+    assert_eq!(control(&bridge, "stop", "shell").await["accepted"], true);
+    journal.save_hive_settings(&stale_running).await.unwrap();
+    let stopped = journal.hive_settings().await.unwrap();
+    assert!(!stopped.proactive_evolution_enabled);
+    assert!(!stopped.autonomous_admission_paused);
+}
+
+#[tokio::test]
+async fn queued_autonomous_queen_is_stopped_at_core_admission_during_drain() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let journal = EventJournal::open(directory.path().join("autonomy-queue.db")).expect("journal");
+    journal
+        .save_hive_autonomy_mode(crate::hive_settings::HiveAutonomyMode::Run)
+        .await
+        .unwrap();
+    journal
+        .save_hive_autonomy_mode(crate::hive_settings::HiveAutonomyMode::Drain)
+        .await
+        .unwrap();
+    let (coordinator, mut events) = TaskCoordinator::new_with_journal(8, None, journal.clone());
+    let task_id = format!("eva-pulse-{}", uuid::Uuid::new_v4());
+    coordinator
+        .dispatch(crate::CoreCommand::StartTask {
+            task_id: task_id.clone(),
+            prompt: "must not run".into(),
+            workspace_root: None,
+            hive_project_root: None,
+            hive_project_id: None,
+            preferred_route_hint: Some("hive".into()),
+            conversation: None,
+            goal_id: None,
+            session_binding: None,
+        })
+        .await
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(event, crate::CoreEvent::TaskStopped { task_id: stopped } if stopped == task_id)
+    );
+    let records = journal
+        .replay_events_since_ms(0, &["hive.autonomous.admission_paused"], 10)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].task_id, task_id);
+}
+
+#[tokio::test]
 async fn rejects_legacy_eva_workspace_setting_key_without_special_path() {
     let directory = tempfile::tempdir().expect("temp dir");
     let journal =

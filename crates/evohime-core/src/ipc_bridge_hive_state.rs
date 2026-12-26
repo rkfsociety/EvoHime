@@ -364,15 +364,18 @@ impl IpcBridge {
                     "accepted": false,
                     "setting_key": "proactive_evolution_enabled",
                     "proactive_evolution_enabled": settings.proactive_evolution_enabled,
+                    "autonomous_admission_paused": settings.autonomous_admission_paused,
                     "error_code": "proactive_evolution_enabled must be true or false",
                 }))
                 .map_err(|error| error.to_string());
             }
         };
         let previous_enabled = settings.proactive_evolution_enabled;
-        settings.proactive_evolution_enabled = enabled;
-        self.journal.save_hive_settings(&settings).await?;
-        if previous_enabled != enabled {
+        self.journal
+            .save_hive_autonomy_legacy_enabled(enabled)
+            .await?;
+        settings = self.journal.hive_settings().await?;
+        if previous_enabled != settings.proactive_evolution_enabled {
             tracing::info!(
                 target: "hive.settings",
                 client_role = %client_role,
@@ -386,6 +389,47 @@ impl IpcBridge {
             "accepted": true,
             "setting_key": "proactive_evolution_enabled",
             "proactive_evolution_enabled": settings.proactive_evolution_enabled,
+            "autonomous_admission_paused": settings.autonomous_admission_paused,
+            "error_code": "",
+        }))
+        .map_err(|error| error.to_string())
+    }
+
+    /// Explicit admission-only control, separate from the legacy cancel switch.
+    async fn save_hive_autonomy_mode(
+        &self,
+        value: &str,
+        client_role: &str,
+    ) -> Result<Vec<u8>, String> {
+        use crate::hive_settings::HiveAutonomyMode;
+        let reject = |code: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "setting_key": "hive_autonomy_mode", "accepted": false, "error_code": code,
+            }))
+            .map_err(|error| error.to_string())
+        };
+        if client_role != "shell" {
+            return reject("permission_denied");
+        }
+        let mode = match value.trim() {
+            "run" => HiveAutonomyMode::Run,
+            "drain" => HiveAutonomyMode::Drain,
+            "stop" => HiveAutonomyMode::Stop,
+            _ => return reject("hive_autonomy_invalid_mode"),
+        };
+        if let Err(error) = self.journal.save_hive_autonomy_mode(mode).await {
+            return reject(if error == "hive_autonomy_drain_requires_enabled" {
+                "hive_autonomy_drain_requires_enabled"
+            } else {
+                "hive_autonomy_mode_conflict"
+            });
+        }
+        let settings = self.journal.hive_settings().await?;
+        self.notify_observation_settings_changed();
+        serde_json::to_vec(&serde_json::json!({
+            "setting_key": "hive_autonomy_mode", "accepted": true,
+            "proactive_evolution_enabled": settings.proactive_evolution_enabled,
+            "autonomous_admission_paused": settings.autonomous_admission_paused,
             "error_code": "",
         }))
         .map_err(|error| error.to_string())
@@ -994,6 +1038,7 @@ impl IpcBridge {
                 self.save_proactive_evolution_enabled(value, client_role)
                     .await
             }
+            "hive_autonomy_mode" => self.save_hive_autonomy_mode(value, client_role).await,
             "hive_reasoning_effort" => self.save_hive_reasoning_effort(value).await,
             "hive_max_context_tokens" | "hive_context_compression_tokens" => {
                 self.save_hive_context_tokens_setting(key, value).await
@@ -1134,6 +1179,8 @@ impl IpcBridge {
                                 })
                         })
                     {
+                        snapshot.proactive_evolution_enabled = settings.proactive_evolution_enabled;
+                        snapshot.autonomous_admission_paused = settings.autonomous_admission_paused;
                         for project in &mut snapshot.projects {
                             project.paused = settings.is_project_paused(&project.project_id);
                         }
@@ -1435,6 +1482,7 @@ impl IpcBridge {
             hive_fallback_provider_configs: settings.effective_provider_configs(true),
             hive_limit_settings_by_model: settings.hive_limit_settings_by_model,
             proactive_evolution_enabled: settings.proactive_evolution_enabled,
+            autonomous_admission_paused: settings.autonomous_admission_paused,
             hive_reasoning_effort: settings.hive_reasoning_effort.clone(),
             hive_max_context_tokens: settings.hive_max_context_tokens,
             hive_context_compression_tokens: settings.hive_context_compression_tokens,

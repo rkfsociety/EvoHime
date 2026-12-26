@@ -376,6 +376,13 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Self-Tools: включено': 'Self-Tools: enabled',
   'Self-Tools: выключено': 'Self-Tools: disabled',
   'Автономность Королевы: включена': 'Queen autonomy: enabled',
+  'Автономность Королевы: новые циклы приостановлены': 'Queen autonomy: new cycles paused',
+  'Завершить текущие циклы': 'Finish current cycles',
+  'Продолжить циклы': 'Resume cycles',
+  'Разрешить новые автономные циклы': 'Allow new autonomous cycles',
+  'Не запускать новые циклы; уже допущенные продолжат работу.': 'Do not start new cycles; already admitted cycles continue.',
+  'Не удалось изменить режим автономности. Обновите состояние и повторите.': 'Could not change autonomy mode. Refresh the state and try again.',
+  'Core не подтвердил режим автономности.': 'Core did not confirm the autonomy mode.',
   'Автономность Королевы: выключена': 'Queen autonomy: disabled',
   'Автономность Королевы: нет данных': 'Queen autonomy: status unavailable',
   'Улей изучает зарегистрированные проекты. Для автономного Pulse нужны разрешения Self-Tools и «Автономный Pulse» проекта, а также глобальная «Автономность Королевы». Установленный продукт не изменяется.':

@@ -229,6 +229,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
             hive_fallback_provider_configs: settings.effective_provider_configs(true),
             hive_limit_settings_by_model: settings.hive_limit_settings_by_model,
             proactive_evolution_enabled: settings.proactive_evolution_enabled,
+            autonomous_admission_paused: settings.autonomous_admission_paused,
             hive_reasoning_effort: settings.hive_reasoning_effort.clone(),
             hive_max_context_tokens: settings.hive_max_context_tokens,
             hive_context_compression_tokens: settings.hive_context_compression_tokens,

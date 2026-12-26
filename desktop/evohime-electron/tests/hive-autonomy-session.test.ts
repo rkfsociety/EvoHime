@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   rememberHiveAutonomyChoice,
+  rememberHiveAutonomyModeChoice,
   resetHiveAutonomySessionForTests,
   scheduleHiveAutonomyRestore
 } from '../src/main/hive-autonomy-session'
@@ -88,6 +89,29 @@ describe('hive autonomy session memory', () => {
     rememberHiveAutonomyChoice('false')
     vi.advanceTimersByTime(10_000)
     expect(sent).toEqual([])
+  })
+
+  it('drain or stop cancels reconnect restoration until explicit run', () => {
+    const { client, sent } = fakeClient()
+    rememberHiveAutonomyModeChoice('run')
+    scheduleHiveAutonomyRestore(client, log)
+    rememberHiveAutonomyModeChoice('drain')
+    vi.advanceTimersByTime(10_000)
+    scheduleHiveAutonomyRestore(client, log)
+    vi.advanceTimersByTime(10_000)
+    expect(sent).toEqual([])
+
+    rememberHiveAutonomyModeChoice('run')
+    scheduleHiveAutonomyRestore(client, log)
+    rememberHiveAutonomyModeChoice('stop')
+    vi.advanceTimersByTime(10_000)
+    expect(sent).toEqual([])
+
+    rememberHiveAutonomyModeChoice('run')
+    scheduleHiveAutonomyRestore(client, log)
+    vi.advanceTimersByTime(10_000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.setHiveSetting.value).toBe('true')
   })
 
   it('ignores values that are not strict boolean strings', () => {

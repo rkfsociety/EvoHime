@@ -1106,6 +1106,54 @@ describe('hive dashboard', () => {
     expect(screen.queryByText(/hive\.observation_status/)).toBeNull()
   })
 
+  it('drains autonomous admissions only after Core snapshot and keeps the primary stop action', async () => {
+    const running = snapshot({ proactive_evolution_enabled: true, autonomous_admission_paused: false })
+    const drained = snapshot({ proactive_evolution_enabled: true, autonomous_admission_paused: true })
+    const { rerender } = render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', running)]} />)
+    const toggle = await screen.findByRole('switch', { name: 'Автономность Королевы' })
+    expect(toggle).toHaveProperty('checked', true)
+    await userEvent.click(await screen.findByRole('button', { name: 'Завершить текущие циклы' }))
+    await waitFor(() => {
+      expect(calls.some(call => call.command === 'core.setHiveSetting'
+        && (call.payload as { key?: string; value?: string }).key === 'hive_autonomy_mode'
+        && (call.payload as { value?: string }).value === 'drain')).toBe(true)
+    })
+    rerender(<HiveDashboard connection="connected" events={[
+      event('hive_settings.saved', { accepted: true, setting_key: 'hive_autonomy_mode',
+        proactive_evolution_enabled: true, autonomous_admission_paused: true }),
+      event('hive_state.snapshot', running)
+    ]} />)
+    expect(screen.queryByRole('button', { name: 'Продолжить циклы' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Завершить текущие циклы' })).toHaveProperty('disabled', true)
+
+    rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', drained)]} />)
+    const resume = await screen.findByRole('button', { name: 'Продолжить циклы' })
+    await waitFor(() => expect(resume).toHaveProperty('disabled', false))
+    expect(toggle).toHaveProperty('checked', true)
+    await userEvent.click(resume)
+    await waitFor(() => {
+      expect(calls.some(call => call.command === 'core.setHiveSetting'
+        && (call.payload as { key?: string; value?: string }).key === 'hive_autonomy_mode'
+        && (call.payload as { value?: string }).value === 'run')).toBe(true)
+    })
+    rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', running)]} />)
+    await waitFor(() => expect(toggle).toHaveProperty('disabled', false))
+    await userEvent.click(toggle)
+    await waitFor(() => {
+      expect(calls.some(call => call.command === 'core.setHiveSetting'
+        && (call.payload as { key?: string; value?: string }).key === 'hive_autonomy_mode'
+        && (call.payload as { value?: string }).value === 'stop')).toBe(true)
+    })
+  })
+
+  it('does not advertise admission drain on a legacy snapshot', () => {
+    render(<HiveDashboard connection="connected" events={[
+      event('hive_state.snapshot', snapshot({ proactive_evolution_enabled: true }))
+    ]} />)
+    expect(screen.queryByRole('button', { name: 'Завершить текущие циклы' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Продолжить циклы' })).toBeNull()
+  })
+
   it('shows active task count and average time from the snapshot', async () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
     const activity = within(screen.getByRole('region', { name: 'Ход работы Королевы' }))

@@ -776,6 +776,7 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         hive_quota_reset_utc_midnight: snapshot.hive_quota_reset_utc_midnight,
         hive_fallback_quota_reset_utc_midnight: snapshot.hive_fallback_quota_reset_utc_midnight,
         proactive_evolution_enabled: snapshot.proactive_evolution_enabled,
+        autonomous_admission_paused: snapshot.autonomous_admission_paused,
         hive_reasoning_effort: snapshot.hive_reasoning_effort.clone(),
         hive_max_context_tokens: snapshot.hive_max_context_tokens,
         hive_context_compression_tokens: snapshot.hive_context_compression_tokens,
@@ -1284,6 +1285,17 @@ impl HiveCoordinator for IpcCoordinator {
             let snapshot = client.fetch_hive_state().await.map_err(|error| {
                 HiveContractError::Unavailable(format!("Hive project state unavailable: {error}"))
             })?;
+            // A drain must fence a delayed autonomous dispatch before Git
+            // synchronization/worktree side effects. Core checks again when queued.
+            if request
+                .task_id
+                .starts_with(evohime_hive_contract::pulse_boundary::EVA_PULSE_TASK_PREFIX)
+                && snapshot.autonomous_admission_paused
+            {
+                return Err(HiveContractError::Unavailable(
+                    "hive_autonomous_admission_paused".to_owned(),
+                ));
+            }
             if snapshot.projects.iter().any(|project| {
                 project.paused
                     && (request.project_id.as_deref() == Some(project.project_id.as_str())

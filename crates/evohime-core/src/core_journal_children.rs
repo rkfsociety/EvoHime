@@ -356,10 +356,15 @@ impl EventJournal {
                 settings.hive_execution_backend = authoritative.hive_execution_backend;
                 settings.hive_codex_model = authoritative.hive_codex_model;
                 settings.hive_codex_reasoning_effort = authoritative.hive_codex_reasoning_effort;
+                // Only explicit autonomy commands may change the live control
+                // pair. An old full snapshot must not resume or cancel a drain.
+                settings.proactive_evolution_enabled = authoritative.proactive_evolution_enabled;
+                settings.autonomous_admission_paused = authoritative.autonomous_admission_paused;
 
                 revision
             } else {
                 settings.paused_project_ids.clear();
+                settings.autonomous_admission_paused = false;
                 0
             };
         self.save_hive_settings_at_revision(&settings, current)
@@ -392,6 +397,48 @@ impl EventJournal {
         }
         self.save_hive_settings_at_revision(&settings, revision)
             .await
+    }
+
+    /// Apply an explicit user mode against the exact durable revision.
+    /// No ordinary settings save or legacy startup toggle may undo a drain.
+    pub(crate) async fn save_hive_autonomy_mode(
+        &self,
+        mode: crate::hive_settings::HiveAutonomyMode,
+    ) -> Result<u64, String> {
+        let (mut settings, revision) = self.load_hive_autonomy_revision().await?;
+        if !settings.apply_autonomy_mode(mode) {
+            return Err("hive_autonomy_drain_requires_enabled".into());
+        }
+        self.save_hive_settings_at_revision(&settings, revision)
+            .await
+    }
+
+    /// The legacy boolean is still used by daemon startup and shell reconnect.
+    /// Its explicit false keeps cancellation semantics; neither value clears drain.
+    pub(crate) async fn save_hive_autonomy_legacy_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<u64, String> {
+        let (mut settings, revision) = self.load_hive_autonomy_revision().await?;
+        settings.proactive_evolution_enabled = enabled;
+        self.save_hive_settings_at_revision(&settings, revision)
+            .await
+    }
+
+    async fn load_hive_autonomy_revision(
+        &self,
+    ) -> Result<(crate::hive_settings::HiveSettings, u64), String> {
+        match self
+            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
+            .await?
+        {
+            Some((_, snapshot, revision)) => Ok((
+                crate::hive_settings::HiveSettings::from_json(&snapshot)
+                    .map_err(|error| error.to_string())?,
+                revision,
+            )),
+            None => Ok((crate::hive_settings::HiveSettings::default(), 0)),
+        }
     }
 
     /// Persist only the scheduling participation of an existing project against

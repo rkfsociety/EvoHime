@@ -462,6 +462,8 @@ interface HiveStateView {
   readonly hiveFallbackProviderConfigs: Readonly<Record<string, HiveProviderRouteSettingsView>>
   readonly hiveLimitSettingsByModel: boolean
   readonly proactiveEvolutionEnabled: boolean
+  /** Null for old Core snapshots without explicit admission-mode support. */
+  readonly autonomousAdmissionPaused: boolean | null
   readonly hiveReasoningEffort: 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   readonly hiveMaxContextTokens: number | null
   readonly hiveContextCompressionTokens: number | null
@@ -1152,6 +1154,8 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     hiveFallbackProviderConfigs: parseHiveProviderConfigsMap(root['hive_fallback_provider_configs']),
     hiveLimitSettingsByModel: root['hive_limit_settings_by_model'] === true,
     proactiveEvolutionEnabled: root['proactive_evolution_enabled'] === true,
+    autonomousAdmissionPaused: typeof root['autonomous_admission_paused'] === 'boolean'
+      ? root['autonomous_admission_paused'] : null,
     hiveReasoningEffort:
       root['hive_reasoning_effort'] === 'off' ||
       root['hive_reasoning_effort'] === 'low' ||
@@ -2688,6 +2692,7 @@ export function HiveDashboard({
   const [hiveReasoningEffort, setHiveReasoningEffort] = useState<'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>('auto')
   const [hiveReasoningBusy, setHiveReasoningBusy] = useState(false)
   const [proactiveEvolutionBusy, setProactiveEvolutionBusy] = useState(false)
+  const [autonomyModePending, setAutonomyModePending] = useState<'run' | 'drain' | 'stop' | null>(null)
   const [proactiveEvolutionError, setProactiveEvolutionError] = useState<string | null>(null)
   const [hiveSettingsOpen, setHiveSettingsOpen] = useState(false)
   const [hiveBackendDraft, setHiveBackendDraft] = useState<HiveExecutionBackend>('model_gateway')
@@ -2725,6 +2730,11 @@ export function HiveDashboard({
   const hiveEventSource = directHiveStateEvent ?? coreHiveStateEvent
   const observationEventSource = directObservationEvent ?? latest(events, 'hive.observation_status')
   const hive = useMemo(() => parseHiveState(hiveEventSource), [hiveEventSource])
+  // Only Core can confirm the explicit admission control. Older snapshots
+  // intentionally leave the secondary action unavailable.
+  const autonomyOwner = coreHiveState ?? hive
+  const autonomousAdmissionPaused = coreHiveState?.autonomousAdmissionPaused ?? null
+  const autonomyModeSupported = autonomousAdmissionPaused !== null
   // Backend settings are owned by Core; a daemon snapshot may lag a settings acknowledgement.
   const backendOwner = coreHiveState ?? hive
   const savedHiveBackend = {
@@ -3044,11 +3054,11 @@ export function HiveDashboard({
   }, [hive?.dailyBudgetUsd])
   useEffect(() => {
     if (!hive) return
-    setProactiveEvolutionEnabled(hive.proactiveEvolutionEnabled)
+    setProactiveEvolutionEnabled(autonomyOwner?.proactiveEvolutionEnabled ?? hive.proactiveEvolutionEnabled)
     setHiveReasoningEffort(hive.hiveReasoningEffort)
     setHiveMaxContextDraft(String(hive.hiveMaxContextTokens ?? 0))
     setHiveContextCompressionDraft(String(hive.hiveContextCompressionTokens ?? 0))
-  }, [hive?.hiveContextCompressionTokens, hive?.hiveMaxContextTokens, hive?.hiveReasoningEffort, hive?.proactiveEvolutionEnabled])
+  }, [hive?.hiveContextCompressionTokens, hive?.hiveMaxContextTokens, hive?.hiveReasoningEffort, autonomyOwner?.proactiveEvolutionEnabled])
   const hiveSettingsResult = latest(events, 'hive_settings.saved')
   useEffect(() => {
     if (!hiveSettingsResult) return
@@ -3129,6 +3139,15 @@ export function HiveDashboard({
         } else {
           setHiveFallbackProviderError(result.error_code || 'Не удалось сохранить резервную модель Улья.')
         }
+        return
+      }
+      if (result.setting_key === 'hive_autonomy_mode') {
+        if (result.accepted !== true) {
+          setAutonomyModePending(null)
+          setProactiveEvolutionBusy(false)
+          setProactiveEvolutionError('Не удалось изменить режим автономности. Обновите состояние и повторите.')
+        }
+        // A successful ACK alone is not the authoritative admission snapshot.
         return
       }
       if (result.setting_key === 'proactive_evolution_enabled') {
@@ -3259,14 +3278,41 @@ export function HiveDashboard({
     requestSnapshot()
   }, [api, requestSnapshot])
 
+  useEffect(() => {
+    if (!autonomyModePending || !hiveSettingsResult) return
+    const saved = eventBody(hiveSettingsResult)
+    if (saved['setting_key'] === 'hive_autonomy_mode' && saved['accepted'] === true) requestBackendSnapshot()
+  }, [autonomyModePending, hiveSettingsResult, requestBackendSnapshot])
+
+  useEffect(() => {
+    if (!autonomyModePending) return
+    const enabled = coreHiveState?.proactiveEvolutionEnabled
+    const admissionPaused = coreHiveState?.autonomousAdmissionPaused
+    const confirmed = autonomyModePending === 'run' ? enabled === true && admissionPaused === false
+      : autonomyModePending === 'drain' ? enabled === true && admissionPaused === true
+        : enabled === false && admissionPaused === false
+    if (confirmed) {
+      setAutonomyModePending(null)
+      setProactiveEvolutionBusy(false)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setAutonomyModePending(null)
+      setProactiveEvolutionBusy(false)
+      setProactiveEvolutionError('Core не подтвердил режим автономности.')
+      requestBackendSnapshot()
+    }, 10_000)
+    return () => window.clearTimeout(timer)
+  }, [autonomyModePending, coreHiveState?.proactiveEvolutionEnabled, coreHiveState?.autonomousAdmissionPaused, requestBackendSnapshot])
+
   // Snapshot polling uses a fixed read-only interval. Autonomous observation
   // runs independently inside Core/daemon.
   useEffect(() => {
     if (!api || !connected) return
-    requestSnapshot()
+    requestBackendSnapshot()
     const timer = window.setInterval(requestSnapshot, HIVE_REFRESH_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [api, connected, requestSnapshot])
+  }, [api, connected, requestSnapshot, requestBackendSnapshot])
 
   // Мир Улья (города/кластеры/dispatch-пульсы) синхронизируется дельтами
   // напрямую у evohime-hive-daemon: демонирующий клиент сам деградирует
@@ -3888,8 +3934,33 @@ export function HiveDashboard({
     savedPrimaryProviderConfig
   ])
 
+  const changeAutonomyMode = useCallback(async (mode: 'run' | 'drain' | 'stop'): Promise<void> => {
+    if (!api || !autonomyModeSupported) return
+    setProactiveEvolutionBusy(true)
+    setAutonomyModePending(mode)
+    setProactiveEvolutionError(null)
+    try {
+      const outcome = await api.invoke('core.setHiveSetting', { key: 'hive_autonomy_mode', value: mode })
+      if (!outcome.ok) {
+        setAutonomyModePending(null)
+        setProactiveEvolutionBusy(false)
+        setProactiveEvolutionError(outcome.message)
+        return
+      }
+      requestBackendSnapshot()
+    } catch {
+      setAutonomyModePending(null)
+      setProactiveEvolutionBusy(false)
+      setProactiveEvolutionError('Не удалось изменить режим автономности. Обновите состояние и повторите.')
+    }
+  }, [api, autonomyModeSupported, requestBackendSnapshot])
+
   const toggleProactiveEvolution = useCallback(async (nextEnabled: boolean): Promise<void> => {
     if (!api) return
+    if (autonomyModeSupported) {
+      await changeAutonomyMode(nextEnabled ? 'run' : 'stop')
+      return
+    }
     setProactiveEvolutionBusy(true)
     setProactiveEvolutionError(null)
     setProactiveEvolutionEnabled(nextEnabled)
@@ -3910,7 +3981,7 @@ export function HiveDashboard({
     } finally {
       setProactiveEvolutionBusy(false)
     }
-  }, [api, requestSnapshot])
+  }, [api, requestSnapshot, autonomyModeSupported, changeAutonomyMode])
 
   const changeHiveReasoningEffort = useCallback(async (nextEffort: 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'): Promise<void> => {
     if (!api) return
@@ -4696,7 +4767,9 @@ export function HiveDashboard({
   const globalAutonomyLabel = !hive
     ? 'Автономность Королевы: нет данных'
     : proactiveEvolutionEnabled
-      ? 'Автономность Королевы: включена'
+      ? autonomousAdmissionPaused
+        ? 'Автономность Королевы: новые циклы приостановлены'
+        : 'Автономность Королевы: включена'
       : 'Автономность Королевы: выключена'
   const selectedHiveProject = useMemo(() => {
     if (hiveProjects.length === 0) return null
@@ -4866,6 +4939,19 @@ export function HiveDashboard({
               onChange={(changeEvent) => void toggleProactiveEvolution(changeEvent.target.checked)}
             />
           </label>
+            {autonomyModeSupported && proactiveEvolutionEnabled ? (
+              <button
+                type="button"
+                className="hive-link-button"
+                disabled={!connected || proactiveEvolutionBusy}
+                title={translate(autonomousAdmissionPaused
+                  ? 'Разрешить новые автономные циклы'
+                  : 'Не запускать новые циклы; уже допущенные продолжат работу.')}
+                onClick={() => void changeAutonomyMode(autonomousAdmissionPaused ? 'run' : 'drain')}
+              >
+                {translate(autonomousAdmissionPaused ? 'Продолжить циклы' : 'Завершить текущие циклы')}
+              </button>
+            ) : null}
             <button
               type="button"
               className={`hive-settings-trigger hive-chat-icon-btn${hiveChatOpen ? ' is-active' : ''}`}

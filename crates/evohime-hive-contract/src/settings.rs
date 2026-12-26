@@ -377,6 +377,10 @@ pub struct HiveSettings {
     /// Whether the autonomous observation cycle may proactively pick uncompleted roadmap items when idle.
     #[serde(default)]
     pub proactive_evolution_enabled: bool,
+    /// Pause admission of new autonomous cycles without cancelling accepted work.
+    /// The legacy global enabled flag still owns explicit cancellation.
+    #[serde(default)]
+    pub autonomous_admission_paused: bool,
     /// Optional thinking / reasoning effort level applied to all Hive models that support it (`"off"`, `"low"`, `"medium"`, `"high"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_reasoning_effort: Option<String>,
@@ -459,6 +463,7 @@ impl Default for HiveSettings {
             hive_token_quota_configured: false,
             hive_fallback_token_quota_configured: false,
             proactive_evolution_enabled: false,
+            autonomous_admission_paused: false,
             hive_reasoning_effort: None,
             hive_max_context_tokens: None,
             hive_context_compression_tokens: None,
@@ -470,7 +475,43 @@ impl Default for HiveSettings {
     }
 }
 
+/// Explicit user control for autonomous cycle admission and cancellation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HiveAutonomyMode {
+    /// Allow autonomous admissions under all existing project and provider gates.
+    Run,
+    /// Stop new autonomous admissions; leave already accepted assignments alone.
+    Drain,
+    /// Disable autonomy and use the existing cancellation path.
+    Stop,
+}
+
 impl HiveSettings {
+    /// Whether a new autonomous Queen cycle may be admitted (not an execution grant).
+    pub fn can_admit_autonomous_cycle(&self) -> bool {
+        self.proactive_evolution_enabled && !self.autonomous_admission_paused
+    }
+
+    /// Apply explicit user intent. A drain request never enables stopped autonomy.
+    /// Legacy toggles and restarts must not clear a persisted admission pause.
+    pub fn apply_autonomy_mode(&mut self, mode: HiveAutonomyMode) -> bool {
+        match mode {
+            HiveAutonomyMode::Run => {
+                self.proactive_evolution_enabled = true;
+                self.autonomous_admission_paused = false;
+            }
+            HiveAutonomyMode::Drain if self.proactive_evolution_enabled => {
+                self.autonomous_admission_paused = true;
+            }
+            HiveAutonomyMode::Drain => return false,
+            HiveAutonomyMode::Stop => {
+                self.proactive_evolution_enabled = false;
+                self.autonomous_admission_paused = false;
+            }
+        }
+        true
+    }
+
     /// Returns the effective daily reset schedule for the primary Hive provider.
     pub fn primary_reset_schedule(&self) -> evohime_model_gateway::config::LimitResetSchedule {
         let mut schedule = self.hive_reset_schedule;
@@ -1757,7 +1798,8 @@ impl HiveSettings {
                 {"name": "hive_token_quota_configured", "type": "bool", "default": false},
                 {"name": "hive_fallback_token_quota_configured", "type": "bool", "default": false},
                 {"name": "hive_provider_configs.model_settings", "type": "provider_model_settings_map", "default": {}},
-                {"name": "proactive_evolution_enabled", "type": "bool", "default": false}
+                {"name": "proactive_evolution_enabled", "type": "bool", "default": false},
+                {"name": "autonomous_admission_paused", "type": "bool", "default": false}
             ],
             "note": "ceilings are safety guards, not a spawn plan",
             "max_child_depth": DEFAULT_MAX_DELEGATION_DEPTH
@@ -2021,6 +2063,34 @@ impl std::error::Error for HiveSettingsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_mode_is_additive_and_requires_explicit_resume() {
+        let bytes = HiveSettings::default().to_json().unwrap();
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        old.as_object_mut()
+            .unwrap()
+            .remove("autonomous_admission_paused");
+        let mut settings = HiveSettings::from_json(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(!settings.autonomous_admission_paused);
+        assert!(!settings.apply_autonomy_mode(HiveAutonomyMode::Drain));
+        assert!(settings.apply_autonomy_mode(HiveAutonomyMode::Run));
+        assert!(settings.can_admit_autonomous_cycle());
+        assert!(settings.apply_autonomy_mode(HiveAutonomyMode::Drain));
+        assert!(settings.proactive_evolution_enabled);
+        assert!(!settings.can_admit_autonomous_cycle());
+        let mut restored = HiveSettings::from_json(&settings.to_json().unwrap()).unwrap();
+        assert!(restored.autonomous_admission_paused);
+        // Legacy startup and reconnect manipulate only the old boolean.
+        restored.proactive_evolution_enabled = false;
+        restored.proactive_evolution_enabled = true;
+        assert!(!restored.can_admit_autonomous_cycle());
+        assert!(restored.apply_autonomy_mode(HiveAutonomyMode::Run));
+        assert!(restored.can_admit_autonomous_cycle());
+        assert!(restored.apply_autonomy_mode(HiveAutonomyMode::Stop));
+        assert!(!restored.can_admit_autonomous_cycle());
+        assert!(!restored.autonomous_admission_paused);
+    }
 
     #[test]
     fn hive_codex_backend_is_additive_and_never_replaces_api_profiles() {

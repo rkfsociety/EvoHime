@@ -46,7 +46,7 @@ import { ChatStoreError, type ChatStore } from './chat-store'
 import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
 import { parseProjectRegistration } from './project-registration'
 import { executePersonalDelegation } from './personal-project-delegation'
-import { rememberHiveAutonomyChoice } from './hive-autonomy-session'
+import { rememberHiveAutonomyChoice, rememberHiveAutonomyModeChoice } from './hive-autonomy-session'
 import { resolveIdentity, resolveRepository } from './identity'
 import {
   defaultCompatibleProfileSummary,
@@ -1439,6 +1439,7 @@ function dispatch(
       // Запоминаем выбор автономности этой сессии: после перезапуска Core шелл
       // вернёт его (демон при старте сбрасывает флаг сам).
       if (key === 'proactive_evolution_enabled') rememberHiveAutonomyChoice(value)
+      if (key === 'hive_autonomy_mode') rememberHiveAutonomyModeChoice(value)
       return accepted(client.send({ setHiveSetting: { schemaVersion: 1, requestId: '', key, value } }))
     }
 

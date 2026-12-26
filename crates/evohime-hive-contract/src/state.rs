@@ -542,6 +542,9 @@ pub struct HiveStateSnapshot {
     /// Whether proactive evolution via the autonomous observation cycle is enabled.
     #[serde(default)]
     pub proactive_evolution_enabled: bool,
+    /// Whether new autonomous admissions are paused independently of active work.
+    #[serde(default)]
+    pub autonomous_admission_paused: bool,
     /// Optional thinking / reasoning effort level applied to all Hive models that support it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_reasoning_effort: Option<String>,
@@ -618,6 +621,7 @@ impl Default for HiveStateSnapshot {
             hive_fallback_provider_configs: settings.effective_provider_configs(true),
             hive_limit_settings_by_model: settings.hive_limit_settings_by_model,
             proactive_evolution_enabled: false,
+            autonomous_admission_paused: false,
             hive_reasoning_effort: None,
             hive_max_context_tokens: None,
             hive_context_compression_tokens: None,

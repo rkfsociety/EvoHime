@@ -220,11 +220,34 @@ pub(super) async fn handle(
                 .clone()
                 .or_else(|| resolved_hive_project.map(|project| project.project_id.clone()));
             let autonomous = task_id.starts_with("eva-pulse-");
+            // Drain fences only a NEW autonomous admission at the final Core
+            // queue boundary. It is not a project permission change and never
+            // interrupts an already accepted Queen or her child tools.
+            if autonomous
+                && hive_route
+                && loaded_hive_settings.as_ref().is_some_and(|settings| {
+                    settings.proactive_evolution_enabled && settings.autonomous_admission_paused
+                })
+            {
+                state_guard.tasks.remove(&task_id);
+                drop(state_guard);
+                if let Some(journal) = journal.as_ref() {
+                    let _ = journal
+                        .record_audit(
+                            &task_id,
+                            "hive.autonomous.admission_paused",
+                            br#"{"reason_code":"hive_autonomous_admission_paused","stage":"queued"}"#,
+                        )
+                        .await;
+                }
+                let _ = events.send(CoreEvent::TaskStopped { task_id }).await;
+                return;
+            }
             // Revalidate the persisted permission at the execution boundary.
             // A queued signal must not inherit permissions from another project.
             let prompt = if autonomous && hive_route {
                 let exact_project = loaded_hive_settings.as_ref().and_then(|settings| {
-                    if !settings.proactive_evolution_enabled {
+                    if !settings.can_admit_autonomous_cycle() {
                         return None;
                     }
                     if let Some(id) = hive_project_id.as_deref() {
