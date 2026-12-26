@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "android-personal-project-draft-221-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Проектная задача из личной беседы Android",
+        "en": "Project task draft from the Android personal chat"
+      },
+      "summary": {
+        "ru": "Кандидат Android 221: подтверждённый завершённый ответ можно использовать как редактируемую короткую цель в новом чате выбранного проекта. Не переносит историю или права и не запускает работу автоматически. CI и приёмка ожидаются.",
+        "en": "Android 221 candidate: a confirmed completed answer can seed an editable short objective in a new chat for the chosen project. No history or grants transferred and no automatic execution. CI and acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "android-hive-schedule-reliability-219-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Hive background scheduling reliability"
       },
       "summary": {
-        "ru": "Кандидат Android 220 / Core 942: устранена гонка отмены пробуждений из устаревшей отрисовки, повреждённые расписания остаются доступны для паузы и удаления, восстановление регистрации Android находится в Задачах. CI и приёмка ожидаются. Версия 219 не опубликована; исправлена сборка.",
-        "en": "Android 220 / Core 942 candidate: stale rendering no longer cancels background wakeups, damaged schedules remain available to pause/remove, and Android registration recovery lives in Tasks. CI and acceptance pending. Version 219 was not published; compilation corrected."
+        "ru": "Android 220 / Core 942 опубликованы: устранена гонка отмены пробуждений, повреждённые расписания остаются доступны для паузы и удаления, восстановление регистрации Android находится в Задачах. CI зелёный, живая приёмка ожидается.",
+        "en": "Android 220 / Core 942 published: stale rendering no longer cancels background wakeups, damaged schedules remain manageable, and registration recovery lives in Tasks. CI passed, live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

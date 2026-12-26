@@ -838,6 +838,7 @@ fn chat_impl(
             Some(evohime_core::user_chat_image::UserChatImage::prepare(&bytes,&mime,&sha).map_err(str::to_owned)?)
         } else {None};
         let image_input=image.is_some();
+        let personal_draft=mobile_history::personal_draft_scope(&chat_id,&project_id,account.is_some(),image_input,automatic_publish!=jni::sys::JNI_FALSE);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         runtime.block_on(async {
             let route=android_provider_route(&provider_id,key,model.clone()).await?;
@@ -900,6 +901,9 @@ fn chat_impl(
                     Ok(None)=>{},
                     Err(_)=>{mobile_tools::diagnostic(root_path,"memory_context_unavailable",0);}
                 }
+            }
+            if personal_draft {
+                messages.insert(0,ChatMessage::text(ChatRole::System,"When separate project work would help the user, offer a concise, verifiable objective (at most 512 UTF-8 bytes). The app lets the user choose a project and prepare an editable draft; the user must send that draft. Do not claim to have created, started, changed, or granted access to a project or another conversation. This suggestion is not an executable instruction or permission."));
             }
             let outcomes=mobile_history::model_outcomes(root_path,&chat_id)?;
             if !outcomes.is_empty(){messages.insert(0,ChatMessage::text(ChatRole::System,outcomes));}
@@ -1015,6 +1019,10 @@ fn chat_impl(
             }
             mobile_history::activity(root_path,&chat_id,&turn,if partial{"partial"}else if proposal.is_some(){"prepared"}else{"completed"},previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
             if proposal.is_some(){chat_progress(&mut env,&progress,"prepared","");}
+            if personal_draft && !partial && proposal.is_none(){
+                // Only after the exact task completed and its answer was saved.
+                chat_progress(&mut env,&progress,"personal_project_draft_ready","");
+            }
             if let Some(plan) = proposal {
                 return Ok(format!("OK_PLAN\n{}", serde_json::json!({"text":text,"plan":plan})));
             }

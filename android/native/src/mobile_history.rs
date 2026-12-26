@@ -3,6 +3,12 @@ use evohime_local_storage::{LocalDatabase, domains::audit::{append_event, append
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path};
 
+// Matches the reserved local ChatCatalog conversation, not an access grant.
+pub(super) const PERSONAL_CHAT_ID: &str = "android-chat-a7740a0c-5810-4b13-8050-6f63726d17ec";
+pub(super) fn personal_draft_scope(chat: &str, project: &str, account: bool, image: bool, automatic: bool) -> bool {
+    chat == PERSONAL_CHAT_ID && project.is_empty() && !account && !image && !automatic
+}
+
 const ACTIVITY: &str = "android_turn_activity";
 const READ_OBSERVATION:&str="android_recovery_read";
 const MAX_READ_RECORDS:i64=64;
@@ -523,6 +529,9 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
             }
         }
     }
+    let accepted:std::collections::HashSet<String>=if !all && chat==PERSONAL_CHAT_ID {
+        transcript.iter().filter(|(_,role,_)|*role=="user").map(|(turn,_,_)|turn.clone()).collect()
+    } else {std::collections::HashSet::new()};
     if !all && transcript.len()>40 {transcript.drain(..transcript.len()-40);}
     let latest_user=transcript.iter().rfind(|(_,role,_)|*role=="user").map(|(turn,_,_)|turn.as_str());
     let mut result=Vec::new();
@@ -530,6 +539,12 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
         let image_attached=*role=="user"&&image_turns.contains(turn);
         let mut row=json!({"role":role,"content":content,"turn":turn});
         if image_attached{row["image_attached"]=json!(true);}
+        // The app may offer an editable draft, not execution. Only a genuine
+        // completed personal text turn with a retained accepted request qualifies.
+        if !all && chat==PERSONAL_CHAT_ID && *role=="assistant" && accepted.contains(turn)
+            && !image_turns.contains(turn) && task_states.get(turn).map(String::as_str)==Some("completed"){
+            row["project_draft_ready"]=json!(true);
+        }
         result.push(row);
         if *role=="user" {
             let answered=transcript.iter().any(|(id,role,_)|id==turn&&*role=="assistant");
@@ -614,6 +629,35 @@ pub(super) fn model_outcomes(root: &Path, chat: &str) -> Result<String,String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_draft_marker_requires_a_completed_exact_personal_turn(){
+        let root=tempfile::tempdir().unwrap();
+        let journal=evohime_core::EventJournal::open(root.path().join("evohime.db")).unwrap();
+        let registry=super::super::linked_registry().unwrap();
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let other="android-chat-12345678-1234-1234-1234-123456789abc";
+        rt.block_on(async{
+            for (chat,turn,complete) in [(PERSONAL_CHAT_ID,"done",true),(PERSONAL_CHAT_ID,"blocked",false),(other,"other",true)]{
+                let task=evohime_core::portable_task::PortableTask{chat,workspace:"android-local",turn};
+                task.begin(&journal,&registry,"request").await.unwrap();
+                if complete{task.complete(&journal,&registry,"objective").await.unwrap();}
+                else{task.report_blocked(&journal,&registry,"partial").await.unwrap();}
+            }
+        });
+        let projected=rows(root.path(),PERSONAL_CHAT_ID,false).unwrap();
+        let eligible:Vec<_>=projected.iter().filter(|row|row["project_draft_ready"]==true).collect();
+        assert_eq!(eligible.len(),1);
+        assert_eq!(eligible[0]["turn"],"done");assert_eq!(eligible[0]["role"],"assistant");
+        assert!(!rows(root.path(),other,false).unwrap().iter().any(|row|row["project_draft_ready"]==true));
+        assert!(!rows(root.path(),PERSONAL_CHAT_ID,true).unwrap().iter().any(|row|row["project_draft_ready"]==true));
+        assert!(personal_draft_scope(PERSONAL_CHAT_ID,"",false,false,false));
+        assert!(!personal_draft_scope(other,"",false,false,false));
+        assert!(!personal_draft_scope(PERSONAL_CHAT_ID,"local",false,false,false));
+        assert!(!personal_draft_scope(PERSONAL_CHAT_ID,"",true,false,false));
+        assert!(!personal_draft_scope(PERSONAL_CHAT_ID,"",false,true,false));
+        assert!(!personal_draft_scope(PERSONAL_CHAT_ID,"",false,false,true));
+    }
+
     #[test]
     fn private_reads_are_scoped_bounded_and_not_exported(){
         let root=tempfile::tempdir().unwrap();

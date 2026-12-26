@@ -2697,6 +2697,7 @@ public final class MainActivity extends Activity {
                             TextView bubble=addBubble(ui.messages,user?(item.optBoolean("image_attached")?companionText("Фото","Photo")+" · ":"")+displayPrompt((String)body):(String)body,user);
                             ChatActivityPanel journal=ui.turnJournals.get(item.optString("turn"));
                             if(!user&&journal!=null)ui.messageJournals.put(bubble,journal);
+                            if(!user&&item.optBoolean("project_draft_ready",false))addPersonalProjectDraftAction(run,bubble,(String)body);
                         }
                     }
                     renderRecoveredDrafts(id,recovered);
@@ -3166,6 +3167,7 @@ public final class MainActivity extends Activity {
         restoreChatAccess(run);
         final boolean automatic=item.imageDigest.isEmpty()&&run.accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
         final boolean[] resumeSaved={false};
+        final java.util.concurrent.atomic.AtomicBoolean projectDraftReady=new java.util.concurrent.atomic.AtomicBoolean();
         final String projectId=catalog.projectForChat(item.chatId);
         try{EvaBackgroundService.execute(getApplicationContext(),()->{
             DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
@@ -3176,6 +3178,7 @@ public final class MainActivity extends Activity {
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
                 if(isDestroyed()||isFinishing())throw new IllegalStateException("Activity unavailable before dispatch");
                 NativeBridge.ChatProgress progress=(kind,detail)->{
+                    if("personal_project_draft_ready".equals(kind)){projectDraftReady.set(true);return;}
                     if("accepted".equals(kind)){
                         // Native has durably accepted the turn; remove the UI-only draft even if the screen is gone.
                         try{pendingDrafts.remove(item.chatId,item.turnId);}catch(Exception ignored){}
@@ -3253,7 +3256,10 @@ public final class MainActivity extends Activity {
                     if(bubble!=null){
                         bubble.setText(displayPrompt(item.prompt));
                         int index=run.messages.indexOfChild(bubble);
-                        if(index>=0){answerBubble=addBubbleAt(run.messages,result.substring(3),false,index+1);run.messageJournals.put(answerBubble,activity);}
+                        if(index>=0){
+                            answerBubble=addBubbleAt(run.messages,result.substring(3),false,index+1);run.messageJournals.put(answerBubble,activity);
+                            if(projectDraftReady.get()&&review==null)addPersonalProjectDraftAction(run,answerBubble,result.substring(3));
+                        }
                     }
                     if(resumeSaved[0])showResumeCard(run,item.chatId,item.githubRepository,item.githubBranch);
                     if(review!=null)reviewGithub(run,item,review,answerBubble);
@@ -4394,6 +4400,50 @@ public final class MainActivity extends Activity {
         else {bubble.setBackground(null);bubble.setPadding(dp(6),dp(6),dp(6),dp(6));}
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(user?-2:-1,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;
         lp.topMargin=dp(user?12:8);lp.setMarginStart(user?dp(30):0);lp.setMarginEnd(user?0:dp(2));parent.addView(bubble,index,lp);return bubble;
+    }
+    private void addPersonalProjectDraftAction(ChatRuntime run,TextView bubble,String text){
+        if(!ChatCatalog.isPersonalChat(run.id)||bubble.getParent()!=run.messages)return;
+        Button prepare=action(companionText("Подготовить задачу в проекте","Prepare project task"));
+        prepare.setTextSize(12);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=Gravity.START;
+        run.messages.addView(prepare,run.messages.indexOfChild(bubble)+1,lp);
+        prepare.setOnClickListener(v->{if(isCurrentMessage(run.messages,bubble))showPersonalProjectDraft(run,bubble,text);});
+    }
+    private void showPersonalProjectDraft(ChatRuntime source,TextView bubble,String text){
+        if(!ChatCatalog.isPersonalChat(source.id)||!isCurrentMessage(source.messages,bubble)||githubAccountBusy)return;
+        ArrayList<ChatCatalog.Item> options=new ArrayList<>(catalog.projects());
+        if(options.isEmpty())return;
+        ArrayList<String> labels=new ArrayList<>();
+        for(ChatCatalog.Item project:options)labels.add(project.name+(project.repository.isEmpty()?" · "+companionText("без GitHub","without GitHub"):" · "+project.repository+" / "+project.branch));
+        LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
+        form.addView(label(companionText("Проект","Project"),13,MUTED));
+        Spinner target=evaSpinner();target.setAdapter(pickerAdapter(labels));
+        ChatCatalog.Item active=catalog.activeProject();
+        if(active!=null)for(int i=0;i<options.size();i++)if(options.get(i).id.equals(active.id)){target.setSelection(i);break;}
+        form.addView(target);
+        form.addView(label(companionText("Краткая задача","Short objective"),13,MUTED));
+        EditText objective=new EditText(this);objective.setMinLines(2);objective.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(512)});
+        objective.setHint(companionText("Сформулируйте цель до 512 байт","Write an objective up to 512 bytes"));
+        String suggested=PersonalProjectDraft.objective(text);
+        objective.setText(suggested);styleField(objective);form.addView(objective);
+        if(suggested.isEmpty())form.addView(label(companionText("Ответ слишком длинный для автоматического заполнения. Введите короткую цель.","The answer is too long to prefill. Enter a short objective."),12,MUTED));
+        form.addView(label(companionText("Создастся новый чат с черновиком. Отправьте задачу сами. История личной беседы, вложения и разрешения не перенесутся.","A new chat will contain a draft. Send the task yourself. Personal history, attachments and grants are not transferred."),12,MUTED));
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(companionText("Подготовить задачу","Prepare task")).setView(form)
+            .setNegativeButton(companionText("Отмена","Cancel"),null).setPositiveButton(companionText("Открыть черновик","Open draft"),null).create();
+        dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(!isCurrentMessage(source.messages,bubble)||githubAccountBusy){dialog.dismiss();return;}
+            String goal=PersonalProjectDraft.objective(objective.getText().toString());
+            if(goal.isEmpty()){objective.setError(companionText("Введите цель до 512 байт","Enter an objective up to 512 bytes"));return;}
+            int position=target.getSelectedItemPosition();if(position<0||position>=options.size())return;
+            ChatCatalog.Item chosen=options.get(position);
+            if(!PersonalProjectDraft.sameTarget(chosen,catalog.project(chosen.id))){
+                Toast.makeText(this,companionText("Проект изменился. Откройте выбор заново.","The project changed. Reopen the picker."),Toast.LENGTH_LONG).show();dialog.dismiss();return;
+            }
+            // No dispatch, model call, publication or implicit permission.
+            v.setEnabled(false);rememberDraft();catalog.addChat(chosen.id);
+            String child=catalog.chatId();
+            if(ChatCatalog.isPersonalChat(child)||!chosen.id.equals(catalog.projectForChat(child))){dialog.dismiss();return;}
+            chatDrafts.put(child,goal);restoreDraft();showSelectedChat();dialog.dismiss();
+        }));dialog.show();
     }
     private boolean isCurrentMessage(LinearLayout parent,TextView bubble){
         return ui!=null&&ui.messages==parent&&ui.id.equals(catalog.chatId())&&bubble.getParent()==parent&&bubble.isAttachedToWindow();
