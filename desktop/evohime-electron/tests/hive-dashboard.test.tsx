@@ -740,7 +740,7 @@ describe('hive dashboard', () => {
     const legend = within(map.getByRole('list', { name: 'Цвета пульсов' }))
     expect(legend.getAllByRole('listitem').map((item) => item.textContent))
       .toEqual(['Чтение', 'Запись', 'Отчёт', 'Анализ', 'Решение'])
-    expect(screen.getByText('2 / Авто')).toBeTruthy()
+    expect(screen.getByTestId('hive-parallel-capacity').textContent).toBe('Проект: — · Весь улей: 2 · Настройка: Авто')
     const agents = screen.getByRole('region', { name: 'Активные агенты' })
     expect(within(agents).getAllByRole('button')).toHaveLength(2)
     expect(within(agents).getAllByRole('listitem').map((row) => row.querySelector('strong')?.textContent))
@@ -1035,6 +1035,9 @@ describe('hive dashboard', () => {
     const input = await screen.findByRole('spinbutton', { name: 'Максимум одновременных агентов' })
     expect(input).toHaveProperty('value', '0')
     await userEvent.clear(input)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить лимит агентов' }))
+    expect(within(dialog).getByText('Укажи целое число от 0 до 4294967295.')).toBeTruthy()
+    expect(calls.some(({ command }) => command === 'core.setHiveSetting')).toBe(false)
     await userEvent.type(input, '12')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить лимит агентов' }))
     await waitFor(() => {

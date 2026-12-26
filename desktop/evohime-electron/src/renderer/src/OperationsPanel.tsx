@@ -3854,7 +3854,7 @@ export function HiveDashboard({
   }, [api, dailyBudgetDraft, requestSnapshot])
 
   const saveHiveParallelLimit = useCallback(async (): Promise<void> => {
-    const value = Number(hiveParallelLimitDraft.trim())
+    const value = hiveParallelLimitDraft.trim() === '' ? NaN : Number(hiveParallelLimitDraft)
     if (!Number.isInteger(value) || value < 0 || value > 4_294_967_295) {
       setHiveParallelLimitError('Укажи целое число от 0 до 4294967295.')
       setHiveParallelLimitSaved(false)
