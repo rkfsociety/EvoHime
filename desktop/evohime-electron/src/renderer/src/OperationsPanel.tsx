@@ -1219,6 +1219,24 @@ function parseHiveObservationState(event: { readonly payload: string } | undefin
   }
 }
 
+/** Project-scoped workspace preflight failures, never raw Git stderr. */
+function hiveGitSyncFailureLabel(reason: string): string | null {
+  switch (reason) {
+    case 'hive_git_sync_state_unknown': return 'Git: не удалось проверить checkout'
+    case 'hive_git_sync_head_unavailable': return 'Git: нет подтверждённого коммита HEAD'
+    case 'hive_git_sync_operation_in_progress': return 'Git: завершите текущую операцию с историей'
+    case 'hive_git_sync_upstream_unavailable': return 'Git: проверьте отслеживаемую ветку'
+    case 'hive_git_sync_fetch_failed': return 'Git: не удалось обновить удалённую ветку'
+    case 'hive_git_sync_upstream_changed': return 'Git: состояние удалённой ветки изменилось'
+    case 'hive_git_sync_checkout_changed': return 'Git: checkout изменился, повторим проверку'
+    case 'hive_git_sync_relation_unknown': return 'Git: не удалось сравнить версии'
+    case 'hive_git_sync_diverged': return 'Git: локальная и удалённая ветки разошлись'
+    case 'hive_git_sync_dirty_behind': return 'Git: локальные правки мешают обновлению'
+    case 'hive_git_sync_fast_forward_failed': return 'Git: не удалось безопасно обновить checkout'
+    default: return null
+  }
+}
+
 /** Display only known reason codes; never print an arbitrary provider response. */
 function hiveLimitWaitLabel(reason: string): string | null {
   switch (reason) {
@@ -4578,6 +4596,9 @@ export function HiveDashboard({
   const observationLimitLabel = observationStatus === 'waiting_for_limits'
     ? hiveLimitWaitLabel(observationState?.reason ?? '')
     : null
+  const gitSyncReasonLabel = observationStatus === 'sleeping'
+    ? hiveGitSyncFailureLabel(observationState?.reason ?? '')
+    : null
   const nextObservationAtMs = observationNextWakeAtMs ?? (paused ? wakeAtMs : null)
   const observationStatusLabel = observationStatus === 'observing' || observationStatus === 'active'
     ? 'Улей наблюдает'
@@ -4586,7 +4607,7 @@ export function HiveDashboard({
       : observationStatus === 'waiting_for_tasks' || observationStatus === 'disabled'
         ? 'Улей ожидает (задачи)'
         : observationStatus === 'sleeping'
-          ? 'Ошибка наблюдения'
+          ? gitSyncReasonLabel ?? 'Ошибка наблюдения'
           : 'Ожидание...'
   const averageTaskTimeSec = hive?.metrics.averageTaskTimeSec ?? 0
   // The Core contract uses 0 both for absent samples and a rounded sub-second mean.
@@ -5028,7 +5049,7 @@ export function HiveDashboard({
               data-testid={workingAgentCount > 0 ? 'hive-active-work-status' : undefined}>
               {workingAgentCount > 0 && !paused && !waitingApproval
                 ? `${translate('Агенты работают')} · ${workingAgentCount}`
-                : translate(observationLimitLabel ?? (paused ? 'Ожидает (лимиты)' : observationStatusLabel))}
+                : translate(observationLimitLabel ?? gitSyncReasonLabel ?? (paused ? 'Ожидает (лимиты)' : observationStatusLabel))}
             </span>
             {workingAgentCount > 0 && !paused && !waitingApproval && observationStatus ? (
               <span className={`hive-toolbar__indicator${observationStatus === 'waiting_for_limits' ? ' is-waiting' : ''}`}>{translate(observationStatusLabel)}</span>

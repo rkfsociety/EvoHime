@@ -311,146 +311,293 @@ pub fn preflight_git_workspace_policy(
     }
 }
 
+/// Recognizes only stable preflight errors carried by the Hive contract.
+/// Do not surface arbitrary Git stderr (it may contain credentialed URLs).
+pub(crate) fn sync_failure_reason(error: &str) -> Option<&'static str> {
+    let code = error
+        .strip_prefix("hive dependency unavailable: ")
+        .unwrap_or(error);
+    match code {
+        "hive_git_sync_state_unknown" => Some("hive_git_sync_state_unknown"),
+        "hive_git_sync_head_unavailable" => Some("hive_git_sync_head_unavailable"),
+        "hive_git_sync_operation_in_progress" => Some("hive_git_sync_operation_in_progress"),
+        "hive_git_sync_upstream_unavailable" => Some("hive_git_sync_upstream_unavailable"),
+        "hive_git_sync_fetch_failed" => Some("hive_git_sync_fetch_failed"),
+        "hive_git_sync_upstream_changed" => Some("hive_git_sync_upstream_changed"),
+        "hive_git_sync_checkout_changed" => Some("hive_git_sync_checkout_changed"),
+        "hive_git_sync_relation_unknown" => Some("hive_git_sync_relation_unknown"),
+        "hive_git_sync_diverged" => Some("hive_git_sync_diverged"),
+        "hive_git_sync_dirty_behind" => Some("hive_git_sync_dirty_behind"),
+        "hive_git_sync_fast_forward_failed" => Some("hive_git_sync_fast_forward_failed"),
+        _ => None,
+    }
+}
+
 /// Prepares a repository before Hive starts work in an isolated task worktree.
 ///
-/// Clean checkouts that are strictly behind their configured upstream are
-/// fast-forwarded. Dirty working trees, local unpushed commits (`ahead > 0`),
-/// diverged histories, missing upstreams, or offline remotes are logged and
-/// allowed to proceed from local `HEAD` so autonomous work is not blocked.
-/// Only missing `HEAD` or an in-progress merge/rebase/cherry-pick in the base
-/// checkout fails closed. Non-Git directories return `Ok(false)`.
+/// Only a verified tracked branch permits online autonomous work. A clean
+/// strictly-behind checkout is fast-forwarded to the freshly fetched commit.
+/// Dirty same/ahead-only checkouts and genuinely local-only repositories retain
+/// their committed HEAD; uncommitted content never enters the isolated task.
+/// Divergence, an unknown/failed upstream and dirty-behind checkouts block
+/// dispatch instead of choosing a stale base. No reset, stash or push.
 pub async fn synchronize_checkout(root: &Path) -> Result<bool, String> {
-    let Some(repository) = run_git(root, &["rev-parse", "--is-inside-work-tree"]).await else {
-        return Ok(false);
-    };
-    if !repository.status.success() {
-        return Ok(false);
-    }
-    let Some(head) = run_git(root, &["rev-parse", "--verify", "HEAD"]).await else {
-        return Err("не удалось определить HEAD Git checkout".into());
-    };
-    if !head.status.success() {
-        return Err("Git checkout ещё не содержит начального коммита".into());
+    synchronized_base_commit(root)
+        .await
+        .map(|base| base.is_some())
+}
+
+async fn synchronized_base_commit(root: &Path) -> Result<Option<String>, String> {
+    async fn git_text(root: &Path, args: &[&str], reason: &str) -> Result<String, String> {
+        let output = run_git(root, args)
+            .await
+            .filter(|output| output.status.success())
+            .ok_or_else(|| reason.to_owned())?;
+        String::from_utf8(output.stdout)
+            .map(|value| value.trim().to_owned())
+            .map_err(|_| reason.to_owned())
     }
 
-    for marker in ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD"] {
-        if run_git(root, &["rev-parse", "--verify", marker])
+    let repository = run_git(root, &["rev-parse", "--is-inside-work-tree"])
+        .await
+        .ok_or_else(|| "hive_git_sync_state_unknown".to_owned())?;
+    if !repository.status.success() {
+        return Ok(None);
+    }
+    if String::from_utf8_lossy(&repository.stdout).trim() != "true" {
+        return Ok(None);
+    }
+    let head = git_text(
+        root,
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+        "hive_git_sync_head_unavailable",
+    )
+    .await?;
+
+    for marker in [
+        "MERGE_HEAD",
+        "REBASE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    ] {
+        let output = run_git(root, &["rev-parse", "--verify", "--quiet", marker])
+            .await
+            .ok_or_else(|| "hive_git_sync_state_unknown".to_owned())?;
+        if output.status.success() {
+            return Err("hive_git_sync_operation_in_progress".into());
+        }
+        if output.status.code() != Some(1) {
+            return Err("hive_git_sync_state_unknown".into());
+        }
+    }
+
+    let status = git_text(
+        root,
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+        "hive_git_sync_state_unknown",
+    )
+    .await?;
+    if !status.is_empty() {
+        tracing::warn!(
+            root = %root.display(),
+            "Dirty base Git checkout: Hive isolated work sees committed HEAD only, not uncommitted changes"
+        );
+    }
+
+    let remotes = git_text(root, &["remote"], "hive_git_sync_state_unknown").await?;
+    let branch_output = run_git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .await
+        .ok_or_else(|| "hive_git_sync_state_unknown".to_owned())?;
+    if !branch_output.status.success() {
+        if branch_output.status.code() == Some(1) && remotes.is_empty() {
+            return Ok(Some(head)); // detached local-only commit, no remote claim
+        }
+        return Err("hive_git_sync_upstream_unavailable".into());
+    }
+    let branch = String::from_utf8_lossy(&branch_output.stdout)
+        .trim()
+        .to_owned();
+    if branch.is_empty() {
+        return Err("hive_git_sync_state_unknown".into());
+    }
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    let remote_output = run_git(root, &["config", "--get-all", &remote_key])
+        .await
+        .ok_or_else(|| "hive_git_sync_state_unknown".to_owned())?;
+    let merge_output = run_git(root, &["config", "--get-all", &merge_key])
+        .await
+        .ok_or_else(|| "hive_git_sync_state_unknown".to_owned())?;
+    if remote_output.status.code() == Some(1)
+        && merge_output.status.code() == Some(1)
+        && remotes.is_empty()
+    {
+        return Ok(Some(head)); // genuinely local-only; no upstream or remote configured
+    }
+    if !remote_output.status.success() || !merge_output.status.success() {
+        return Err("hive_git_sync_upstream_unavailable".into());
+    }
+    let remote = String::from_utf8_lossy(&remote_output.stdout)
+        .trim()
+        .to_owned();
+    let merge_ref = String::from_utf8_lossy(&merge_output.stdout)
+        .trim()
+        .to_owned();
+    if remote.is_empty()
+        || remote.lines().count() != 1
+        || merge_ref.lines().count() != 1
+        || !merge_ref.starts_with("refs/heads/")
+        || !run_git(root, &["check-ref-format", &merge_ref])
             .await
             .is_some_and(|output| output.status.success())
-        {
-            return Err("в Git checkout выполняется незавершённая операция с историей".into());
-        }
+    {
+        return Err("hive_git_sync_upstream_unavailable".into());
     }
 
-    let status = run_git(root, &["status", "--porcelain=v1", "--untracked-files=all"])
+    let upstream = if remote == "." {
+        // Git supports a tracking branch in the same repository without a
+        // network remote. Resolve that local upstream directly.
+        git_text(
+            root,
+            &["rev-parse", "--verify", "@{upstream}^{commit}"],
+            "hive_git_sync_upstream_unavailable",
+        )
+        .await?
+    } else {
+        if !remotes.lines().any(|name| name == remote) {
+            return Err("hive_git_sync_upstream_unavailable".into());
+        }
+        // Fetch the exact source ref, not a generic remote fetch which may
+        // succeed while leaving a deleted/missing tracking branch stale.
+        if !run_git(
+            root,
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--",
+                &remote,
+                &merge_ref,
+            ],
+        )
         .await
-        .ok_or_else(|| "не удалось проверить состояние Git checkout".to_owned())?;
-    if !status.status.success() {
-        return Err("не удалось проверить состояние Git checkout".to_owned());
-    }
-    if !String::from_utf8_lossy(&status.stdout).trim().is_empty() {
-        tracing::info!(
-            root = %root.display(),
-            "base Git checkout has uncommitted changes; skipping fast-forward and isolating Hive task in worktree"
-        );
-        return Ok(true);
-    }
-
-    let Some(upstream) = run_git(
-        root,
-        &[
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ],
-    )
-    .await
-    else {
-        return Ok(true);
-    };
-    if !upstream.status.success() {
-        tracing::info!(
-            root = %root.display(),
-            "Git checkout has no upstream tracking branch; proceeding from local HEAD"
-        );
-        return Ok(true);
-    }
-    let upstream = String::from_utf8_lossy(&upstream.stdout).trim().to_owned();
-    let Some((remote, _branch)) = upstream.split_once('/') else {
-        return Ok(true);
-    };
-    if remote.is_empty() {
-        return Ok(true);
-    }
-
-    let Some(fetch) = run_git(root, &["fetch", "--no-tags", remote]).await else {
-        tracing::warn!(
-            root = %root.display(),
-            remote = %remote,
-            "failed to contact Git remote; proceeding from local HEAD"
-        );
-        return Ok(true);
-    };
-    if !fetch.status.success() {
-        let detail = String::from_utf8_lossy(&fetch.stderr).trim().to_owned();
-        tracing::warn!(
-            root = %root.display(),
-            remote = %remote,
-            detail = %detail,
-            "git fetch failed; proceeding from local HEAD"
-        );
-        return Ok(true);
-    }
-
-    let Some(counts) = run_git(
-        root,
-        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
-    )
-    .await
-    else {
-        return Ok(true);
-    };
-    if !counts.status.success() {
-        return Ok(true);
-    }
-    let counts = String::from_utf8_lossy(&counts.stdout);
-    let mut values = counts.split_whitespace();
-    let Some(ahead) = values.next().and_then(|value| value.parse::<u64>().ok()) else {
-        return Ok(true);
-    };
-    let Some(behind) = values.next().and_then(|value| value.parse::<u64>().ok()) else {
-        return Ok(true);
-    };
-    if ahead > 0 {
-        tracing::info!(
-            root = %root.display(),
-            ahead,
-            behind,
-            "Git checkout is ahead of upstream; proceeding from local HEAD"
-        );
-        return Ok(true);
-    }
-    if behind > 0 {
-        match run_git(root, &["merge", "--ff-only", "@{upstream}"]).await {
-            Some(merge) if merge.status.success() => {}
-            Some(merge) => {
-                let detail = String::from_utf8_lossy(&merge.stderr).trim().to_owned();
-                tracing::warn!(
-                    root = %root.display(),
-                    detail = %detail,
-                    "fast-forward merge failed; proceeding from local HEAD"
-                );
-            }
-            None => {
-                tracing::warn!(
-                    root = %root.display(),
-                    "fast-forward merge timed out; proceeding from local HEAD"
-                );
-            }
+        .is_some_and(|output| output.status.success())
+        {
+            tracing::warn!(root = %root.display(), "Git upstream fetch failed; blocking Hive dispatch");
+            return Err("hive_git_sync_fetch_failed".into());
         }
+        let fetched = git_text(
+            root,
+            &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+            "hive_git_sync_upstream_unavailable",
+        )
+        .await?;
+        let tracking = git_text(
+            root,
+            &["rev-parse", "--verify", "@{upstream}^{commit}"],
+            "hive_git_sync_upstream_unavailable",
+        )
+        .await?;
+        if fetched != tracking {
+            return Err("hive_git_sync_upstream_changed".into());
+        }
+        fetched
+    };
+
+    let current_head = git_text(
+        root,
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+        "hive_git_sync_head_unavailable",
+    )
+    .await?;
+    let current_branch = git_text(
+        root,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        "hive_git_sync_upstream_changed",
+    )
+    .await?;
+    if current_head != head || current_branch != branch {
+        return Err("hive_git_sync_checkout_changed".into());
     }
-    Ok(true)
+    let range = format!("{head}...{upstream}");
+    let counts = git_text(
+        root,
+        &["rev-list", "--left-right", "--count", &range],
+        "hive_git_sync_relation_unknown",
+    )
+    .await?;
+    let mut values = counts.split_whitespace();
+    let ahead = values
+        .next()
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| "hive_git_sync_relation_unknown".to_owned())?;
+    let behind = values
+        .next()
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| "hive_git_sync_relation_unknown".to_owned())?;
+    if values.next().is_some() {
+        return Err("hive_git_sync_relation_unknown".into());
+    }
+    if ahead > 0 && behind > 0 {
+        return Err("hive_git_sync_diverged".into());
+    }
+    if behind == 0 {
+        if ahead > 0 {
+            tracing::info!(root = %root.display(), ahead, "Git checkout is ahead of verified upstream; retaining local commits");
+        }
+        return Ok(Some(head));
+    }
+
+    let status = git_text(
+        root,
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+        "hive_git_sync_state_unknown",
+    )
+    .await?;
+    if !status.is_empty() {
+        return Err("hive_git_sync_dirty_behind".into());
+    }
+    if git_text(
+        root,
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+        "hive_git_sync_head_unavailable",
+    )
+    .await?
+        != head
+        || git_text(
+            root,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            "hive_git_sync_checkout_changed",
+        )
+        .await?
+            != branch
+    {
+        return Err("hive_git_sync_checkout_changed".into());
+    }
+    // Merge only the exact verified object, not a moving ref. Git's own
+    // checkout/index checks still apply; never repair or overwrite on failure.
+    if !run_git(root, &["merge", "--ff-only", &upstream])
+        .await
+        .is_some_and(|output| output.status.success())
+    {
+        return Err("hive_git_sync_fast_forward_failed".into());
+    }
+    let after = git_text(
+        root,
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+        "hive_git_sync_head_unavailable",
+    )
+    .await?;
+    let after_branch = git_text(
+        root,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        "hive_git_sync_checkout_changed",
+    )
+    .await?;
+    if after != upstream || after_branch != branch {
+        return Err("hive_git_sync_checkout_changed".into());
+    }
+    Ok(Some(after))
 }
 
 /// Creates an isolated named worktree for a Hive task when
@@ -483,20 +630,32 @@ pub async fn prepare_for_task(
     if branch.status.code() != Some(1) {
         return Err("hive_worktree_isolation_unavailable".into());
     }
-    if !synchronize_checkout(base_root).await? {
-        return Err("hive_worktree_isolation_unavailable".into());
-    }
-    // A competing creation after this check is refused by create-only -b.
-    prepare_for_task_in(journal, task_id, base_root, None)
+    let base_commit = synchronized_base_commit(base_root)
+        .await?
+        .ok_or_else(|| "hive_worktree_isolation_unavailable".to_owned())?;
+    // A competing creation is refused by create-only -b. The verified SHA
+    // remains pinned even if another local process changes a moving ref.
+    prepare_for_task_in_at(journal, task_id, base_root, None, Some(&base_commit))
         .await
         .ok_or_else(|| "hive_worktree_isolation_unavailable".to_owned())
 }
 
+#[cfg(test)]
 async fn prepare_for_task_in(
     journal: Option<&dyn HiveJournalProvider>,
     task_id: &str,
     base_root: &Path,
     worktree_base_dir: Option<&Path>,
+) -> Option<HiveWorktreeLease> {
+    prepare_for_task_in_at(journal, task_id, base_root, worktree_base_dir, None).await
+}
+
+async fn prepare_for_task_in_at(
+    journal: Option<&dyn HiveJournalProvider>,
+    task_id: &str,
+    base_root: &Path,
+    worktree_base_dir: Option<&Path>,
+    expected_commit: Option<&str>,
 ) -> Option<HiveWorktreeLease> {
     let head_output = run_git(base_root, &["rev-parse", "--verify", "HEAD"]).await?;
     if !head_output.status.success() {
@@ -505,7 +664,9 @@ async fn prepare_for_task_in(
     let base_commit = String::from_utf8_lossy(&head_output.stdout)
         .trim()
         .to_owned();
-    if base_commit.is_empty() {
+    if base_commit.is_empty()
+        || expected_commit.is_some_and(|expected| expected != base_commit.as_str())
+    {
         return None;
     }
 
@@ -1033,6 +1194,18 @@ mod tests {
     }
 
     #[test]
+    fn sync_reason_is_specific_and_not_arbitrary_git_output() {
+        assert_eq!(
+            sync_failure_reason("hive dependency unavailable: hive_git_sync_fetch_failed"),
+            Some("hive_git_sync_fetch_failed")
+        );
+        assert_eq!(
+            sync_failure_reason("git stderr: hive_git_sync_fetch_failed"),
+            None
+        );
+    }
+
+    #[test]
     fn sanitize_worktree_id_strips_unsafe_characters() {
         assert_eq!(
             sanitize_worktree_id("hive-123/abc:xyz"),
@@ -1308,6 +1481,183 @@ mod tests {
         assert!(synchronize_checkout(repo.path())
             .await
             .expect("ahead checkout should not block hive"));
+    }
+
+    fn advance_test_remote(remote: &Path) {
+        let update = tempfile::tempdir().expect("update checkout");
+        assert!(git(
+            update.path(),
+            &["clone", "--branch", "main", &remote.to_string_lossy(), ".",],
+        )
+        .status
+        .success());
+        assert!(
+            git(update.path(), &["config", "user.email", "test@example.com"])
+                .status
+                .success()
+        );
+        assert!(git(update.path(), &["config", "user.name", "Test"])
+            .status
+            .success());
+        std::fs::write(update.path().join("README.md"), "new upstream\n").unwrap();
+        assert!(git(update.path(), &["commit", "-am", "new upstream"])
+            .status
+            .success());
+        assert!(git(update.path(), &["push", "origin", "main"])
+            .status
+            .success());
+    }
+
+    #[tokio::test]
+    async fn synchronize_checkout_blocks_dirty_behind_without_losing_user_files() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        advance_test_remote(remote.path());
+        let before = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
+        std::fs::write(repo.path().join("draft.txt"), "preserve draft").unwrap();
+
+        assert_eq!(
+            prepare_for_task(None, "dirty-behind", repo.path())
+                .await
+                .unwrap_err(),
+            "hive_git_sync_dirty_behind"
+        );
+        assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, before);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("draft.txt")).unwrap(),
+            "preserve draft"
+        );
+        assert!(!repo.path().join(".evohime/worktrees/hive").exists());
+    }
+
+    #[tokio::test]
+    async fn synchronize_checkout_blocks_divergence_without_resetting_local_commit() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        advance_test_remote(remote.path());
+        std::fs::write(repo.path().join("README.md"), "local commit\n").unwrap();
+        assert!(git(repo.path(), &["commit", "-am", "local commit"])
+            .status
+            .success());
+        let before = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
+
+        assert_eq!(
+            synchronize_checkout(repo.path()).await.unwrap_err(),
+            "hive_git_sync_diverged"
+        );
+        assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, before);
+    }
+
+    #[tokio::test]
+    async fn synchronize_checkout_refuses_missing_remote_or_deleted_tracked_ref() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        let before = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
+        let old_tracking = git(repo.path(), &["rev-parse", "origin/main"]).stdout;
+        assert!(git(remote.path(), &["update-ref", "-d", "refs/heads/main"])
+            .status
+            .success());
+
+        assert_eq!(
+            synchronize_checkout(repo.path()).await.unwrap_err(),
+            "hive_git_sync_fetch_failed"
+        );
+        assert_eq!(
+            git(repo.path(), &["rev-parse", "origin/main"]).stdout,
+            old_tracking
+        );
+        let missing = remote.path().join("missing");
+        assert!(git(
+            repo.path(),
+            &["remote", "set-url", "origin", &missing.to_string_lossy()],
+        )
+        .status
+        .success());
+        assert_eq!(
+            synchronize_checkout(repo.path()).await.unwrap_err(),
+            "hive_git_sync_fetch_failed"
+        );
+        assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, before);
+    }
+
+    #[tokio::test]
+    async fn synchronize_checkout_uses_configured_remote_name_and_ref() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        assert!(
+            git(repo.path(), &["remote", "rename", "origin", "company/team"])
+                .status
+                .success()
+        );
+        advance_test_remote(remote.path());
+        assert!(synchronize_checkout(repo.path()).await.unwrap());
+        assert_eq!(
+            git(repo.path(), &["rev-parse", "HEAD"]).stdout,
+            git(
+                repo.path(),
+                &["rev-parse", "refs/remotes/company/team/main"]
+            )
+            .stdout
+        );
+    }
+
+    #[tokio::test]
+    async fn verified_base_is_not_replaced_by_a_moved_local_head() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        let verified = synchronized_base_commit(repo.path())
+            .await
+            .unwrap()
+            .unwrap();
+        std::fs::write(repo.path().join("README.md"), "new local commit\n").unwrap();
+        assert!(git(repo.path(), &["commit", "-am", "local commit"])
+            .status
+            .success());
+
+        assert!(
+            prepare_for_task_in_at(None, "changed", repo.path(), None, Some(&verified))
+                .await
+                .is_none()
+        );
+        assert!(!repo.path().join(".evohime/worktrees/hive").exists());
+    }
+
+    #[tokio::test]
+    async fn synchronize_checkout_distinguishes_local_only_missing_upstream_and_local_tracking() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        assert!(git(repo.path(), &["branch", "--unset-upstream"])
+            .status
+            .success());
+        assert_eq!(
+            synchronize_checkout(repo.path()).await.unwrap_err(),
+            "hive_git_sync_upstream_unavailable"
+        );
+        assert!(git(repo.path(), &["remote", "remove", "origin"])
+            .status
+            .success());
+        assert!(synchronize_checkout(repo.path()).await.unwrap());
+        assert!(git(repo.path(), &["branch", "local-target"])
+            .status
+            .success());
+        assert!(
+            git(repo.path(), &["branch", "--set-upstream-to=local-target"])
+                .status
+                .success()
+        );
+        assert!(synchronize_checkout(repo.path()).await.unwrap());
     }
 
     #[tokio::test]

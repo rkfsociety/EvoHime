@@ -806,13 +806,18 @@ impl Inner {
                     if let (Some(fallback_provider), true) =
                         (report.fallback_provider, can_use_routmy)
                     {
-                        self.dispatch_recovery_via_fallback(
-                            &contexts,
-                            &failed_workers,
-                            report.project_root.as_deref(),
-                            fallback_provider,
-                        )
-                        .await;
+                        if self
+                            .dispatch_recovery_via_fallback(
+                                &contexts,
+                                &failed_workers,
+                                report.project_root.as_deref(),
+                                fallback_provider,
+                                local_interval,
+                            )
+                            .await
+                        {
+                            return local_interval;
+                        }
                         self.mark_llm_dispatched();
                         self.publish(HIVE_OBSERVATION_OBSERVING, next_wake_at(local_interval), "");
                         return local_interval;
@@ -831,13 +836,18 @@ impl Inner {
                     if let (Some(fallback_provider), true) =
                         (report.fallback_provider, can_use_routmy)
                     {
-                        self.dispatch_recovery_via_fallback(
-                            &contexts,
-                            &failed_workers,
-                            report.project_root.as_deref(),
-                            fallback_provider,
-                        )
-                        .await;
+                        if self
+                            .dispatch_recovery_via_fallback(
+                                &contexts,
+                                &failed_workers,
+                                report.project_root.as_deref(),
+                                fallback_provider,
+                                local_interval,
+                            )
+                            .await
+                        {
+                            return local_interval;
+                        }
                         self.mark_llm_dispatched();
                         self.publish(HIVE_OBSERVATION_OBSERVING, next_wake_at(local_interval), "");
                         return local_interval;
@@ -883,13 +893,18 @@ impl Inner {
                                 .routmy_tokens_remaining
                                 .is_none_or(|remaining| remaining >= ROUTMY_MIN_TOKENS_THRESHOLD)
                             {
-                                self.dispatch_recovery_via_fallback(
-                                    &contexts,
-                                    &failed_workers,
-                                    report.project_root.as_deref(),
-                                    fallback_provider,
-                                )
-                                .await;
+                                if self
+                                    .dispatch_recovery_via_fallback(
+                                        &contexts,
+                                        &failed_workers,
+                                        report.project_root.as_deref(),
+                                        fallback_provider,
+                                        local_interval,
+                                    )
+                                    .await
+                                {
+                                    return local_interval;
+                                }
                                 self.mark_llm_dispatched();
                             } else if !report.allow_paid_fallback {
                                 self.publish(
@@ -908,11 +923,15 @@ impl Inner {
                         }
                     }
                     Err(error) => {
+                        let sync_blocked = self.publish_git_sync_blocked(&error, local_interval);
                         self.log(
                             "warning",
                             "hive.recovery_failed",
                             serde_json::json!({ "error": error }),
                         );
+                        if sync_blocked {
+                            return local_interval;
+                        }
                     }
                 }
                 self.publish(HIVE_OBSERVATION_OBSERVING, next_wake_at(local_interval), "");
@@ -984,11 +1003,15 @@ impl Inner {
                         return local_interval;
                     }
                     Err(error) => {
+                        let sync_blocked = self.publish_git_sync_blocked(&error, local_interval);
                         self.log(
                             "warning",
                             "hive.initial_survey_failed",
                             serde_json::json!({ "error": error }),
                         );
+                        if sync_blocked {
+                            return local_interval;
+                        }
                     }
                 }
                 self.publish(HIVE_OBSERVATION_OBSERVING, next_wake_at(local_interval), "");
@@ -1058,6 +1081,7 @@ impl Inner {
                         return local_interval;
                     }
                     Err(error) => {
+                        let sync_blocked = self.publish_git_sync_blocked(&error, local_interval);
                         self.log(
                             "warning",
                             "hive.evolution_failed",
@@ -1066,6 +1090,9 @@ impl Inner {
                                 "items_count": items.len(),
                             }),
                         );
+                        if sync_blocked {
+                            return local_interval;
+                        }
                     }
                 }
                 self.publish(HIVE_OBSERVATION_OBSERVING, next_wake_at(local_interval), "");
@@ -1101,6 +1128,16 @@ impl Inner {
                 local_interval
             }
         }
+    }
+
+    // Keep the normal scheduler cadence/project rotation; only project-scoped
+    // Git preflight errors use this reason. They are not provider quota errors.
+    fn publish_git_sync_blocked(&self, error: &str, interval: Duration) -> bool {
+        let Some(reason) = crate::worktree::sync_failure_reason(error) else {
+            return false;
+        };
+        self.publish(HIVE_OBSERVATION_SLEEPING, next_wake_at(interval), reason);
+        true
     }
 
     fn local_observation_interval(&self, settings_secs: Option<u64>) -> Duration {
@@ -1175,7 +1212,8 @@ impl Inner {
         failed_workers: &[String],
         project_root: Option<&str>,
         fallback_provider: evohime_model_gateway::providers::ProviderKind,
-    ) {
+        local_interval: Duration,
+    ) -> bool {
         match self
             .tasks
             .dispatch_recovery_fallback(contexts, project_root, fallback_provider)
@@ -1194,8 +1232,10 @@ impl Inner {
                         "fallback_provider": fallback_provider.as_str(),
                     }),
                 );
+                false
             }
             Err(error) => {
+                let blocked = self.publish_git_sync_blocked(&error, local_interval);
                 self.log(
                     "warning",
                     "hive.recovery_failed",
@@ -1204,6 +1244,7 @@ impl Inner {
                         "used_fallback": true,
                     }),
                 );
+                blocked
             }
         }
     }
@@ -5956,6 +5997,59 @@ two"
             limit_observation_wait(Duration::from_millis(5), Some(now + 20), now),
             Duration::from_millis(5)
         );
+    }
+
+    #[tokio::test]
+    async fn git_sync_failure_keeps_normal_cycle_delay_and_specific_reason() {
+        struct BlockedSink;
+        impl ObservationTaskSink for BlockedSink {
+            fn dispatch_recovery(
+                &self,
+                _failed_workers: &[FailedWorkerContext],
+                _project_root: Option<&str>,
+            ) -> ObservationFuture<'_, Result<String, String>> {
+                Box::pin(async {
+                    Err("hive dependency unavailable: hive_git_sync_fetch_failed".into())
+                })
+            }
+
+            fn dispatch_recovery_fallback(
+                &self,
+                _failed_workers: &[FailedWorkerContext],
+                _project_root: Option<&str>,
+                _fallback_provider: evohime_model_gateway::providers::ProviderKind,
+            ) -> ObservationFuture<'_, Result<String, String>> {
+                Box::pin(async { Err("hive_git_sync_fetch_failed".into()) })
+            }
+
+            fn dispatch_evolution(
+                &self,
+                _items: &[RoadmapItem],
+                _project_root: Option<&str>,
+                _survey_summary: Option<&str>,
+            ) -> ObservationFuture<'_, Result<String, String>> {
+                Box::pin(async { Err("hive_git_sync_fetch_failed".into()) })
+            }
+        }
+
+        let mut report = healthy_report();
+        report.proactive_evolution_enabled = true;
+        report.failed_workers = vec!["child-failed".into()];
+        let daemon = HiveObservationDaemon::spawn(
+            Arc::new(FakeProbe::new(report)),
+            Arc::new(BlockedSink),
+            HiveObservationOptions {
+                interval_override: Some(Duration::from_secs(60)),
+                llm_dispatch_interval_override: Some(Duration::from_secs(1)),
+            },
+            None,
+        );
+        let wait = daemon.inner.run_observation_cycle().await;
+        assert_eq!(wait, Duration::from_secs(60));
+        let status = daemon.status();
+        assert_eq!(status.status, HIVE_OBSERVATION_SLEEPING);
+        assert_eq!(status.reason, "hive_git_sync_fetch_failed");
+        daemon.shutdown();
     }
 
     #[tokio::test]

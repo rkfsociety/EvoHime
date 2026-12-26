@@ -941,6 +941,32 @@ describe('hive dashboard', () => {
     expect((await screen.findAllByText(label)).length).toBeGreaterThan(0)
   })
 
+  it.each([
+    ['hive_git_sync_fetch_failed', 'Git: не удалось обновить удалённую ветку'],
+    ['hive_git_sync_dirty_behind', 'Git: локальные правки мешают обновлению'],
+    ['hive_git_sync_diverged', 'Git: локальная и удалённая ветки разошлись'],
+    ['untrusted-git-stderr', 'Ошибка наблюдения']
+  ])('показывает блокировку синхронизации отдельно от лимитов: %s', async (reason, label) => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[
+          event('hive_state.snapshot', snapshot({ observation_status: 'observing', next_wake_at_ms: null })),
+          event('hive.observation_status', {
+            schema_version: 1,
+            owner: 'hive_observation',
+            status: 'sleeping',
+            enabled: true,
+            reason,
+            next_wake_at_ms: Date.now() + 60_000
+          })
+        ]}
+      />
+    )
+    expect((await screen.findAllByText(label)).length).toBeGreaterThan(0)
+    expect(screen.queryByText(reason)).toBeNull()
+  })
+
   it('не выводит неизвестную причину ожидания как подтверждённое ограничение провайдера', async () => {
     render(
       <HiveDashboard

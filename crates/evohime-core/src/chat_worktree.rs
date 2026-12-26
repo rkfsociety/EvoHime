@@ -318,6 +318,177 @@ pub(crate) async fn validate_registered_worktree_root(
     Ok(candidate)
 }
 
+// The daemon uses a named branch in a distinct project-local service
+// directory. Do not feed this absolute receipt into the ordinary registered
+// workflow validator (and never accept it from an ordinary StartTask).
+pub(crate) fn hive_daemon_worktree_key(task_id: &str) -> String {
+    format!("hive-worktree:{task_id}")
+}
+
+fn hive_daemon_lease_error() -> String {
+    "hive_worktree_lease_reconciliation_required".to_owned()
+}
+
+fn expected_hive_daemon_worktree_id(task_id: &str) -> Option<String> {
+    // Match the daemon's existing sanitize_worktree_id for a real task.
+    // Empty/sanitized-away identities are not an admissible durable receipt.
+    let suffix: String = task_id
+        .bytes()
+        .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        .take(48)
+        .map(char::from)
+        .collect();
+    (!suffix.is_empty()).then(|| format!("hive-{suffix}"))
+}
+
+async fn validate_hive_daemon_base(
+    registered_root: &Path,
+    submitted_project_root: &Path,
+) -> Result<PathBuf, String> {
+    if !registered_root.is_absolute() || !submitted_project_root.is_absolute() {
+        return Err(hive_daemon_lease_error());
+    }
+    let canonical = tokio::fs::canonicalize(registered_root)
+        .await
+        .map_err(|_| hive_daemon_lease_error())?;
+    if !canonical.is_dir()
+        || tokio::fs::canonicalize(submitted_project_root)
+            .await
+            .map_err(|_| hive_daemon_lease_error())?
+            != canonical
+    {
+        return Err(hive_daemon_lease_error());
+    }
+    Ok(canonical)
+}
+
+/// Verify the daemon's exact durable lease and live named checkout. All
+/// callers must already have established trusted Hive-owned dispatch.
+pub(crate) async fn validate_hive_daemon_worktree_root(
+    registered_root: &Path,
+    submitted_project_root: &Path,
+    submitted_workspace: &Path,
+    task_id: &str,
+    binding: &evohime_local_storage::domains::workflow::TaskWorktreeRecord,
+) -> Result<PathBuf, String> {
+    let expected_id =
+        expected_hive_daemon_worktree_id(task_id).ok_or_else(hive_daemon_lease_error)?;
+    let expected_branch = format!("hive/{expected_id}");
+    let expected_root = registered_root
+        .join(".evohime")
+        .join("worktrees")
+        .join("hive")
+        .join(&expected_id);
+    let receipt_root = Path::new(&binding.root_ref);
+    if binding.task_id != task_id
+        || binding.idempotency_key != hive_daemon_worktree_key(task_id)
+        || binding.state != "ready"
+        || binding.version != 1
+        || binding.worktree_id != expected_id
+        || binding.branch != expected_branch
+        || binding.repository_scope != crate::task_memory::workspace_scope_id(registered_root)
+        || !receipt_root.is_absolute()
+        || receipt_root != expected_root
+        || submitted_workspace != expected_root
+        || [receipt_root, submitted_project_root, registered_root]
+            .iter()
+            .any(|path| {
+                path.components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir))
+            })
+    {
+        return Err(hive_daemon_lease_error());
+    }
+    let canonical_base = validate_hive_daemon_base(registered_root, submitted_project_root).await?;
+    if verify_git_root(registered_root)
+        .await
+        .map_err(|_| hive_daemon_lease_error())?
+        != canonical_base
+    {
+        return Err(hive_daemon_lease_error());
+    }
+    let expected_canonical = canonical_base
+        .join(".evohime")
+        .join("worktrees")
+        .join("hive")
+        .join(&expected_id);
+    let metadata = tokio::fs::symlink_metadata(receipt_root)
+        .await
+        .map_err(|_| hive_daemon_lease_error())?;
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || verify_git_root(receipt_root)
+            .await
+            .map_err(|_| hive_daemon_lease_error())?
+            != expected_canonical
+        || git_common_dir(registered_root)
+            .await
+            .map_err(|_| hive_daemon_lease_error())?
+            != git_common_dir(receipt_root)
+                .await
+                .map_err(|_| hive_daemon_lease_error())?
+        || current_git_head(registered_root)
+            .await
+            .map_err(|_| hive_daemon_lease_error())?
+            != binding.base_commit
+        || current_git_head(receipt_root)
+            .await
+            .map_err(|_| hive_daemon_lease_error())?
+            != binding.base_commit
+    {
+        return Err(hive_daemon_lease_error());
+    }
+    let branch = run_git(receipt_root, &["symbolic-ref", "HEAD"])
+        .await
+        .map_err(|_| hive_daemon_lease_error())?;
+    let expected_ref = format!("refs/heads/{expected_branch}");
+    if !branch.status.success()
+        || std::str::from_utf8(&branch.stdout).ok().map(str::trim) != Some(expected_ref.as_str())
+    {
+        return Err(hive_daemon_lease_error());
+    }
+    Ok(expected_root)
+}
+
+/// The daemon may legitimately dispatch a registered non-Git directory
+/// without a worktree. A missing Git receipt must never become shared mode.
+pub(crate) async fn validate_hive_daemon_plain_root(
+    registered_root: &Path,
+    submitted_project_root: &Path,
+    submitted_workspace: &Path,
+) -> Result<(), String> {
+    let canonical = validate_hive_daemon_base(registered_root, submitted_project_root).await?;
+    if submitted_workspace != registered_root || submitted_workspace != submitted_project_root {
+        return Err(hive_daemon_lease_error());
+    }
+    for ancestor in canonical.ancestors() {
+        match tokio::fs::symlink_metadata(ancestor.join(".git")).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(hive_daemon_lease_error()),
+        }
+    }
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(&canonical)
+        .args(["rev-parse", "--show-toplevel"])
+        .env("LC_ALL", "C")
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+        .await
+        .map_err(|_| hive_daemon_lease_error())?
+        .map_err(|_| hive_daemon_lease_error())?;
+    if output.status.code() != Some(128)
+        || !String::from_utf8_lossy(&output.stderr).contains("not a git repository")
+    {
+        return Err(hive_daemon_lease_error());
+    }
+    Ok(())
+}
+
 // Resolve the closest existing parent before creating service directories.
 // This rejects an isolation destination inside the primary checkout without
 // first creating even an empty directory there.
@@ -1412,5 +1583,173 @@ mod tests {
             .await
             .expect("cleanup dirty");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn daemon_named_lease_requires_exact_registered_receipt_and_checkout() {
+        use evohime_local_storage::domains::workflow as registry;
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let other_repo = temp.path().join("other");
+        init_git_repo(&repo).await;
+        init_git_repo(&other_repo).await;
+        let task = "eva-pulse-12345678-1234-1234-1234-1234567890ab";
+        let id = expected_hive_daemon_worktree_id(task).unwrap();
+        let branch = format!("hive/{id}");
+        let workspace = repo
+            .join(".evohime")
+            .join("worktrees")
+            .join("hive")
+            .join(&id);
+        std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+        let head = current_git_head(&repo).await.unwrap();
+        assert!(run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &branch,
+                workspace.to_str().unwrap(),
+                &head
+            ]
+        )
+        .await
+        .unwrap()
+        .status
+        .success());
+        let record = registry::TaskWorktreeRecord {
+            worktree_id: id,
+            task_id: task.to_owned(),
+            repository_scope: crate::task_memory::workspace_scope_id(&repo),
+            branch,
+            root_ref: workspace.to_string_lossy().into_owned(),
+            base_commit: head,
+            state: "ready".into(),
+            version: 1,
+            idempotency_key: hive_daemon_worktree_key(task),
+            updated_at_ms: 1,
+        };
+        let journal = EventJournal::open(temp.path().join("journal.db")).unwrap();
+        let stored = {
+            let database = journal.database().lock().await;
+            assert!(registry::create(database.connection(), &record).unwrap());
+            registry::get_worktree_by_idempotency_key(
+                database.connection(),
+                &hive_daemon_worktree_key(task),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(
+            validate_hive_daemon_worktree_root(&repo, &repo, &workspace, task, &stored)
+                .await
+                .unwrap(),
+            workspace
+        );
+        // A daemon receipt remains invalid on the ordinary workflow route.
+        assert!(validate_registered_worktree_root(&repo, &stored)
+            .await
+            .is_err());
+        assert!(
+            validate_hive_daemon_worktree_root(&repo, &other_repo, &workspace, task, &stored)
+                .await
+                .is_err()
+        );
+        assert!(validate_hive_daemon_worktree_root(
+            &other_repo,
+            &other_repo,
+            &workspace,
+            task,
+            &stored
+        )
+        .await
+        .is_err());
+        assert!(
+            validate_hive_daemon_worktree_root(&repo, &repo, &repo, task, &stored)
+                .await
+                .is_err()
+        );
+        assert!(validate_hive_daemon_worktree_root(
+            &repo,
+            &repo,
+            &workspace,
+            "eva-pulse-other",
+            &stored
+        )
+        .await
+        .is_err());
+        for invalid in [
+            registry::TaskWorktreeRecord {
+                root_ref: format!(".evohime/worktrees/{}", stored.worktree_id),
+                ..stored.clone()
+            },
+            registry::TaskWorktreeRecord {
+                worktree_id: "hive-other".into(),
+                ..stored.clone()
+            },
+            registry::TaskWorktreeRecord {
+                repository_scope: "wrong-scope".into(),
+                ..stored.clone()
+            },
+            registry::TaskWorktreeRecord {
+                idempotency_key: "generic-worktree".into(),
+                ..stored.clone()
+            },
+            registry::TaskWorktreeRecord {
+                branch: "hive/other".into(),
+                ..stored.clone()
+            },
+            registry::TaskWorktreeRecord {
+                state: "cleanup_pending".into(),
+                version: 2,
+                ..stored.clone()
+            },
+            registry::TaskWorktreeRecord {
+                base_commit: "0".repeat(40),
+                ..stored.clone()
+            },
+        ] {
+            assert!(
+                validate_hive_daemon_worktree_root(&repo, &repo, &workspace, task, &invalid)
+                    .await
+                    .is_err()
+            );
+        }
+        // A physically moved HEAD cannot be adopted even with the original
+        // exact receipt. The validator does not reset or discard the draft.
+        assert!(
+            run_git(&workspace, &["commit", "--allow-empty", "-m", "moved head"])
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            validate_hive_daemon_worktree_root(&repo, &repo, &workspace, task, &stored)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_without_receipt_only_retains_exact_plain_directory_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let plain = temp.path().join("plain");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&plain).unwrap();
+        init_git_repo(&repo).await;
+        assert!(validate_hive_daemon_plain_root(&plain, &plain, &plain)
+            .await
+            .is_ok());
+        assert!(validate_hive_daemon_plain_root(&repo, &repo, &repo)
+            .await
+            .is_err());
+        assert!(validate_hive_daemon_plain_root(&plain, &plain, &repo)
+            .await
+            .is_err());
+        assert!(validate_hive_daemon_plain_root(&plain, &repo, &plain)
+            .await
+            .is_err());
     }
 }

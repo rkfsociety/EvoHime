@@ -2,6 +2,29 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-autonomy-fresh-checkout-1840-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000960",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "modelRequests": 0,
+        "toolCalls": 0,
+        "errors": 5,
+        "activeAgents": 0
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Автономный режим без пользовательской цели: чистый отставший main автоматически fast-forward до актуального коммита, изолированные рабочие копии подтверждены. Пять задач отклонены перед стартом, четыре из-за несовместимого формата Hive-lease в Core 960, одна permission_denied без точной причины. Никаких новых вызовов модели/инструментов; успешный автономный цикл не подтверждён.",
+        "en": "Autonomous mode without a user-written goal: clean behind main fast-forwarded automatically to current commit; isolated worktree bases verified. Five tasks rejected before start, four because Core 960 expected a different Hive lease format, one permission_denied without a precise cause. No new model/tool calls; successful autonomous cycle not established."
+      }
+    },
+    {
       "id": "windows-updater-175-direct-running-shell-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",
@@ -3241,6 +3264,26 @@
     }
   ],
   "issues": [
+    {
+      "id": "hive-daemon-lease-format-regression-2026-12-26",
+      "area": "hive",
+      "status": "open",
+      "title": {
+        "ru": "Улей: отказ подлинных рабочих копий при автономном запуске",
+        "en": "Hive: valid daemon worktrees rejected at autonomous startup"
+      },
+      "note": {
+        "ru": "Core 960 проверяет абсолютный Hive-lease валидатором обычного относительного root_ref, что блокирует модель до старта. Синхронизация и база рабочей копии подтверждены; требуется отдельная проверка точно привязанного Hive-lease, без разрешения произвольных абсолютных путей.",
+        "en": "Core 960 checks an absolute Hive lease using the normal relative-root_ref validator, preventing model startup. Synchronization and worktree base verified; requires a distinct exact-bound Hive lease validator without permitting arbitrary absolute paths."
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "history": [
+        {
+          "date": "2026-12-26",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "codex-hive-audit-finalization-2026-12-26",
       "area": "hive",

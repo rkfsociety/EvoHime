@@ -2,6 +2,34 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "hive-role-models-2026-12-26",
+      "kind": "decision",
+      "status": "planned",
+      "title": {
+        "ru": "Улей: модели и рассуждения по ролям",
+        "en": "Hive: role-specific models and reasoning"
+      },
+      "summary": {
+        "ru": "План 214 предусматривает независимый пользовательский выбор модели и уровня рассуждений для Королевы, всех исполнителей и конкретных ролей. Первая реализация ограничена прямым Codex CLI, с наследуемым default, закреплением выбора и сохранением лимитов аккаунта. Реализация не начата; нет скрытого переключения провайдера.",
+        "en": "Plan 214 defines independent user-selected model and reasoning for Queen, all workers and specific roles. Initial implementation is scoped to direct Codex CLI, with inherited defaults, pinned choices and unchanged account limits. Implementation has not started; no hidden provider switching."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/214-0-hive-role-models.md"
+    },
+    {
+      "id": "desktop-ui-coherence-and-hive-settings-2026-12-26",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Аудит и полный редизайн интерфейса",
+        "en": "Interface audit and full redesign"
+      },
+      "summary": {
+        "ru": "Два живых прохода UI545 охватили семь основных разделов и 11 вкладок общих настроек; подтверждены 17 наблюдений о компоновке, навигации, статусах, читаемости и локализации. План 213 задаёт единый дизайн-контракт и четыре последовательных проверяемых этапа полного редизайна. Реализация ещё не начата; динамика активной работы, редкие состояния и Android требуют отдельной синтетической/живой приёмки.",
+        "en": "Two live UI545 passes covered seven main sections and 11 global settings tabs; 17 observations verified concerning layout, navigation, status, readability and localization. Plan 213 defines a shared design contract and four verifiable stages of a full redesign. Implementation has not started; active-work dynamics, rare states and Android require separate synthetic/live acceptance."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/213-0-desktop-ui-coherence-and-hive-settings.md"
+    },
+    {
       "id": "hive-project-parallel-overrides-2026-12-26",
       "kind": "decision",
       "status": "progress",
@@ -52,8 +80,8 @@
         "en": "Hive: isolated drafts and integration"
       },
       "summary": {
-        "ru": "Core 955/Hive 173 опубликованы: отмена не удаляет активную задачу до завершения, неизвестное исполнение сохраняется для сверки; сбой создания worktree не переводит задачу в основной каталог, существующие ветки не сбрасываются. Предварительная проверка черновиков и политики реализована, не подключена к параллельной записи: необходим единый владелец рабочего каталога, защищённая передача разрешений и доказательство завершения эффектов. CI и SHA-256 обоих модулей подтверждены; живой тест изоляции ожидается. В кандидате Core 960 обычные изолированные чаты фиксируют создание до запуска Git, проверяют точный каталог и сохраняют незавершённые или отдельно закоммиченные копии. Вложенная папка с недоступными правилами предков отклоняется. CI и живой тест ожидаются; параллельная запись Улья и интеграция не обещаны.",
-        "en": "Core 955/Hive 173 published: cancellation retains the active task until completion; unknown drain is preserved for reconciliation; failed worktree creation cannot fall back to the primary checkout, and existing branches are not reset. Draft and policy preflight is implemented but not connected to parallel writes: a shared workspace owner, authenticated grants and confirmed effect drain are required. CI and SHA-256 of both modules verified; live isolation replay pending. Core 960 candidate records ordinary isolated chat creation before Git runs, verifies the exact workspace and preserves unfinished or independently committed drafts. Nested folders with unrepresented ancestor rules are rejected. CI and live replay pending; parallel Hive writers and integration are not claimed."
+        "ru": "Core 955/Hive 173 опубликованы: отмена не удаляет активную задачу до завершения, неизвестное исполнение сохраняется для сверки; сбой создания worktree не переводит задачу в основной каталог, существующие ветки не сбрасываются. Предварительная проверка черновиков и политики реализована, не подключена к параллельной записи: необходим единый владелец рабочего каталога, защищённая передача разрешений и доказательство завершения эффектов. CI и SHA-256 обоих модулей подтверждены; живой тест изоляции ожидается. В кандидате Core 960 обычные изолированные чаты фиксируют создание до запуска Git, проверяют точный каталог и сохраняют незавершённые или отдельно закоммиченные копии. Вложенная папка с недоступными правилами предков отклоняется. CI и живой тест ожидаются; параллельная запись Улья и интеграция не обещаны. Core 960 выпущен. При живом автономном запуске подтверждена синхронизация и база Hive-worktree, но валидатор обычной копии отклонил подлинную абсолютную lease daemon до модели. Исправление проверяет такой каталог отдельно; живой повтор и общий интегратор ещё ожидаются.",
+        "en": "Core 955/Hive 173 published: cancellation retains the active task until completion; unknown drain is preserved for reconciliation; failed worktree creation cannot fall back to the primary checkout, and existing branches are not reset. Draft and policy preflight is implemented but not connected to parallel writes: a shared workspace owner, authenticated grants and confirmed effect drain are required. CI and SHA-256 of both modules verified; live isolation replay pending. Core 960 candidate records ordinary isolated chat creation before Git runs, verifies the exact workspace and preserves unfinished or independently committed drafts. Nested folders with unrepresented ancestor rules are rejected. CI and live replay pending; parallel Hive writers and integration are not claimed. Core 960 is released. Live autonomous startup confirmed synchronization and the Hive worktree base, but the normal worktree validator rejected a genuine absolute daemon lease before model execution. The fix validates that lease separately; live replay and the shared integrator remain pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },

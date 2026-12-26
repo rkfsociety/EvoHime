@@ -5,6 +5,20 @@ fn is_trusted_hive_shell(client: Option<&AuthenticatedIpcClient>) -> bool {
     client.is_some_and(|identity| identity.client_role == "shell")
 }
 
+// The standalone daemon uses the authenticated Shell channel and a distinct
+// UUID client identity/capability. Neither a route hint nor a command payload
+// can create this verified connection context.
+fn is_trusted_hive_daemon(client: Option<&AuthenticatedIpcClient>) -> bool {
+    client.is_some_and(|identity| {
+        identity.client_role == "shell"
+            && identity.is_hive_daemon()
+            && identity
+                .client_id
+                .strip_prefix("hive-")
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    })
+}
+
 fn start_task_route_hint(start: &generated::StartTask) -> Option<String> {
     if start.conversation_id == crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID {
         return Some("hive".into());
@@ -249,12 +263,28 @@ impl IpcBridge {
                     }
                 }
                 let trusted_hive_shell = is_trusted_hive_shell(authenticated_client);
+                let trusted_hive_daemon = is_trusted_hive_daemon(authenticated_client);
                 let hive_conversation =
                     start.conversation_id == crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID;
                 if hive_conversation && !trusted_hive_shell {
                     self.write_conversation_event_log_response(
                         writer,
                         conversation_event_log_error("accept", &start.conversation_id, "forbidden"),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                if trusted_hive_daemon
+                    && hive_conversation
+                    && (start.task_id.is_empty() || start.client_message_id != start.task_id)
+                {
+                    self.write_conversation_event_log_response(
+                        writer,
+                        conversation_event_log_error(
+                            "accept",
+                            &start.conversation_id,
+                            "invalid_argument",
+                        ),
                     )
                     .await?;
                     return Ok(());
@@ -468,23 +498,26 @@ impl IpcBridge {
                         start_task_route_hint(&start)
                     };
                     if let Some(coordinator) = &self.coordinator {
-                        let dispatched = coordinator
-                            .dispatch(CoreCommand::StartTask {
-                                task_id: start.task_id,
-                                prompt: start.prompt,
-                                workspace_root: (!start.workspace_path.is_empty())
-                                    .then(|| std::path::PathBuf::from(start.workspace_path)),
-                                hive_project_root: (!start.hive_project_root.is_empty()).then(
-                                    || std::path::PathBuf::from(start.hive_project_root.clone()),
-                                ),
-                                hive_project_id: (!start.hive_project_id.is_empty())
-                                    .then_some(start.hive_project_id),
-                                preferred_route_hint,
-                                conversation: conversation_context,
-                                goal_id: (!start.goal_id.is_empty()).then_some(start.goal_id),
-                                session_binding,
-                            })
-                            .await;
+                        let command = CoreCommand::StartTask {
+                            task_id: start.task_id,
+                            prompt: start.prompt,
+                            workspace_root: (!start.workspace_path.is_empty())
+                                .then(|| std::path::PathBuf::from(start.workspace_path)),
+                            hive_project_root: (!start.hive_project_root.is_empty())
+                                .then(|| std::path::PathBuf::from(start.hive_project_root.clone())),
+                            hive_project_id: (!start.hive_project_id.is_empty())
+                                .then_some(start.hive_project_id),
+                            preferred_route_hint,
+                            conversation: conversation_context,
+                            goal_id: (!start.goal_id.is_empty()).then_some(start.goal_id),
+                            session_binding,
+                        };
+                        let command = if trusted_hive_daemon && hive_conversation {
+                            CoreCommand::StartHiveOwnedTask(Box::new(command))
+                        } else {
+                            command
+                        };
+                        let dispatched = coordinator.dispatch(command).await;
                         if has_conversation {
                             self.journal
                                 .finish_conversation_dispatch(
@@ -742,10 +775,13 @@ impl IpcBridge {
                     .await?;
             }
             Some(generated::command_envelope::Command::ManageWorktreeLease(request)) => {
-                let payload = self
-                    .manage_worktree_lease(&request)
-                    .await
-                    .unwrap_or_else(error_response_payload);
+                let payload = if is_trusted_hive_daemon(authenticated_client) {
+                    self.manage_worktree_lease(&request)
+                        .await
+                        .unwrap_or_else(error_response_payload)
+                } else {
+                    error_response_payload("permission_denied".to_owned())
+                };
                 self.write_response(writer, "hive_worktree.managed", payload)
                     .await?;
             }
@@ -1196,5 +1232,34 @@ mod start_task_route_tests {
         assert!(!super::is_trusted_hive_shell(Some(&client("cli"))));
         assert!(!super::is_trusted_hive_shell(Some(&client("listener"))));
         assert!(!super::is_trusted_hive_shell(None));
+    }
+
+    #[test]
+    fn daemon_lease_route_requires_authenticated_daemon_connection() {
+        let daemon = super::super::AuthenticatedIpcClient {
+            client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
+            client_role: "shell".into(),
+            client_capabilities: vec!["hive-daemon".into()],
+        };
+        assert!(super::is_trusted_hive_daemon(Some(&daemon)));
+        assert!(!super::is_trusted_hive_daemon(Some(
+            &super::super::AuthenticatedIpcClient {
+                client_id: "electron-shell".into(),
+                ..daemon.clone()
+            }
+        )));
+        assert!(!super::is_trusted_hive_daemon(Some(
+            &super::super::AuthenticatedIpcClient {
+                client_role: "cli".into(),
+                ..daemon.clone()
+            }
+        )));
+        assert!(!super::is_trusted_hive_daemon(Some(
+            &super::super::AuthenticatedIpcClient {
+                client_capabilities: Vec::new(),
+                ..daemon
+            }
+        )));
+        assert!(!super::is_trusted_hive_daemon(None));
     }
 }

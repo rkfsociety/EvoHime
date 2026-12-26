@@ -40,6 +40,16 @@ async fn emit_task_failed(events: &EventSink, task_id: String, error: String, qu
     let _ = events.send(CoreEvent::TaskFailed { task_id, error }).await;
 }
 
+fn is_trusted_daemon_dispatch(
+    owner: Option<evohime_local_storage::domains::receipts::DispatchTrafficScope>,
+    conversation: Option<&crate::core_protocol::ConversationTaskContext>,
+) -> bool {
+    owner == Some(evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive)
+        && conversation.is_some_and(|context| {
+            context.conversation_id == crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID
+        })
+}
+
 fn dispatch_scope_for_start(
     owner: Option<evohime_local_storage::domains::receipts::DispatchTrafficScope>,
     conversation: Option<&crate::core_protocol::ConversationTaskContext>,
@@ -76,6 +86,11 @@ pub(super) async fn handle(
             // IPC validates the reserved system conversation, and the trusted
             // in-process Hive entry can supply the owner independently of route.
             let dispatch_traffic_scope = dispatch_scope_for_start(owner, conversation.as_ref());
+            // The IPC bridge grants this wrapper only to the authenticated
+            // standalone daemon's system chat. In-process Hive tasks use
+            // the wrapper without a conversation. A normal Shell Hive chat
+            // must not adopt a daemon's absolute worktree receipt.
+            let trusted_daemon_dispatch = is_trusted_daemon_dispatch(owner, conversation.as_ref());
             // The Queen persona belongs to the Hive system conversation and to
             // EvaPulse work only; a regular workspace chat must not speak as
             // the Queen when its task fails.
@@ -361,35 +376,84 @@ pub(super) async fn handle(
                 let binding = {
                     let database = journal.database().lock().await;
                     let claim_key = crate::chat_worktree::chat_worktree_claim_key(&task_id);
-                    match evohime_local_storage::domains::workflow::get_worktree_by_idempotency_key(
-                        database.connection(),
-                        &claim_key,
-                    ) {
+                    let hive_key = crate::chat_worktree::hive_daemon_worktree_key(&task_id);
+                    let connection = database.connection();
+                    use evohime_local_storage::domains::workflow as registry;
+                    let storage_error = |_| {
+                        "isolated_worktree_unavailable: durable registry unavailable".to_owned()
+                    };
+                    match registry::get_worktree_by_idempotency_key(connection, &claim_key) {
                         Ok(Some(_)) => Err(crate::chat_worktree::reconciliation_error()),
-                        Ok(None) => evohime_local_storage::domains::workflow::get_ready_for_task(
-                            database.connection(),
-                            &task_id,
-                        )
-                        .map_err(|_| {
-                            "isolated_worktree_unavailable: durable registry unavailable".to_owned()
-                        }),
-                        Err(_) => Err(
-                            "isolated_worktree_unavailable: durable registry unavailable"
-                                .to_owned(),
-                        ),
+                        Ok(None) => {
+                            match registry::get_worktree_by_idempotency_key(connection, &hive_key) {
+                                Ok(Some(binding)) => Ok(Some((binding, true))),
+                                Ok(None) => registry::get_ready_for_task(connection, &task_id)
+                                    .map(|record| record.map(|binding| (binding, false)))
+                                    .map_err(storage_error),
+                                Err(error) => Err(storage_error(error)),
+                            }
+                        }
+                        Err(error) => Err(storage_error(error)),
                     }
                 };
-                // A prior ordinary-chat receipt is never silently adopted or
-                // bypassed by selecting shared mode. The separate registered
-                // workflow path still needs its exact bounded checkout.
+                // Registering a daemon lease does not grant an arbitrary root.
+                // Recheck the exact selected project independently of the
+                // legacy route's fallback resolution.
+                let daemon_base = if trusted_daemon_dispatch && hive_route {
+                    loaded_hive_settings.as_ref().and_then(|settings| {
+                        let id = hive_project_id.as_deref()?;
+                        let project = settings.project_by_id(id)?;
+                        if project.project_id != id
+                            || !project.permissions.read
+                            || settings.is_project_paused(id)
+                        {
+                            return None;
+                        }
+                        let submitted_root = hive_project_root.as_deref()?;
+                        Some((std::path::Path::new(&project.path), submitted_root))
+                    })
+                } else {
+                    None
+                };
                 let validated = match binding {
-                    Ok(Some(binding)) => crate::chat_worktree::validate_registered_worktree_root(
-                        &workspace_root,
-                        &binding,
-                    )
-                    .await
-                    .map(Some),
+                    Ok(Some((binding, true))) => {
+                        if let Some((registered_root, submitted_root)) = daemon_base {
+                            crate::chat_worktree::validate_hive_daemon_worktree_root(
+                                registered_root,
+                                submitted_root,
+                                &workspace_root,
+                                &task_id,
+                                &binding,
+                            )
+                            .await
+                            .map(Some)
+                        } else {
+                            Err("hive_worktree_lease_reconciliation_required".to_owned())
+                        }
+                    }
+                    Ok(Some((binding, false))) if !trusted_daemon_dispatch => {
+                        crate::chat_worktree::validate_registered_worktree_root(
+                            &workspace_root,
+                            &binding,
+                        )
+                        .await
+                        .map(Some)
+                    }
+                    Ok(None) if trusted_daemon_dispatch => {
+                        if let Some((registered_root, submitted_root)) = daemon_base {
+                            crate::chat_worktree::validate_hive_daemon_plain_root(
+                                registered_root,
+                                submitted_root,
+                                &workspace_root,
+                            )
+                            .await
+                            .map(|()| None)
+                        } else {
+                            Err("hive_worktree_lease_reconciliation_required".to_owned())
+                        }
+                    }
                     Ok(None) => Ok(None),
+                    Ok(Some(_)) => Err("hive_worktree_lease_reconciliation_required".to_owned()),
                     Err(error) => Err(error),
                 };
                 match validated {
@@ -405,6 +469,17 @@ pub(super) async fn handle(
                         return;
                     }
                 }
+            } else if trusted_daemon_dispatch {
+                state_guard.tasks.remove(&task_id);
+                drop(state_guard);
+                emit_task_failed(
+                    &events,
+                    task_id,
+                    "hive_worktree_lease_reconciliation_required".to_owned(),
+                    queen_task,
+                )
+                .await;
+                return;
             }
             let hive_worktree_lease: Option<()> = None;
             let chat_worktree_lease = if !hive_route
@@ -2131,6 +2206,19 @@ mod timeout_tests {
             dispatch_scope_for_start(Some(DispatchTrafficScope::Hive), None),
             DispatchTrafficScope::Hive
         );
+        assert!(!is_trusted_daemon_dispatch(None, Some(&hive)));
+        assert!(!is_trusted_daemon_dispatch(
+            Some(DispatchTrafficScope::Hive),
+            None
+        ));
+        assert!(!is_trusted_daemon_dispatch(
+            Some(DispatchTrafficScope::Hive),
+            Some(&ordinary)
+        ));
+        assert!(is_trusted_daemon_dispatch(
+            Some(DispatchTrafficScope::Hive),
+            Some(&hive)
+        ));
     }
 
     #[test]
