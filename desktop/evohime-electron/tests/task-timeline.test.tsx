@@ -762,6 +762,18 @@ describe('task timeline', () => {
     expect(screen.queryByRole('button',{name:'Передать ответ в проект'})).toBeNull()
   })
 
+  it.each(['partial','budget_exhausted','future_status'])('does not offer an answer action for %s', async terminalStatus => {
+    const chat={id:PERSONAL_CHAT_ID,workspacePath:null,title:PERSONAL_CHAT_TITLE,createdMs:1,updatedMs:1,
+      taskIds:['personal-task'],messages:[{taskId:'personal-task',clientMessageId:'accepted-message',prompt:'Личное сообщение',atMs:1}]}
+    respond=command=>command==='chat.open'?ok(chat):ok([])
+    const accepted=conversationPage('history',{...conversationProjection(1,'accepted','user_message_accepted','personal-task',{content:'Личное сообщение'}),conversationId:PERSONAL_CHAT_ID,clientMessageId:'accepted-message'})
+    const finalized=conversationPage('live',{...conversationProjection(2,'final','assistant_message_finalized','personal-task',{content:'Работа не завершена'}),conversationId:PERSONAL_CHAT_ID})
+    const completed=conversationPage('live',{...conversationProjection(3,'completed','task_completed','personal-task',{terminal_status:terminalStatus}),conversationId:PERSONAL_CHAT_ID})
+    render(<TaskTimeline connection="connected" workspace={null} chatId={PERSONAL_CHAT_ID} onChatTouched={()=>{}} onChatOpened={()=>{}} identityName={null} chatRevision={0} events={[completed,finalized,accepted]} />)
+    await screen.findByRole('button',{name:'Передать в проект'})
+    expect(screen.queryByRole('button',{name:'Передать ответ в проект'})).toBeNull()
+  })
+
   it('distinguishes an empty personal chat from an ordinary standalone chat', async () => {
     const chat = { id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE,
       createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }

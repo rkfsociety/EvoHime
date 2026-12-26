@@ -72,29 +72,50 @@ fn delegated_execution(
     {
         return Ok(unknown);
     }
-    let state: Option<(String, u64, i64)> = db
+    let state: Option<(String, u64, i64, Vec<u8>)> = db
         .query_row(
-            "SELECT kind,sequence,timestamp_ms FROM conversation_log_events
+            "SELECT kind,sequence,timestamp_ms,renderer_payload FROM conversation_log_events
              WHERE conversation_id=?1 AND task_id=?2
              AND kind IN ('task_started','task_completed','task_failed','task_stopped')
              ORDER BY sequence DESC LIMIT 1",
             [&seed.chat_id, &seed.task_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((kind, sequence, timestamp)) = state else {
+    let Some((kind, sequence, timestamp, terminal_payload)) = state else {
         return Ok(unknown);
     };
     let phase = match kind.as_str() {
         "task_started" => "started",
-        "task_completed" => "completed",
+        "task_completed" => {
+            // Core also uses task.completed for partial and exhausted runs.
+            // The durable typed terminal status, not the event name alone,
+            // distinguishes success from a task that could not finish.
+            let terminal: serde_json::Value =
+                serde_json::from_slice(&terminal_payload).map_err(|error| error.to_string())?;
+            if !terminal.is_object() {
+                "unknown"
+            } else {
+                match terminal.get("terminal_status") {
+                    None | Some(serde_json::Value::Null) => "completed",
+                    Some(value) => match value.as_str() {
+                        Some("success") => "completed",
+                        Some(crate::core_protocol::TASK_TERMINAL_PARTIAL) => "partial",
+                        Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED) => {
+                            "budget_exhausted"
+                        }
+                        _ => "unknown",
+                    },
+                }
+            }
+        }
         "task_failed" => "failed",
         "task_stopped" => "stopped",
         _ => "unknown",
     };
     let mut result = serde_json::json!({"state":phase,"observed_at_ms":timestamp});
-    if phase == "completed" {
+    if matches!(phase, "completed" | "partial" | "budget_exhausted") {
         // Renderer-safe final answer only; never raw tool logs or hidden reasoning.
         let payload: Option<Vec<u8>> = db
             .query_row(
@@ -1314,7 +1335,48 @@ mod handoff_projection_tests {
         assert_eq!(outcome["state"], "completed");
         assert_eq!(outcome["excerpt"], "review done");
         assert!(!outcome.to_string().contains("unrelated"));
-        record(&seed.task_id, "task_failed", b"{}", 7);
+        // An unmet task with a final explanation is not successful, even
+        // though it follows the same task_completed event contract.
+        record(
+            &seed.task_id,
+            "assistant_message_finalized",
+            br#"{"content":"partial explanation"}"#,
+            7,
+        );
+        record(
+            &seed.task_id,
+            "task_completed",
+            br#"{"terminal_status":"partial"}"#,
+            8,
+        );
+        let partial = delegated_execution(connection, &launch).unwrap();
+        assert_eq!(partial["state"], "partial");
+        assert_eq!(partial["excerpt"], "partial explanation");
+        record(
+            &seed.task_id,
+            "assistant_message_finalized",
+            br#"{"content":"budget explanation"}"#,
+            9,
+        );
+        record(
+            &seed.task_id,
+            "task_completed",
+            br#"{"terminal_status":"budget_exhausted"}"#,
+            10,
+        );
+        let exhausted = delegated_execution(connection, &launch).unwrap();
+        assert_eq!(exhausted["state"], "budget_exhausted");
+        assert_eq!(exhausted["excerpt"], "budget explanation");
+        record(
+            &seed.task_id,
+            "task_completed",
+            br#"{"terminal_status":"future_status"}"#,
+            11,
+        );
+        let unknown = delegated_execution(connection, &launch).unwrap();
+        assert_eq!(unknown["state"], "unknown");
+        assert!(unknown.get("excerpt").is_none());
+        record(&seed.task_id, "task_failed", b"{}", 12);
         let failure = delegated_execution(connection, &launch).unwrap();
         assert_eq!(failure["state"], "failed");
         assert!(failure.get("excerpt").is_none());

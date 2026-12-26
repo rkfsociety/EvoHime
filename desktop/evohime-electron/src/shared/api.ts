@@ -1952,7 +1952,7 @@ export interface PersonalDelegationHistoryItem {
   readonly objective: string
   readonly recordState: string
   readonly dispatchState: 'claimed' | 'dispatched' | 'failed' | null
-  readonly executionState: 'unknown' | 'started' | 'completed' | 'failed' | 'stopped'
+  readonly executionState: 'unknown' | 'started' | 'completed' | 'partial' | 'budget_exhausted' | 'failed' | 'stopped'
   readonly updatedAtMs: number
   readonly observedAtMs?: number
   readonly excerpt?: string

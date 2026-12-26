@@ -103,11 +103,11 @@ export function parsePersonalHistory(raw: unknown, sourceTaskId: string): Extrac
       || !boundedObjective(objective) || typeof recordState !== 'string'
       || !['proposed','accepted','active','completed','rejected','expired','failed','returned','revoked'].includes(recordState)
       || (dispatchState !== null && dispatchState !== 'claimed' && dispatchState !== 'dispatched' && dispatchState !== 'failed')
-      || (executionState !== 'unknown' && executionState !== 'started' && executionState !== 'completed' && executionState !== 'failed' && executionState !== 'stopped')
+      || (executionState !== 'unknown' && executionState !== 'started' && executionState !== 'completed' && executionState !== 'partial' && executionState !== 'budget_exhausted' && executionState !== 'failed' && executionState !== 'stopped')
       || (dispatchState !== 'dispatched' && executionState !== 'unknown')
       || typeof updatedAtMs !== 'number' || !Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0
       || (observedAtMs !== undefined && (typeof observedAtMs !== 'number' || !Number.isSafeInteger(observedAtMs) || observedAtMs < 0))
-      || (excerpt !== undefined && (executionState !== 'completed' || typeof excerpt !== 'string' || [...excerpt].length > 1000 || typeof truncated !== 'boolean'))
+      || (excerpt !== undefined && ((executionState !== 'completed' && executionState !== 'partial' && executionState !== 'budget_exhausted') || typeof excerpt !== 'string' || [...excerpt].length > 1000 || typeof truncated !== 'boolean'))
       || (excerpt === undefined && truncated !== undefined)) return null
     ids.add(handoffId)
     rows.push({handoffId,projectTitle,objective,recordState,dispatchState,executionState,updatedAtMs,

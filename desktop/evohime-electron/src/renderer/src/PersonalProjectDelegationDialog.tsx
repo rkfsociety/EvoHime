@@ -159,6 +159,8 @@ export function PersonalProjectDelegationDialog({sourceTaskId,initialObjective='
         <p style={{margin:'4px 0',overflowWrap:'anywhere'}}>{row.objective}</p>
         <small>{new Date(row.observedAtMs ?? row.updatedAtMs).toLocaleString()}</small>
         <p role="status">{t(row.executionState === 'completed' ? 'Задача завершена'
+          : row.executionState === 'partial' ? 'Частичный результат'
+          : row.executionState === 'budget_exhausted' ? 'Бюджет исчерпан'
           : row.executionState === 'failed' ? 'Рабочая задача завершилась ошибкой'
           : row.executionState === 'stopped' ? 'Рабочая задача остановлена'
           : row.executionState === 'started' ? 'Старт зафиксирован; итог ещё не известен'

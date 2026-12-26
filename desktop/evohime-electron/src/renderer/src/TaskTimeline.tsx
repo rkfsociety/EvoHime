@@ -896,7 +896,7 @@ export function TaskTimeline({
       if (event.kind === 'task_completed') {
         const payload = event.payload as Record<string,unknown>|null
         const status = payload?.['terminal_status'] ?? payload?.['status']
-        if (status !== 'partial' && status !== 'budget_exhausted') completed.add(event.taskId)
+        if (status === undefined || status === null || status === 'success' || status === 'completed') completed.add(event.taskId)
         else completed.delete(event.taskId)
       } else if (event.kind === 'task_failed' || event.kind === 'task_stopped') completed.delete(event.taskId)
     }

@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "windows-personal-exact-terminal-940-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Точный итог переданного поручения",
+        "en": "Accurate delegated-task outcome"
+      },
+      "summary": {
+        "ru": "Кандидат Core 940 / Shell 242 / UI 534: история различает успех, частичный результат, исчерпание бюджета и неизвестный исход; ограниченный частичный ответ доступен для анализа. CI и живая приёмка ожидаются.",
+        "en": "Core 940 / Shell 242 / UI 534 candidate: history distinguishes success, partial results, exhausted budgets and unknown outcomes; bounded partial answers remain inspectable. CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "windows-personal-answer-to-project-939-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Use Eva’s answer as a project objective"
       },
       "summary": {
-        "ru": "Кандидат Core 939 / UI 533: подсказка личной беседе, редактируемая цель из завершённого видимого ответа и открытие точного рабочего чата из истории с проверкой workspace. Никакого автозапуска, новых прав или дополнительного запроса модели. CI и живая приёмка ожидаются.",
-        "en": "Core 939 / UI 533 candidate: personal-chat guidance, editable objective from a finalized visible answer, and opening the exact child chat from history after verifying its workspace. No automatic dispatch, new grants or extra model request. CI and live acceptance pending."
+        "ru": "Core 939 / UI 533, комплект 1271, опубликованы: редактируемая цель из завершённого ответа и открытие точного рабочего чата из истории. Никакого автозапуска или новых прав. CI зелёный, живая приёмка ожидается.",
+        "en": "Core 939 / UI 533, compatibility 1271, published: editable objective from a finalized answer and opening the exact child chat from history. No automatic dispatch or new grants. CI passed, live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },

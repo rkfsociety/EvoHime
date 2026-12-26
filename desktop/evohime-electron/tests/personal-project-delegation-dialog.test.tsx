@@ -69,6 +69,16 @@ it('restores a completed exact delegation after reopening without dispatching',a
   expect(mock.invoke.mock.calls.some(call=>['prepare','confirm','launch'].includes(call[1]?.operation))).toBe(false)
 })
 
+it.each([['partial','Частичный результат'],['budget_exhausted','Бюджет исчерпан']] as const)('shows %s instead of successful completion',async(state,label)=>{
+  const history={kind:'history',sourceTaskId:'accepted-source',hasMore:false,rows:[{handoffId:proposal.handoffId,projectTitle:'Registered',objective:'Read package.json',recordState:'active',dispatchState:'dispatched',executionState:state,updatedAtMs:1000,excerpt:'Remaining work',excerptTruncated:false}]}
+  mock.invoke.mockImplementation(async (command:string)=>command==='workspace.list'?{ok:true,value:{options:[]}}:{ok:true,value:history})
+  render(<PersonalProjectDelegationDialog sourceTaskId="accepted-source" onClose={()=>{}} onChatCreated={()=>{}} />)
+  await screen.findByText('Remaining work')
+  expect(screen.getByText(label)).toBeTruthy()
+  expect(screen.queryByText('Задача завершена')).toBeNull()
+  expect(mock.invoke.mock.calls.some(call=>['prepare','confirm','launch'].includes(call[1]?.operation))).toBe(false)
+})
+
 it('prefills only a bounded editable visible objective without any launch',async()=>{
   mock.invoke.mockImplementation(async (command:string)=>command==='workspace.list'?{ok:true,value:{options:[{name:'Registered',path:'C:\\repo',available:true,lastUsedMs:1,delegationProjectId:projectId}]}}:{ok:true,value:{kind:'history',sourceTaskId:'accepted-source',rows:[],hasMore:false}})
   expect(delegationDraft('a'.repeat(513))).toBe('')

@@ -70,6 +70,12 @@ it('projects only bounded exact source history and rejects unknown execution pro
   const projected=parsePersonalHistory(response,'accepted-source')
   expect(projected?.rows[0]).toMatchObject({handoffId:id,executionState:'completed',excerpt:'Verified output'})
   expect(JSON.stringify(projected)).not.toContain('must not leak')
+  for(const state of ['partial','budget_exhausted'] as const){
+    const incomplete={...row,execution:{state,excerpt:'Remaining work',excerpt_truncated:false}}
+    expect(parsePersonalHistory({...response,rows:[incomplete]},'accepted-source')?.rows[0]).toMatchObject({executionState:state,excerpt:'Remaining work'})
+    expect(parsePersonalHistory({...response,rows:[{...incomplete,dispatch_state:'claimed'}]},'accepted-source')).toBeNull()
+  }
+  expect(parsePersonalHistory({...response,rows:[{...row,execution:{state:'failed',excerpt:'Not permitted',excerpt_truncated:false}}]},'accepted-source')).toBeNull()
   expect(parsePersonalHistory(response,'different-source')).toBeNull()
   expect(parsePersonalHistory({...response,rows:[row,row]},'accepted-source')).toBeNull()
   expect(parsePersonalHistory({...response,rows:[{...row,dispatch_state:'claimed'}]},'accepted-source')).toBeNull()
