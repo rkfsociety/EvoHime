@@ -1733,9 +1733,9 @@ function dispatch(
 
     case 'core.createDiagnosticsSnapshot': {
       const value = asRecord(payload)
-      const projectId = value['projectId'] === undefined ? '' : asBoundedString(value['projectId'])
-      const conversationId = value['conversationId'] === undefined ? '' : asBoundedString(value['conversationId'])
-      const runId = value['runId'] === undefined ? '' : asBoundedString(value['runId'])
+      const projectId = value['projectId'] === undefined || value['projectId'] === '' ? '' : asBoundedString(value['projectId'])
+      const conversationId = value['conversationId'] === undefined || value['conversationId'] === '' ? '' : asBoundedString(value['conversationId'])
+      const runId = value['runId'] === undefined || value['runId'] === '' ? '' : asBoundedString(value['runId'])
       const maxEventCount = value['maxEventCount'] === undefined ? 200 : value['maxEventCount']
       const maxLogBytes = value['maxLogBytes'] === undefined ? 64 * 1024 : value['maxLogBytes']
       if (projectId === null || conversationId === null || runId === null || typeof maxEventCount !== 'number' || typeof maxLogBytes !== 'number' || !Number.isInteger(maxEventCount) || !Number.isInteger(maxLogBytes) || maxEventCount < 0 || maxEventCount > 200 || maxLogBytes < 0 || maxLogBytes > 64 * 1024) {

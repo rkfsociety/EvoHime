@@ -595,18 +595,9 @@ E2E запускается отдельным обязательным шаго�
 тест `channel_writer_waits_for_capacity_instead_of_closing` подтверждает, что
 последовательные кадры replay дожидаются чтения writer-задачей.
 
-## Support bundle и автоматический отчёт об ошибке
+## Support bundle и добровольный отчёт об ошибке
 
-Electron main собирает `evohime-support-bundle-v2` только из bounded redacted
-projection. ZIP использует deflate, когда это уменьшает размер. Ручная
-`shell.submitDiagnostics` и автоматический отчёт для живого `task.failed`
-используют одну GitHub authorization chain: `EVOHIME_UPDATE_GITHUB_TOKEN`,
-`update.json`, `GH_TOKEN`/`GITHUB_TOKEN` или `gh auth token`. Bundle, который не
-помещается в issue, автоматически отправляется в secret/unlisted Gist как
-base64 ZIP, после чего issue содержит ссылку, размер и SHA-256. Старые
-replay/resync failures при запуске не отправляются; один task ID claim-ится не
-более одного раза за процесс. Отказ GitHub/Gist остаётся best-effort shell
-diagnostic и не меняет исходный Core failure.
+Electron main формирует `evohime-support-bundle-v2` из разрешённых полей технических метаданных. Неизвестные поля, непрозрачный `payload_json`, тексты/результаты инструментов и произвольные строки логов исключаются; числовые метрики токенов остаются числами. ZIP защищён контрольными суммами. Сохранение локального отчёта доступно без чата; пустые необязательные идентификаторы не являются ошибкой. Публикация отчёта в GitHub выполняется только по явной команде пользователя. Автоматическая отправка при `task.failed` отключена. GitHub issue и unlisted Gist доступны по ссылке, не являются приватным хранилищем. Отчёт не включает переписку и не восстанавливает удалённые чаты.
 
 Electron JSONL diagnostics redacts before enqueue, uses one serialized async
 writer per process, and bounds pending records by count and UTF-8 bytes. Main

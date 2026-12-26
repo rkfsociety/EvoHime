@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { deflateRawSync } from 'node:zlib'
 
-import { REDACTED, redactText, redactValue, type RedactedValue } from './redact'
+import { REDACTED, type RedactedValue } from './redact'
 
 export interface SupportBundleFiles {
   readonly manifest: Record<string, unknown>
@@ -145,7 +145,7 @@ function bundleIdentifiers(): (value: RedactedValue) => RedactedValue {
     aliases.set(id, result)
     return result
   }
-  const idKey = /^(?:device|task|run|repair|session|conversation|request|agent|chat|project)(?:id|ids|digest)$|^activeTaskIds$|^fingerprint$/i
+  const idKey = /^(?:device|task|run|repair|session|conversation|request|agent|chat|project|response|event|correlation|causation|turn|toolcall|clientmessage)(?:id|ids|digest)$|^activeTaskIds$|^fingerprint$/i
   const visit = (value: RedactedValue, key = ''): RedactedValue => {
     if (typeof value === 'string') {
       if (idKey.test(key.replace(/[_-]/g, ''))) return alias(value)
@@ -160,6 +160,60 @@ function bundleIdentifiers(): (value: RedactedValue) => RedactedValue {
   return (value) => visit(value)
 }
 
+// A public report is a positive metadata projection, not a redacted transcript.
+// Unknown fields, byte arrays, arbitrary text and nested tool payloads are omitted.
+const META_NUMBERS = new Set([
+  'sequenceId','sequence','timestamp_ms','now_ms','iteration','duration_ms','latency_ms',
+  'message_count','tool_count','tool_call_count','estimated_input_tokens','input_tokens','output_tokens',
+  'cache_tokens','prompt_tokens','completion_tokens','total_tokens','cache_read_input_tokens',
+  'cache_creation_input_tokens','estimated_tokens','context_limit_tokens','target_tokens','soft_limit_tokens',
+  'hard_limit_tokens','mandatory_tokens','selected_optional_tokens','reserves_tokens','content_bytes',
+  'output_bytes','schema_version','fallback_count','reconnectAttempts','lastSequence','line',
+  'max_event_count','max_log_bytes','events_included','checkedAtMs','downloadedBytes','totalBytes',
+  'downloadSpeedBytesPerSec','requests','tool_calls','attempts','elapsed_ms','count','size','value'
+])
+const META_FLAGS = new Set(['ok','redacted','terminal','selected','truncated','logs_included','blocking','restartRequired','snapshotAvailable','raw_payloads_included'])
+const META_NAMES = new Set([
+  'event','eventType','event_type','kind','category','schema','status','phase','source','operation',
+  'operation_name','model','route','selected_route','provider','reason_code','error_code','failure_kind',
+  'terminal_status','tool_name','appVersion','coreVersion','platform','architecture','connection','protocol',
+  'scope','run_status','context_status','classification','privacy_label','policy_version','catalog_version',
+  'persistence_class','sensitivity','level','id','health_status','circuit_state','health_state'
+])
+const META_IDS = /^(?:device|task|run|repair|session|conversation|request|agent|chat|project|response|event|correlation|causation|turn|tool_call|client_message)(?:_?id|_?ids)$/i
+const META_OBJECTS = new Set([
+  'health','bounds','redaction','selected_run','selectedRun','state','update','repair','shellDiagnostics','fields','trace',
+  'context','ModelTrace','RoutingTrace','ToolOutput','ToolStarted','ModelContext','ModelUsage','usage',
+  'candidates','attempts','activeTaskIds','installedModules','availableModuleVersions','modules','tools'
+])
+const MODULES = new Set(['updater','core','supervisor','cli','analysis-worker','listener','transaction','verifier','hive','evals','media-voice','research','remote-a2a','ambient','computer-use','workflow-engine','rag-memory','tools-workspace','tools-exec','model-adapters','model-router','shell-host','ui-bundle','core-assets'])
+function projectDiagnostic(value: unknown, depth = 0): RedactedValue {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || depth >= 7) return REDACTED
+  const out: Record<string, RedactedValue> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 100)) {
+    if (META_NUMBERS.has(key) && typeof item === 'number' && Number.isFinite(item)) out[key] = item
+    else if (META_FLAGS.has(key) && typeof item === 'boolean') out[key] = item
+    else if (META_IDS.test(key) && typeof item === 'string') {
+      // Only a bounded ASCII identifier reaches the bundle-local pseudonymizer.
+      out[key] = /^[A-Za-z0-9_.:-]{1,256}$/.test(item) ? item : REDACTED
+    } else if (key === 'model' && typeof item === 'string' && /^[A-Za-z0-9_.:-]+(?:\/[A-Za-z0-9_.:-]+)?$/.test(item) && item.length <= 128 && !/secret|password|bearer|sk-|ghp_|github_pat_/i.test(item)) out[key] = item
+    else if (META_NAMES.has(key) && typeof item === 'string') {
+      const token = safeDiagnosticToken(item)
+      if (token) out[key] = token
+    } else if (key === 'activeTaskIds' && Array.isArray(item)) {
+      out[key] = item.filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,256}$/.test(id)).slice(0, 64)
+    } else if ((key === 'installedModules' || key === 'availableModuleVersions') && item && typeof item === 'object' && !Array.isArray(item)) {
+      out[key] = Object.fromEntries(Object.entries(item).filter(([name, version]) => MODULES.has(name) && typeof version === 'string' && /^\d+(?:\.\d+){1,4}$/.test(version))) as Record<string, string>
+    } else if (META_OBJECTS.has(key) && Array.isArray(item)) {
+      // Keep structural rows only; do not pass through arbitrary scalar arrays.
+      out[key] = item.filter(row => row && typeof row === 'object' && !Array.isArray(row)).slice(0, 64).map(row => projectDiagnostic(row, depth + 1))
+    } else if (META_OBJECTS.has(key) && item && typeof item === 'object') {
+      out[key] = projectDiagnostic(item, depth + 1)
+    }
+  }
+  return out
+}
+
 export function buildSupportBundleFiles(input: {
   readonly snapshot: unknown
   readonly runtime: unknown
@@ -167,10 +221,10 @@ export function buildSupportBundleFiles(input: {
   readonly logs: readonly string[]
 }): SupportBundleFiles {
   const anonymize = bundleIdentifiers()
-  const health = anonymize(redactValue(input.snapshot))
-  const runtime = anonymize(redactValue(input.runtime))
-  const events = input.events.slice(0, 200).map((event) => JSON.stringify(anonymize(redactValue({ sequenceId: event.sequenceId, eventType: event.eventType, payload: redactEventPayload(event.eventType, event.payload) })))).join('\n')
-  const errors = input.events.filter((event) => /fail|error|refus/i.test(event.eventType)).slice(0, 32).map((event) => JSON.stringify(anonymize(redactValue({ eventType: event.eventType, payload: redactEventPayload(event.eventType, event.payload) })))).join('\n')
+  const health = anonymize(projectDiagnostic(input.snapshot))
+  const runtime = anonymize(projectDiagnostic(input.runtime))
+  const events = input.events.slice(0, 200).map((event) => JSON.stringify(anonymize({ sequenceId: event.sequenceId, eventType: safeDiagnosticToken(event.eventType) ?? "unknown", payload: redactEventPayload(event.eventType, event.payload) }))).join('\n')
+  const errors = input.events.filter((event) => /fail|error|refus/i.test(event.eventType)).slice(0, 32).map((event) => JSON.stringify(anonymize({ eventType: safeDiagnosticToken(event.eventType) ?? "unknown", payload: redactEventPayload(event.eventType, event.payload) }))).join('\n')
   const rawLogLines = input.logs
     .slice(0, MAX_LOG_FILES)
     .flatMap((source) => readLogSource(source).slice(-MAX_LOG_LINES_PER_SOURCE))
@@ -198,7 +252,7 @@ export function buildSupportBundleFiles(input: {
     `Ollama fallback event observed: ${observedMarkers.shell_ollama_download_fallback ? 'yes' : 'no'}.`
   ].join('\n')
   const redactionReport = {
-    rules_version: 'sensitive-data-guardrails-v1',
+    rules_version: 'support-metadata-allowlist-v2',
     total_matches: 0,
     blocked_sections: ['credentials', 'raw_prompts', 'workspace_files', 'tool_payloads', 'persistent_identifiers'],
     truncated_sections: input.events.length > 200 ? ['events.jsonl'] : [],
@@ -230,7 +284,7 @@ function redactEventPayload(eventType: string, payload: string): RedactedValue {
         operation: safeDiagnosticToken(record.operation ?? record.operation_name ?? record.tool_name) ?? 'task.execute'
       }
     }
-    return redactValue(value)
+    return projectDiagnostic(value)
   } catch {
     return REDACTED
   }
@@ -271,9 +325,9 @@ function readLogSource(source: string): string[] {
 
 function redactLogLine(line: string, anonymize: (value: RedactedValue) => RedactedValue): string {
   try {
-    return JSON.stringify(anonymize(redactValue(JSON.parse(line))))
+    return JSON.stringify(anonymize(projectDiagnostic(JSON.parse(line))))
   } catch {
-    return String(anonymize(redactText(line)))
+    return REDACTED
   }
 }
 
@@ -301,7 +355,7 @@ export function serializeSupportBundle(files: SupportBundleFiles): Buffer {
   }
   const contents = Object.entries(entries).map(([name, value]) => [name, entryBytes(value)] as const)
   const allText = contents.map(([, content]) => content.toString('utf8')).join('\n')
-  if (FORBIDDEN.test(allText)) throw new Error('support bundle final redaction scan failed')
+  if (FORBIDDEN.test(allText) || /"(?:payload_json|raw_payload|output|arguments|content|system_prompt|user_prompt|prompt|answer)"\s*:/i.test(allText)) throw new Error('support bundle final redaction scan failed')
   return zipArchive(contents)
 }
 

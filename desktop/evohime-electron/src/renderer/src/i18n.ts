@@ -132,7 +132,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Эти разрешения зависят от режима доступа над полем ввода.': 'These permissions follow the access mode above the composer.',
   'Автоматическое сохранение услышанного в память пока не подключено.': 'Automatic memory from listening is not connected yet.',
   'Перед восстановлением Ева проверяет резервную копию и запрашивает подтверждение.': 'Eva checks the backup and requests confirmation before restoring.',
-  'Проверяйте состояние приложения и сохраняйте безопасный диагностический отчёт. При ошибке задачи Ева может отправить отчёт в GitHub, если подключён аккаунт.': 'Check the application and save a redacted diagnostic report. On task failure Eva can submit a report to GitHub if an account is connected.',
+  'Проверяйте состояние приложения и сохраняйте обезличенный отчёт. Он отправляется в GitHub только по вашему решению.': 'Check the application and save a redacted report. It is submitted to GitHub only at your request.',
   'Сведения о диагностике': 'Diagnostic details',
   'Лимиты LiteRouter': 'LiteRouter limits',
   'Модель · час': 'Model · hourly',

@@ -34,7 +34,8 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
 
   async function refresh(): Promise<void> {
     if (!api) return
-    const result = await api.invoke('core.createDiagnosticsSnapshot', { conversationId, runId, maxEventCount: 200, maxLogBytes: 64 * 1024 })
+    setNotice(null)
+    const result = await api.invoke('core.createDiagnosticsSnapshot', { ...(conversationId.trim() ? { conversationId: conversationId.trim() } : {}), ...(runId.trim() ? { runId: runId.trim() } : {}), maxEventCount: 200, maxLogBytes: 64 * 1024 })
     if (!result.ok) setNotice(result.message)
   }
 
@@ -93,7 +94,7 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events, update, o
   return (
     <section className="settings-info diagnostics-settings" aria-label={translate("Диагностика и support bundle")}>
       <h3>{translate("Диагностика и support bundle")}</h3>
-      <p>{translate("Проверяйте состояние приложения и сохраняйте безопасный диагностический отчёт. При ошибке задачи Ева может отправить отчёт в GitHub, если подключён аккаунт.")}</p>
+      <p>{translate("Проверяйте состояние приложения и сохраняйте обезличенный отчёт. Он отправляется в GitHub только по вашему решению.")}</p>
       <h4>{translate('Совместимость модулей')}</h4>
       <p>{translate('Проверяет установленные версии и наличие совместимых обновлений.')}</p>
       <button type="button" disabled={!api || checking} onClick={() => void checkModules()}>

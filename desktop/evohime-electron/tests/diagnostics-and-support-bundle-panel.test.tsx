@@ -38,6 +38,16 @@ describe('diagnostics and support bundle panel', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Каталог недоступен')
   })
 
+  it('requests an application report without sending empty optional identifiers', async () => {
+    const invoke = vi.fn().mockResolvedValue({ ok: true, value: {} })
+    const api = { apiVersion: 1, invoke, subscribe: () => () => {}, writeClipboardText: vi.fn(), openExternal: vi.fn(), pathForFile: () => '' } as unknown as EvoHimeApiV1
+    Object.defineProperty(window, 'evohime', { value: { v1: api }, configurable: true })
+    render(<DiagnosticsAndSupportBundlePanel connection="connected" events={[]} />)
+    invoke.mockClear()
+    await userEvent.click(screen.getByRole('button', { name: 'Обновить preview' }))
+    expect(invoke).toHaveBeenCalledWith('core.createDiagnosticsSnapshot', { maxEventCount: 200, maxLogBytes: 65536 })
+  })
+
   it('sends the redacted bundle only after explicit confirmation', async () => {
     const invoke = vi.fn().mockResolvedValue({ ok: true, value: { url: 'https://github.com/rkfsociety/EvoHime/issues/2' } })
     const openExternal = vi.fn().mockResolvedValue(true)

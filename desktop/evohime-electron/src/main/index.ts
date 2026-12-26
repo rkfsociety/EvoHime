@@ -11,7 +11,7 @@ import { CodexService } from './codex-service'
 import { JsonlLogger } from './diagnostics/logger'
 import { guardDiagnosticStdio } from './diagnostics/stdio-guard'
 import { diagnosticDeviceId } from './diagnostics/device-id'
-import { buildSupportBundleFiles, claimAutomaticSupportReport, serializeSupportBundle } from './diagnostics/support-bundle'
+import { buildSupportBundleFiles, serializeSupportBundle } from './diagnostics/support-bundle'
 import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from './ipc/launch-context'
 import { confirmCoreRestart, missingSupervisorContext, SupervisorRecovery } from './ipc/supervisor-recovery'
 import { CorePipeClient } from './ipc/pipe-client'
@@ -100,7 +100,6 @@ const diagnosticSnapshotWaiters = new Set<{
   readonly reject: (error: Error) => void
   timer?: NodeJS.Timeout
 }>()
-const claimedAutomaticSupportReports = new Set<string>()
 let lastShellState: ShellState | null = null
 let shellLocale: AppLocale = 'ru'
 // The renderer restores the saved preference; remain quiet until then.
@@ -189,7 +188,6 @@ if (process.argv.includes('--evohime-browser-backend')) {
       packaged: app.isPackaged
     })
     const updateHealthFile = join(updateConfig.stateDirectory, 'health.json')
-    let automaticSupportReport: (() => Promise<string>) | null = null
     repair = new RepairService({
       filePath: join(dataDirectory(), 'shell', 'repair.json'),
       repairRoot: join(dataDirectory(), 'repair'),
@@ -280,18 +278,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
         lastVoiceCommandAtMs = Date.now()
         overlay?.flashHeard()
       }
-      if (claimAutomaticSupportReport(event, lastShellState?.connection === 'connected', claimedAutomaticSupportReports, recentCoreEvents) && automaticSupportReport) {
-        const timer = setTimeout(() => {
-          const report = automaticSupportReport
-          if (!report) return
-          void report().then((url) => {
-            log('info', 'shell.diagnostics_auto_report_created', { url })
-          }).catch(() => {
-            log('warn', 'shell.diagnostics_auto_report_failed', {})
-          })
-        }, 500)
-        timer.unref?.()
-      }
+      // Public diagnostic reports are sent only by an explicit user action.
+
     })
 
     // Start the launch gate before Core and supervisor. The standalone updater
@@ -401,7 +389,6 @@ if (process.argv.includes('--evohime-browser-backend')) {
       log('info', 'shell.diagnostics_issue_created', { url })
       return url
     }
-    automaticSupportReport = submitSupportBundle
 
     // The picker dialog is owned by the main process and opens modal to the
     // shell window; the renderer only ever receives the chosen path.

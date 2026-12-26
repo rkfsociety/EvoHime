@@ -65,9 +65,28 @@ describe('support bundle v2', () => {
     }
   })
 
+  it('drops opaque conversation bytes and nested tool output while retaining numeric metrics', () => {
+    const secret = 'private customer data'
+    const bytes = Array.from(Buffer.from(JSON.stringify({ content: secret })))
+    const files = buildSupportBundleFiles({snapshot: {}, runtime: {}, logs: [JSON.stringify({event:'safe.event', message:secret, fields:{output:secret, duration_ms:19}})], events: [
+      {sequenceId:1,eventType:'conversation.event',payload:JSON.stringify({kind:'assistant_message_delta', payload_json:bytes,task_id:'task-a'})},
+      {sequenceId:2,eventType:'tool.output',payload:JSON.stringify({ToolOutput:{output:secret, tool_name:'read', task_id:'task-a'}})},
+      {sequenceId:3,eventType:'model.trace',payload:JSON.stringify({ModelTrace:{input_tokens:1234,output_tokens:42,model:'deepseek/deepseek-chat',task_id:'task-a', content:secret}})}
+    ]})
+    expect(files.events).not.toContain('payload_json')
+    expect(files.events).not.toContain(secret)
+    expect(files.logs).not.toContain(secret)
+    expect(files.events).toContain('"input_tokens":1234')
+    expect(files.events).toContain('"output_tokens":42')
+    expect(files.events).toContain('"tool_name":"read"')
+    expect(files.events).toContain('deepseek/deepseek-chat')
+    expect(files.logs).toContain('"duration_ms":19')
+  })
+
   it('fails closed when a final archive still contains a credential', () => {
     const files = buildSupportBundleFiles({ snapshot: {}, runtime: {}, events: [], logs: [] })
     expect(() => serializeSupportBundle({ ...files, issueDraft: 'bearer leaked-value' })).toThrow('final redaction scan')
+    expect(() => serializeSupportBundle({ ...files, events: JSON.stringify({payload_json:[1, 2, 3]}) })).toThrow('final redaction scan')
   })
 
   it('does not include prompts or URLs from structured and malformed event payloads', () => {
