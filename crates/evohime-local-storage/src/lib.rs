@@ -153,6 +153,8 @@ pub mod grounded_research_store;
 pub mod guided_calibration_sessions_store;
 /// Persistence for hardware fit evidence.
 pub mod hardware_fit_evidence_store;
+/// Метаданные изолированных Codex-сессий Улья.
+pub mod hive_codex_session_store;
 /// Persistence for human work item state.
 pub mod human_work_items_store;
 /// Persistence for IDE companion bridge state.

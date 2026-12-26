@@ -110,6 +110,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                     depth: projection.depth,
                     spawned_subagents: bounded_u16(projection.spawned_subagents as usize),
                     ceiling: bounded_u16(projection.planned_ceiling as usize),
+                    session: None,
                     project_id: projection.project_id.clone(),
                 });
             }
@@ -208,6 +209,8 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                 .collect(),
             project_permissions: settings.project_permissions.clone(),
             projects,
+            hive_execution_backend: settings.hive_execution_backend,
+            hive_codex_model: settings.hive_codex_model.clone(),
             hive_provider_profile: settings.hive_provider_profile.clone(),
             hive_model: settings.hive_model.clone(),
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),

@@ -350,6 +350,12 @@ impl EventJournal {
                     );
                 }
                 settings.preserve_project_pauses_from(&authoritative);
+                // Backend не меняется старым полным snapshot или обычным
+                // изменением API-профиля. Для Codex нужен отдельный Core setter,
+                // который появится после прохождения runtime/security gate.
+                settings.hive_execution_backend = authoritative.hive_execution_backend;
+                settings.hive_codex_model = authoritative.hive_codex_model;
+
                 revision
             } else {
                 settings.paused_project_ids.clear();

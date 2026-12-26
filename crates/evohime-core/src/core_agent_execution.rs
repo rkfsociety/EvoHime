@@ -2892,20 +2892,37 @@ impl ToolAgent {
         let project_permission_session = hive_world
             && (execution_context.hive_project_id.is_some()
                 || execution_context.hive_project_root.is_some());
-        let loaded_hive_settings = if project_permission_session {
+        let loaded_hive_settings = if hive_world {
             match self.journal.as_ref() {
-                Some(journal) => journal.hive_settings().await.ok(),
+                Some(journal) => Some(
+                    journal
+                        .hive_settings()
+                        .await
+                        .map_err(AgentRunError::Internal)?,
+                ),
                 None => None,
             }
         } else {
             None
         };
+        // Не выполняем явно выбранный Codex backend через API, пока runtime
+        // не прошёл проверки разрешений. Рабочие API-настройки не изменяются.
+        if loaded_hive_settings.as_ref().is_some_and(|settings| {
+            settings.hive_execution_backend == crate::hive_settings::HiveExecutionBackend::CodexCli
+        }) {
+            return Err(AgentRunError::Internal(
+                "hive_codex_backend_unavailable".into(),
+            ));
+        }
         let resolved_project_id = execution_context.hive_project_id.clone().or_else(|| {
-            loaded_hive_settings.as_ref().and_then(|settings| {
-                settings
-                    .project_by_path(&permission_root.to_string_lossy())
-                    .map(|project| project.project_id.clone())
-            })
+            loaded_hive_settings
+                .as_ref()
+                .filter(|_| project_permission_session)
+                .and_then(|settings| {
+                    settings
+                        .project_by_path(&permission_root.to_string_lossy())
+                        .map(|project| project.project_id.clone())
+                })
         });
         let hive_project_permissions = if project_permission_session {
             loaded_hive_settings

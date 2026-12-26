@@ -62,3 +62,30 @@ readable и не изменяют API route.
 
 Блокирует этапы 2–3. Разрешено переиспользовать существующие schema, event и
 checkpoint owners; новый runtime/storage механизм не вводить без evidence.
+
+
+## Результат исходного этапа (кандидат, 26.12.2026)
+
+- Типизированный `HiveExecutionBackend`: старый API-профиль остаётся default,
+  модель Codex сохраняется отдельно. Прежние полные snapshots не переключают
+  backend. Пока реальный исполнитель не прошёл security gate, Core явно
+  возвращает `hive_codex_backend_unavailable`, а не вызывает API fallback.
+- Специализированный Hive delegation создаёт собственный уникальный child ID
+  и пишет события `child.workflow`, не использует CoordinatorCheckpoint для
+  этой ветви. Поле в таком checkpoint не обеспечило бы уникальность между
+  независимыми назначениями. Поэтому единственный владелец связи — новый
+  additive storage `hive_codex_sessions` в журнале Core, с PRIMARY KEY
+  назначения и UNIQUE потока. Метаданные ограничены по длине; scope — SHA-256,
+  а не путь. Старые базы дополняются идемпотентной установкой таблицы.
+- Сохранение dispatching до turn/start, сравнение revision/identity, строгая
+  сверка подтверждённого thread/turn, отдельный recovery_required.
+  Неизвестный результат не допускает повтор. Проекция без raw ID, токенов,
+  prompt и transcript необязательна, старые API snapshots не меняются.
+- CI-тесты подготовлены: старый JSON, раздельные назначения одинаковой роли,
+  повторная привязка, конфликт scope/модели, reopen/prepared pool, конкурентный
+  запуск, чужой turn, malformed metadata, отказ до API. Локально выполнены
+  только чтение, rustfmt и diff check; CI ещё не завершён.
+- Удаление terminal metadata не включено, пока этап 2 не докажет терминальное
+  состояние владельца задания и невозможность повтора. Удалять записи
+  recovery_required нельзя. До верификации retention и разрешений runtime
+  не активируется.

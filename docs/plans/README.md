@@ -37,7 +37,7 @@
 | 203 | [Фактический перенос вызовов из `evohime-core` во внешние сервисы и очистка микроядра](203-0-core-service-migration-and-cleanup.md) | active; волны 1–2 выполнены по существу, этап 203.5 закрыт, переносы волн 3–4 и очистка зависимостей продолжаются |
 | 205 | [Пользовательская поверхность запланированных задач](205-0-core-scheduled-tasks-user-surface.md) | active; создание расписания из пресета, история запусков, чат автозадачи в левой панели |
 | 208 | [Автоматическая калибровка лимитов моделей](208-0-core-adaptive-model-request-limits.md) | Core 878–885: точные scoped markers, durable estimates и изоляция cooldown; автоматический admission и связь с общим физическим лимитом открыты |
-| 209 | [Codex CLI для агентов Улья: отдельные сессии и lifecycle](209-0-core-codex-cli-hive-agent-sessions.md) | active; только план, реализация не начата |
+| 209 | [Codex CLI для агентов Улья: отдельные сессии и lifecycle](209-0-core-codex-cli-hive-agent-sessions.md) | active; контракт и хранение сессий в кандидате этапа 1, runtime не включён |
 | 210 | [Eva Device Hub: Android, LAN, USB и Bluetooth](210-0-android-device-hub.md) | active; только план, реализация не начата |
 | 211 | [EvoHime Local Intelligence](211-0-evohime-local-intelligence.md) | 0 из 14 этапов принято. Аудит, локальные модели, гибридная маршрутизация и Hive |
 | 212 | [Безопасное обновление Android](212-0-android-update-safety.md) | Реализованы загрузка и проверка APK, системный PackageInstaller с подтверждением; приёмка на устройстве открыта |

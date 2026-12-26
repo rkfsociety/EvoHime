@@ -743,6 +743,8 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
             .collect(),
         watched_repositories,
         project_permissions: snapshot.project_permissions.clone(),
+        hive_execution_backend: snapshot.hive_execution_backend,
+        hive_codex_model: snapshot.hive_codex_model.clone(),
         hive_provider_profile: snapshot.hive_provider_profile.clone(),
         hive_model: snapshot.hive_model.clone(),
         hive_fallback_provider_profile: snapshot.hive_fallback_provider_profile.clone(),
@@ -3653,6 +3655,7 @@ mod tests {
                 depth: 1,
                 spawned_subagents: 0,
                 ceiling: 4,
+                session: None,
                 project_id: None,
             });
 
@@ -3707,6 +3710,7 @@ mod tests {
                 depth: 1,
                 spawned_subagents: 0,
                 ceiling: 4,
+                session: None,
                 project_id: None,
             });
 

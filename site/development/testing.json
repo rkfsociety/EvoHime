@@ -3,6 +3,28 @@
   "runs": [
     {
       "date": "2026-12-26",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "id": "windows-hive-live-1050-2026-12-26",
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 11,
+        "toolCalls": 42,
+        "errors": 0
+      },
+      "note": {
+        "ru": "Снимок активного цикла: 11 завершённых запросов из 12 начатых, 42 результата инструментов; один из двух исследователей сдал отчёт. Общий итог не подтверждён.",
+        "en": "Active-cycle snapshot: 11 finished requests of 12 initiated, 42 tool results; one of two researchers reported. Overall outcome not confirmed."
+      }
+    },
+    {
+      "date": "2026-12-26",
       "platform": "Android",
       "version": "0.0.223",
       "model": "qwen/qwen4-35b",

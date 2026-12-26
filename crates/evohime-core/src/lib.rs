@@ -327,6 +327,7 @@ pub mod workspace;
 pub(crate) mod workspace_rag;
 pub use core_protocol::*;
 mod core_journal;
+mod core_journal_hive_codex;
 pub use core_journal::*;
 /// Ambient persistence port of the durable journal (episodes, utterances,
 /// proposals, retention passes).

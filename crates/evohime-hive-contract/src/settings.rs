@@ -260,6 +260,24 @@ impl HiveProviderRouteSettings {
     }
 }
 
+/// Исполнитель Улья, независимый от профилей API и их ключей.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HiveExecutionBackend {
+    /// Существующий Model Gateway; используется также в старых настройках.
+    #[default]
+    ModelGateway,
+    /// Локальный Codex app-server с отдельными назначениями агентов.
+    CodexCli,
+}
+
+impl HiveExecutionBackend {
+    /// Не добавляет новое поле в старый формат настроек и снимков для API.
+    pub fn is_model_gateway(&self) -> bool {
+        *self == Self::ModelGateway
+    }
+}
+
 /// Safety ceiling for queen-driven sub-agent fan-out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HiveSettings {
@@ -301,6 +319,15 @@ pub struct HiveSettings {
     /// User-paused project identities. Pausing never changes project permissions.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub paused_project_ids: std::collections::BTreeSet<String>,
+    /// Явный backend, не изменяющий сохранённые primary/fallback API profiles.
+    #[serde(
+        default,
+        skip_serializing_if = "HiveExecutionBackend::is_model_gateway"
+    )]
+    pub hive_execution_backend: HiveExecutionBackend,
+    /// Отдельный выбор Codex-модели (не профиль Model Gateway).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hive_codex_model: Option<String>,
     /// Optional isolated provider profile for Hive (e.g. `"literouter"`, `"rout"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -409,6 +436,8 @@ impl Default for HiveSettings {
             project_permissions: std::collections::BTreeMap::new(),
             projects: Vec::new(),
             paused_project_ids: std::collections::BTreeSet::new(),
+            hive_execution_backend: HiveExecutionBackend::ModelGateway,
+            hive_codex_model: None,
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,
@@ -954,6 +983,19 @@ impl HiveSettings {
     pub fn validate(&self) -> Result<(), HiveSettingsError> {
         if self.schema_version != HIVE_SETTINGS_SCHEMA_VERSION {
             return Err(HiveSettingsError::UnsupportedVersion(self.schema_version));
+        }
+        // Допускаем только идентификатор опубликованной модели, а не произвольный
+        // путь/команду. Фактический каталог проверяется владельцем app-server.
+        if self.hive_codex_model.as_deref().is_some_and(|model| {
+            model.is_empty()
+                || model.len() > 128
+                || !model.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/')
+                })
+        }) || (self.hive_execution_backend == HiveExecutionBackend::CodexCli
+            && self.hive_codex_model.is_none())
+        {
+            return Err(HiveSettingsError::InvalidCodexModel);
         }
         if self.max_subagents_per_worker > MAX_SUBAGENT_HARD_LIMIT {
             return Err(HiveSettingsError::PerWorkerAboveHardLimit {
@@ -1668,6 +1710,8 @@ impl HiveSettings {
                 {"name": "llm_dispatch_interval_secs", "type": "u64", "default": DEFAULT_LLM_DISPATCH_INTERVAL_SECS, "min": MIN_LLM_DISPATCH_INTERVAL_SECS, "max": MAX_LLM_DISPATCH_INTERVAL_SECS},
                 {"name": "daily_budget_usd", "type": "f64", "zero": "no_background_task"},
                 {"name": "watched_repositories", "type": "list_of_existing_project_directories", "default": []},
+                {"name": "hive_execution_backend", "type": "enum", "values": ["model_gateway", "codex_cli"], "default": "model_gateway"},
+                {"name": "hive_codex_model", "type": "optional_string", "default": null},
                 {"name": "hive_provider_profile", "type": "optional_string", "default": null},
                 {"name": "hive_model", "type": "optional_string", "default": null},
                 {"name": "hive_fallback_provider_profile", "type": "optional_string", "default": null},
@@ -1865,6 +1909,8 @@ pub enum HiveSettingsError {
     },
     /// A provider request or daily token limit exceeds its hard safety bound.
     InvalidProviderLimit,
+    /// Codex требует отдельный ограниченный идентификатор модели.
+    InvalidCodexModel,
     /// The settings could not be serialized or parsed.
     Serialization(String),
 }
@@ -1930,6 +1976,7 @@ impl std::fmt::Display for HiveSettingsError {
                 write!(f, "daily_budget_usd {value} is outside 0..={max}")
             }
             Self::InvalidProviderLimit => write!(f, "provider limit is outside the accepted range"),
+            Self::InvalidCodexModel => write!(f, "invalid_hive_codex_model"),
             Self::Serialization(message) => {
                 write!(f, "hive settings serialization failed: {message}")
             }
@@ -1942,6 +1989,44 @@ impl std::error::Error for HiveSettingsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hive_codex_backend_is_additive_and_never_replaces_api_profiles() {
+        let mut settings = HiveSettings::default();
+        settings.hive_provider_profile = Some("rout".into());
+        settings.hive_model = Some("api-model".into());
+        let legacy = settings.to_json().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+        assert!(value.get("hive_execution_backend").is_none());
+        assert_eq!(
+            HiveSettings::from_json(&legacy)
+                .unwrap()
+                .hive_execution_backend,
+            HiveExecutionBackend::ModelGateway
+        );
+        settings.hive_execution_backend = HiveExecutionBackend::CodexCli;
+        assert!(matches!(
+            settings.validate(),
+            Err(HiveSettingsError::InvalidCodexModel)
+        ));
+        settings.hive_codex_model = Some("codex-model".into());
+        let restored = HiveSettings::from_json(&settings.to_json().unwrap()).unwrap();
+        assert_eq!(
+            restored.hive_execution_backend,
+            HiveExecutionBackend::CodexCli
+        );
+        assert_eq!(restored.hive_codex_model.as_deref(), Some("codex-model"));
+        assert_eq!(
+            restored.hive_provider_profile,
+            settings.hive_provider_profile
+        );
+        assert_eq!(restored.hive_model, settings.hive_model);
+        settings.hive_codex_model = Some("bad model".into());
+        assert!(matches!(
+            settings.validate(),
+            Err(HiveSettingsError::InvalidCodexModel)
+        ));
+    }
 
     #[test]
     fn paused_project_round_trips_without_changing_identity_or_permissions() {

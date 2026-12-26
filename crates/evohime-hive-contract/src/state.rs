@@ -9,7 +9,7 @@ use evohime_model_gateway::ProviderLimits;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{
-    HiveProjectPermissions, HiveProviderRouteSettings, HiveSettings,
+    HiveExecutionBackend, HiveProjectPermissions, HiveProviderRouteSettings, HiveSettings,
     DEFAULT_LLM_DISPATCH_INTERVAL_SECS, DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS,
 };
 
@@ -105,6 +105,45 @@ pub struct HiveDepartment {
     pub max_capacity: u16,
 }
 
+/// Подтверждённое состояние отдельной сессии, без текста и сырых событий.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HiveAgentSessionStatus {
+    /// Сессия создаётся.
+    Starting,
+    /// Ожидается подтверждение или разрешённое действие.
+    Waiting,
+    /// Выполняется turn.
+    Running,
+    /// Подтверждённое успешное завершение.
+    Completed,
+    /// Подтверждённая ошибка.
+    Failed,
+    /// Подтверждённое прерывание.
+    Interrupted,
+    /// Нужна сверка результата; повтор запрещён.
+    RecoveryRequired,
+    /// Runtime недоступен.
+    Unavailable,
+}
+
+/// Минимальная read-only информация о назначении; raw thread/turn ID, prompt,
+/// путь, credentials и transcript намеренно исключены.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveAgentSessionProjection {
+    /// Backend конкретного назначения, а не глобальная настройка.
+    pub backend: HiveExecutionBackend,
+    /// Модель, закреплённая Core.
+    pub model: String,
+    /// Состояние из подтверждённых lifecycle-событий.
+    pub status: HiveAgentSessionStatus,
+    /// Момент резервирования, Unix milliseconds.
+    pub started_at_ms: i64,
+    /// Последнее подтверждённое событие, Unix milliseconds.
+    pub updated_at_ms: i64,
+}
+
 /// One active agent rendered in the inspector list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +163,9 @@ pub struct HiveActiveAgent {
     pub spawned_subagents: u16,
     /// Queen-authored ceiling in force for this agent.
     pub ceiling: u16,
+    /// Необязательная проекция; отсутствует у прежних API-агентов.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<HiveAgentSessionProjection>,
     /// Owning project identifier for isolating avatars by project sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
@@ -421,6 +463,15 @@ pub struct HiveStateSnapshot {
     /// Per-project world summaries for registered projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<HiveProjectSummary>,
+    /// Исполнитель Улья. Старые API-снимки не содержат этого поля.
+    #[serde(
+        default,
+        skip_serializing_if = "HiveExecutionBackend::is_model_gateway"
+    )]
+    pub hive_execution_backend: HiveExecutionBackend,
+    /// Выбранная Codex-модель независимо от API-профиля.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hive_codex_model: Option<String>,
     /// Isolated provider profile configured for the hive, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -526,6 +577,8 @@ impl Default for HiveStateSnapshot {
             watched_repositories: Vec::new(),
             project_permissions: settings.project_permissions.clone(),
             projects: Vec::new(),
+            hive_execution_backend: HiveExecutionBackend::ModelGateway,
+            hive_codex_model: None,
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,

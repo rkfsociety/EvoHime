@@ -145,6 +145,8 @@ impl LocalDatabase {
         team_coordination_policies_store::install_schema(&connection)?;
         conversation_event_log_store::install_schema(&connection)?;
         human_work_items_store::install_schema(&connection)?;
+        // Дополнительная таблица: старые журналы остаются совместимыми.
+        crate::hive_codex_session_store::install_schema(&connection)?;
         browser_session_store::install_schema(&connection)?;
         incremental_change_protocol_store::install_schema(&connection)?;
         agent_git_change_sets_store::install_schema(&connection)?;

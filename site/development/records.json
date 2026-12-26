@@ -10,8 +10,8 @@
         "en": "Unified tasks and rate-limit recovery"
       },
       "summary": {
-        "ru": "Кандидат Core 944 / Android 225: карта не дублирует расписания, управление и история находятся в Задачах. HTTP 429 отображается по подтверждённым кодам; одна ограниченная попытка того же запроса ведущего агента после ожидания, без повторного запуска инструментов и публикации. CI и живая приёмка ожидаются.",
-        "en": "Core 944 / Android 225 candidate: the map no longer duplicates schedules; controls and history live in Tasks. HTTP 429 is displayed from confirmed codes, and the leader may retry the same rejected request once after a bounded wait, without rerunning tools or publication. CI and live acceptance pending."
+        "ru": "Core 944 / Android 225 опубликованы: карта не дублирует расписания, управление и история находятся в Задачах. HTTP 429 отображается по подтверждённым кодам; одна ограниченная попытка того же запроса ведущего агента после ожидания, без повторного запуска инструментов и публикации. CI и артефакты сверены; живая приёмка ожидается.",
+        "en": "Core 944 / Android 225 published: the map no longer duplicates schedules; controls and history live in Tasks. HTTP 429 is displayed from confirmed codes, and the leader may retry the same rejected request once after a bounded wait, without rerunning tools or publication. CI and artifacts verified; live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },
@@ -1684,14 +1684,14 @@
     {
       "id": "209",
       "kind": "roadmap",
-      "status": "planned",
+      "status": "progress",
       "title": {
         "ru": "Сессии Codex CLI для Улья",
         "en": "Codex CLI sessions for Hive"
       },
       "summary": {
-        "ru": "План отдельных сессий и их жизненного цикла. Реализация в каталоге ещё не начата.",
-        "en": "Plan for separate sessions and their lifecycle. The plan index reports implementation has not started."
+        "ru": "Кандидат этапа 1: отдельный backend и модель Codex, уникальная долговечная привязка назначения и защита от повторной отправки при неизвестном исходе. Реальный runtime и выбор в UI не включены до проверки разрешений; CI ожидается.",
+        "en": "Stage 1 candidate: separate backend and Codex model, unique durable assignment binding, and protection against replay after an unknown outcome. Runtime and UI selection remain disabled pending permission checks; CI pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/209-0-core-codex-cli-hive-agent-sessions.md"
     },

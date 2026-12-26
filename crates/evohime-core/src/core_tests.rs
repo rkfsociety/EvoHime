@@ -17,6 +17,81 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
+    async fn unavailable_hive_codex_backend_does_not_run_api_route() {
+        use evohime_hive_contract::settings::{HiveExecutionBackend, HiveSettings};
+        let directory = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(directory.path().join("events.db")).unwrap();
+        let settings = HiveSettings {
+            hive_execution_backend: HiveExecutionBackend::CodexCli,
+            hive_codex_model: Some("test-codex-model".into()),
+            hive_provider_profile: Some("api-profile".into()),
+            hive_model: Some("api-model".into()),
+            ..Default::default()
+        };
+        // Фикстура имитирует уже сохранённое переключение. Публичный setter
+        // пока не доступен до проверки runtime.
+        let scope = evohime_hive_contract::settings::HIVE_SETTINGS_SCOPE;
+        let prior = journal
+            .schema_configuration(scope)
+            .await
+            .unwrap()
+            .map_or(0, |row| row.2);
+        assert!(journal
+            .save_schema_configuration(
+                scope,
+                &HiveSettings::schema_json(),
+                &settings.to_json().unwrap(),
+                prior + 1,
+                1,
+                prior
+            )
+            .await
+            .unwrap());
+        // И старый полный snapshot не должен сам переключить владельца.
+        journal
+            .save_hive_settings(&HiveSettings::default())
+            .await
+            .unwrap();
+        let restored = journal.hive_settings().await.unwrap();
+        assert_eq!(
+            restored.hive_execution_backend,
+            HiveExecutionBackend::CodexCli
+        );
+        assert_eq!(
+            restored.hive_codex_model.as_deref(),
+            Some("test-codex-model")
+        );
+        let agent = ToolAgent::new(
+            Arc::new(ModelGateway::from_provider(Arc::new(MockProvider::new(
+                "mock",
+                vec!["unexpected API answer".into()],
+            )))),
+            Arc::new(ToolRegistry::bootstrap()),
+        )
+        .with_journal(journal);
+        for route in ["hive", "hive_fallback"] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+            let result = agent
+                .execute_in_conversation(
+                    format!("task-{route}"),
+                    "test".into(),
+                    directory.path().to_path_buf(),
+                    crate::ConversationExecutionContext {
+                        preferred_route_hint: Some(route.into()),
+                        ..Default::default()
+                    },
+                    CancellationToken::new(),
+                    EventSink::new(tx),
+                )
+                .await;
+            assert!(matches!(result, Err(AgentRunError::Internal(ref code))
+                if code == "hive_codex_backend_unavailable"));
+            // Отказ должен произойти до запроса к API и выполнения инструментов.
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn codex_jsonl_agent_message_becomes_chat_event() {
         let line = r#"{"type":"item.completed","item":{"type":"agent_message","text":"Готово"}}"#;
         let (events, mut received) = tokio::sync::mpsc::channel(2);

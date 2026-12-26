@@ -1168,6 +1168,7 @@ impl IpcBridge {
                             depth,
                             spawned_subagents,
                             ceiling,
+                            session: None,
                             project_id: Some(project_id.clone()),
                         },
                     );
@@ -1284,6 +1285,8 @@ impl IpcBridge {
                 .collect(),
             project_permissions: settings.project_permissions.clone(),
             projects,
+            hive_execution_backend: settings.hive_execution_backend,
+            hive_codex_model: settings.hive_codex_model.clone(),
             hive_provider_profile: settings.hive_provider_profile.clone(),
             hive_model: settings.hive_model.clone(),
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),
@@ -1840,6 +1843,7 @@ impl IpcBridge {
                                         as u8,
                                     spawned_subagents: 0,
                                     ceiling: 1,
+                                    session: None,
                                     project_id: Some(request.project_id.clone()),
                                 },
                             );
