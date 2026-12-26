@@ -2,6 +2,31 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-codex-automatic-finalization-1647-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000958",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "durationSeconds": 79.487,
+        "modelRequests": 0,
+        "toolCalls": 27,
+        "errors": 0,
+        "activeAgents": 5,
+        "completedTasks": 1
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Обычный аудит: пакет из пяти выбран без названия инструмента, ёмкость адаптера 8, все пять агентов одновременно 32,734 с. Три отчёта приняты, два возвращены на доработку; Королева не запускала лишнее шестое поручение. Шлюз доставки complete=true, missing_count=0; итоговый отчёт доставлен, родитель completed. 27/27 инструментальных действий успешны, без правок и публикации. Токены Codex неизвестны; не считать все дочерние отчёты принятыми.",
+        "en": "Ordinary audit: a five-assignment batch selected without naming a tool, adapter capacity 8; five children overlapped 32.734 s. Three reports accepted, two returned for revision; Queen did not create an unnecessary sixth assignment. Delivery gate complete=true, missing_count=0; report delivered and parent completed. All 27 tool results succeeded, no mutations or publication. Codex token usage unknown; not all child reports accepted."
+      }
+    },
+    {
       "id": "windows-hive-codex-automatic-batch-1607-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",
@@ -3199,34 +3224,38 @@
     {
       "id": "codex-hive-audit-finalization-2026-12-26",
       "area": "hive",
-      "status": "open",
+      "status": "resolved",
       "title": {
         "ru": "Улей: финализация отчёта после пакетного аудита",
         "en": "Hive: report finalization after batched audit"
       },
       "note": {
-        "ru": "Королева сформировала ответ после пяти детей, но шлюз потребовал проверку результата; после дополнительного поручения следующий ход завершился общим agent_runtime_failed. Маршрут read_only_fallback, реальных записей нет. Требуется различать исследование тестов и явный запуск тестов; точная причина последующего сбоя не зарегистрирована.",
-        "en": "Queen produced an answer after five children, but the delivery gate required result verification; after an additional assignment the next turn ended in generic agent_runtime_failed. read_only_fallback route, no actual writes. Distinguish research about tests from requests to execute tests; downstream failure cause not recorded."
+        "ru": "Королева сформировала ответ после пяти детей, но шлюз потребовал проверку результата; после дополнительного поручения следующий ход завершился общим agent_runtime_failed. Маршрут read_only_fallback, реальных записей нет. Требуется различать исследование тестов и явный запуск тестов; точная причина последующего сбоя не зарегистрирована. Живой повтор на Core 958: пакет5, пик5, итоговая доставка completed, проверка missing_count=0; 27/27 инструментов успешны. Автономный режим проверяется отдельно.",
+        "en": "Queen produced an answer after five children, but the delivery gate required result verification; after an additional assignment the next turn ended in generic agent_runtime_failed. read_only_fallback route, no actual writes. Distinguish research about tests from requests to execute tests; downstream failure cause not recorded. Core 958 live replay verified batch five, peak five, final delivery completed with missing_count=0 and all 27 tools successful. Autonomous mode is a separate verification."
       },
       "source": "docs/audit-hive-desktop-session-2026-12-26.md",
       "history": [
         {
           "date": "2026-12-26",
           "status": "open"
+        },
+        {
+          "date": "2026-12-26",
+          "status": "resolved"
         }
       ]
     },
     {
       "id": "codex-cli-hive-automatic-batch-choice",
       "area": "hive",
-      "status": "partial",
+      "status": "resolved",
       "title": {
         "ru": "Автоматический выбор пакетного делегирования",
         "en": "Automatic choice of batch delegation"
       },
       "note": {
-        "ru": "На Core 954 обычный запрос дал пять последовательных делегирований; явный диагностический запрос подтвердил один фактический пакет из пяти и пик пяти одновременно. Диспетчеризация работает; самостоятельный выбор Королевой требует повторной проверки. Core 956 подтвердил автоматический выбор пакета из пяти в обычной задаче и пик 5, но итоговый отчёт не доставлен из-за отдельного сбоя финализации.",
-        "en": "Core 954 ordinary request produced five sequential delegations; explicit diagnostic request verified a real batch of five and peak five concurrent children. Dispatch works; Queen's automatic choice requires a replay. Core 956 verified automatic selection of a five-child batch for an ordinary request and peak five, but final delivery failed due to a separate finalization failure."
+        "ru": "На Core 954 обычный запрос дал пять последовательных делегирований; явный диагностический запрос подтвердил один фактический пакет из пяти и пик пяти одновременно. Диспетчеризация работает; самостоятельный выбор Королевой требует повторной проверки. Core 956 подтвердил автоматический выбор пакета из пяти в обычной задаче и пик 5, но итоговый отчёт не доставлен из-за отдельного сбоя финализации. Живой повтор на Core 958: пакет5, пик5, итоговая доставка completed, проверка missing_count=0; 27/27 инструментов успешны. Автономный режим проверяется отдельно.",
+        "en": "Core 954 ordinary request produced five sequential delegations; explicit diagnostic request verified a real batch of five and peak five concurrent children. Dispatch works; Queen's automatic choice requires a replay. Core 956 verified automatic selection of a five-child batch for an ordinary request and peak five, but final delivery failed due to a separate finalization failure. Core 958 live replay verified batch five, peak five, final delivery completed with missing_count=0 and all 27 tools successful. Autonomous mode is a separate verification."
       },
       "source": "docs/audit-hive-desktop-session-2026-12-26.md",
       "history": [
@@ -3241,6 +3270,10 @@
         {
           "date": "2026-12-26",
           "status": "partial"
+        },
+        {
+          "date": "2026-12-26",
+          "status": "resolved"
         }
       ]
     },

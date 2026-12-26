@@ -4,14 +4,14 @@
     {
       "id": "hive-codex-batch-live-2026-12-26",
       "kind": "analysis",
-      "status": "partial",
+      "status": "done",
       "title": {
         "ru": "Улей: пять параллельных агентов на Codex CLI",
         "en": "Hive: five concurrent Codex CLI agents"
       },
       "summary": {
-        "ru": "Core 954: обычный запрос дал пять последовательных делегирований; явный диагностический запрос — один пакет из пяти, 29,27 секунды реального параллельного исполнения. Самостоятельный выбор пакета не подтверждён; проверка и улучшение планирования продолжаются. На Core 956 без специального указания инструмента Королева сама запустила пять агентов (32,534 с одновременной работы). Но итоговый отчёт не доставлен: после требования проверки результата следующий ход завершился общей ошибкой. Исправление финализации в работе.",
-        "en": "Core 954: an ordinary request produced five sequential delegations; an explicit diagnostic request produced one batch of five, with 29.27 seconds of real concurrency. Automatic batch selection remains unverified; planning improvements and replay are pending. Core 956 automatically chose five concurrent children without a special tool prompt (32.534 s overlap). Final report was not delivered: after verification was requested, a later turn failed with a generic runtime error. Finalization fix is in progress."
+        "ru": "Core 954: обычный запрос дал пять последовательных делегирований; явный диагностический запрос — один пакет из пяти, 29,27 секунды реального параллельного исполнения. Самостоятельный выбор пакета не подтверждён; проверка и улучшение планирования продолжаются. На Core 956 без специального указания инструмента Королева сама запустила пять агентов (32,534 с одновременной работы). Но итоговый отчёт не доставлен: после требования проверки результата следующий ход завершился общей ошибкой. Исправление финализации в работе. На Core 958 повтор обычного аудита подтвердил автоматический пакет5, пиковое одновременное исполнение 32,734 с и штатную доставку итогового отчёта за 79,487 с; 27/27 инструментов успешны. Автономный цикл отдельно проверяется.",
+        "en": "Core 954: an ordinary request produced five sequential delegations; an explicit diagnostic request produced one batch of five, with 29.27 seconds of real concurrency. Automatic batch selection remains unverified; planning improvements and replay are pending. Core 956 automatically chose five concurrent children without a special tool prompt (32.534 s overlap). Final report was not delivered: after verification was requested, a later turn failed with a generic runtime error. Finalization fix is in progress. Core 958 replay of the ordinary audit verified automatic batch five, peak overlap 32.734 s and normal final delivery in 79.487 s; all 27 tools succeeded. Autonomous cycle is a separate verification."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-desktop-session-2026-12-26.md"
     },
