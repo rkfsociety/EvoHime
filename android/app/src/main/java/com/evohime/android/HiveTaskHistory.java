@@ -17,7 +17,7 @@ final class HiveTaskHistory {
         Group(JSONObject schedule){this.schedule=schedule;}
         JSONObject definition(){
             if(schedule!=null)return schedule.optJSONObject("definition");
-            for(JSONObject run:runs){def=run.optJSONObject("definition");if(def!=null)return def;}
+            for(JSONObject run:runs){JSONObject def=run.optJSONObject("definition");if(def!=null)return def;}
             return null;
         }
     }

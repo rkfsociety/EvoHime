@@ -10,8 +10,8 @@
         "en": "Hive background scheduling reliability"
       },
       "summary": {
-        "ru": "Кандидат Android 219 / Core 942: устранена гонка отмены пробуждений из устаревшей отрисовки, повреждённые расписания остаются доступны для паузы и удаления, восстановление регистрации Android находится в Задачах. CI и приёмка ожидаются.",
-        "en": "Android 219 / Core 942 candidate: stale rendering no longer cancels background wakeups, damaged schedules remain available to pause/remove, and Android registration recovery lives in Tasks. CI and acceptance pending."
+        "ru": "Кандидат Android 220 / Core 942: устранена гонка отмены пробуждений из устаревшей отрисовки, повреждённые расписания остаются доступны для паузы и удаления, восстановление регистрации Android находится в Задачах. CI и приёмка ожидаются. Версия 219 не опубликована; исправлена сборка.",
+        "en": "Android 220 / Core 942 candidate: stale rendering no longer cancels background wakeups, damaged schedules remain available to pause/remove, and Android registration recovery lives in Tasks. CI and acceptance pending. Version 219 was not published; compilation corrected."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },
