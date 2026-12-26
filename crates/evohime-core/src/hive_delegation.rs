@@ -4,7 +4,7 @@ use crate::persistent_agent_registry::{
     ResponsibilityKind, ResponsibilityScope, RoleProfileRef,
 };
 use evohime_tool_runtime::{ToolContext, ToolError, ToolResult};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 #[path = "hive_delegation/direct_admission.rs"]
@@ -587,7 +587,38 @@ fn hive_report_state(status: Option<Option<&str>>, had_answer: bool) -> &'static
     }
 }
 
-/// Checks the actual execution root without changing or widening the workspace.
+// A shape-checked artifact is a separate deliverable, not proof that the
+// child completed the whole assignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SurveyArtifactAttestation {
+    Partial,
+    Complete,
+}
+
+impl SurveyArtifactAttestation {
+    fn from_child_terminal(status: Option<Option<&str>>, had_answer: bool) -> Option<Self> {
+        if !had_answer {
+            return None;
+        }
+        match status {
+            Some(None) => Some(Self::Complete),
+            Some(Some(crate::core_protocol::TASK_TERMINAL_PARTIAL)) => Some(Self::Partial),
+            _ => None,
+        }
+    }
+
+    pub(super) fn requires_partial(self) -> bool {
+        self == Self::Partial
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Partial => "partial_hint",
+            Self::Complete => "complete",
+        }
+    }
+}
+
 fn survey_architect_report_state(
     state: &'static str,
     artifact_error: Option<&str>,
@@ -1127,8 +1158,10 @@ pub(super) struct HiveDelivery {
     pub(super) codex: Option<crate::hive_codex_session::CodexSelection>,
     // Set by the owning Pulse Queen before any delegation, not from child input.
     pub(super) survey: bool,
-    // Digests of accepted, intact architect artifacts from this exact Queen run.
-    pub(super) accepted_survey_blueprints: tokio::sync::Mutex<HashSet<String>>,
+    // Digests of intact architect artifacts from this exact Queen run, with
+    // the best independently observed child terminal status for each digest.
+    pub(super) accepted_survey_blueprints:
+        tokio::sync::Mutex<HashMap<String, SurveyArtifactAttestation>>,
     pub(super) direct_admission: Arc<direct_admission::DirectRunAdmission>,
 }
 
@@ -1202,31 +1235,44 @@ impl HiveEvidence {
 }
 
 impl HiveDelivery {
-    async fn remember_survey_blueprint(&self, digest: String) -> Result<(), String> {
+    async fn remember_survey_blueprint(
+        &self,
+        digest: String,
+        attestation: SurveyArtifactAttestation,
+    ) -> Result<(), String> {
         const MAX_ACCEPTED_SURVEY_BLUEPRINTS: usize = 16;
         let mut accepted = self.accepted_survey_blueprints.lock().await;
-        if accepted.len() >= MAX_ACCEPTED_SURVEY_BLUEPRINTS && !accepted.contains(&digest) {
+        if accepted.len() >= MAX_ACCEPTED_SURVEY_BLUEPRINTS && !accepted.contains_key(&digest) {
             return Err("too many distinct architect artifacts in one Survey".to_owned());
         }
-        accepted.insert(digest);
+        // A later partial report cannot downgrade a previously completed
+        // attestation for the same exact typed map.
+        accepted
+            .entry(digest)
+            .and_modify(|previous| {
+                if attestation == SurveyArtifactAttestation::Complete {
+                    *previous = attestation;
+                }
+            })
+            .or_insert(attestation);
         Ok(())
     }
 
-    pub(super) async fn validate_survey_final(&self, summary: &str) -> Result<(), String> {
+    pub(super) async fn validate_survey_final(
+        &self,
+        summary: &str,
+    ) -> Result<SurveyArtifactAttestation, String> {
         let map = evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(summary)?;
         let digest = blueprint_digest(&map)?;
-        if !self
-            .accepted_survey_blueprints
+        self.accepted_survey_blueprints
             .lock()
             .await
-            .contains(&digest)
-        {
-            return Err(
-                "final blueprint does not match an accepted architect artifact from this Survey"
-                    .to_owned(),
-            );
-        }
-        Ok(())
+            .get(&digest)
+            .copied()
+            .ok_or_else(|| {
+                "final blueprint does not match a usable architect artifact from this Survey"
+                    .to_owned()
+            })
     }
 
     pub(super) async fn current(&self, root: &std::path::Path) -> (bool, bool) {
@@ -1878,19 +1924,42 @@ impl ToolAgent {
                 // its assignment. Preserve that distinction in the Hive state.
                 let terminal_status = completion_status.get().copied().flatten();
                 let base_state = hive_report_state(completion_status.get().copied(), had_answer);
-                let blueprint_error =
-                    match survey_architect_digest(delivery.survey, &role, &summary) {
-                        Ok(Some(digest)) if base_state == "accepted" => {
-                            delivery.remember_survey_blueprint(digest).await.err()
+                let mut blueprint_valid = None;
+                let mut blueprint_attestation = None;
+                let blueprint_error = match survey_architect_digest(
+                    delivery.survey,
+                    &role,
+                    &summary,
+                ) {
+                    Ok(Some(digest)) => {
+                        blueprint_valid = Some(true);
+                        match SurveyArtifactAttestation::from_child_terminal(completion_status.get().copied(), had_answer) {
+                            Some(attestation) => match delivery.remember_survey_blueprint(digest, attestation).await {
+                                Ok(()) => {
+                                    blueprint_attestation = Some(attestation);
+                                    None
+                                }
+                                Err(error) => Some(error),
+                            },
+                            None => Some("blueprint has no explicit completed or partial child terminal receipt".to_owned()),
                         }
-                        Ok(_) => None,
-                        Err(error) => Some(error),
-                    };
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        blueprint_valid = Some(false);
+                        Some(error)
+                    }
+                };
                 let report_state =
                     survey_architect_report_state(base_state, blueprint_error.as_deref());
-                let blueprint_repair = blueprint_error.as_ref().map_or_else(String::new, |error| {
-                    format!("\nCore: структурная карта не принята: {error}. Исправь только данный артефакт из уже полученных фактов; не повторяй исследование и не добавляй выдуманные связи.\n")
-                });
+                let blueprint_repair = match (blueprint_attestation, blueprint_error.as_ref()) {
+                    (Some(SurveyArtifactAttestation::Partial), _) =>
+                        "\nCore: survey_blueprint_valid=true, survey_blueprint_usable=true, survey_blueprint_attestation=partial_hint. Задание архитектора неполное, но точный проверенный структурный блок можно выбрать в итог как частичную карту. Не повторяй исследование ради завершения статуса.\n".to_owned(),
+                    (Some(SurveyArtifactAttestation::Complete), _) =>
+                        "\nCore: survey_blueprint_valid=true, survey_blueprint_usable=true, survey_blueprint_attestation=complete. Используй точный проверенный блок, если утверждаешь его.\n".to_owned(),
+                    (_, Some(error)) => format!("\nCore: структурная карта не принята: {error}. Исправь только данный артефакт из уже полученных фактов; не повторяй исследование и не добавляй выдуманные связи.\n"),
+                    _ => String::new(),
+                };
                 self.record_child_workflow_projection(
                     parent_task_id,
                     &child_task_id,
@@ -1902,7 +1971,11 @@ impl ToolAgent {
                         child_started_at,
                         blueprint_error.as_ref().map(|_| {
                             serde_json::json!({
-                                "error_code": "hive_survey_blueprint_invalid",
+                                "error_code": if blueprint_valid == Some(false) {
+                                    "hive_survey_blueprint_invalid"
+                                } else {
+                                    "hive_survey_blueprint_unusable"
+                                },
                                 "source": "core",
                                 "operation": "hive.survey.architect_delivery",
                             })
@@ -1954,6 +2027,9 @@ impl ToolAgent {
                         "status": report_state,
                         "terminal_status": terminal_status,
                         "survey_blueprint_error": blueprint_error,
+                        "survey_blueprint_valid": blueprint_valid,
+                        "survey_blueprint_usable": blueprint_valid.map(|_| blueprint_attestation.is_some()),
+                        "survey_blueprint_attestation": blueprint_attestation.map(SurveyArtifactAttestation::as_str),
                         "summary": bounded,
                         "read_only": read_only,
                         "researched": researched,
@@ -2209,11 +2285,57 @@ mod tests {
             .expect("accepted map digest");
         let delivery = HiveDelivery::default();
         assert!(delivery.validate_survey_final(&tagged).await.is_err());
-        delivery.remember_survey_blueprint(digest).await.unwrap();
-        assert!(delivery
-            .validate_survey_final(&format!("report\n{tagged}"))
+        // Live regression: the architect returned one unique valid map plus
+        // a prose suffix, with an explicit partial task terminal receipt.
+        let with_prose = format!("{tagged}\nFurther analysis remains.");
+        let partial_digest = survey_architect_digest(true, "architect", &with_prose)
+            .unwrap()
+            .unwrap();
+        assert_eq!(partial_digest, digest);
+        let partial = SurveyArtifactAttestation::from_child_terminal(
+            Some(Some(crate::core_protocol::TASK_TERMINAL_PARTIAL)),
+            true,
+        )
+        .unwrap();
+        assert_eq!(partial, SurveyArtifactAttestation::Partial);
+        assert_eq!(
+            hive_report_state(
+                Some(Some(crate::core_protocol::TASK_TERMINAL_PARTIAL)),
+                true
+            ),
+            "revise_plan"
+        );
+        assert!(SurveyArtifactAttestation::from_child_terminal(None, true).is_none());
+        assert!(SurveyArtifactAttestation::from_child_terminal(
+            Some(Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)),
+            true
+        )
+        .is_none());
+        delivery
+            .remember_survey_blueprint(partial_digest, partial)
             .await
-            .is_ok());
+            .unwrap();
+        assert_eq!(
+            delivery
+                .validate_survey_final(&format!("report\n{tagged}"))
+                .await
+                .unwrap(),
+            SurveyArtifactAttestation::Partial
+        );
+        let complete = SurveyArtifactAttestation::from_child_terminal(Some(None), true).unwrap();
+        assert_eq!(complete, SurveyArtifactAttestation::Complete);
+        delivery
+            .remember_survey_blueprint(digest.clone(), complete)
+            .await
+            .unwrap();
+        delivery
+            .remember_survey_blueprint(digest, partial)
+            .await
+            .unwrap();
+        assert_eq!(
+            delivery.validate_survey_final(&tagged).await.unwrap(),
+            SurveyArtifactAttestation::Complete
+        );
         assert!(HiveDelivery::default()
             .validate_survey_final(&tagged)
             .await

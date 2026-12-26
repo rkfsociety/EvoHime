@@ -6625,15 +6625,20 @@ impl ToolAgent {
                 if rag_context_removed {
                     final_message.push_str("\n\nCore: отчёт сформирован повторно без устаревшего исходного RAG-блока. Актуальность документов подтверждается только новыми наблюдениями инструментов.");
                 }
-                let survey_final_error = if pulse_survey {
-                    hive_delivery
-                        .validate_survey_final(&final_message)
-                        .await
-                        .err()
+                let survey_final = if pulse_survey {
+                    Some(hive_delivery.validate_survey_final(&final_message).await)
                 } else {
                     None
                 };
-                if let Some(error) = survey_final_error.as_ref() {
+                let survey_final_partial = survey_final.as_ref().is_some_and(|result| {
+                    result
+                        .as_ref()
+                        .is_ok_and(|attestation| attestation.requires_partial())
+                });
+                let survey_final_error = survey_final
+                    .as_ref()
+                    .and_then(|result| result.as_ref().err());
+                if let Some(error) = survey_final_error {
                     if has_next_step && !survey_artifact_repair_attempted {
                         survey_artifact_repair_attempted = true;
                         write_model_trace(
@@ -6645,14 +6650,17 @@ impl ToolAgent {
                         );
                         messages.push(ChatMessage::text(ChatRole::Assistant, result.content));
                         messages.push(ChatMessage::text(ChatRole::User, format!(
-                            "Core не подтвердил структуру итоговой карты: {error}. Исправь только карту: используй уже принятый корректный блок архитектора; если в Codex результат разбит на страницы и доступен eva_delegate_result, дочитай существующий подтверждённый отчёт через него. Исправь только недостающие поля по уже полученным фактам. Не запускай новое исследование, не выдумывай группы и связи. Если карту нельзя достоверно завершить, верни неполный отчёт с причиной."
+                            "Core не подтвердил структуру итоговой карты: {error}. Исправь только карту: используй уже проверенный пригодный блок архитектора (включая частичный, если это единственная подтверждённая карта); если в Codex результат разбит на страницы и доступен eva_delegate_result, дочитай существующий подтверждённый отчёт через него. Исправь только недостающие поля по уже полученным фактам. Не запускай новое исследование, не выдумывай группы и связи. Если карту нельзя достоверно завершить, верни неполный отчёт с причиной."
                         )));
                         continue;
                     }
                     final_message =
                         super::hive_delegation::neutralize_rejected_survey(&final_message, error);
+                } else if survey_final_partial {
+                    final_message.push_str("\n\nCore: структурный блок подтверждён как частичный артефакт архитектора; полнота Survey не доказана.");
                 }
                 if survey_final_error.is_none()
+                    && !survey_final_partial
                     && (delivery_review_required || created_goal_id_in_run.is_some())
                     && delivery_review_attempts < MAX_DELIVERY_REVIEW_ATTEMPTS
                     && !delivery_review_complete_in_run
@@ -7036,6 +7044,7 @@ impl ToolAgent {
                 }
                 let review_gap = hive_publication_deferred
                     || survey_final_error.is_some()
+                    || survey_final_partial
                     || goal_state_unavailable
                     || (hive_world && rag_report_degraded)
                     || delivery_review_unavailable
@@ -12544,6 +12553,31 @@ mod tests {
         assert!(!super::tool_available_during_recovery(
             "glob", true, false, 1, true
         ));
+    }
+
+    #[test]
+    fn partial_survey_attestation_cannot_complete_a_queen_report() {
+        use super::super::hive_delegation::SurveyArtifactAttestation;
+        let partial = SurveyArtifactAttestation::Partial.requires_partial();
+        let complete = SurveyArtifactAttestation::Complete.requires_partial();
+        assert_eq!(
+            super::task_delivery_terminal_status(false, false, partial),
+            Some(crate::core_protocol::TASK_TERMINAL_PARTIAL)
+        );
+        assert_eq!(
+            super::task_delivery_terminal_status(true, false, partial),
+            Some(crate::core_protocol::TASK_TERMINAL_PARTIAL)
+        );
+        assert_eq!(
+            super::task_delivery_terminal_status(false, false, complete),
+            None
+        );
+        // Keep real unmet delivery/budget failures distinct; this is not a
+        // general override of task completion policy.
+        assert_eq!(
+            super::task_delivery_terminal_status(true, true, partial),
+            Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
+        );
     }
 
     #[test]

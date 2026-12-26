@@ -26,7 +26,7 @@ pub const MAX_SCHEMA_STRING_CHARS: usize = 128;
 pub const MAX_OBJECTIVE_CHARS: usize = 1024;
 
 /// Required structural output for a Survey architect, not an ordinary architect.
-pub const SURVEY_BLUEPRINT_REQUIREMENTS: &str = "Верни ровно один блок <hive_city_blueprint>...</hive_city_blueprint> с полным JSON schema_version: 2, без Markdown и пояснений вне блока. JSON поля: modules: [{path,name,kind,sector_id,language}], sectors: [{id,label,accent_hue}], worker_groups: [{role_id,label,objective,module_paths,capacity}], edges: [{from,to,kind}]. Необходимы 1–128 модулей, 1–64 использованных секторов и 1–64 предложенных рабочих групп (это специализации, не утверждение о числе существующих сотрудников). Каждый сектор имеет уникальный slug 1–48 символов (латиница в нижнем регистре, цифры, _ и -), accent_hue 0–359, все секторы используются. Каждая группа имеет уникальный role_id 2–48 символов по тем же правилам, уникальную подпись, непустой список существующих путей modules, objective 1–1024 символов без управляющих символов и capacity 1–256. Остальные подписи и типы 1–128 символов без управляющих символов. Пути модулей уникальные существующие каталоги проекта, POSIX /, корень '.', без абсолютных путей или '..'. edges до 256, допустим пустой список при отсутствии подтверждённых связей; не выдумывай связи. Используй уже проверенные отчёты и только уточняй недостающие данные. Если достоверная карта невозможна, честно сообщи причину. Не повторяй исследование ради исправления формы.";
+pub const SURVEY_BLUEPRINT_REQUIREMENTS: &str = "Верни ровно один блок <hive_city_blueprint>...</hive_city_blueprint> с полным JSON schema_version: 2, без Markdown внутри блока. Краткое пояснение вне блока допустимо, но не повторяй и не описывай сами теги. JSON поля: modules: [{path,name,kind,sector_id,language}], sectors: [{id,label,accent_hue}], worker_groups: [{role_id,label,objective,module_paths,capacity}], edges: [{from,to,kind}]. Необходимы 1–128 модулей, 1–64 использованных секторов и 1–64 предложенных рабочих групп (это специализации, не утверждение о числе существующих сотрудников). Каждый сектор имеет уникальный slug 1–48 символов (латиница в нижнем регистре, цифры, _ и -), accent_hue 0–359, все секторы используются. Каждая группа имеет уникальный role_id 2–48 символов по тем же правилам, уникальную подпись, непустой список существующих путей modules, objective 1–1024 символов без управляющих символов и capacity 1–256. Остальные подписи и типы 1–128 символов без управляющих символов. Пути модулей уникальные существующие каталоги проекта, POSIX /, корень '.', без абсолютных путей или '..'. edges до 256, допустим пустой список при отсутствии подтверждённых связей; не выдумывай связи. Используй уже проверенные отчёты и только уточняй недостающие данные. Если достоверная карта невозможна, честно сообщи причину. Не повторяй исследование ради исправления формы.";
 
 /// Architect-authored proposed plan for one project's city and workers.
 /// Approval and checkout provenance are established separately by the Hive.
@@ -306,20 +306,27 @@ pub fn normalized_blueprint_paths(blueprint: &HiveCityBlueprint) -> Option<HiveC
     Some(blueprint)
 }
 
-/// Checks a Queen summary for exactly one complete blueprint block. Unlike the
-/// architect-only artifact, a final Queen report may include other prose.
-pub fn checked_unique_city_blueprint(summary: &str) -> Result<HiveCityBlueprint, String> {
-    let opening_count = summary.matches("<hive_city_blueprint>").count();
-    let closing_count = summary.matches("</hive_city_blueprint>").count();
-    if opening_count == 0 {
-        return Err("missing blueprint opening tag".to_owned());
-    }
-    if closing_count == 0 {
-        return Err("missing blueprint closing tag".to_owned());
-    }
-    if opening_count != 1 || closing_count != 1 {
+fn unique_blueprint_json(summary: &str) -> Result<&str, String> {
+    const OPEN: &str = "<hive_city_blueprint>";
+    const CLOSE: &str = "</hive_city_blueprint>";
+    let start = summary.find(OPEN).ok_or("missing blueprint opening tag")? + OPEN.len();
+    let end = summary[start..]
+        .find(CLOSE)
+        .ok_or("missing blueprint closing tag")?
+        + start;
+    // Reject malformed additional map markers as well as duplicate exact blocks.
+    if summary.matches("<hive_city_blueprint").count() != 1
+        || summary.matches("</hive_city_blueprint").count() != 1
+    {
         return Err("multiple or ambiguous blueprint tags".to_owned());
     }
+    Ok(&summary[start..end])
+}
+
+/// Checks a Queen summary for exactly one complete blueprint block, with
+/// optional prose outside it. Existing stored summaries may use fenced JSON.
+pub fn checked_unique_city_blueprint(summary: &str) -> Result<HiveCityBlueprint, String> {
+    unique_blueprint_json(summary)?;
     checked_city_blueprint(summary)
 }
 
@@ -329,25 +336,22 @@ pub fn checked_survey_architect_artifact(
     summary: &str,
     max_bytes: usize,
 ) -> Result<HiveCityBlueprint, String> {
-    const OPEN: &str = "<hive_city_blueprint>";
-    const CLOSE: &str = "</hive_city_blueprint>";
-    let summary = summary.trim();
     if summary.len() > max_bytes {
         return Err("blueprint exceeds the bounded child report; shorten labels or report only verified modules".to_owned());
     }
-    if !summary.starts_with(OPEN) || !summary.ends_with(CLOSE) {
-        // Raw JSON can explain why a repair is required, but never passes the tagged contract.
-        if let Ok(blueprint) = serde_json::from_str::<HiveCityBlueprint>(summary) {
-            if let Err(reason) = validate_hive_city_blueprint_shape(&blueprint) {
-                return Err(format!("missing blueprint tags; {reason}"));
+    let encoded = match unique_blueprint_json(summary) {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            // Raw JSON can explain why a repair is required, but never passes
+            // the tagged contract. Surrounding prose is not part of the map.
+            if let Ok(blueprint) = serde_json::from_str::<HiveCityBlueprint>(summary.trim()) {
+                if let Err(reason) = validate_hive_city_blueprint_shape(&blueprint) {
+                    return Err(format!("{error}; {reason}"));
+                }
             }
+            return Err(error);
         }
-        return Err("return only one complete tagged hive_city_blueprint JSON block".to_owned());
-    }
-    if summary.matches(OPEN).count() != 1 || summary.matches(CLOSE).count() != 1 {
-        return Err("multiple or ambiguous blueprint tags".to_owned());
-    }
-    let encoded = &summary[OPEN.len()..summary.len() - CLOSE.len()];
+    };
     let blueprint = serde_json::from_str::<HiveCityBlueprint>(encoded).map_err(|error| {
         format!(
             "invalid blueprint JSON or schema at line {}, column {}",
@@ -378,6 +382,40 @@ mod tests {
     }
 
     #[test]
+    fn live_style_partial_architect_map_accepts_one_tagged_block_and_suffix() {
+        let mut blueprint = valid();
+        blueprint["modules"] = serde_json::Value::Array((0..9).map(|index| serde_json::json!({
+            "path": format!("component-{index}"), "name": format!("Component {index}"),
+            "kind": "code", "sector_id": format!("sector-{}", index % 5), "language": "Rust"
+        })).collect());
+        blueprint["sectors"] = serde_json::Value::Array((0..5).map(|index| serde_json::json!({
+            "id": format!("sector-{index}"), "label": format!("Sector {index}"), "accent_hue": index * 36
+        })).collect());
+        blueprint["worker_groups"][0]["module_paths"] = serde_json::Value::Array(
+            (0..9)
+                .map(|index| serde_json::json!(format!("component-{index}")))
+                .collect(),
+        );
+        let block = tagged(&blueprint);
+        let suffix = "x".repeat(174);
+        let raw = format!("{block}{suffix}");
+        let map = checked_survey_architect_artifact(&raw, 24 * 1024).unwrap();
+        assert_eq!(
+            (
+                map.modules.len(),
+                map.sectors.len(),
+                map.worker_groups.len(),
+                map.edges.len()
+            ),
+            (9, 5, 1, 0)
+        );
+        assert_eq!(
+            map,
+            checked_survey_architect_artifact(&block, 24 * 1024).unwrap()
+        );
+    }
+
+    #[test]
     fn survey_architect_requires_group_and_exact_tags_without_inventing_edges() {
         let valid = valid();
         let good = tagged(&valid);
@@ -386,14 +424,30 @@ mod tests {
         assert!(checked_survey_architect_artifact(&format!("{good}{good}"), 24 * 1024).is_err());
         assert!(checked_unique_city_blueprint(&format!("report\n{good}\nmetrics")).is_ok());
         assert!(checked_unique_city_blueprint(&format!("{good}{good}")).is_err());
-        assert!(checked_survey_architect_artifact(&format!("report {good}"), 24 * 1024).is_err());
+        let with_prose = format!("report\n{good}\nLimited coverage; further work needed.");
+        assert_eq!(
+            checked_survey_architect_artifact(&with_prose, 24 * 1024).unwrap(),
+            checked_survey_architect_artifact(&good, 24 * 1024).unwrap()
+        );
+        assert!(checked_survey_architect_artifact(&with_prose, with_prose.len() - 1).is_err());
+        assert!(checked_survey_architect_artifact(
+            &format!("{good}<hive_city_blueprint incomplete>"),
+            24 * 1024
+        )
+        .is_err());
+        assert!(checked_survey_architect_artifact(
+            &good.replace("</hive_city_blueprint>", ""),
+            24 * 1024
+        )
+        .is_err());
         assert!(checked_survey_architect_artifact(&valid.to_string(), 24 * 1024).is_err());
         let mut missing = valid.clone();
         missing["worker_groups"] = serde_json::json!([]);
         let raw_error =
             checked_survey_architect_artifact(&missing.to_string(), 24 * 1024).unwrap_err();
         assert!(
-            raw_error.contains("missing blueprint tags") && raw_error.contains("worker_groups")
+            raw_error.contains("missing blueprint opening tag")
+                && raw_error.contains("worker_groups")
         );
         assert!(
             checked_survey_architect_artifact(&tagged(&missing), 24 * 1024)

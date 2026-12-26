@@ -2,6 +2,46 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-autonomy-survey-2301-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000965",
+      "model": null,
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 375.72,
+        "toolCalls": 47,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Core 965/Hive 181, 22:55–23:01 UTC+02. 8 назначений, пик 2: 6 исследователей приняты, два архитектора revise_plan. 14 подтверждений Codex turn (не обычные API-запросы), 47 инструментальных операций, токены неизвестны. Первый архитектор вернул один размеченный JSON схемы 2 (9 модулей, 5 секторов, 1 рабочая группа, 0 связей), 174 символа после закрывающего тега, фактический статус partial; второй и финал карты не содержали. Нет новой долговечной записи Survey. Пользователь остановил Улей. Core 966/Hive 182 — статический кандидат, не подтверждённый живой повтор.",
+        "en": "Core 965/Hive 181, 22:55–23:01 UTC+02. 8 assignments, peak 2: six accepted researchers and two architects revise_plan. 14 acknowledged Codex turns (not regular API requests), 47 tool operations, token usage unknown. First architect returned one tagged schema-2 JSON map (9 modules, 5 sectors, 1 worker group, 0 edges), 174 characters after the closing tag, actual partial status; second and final lacked a map. No new durable Survey row. User stopped Hive. Core 966/Hive 182 is a static candidate, not a verified live replay."
+      }
+    },
+    {
+      "id": "windows-updater-178-179-normal-2254-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.0179",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Штатный живой переход установленного updater 178→179, 25/25 компонентов подтверждены с учётом отдельного runtime marker, retry_count=0, свежий health=true от 22:54:44 UTC+02. Это не прямой переход старого updater 177→179, который всё ещё требует отдельной проверки.",
+        "en": "Normal live upgrade from installed updater 178→179 verified, 25/25 components including the separate runtime marker, retry_count=0, fresh health=true from 22:54:44 UTC+02. Not a direct legacy 177→179 transition, which still needs a separate live verification."
+      }
+    },
+    {
       "id": "windows-hive-autonomy-survey-retry-stopped-2213-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",
@@ -3410,8 +3450,8 @@
         "en": "Updater: incompatible legacy verification in 177→178 transition"
       },
       "note": {
-        "ru": "При повторном запросе обновления старые версии остались установлены; видимый статус завис в applying. Исходник updater 177 запускает обычный --check внутри старой транзакции; updater 178 отклоняет обычную проверку при активном владельце и возвращает 75. Старый скрипт при ненулевом коде откатывает замену. Это воспроизводимая несовместимость контрактов исходников, а не наблюдавшийся код завершения данного запуска. Требуется отдельное подтверждение уже заменённого и проверенного пакета без изменения состояния; живой повтор и результат восстановления пока неизвестны.",
-        "en": "After repeated update requests, old versions remained installed and the displayed status stalled at applying. Updater 177 source invokes plain --check inside the old transaction; updater 178 denies a normal check while an owner is active and returns 75. The old script rolls back on nonzero exit. This is a deterministic source-contract incompatibility, not an observed exit code in this live run. An already-swapped verified package needs a separate acknowledgement without state mutation; live replay and recovery outcome are unknown."
+        "ru": "При повторном запросе обновления старые версии остались установлены; видимый статус завис в applying. Исходник updater 177 запускает обычный --check внутри старой транзакции; updater 178 отклоняет обычную проверку при активном владельце и возвращает 75. Старый скрипт при ненулевом коде откатывает замену. Это воспроизводимая несовместимость контрактов исходников, а не наблюдавшийся код завершения данного запуска. Требуется отдельное подтверждение уже заменённого и проверенного пакета без изменения состояния; прямой живой повтор этого старого сценария пока неизвестен. Восстановление штатным установщиком 84 ранее подтверждено. Штатный переход уже установленного 178→179 подтверждён в 22:54: 25/25 компонентов, retry_count=0, health=true от 22:54:44. Это не прямой переход 177→179, поэтому историческая несовместимость остается открытой для отдельного живого теста.",
+        "en": "After repeated update requests, old versions remained installed and the displayed status stalled at applying. Updater 177 source invokes plain --check inside the old transaction; updater 178 denies a normal check while an owner is active and returns 75. The old script rolls back on nonzero exit. This is a deterministic source-contract incompatibility, not an observed exit code in this live run. An already-swapped verified package needs a separate acknowledgement without state mutation; direct live replay of the legacy scenario is still unknown. Recovery using official installer 84 was previously verified. Normal upgrade from installed 178→179 verified at 22:54: 25/25 components, retry_count=0, health=true from 22:54:44. This is not a direct 177→179 transition, so the historical compatibility issue remains open pending a separate live test."
       },
       "source": "docs/audit-hive-desktop-session-2026-12-26.md",
       "history": [
@@ -3430,8 +3470,8 @@
         "en": "Hive: incomplete Survey and repeated research after base change"
       },
       "note": {
-        "ru": "Core 963/Hive 177: реальная автономная задача дошла до модели и шести делегирований, но завершилась partial. Разбираемый blueprint не сохранён; следующий цикл начался до остановки пользователем. Анализ checkout 0edd5425: preflight fast-forward может сменить dispatch fingerprint и снять cooldown. Нужны привязка к фактически исследованной базе, проверка карты и ограниченное точечное обновление. Исправление и живой повтор не подтверждены. Живой повтор Core 964/Hive 179: подтверждены приватная Git-база, scope и отсутствие немедленного повторения (71,980 с cooldown на той же базе). Но итог partial не содержит blueprint, ранее принятый архитектор вернул JSON без обязательных рабочих групп. Отклонение карты корректно; необходимо исправить контракт выдачи результата и подтвердить долговечное сохранение/повторное использование. Второй цикл остановлен пользователем.",
-        "en": "Core 963/Hive 177: a live autonomous task reached model execution and six delegations but ended partial. Parseable blueprint was not persisted; the next cycle began before the user stopped autonomy. Source review at checkout 0edd5425: preflight fast-forward can change the dispatch fingerprint and reset cooldown. Bind to the actual surveyed base, validate the map and bound targeted refreshes. Fix and live replay not established. Core 964/Hive 179 live replay verified private Git basis, scope and no immediate repetition (71.980 s cooldown on the same basis). However terminal partial lacks a blueprint and the previously accepted architect returned JSON without required worker groups. Map rejection is correct; fix result contract and verify durable persistence/reuse. The user stopped the retry."
+        "ru": "Core 963/Hive 177: реальная автономная задача дошла до модели и шести делегирований, но завершилась partial. Разбираемый blueprint не сохранён; следующий цикл начался до остановки пользователем. Анализ checkout 0edd5425: preflight fast-forward может сменить dispatch fingerprint и снять cooldown. Нужны привязка к фактически исследованной базе, проверка карты и ограниченное точечное обновление. Исправление и живой повтор не подтверждены. Живой повтор Core 964/Hive 179: подтверждены приватная Git-база, scope и отсутствие немедленного повторения (71,980 с cooldown на той же базе). Но итог partial не содержит blueprint, ранее принятый архитектор вернул JSON без обязательных рабочих групп. Отклонение карты корректно; необходимо исправить контракт выдачи результата и подтвердить долговечное сохранение/повторное использование. Второй цикл остановлен пользователем. Повтор Core 965/Hive 181 в 22:55–23:01: 8 дочерних назначений, пик 2; 6 принятых исследователей, оба архитектора revise_plan. Первый вернул уникальную структурную карту 9/5/1/0 с пояснением после закрывающего тега (174 символа) и явным partial, второй и финал карты не содержали. Кандидат Core 966/Hive 182 раздельно проверяет пригодный артефакт и терминальный статус, допускает точный частичный блок без повторной разведки; независимая проверка Git-базы остается. CI и живой повтор ожидаются.",
+        "en": "Core 963/Hive 177: a live autonomous task reached model execution and six delegations but ended partial. Parseable blueprint was not persisted; the next cycle began before the user stopped autonomy. Source review at checkout 0edd5425: preflight fast-forward can change the dispatch fingerprint and reset cooldown. Bind to the actual surveyed base, validate the map and bound targeted refreshes. Fix and live replay not established. Core 964/Hive 179 live replay verified private Git basis, scope and no immediate repetition (71.980 s cooldown on the same basis). However terminal partial lacks a blueprint and the previously accepted architect returned JSON without required worker groups. Map rejection is correct; fix result contract and verify durable persistence/reuse. The user stopped the retry. Core 965/Hive 181 replay at 22:55–23:01: 8 children, peak 2; six accepted researchers, both architects revise_plan. First returned a unique structural map 9/5/1/0 with 174 characters after the closing tag and explicit partial status; second and final lacked a map. Core 966/Hive 182 candidate separates artifact usability from terminal status and allows an exact partial block without repeated research; independent Git-basis verification remains. CI and live replay pending."
       },
       "source": "docs/audit-hive-desktop-session-2026-12-26.md",
       "history": [
