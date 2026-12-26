@@ -337,36 +337,58 @@ impl EventJournal {
             .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
             .await?;
         let mut settings = settings.clone();
-        let current =
-            if let Some((_, snapshot, revision)) = stored {
-                let authoritative = crate::hive_settings::HiveSettings::from_json(&snapshot)
-                    .map_err(|error| error.to_string())?;
-                if authoritative.paused_project_ids.iter().any(|id| {
-                    settings.project_by_id(id).is_none() && !removed_project_ids.contains(id)
-                }) {
-                    return Err(
-                        "settings snapshot would discard a paused project; reload settings first"
+        let current = if let Some((_, snapshot, revision)) = stored {
+            let authoritative = crate::hive_settings::HiveSettings::from_json(&snapshot)
+                .map_err(|error| error.to_string())?;
+            if authoritative
+                .paused_project_ids
+                .iter()
+                .any(|id| settings.project_by_id(id).is_none() && !removed_project_ids.contains(id))
+            {
+                return Err(
+                    "settings snapshot would discard a paused project; reload settings first"
+                        .to_owned(),
+                );
+            }
+            settings.preserve_project_pauses_from(&authoritative);
+            // Project parallel overrides are owned by the explicit setter.
+            // Old/full snapshots cannot erase an override, change its value,
+            // or recreate the configured project under a guessed identity.
+            if authoritative.projects().iter().any(|project| {
+                project.max_parallel_subagents.is_some()
+                    && settings.project_by_id(&project.project_id).is_none()
+                    && !removed_project_ids.contains(&project.project_id)
+            }) {
+                return Err(
+                        "settings snapshot would discard a project parallel override; reload settings first"
                             .to_owned(),
                     );
-                }
-                settings.preserve_project_pauses_from(&authoritative);
-                // Backend не меняется старым полным snapshot или обычным
-                // изменением API-профиля. Для Codex нужен отдельный Core setter,
-                // который появится после прохождения runtime/security gate.
-                settings.hive_execution_backend = authoritative.hive_execution_backend;
-                settings.hive_codex_model = authoritative.hive_codex_model;
-                settings.hive_codex_reasoning_effort = authoritative.hive_codex_reasoning_effort;
-                // Only explicit autonomy commands may change the live control
-                // pair. An old full snapshot must not resume or cancel a drain.
-                settings.proactive_evolution_enabled = authoritative.proactive_evolution_enabled;
-                settings.autonomous_admission_paused = authoritative.autonomous_admission_paused;
+            }
+            for project in &mut settings.projects {
+                project.max_parallel_subagents = authoritative
+                    .project_by_id(&project.project_id)
+                    .and_then(|current| current.max_parallel_subagents);
+            }
+            // Backend не меняется старым полным snapshot или обычным
+            // изменением API-профиля. Для Codex нужен отдельный Core setter,
+            // который появится после прохождения runtime/security gate.
+            settings.hive_execution_backend = authoritative.hive_execution_backend;
+            settings.hive_codex_model = authoritative.hive_codex_model;
+            settings.hive_codex_reasoning_effort = authoritative.hive_codex_reasoning_effort;
+            // Only explicit autonomy commands may change the live control
+            // pair. An old full snapshot must not resume or cancel a drain.
+            settings.proactive_evolution_enabled = authoritative.proactive_evolution_enabled;
+            settings.autonomous_admission_paused = authoritative.autonomous_admission_paused;
 
-                revision
-            } else {
-                settings.paused_project_ids.clear();
-                settings.autonomous_admission_paused = false;
-                0
-            };
+            revision
+        } else {
+            settings.paused_project_ids.clear();
+            for project in &mut settings.projects {
+                project.max_parallel_subagents = None;
+            }
+            settings.autonomous_admission_paused = false;
+            0
+        };
         self.save_hive_settings_at_revision(&settings, current)
             .await
     }
@@ -460,6 +482,29 @@ impl EventJournal {
             .map_err(|error| error.to_string())?;
         settings
             .set_project_paused(project_id, paused)
+            .map_err(|error| error.to_string())?;
+        self.save_hive_settings_at_revision(&settings, revision)
+            .await
+    }
+
+    /// Persist only the existing project's parallel override at its observed settings revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unknown-project, validation, revision-conflict, or storage error.
+    pub async fn set_hive_project_max_parallel_subagents(
+        &self,
+        project_id: &str,
+        value: Option<u32>,
+    ) -> Result<u64, String> {
+        let (_, snapshot, revision) = self
+            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
+            .await?
+            .ok_or_else(|| "Hive settings are not initialized".to_owned())?;
+        let mut settings = crate::hive_settings::HiveSettings::from_json(&snapshot)
+            .map_err(|error| error.to_string())?;
+        settings
+            .set_project_max_parallel_subagents(project_id, value)
             .map_err(|error| error.to_string())?;
         self.save_hive_settings_at_revision(&settings, revision)
             .await

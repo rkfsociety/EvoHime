@@ -211,6 +211,19 @@ pub(crate) struct ThreadSubscription {
     client: AppServerClient,
 }
 
+fn tool_reply_result(success: bool, content: &str) -> Value {
+    json!({"success": success, "contentItems": [{"type": "inputText", "text": content}]})
+}
+
+/// Test the exact second-level JSON envelope before removing a pending RPC
+/// owner or handing it to the shared transport actor.
+pub(crate) fn tool_reply_fits(id: &Value, success: bool, content: &str) -> bool {
+    valid_request_id(id)
+        && content.len() <= MAX_FRAME / 2
+        && serde_json::to_vec(&json!({"id": id, "result": tool_reply_result(success, content)}))
+            .is_ok_and(|bytes| bytes.len() < MAX_FRAME)
+}
+
 impl ThreadSubscription {
     /// Возвращаем ответ только на запрос, принадлежащий этой подписке.
     pub(crate) async fn reply_tool(
@@ -219,15 +232,18 @@ impl ThreadSubscription {
         success: bool,
         content: &str,
     ) -> Result<(), ProtocolError> {
-        if !valid_request_id(&id) || content.len() > MAX_FRAME / 2 {
+        if !tool_reply_fits(&id, success, content) {
             return Err(ProtocolError::Malformed);
         }
         let (ack, result) = oneshot::channel();
-        self.client.send(Command::Reply {
-            thread: self.thread.clone(), id,
-            result: json!({"success": success, "contentItems": [{"type": "inputText", "text": content}]}),
-            ack,
-        }).await?;
+        self.client
+            .send(Command::Reply {
+                thread: self.thread.clone(),
+                id,
+                result: tool_reply_result(success, content),
+                ack,
+            })
+            .await?;
         match tokio::time::timeout(RPC_TIMEOUT, result).await {
             Ok(Ok(value)) => value,
             Ok(Err(_)) => Err(ProtocolError::Closed),
@@ -445,6 +461,16 @@ async fn actor<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_serialized_reply_bound_includes_json_escaping() {
+        let id = json!(1);
+        assert!(tool_reply_fits(&id, true, &"a".repeat(256 * 1024)));
+        // Raw string fits the old 256 KiB content cap but its JSON envelope
+        // does not fit the shared 512 KiB transport.
+        assert!(!tool_reply_fits(&id, true, &"\0".repeat(100 * 1024)));
+        assert!(tool_reply_fits(&id, false, "Report unavailable."));
+    }
 
     #[tokio::test]
     async fn concurrent_responses_and_notifications_remain_thread_scoped() {

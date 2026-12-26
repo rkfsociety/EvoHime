@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "hive-project-parallel-overrides-2026-12-26",
+      "kind": "decision",
+      "status": "progress",
+      "title": {
+        "ru": "Улей: индивидуальная параллельность проекта",
+        "en": "Hive: per-project concurrency"
+      },
+      "summary": {
+        "ru": "Кандидат сохраняет индивидуальный максимум каждого проекта, наследование и Auto; отдельно показывает статический предел одного пакета Codex CLI. Прямой путь Королевы получает атомарное резервирование слотов проекта и отдельный защитный потолок процесса. Подтверждённые bounded-отчёты доступны порциями с проверкой размера ответа. Транспорт пока ограничен восемью назначениями, общий учёт всех путей и максимальный живой тест ожидаются.",
+        "en": "Candidate persists each project's individual maximum, inheritance and Auto; separately displays the static ceiling of one Codex CLI batch. The direct Queen route gains atomic per-project slot reservation and a separate process safety ceiling. Confirmed bounded reports can be retrieved in pages with serialized reply size checked. Transport remains limited to eight assignments; unified accounting across all routes and maximum live replay are pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "hive-autonomy-admission-drain-2026-12-26",
       "kind": "decision",
       "status": "progress",

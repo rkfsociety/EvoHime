@@ -203,8 +203,22 @@ pub struct HiveTaskFlow {
 pub struct HiveLimits {
     /// Per-worker sub-agent ceiling.
     pub max_subagents_per_worker: u16,
-    /// User-selected maximum sub-agents kept in flight. Zero means queen-managed.
+    /// Default maximum direct sub-agents for a project without an override. Zero means automatic.
     pub max_parallel_subagents: u32,
+    /// Maximum assignments per native Codex batch enforced by the Core adapter, if confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_cli_batch_limit: Option<u16>,
+    /// Source of the reported Codex batch ceiling (not a provider quota).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_cli_batch_limit_reason: Option<HiveCodexBatchLimitReason>,
+}
+
+/// Origin of the native Codex batch ceiling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HiveCodexBatchLimitReason {
+    /// Limit imposed by the bounded Core adapter transport.
+    Adapter,
 }
 
 /// Request budget actually enforced for the active model.
@@ -420,6 +434,12 @@ pub struct HiveProjectSummary {
     pub name: String,
     /// Effective permissions, Self-Tools access, and Pulse opt-in for this project.
     pub permissions: HiveProjectPermissions,
+    /// Explicit project parallel override; null inherits the saved default, zero is automatic.
+    #[serde(default)]
+    pub max_parallel_subagents: Option<u32>,
+    /// Static upper bound of a direct batch, only when confirmed by Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_batch_ceiling: Option<u16>,
     /// User paused new assignments; active agents may finish safely.
     #[serde(default)]
     pub paused: bool,
@@ -595,6 +615,7 @@ impl Default for HiveStateSnapshot {
                 max_subagents_per_worker: settings.effective_worker_ceiling().min(u16::MAX as u32)
                     as u16,
                 max_parallel_subagents: settings.max_parallel_subagents,
+                ..Default::default()
             },
             budget: HiveBudget::default(),
             daily_budget_usd: settings.daily_budget_usd,

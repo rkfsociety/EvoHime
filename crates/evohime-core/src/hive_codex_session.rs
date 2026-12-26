@@ -19,12 +19,16 @@ use super::{
 };
 use crate::EventJournal;
 
+#[path = "hive_codex_batch_reports.rs"]
+mod batch_reports;
+use batch_reports::{ReportReceipt, MAX_REPORT_RECEIPTS, RESULT_ALIAS};
+
 const MAX_INPUT_BYTES: usize = 256 * 1024;
 const MAX_TOOL_BYTES: usize = 64 * 1024;
 const MAX_TOOL_SPECS: usize = 128;
 const MAX_ANSWER_BYTES: usize = 128 * 1024;
 const BATCH_ALIAS: &str = "eva_delegate_batch";
-const MAX_BATCH_ASSIGNMENTS: usize = 8;
+pub(crate) const MAX_BATCH_ASSIGNMENTS: usize = 8;
 const MAX_BATCH_CHILD_STEPS: u64 = 8;
 // Eight worst-case JSON-escaped 4 KiB child results fit the existing 256 KiB reply limit.
 const MAX_BATCH_CHILD_OUTPUT_BYTES: usize = 4 * 1024;
@@ -108,7 +112,7 @@ impl Catalog {
         // Each expanded assignment still requires the canonical delegate
         // capability in the active Core catalog.
         let batch_capacity = if batch_limit >= 2
-            && specs.len() < MAX_TOOL_SPECS
+            && specs.len().saturating_add(2) <= MAX_TOOL_SPECS
             && canonical
                 .values()
                 .any(|name| name == evohime_tool_runtime::agent::HIVE_DELEGATE_NAME)
@@ -135,6 +139,7 @@ impl Catalog {
                 }
             }
             specs.push(batch_spec(batch_capacity));
+            specs.push(batch_reports::result_spec());
         }
         if serde_json::to_vec(&specs)
             .map_err(|_| HiveCodexError::Catalog)?
@@ -152,7 +157,7 @@ impl Catalog {
 
     fn developer_instructions(&self) -> String {
         if self.batch_capacity > 0 {
-            format!("{SAFE_DEVELOPER}{BATCH_PLANNING_GUIDANCE}")
+            format!("{SAFE_DEVELOPER}{BATCH_PLANNING_GUIDANCE} A child report may be larger than its inline preview. Use eva_delegate_result with its exact tool_call_id and next_offset to read the remaining stored report before drawing conclusions. If report retrieval is unavailable, state that limitation.")
         } else {
             SAFE_DEVELOPER.to_owned()
         }
@@ -367,6 +372,8 @@ struct PendingTool {
     request_id: Value,
     call_ids: Vec<String>,
     results: BTreeMap<String, (bool, String)>,
+    receipts: BTreeMap<String, ReportReceipt>,
+    statuses: BTreeMap<String, &'static str>,
     batch: bool,
 }
 
@@ -376,6 +383,8 @@ impl PendingTool {
             request_id,
             call_ids: calls.iter().map(|call| call.id.clone()).collect(),
             results: BTreeMap::new(),
+            receipts: BTreeMap::new(),
+            statuses: BTreeMap::new(),
             batch,
         }
     }
@@ -389,19 +398,17 @@ impl PendingTool {
             return false;
         }
         let output = if self.batch && output.len() > MAX_BATCH_CHILD_OUTPUT_BYTES {
-            let mut end = MAX_BATCH_CHILD_OUTPUT_BYTES * 3 / 4;
+            const MARKER: &str = "\n[Core truncated this child response]\n";
+            let available = MAX_BATCH_CHILD_OUTPUT_BYTES - MARKER.len();
+            let mut end = available * 3 / 4;
             while !output.is_char_boundary(end) {
                 end -= 1;
             }
-            let mut tail = output.len() - MAX_BATCH_CHILD_OUTPUT_BYTES / 4;
+            let mut tail = output.len() - available / 4;
             while !output.is_char_boundary(tail) {
                 tail += 1;
             }
-            format!(
-                "{}\n[Core truncated this child response]\n{}",
-                &output[..end],
-                &output[tail..]
-            )
+            format!("{}{}{}", &output[..end], MARKER, &output[tail..])
         } else {
             output.to_owned()
         };
@@ -439,19 +446,46 @@ impl PendingTool {
                 .and_then(|id| self.results.get(id))
                 .cloned();
         }
-        let mut all_ok = true;
-        let mut outcomes = Vec::with_capacity(self.call_ids.len());
-        for (index, id) in self.call_ids.iter().enumerate() {
-            let (ok, output) = self.results.get(id)?;
-            all_ok &= *ok;
-            outcomes.push(
-                json!({"assignment_index":index, "tool_call_id":id, "ok":ok, "output":output}),
-            );
+        let mut limit = MAX_BATCH_CHILD_OUTPUT_BYTES;
+        loop {
+            let mut all_ok = true;
+            let mut outcomes = Vec::with_capacity(self.call_ids.len());
+            for (index, id) in self.call_ids.iter().enumerate() {
+                let (ok, output) = self.results.get(id)?;
+                all_ok &= *ok;
+                let adaptively_truncated = output.len() > limit;
+                let preview = if !adaptively_truncated {
+                    output.clone()
+                } else {
+                    let mut end = limit;
+                    while !output.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    evohime_context_budget::scratchpad::wrap_external_output(&output[..end]).0
+                };
+                outcomes.push(json!({
+                    "assignment_index": index,
+                    "tool_call_id": id,
+                    "ok": ok,
+                    "status": self.statuses.get(id).copied().unwrap_or("unavailable"),
+                    "output": preview,
+                    "output_truncated": adaptively_truncated ||
+                        output.contains("[Core truncated this child response]"),
+                    "report": self.receipts.get(id).map(ReportReceipt::descriptor),
+                }));
+            }
+            let response = json!({
+                "assignments":outcomes,
+                "note":"ok is the Core tool outcome, not proof the child completed its task. Read report pages using their exact tool_call_id. Null report means retrieval unavailable; never invent evidence."
+            }).to_string();
+            if super::hive_codex_protocol::tool_reply_fits(&self.request_id, all_ok, &response) {
+                return Some((all_ok, response));
+            }
+            if limit == 0 {
+                return None;
+            }
+            limit /= 2;
         }
-        Some((all_ok, json!({
-            "assignments":outcomes,
-            "note":"ok is the Core tool outcome, not proof the child completed its task; inspect each child's terminal status and evidence."
-        }).to_string()))
     }
 }
 
@@ -477,6 +511,7 @@ pub(crate) struct HiveCodexSession {
     subscription: ThreadSubscription,
     catalog: Catalog,
     pending: Option<PendingTool>,
+    report_receipts: BTreeMap<String, ReportReceipt>,
     seen_calls: BTreeSet<String>,
     refusals: RefusalBudget,
     last_answer: String,
@@ -545,6 +580,7 @@ impl HiveCodexSession {
             subscription,
             catalog,
             pending: None,
+            report_receipts: BTreeMap::new(),
             seen_calls: BTreeSet::new(),
             refusals: RefusalBudget::default(),
             last_answer: String::new(),
@@ -684,10 +720,30 @@ impl HiveCodexSession {
         call_id: &str,
         success: bool,
         output: &str,
+        report: Option<(&str, &str, &str)>,
+        child_status: Option<&str>,
     ) -> Result<(), HiveCodexError> {
         let pending = self.pending.as_mut().ok_or(HiveCodexError::Turn)?;
         if !pending.record(call_id, success, output) {
             return Err(HiveCodexError::Turn);
+        }
+        if pending.batch {
+            let status = match (success, child_status) {
+                (true, Some("accepted")) => "accepted",
+                (true, Some("revise_plan")) => "revise_plan",
+                (_, Some("failed")) | (false, _) => "failed",
+                _ => "unavailable",
+            };
+            pending.statuses.insert(call_id.to_owned(), status);
+            if success {
+                if let Some((evidence_ref, session_id, guarded_output)) = report {
+                    if let Some(receipt) =
+                        ReportReceipt::issued(evidence_ref, session_id, guarded_output)
+                    {
+                        pending.receipts.insert(call_id.to_owned(), receipt);
+                    }
+                }
+            }
         }
         self.reply_if_complete().await
     }
@@ -698,6 +754,7 @@ impl HiveCodexSession {
         }
         let pending = self.pending.take().ok_or(HiveCodexError::Turn)?;
         let (success, output) = pending.response().ok_or(HiveCodexError::Turn)?;
+        self.report_receipts.extend(pending.receipts);
         if !self
             .process
             .admission(&self.record.assignment.model)
@@ -835,6 +892,58 @@ impl HiveCodexSession {
             } else {
                 0
             };
+            if alias == Some(RESULT_ALIAS) {
+                // Receipt retrieval stays within the already allowed delegate
+                // capability and exact live Queen assignment. It cannot
+                // dispatch any tool, child or workspace operation.
+                let allowed = self.catalog.batch_capacity > 0
+                    && active_specs.iter().any(|spec| {
+                        spec.function.name == evohime_tool_runtime::agent::HIVE_DELEGATE_NAME
+                    })
+                    && event.params.get("namespace").is_none_or(Value::is_null);
+                let result = event
+                    .params
+                    .get("arguments")
+                    .filter(|_| allowed)
+                    .and_then(batch_reports::result_args);
+                let mut page = None;
+                if let Some((call_id, offset)) = result {
+                    if let Some(receipt) = self.report_receipts.get(call_id) {
+                        if let Ok(Some(entry)) = self
+                            .journal
+                            .get_scratchpad_entry(receipt.evidence_ref())
+                            .await
+                        {
+                            page = receipt.page(
+                                &self.record.assignment.assignment_id,
+                                call_id,
+                                &entry,
+                                offset,
+                            );
+                        }
+                    }
+                }
+                if let Some(page) =
+                    page.filter(|page| super::hive_codex_protocol::tool_reply_fits(&id, true, page))
+                {
+                    if !self
+                        .process
+                        .admission(&self.record.assignment.model)
+                        .await
+                        .available
+                    {
+                        self.recovery().await;
+                        return Err(HiveCodexError::Recovery);
+                    }
+                    self.subscription.reply_tool(id, true, &page).await?;
+                } else {
+                    self.refusals.record()?;
+                    self.subscription
+                        .reply_tool(id, false, "Core report unavailable for this issued call and offset. No new effect or evidence is confirmed.")
+                        .await?;
+                }
+                return Ok(None);
+            }
             if alias == Some(BATCH_ALIAS) {
                 let allowed = active_batch_capacity >= 2
                     && event.params.get("namespace").is_none_or(Value::is_null);
@@ -845,7 +954,14 @@ impl HiveCodexSession {
                     .filter(|value| {
                         serde_json::to_string(value).is_ok_and(|text| text.len() <= MAX_TOOL_BYTES)
                     })
-                    .and_then(|value| expand_batch(value, active_batch_capacity));
+                    .and_then(|value| expand_batch(value, active_batch_capacity))
+                    .filter(|calls| {
+                        self.report_receipts.len().saturating_add(calls.len())
+                            <= MAX_REPORT_RECEIPTS
+                            && calls
+                                .iter()
+                                .all(|call| !self.report_receipts.contains_key(&call.id))
+                    });
                 crate::write_model_trace(
                     "hive_codex.delegation.request",
                     json!({
@@ -1207,6 +1323,50 @@ mod tests {
             assert_eq!(child["ok"], json!(index == 0 || index == 4));
         }
         assert_eq!(outcomes[4]["output"], "last child");
+    }
+
+    #[test]
+    fn receipt_and_preview_fit_large_batch_without_changing_dispatch_limit() {
+        // Exercise response packing independently of the still-eight-worker
+        // admission cap. Every child keeps an opaque ID and scoped receipt.
+        let mut calls = Vec::new();
+        for index in 0..28 {
+            calls.push(NativeToolCall {
+                id: format!("call-{index}"),
+                name: evohime_tool_runtime::agent::HIVE_DELEGATE_NAME.into(),
+                arguments: "{}".into(),
+            });
+        }
+        let mut pending = PendingTool::new(json!(1), &calls, true);
+        let long = "\0".repeat(9000);
+        for call in &calls {
+            assert!(pending.record(&call.id, true, &long));
+            pending.statuses.insert(call.id.clone(), "accepted");
+            let receipt = ReportReceipt::issued(
+                &format!("parent/hive_delegate_agent/{}", call.id),
+                "session",
+                &long,
+            )
+            .expect("receipt");
+            pending.receipts.insert(call.id.clone(), receipt);
+        }
+        let (ok, output) = pending.response().expect("bounded response");
+        assert!(ok);
+        assert!(super::super::hive_codex_protocol::tool_reply_fits(
+            &json!(1),
+            ok,
+            &output
+        ));
+        let payload: Value = serde_json::from_str(&output).expect("JSON");
+        let all = payload["assignments"].as_array().expect("all children");
+        assert_eq!(all.len(), 28);
+        for (index, item) in all.iter().enumerate() {
+            assert_eq!(item["tool_call_id"], calls[index].id);
+            assert_eq!(item["status"], "accepted");
+            assert_eq!(item["report"]["report_bytes"], long.len());
+            assert_eq!(item["report"]["retrieval"], RESULT_ALIAS);
+            assert_eq!(item["output_truncated"], true);
+        }
     }
 
     #[test]

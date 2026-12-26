@@ -99,6 +99,9 @@ pub struct HiveProject {
     /// Per-project permissions, Self-Tools access, and autonomous Pulse opt-in.
     #[serde(default)]
     pub permissions: HiveProjectPermissions,
+    /// Optional project-specific parallel child ceiling; None inherits the saved default and Some(0) is automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_subagents: Option<u32>,
 }
 
 /// Maximum number of registered projects allowed in [`HiveSettings`].
@@ -1207,6 +1210,7 @@ impl HiveSettings {
                     "duplicate project_id: {trimmed_id}"
                 )));
             }
+            validate_project_parallel_override(project.max_parallel_subagents)?;
             validate_stored_project_path(&project.path)?;
             if self.projects[..idx]
                 .iter()
@@ -1375,6 +1379,7 @@ impl HiveSettings {
             path: canonical,
             name: resolved_name,
             permissions,
+            max_parallel_subagents: None,
         };
         self.projects.push(project);
         self.sync_legacy_fields_from_projects();
@@ -1423,6 +1428,34 @@ impl HiveSettings {
         }
         self.sync_legacy_fields_from_projects();
         Ok(&self.projects[target_idx])
+    }
+
+    /// Persist the exact registered project's override without altering its permissions or identity.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an unknown project or a value exceeding the hard ceiling.
+    pub fn set_project_max_parallel_subagents(
+        &mut self,
+        project_id: &str,
+        value: Option<u32>,
+    ) -> Result<(), HiveSettingsError> {
+        validate_project_parallel_override(value)?;
+        let project = self
+            .projects
+            .iter_mut()
+            .find(|project| project.project_id == project_id)
+            .ok_or_else(|| HiveSettingsError::InvalidProjectPath("unknown project_id".into()))?;
+        project.max_parallel_subagents = value;
+        Ok(())
+    }
+
+    /// The project override or the existing user-selected default.
+    pub fn project_parallel_ceiling(&self, project_id: Option<&str>) -> u32 {
+        project_id
+            .and_then(|id| self.project_by_id(id))
+            .and_then(|project| project.max_parallel_subagents)
+            .unwrap_or(self.max_parallel_subagents)
     }
 
     /// Removes a registered project world by `project_id`, returning it if found.
@@ -1504,6 +1537,7 @@ impl HiveSettings {
                 name: default_project_name(&target_path),
                 path: target_path,
                 permissions: perms,
+                max_parallel_subagents: None,
             });
         };
 
@@ -1550,6 +1584,7 @@ impl HiveSettings {
                 name: default_project_name(&path),
                 path,
                 permissions,
+                max_parallel_subagents: None,
             });
         }
     }
@@ -1580,12 +1615,19 @@ impl HiveSettings {
     /// This is a batch ceiling, not permission to spawn or an available quota.
     /// Codex CLI still passes its own provider admission and role/scope guards.
     pub fn effective_parallel_limit_for_backend(&self, backend: HiveExecutionBackend) -> u32 {
+        self.effective_project_parallel_limit_for_backend(backend, None)
+    }
+
+    /// Static batch ceiling for the selected registered project and pinned backend.
+    /// A positive override replaces only the saved default, never provider admission.
+    pub fn effective_project_parallel_limit_for_backend(
+        &self,
+        backend: HiveExecutionBackend,
+        project_id: Option<&str>,
+    ) -> u32 {
+        let configured = self.project_parallel_ceiling(project_id);
         if backend == HiveExecutionBackend::CodexCli {
-            return if self.max_parallel_subagents > 0 {
-                self.max_parallel_subagents
-            } else {
-                u32::MAX
-            };
+            return if configured > 0 { configured } else { u32::MAX };
         }
         let limits = self.active_provider_config(false).limits;
         let provider_budget = [
@@ -1599,8 +1641,8 @@ impl HiveSettings {
         .map(|(limit, window_minutes)| (limit / window_minutes).max(1))
         .min()
         .unwrap_or(u32::MAX);
-        if self.max_parallel_subagents > 0 {
-            self.max_parallel_subagents.min(provider_budget)
+        if configured > 0 {
+            configured.min(provider_budget)
         } else {
             provider_budget
         }
@@ -1770,7 +1812,7 @@ impl HiveSettings {
         serde_json::json!({
             "schema_version": HIVE_SETTINGS_SCHEMA_VERSION,
             "fields": [
-                {"name": "projects", "type": "list_of_registered_project_worlds", "default": []},
+                {"name": "projects", "type": "list_of_registered_project_worlds", "default": [], "max_parallel_subagents": {"optional": true, "null": "inherit_default", "zero": "automatic", "maximum": MAX_SUBAGENT_HARD_LIMIT}},
                 {"name": "paused_project_ids", "type": "set_of_registered_project_ids", "default": []},
                 {"name": "project_permissions", "type": "map_of_project_path_to_explicit_permissions", "default": {}},
                 {"name": "project_permissions.git_push_policy", "type": "enum", "values": ["manual", "after_each_commit", "after_goal_completion"], "default": "manual"},
@@ -1881,6 +1923,15 @@ pub fn paths_refer_to_same_repo(left: &str, right: &str) -> bool {
 
 // Persisted projects can become temporarily unavailable or move between launches.
 // Keep their identity and permissions until the user explicitly updates them.
+fn validate_project_parallel_override(value: Option<u32>) -> Result<(), HiveSettingsError> {
+    if value.is_some_and(|value| value > MAX_SUBAGENT_HARD_LIMIT) {
+        return Err(HiveSettingsError::InvalidProjectPath(format!(
+            "project maximum parallel agents must be 0..={MAX_SUBAGENT_HARD_LIMIT}"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_stored_project_path(path: &str) -> Result<(), HiveSettingsError> {
     let trimmed = path.trim();
     if trimmed.is_empty()
@@ -2762,6 +2813,81 @@ mod tests {
         assert_eq!(updated.project_id, id);
         assert!(paths_refer_to_same_repo(&updated.path, &path_b));
 
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn project_parallel_overrides_roundtrip_without_changing_default_or_provider_limit() {
+        let dir_a = temp_dir("parallel_a");
+        let dir_b = temp_dir("parallel_b");
+        let mut settings = HiveSettings {
+            max_parallel_subagents: 4,
+            hive_provider_limits: ProviderLimits {
+                rpm: 9,
+                ..Default::default()
+            },
+            ..HiveSettings::default()
+        };
+        let a = settings
+            .register_project(&dir_a.to_string_lossy(), Some("A"), Default::default())
+            .unwrap()
+            .project_id
+            .clone();
+        let b = settings
+            .register_project(&dir_b.to_string_lossy(), Some("B"), Default::default())
+            .unwrap()
+            .project_id
+            .clone();
+        assert_eq!(settings.project_parallel_ceiling(Some(&a)), 4);
+        settings
+            .set_project_max_parallel_subagents(&a, Some(28))
+            .unwrap();
+        settings
+            .set_project_max_parallel_subagents(&b, Some(0))
+            .unwrap();
+        assert_eq!(settings.project_parallel_ceiling(Some(&a)), 28);
+        assert_eq!(settings.project_parallel_ceiling(Some(&b)), 0);
+        assert_eq!(
+            settings.effective_project_parallel_limit_for_backend(
+                HiveExecutionBackend::CodexCli,
+                Some(&a)
+            ),
+            28
+        );
+        assert_eq!(
+            settings.effective_project_parallel_limit_for_backend(
+                HiveExecutionBackend::ModelGateway,
+                Some(&a)
+            ),
+            9
+        );
+        let mut roundtrip = HiveSettings::from_json(&settings.to_json().unwrap()).unwrap();
+        assert_eq!(roundtrip.max_parallel_subagents, 4);
+        assert_eq!(
+            roundtrip.project_by_id(&a).unwrap().max_parallel_subagents,
+            Some(28)
+        );
+        assert_eq!(
+            roundtrip.project_by_id(&b).unwrap().max_parallel_subagents,
+            Some(0)
+        );
+        roundtrip.max_parallel_subagents = 28;
+        roundtrip
+            .set_project_max_parallel_subagents(&a, Some(8))
+            .unwrap();
+        roundtrip
+            .set_project_max_parallel_subagents(&b, None)
+            .unwrap();
+        assert_eq!(roundtrip.project_parallel_ceiling(Some(&a)), 8);
+        assert_eq!(roundtrip.project_parallel_ceiling(Some(&b)), 28);
+        assert!(roundtrip
+            .set_project_max_parallel_subagents("unknown", Some(2))
+            .is_err());
+        assert!(roundtrip
+            .set_project_max_parallel_subagents(&a, Some(MAX_SUBAGENT_HARD_LIMIT + 1))
+            .is_err());
+        assert_eq!(roundtrip.project_parallel_ceiling(Some(&a)), 8);
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
     }

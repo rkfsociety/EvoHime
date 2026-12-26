@@ -7,6 +7,10 @@ use evohime_tool_runtime::{ToolContext, ToolError, ToolResult};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
+#[path = "hive_delegation/direct_admission.rs"]
+mod direct_admission;
+pub(super) use direct_admission::DirectPermit;
+
 /// Tools of delegated Hive child agents that emit best-effort visual pulses.
 /// Presentation events never authorize or delay workspace operations.
 pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
@@ -1067,6 +1071,7 @@ fn required_worker_history<E: std::fmt::Display>(
 pub(super) struct HiveDelivery {
     pub(super) state: tokio::sync::Mutex<HiveEvidence>,
     pub(super) codex: Option<crate::hive_codex_session::CodexSelection>,
+    pub(super) direct_admission: Arc<direct_admission::DirectRunAdmission>,
 }
 
 #[derive(Debug, Default)]
@@ -1167,6 +1172,107 @@ pub(super) struct HiveDelegateRequest<'a> {
 }
 
 impl ToolAgent {
+    // Resolve the same exact registered project used by the direct Queen.
+    // Unknown legacy folders retain only singleton admission.
+    async fn direct_hive_limits(
+        &self,
+        delivery: &HiveDelivery,
+        project_id: Option<&str>,
+        project_root: Option<&std::path::Path>,
+        workspace_root: &std::path::Path,
+    ) -> Result<direct_admission::DirectLimits, ToolError> {
+        use crate::hive_settings::{HiveExecutionBackend, HiveSettings};
+        use direct_admission::ProjectKey;
+        let settings = match self.journal.as_ref() {
+            Some(journal) => journal.hive_settings().await.map_err(|_| {
+                ToolError::Execution("hive_direct_admission_settings_unavailable".into())
+            })?,
+            None => HiveSettings::default(),
+        };
+        let root = project_root.unwrap_or(workspace_root).to_string_lossy();
+        let by_path = settings.project_by_path(&root);
+        let project = match project_id {
+            Some(id) if self.journal.is_some() => {
+                let exact = settings
+                    .project_by_id(id)
+                    .filter(|project| {
+                        by_path.is_some_and(|resolved| resolved.project_id == project.project_id)
+                    })
+                    .ok_or_else(|| {
+                        ToolError::Execution("hive_direct_project_binding_mismatch".into())
+                    })?;
+                Some(exact)
+            }
+            _ => by_path,
+        };
+        let key = if let Some(project) = project {
+            if settings.is_project_paused(&project.project_id) {
+                return Err(ToolError::Execution("hive_project_paused".into()));
+            }
+            ProjectKey::Registered(project.project_id.clone())
+        } else {
+            ProjectKey::Unregistered
+        };
+        let backend = if delivery.codex.is_some() {
+            HiveExecutionBackend::CodexCli
+        } else {
+            HiveExecutionBackend::ModelGateway
+        };
+        Ok(direct_admission::DirectLimits::from_settings(
+            &settings, backend, key,
+        ))
+    }
+
+    pub(super) async fn hive_direct_capacity(
+        &self,
+        delivery: &HiveDelivery,
+        project_id: Option<&str>,
+        project_root: Option<&std::path::Path>,
+        workspace_root: &std::path::Path,
+    ) -> usize {
+        let limits = self
+            .direct_hive_limits(delivery, project_id, project_root, workspace_root)
+            .await;
+        limits
+            .ok()
+            .and_then(|limits| delivery.direct_admission.available(&limits))
+            .map_or(0, |capacity| capacity.available)
+    }
+
+    pub(super) async fn reserve_hive_direct_batch(
+        &self,
+        delivery: &HiveDelivery,
+        project_id: Option<&str>,
+        project_root: Option<&std::path::Path>,
+        workspace_root: &std::path::Path,
+        count: usize,
+    ) -> Result<Vec<DirectPermit>, ToolError> {
+        let limits = self
+            .direct_hive_limits(delivery, project_id, project_root, workspace_root)
+            .await?;
+        let permits = delivery
+            .direct_admission
+            .reserve(&limits, count)
+            .map_err(|reason| ToolError::Execution(reason.into()));
+        if let Some(cap) = delivery.direct_admission.available(&limits) {
+            write_model_trace(
+                "hive.direct_admission",
+                serde_json::json!({
+                    "project_id": project_id,
+                    "requested": count,
+                    "accepted": permits.is_ok(),
+                    "project_active": cap.project_active,
+                    "project_limit": cap.project_limit,
+                    "global_active": cap.global_active,
+                    "global_direct_hard_limit": cap.global_limit,
+                    "run_remaining": cap.run_remaining,
+                    "available_now": cap.available,
+                }),
+            );
+        }
+        permits
+    }
+
     async fn resolve_custom_role_tools(
         &self,
         role: &str,
@@ -1264,15 +1370,41 @@ impl ToolAgent {
         let Some([structure, history]) = split_survey(&request.input) else {
             return self.execute_hive_delegate_agent(request).await;
         };
+        // The implicit survey split is optional, but never dispatch half
+        // of a parallel set because the other slot was unavailable.
+        let mut permits = match self
+            .reserve_hive_direct_batch(
+                request.delivery,
+                request.project_id,
+                request.project_root,
+                &request.context.workspace_root,
+                2,
+            )
+            .await
+        {
+            Ok(permits) => permits,
+            Err(_) => return self.execute_hive_delegate_agent(request).await,
+        };
+        let (Some(first), Some(second)) = (permits.pop(), permits.pop()) else {
+            return Err(ToolError::Execution(
+                "hive_direct_admission_unavailable".into(),
+            ));
+        };
         let (structure, history) = tokio::join!(
-            self.execute_hive_delegate_agent(HiveDelegateRequest {
-                input: structure,
-                ..request.clone()
-            }),
-            self.execute_hive_delegate_agent(HiveDelegateRequest {
-                input: history,
-                ..request
-            }),
+            self.execute_hive_delegate_agent_reserved(
+                HiveDelegateRequest {
+                    input: structure,
+                    ..request.clone()
+                },
+                Some(first)
+            ),
+            self.execute_hive_delegate_agent_reserved(
+                HiveDelegateRequest {
+                    input: history,
+                    ..request
+                },
+                Some(second)
+            ),
         );
         let mut result = structure?;
         let other = history?;
@@ -1286,6 +1418,15 @@ impl ToolAgent {
     pub(super) async fn execute_hive_delegate_agent(
         &self,
         request: HiveDelegateRequest<'_>,
+    ) -> Result<ToolResult, ToolError> {
+        self.execute_hive_delegate_agent_reserved(request, None)
+            .await
+    }
+
+    pub(super) async fn execute_hive_delegate_agent_reserved(
+        &self,
+        request: HiveDelegateRequest<'_>,
+        reservation: Option<DirectPermit>,
     ) -> Result<ToolResult, ToolError> {
         let HiveDelegateRequest {
             context,
@@ -1383,16 +1524,6 @@ impl ToolAgent {
                 "agent_name '{display_name}' is already used by an active Hive agent; retry with a different name describing this worker's responsibility"
             )));
         };
-        write_model_trace(
-            "hive.agent_session",
-            serde_json::json!({
-                "agent_session_id": &agent_session_id,
-                "workspace_id": &workspace_id,
-                "role": &role,
-                "display_name": &display_name,
-                "child_task_id": &child_task_id,
-            }),
-        );
         let agent_history = if delivery.codex.is_some() {
             Vec::new()
         } else {
@@ -1405,6 +1536,48 @@ impl ToolAgent {
                 None => Vec::new(),
             }
         };
+        if cancellation.is_cancelled() {
+            return Err(ToolError::Execution(
+                "hive_direct_admission_cancelled".into(),
+            ));
+        }
+        let mut reservation = match reservation {
+            Some(reservation) => {
+                let current = self
+                    .direct_hive_limits(delivery, project_id, project_root, &context.workspace_root)
+                    .await?;
+                if !reservation.matches_project(&current) {
+                    return Err(ToolError::Execution(
+                        "hive_direct_project_binding_mismatch".into(),
+                    ));
+                }
+                reservation
+            }
+            None => self
+                .reserve_hive_direct_batch(
+                    delivery,
+                    project_id,
+                    project_root,
+                    &context.workspace_root,
+                    1,
+                )
+                .await?
+                .pop()
+                .ok_or_else(|| ToolError::Execution("hive_direct_admission_unavailable".into()))?,
+        };
+        reservation.mark_started();
+        write_model_trace(
+            "hive.agent_session",
+            serde_json::json!({
+                "agent_session_id": &agent_session_id,
+                "workspace_id": &workspace_id,
+                "role": &role,
+                "display_name": &display_name,
+                "child_task_id": &child_task_id,
+            }),
+        );
+        // Keep the reservation alive until this child future completes or is
+        // dropped. No provider/OS quiescence is inferred from the slot count.
         let child_started_at = std::time::Instant::now();
         self.record_child_workflow_projection(
             parent_task_id,

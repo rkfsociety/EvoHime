@@ -123,6 +123,7 @@ impl IpcBridge {
                     name: crate::hive_settings::default_project_name(&target_path),
                     path: target_path,
                     permissions,
+                    max_parallel_subagents: None,
                 });
             }
         }
@@ -894,6 +895,74 @@ impl IpcBridge {
         .map_err(|error| error.to_string())
     }
 
+    /// Authenticated Shell mutation of one registered project override, with exact field presence.
+    async fn save_project_max_parallel_subagents(
+        &self,
+        value: &str,
+        client_role: &str,
+    ) -> Result<Vec<u8>, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Selection {
+            project_id: String,
+            // Value (not Option) requires the field to be present; null explicitly inherits.
+            max_parallel_subagents: serde_json::Value,
+        }
+        let key = "project_max_parallel_subagents";
+        let reject = |code: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "accepted": false, "setting_key": key, "error_code": code,
+            }))
+            .map_err(|error| error.to_string())
+        };
+        if client_role != "shell" {
+            return reject("permission_denied");
+        }
+        if value.len() > 1024 {
+            return reject("hive_project_parallel_invalid");
+        }
+        let Ok(selection) = serde_json::from_str::<Selection>(value) else {
+            return reject("hive_project_parallel_invalid");
+        };
+        let project_id = selection.project_id;
+        if project_id.is_empty() || project_id.len() > 128 || project_id.trim() != project_id {
+            return reject("hive_project_parallel_invalid");
+        }
+        let max_parallel_subagents = if selection.max_parallel_subagents.is_null() {
+            None
+        } else if let Some(number) = selection
+            .max_parallel_subagents
+            .as_u64()
+            .filter(|n| *n <= crate::hive_settings::MAX_SUBAGENT_HARD_LIMIT as u64)
+        {
+            Some(number as u32)
+        } else {
+            return reject("hive_project_parallel_invalid");
+        };
+        if self
+            .journal
+            .hive_settings()
+            .await?
+            .project_by_id(&project_id)
+            .is_none()
+        {
+            return reject("hive_project_parallel_unknown");
+        }
+        let Ok(revision) = self
+            .journal
+            .set_hive_project_max_parallel_subagents(&project_id, max_parallel_subagents)
+            .await
+        else {
+            return reject("hive_project_parallel_conflict");
+        };
+        serde_json::to_vec(&serde_json::json!({
+            "accepted": true, "setting_key": key, "project_id": project_id,
+            "max_parallel_subagents": max_parallel_subagents, "revision": revision,
+            "error_code": "",
+        }))
+        .map_err(|error| error.to_string())
+    }
+
     async fn save_max_parallel_subagents(&self, value: &str) -> Result<Vec<u8>, String> {
         let key = "max_parallel_subagents";
         let Ok(parsed) = value.trim().parse::<u32>() else {
@@ -1044,6 +1113,10 @@ impl IpcBridge {
                 self.save_hive_context_tokens_setting(key, value).await
             }
             "max_parallel_subagents" => self.save_max_parallel_subagents(value).await,
+            "project_max_parallel_subagents" => {
+                self.save_project_max_parallel_subagents(value, client_role)
+                    .await
+            }
             "hive_settings" => self.save_hive_settings_payload(value).await,
             other => serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
@@ -1181,8 +1254,17 @@ impl IpcBridge {
                     {
                         snapshot.proactive_evolution_enabled = settings.proactive_evolution_enabled;
                         snapshot.autonomous_admission_paused = settings.autonomous_admission_paused;
+                        snapshot.limits.max_parallel_subagents = settings.max_parallel_subagents;
+                        snapshot.limits.max_subagents_per_worker =
+                            settings.effective_worker_ceiling() as u16;
+                        set_core_batch_limit(&mut snapshot.limits, &settings);
                         for project in &mut snapshot.projects {
                             project.paused = settings.is_project_paused(&project.project_id);
+                            project.max_parallel_subagents = settings
+                                .project_by_id(&project.project_id)
+                                .and_then(|registered| registered.max_parallel_subagents);
+                            project.direct_batch_ceiling =
+                                Some(core_direct_batch_ceiling(&settings, &project.project_id));
                         }
                         return Ok(snapshot);
                     }
@@ -1404,6 +1486,11 @@ impl IpcBridge {
                     path: project.path.clone(),
                     name: project.name.clone(),
                     permissions: project.permissions,
+                    max_parallel_subagents: project.max_parallel_subagents,
+                    direct_batch_ceiling: Some(core_direct_batch_ceiling(
+                        settings,
+                        &project.project_id,
+                    )),
                     paused: settings.is_project_paused(&project.project_id),
                     queen: crate::hive_state::HiveQueenState {
                         status: status.into(),
@@ -1448,6 +1535,9 @@ impl IpcBridge {
                 max_subagents_per_worker: settings.effective_worker_ceiling().min(u16::MAX as u32)
                     as u16,
                 max_parallel_subagents: settings.max_parallel_subagents,
+                codex_cli_batch_limit: core_codex_batch_limit(settings),
+                codex_cli_batch_limit_reason: core_codex_batch_limit(settings)
+                    .map(|_| crate::hive_state::HiveCodexBatchLimitReason::Adapter),
             },
             daily_budget_usd: settings.daily_budget_usd,
             watched_repositories: settings
@@ -2670,4 +2760,39 @@ mod hive_task_projection_tests {
         assert!(!hive_task_is_same_or_child("pulse-other:role-a", "pulse"));
         assert!(!hive_task_is_same_or_child("pulse", "pulse:role-a"));
     }
+}
+
+// Configured upper bounds, not actual free slots or provider quota. The Core
+// owns the direct adapter and must not infer these from a daemon's event counts.
+fn core_codex_batch_limit(settings: &crate::hive_settings::HiveSettings) -> Option<u16> {
+    (settings.hive_execution_backend == crate::hive_settings::HiveExecutionBackend::CodexCli)
+        .then_some(crate::hive_codex_session::MAX_BATCH_ASSIGNMENTS as u16)
+}
+
+fn set_core_batch_limit(
+    limits: &mut crate::hive_state::HiveLimits,
+    settings: &crate::hive_settings::HiveSettings,
+) {
+    limits.codex_cli_batch_limit = core_codex_batch_limit(settings);
+    limits.codex_cli_batch_limit_reason = limits
+        .codex_cli_batch_limit
+        .map(|_| crate::hive_state::HiveCodexBatchLimitReason::Adapter);
+}
+
+fn core_direct_batch_ceiling(
+    settings: &crate::hive_settings::HiveSettings,
+    project_id: &str,
+) -> u16 {
+    settings
+        .effective_project_parallel_limit_for_backend(
+            settings.hive_execution_backend,
+            Some(project_id),
+        )
+        .min(settings.effective_worker_ceiling())
+        .min(crate::hive_settings::MAX_SUBAGENT_HARD_LIMIT)
+        .min(
+            core_codex_batch_limit(settings)
+                .map(u32::from)
+                .unwrap_or(u32::MAX),
+        ) as u16
 }

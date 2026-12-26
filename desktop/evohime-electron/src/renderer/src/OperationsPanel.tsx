@@ -378,7 +378,7 @@ const HIVE_SESSION_STATUS_LABELS: Record<string, string> = {
 interface HiveStateView {
   readonly queen: { readonly status: string; readonly name: string; readonly reason: string; readonly wakeAtMs: number | null }
   readonly metrics: {
-    readonly totalAgentsOnline: number
+    readonly totalAgentsOnline: number | null
     readonly activeTasks: number
     readonly tasksToday: number
     readonly averageTaskTimeSec: number
@@ -407,7 +407,7 @@ interface HiveStateView {
     }
   }[]
   readonly taskFlow: { readonly processing: number; readonly analyzing: number; readonly generatingPlan: number }
-  readonly limits: { readonly maxSubagentsPerWorker: number; readonly maxParallelSubagents: number | null }
+  readonly limits: { readonly maxSubagentsPerWorker: number; readonly maxParallelSubagents: number | null; readonly parallelSubagentsScope: 'project' | null; readonly codexCliBatchLimit: number | null; readonly codexCliBatchLimitReason: 'adapter' | null }
   readonly budget: {
     readonly provider: string
     readonly historyAvailable: boolean
@@ -495,7 +495,10 @@ interface HiveProjectSummaryView {
   readonly name: string
   readonly permissions: HiveProjectPermissionsView
   readonly queenStatus: string
-  readonly activeAgentsCount: number
+  readonly activeAgentsCount: number | null
+  /** Undefined: older Core; null: explicitly inherit its default. */
+  readonly maxParallelSubagents?: number | null
+  readonly directBatchCeiling: number | null
   readonly attentionCount: number
   readonly dailyCostNanoUsd: number | null
   readonly requestsToday: number
@@ -935,7 +938,9 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
       wakeAtMs: typeof queen['wake_at_ms'] === 'number' && Number.isSafeInteger(queen['wake_at_ms']) ? queen['wake_at_ms'] : null
     },
     metrics: {
-      totalAgentsOnline: count(metrics['total_agents_online'], 65_535),
+      totalAgentsOnline: typeof metrics['total_agents_online'] === 'number' &&
+        Number.isSafeInteger(metrics['total_agents_online']) && metrics['total_agents_online'] >= 0
+        ? count(metrics['total_agents_online'], 65_535) : null,
       activeTasks: count(metrics['active_tasks'], 65_535),
       tasksToday: count(metrics['tasks_today'], 1_000_000),
       averageTaskTimeSec: count(metrics['average_task_time_sec'], 86_400),
@@ -982,7 +987,12 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
       maxSubagentsPerWorker: count(limits['max_subagents_per_worker'], 65_535),
       maxParallelSubagents: typeof limits['max_parallel_subagents'] === 'number' &&
         Number.isSafeInteger(limits['max_parallel_subagents']) && limits['max_parallel_subagents'] >= 0
-        ? count(limits['max_parallel_subagents'], 4_294_967_295) : null
+        ? count(limits['max_parallel_subagents'], 4_294_967_295) : null,
+      parallelSubagentsScope: limits['parallel_subagents_scope'] === 'project' ? 'project' : null,
+      codexCliBatchLimit: typeof limits['codex_cli_batch_limit'] === 'number' &&
+        Number.isSafeInteger(limits['codex_cli_batch_limit']) && limits['codex_cli_batch_limit'] > 0
+        ? count(limits['codex_cli_batch_limit'], 4_294_967_295) : null,
+      codexCliBatchLimitReason: limits['codex_cli_batch_limit_reason'] === 'adapter' ? 'adapter' : null
     },
     budget: {
       provider: text(budget['provider'], 64),
@@ -1091,7 +1101,15 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
               allow_autonomous_pulse: perms['allow_autonomous_pulse'] === true
             },
             queenStatus: typeof queen['status'] === 'string' ? queen['status'] : 'idle',
-            activeAgentsCount: typeof item['active_agents_count'] === 'number' ? item['active_agents_count'] : 0,
+            activeAgentsCount: typeof item['active_agents_count'] === 'number' &&
+              Number.isSafeInteger(item['active_agents_count']) && item['active_agents_count'] >= 0
+              ? count(item['active_agents_count'], 65_535) : null,
+            ...(item['max_parallel_subagents'] === null ? { maxParallelSubagents: null }
+              : typeof item['max_parallel_subagents'] === 'number' && Number.isSafeInteger(item['max_parallel_subagents']) &&
+                item['max_parallel_subagents'] >= 0 && item['max_parallel_subagents'] <= 256
+                ? { maxParallelSubagents: item['max_parallel_subagents'] } : {}),
+            directBatchCeiling: typeof item['direct_batch_ceiling'] === 'number' && Number.isSafeInteger(item['direct_batch_ceiling']) &&
+              item['direct_batch_ceiling'] >= 0 ? count(item['direct_batch_ceiling'], 4_294_967_295) : null,
             attentionCount: typeof item['attention_count'] === 'number' ? item['attention_count'] : 0,
             dailyCostNanoUsd: typeof item['daily_cost_nano_usd'] === 'number' ? item['daily_cost_nano_usd'] : null,
             requestsToday: typeof item['requests_today'] === 'number' ? item['requests_today'] : 0,
@@ -2592,6 +2610,92 @@ function isQueenThinking(
   return false
 }
 
+/** Per-project override: only Core's subsequent snapshot confirms persistence. */
+function HiveProjectParallelLimitEditor({
+  projectId, projectName, saved, defaultLimit, directBatchCeiling, connected, requestSnapshot
+}: {
+  readonly projectId: string
+  readonly projectName: string
+  readonly saved: number | null
+  readonly defaultLimit: number | null
+  readonly directBatchCeiling: number | null
+  readonly connected: boolean
+  readonly requestSnapshot: () => void
+}): React.JSX.Element {
+  const api = useShellApi()
+  const [draft, setDraft] = useState(saved === null ? '' : String(saved))
+  const [pending, setPending] = useState<{ value: number | null; deadlineMs: number } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [confirmed, setConfirmed] = useState(false)
+  useEffect(() => { setDraft(saved === null ? '' : String(saved)) }, [saved])
+  useEffect(() => {
+    if (pending && saved === pending.value) {
+      setPending(null)
+      setConfirmed(true)
+    }
+  }, [pending, saved])
+  useEffect(() => {
+    if (!pending) return
+    const interval = window.setInterval(requestSnapshot, 1_000)
+    const timeout = window.setTimeout(() => {
+      setPending(null)
+      setError(translate('Core не подтвердил индивидуальный лимит проекта.'))
+    }, Math.max(0, pending.deadlineMs - Date.now()))
+    return () => { window.clearInterval(interval); window.clearTimeout(timeout) }
+  }, [pending, requestSnapshot])
+
+  const normalized = draft.trim()
+  const value = normalized === '' ? null : Number(normalized)
+  const isValid = value === null || (/^\d+$/.test(normalized) && Number.isInteger(value) && value >= 0 && value <= 256)
+  const save = async (): Promise<void> => {
+    if (!api || !connected || pending || !isValid || value === saved) return
+    setError(null)
+    setConfirmed(false)
+    setPending({ value, deadlineMs: Date.now() + 15_000 })
+    try {
+      const result = await api.invoke('core.setHiveSetting', {
+        key: 'project_max_parallel_subagents',
+        value: JSON.stringify({ project_id: projectId, max_parallel_subagents: value })
+      })
+      if (!result.ok || !result.value.accepted) {
+        setPending(null)
+        setError(translate('Не удалось сохранить индивидуальный лимит проекта.'))
+        return
+      }
+      requestSnapshot()
+    } catch {
+      setPending(null)
+      setError(translate('Не удалось сохранить индивидуальный лимит проекта.'))
+    }
+  }
+  const defaultLabel = defaultLimit === null ? '—' : defaultLimit === 0 ? translate('Авто') : String(defaultLimit)
+  return (
+    <div className="hive-project-card__publication">
+      <div className="hive-project-push-policy">
+        <span>{translate('Индивидуальный максимум агентов')}</span>
+        <div className="hive-settings-modal__row">
+          <input type="text" inputMode="numeric" placeholder={translate('По умолчанию')}
+            aria-label={`${translate('Индивидуальный максимум агентов')} — ${projectName}`}
+            value={draft} disabled={!connected || pending !== null}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              setError(null)
+              setConfirmed(false)
+            }} />
+          <button type="button" aria-label={`${translate('Сохранить индивидуальный лимит')} — ${projectName}`}
+            disabled={!connected || pending !== null || !isValid || value === saved}
+            onClick={() => void save()}>{translate(pending ? 'Сохранение…' : 'Сохранить')}</button>
+        </div>
+      </div>
+      <small className="hive-settings-hint">{translate('Пусто — по умолчанию:')} {defaultLabel}. {translate('0 — автоматически; 1–256 — индивидуальная настройка.')}</small>
+      {directBatchCeiling !== null ? <small className="hive-settings-hint">{translate('Верхний предел одного прямого пакета:')} {directBatchCeiling}. {translate('Это не число свободных слотов.')}</small> : null}
+      {!isValid ? <p role="alert" className="hive-console__error">{translate('Укажи целое число от 0 до 256 или оставь поле пустым.')}</p> : null}
+      {error ? <p role="alert" className="hive-console__error">{error}</p> : null}
+      {confirmed ? <small role="status" className="hive-settings-hint">✓ {translate('Индивидуальный лимит сохранён')}</small> : null}
+    </div>
+  )
+}
+
 /**
  * Единый дашборд «Улей»: департаменты, Королева Ева, метрики и бюджет,
  * активные агенты и логи. Состояние читается из `HiveStateSnapshot`, решения
@@ -2749,7 +2853,14 @@ export function HiveDashboard({
   const hiveCodexView = useHiveCodexStatus(connected && (codexHiveActive || codexHiveSelected))
   useEffect(() => { setHiveBackendDraft(savedHiveBackend.backend) }, [savedHiveBackend.backend, hiveSettingsOpen])
   const hiveBackendResult = useMemo(() => events.find((event) => readHiveBackendResult(event) !== null), [events])
-  const hiveParallelLimitFromSnapshot = backendOwner?.limits.maxParallelSubagents ?? hive?.limits.maxParallelSubagents
+  const parallelLimitOwner = backendOwner?.limits.maxParallelSubagents != null ? backendOwner : hive
+  const hiveParallelLimitFromSnapshot = parallelLimitOwner?.limits.maxParallelSubagents
+  const projectParallelLimitEnforced = coreHiveState?.limits.parallelSubagentsScope === 'project'
+  const projectOverridesSupported = coreHiveState?.projects.some((project) => project.maxParallelSubagents !== undefined) === true
+  const codexBatchLimit = coreHiveState?.limits.codexCliBatchLimit ?? null
+  const codexBatchReason = coreHiveState?.limits.codexCliBatchLimitReason ?? null
+  const codexBatchLabel = codexBatchLimit === null ? translate('Codex CLI: предел пакета неизвестен')
+    : `${translate('Codex CLI: один пакет — до')} ${codexBatchLimit}${codexBatchReason === 'adapter' ? ` (${translate('ограничение адаптера')})` : ''}`
   useEffect(() => {
     if (typeof hiveParallelLimitFromSnapshot === 'number') {
       setHiveParallelLimitDraft(String(hiveParallelLimitFromSnapshot))
@@ -4452,19 +4563,13 @@ export function HiveDashboard({
   }, [api, chatDraft, connected, onChatTouched, sendingMessage])
 
   const budget = hive?.budget ?? EMPTY_BUDGET
-  const agentsOnline = hive?.metrics.totalAgentsOnline ?? 0
   const activeTasks = hive?.metrics.activeTasks ?? 0
-  // Per-worker/department ceilings count delegated work, not parallel slots.
-  // This is the saved per-batch maximum, not a claim about backend admission.
+  // The saved maximum is not a project constraint until Core explicitly reports that scope.
   const configuredParallelLimit = hiveParallelLimitFromSnapshot
-  const capacityLabel = configuredParallelLimit == null ? '—'
-    : configuredParallelLimit === 0 ? translate('Авто') : String(configuredParallelLimit)
-  const showingConnectedIdleState = connected && hive !== null && hive.activeAgents.length === 0
   // An invalid legacy snapshot is intentionally rendered as an empty projection
   // for compatibility. A missing projection, however, is a loading state: never
   // present transport defaults as real metrics while Core is unavailable.
   const hiveLoading = hive === null && (!connected || !hasHiveSnapshot)
-  const workerSummaryLabel = `${showingConnectedIdleState || hiveLoading ? '—' : agentsOnline} / ${capacityLabel}`
   const paused = codexHiveActive ? hiveCodexAdmission?.limited === true : hive?.queen.status === 'budget_exhausted' && budget.historyAvailable
   const waitingApproval = effectiveActiveApprovals.length > 0
   const wakeAtMs = codexHiveActive ? hiveCodexAdmission?.retryAtMs ?? null : hive?.queen.wakeAtMs ?? null
@@ -4775,6 +4880,17 @@ export function HiveDashboard({
     if (hiveProjects.length === 0) return null
     return hiveProjects.find((item) => item.projectId === selectedHiveProjectId) ?? hiveProjects[0] ?? null
   }, [hiveProjects, selectedHiveProjectId])
+  // These are projected running agents, not reservations or a count of available slots.
+  const projectOnlineLabel = connected ? selectedHiveProject?.activeAgentsCount ?? '—' : '—'
+  const totalOnlineLabel = connected ? hive?.metrics.totalAgentsOnline ?? '—' : '—'
+  const selectedCoreProject = coreHiveState?.projects.find((item) => selectedHiveProject !== null &&
+    item.projectId === selectedHiveProject.projectId && sameRepositoryPath(item.path, selectedHiveProject.path))
+  const selectedConfiguredLimit = selectedCoreProject?.maxParallelSubagents ?? configuredParallelLimit
+  const selectedCapacityLabel = selectedConfiguredLimit == null ? '—'
+    : selectedConfiguredLimit === 0 ? translate('Авто') : String(selectedConfiguredLimit)
+  const workerSummaryLabel = projectParallelLimitEnforced && selectedHiveProject
+    ? `${translate('Проект:')} ${projectOnlineLabel} / ${selectedCapacityLabel} · ${translate('Весь улей:')} ${totalOnlineLabel}`
+    : `${translate('Проект:')} ${projectOnlineLabel} · ${translate('Весь улей:')} ${totalOnlineLabel} · ${translate('Настройка:')} ${selectedCapacityLabel}`
   const headerProjectName = selectedHiveProject?.name
   const headerProjectPath = selectedHiveProject?.path
   useEffect(() => {
@@ -4917,9 +5033,10 @@ export function HiveDashboard({
             {workingAgentCount > 0 && !paused && !waitingApproval && observationStatus ? (
               <span className={`hive-toolbar__indicator${observationStatus === 'waiting_for_limits' ? ' is-waiting' : ''}`}>{translate(observationStatusLabel)}</span>
             ) : null}
-            <span className="hive-toolbar__workers" title={translate('Активные агенты во всех проектах / настроенный предел одного пакета. Фактическая параллельность зависит от исполнителя, лимитов и независимости задач.')} data-testid="hive-parallel-capacity">
-              <span>{workerSummaryLabel}</span> {translate('активно / настроено')}
+            <span className="hive-toolbar__workers" title={translate(projectParallelLimitEnforced ? 'Работающие агенты выбранного проекта / настроенный максимум этого проекта. Весь улей показывает работающих агентов во всех проектах. Это не число занятых или свободных слотов.' : 'Работающие агенты выбранного проекта и всего улья. Настроенное значение не подтверждает предел для проекта. Фактическая параллельность зависит от исполнителя, лимитов и независимости задач.')} data-testid="hive-parallel-capacity">
+              <span>{workerSummaryLabel}</span>
             </span>
+            {codexHiveActive ? <span className="hive-toolbar__workers" title={translate('Ограничение одного пакета не является общим лимитом проекта или квотой подписки. Доступность может меняться.')}>{codexBatchLabel}</span> : null}
           </div>
           <div className="hive-console__controls">
             {!connected ? (
@@ -5117,7 +5234,7 @@ export function HiveDashboard({
             activeAgents={selectedHiveActiveAgents}
             approvalIds={activeApprovalTaskIds}
             outcomes={rawActivity.filter((entry) => entry.eventType === 'task.failed' || entry.eventType === 'task.completed')}
-            projectActiveAgentsCount={selectedHiveProject?.activeAgentsCount}
+            projectActiveAgentsCount={selectedHiveProject?.activeAgentsCount ?? undefined}
           />
         </section>
 
@@ -5882,6 +5999,12 @@ export function HiveDashboard({
                                 </fieldset>
                               ))}
                             </div>
+                            {coreProject?.maxParallelSubagents !== undefined ? (
+                              <HiveProjectParallelLimitEditor key={`${coreProject.projectId}:parallel`} projectId={coreProject.projectId}
+                                projectName={projectName} saved={coreProject.maxParallelSubagents} defaultLimit={configuredParallelLimit ?? null}
+                                directBatchCeiling={coreProject.directBatchCeiling} connected={connected && !watchedReposBusy}
+                                requestSnapshot={requestBackendSnapshot} />
+                            ) : null}
                             {coreProject ? <HiveProjectInstructionEditor key={coreProject.projectId}
                               projectId={coreProject.projectId} projectName={projectName} enabled={connected && !watchedReposBusy} /> : null}
                             <div className="hive-project-card__publication">
@@ -6251,6 +6374,7 @@ export function HiveDashboard({
                     <section className="hive-settings-section hive-settings-limits-card">
                       <h3>{translate('Лимиты Codex')}</h3>
                       <HiveCodexLimitView view={hiveCodexView} admission={hiveCodexAdmission} />
+                      {codexHiveActive ? <p className="hive-settings-hint">{codexBatchLabel}. {translate('Ограничение одного пакета не является общим лимитом проекта или квотой подписки. Доступность может меняться.')}</p> : null}
                       <small className="hive-settings-hint">{translate('Настройки API сохранены и вернутся при выборе API-провайдера.')}</small>
                     </section>
                   ) : <section className="hive-settings-section hive-settings-limits-card">
@@ -6338,8 +6462,8 @@ export function HiveDashboard({
 
               <div className="hive-settings-columns hive-settings-compact-cards">
                   <section className="hive-settings-section hive-settings-compact-card">
-                    <h3 className="hive-settings-section__title"><UiIcon name="target" size={17} />{translate('Количество одновременных агентов')}</h3>
-                    <small className="hive-settings-hint">{translate(hideHiveApiSettings ? '0 — Королева выбирает число агентов по сложности задачи. Положительное число задаёт ваш максимум.' : '0 — Королева выбирает по сложности задачи и лимитам RPM. Положительное число задаёт ваш максимум.')}</small>
+                    <h3 className="hive-settings-section__title"><UiIcon name="target" size={17} />{translate(projectParallelLimitEnforced ? 'Лимит на проект по умолчанию' : projectOverridesSupported ? 'Настройка параллельности по умолчанию' : 'Настройка параллельности агентов')}</h3>
+                    <small className="hive-settings-hint">{translate(projectParallelLimitEnforced ? 'Проекты без индивидуальной настройки наследуют этот максимум. 0 — автоматически; исполнитель и лимиты могут уменьшать фактическое число.' : projectOverridesSupported ? 'Проекты без индивидуальной настройки наследуют это значение. 0 — автоматически. Фактический предел зависит от исполнителя и доступных задач.' : '0 — автоматически. Положительное число сохраняет желаемый максимум; предел на проект не подтверждён этой версией ядра.')}</small>
                     <div className="hive-settings-modal__row">
                       <input
                         id="hive-max-parallel-agents-input"
@@ -6347,7 +6471,7 @@ export function HiveDashboard({
                         min={0}
                         max={4_294_967_295}
                         step={1}
-                        aria-label={translate('Максимум одновременных агентов')}
+                        aria-label={translate(projectParallelLimitEnforced ? 'Максимум одновременных агентов на проект' : 'Максимум одновременных агентов')}
                         value={hiveParallelLimitDraft}
                         disabled={!connected || hiveParallelLimitBusy}
                         onChange={(event) => {

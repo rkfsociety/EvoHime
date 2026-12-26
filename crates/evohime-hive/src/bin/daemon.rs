@@ -731,6 +731,7 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
             path: project.path.clone(),
             name: project.name.clone(),
             permissions: project.permissions,
+            max_parallel_subagents: project.max_parallel_subagents,
         })
         .collect();
     if watched_repositories.is_empty() && !projects.is_empty() {
@@ -2714,6 +2715,25 @@ async fn build_hive_state_snapshot_in_daemon(
                 && r.hive_codex_reasoning_effort == settings.hive_codex_reasoning_effort
         }) {
             snapshot.hive_codex_status = runtime.hive_codex_status;
+            // Forward only Core-confirmed adapter metadata for this exact
+            // backend/configuration. It is not a daemon-local quota or slot count.
+            if runtime.limits.max_parallel_subagents == settings.max_parallel_subagents {
+                snapshot.limits.codex_cli_batch_limit = runtime.limits.codex_cli_batch_limit;
+                snapshot.limits.codex_cli_batch_limit_reason =
+                    runtime.limits.codex_cli_batch_limit_reason;
+                for project in &mut snapshot.projects {
+                    project.direct_batch_ceiling = runtime
+                        .projects
+                        .iter()
+                        .find(|confirmed| {
+                            confirmed.project_id == project.project_id
+                                && confirmed.path == project.path
+                                && confirmed.max_parallel_subagents
+                                    == project.max_parallel_subagents
+                        })
+                        .and_then(|confirmed| confirmed.direct_batch_ceiling);
+                }
+            }
             for agent in &mut snapshot.active_agents {
                 agent.session = runtime
                     .active_agents
@@ -3271,12 +3291,29 @@ mod tests {
 
     #[test]
     fn snapshot_to_settings_preserves_agent_limits() {
-        let settings = HiveSettings {
+        let directory = tempfile::tempdir().unwrap();
+        let mut settings = HiveSettings {
             max_parallel_subagents: 7,
             max_subagents_per_worker: 3,
             ..HiveSettings::default()
         };
+        let id = settings
+            .register_project(
+                &directory.path().to_string_lossy(),
+                Some("project"),
+                Default::default(),
+            )
+            .unwrap()
+            .project_id
+            .clone();
+        settings
+            .set_project_max_parallel_subagents(&id, Some(0))
+            .unwrap();
         let restored = snapshot_to_settings(&HiveStateSnapshot::empty(&settings));
+        assert_eq!(
+            restored.project_by_id(&id).unwrap().max_parallel_subagents,
+            Some(0)
+        );
         assert_eq!(restored.max_parallel_subagents, 7);
         assert_eq!(restored.max_subagents_per_worker, 3);
     }

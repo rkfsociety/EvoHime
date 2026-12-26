@@ -5067,15 +5067,30 @@ impl ToolAgent {
                 crate::hive_settings::HiveExecutionBackend::ModelGateway
             };
             settings
-                .effective_parallel_limit_for_backend(backend)
+                .effective_project_parallel_limit_for_backend(
+                    backend,
+                    resolved_project_id.as_deref(),
+                )
                 .max(1) as usize
         });
+        let hive_direct_initial_capacity = if is_hive_queen && project_read_allowed {
+            self.hive_direct_capacity(
+                &hive_delivery,
+                resolved_project_id.as_deref(),
+                hive_project_root.as_deref(),
+                &context.workspace_root,
+            )
+            .await
+            .min(hive_parallel_limit)
+        } else {
+            0
+        };
         let mut survey_pair_pending = is_hive_queen
             && project_read_allowed
             && super::hive_delegation::survey_pair_enabled(
                 &task_id,
                 &user_prompt,
-                hive_parallel_limit,
+                hive_direct_initial_capacity,
             );
         let mut successful_hive_commits = 0_u32;
         let mut successful_hive_pushes = 0_u32;
@@ -5156,7 +5171,7 @@ impl ToolAgent {
             crate::hive_codex_session::bounded_catalog(
                 &session_specs,
                 candidates,
-                hive_parallel_limit,
+                hive_direct_initial_capacity,
             )
             .map_err(|error| AgentRunError::Internal(error.to_string()))?
         } else {
@@ -5786,12 +5801,24 @@ impl ToolAgent {
                     let journal = self.journal.clone().ok_or_else(|| {
                         AgentRunError::Internal("hive_codex_storage_error".into())
                     })?;
+                    let advertised_capacity = if is_hive_queen {
+                        self.hive_direct_capacity(
+                            &hive_delivery,
+                            resolved_project_id.as_deref(),
+                            hive_project_root.as_deref(),
+                            &context.workspace_root,
+                        )
+                        .await
+                        .min(hive_direct_initial_capacity)
+                    } else {
+                        0
+                    };
                     codex_session = Some(
                         crate::hive_codex_session::HiveCodexSession::create(
                             journal,
                             assignment.clone(),
                             &codex_catalog,
-                            hive_parallel_limit,
+                            advertised_capacity,
                         )
                         .await
                         .map_err(|error| AgentRunError::Internal(error.to_string()))?,
@@ -5820,8 +5847,17 @@ impl ToolAgent {
                     );
                 }
                 let result = if is_hive_queen && !final_iteration {
+                    let available = self
+                        .hive_direct_capacity(
+                            &hive_delivery,
+                            resolved_project_id.as_deref(),
+                            hive_project_root.as_deref(),
+                            &context.workspace_root,
+                        )
+                        .await
+                        .min(hive_parallel_limit);
                     session
-                        .next_with_batch_limit(&cancellation, &specs, hive_parallel_limit)
+                        .next_with_batch_limit(&cancellation, &specs, available)
                         .await
                 } else {
                     session.next(&cancellation, &specs).await
@@ -7101,6 +7137,7 @@ impl ToolAgent {
                 usize,
                 Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError>,
             > = std::collections::HashMap::new();
+            let mut direct_batch_refusal: Option<String> = None;
             let delegate_name = evohime_tool_runtime::agent::HIVE_DELEGATE_NAME;
             let single_survey_call =
                 survey_pair_pending && tool_calls.len() == 1 && tool_calls[0].name == delegate_name;
@@ -7120,7 +7157,6 @@ impl ToolAgent {
                             && tool_calls.len() <= hive_parallel_limit
                     }))
                 && project_read_allowed
-                && hive_parallel_limit > 1
                 && tool_calls.len() > 1
                 && !read_only_subagent
                 && !(automatic_git_push_enabled
@@ -7170,62 +7206,83 @@ impl ToolAgent {
                 if parallel_batch.len() == tool_calls.len()
                     && super::hive_delegation::parallel_batch_allowed(&batch_inputs)
                 {
-                    let context_ref = &context;
-                    let delivery_ref = &hive_delivery;
-                    let task_id_ref = &task_id;
-                    let project_root_ref = hive_project_root.as_deref();
-                    let project_id_ref = resolved_project_id.as_deref();
-                    let parent_binding_ref = session_binding.as_ref();
-                    let cancellation_ref = &cancellation;
-                    let parallel_futures = parallel_batch.into_iter().map(
-                        move |(call_idx, call_name, redacted_input)| async move {
-                            let arguments = bounded_tool_arguments(&redacted_input);
-                            let _ = events
-                                .send(CoreEvent::ToolStarted {
-                                    task_id: task_id_ref.clone(),
-                                    tool_name: call_name.clone(),
-                                    arguments: arguments.clone(),
-                                })
-                                .await;
-                            write_model_trace(
-                                "tool.started",
-                                serde_json::json!({
-                                    "task_id": task_id_ref,
-                                    "tool_name": call_name,
-                                    "arguments": arguments,
-                                }),
+                    match self
+                        .reserve_hive_direct_batch(
+                            &hive_delivery,
+                            resolved_project_id.as_deref(),
+                            hive_project_root.as_deref(),
+                            &context.workspace_root,
+                            parallel_batch.len(),
+                        )
+                        .await
+                    {
+                        Ok(permits) => {
+                            let accepted_count = permits.len();
+                            let context_ref = &context;
+                            let delivery_ref = &hive_delivery;
+                            let task_id_ref = &task_id;
+                            let project_root_ref = hive_project_root.as_deref();
+                            let project_id_ref = resolved_project_id.as_deref();
+                            let parent_binding_ref = session_binding.as_ref();
+                            let cancellation_ref = &cancellation;
+                            let parallel_futures = parallel_batch.into_iter().zip(permits).map(
+                                move |((call_idx, call_name, redacted_input), permit)| async move {
+                                    let arguments = bounded_tool_arguments(&redacted_input);
+                                    let _ = events
+                                        .send(CoreEvent::ToolStarted {
+                                            task_id: task_id_ref.clone(),
+                                            tool_name: call_name.clone(),
+                                            arguments: arguments.clone(),
+                                        })
+                                        .await;
+                                    write_model_trace(
+                                        "tool.started",
+                                        serde_json::json!({
+                                            "task_id": task_id_ref,
+                                            "tool_name": call_name,
+                                            "arguments": arguments,
+                                        }),
+                                    );
+                                    let delegate_result = self
+                                        .execute_hive_delegate_agent_reserved(
+                                            super::hive_delegation::HiveDelegateRequest {
+                                                context: context_ref,
+                                                delivery: delivery_ref,
+                                                parent_task_id: task_id_ref,
+                                                project_root: project_root_ref,
+                                                project_id: project_id_ref,
+                                                parent_binding: parent_binding_ref,
+                                                traffic_scope: dispatch_traffic_scope,
+                                                hive_world,
+                                                events,
+                                                input: redacted_input,
+                                                cancellation: cancellation_ref,
+                                            },
+                                            Some(permit),
+                                        )
+                                        .await;
+                                    (call_idx, delegate_result)
+                                },
                             );
-                            let delegate_result = self
-                                .execute_hive_delegate_agent(
-                                    super::hive_delegation::HiveDelegateRequest {
-                                        context: context_ref,
-                                        delivery: delivery_ref,
-                                        parent_task_id: task_id_ref,
-                                        project_root: project_root_ref,
-                                        project_id: project_id_ref,
-                                        parent_binding: parent_binding_ref,
-                                        traffic_scope: dispatch_traffic_scope,
-                                        hive_world,
-                                        events,
-                                        input: redacted_input,
-                                        cancellation: cancellation_ref,
-                                    },
-                                )
-                                .await;
-                            (call_idx, delegate_result)
-                        },
-                    );
-                    let completed = super::hive_delegation::run_read_batch(
-                        parallel_futures,
-                        hive_parallel_limit,
-                        &cancellation,
-                    )
-                    .await;
-                    if cancellation.is_cancelled() {
-                        return Err(AgentRunError::Cancelled);
-                    }
-                    for (call_idx, delegate_result) in completed {
-                        prefetched_hive_delegations.insert(call_idx, delegate_result);
+                            let completed = super::hive_delegation::run_read_batch(
+                                parallel_futures,
+                                accepted_count,
+                                &cancellation,
+                            )
+                            .await;
+                            if cancellation.is_cancelled() {
+                                return Err(AgentRunError::Cancelled);
+                            }
+                            for (call_idx, delegate_result) in completed {
+                                prefetched_hive_delegations.insert(call_idx, delegate_result);
+                            }
+                        }
+                        Err(error) => {
+                            // This was an independent set. An oversize or busy
+                            // project reservation is all-or-refused on both backends.
+                            // Never execute the remaining children serially.
+                            direct_batch_refusal = Some(error.to_string());
+                        }
                     }
                 }
             }
@@ -8332,6 +8389,8 @@ impl ToolAgent {
                     } else if call.name == evohime_tool_runtime::agent::HIVE_DELEGATE_NAME {
                         if let Some(prefetched) = prefetched_hive_delegations.remove(&call_idx) {
                             prefetched
+                        } else if let Some(reason) = direct_batch_refusal.as_ref() {
+                            Err(evohime_tool_runtime::ToolError::Execution(reason.clone()))
                         } else if codex_explicit_batch {
                             Err(evohime_tool_runtime::ToolError::InvalidInput {
                                 tool: call.name.clone(),
@@ -9968,7 +10027,22 @@ impl ToolAgent {
                     .filter(|session| session.has_pending_call(&call.id))
                 {
                     session
-                        .respond(&call.id, outcome.ok, &wrapped_output)
+                        .respond(
+                            &call.id,
+                            outcome.ok,
+                            &wrapped_output,
+                            evidence_ref.as_deref().map(|reference| {
+                                (
+                                    reference,
+                                    context_session_id.as_str(),
+                                    guarded_output.as_str(),
+                                )
+                            }),
+                            outcome
+                                .structured
+                                .get("status")
+                                .and_then(serde_json::Value::as_str),
+                        )
                         .await
                         .map_err(|error| AgentRunError::Internal(error.to_string()))?;
                 }

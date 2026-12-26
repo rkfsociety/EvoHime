@@ -1261,6 +1261,7 @@ mod tests {
             path: path.clone(),
             name: "Current".into(),
             permissions: Default::default(),
+            max_parallel_subagents: None,
         };
         for id in ["current", "old", path.as_str()] {
             db.save_project_survey(&ProjectSurveyRecord {
@@ -1311,6 +1312,7 @@ mod tests {
             path: path_new.clone(),
             name: "Alpha".to_string(),
             permissions: Default::default(),
+            max_parallel_subagents: None,
         }];
         db.migrate_surveys_to_projects(&moved)
             .expect("migrate moved");

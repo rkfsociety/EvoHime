@@ -603,7 +603,7 @@ describe('hive dashboard', () => {
     expect(screen.queryByRole('region', { name: 'Проекты под наблюдением' })).toBeNull()
   })
 
-  it('shows the saved parallel limit, not the unrelated per-worker ceiling', async () => {
+  it('shows the saved setting separately from the whole-Hive count until project scope is confirmed', async () => {
     render(
       <HiveDashboard
         connection="connected"
@@ -614,9 +614,103 @@ describe('hive dashboard', () => {
       />
     )
     const capacity = await screen.findByTestId('hive-parallel-capacity')
-    expect(within(capacity).getByText('2 / 28')).toBeTruthy()
-    expect(capacity.textContent).toContain('активно / настроено')
-    expect(screen.queryByText('2 / 16')).toBeNull()
+    expect(capacity.textContent).toBe('Проект: — · Весь улей: 2 · Настройка: 28')
+    expect(capacity.textContent).not.toContain('2 / 28')
+    expect(capacity.textContent).not.toContain('16')
+  })
+
+  it('uses the selected project count with an explicitly enforced project limit', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({
+          limits: { max_subagents_per_worker: 16, max_parallel_subagents: 28, parallel_subagents_scope: 'project' },
+          metrics: { total_agents_online: 31 },
+          projects: [
+            { project_id: 'p1', path: 'C:/Repos/One', name: 'One', active_agents_count: 21 },
+            { project_id: 'p2', path: 'C:/Repos/Two', name: 'Two', active_agents_count: 10 }
+          ]
+        }))]}
+      />
+    )
+    const capacity = await screen.findByTestId('hive-parallel-capacity')
+    expect(capacity.textContent).toBe('Проект: 21 / 28 · Весь улей: 31')
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'p2')
+    expect(capacity.textContent).toBe('Проект: 10 / 28 · Весь улей: 31')
+  })
+
+  it('shows actual zero and automatic limit, and avoids inventing missing counts', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({
+          limits: { max_parallel_subagents: 0, parallel_subagents_scope: 'project' },
+          metrics: {},
+          active_agents: [],
+          projects: [
+            { project_id: 'p1', path: 'C:/Repos/One', name: 'One', active_agents_count: 0 },
+            { project_id: 'p2', path: 'C:/Repos/Two', name: 'Two' }
+          ]
+        }))]}
+      />
+    )
+    const capacity = await screen.findByTestId('hive-parallel-capacity')
+    expect(capacity.textContent).toBe('Проект: 0 / Авто · Весь улей: —')
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'p2')
+    expect(capacity.textContent).toBe('Проект: — / Авто · Весь улей: —')
+  })
+
+  it('shows a selected project override and describes the real Codex adapter ceiling separately', async () => {
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({
+      hive_execution_backend: 'codex_cli',
+      limits: { max_parallel_subagents: 28, codex_cli_batch_limit: 8, codex_cli_batch_limit_reason: 'adapter' },
+      metrics: { total_agents_online: 31 },
+      projects: [
+        { project_id: 'p1', path: 'C:/Repos/One', name: 'One', active_agents_count: 21, max_parallel_subagents: 0 },
+        { project_id: 'p2', path: 'C:/Repos/Two', name: 'Two', active_agents_count: 10, max_parallel_subagents: null }
+      ]
+    }))]} />)
+    const capacity = await screen.findByTestId('hive-parallel-capacity')
+    expect(capacity.textContent).toBe('Проект: 21 · Весь улей: 31 · Настройка: Авто')
+    expect(screen.getByText('Codex CLI: один пакет — до 8 (ограничение адаптера)')).toBeTruthy()
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'p2')
+    expect(capacity.textContent).toBe('Проект: 10 · Весь улей: 31 · Настройка: 28')
+  })
+
+  it('saves a project override independently and only confirms it from Core state', async () => {
+    const path = 'D:/repo-one'
+    const makeEvent = (override?: number | null): CoreEvent => event('hive_state.snapshot', snapshot({
+      watched_repositories: [path],
+      limits: { max_parallel_subagents: 28 },
+      projects: [{ project_id: 'p-one', path, name: 'Repo One', max_parallel_subagents: override, direct_batch_ceiling: 8 }]
+    }))
+    const rendered = render(<HiveDashboard connection="connected" events={[makeEvent()]} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    expect(within(dialog).queryByLabelText('Индивидуальный максимум агентов — Repo One')).toBeNull()
+    rendered.rerender(<HiveDashboard connection="connected" events={[makeEvent(null)]} />)
+    const input = await within(dialog).findByLabelText('Индивидуальный максимум агентов — Repo One')
+    const card = input.closest('li')!
+    expect(input).toHaveProperty('value', '')
+    expect(within(card).getByText(/Верхний предел одного прямого пакета: 8/)).toBeTruthy()
+    await userEvent.type(input, '257')
+    expect(within(card).getByRole('button', { name: 'Сохранить индивидуальный лимит — Repo One' })).toHaveProperty('disabled', true)
+    await userEvent.clear(input)
+    await userEvent.type(input, '0')
+    await userEvent.click(within(card).getByRole('button', { name: 'Сохранить индивидуальный лимит — Repo One' }))
+    expect(calls).toContainEqual({ command: 'core.setHiveSetting', payload: {
+      key: 'project_max_parallel_subagents', value: JSON.stringify({ project_id: 'p-one', max_parallel_subagents: 0 })
+    } })
+    expect(within(card).queryByText(/Индивидуальный лимит сохранён/)).toBeNull()
+    rendered.rerender(<HiveDashboard connection="connected" events={[makeEvent(0)]} />)
+    expect(await within(card).findByText(/Индивидуальный лимит сохранён/)).toBeTruthy()
+    await userEvent.clear(input)
+    await userEvent.click(within(card).getByRole('button', { name: 'Сохранить индивидуальный лимит — Repo One' }))
+    expect(calls).toContainEqual({ command: 'core.setHiveSetting', payload: {
+      key: 'project_max_parallel_subagents', value: JSON.stringify({ project_id: 'p-one', max_parallel_subagents: null })
+    } })
+    expect(calls.some(({ command, payload }) => command === 'core.setHiveSetting' &&
+      (payload as { key?: string }).key === 'max_parallel_subagents')).toBe(false)
   })
 
   it('hive_dashboard_renders_all_sections', async () => {

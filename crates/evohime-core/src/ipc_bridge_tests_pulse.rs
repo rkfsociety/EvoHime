@@ -398,6 +398,87 @@ async fn hive_snapshot_preserves_saved_parallel_limit() {
 }
 
 #[tokio::test]
+async fn project_parallel_override_requires_shell_and_exact_explicit_value() {
+    let directory = tempfile::tempdir().unwrap();
+    let journal = EventJournal::open(directory.path().join("project-limit.db")).unwrap();
+    let mut settings = crate::hive_settings::HiveSettings {
+        max_parallel_subagents: 4,
+        ..Default::default()
+    };
+    let id = settings
+        .register_project(
+            &directory.path().to_string_lossy(),
+            Some("project"),
+            Default::default(),
+        )
+        .unwrap()
+        .project_id
+        .clone();
+    journal.save_hive_settings(&settings).await.unwrap();
+    let bridge = IpcBridge::new(journal.clone());
+    let payload = serde_json::json!({"project_id": id, "max_parallel_subagents": 28}).to_string();
+    let denied: serde_json::Value = serde_json::from_slice(
+        &bridge
+            .set_hive_setting("project_max_parallel_subagents", &payload, "hive_daemon")
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(denied["accepted"], false);
+    for invalid in [
+        serde_json::json!({"project_id": id}),
+        serde_json::json!({"project_id": id, "max_parallel_subagents": 257}),
+        serde_json::json!({"project_id": id, "max_parallel_subagents": -1}),
+        serde_json::json!({"project_id": id, "max_parallel_subagents": "8"}),
+        serde_json::json!({"project_id": "unknown", "max_parallel_subagents": 8}),
+    ] {
+        let response: serde_json::Value = serde_json::from_slice(
+            &bridge
+                .set_hive_setting(
+                    "project_max_parallel_subagents",
+                    &invalid.to_string(),
+                    "shell",
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(response["accepted"], false);
+    }
+    let accepted: serde_json::Value = serde_json::from_slice(
+        &bridge
+            .set_hive_setting("project_max_parallel_subagents", &payload, "shell")
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(accepted["project_id"], id);
+    assert_eq!(accepted["max_parallel_subagents"], 28);
+    let snapshot = bridge.hive_state_snapshot_with_options(true).await.unwrap();
+    assert_eq!(snapshot.limits.max_parallel_subagents, 4);
+    assert_eq!(snapshot.projects[0].max_parallel_subagents, Some(28));
+    assert!(snapshot.projects[0].direct_batch_ceiling.is_some());
+    let reset = serde_json::json!({"project_id": id, "max_parallel_subagents": null}).to_string();
+    let response: serde_json::Value = serde_json::from_slice(
+        &bridge
+            .set_hive_setting("project_max_parallel_subagents", &reset, "shell")
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(response["accepted"], true);
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .unwrap()
+            .project_parallel_ceiling(Some(&id)),
+        4
+    );
+}
+
+#[tokio::test]
 async fn set_hive_setting_daily_budget_usd() {
     let directory = tempfile::tempdir().expect("temp dir");
     let journal =

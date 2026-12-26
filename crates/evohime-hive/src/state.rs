@@ -156,6 +156,8 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                     path: project.path.clone(),
                     name: project.name.clone(),
                     permissions: project.permissions,
+                    max_parallel_subagents: project.max_parallel_subagents,
+                    direct_batch_ceiling: None,
                     paused: settings.is_project_paused(&project.project_id),
                     queen,
                     metrics: HiveMetrics {
@@ -494,6 +496,7 @@ fn limits_for(settings: &HiveSettings) -> HiveLimits {
     HiveLimits {
         max_subagents_per_worker: bounded_u16(settings.max_subagents_per_worker as usize),
         max_parallel_subagents: settings.max_parallel_subagents,
+        ..Default::default()
     }
 }
 

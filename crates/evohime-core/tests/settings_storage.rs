@@ -93,3 +93,80 @@ async fn stale_regular_settings_writes_cannot_change_project_pause() {
     assert!(!restored.is_project_paused(&project.project_id));
     assert_eq!(restored.projects(), &[project]);
 }
+
+#[tokio::test]
+async fn stale_settings_cannot_erase_or_change_project_parallel_override() {
+    let directory = tempfile::tempdir().unwrap();
+    let journal = EventJournal::open(directory.path().join("events.db")).unwrap();
+    let mut settings = HiveSettings {
+        max_parallel_subagents: 4,
+        ..HiveSettings::default()
+    };
+    let id = settings
+        .register_project(
+            &directory.path().to_string_lossy(),
+            Some("project"),
+            Default::default(),
+        )
+        .unwrap()
+        .project_id
+        .clone();
+    journal.save_hive_settings(&settings).await.unwrap();
+    let stale = journal.hive_settings().await.unwrap();
+    journal
+        .set_hive_project_max_parallel_subagents(&id, Some(28))
+        .await
+        .unwrap();
+    journal.save_hive_settings(&stale).await.unwrap();
+    journal
+        .save_hive_settings_payload(&String::from_utf8(stale.to_json().unwrap()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .unwrap()
+            .project_parallel_ceiling(Some(&id)),
+        28
+    );
+    assert!(journal
+        .save_hive_settings(&HiveSettings::default())
+        .await
+        .is_err());
+    let saved = journal.hive_settings().await.unwrap();
+    journal
+        .set_hive_project_max_parallel_subagents(&id, Some(0))
+        .await
+        .unwrap();
+    journal.save_hive_settings(&saved).await.unwrap();
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .unwrap()
+            .project_parallel_ceiling(Some(&id)),
+        0
+    );
+    journal
+        .set_hive_project_max_parallel_subagents(&id, None)
+        .await
+        .unwrap();
+    journal.save_hive_settings(&saved).await.unwrap();
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .unwrap()
+            .project_parallel_ceiling(Some(&id)),
+        4
+    );
+    assert!(journal
+        .set_hive_project_max_parallel_subagents("unknown", Some(8))
+        .await
+        .is_err());
+    assert!(journal
+        .set_hive_project_max_parallel_subagents(&id, Some(257))
+        .await
+        .is_err());
+}
