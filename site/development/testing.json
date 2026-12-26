@@ -2,6 +2,60 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-live-1330-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000946",
+      "model": "qwen/qwen4-35b",
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 94,
+        "toolCalls": 140,
+        "inputTokens": 1919084,
+        "outputTokens": 68118,
+        "totalTokens": 1987202,
+        "cachedTokens": 1183600,
+        "errors": 6,
+        "completedTasks": 3
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "13:00–13:30: Core 946 продолжал работать; манифест 950 найден. 94 новые попытки, 95 успешных ответов и один тайм-аут пересекли границу. Кеш в 71/95 отчётах. 134/140 результатов инструментов успешны, push Королевы штатно отклонён из-за ещё не достигнутой границы публикации; задача завершилась permission_denied. Commit подтверждён результатом инструмента, SHA/CI не установлены. Ограничение не следует ослаблять; нужна корректная обработка отказа.",
+        "en": "13:00–13:30: Core 946 remained active; manifest 950 found. 94 new requests, 95 successful responses and one timeout across the window boundary. Cache reported in 71/95 usage records. 134/140 tool results succeeded; Queen push correctly denied before its configured publication boundary and the task ended permission_denied. Commit result observed, exact SHA/CI not established. Preserve the guard; improve refusal handling."
+      }
+    },
+    {
+      "id": "windows-hive-live-1300-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000946",
+      "model": "qwen/qwen4-35b",
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 149,
+        "toolCalls": 199,
+        "inputTokens": 2612020,
+        "outputTokens": 93611,
+        "totalTokens": 2705631,
+        "cachedTokens": 1680277,
+        "errors": 21,
+        "completedTasks": 1
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Срез 12:30–13:00: активен Core 946, найден новый манифест 949, но ядро не перезапущено. 148/149 ответов завершены успешно; один в работе, ошибок провайдера нет. Кеш в 110/148 отчётах. 178/199 результатов инструментов успешны, семь повторов штатного запрета прямого запуска интерпретатора. Два push подтверждены результатами инструмента, точный SHA/CI не установлен. Это не повторный тест Core 950.",
+        "en": "12:30–13:00 window: active Core 946; compatibility manifest 949 found but core not restarted. 148/149 model attempts ended successfully, one in flight, no provider errors. Cache reported in 110/148 usage records. 178/199 tool results succeeded, seven repeated expected interpreter-policy rejections. Two push tool results succeeded; exact SHA/CI not established. Not a Core 950 replay."
+      }
+    },
+    {
       "id": "windows-hive-live-1230-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",

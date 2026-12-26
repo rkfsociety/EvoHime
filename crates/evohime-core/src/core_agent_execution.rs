@@ -1075,8 +1075,35 @@ fn can_redirect_git_push(
         && !premature
 }
 
-fn policy_denial_should_stop_task(policy_denied: bool, push_order_blocked: bool) -> bool {
-    policy_denied && !push_order_blocked
+const HIVE_PUSH_BOUNDARY_DEFERRED: &str = "hive_push_boundary_deferred";
+
+fn hive_boundary_push_signature(
+    signature: &mut String,
+    tool_name: &str,
+    automatic_enabled: bool,
+    boundary_due: bool,
+) {
+    // Refusal before the boundary is not a dispatched publication. Its
+    // duplicate signature must never consume the first lawful push.
+    if automatic_enabled && tool_name == "git_push" && !boundary_due {
+        signature.push_str("#hive-push-before-boundary");
+    }
+}
+
+fn policy_denial_should_stop_task(
+    policy_denied: bool,
+    push_order_blocked: bool,
+    boundary_deferred: bool,
+) -> bool {
+    policy_denied && !push_order_blocked && !boundary_deferred
+}
+
+fn hive_boundary_deferred_notice(commit_done: bool) -> &'static str {
+    if commit_done {
+        "\n\nCore: локальный коммит подтверждён; публикация отложена до настроенной границы Улья. Push не подтверждён."
+    } else {
+        "\n\nCore: публикация отложена до настроенной границы Улья; коммит и push не подтверждены."
+    }
 }
 
 fn prompt_explicitly_requests_git_push(prompt: &str) -> bool {
@@ -5058,6 +5085,8 @@ impl ToolAgent {
         let mut successful_hive_commits = 0_u32;
         let mut successful_hive_pushes = 0_u32;
         let mut auto_git_push_due_logged = false;
+        let mut hive_boundary_denials = 0_u8;
+        let mut hive_publication_deferred = false;
         let mut hive_push_recovery: Option<HivePushRecovery> = None;
         let mut hive_recovery_needs_test = false;
         let mut hive_recovery_needs_diff = false;
@@ -6122,6 +6151,17 @@ impl ToolAgent {
             let mut saturated_tool_call: Option<(String, u32)> = None;
             tool_calls.retain(|call| {
                 let mut signature = recovery::canonical_call_signature(&call.name, &call.arguments);
+                hive_boundary_push_signature(
+                    &mut signature,
+                    &call.name,
+                    automatic_git_push_enabled,
+                    hive_auto_push_due(
+                        hive_git_push_policy,
+                        successful_hive_commits,
+                        successful_hive_pushes,
+                        goal_completed_in_run,
+                    ),
+                );
                 // Identical observations after an actual dispatch are fresh reads.
                 // Keep all mutation and unrelated duplicate guards intact.
                 if desktop_epoch > 0
@@ -6918,7 +6958,11 @@ impl ToolAgent {
                     || desktop_proof_missing
                     || stalled_delivery_step.is_some()
                     || (failed_batch_recovery_used && failures_without_success >= 5);
-                let review_gap = goal_state_unavailable
+                if hive_publication_deferred {
+                    final_message.push_str(hive_boundary_deferred_notice(commit_done));
+                }
+                let review_gap = hive_publication_deferred
+                    || goal_state_unavailable
                     || (hive_world && rag_report_degraded)
                     || delivery_review_unavailable
                     || !delivery_review_missing.is_empty()
@@ -6981,6 +7025,7 @@ impl ToolAgent {
                     let delivery = serde_json::json!({
                         "terminal_status": terminal_status.unwrap_or("completed"),
                         "commit_created": commit_done,
+                        "publication_deferred": hive_publication_deferred,
                         "pushed_revision": pushed_revision,
                         "ci_required": ci_required,
                         "ci_confirmed": ci_confirmed,
@@ -7603,6 +7648,9 @@ impl ToolAgent {
                         }),
                     );
                 }
+                // Set only by the actual local gate, never by a tool's
+                // untrusted structured response or by an unrelated predicate.
+                let mut boundary_deferred = false;
                 let outcome = if !task_intent.allows_tool(&call.name) {
                     recovery::ToolOutcome {
                         ok: false,
@@ -7714,13 +7762,22 @@ impl ToolAgent {
                         structured: serde_json::json!({}),
                     }
                 } else if premature_auto_push {
+                    boundary_deferred = automatic_git_push_enabled && call.name == "git_push";
+                    if boundary_deferred {
+                        hive_boundary_denials = hive_boundary_denials.saturating_add(1);
+                        hive_publication_deferred = true;
+                    }
                     recovery::ToolOutcome {
                         ok: false,
                         kind: Some(recovery::ToolFailureKind::Denied(
                             recovery::DenialSource::Policy,
                         )),
                         output: "Hive project settings postpone publication until the configured commit or goal boundary".into(),
-                        structured: serde_json::json!({}),
+                        structured: if boundary_deferred {
+                            serde_json::json!({"error_code": HIVE_PUSH_BOUNDARY_DEFERRED, "retry_identical": false})
+                        } else {
+                            serde_json::json!({})
+                        },
                     }
                 } else if push_order_blocked {
                     recovery::ToolOutcome {
@@ -9332,7 +9389,7 @@ impl ToolAgent {
                     } else if matches!(call.name.as_str(), TOOL_EDIT | TOOL_WRITE) {
                         failed_file_paths.remove(&call.name);
                     }
-                } else {
+                } else if !boundary_deferred {
                     if matches!(call.name.as_str(), TOOL_EDIT | TOOL_WRITE) {
                         if outcome.output.contains("stale file revision")
                             || outcome.output.contains("patch context mismatch")
@@ -9652,6 +9709,7 @@ impl ToolAgent {
                 if outcome.ok && call.name == "git_push" && auto_git_push_due {
                     successful_hive_pushes = successful_hive_pushes.saturating_add(1);
                     auto_git_push_due_logged = false;
+                    hive_publication_deferred = false;
                     // A publication is a new confirmed effect, not a
                     // duplicate-loop stop. Do not force a tool-free final
                     // while the requested verification is still outstanding.
@@ -9962,7 +10020,25 @@ impl ToolAgent {
                 } else if mutation_done {
                     steps_without_mutation = 0;
                 }
-                if failed && !recovery_started {
+                if boundary_deferred {
+                    // The gate refused dispatch, not permission to the entire
+                    // task. Continue existing delivery/goal verification only;
+                    // a second premature attempt gets the reserved final turn.
+                    deferred_guidance.push(
+                        "Публикация ещё не разрешена настройкой Улья. Не повторяй push, не меняй режим или права и не обходи отказ другими инструментами. Продолжи оставшиеся разрешённые критерии и проверку результата; если дальнейшего законного шага нет, дай итог с фактическим локальным коммитом и отложенной публикацией. Core сам проверит наступление настроенной границы.".into(),
+                    );
+                    if hive_boundary_denials >= 2 {
+                        force_final_answer_next = true;
+                    }
+                    write_model_trace(
+                        "task.git_push_boundary_deferred",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "attempt": hive_boundary_denials,
+                            "commit_created": commit_done,
+                        }),
+                    );
+                } else if failed && !recovery_started {
                     let schema = evohime_tool_runtime::builtin_input_schema(&call.name);
                     let description = self
                         .tools
@@ -10040,8 +10116,11 @@ impl ToolAgent {
                         recovery::DenialSource::Policy
                     ))
                 );
-                let terminal_policy_denied =
-                    policy_denial_should_stop_task(policy_denied, push_order_blocked);
+                let terminal_policy_denied = policy_denial_should_stop_task(
+                    policy_denied,
+                    push_order_blocked,
+                    boundary_deferred,
+                );
                 let recovery_failed = !outcome.ok
                     && matches!(
                         (recovery_phase, call.name.as_str()),
@@ -10359,16 +10438,17 @@ mod tests {
         counts_toward_consecutive_failure_stop, delivery_review_contract, delivery_review_messages,
         exempt_from_repeated_failure_escalation, file_gate_target, goal_criteria_review_messages,
         grant_hive_auto_push_continuation, hive_auto_push_due,
-        hive_auto_push_due_after_delivery_review, hive_project_read_allowed,
-        hive_project_tool_permission, hive_queen_direct_tool_excluded,
-        inject_observed_expected_hash, is_tool_evidence_reference, model_tool_observation,
-        observed_file_revision_for, parse_delivery_review, pending_delivery_step,
-        pending_goal_criteria, planned_read_target, policy_denial_should_stop_task,
-        prompt_explicitly_forbids_git_push, prompt_explicitly_requests_git_push,
-        read_coverage_target, request_allows_mutation, subagent_tool_allowed, tool_call_arguments,
-        tool_call_is_git_push, tool_preflight_can_be_offered, update_observed_file_revision,
-        workspace_file_revision_key, SubagentRunScope, ToolAgent, MAX_MODEL_TOOL_PREVIEW_BYTES,
-        MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
+        hive_auto_push_due_after_delivery_review, hive_boundary_deferred_notice,
+        hive_boundary_push_signature, hive_project_read_allowed, hive_project_tool_permission,
+        hive_queen_direct_tool_excluded, inject_observed_expected_hash, is_tool_evidence_reference,
+        model_tool_observation, observed_file_revision_for, parse_delivery_review,
+        pending_delivery_step, pending_goal_criteria, planned_read_target,
+        policy_denial_should_stop_task, prompt_explicitly_forbids_git_push,
+        prompt_explicitly_requests_git_push, read_coverage_target, request_allows_mutation,
+        subagent_tool_allowed, tool_call_arguments, tool_call_is_git_push,
+        tool_preflight_can_be_offered, update_observed_file_revision, workspace_file_revision_key,
+        SubagentRunScope, ToolAgent, MAX_MODEL_TOOL_PREVIEW_BYTES, MAX_TRACE_TOOL_OUTPUT_BYTES,
+        TOOL_OUTPUT_TRUNCATION_SUFFIX,
     };
     use crate::logging::redact_boundary_text;
     use crate::sensitive_data_guardrails;
@@ -11008,9 +11088,39 @@ mod tests {
 
     #[test]
     fn required_push_policy_denial_is_recoverable() {
-        assert!(!policy_denial_should_stop_task(true, true));
-        assert!(policy_denial_should_stop_task(true, false));
-        assert!(!policy_denial_should_stop_task(false, false));
+        assert!(!policy_denial_should_stop_task(true, true, false));
+        assert!(policy_denial_should_stop_task(true, false, false));
+        assert!(!policy_denial_should_stop_task(false, false, false));
+    }
+
+    #[test]
+    fn queen_early_push_is_deferred_without_consuming_the_lawful_push() {
+        use crate::hive_settings::HiveGitPushPolicy;
+
+        let policy = HiveGitPushPolicy::AfterGoalCompletion;
+        let early_due = hive_auto_push_due(policy, 1, 0, false);
+        assert!(!early_due);
+        assert!(!policy_denial_should_stop_task(true, false, true));
+        assert!(policy_denial_should_stop_task(true, false, false));
+
+        let base = "git_push:{}";
+        let mut early = base.to_owned();
+        hive_boundary_push_signature(&mut early, "git_push", true, early_due);
+        let mut lawful = base.to_owned();
+        hive_boundary_push_signature(
+            &mut lawful,
+            "git_push",
+            true,
+            hive_auto_push_due(policy, 1, 0, true),
+        );
+        assert_ne!(early, lawful);
+        assert_eq!(lawful, base);
+        let mut unauthorized = base.to_owned();
+        hive_boundary_push_signature(&mut unauthorized, "git_push", false, false);
+        assert_eq!(unauthorized, base);
+        assert!(hive_boundary_deferred_notice(true).contains("локальный коммит подтверждён"));
+        assert!(hive_boundary_deferred_notice(true).contains("Push не подтверждён"));
+        assert!(hive_boundary_deferred_notice(false).contains("коммит и push не подтверждены"));
     }
 
     #[test]
