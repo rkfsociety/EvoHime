@@ -11,6 +11,19 @@ final class SettingsPresentation {
         int last=count%10, lastTwo=count%100;
         return count+" "+(lastTwo>=11&&lastTwo<=14?"городов":last==1?"город":last>=2&&last<=4?"города":"городов");
     }
+    /** Display-only normalization of old automatic Hive agent labels. */
+    static String hiveAgentName(String name,boolean english){
+        String alias=name.trim().replaceAll("\\s+"," ").toLowerCase(java.util.Locale.ROOT);
+        switch(alias){
+            case "архитектор города":case "архитектор системы":
+            case "city architect":case "system architect":
+                return english?"System architect":"Архитектор системы";
+            default:return name;
+        }
+    }
+    static String hiveSystemFallback(boolean primary,boolean english){
+        return english?(primary?"Main system":"System"):(primary?"Главная система":"Система");
+    }
     static String moduleTitle(String id){
         switch(id){
             case "media-voice":return "Голос и медиа";

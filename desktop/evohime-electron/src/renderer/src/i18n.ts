@@ -2320,7 +2320,13 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Вписать карту': 'Fit map',
   'Вписать': 'Fit',
   'Сканирование карты проекта…': 'Scanning project map…',
-  'Город выбранного проекта не найден': 'Selected project city not found',
+  'Карта выбранного проекта не найдена': 'Selected project map not found',
+  'Архитектор системы': 'System architect',
+  'Этап развития системы': 'System growth stage',
+  '3. Перестроенная система': '3. Rebuilt system',
+  '0. Нулевой старт (только Королева)': '0. Initial state (Queen only)',
+  'Перестроить систему (анимация)': 'Rebuild system (animation)',
+  'проектов:': 'projects:',
   'Пульсы остановлены': 'Pulses paused',
   'Агенты выполняют задачи': 'Agents are working',
   'Фоновое наблюдение ждёт лимита': 'Background observation is waiting for limits',
@@ -2329,6 +2335,9 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Нет доступа к папке проекта': 'Project folder access denied',
   'Не удалось разобрать структуру проекта': 'Could not parse the project structure',
   'Сканирование проекта превысило лимит времени': 'Project scan timed out',
+  'Показана последняя доступная карта; данные могли измениться': 'Showing the last available map; data may have changed',
+  'Сканирование неполное; счётчики могут быть неполными': 'Partial scan; counts may be incomplete',
+  'Достигнут предел объёма сканирования проекта': 'Project scan size limit reached',
   'Карта проекта недоступна': 'Project map unavailable',
   'Работа агентов': 'Agent work',
   'Запись файлов': 'File writes',
@@ -2577,6 +2586,15 @@ export function translate<T>(value: T, locale?: AppLocale): T
 export function translate(value: unknown, locale = activeLocale): unknown {
   if (typeof value !== 'string' || locale !== 'en') return value
   return ENGLISH[value] ?? value
+}
+
+/** Only known legacy Hive display aliases; persisted names, user text and IDs remain untouched. */
+export function hiveAgentDisplayName(name: string, locale = activeLocale): string {
+  const alias = name.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru-RU')
+  if (['архитектор города', 'архитектор системы', 'city architect', 'system architect'].includes(alias)) {
+    return translate('Архитектор системы', locale)
+  }
+  return name
 }
 
 export function formatDateTime(date: Date | number): string {

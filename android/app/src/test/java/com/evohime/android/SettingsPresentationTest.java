@@ -10,6 +10,14 @@ public class SettingsPresentationTest {
         assertEquals("21 чат",SettingsPresentation.chatCount(21));
         assertEquals("23 чата",SettingsPresentation.chatCount(23));
     }
+    @Test public void hiveSystemNamesAreDisplayOnlyAndLocalized(){
+        assertEquals("Архитектор системы",SettingsPresentation.hiveAgentName("Архитектор города",false));
+        assertEquals("System architect",SettingsPresentation.hiveAgentName("City Architect",true));
+        assertEquals("System architect",SettingsPresentation.hiveAgentName("Архитектор системы",true));
+        assertEquals("Архитектор города N",SettingsPresentation.hiveAgentName("Архитектор города N",false));
+        assertEquals("Главная система",SettingsPresentation.hiveSystemFallback(true,false));
+        assertEquals("System",SettingsPresentation.hiveSystemFallback(false,true));
+    }
     @Test public void cityLabelsUseCorrectRussianPlural(){
         assertEquals("0 городов",SettingsPresentation.cityCount(0));
         assertEquals("1 город",SettingsPresentation.cityCount(1));

@@ -19,6 +19,22 @@ fn is_trusted_hive_daemon(client: Option<&AuthenticatedIpcClient>) -> bool {
     })
 }
 
+// Scope and terminal outcomes are Core-owned projections. The generic
+// audit command must not manufacture evidence consumed by Survey.
+fn hive_audit_source_allowed(
+    client: Option<&AuthenticatedIpcClient>,
+    task_id: &str,
+    event_type: &str,
+) -> bool {
+    match event_type {
+        "hive.task.scope" | "task.completed" | "task.failed" | "task.stopped" => false,
+        "hive.survey.workspace_basis" => {
+            task_id.starts_with("eva-pulse-") && is_trusted_hive_daemon(client)
+        }
+        _ => true,
+    }
+}
+
 fn start_task_route_hint(start: &generated::StartTask) -> Option<String> {
     if start.conversation_id == crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID {
         return Some("hive".into());
@@ -751,10 +767,20 @@ impl IpcBridge {
                     .await?;
             }
             Some(generated::command_envelope::Command::SubmitHiveAudit(request)) => {
-                let payload = self
-                    .submit_hive_audit(&request.task_id, &request.event_type, &request.payload)
-                    .await
-                    .unwrap_or_else(error_response_payload);
+                let payload = if !hive_audit_source_allowed(
+                    authenticated_client,
+                    &request.task_id,
+                    &request.event_type,
+                ) {
+                    serde_json::to_vec(&serde_json::json!({
+                        "accepted": false,
+                        "error_code": "hive_audit_source_not_authorized",
+                    }))?
+                } else {
+                    self.submit_hive_audit(&request.task_id, &request.event_type, &request.payload)
+                        .await
+                        .unwrap_or_else(error_response_payload)
+                };
                 self.write_response(writer, "hive_audit.submitted", payload)
                     .await?;
             }
@@ -1261,5 +1287,46 @@ mod start_task_route_tests {
             }
         )));
         assert!(!super::is_trusted_hive_daemon(None));
+    }
+    #[test]
+    fn survey_basis_and_core_scope_cannot_be_forged_by_generic_audit() {
+        let daemon = super::super::AuthenticatedIpcClient {
+            client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
+            client_role: "shell".into(),
+            client_capabilities: vec!["hive-daemon".into()],
+        };
+        let shell = super::super::AuthenticatedIpcClient {
+            client_id: "electron-shell".into(),
+            client_capabilities: Vec::new(),
+            ..daemon.clone()
+        };
+        let task = "eva-pulse-test";
+        let basis = "hive.survey.workspace_basis";
+        assert!(super::hive_audit_source_allowed(Some(&daemon), task, basis));
+        assert!(!super::hive_audit_source_allowed(Some(&shell), task, basis));
+        assert!(!super::hive_audit_source_allowed(None, task, basis));
+        assert!(!super::hive_audit_source_allowed(
+            Some(&daemon),
+            "ordinary-chat",
+            basis
+        ));
+        for event in [
+            "hive.task.scope",
+            "task.completed",
+            "task.failed",
+            "task.stopped",
+        ] {
+            assert!(!super::hive_audit_source_allowed(
+                Some(&daemon),
+                task,
+                event
+            ));
+            assert!(!super::hive_audit_source_allowed(Some(&shell), task, event));
+        }
+        assert!(super::hive_audit_source_allowed(
+            Some(&daemon),
+            task,
+            "eva_pulse.signal.accepted"
+        ));
     }
 }

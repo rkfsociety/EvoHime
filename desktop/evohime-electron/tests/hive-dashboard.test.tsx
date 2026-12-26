@@ -758,6 +758,18 @@ describe('hive dashboard', () => {
     })
   })
 
+  it('shows the system architect alias without changing the agent filter identity', async () => {
+    const active = { id: 'legacy-architect-id', display_name: 'Архитектор города', role: 'architect', current_action: 'executing' }
+    const custom = { ...active, id: 'custom-agent-id', display_name: 'Архитектор города N' }
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ active_agents: [active, custom] }))]} />)
+    const agents = within(await screen.findByRole('region', { name: 'Активные агенты' }))
+    expect(agents.getAllByRole('listitem').map(row => row.querySelector('strong')?.textContent))
+      .toEqual(['Архитектор системы', 'Архитектор города N'])
+    const filter = screen.getByRole('combobox', { name: 'Фильтр по агенту' })
+    expect(within(filter).getByRole('option', { name: 'Архитектор системы' })).toHaveProperty('value', 'legacy-architect-id')
+    expect(active.display_name).toBe('Архитектор города')
+  })
+
   it('keeps individual names when agents share a role and the team changes', async () => {
     const first = { id: 'a', display_name: 'Исследователь зависимостей · 3', role: 'researcher', current_action: 'executing' }
     const second = { ...first, id: 'b', display_name: 'Исследователь отчётов · 4' }

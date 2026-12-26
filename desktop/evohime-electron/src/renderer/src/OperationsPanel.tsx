@@ -1,4 +1,4 @@
-import { formatNumber, translate } from './i18n'
+import { formatNumber, hiveAgentDisplayName, translate } from './i18n'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -1751,7 +1751,7 @@ function describeToolStart(body: Record<string, unknown>, actor = ''): string {
       const raw = tool === 'hive_delegate_agent'
         ? (args['agent_name'] ?? args['role'] ?? args['task'])
         : (args['path'] ?? args['command'] ?? args['file'] ?? args['query'])
-      if (typeof raw === 'string') target = shortText(raw, 80)
+      if (typeof raw === 'string') target = shortText(tool === 'hive_delegate_agent' && typeof args['agent_name'] === 'string' ? hiveAgentDisplayName(raw) : raw, 80)
     } catch {
       target = ''
     }
@@ -1816,16 +1816,17 @@ function resolveEventActorLabel(
   events: readonly CoreEvent[] = []
 ): string {
   const active = activeAgents.find((agent) => agent.id === taskId)
-  if (active?.displayName?.trim()) return active.displayName.trim()
+  if (active?.displayName?.trim()) return hiveAgentDisplayName(active.displayName.trim())
   const taskPrompt = events.find((event) => event.taskId === taskId && event.eventType === 'task.started')
   if (taskPrompt) {
     const name = agentNameFromTaskPrompt(eventBody(taskPrompt)['prompt'])
-    if (name) return name
+    if (name) return hiveAgentDisplayName(name)
   }
   const role = active?.role || parseDelegatedRoleFromTaskId(taskId)
   if (!role) return 'Королева Ева'
   const normalized = role.trim().toLowerCase()
   const known = HIVE_ROLE_AGENT_LABELS[normalized]
+  if (normalized === 'architect') return translate('Архитектор системы')
   return `${known ?? role} задачи`
 }
 
@@ -1945,12 +1946,12 @@ function hiveActivityDescription(
       const roleLabel = HIVE_ROLE_AGENT_LABELS[role.toLowerCase()] ?? role
       const name = canonicalDelegatedAgentName(event.taskId, role, requestedName, events)
         || requestedName
-        || `${roleLabel || 'Агент'} задачи`
+        || (role.toLowerCase() === 'architect' ? 'Архитектор системы' : `${roleLabel || 'Агент'} задачи`)
       const goal = visibleHiveGoal(typeof args['prompt'] === 'string' ? args['prompt'] : undefined)
       const plan = visibleHiveGoal(typeof args['plan_summary'] === 'string' ? args['plan_summary'] : undefined)
       const detailed = Boolean(role || requestedName || goal || plan)
       return {
-        text: detailed ? `Королева поручает задачу: ${name}` : 'Королева поручает задачу',
+        text: detailed ? `Королева поручает задачу: ${hiveAgentDisplayName(name)}` : 'Королева поручает задачу',
         goal,
         plan,
         delegation: detailed ? 'detailed' : 'placeholder'
@@ -4931,13 +4932,13 @@ export function HiveDashboard({
     ? hiveProjects.findIndex((project) => project.projectId === selectedHiveProject.projectId)
     : 0
   const selectedProjectMap = useMemo(() => projectCityMapSnapshot
-    ? findCityIslandForProject(projectCityMapSnapshot, selectedHiveProject?.name, selectedHiveProjectIndex)
+    ? findCityIslandForProject(projectCityMapSnapshot, selectedHiveProject?.name, selectedHiveProjectIndex, selectedHiveProject?.path)
     : null,
-  [projectCityMapSnapshot, selectedHiveProject?.name, selectedHiveProjectIndex])
+  [projectCityMapSnapshot, selectedHiveProject?.name, selectedHiveProjectIndex, selectedHiveProject?.path])
   const cityMapAvailability = !projectCityMapSnapshot
     ? !api || !connected || projectCityMapUnavailable ? 'unavailable' : 'loading'
     : !selectedProjectMap
-      ? 'project-not-found'
+      ? projectCityMapSnapshot.capital.source === 'embedded_manifest' && projectCityMapSnapshot.capital.workspace_key === undefined ? 'loading' : 'project-not-found'
       : selectedProjectMap.status === 'unavailable'
         ? 'unavailable'
         : selectedProjectMap.source === 'embedded_manifest' ? 'loading' : 'available'
@@ -5012,7 +5013,7 @@ export function HiveDashboard({
     city.sectors.flatMap((sector) => sector.agents.filter((node) => node.busy))
   ) ?? []
   const liveProjectMap = selectedProjectMap?.source === 'live_workspace'
-    && (selectedHoneycombCity?.modules.length ?? 0) === 0
+    && ((selectedHoneycombCity?.modules.length ?? 0) === 0 || selectedProjectMap.status === 'partial' || selectedProjectMap.status === 'stale')
     ? selectedProjectMap
     : null
   const minuteLimit = !codexHiveActive && budget.historyAvailable && budget.limits.rpm > 0
@@ -5164,7 +5165,7 @@ export function HiveDashboard({
           ) : selectedHiveActiveAgents.length > 0 ? (
             <ul className="hive-agent-list">
               {selectedHiveActiveAgents.map((agent) => {
-                const agentName = agent.displayName || agent.id || translate('Агент улья')
+                const agentName = hiveAgentDisplayName(agent.displayName || agent.id || translate('Агент улья'))
                 const label = agent.displayName?.trim().toLowerCase()
                 const matches = label ? busyNodes.filter((node) =>
                   node.name.trim().toLowerCase() === label || node.topic.trim().toLowerCase() === label
@@ -5493,7 +5494,7 @@ export function HiveDashboard({
             >
               <option value="">{translate('Все агенты')}</option>
               {selectedHiveActiveAgents.map((agent) => (
-                <option key={agent.id} value={agent.id}>{agent.displayName || agent.id}</option>
+                <option key={agent.id} value={agent.id}>{hiveAgentDisplayName(agent.displayName || agent.id)}</option>
               ))}
             </select>
             {activity.length ? (

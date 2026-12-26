@@ -2,6 +2,63 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-autonomy-survey-stopped-2101-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000963",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Следующий автономный цикл стартовал в 20:58:29 UTC+02; пользователь остановил автономность в 21:01:37. Нет зарегистрированных изменений исходников или push. Завершённый Survey и отдельная статистика модели не подтверждены; наблюдавшийся интервал не является измерением полной длительности задачи.",
+        "en": "The next autonomous cycle began at 20:58:29 UTC+02; the user stopped autonomy at 21:01:37. No source changes or push recorded. No completed Survey or separate model measurements established; the observed interval is not a measured full task duration."
+      }
+    },
+    {
+      "id": "windows-hive-autonomy-survey-2058-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000963",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 297.132,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Core 963/Hive 177/UI 549: Git синхронизирован, изолированная копия готова, модель Codex CLI фактически запущена (medium). Шесть делегирований, пик 2; 5 отчётов приняты, 1 revise_plan. Четыре логических запроса Королевы, две проверки доставки; 16 подтверждённых начал Codex turn во всех связанных сессиях, не обычные API-запросы. Второй архитектор: локальный max_iterations=8, пять логических запросов. Терминальный partial, структурно разбираемая карта не сохранена как durable Survey. Токены и стоимость неизвестны. Нет коммита, push или CI.",
+        "en": "Core 963/Hive 177/UI 549: Git synced, isolated worktree ready, Codex CLI model actually ran (medium). Six delegations, peak two; five accepted reports and one revise_plan. Four logical Queen requests, two delivery reviews; 16 acknowledged Codex turn starts across related sessions, not ordinary API requests. Second architect: local max_iterations=8, five logical requests. Terminal partial; structurally parseable map not persisted as a durable Survey. Tokens and cost unknown. No commit, push or CI."
+      }
+    },
+    {
+      "id": "windows-updater-177-retry-installed-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.0177",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "После повторных попыток обновления 20:27:01 подтверждена установка updater 177/Core 963/Shell 248/UI 549/Hive 177, health=true в 20:27:06. Точная первая причина отказа запуска Windows и число попыток неизвестны. Updater 178 опубликован с 10/10 успешными проверками CI, но в этом живом тесте не установлен.",
+        "en": "After repeated update attempts, installation of updater 177/Core 963/Shell 248/UI 549/Hive 177 was verified at 20:27:01, health=true at 20:27:06. The precise initial Windows launch failure and attempt count are unknown. Updater 178 passed 10/10 CI checks and was published but was not installed during this live test."
+      }
+    },
+    {
       "id": "windows-hive-autonomy-fresh-checkout-1840-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",
@@ -3265,22 +3322,46 @@
   ],
   "issues": [
     {
-      "id": "hive-daemon-lease-format-regression-2026-12-26",
+      "id": "hive-survey-basis-retry-2026-12-26",
       "area": "hive",
       "status": "open",
       "title": {
-        "ru": "Улей: отказ подлинных рабочих копий при автономном запуске",
-        "en": "Hive: valid daemon worktrees rejected at autonomous startup"
+        "ru": "Улей: неполный Survey и повтор разведки после смены базы",
+        "en": "Hive: incomplete Survey and repeated research after base change"
       },
       "note": {
-        "ru": "Core 960 проверяет абсолютный Hive-lease валидатором обычного относительного root_ref, что блокирует модель до старта. Синхронизация и база рабочей копии подтверждены; требуется отдельная проверка точно привязанного Hive-lease, без разрешения произвольных абсолютных путей.",
-        "en": "Core 960 checks an absolute Hive lease using the normal relative-root_ref validator, preventing model startup. Synchronization and worktree base verified; requires a distinct exact-bound Hive lease validator without permitting arbitrary absolute paths."
+        "ru": "Core 963/Hive 177: реальная автономная задача дошла до модели и шести делегирований, но завершилась partial. Разбираемый blueprint не сохранён; следующий цикл начался до остановки пользователем. Анализ checkout 0edd5425: preflight fast-forward может сменить dispatch fingerprint и снять cooldown. Нужны привязка к фактически исследованной базе, проверка карты и ограниченное точечное обновление. Исправление и живой повтор не подтверждены.",
+        "en": "Core 963/Hive 177: a live autonomous task reached model execution and six delegations but ended partial. Parseable blueprint was not persisted; the next cycle began before the user stopped autonomy. Source review at checkout 0edd5425: preflight fast-forward can change the dispatch fingerprint and reset cooldown. Bind to the actual surveyed base, validate the map and bound targeted refreshes. Fix and live replay not established."
       },
       "source": "docs/audit-hive-desktop-session-2026-12-26.md",
       "history": [
         {
           "date": "2026-12-26",
           "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "hive-daemon-lease-format-regression-2026-12-26",
+      "area": "hive",
+      "status": "resolved",
+      "title": {
+        "ru": "Улей: отказ подлинных рабочих копий при автономном запуске",
+        "en": "Hive: valid daemon worktrees rejected at autonomous startup"
+      },
+      "note": {
+        "ru": "Core 960 проверяет абсолютный Hive-lease валидатором обычного относительного root_ref, что блокирует модель до старта. Синхронизация и база рабочей копии подтверждены; требуется отдельная проверка точно привязанного Hive-lease, без разрешения произвольных абсолютных путей. Живой повтор на Core 963/Hive 177 подтвердил вход в изолированную копию и фактическую работу Codex CLI; прежняя блокировка до модели не повторилась. Закрыта именно проверенная граница запуска, не весь автономный цикл: Survey остался partial.",
+        "en": "Core 960 checks an absolute Hive lease using the normal relative-root_ref validator, preventing model startup. Synchronization and worktree base verified; requires a distinct exact-bound Hive lease validator without permitting arbitrary absolute paths. Core 963/Hive 177 live replay verified isolation and actual Codex CLI execution; the previous pre-model rejection did not recur. Only this verified startup boundary is resolved, not the full autonomous cycle: Survey remained partial."
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "history": [
+        {
+          "date": "2026-12-26",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-26",
+          "status": "resolved"
         }
       ]
     },

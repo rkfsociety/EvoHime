@@ -21,9 +21,10 @@
 //! - hard limits on depth, entries per directory, files, manifests, and
 //!   payload size, with deterministic truncation (see [`fit_snapshot_to_payload`](crate::city_map::fit_snapshot_to_payload)).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -31,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the [`HiveCityMapSnapshot`] schema. Any field addition, removal,
 /// or semantic change requires incrementing this constant.
-pub const HIVE_CITY_MAP_SCHEMA_VERSION: u32 = 1;
+pub const HIVE_CITY_MAP_SCHEMA_VERSION: u32 = 2;
 
 /// Hard ceiling of the serialized snapshot JSON produced inside
 /// `evohime-hive`. Strictly below the Electron client limit (`512 KiB`) and
@@ -226,15 +227,32 @@ fn extension_of(name: &str) -> String {
 
 /// Counts text lines in a file bounded by [`MAX_SOURCE_FILE_BYTES`]; binary
 /// files (by extension or NUL byte in the first chunk) are skipped.
-fn count_file_lines(path: &Path, extension: &str) -> io::Result<Option<u64>> {
+fn count_file_lines(
+    path: &Path,
+    extension: &str,
+    budget: ScanBudget<'_>,
+) -> io::Result<Option<u64>> {
     if BINARY_EXTENSIONS.contains(&extension) {
         return Ok(None);
     }
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.len() > MAX_SOURCE_FILE_BYTES {
+    let metadata = fs::symlink_metadata(path)
+        .inspect_err(|error| budget.mark(map_walk_error(io::Error::from(error.kind()))))?;
+    if !metadata.is_file() {
+        budget.mark(CityIslandUnavailableReason::RepoUnreadable);
         return Ok(None);
     }
-    let bytes = fs::read(path)?;
+    if metadata.len() > MAX_SOURCE_FILE_BYTES {
+        budget.mark(CityIslandUnavailableReason::ScanLimit);
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_SOURCE_FILE_BYTES + 1).read_to_end(&mut bytes))
+        .inspect_err(|error| budget.mark(map_walk_error(io::Error::from(error.kind()))))?;
+    if bytes.len() as u64 > MAX_SOURCE_FILE_BYTES {
+        budget.mark(CityIslandUnavailableReason::ScanLimit);
+        return Ok(None);
+    }
     if bytes[..bytes.len().min(8192)].contains(&0u8) {
         return Ok(None);
     }
@@ -281,6 +299,10 @@ pub enum CityIslandStatus {
     Ready,
     /// Structure is temporarily unavailable; see `reason`.
     Unavailable,
+    /// A time-limited scan observed real modules or files, but metrics are incomplete.
+    Partial,
+    /// Last usable structure for the same workspace; not a current measurement.
+    Stale,
 }
 
 /// Diagnostic reason for an [`CityIslandStatus::Unavailable`] island.
@@ -297,6 +319,8 @@ pub enum CityIslandUnavailableReason {
     InvalidManifest,
     /// Scan budget (`MAX_REPO_SCAN_DURATION`) was exhausted.
     ScanTimeout,
+    /// A bounded traversal, manifest, text, module or edge limit was reached.
+    ScanLimit,
 }
 
 /// Detected technology ecosystem of a repository.
@@ -569,12 +593,12 @@ pub struct HiveCityBlueprintInventory {
     pub total_lines: u64,
 }
 
-/// Validates an AI-authored city plan against the actual checkout and gathers
-/// bounded statistics without limiting the model to recognized manifest types.
-pub fn inspect_hive_city_blueprint(
+/// Returns a normalized, shape-checked blueprint with module paths independently
+/// checked in the checkout, without running the advisory statistics scanner.
+pub(crate) fn checked_blueprint_checkout(
     checkout_root: &Path,
     blueprint: &HiveCityBlueprint,
-) -> Option<HiveCityBlueprintInventory> {
+) -> Option<HiveCityBlueprint> {
     let blueprint = normalized_blueprint_paths(blueprint)?;
     if validate_hive_city_blueprint_shape(&blueprint).is_err() {
         return None;
@@ -599,6 +623,18 @@ pub fn inspect_hive_city_blueprint(
         }
     }
 
+    Some(blueprint)
+}
+
+/// Validates an AI-authored city plan against the actual checkout and gathers
+/// bounded statistics without limiting the model to recognized manifest types.
+pub fn inspect_hive_city_blueprint(
+    checkout_root: &Path,
+    blueprint: &HiveCityBlueprint,
+) -> Option<HiveCityBlueprintInventory> {
+    let blueprint = checked_blueprint_checkout(checkout_root, blueprint)?;
+    let root = fs::canonicalize(checkout_root).ok()?;
+
     let mut walked = Vec::new();
     let deadline = Instant::now() + MAX_TOTAL_SCAN_DURATION;
     // Statistics are advisory. A slow or unreadable subtree cannot veto the
@@ -610,6 +646,7 @@ pub fn inspect_hive_city_blueprint(
         &mut walked,
         ScanBudget {
             deadline: Some(deadline),
+            coverage: None,
         },
     );
 
@@ -632,10 +669,17 @@ pub fn inspect_hive_city_blueprint(
         };
         *file_count = file_count.saturating_add(1);
         *line_count = line_count.saturating_add(
-            count_file_lines(&file.absolute_path, &file.extension)
-                .ok()
-                .flatten()
-                .unwrap_or(0),
+            count_file_lines(
+                &file.absolute_path,
+                &file.extension,
+                ScanBudget {
+                    deadline: Some(deadline),
+                    coverage: None,
+                },
+            )
+            .ok()
+            .flatten()
+            .unwrap_or(0),
         );
         if houses.len() < MAX_FILES_PER_MODULE {
             houses.push(file.relative_path.clone());
@@ -873,6 +917,9 @@ pub struct CityIsland {
     pub role: CityIslandRole,
     /// Provenance of the structure.
     pub source: CityIslandSource,
+    /// Opaque identifier of the exact configured workspace reference; never a local path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_key: Option<String>,
     /// Availability status.
     pub status: CityIslandStatus,
     /// Diagnostic reason when `status` is `unavailable`.
@@ -932,6 +979,9 @@ pub enum CityMapError {
 
 /// Validates one island against the documented field ranges and edge rules.
 pub fn validate_island(island: &CityIsland) -> Result<(), CityMapError> {
+    if (island.status == CityIslandStatus::Ready) != island.reason.is_none() {
+        return Err(CityMapError::ValueOutOfRange("island.reason"));
+    }
     if island.accent_hue > 360 {
         return Err(CityMapError::ValueOutOfRange("accent_hue"));
     }
@@ -1059,8 +1109,13 @@ fn finalize_island(island: &mut CityIsland) {
 /// metric fields (file/line counts). `generated_at_ms` is never included.
 fn compute_revision_hash(island: &CityIsland) -> String {
     let mut content = format!(
-        "rev={};structure={};files={};lines={}",
-        island.structure_hash, island.status as u8, island.total_files, island.total_lines
+        "rev={};structure={};files={};lines={};scope={:?};reason={:?}",
+        island.structure_hash,
+        island.status as u8,
+        island.total_files,
+        island.total_lines,
+        island.workspace_key,
+        island.reason
     );
     for building in &island.buildings {
         content.push_str(&format!(
@@ -1099,6 +1154,12 @@ pub fn prepare_island(mut island: CityIsland) -> CityIsland {
     finalize_island(&mut island);
     island.revision_hash = compute_revision_hash(&island);
     island
+}
+
+/// Binds the scanned island to the exact registered workspace reference without exposing a path.
+pub fn bind_island_to_workspace(mut island: CityIsland, workspace: &str) -> CityIsland {
+    island.workspace_key = Some(fnv_hex(fnv1a_128(workspace.trim().as_bytes())));
+    prepare_island(island)
 }
 
 /// Assembles a snapshot from a prepared capital and prepared satellites,
@@ -1157,11 +1218,25 @@ pub fn fit_snapshot_to_payload(mut snapshot: HiveCityMapSnapshot) -> HiveCityMap
             continue;
         }
         // Extreme fallback (embedded capital alone always fits comfortably).
+        let capital = if snapshot.capital.source == CityIslandSource::LiveWorkspace {
+            let mut unavailable = unavailable_island(
+                snapshot.capital.id.clone(),
+                snapshot.capital.name.clone(),
+                snapshot.capital.role,
+                CityIslandUnavailableReason::ScanLimit,
+            );
+            unavailable
+                .workspace_key
+                .clone_from(&snapshot.capital.workspace_key);
+            prepare_island(unavailable)
+        } else {
+            embedded_capital_island()
+        };
         let fallback = HiveCityMapSnapshot {
             schema_version: HIVE_CITY_MAP_SCHEMA_VERSION,
             generated_at_ms: snapshot.generated_at_ms,
             revision_hash: String::new(),
-            capital: embedded_capital_island(),
+            capital,
             satellites: Vec::new(),
         };
         return HiveCityMapSnapshot {
@@ -1179,9 +1254,12 @@ fn prune_satellite_payload(satellites: &mut [CityIsland]) {
             island.edges.sort_by_key(|edge| edge.weight);
             let cut = island.edges.len().div_ceil(4).max(1);
             island.edges.drain(..cut);
+            mark_payload_limited(island);
             continue;
         }
-        drop_secondary_buildings(island);
+        if drop_secondary_buildings(island) {
+            mark_payload_limited(island);
+        }
     }
 }
 
@@ -1190,9 +1268,23 @@ fn reduce_capital_payload(capital: &mut CityIsland) -> bool {
         capital.edges.sort_by_key(|edge| edge.weight);
         let cut = capital.edges.len().div_ceil(4).max(1);
         capital.edges.drain(..cut);
+        mark_payload_limited(capital);
         return true;
     }
-    drop_secondary_buildings(capital)
+    let reduced = drop_secondary_buildings(capital);
+    if reduced {
+        mark_payload_limited(capital);
+    }
+    reduced
+}
+
+fn mark_payload_limited(island: &mut CityIsland) {
+    if island.status == CityIslandStatus::Ready {
+        island.status = CityIslandStatus::Partial;
+        island.reason = Some(CityIslandUnavailableReason::ScanLimit);
+    }
+    finalize_island(island);
+    island.revision_hash = compute_revision_hash(island);
 }
 
 /// Removes secondary `module` buildings with the lowest `line_count` (a
@@ -1245,6 +1337,7 @@ pub fn unavailable_island(
         name: sanitize_schema_string(&name),
         role,
         source: CityIslandSource::LiveWorkspace,
+        workspace_key: None,
         status: CityIslandStatus::Unavailable,
         reason: Some(reason),
         ecosystem: CityEcosystem::Generic,
@@ -1510,6 +1603,7 @@ pub fn embedded_capital_island() -> CityIsland {
         name: "EvoHime".to_owned(),
         role: CityIslandRole::Capital,
         source: CityIslandSource::EmbeddedManifest,
+        workspace_key: None,
         status: CityIslandStatus::Ready,
         reason: None,
         ecosystem: CityEcosystem::Mixed,
@@ -1911,8 +2005,7 @@ pub(crate) fn parse_node_package(bytes: &[u8]) -> Result<NodePackage, ()> {
 pub struct RepoFingerprintEntry {
     /// Normalized relative POSIX path of the fingerprinted item.
     pub relative_path: String,
-    /// For directories: number of entries seen (after the skip rules); for
-    /// manifest files: byte size.
+    /// For directories: zero; for observed regular files: byte size.
     pub entry_count: usize,
     /// Modification time in Unix milliseconds (`0` when unavailable).
     pub modified_at_ms: i64,
@@ -1920,11 +2013,9 @@ pub struct RepoFingerprintEntry {
     pub is_manifest: bool,
 }
 
-/// Bounded cache signature of a repository: `(relative_path, entry_count,
-/// mtime)` for directories within the scan depth plus `(relative_path, size,
-/// mtime)` for key manifests. Edits of source file contents that change
-/// neither the file list nor the manifests do not move the signature; they
-/// are picked up by the planned full rescan (`line_count` is approximate).
+/// Bounded cache signature of a repository: directory mtime, and regular file
+/// size/mtime. This is a change hint, not a byte-content hash; same-size edits
+/// with restored/coarse timestamps may not change it. Partial signatures fail closed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepoFingerprint {
@@ -1955,13 +2046,36 @@ fn is_manifest_name(file_name: &str) -> bool {
 pub fn repository_fingerprint(
     repo_root: &Path,
 ) -> Result<RepoFingerprint, CityIslandUnavailableReason> {
+    repository_fingerprint_with_deadline(repo_root, None)
+}
+
+/// Computes only a complete bounded fingerprint; a timed-out/oversized
+/// traversal must never be treated as an unchanged repository signature.
+pub fn repository_fingerprint_with_deadline(
+    repo_root: &Path,
+    deadline: Option<Instant>,
+) -> Result<RepoFingerprint, CityIslandUnavailableReason> {
+    let coverage = Cell::new(None);
+    let budget = ScanBudget {
+        deadline,
+        coverage: Some(&coverage),
+    };
+    if budget.expired() {
+        return Err(CityIslandUnavailableReason::ScanTimeout);
+    }
     let metadata = fs::symlink_metadata(repo_root).map_err(map_walk_error)?;
     if !metadata.is_dir() {
         return Err(CityIslandUnavailableReason::RepoNotFound);
     }
     let canonical = fs::canonicalize(repo_root).map_err(map_walk_error)?;
     let mut entries = Vec::new();
-    fingerprint_recursive(&canonical, "", 0, &mut entries);
+    fingerprint_recursive(&canonical, "", 0, &mut entries, budget)?;
+    if budget.expired() {
+        return Err(CityIslandUnavailableReason::ScanTimeout);
+    }
+    if let Some(reason) = coverage.get() {
+        return Err(reason);
+    }
     entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     Ok(RepoFingerprint { entries })
 }
@@ -1971,83 +2085,82 @@ fn fingerprint_recursive(
     relative: &str,
     depth: usize,
     out: &mut Vec<RepoFingerprintEntry>,
-) {
+    budget: ScanBudget<'_>,
+) -> Result<(), CityIslandUnavailableReason> {
+    const MAX_FINGERPRINT_ENTRIES: usize = MAX_FILES_PER_REPO * 2;
     if depth > MAX_SCAN_DEPTH {
-        return;
+        return Err(CityIslandUnavailableReason::ScanLimit);
     }
-    let Ok(read) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut items: Vec<(std::ffi::OsString, fs::DirEntry)> = Vec::new();
-    for entry in read {
-        let Ok(entry) = entry else { continue };
-        items.push((entry.file_name(), entry));
+    if budget.expired() {
+        return Err(CityIslandUnavailableReason::ScanTimeout);
     }
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    items.truncate(MAX_ENTRIES_PER_DIR);
-    let dotnet_here = items.iter().any(|(name, _)| {
-        name.to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".sln")
+    if out.len() >= MAX_FINGERPRINT_ENTRIES {
+        return Err(CityIslandUnavailableReason::ScanLimit);
+    }
+    let items = bounded_sorted_entries(dir, budget)?;
+    if let Some(reason) = budget.coverage.and_then(Cell::get) {
+        return Err(reason);
+    }
+    let dotnet_here = items.0.iter().any(|(name, _)| {
+        let lower = name.to_ascii_lowercase();
+        lower.ends_with(".sln") || lower.ends_with(".csproj")
     });
-    for (name, entry) in items.iter() {
-        let name_string = name.to_string_lossy();
-        if is_skipped_dir_name(
-            &name_string,
-            dotnet_here,
-            relative.split('/').any(|part| part == "src"),
-        ) {
+    let within_src = relative.split('/').any(|part| part == "src");
+    for (name, path) in &items.0 {
+        if budget.expired() {
+            return Err(CityIslandUnavailableReason::ScanTimeout);
+        }
+        if out.len() >= MAX_FINGERPRINT_ENTRIES {
+            return Err(CityIslandUnavailableReason::ScanLimit);
+        }
+        let meta = fs::symlink_metadata(path).map_err(map_walk_error)?;
+        if meta.is_symlink() {
             continue;
         }
-        // Symlinks (including Windows reparse points for junction directories)
-        // are never descended into: the local TOCTOU race is accepted, escape
-        // beyond the canonical root is not.
-        let Ok(default_meta) = entry.metadata() else {
-            continue;
-        };
-        if default_meta.file_type().is_symlink() {
-            continue;
-        }
-        let child_relative = join_relative(relative, name.as_os_str());
-        if default_meta.is_dir() {
-            fingerprint_recursive(&entry.path(), &child_relative, depth + 1, out);
+        let child_relative = join_relative(relative, Path::new(name).as_os_str());
+        if meta.is_dir() {
+            if is_manifest_name(name) {
+                return Err(CityIslandUnavailableReason::InvalidManifest);
+            }
+            if !is_skipped_dir_name(name, dotnet_here, within_src) {
+                fingerprint_recursive(path, &child_relative, depth + 1, out, budget)?;
+            }
+        } else if meta.is_file() {
+            let is_manifest = is_manifest_name(name);
+            if is_manifest && meta.len() > MAX_MANIFEST_BYTES {
+                return Err(CityIslandUnavailableReason::ScanLimit);
+            }
+            let modified_at_ms = meta.modified().map_err(map_walk_error).and_then(|time| {
+                system_time_to_unix_ms(time).ok_or(CityIslandUnavailableReason::RepoUnreadable)
+            })?;
+            out.push(RepoFingerprintEntry {
+                relative_path: child_relative,
+                entry_count: usize::try_from(meta.len())
+                    .map_err(|_| CityIslandUnavailableReason::ScanLimit)?,
+                modified_at_ms,
+                is_manifest,
+            });
         }
     }
-    // Directory summary entry for the signature (bounded input, cheap compare).
+    if budget.expired() {
+        return Err(CityIslandUnavailableReason::ScanTimeout);
+    }
+    if out.len() >= MAX_FINGERPRINT_ENTRIES {
+        return Err(CityIslandUnavailableReason::ScanLimit);
+    }
     let modified_at_ms = fs::symlink_metadata(dir)
         .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(system_time_to_unix_ms)
-        .unwrap_or(0);
+        .map_err(map_walk_error)
+        .and_then(|time| {
+            system_time_to_unix_ms(time).ok_or(CityIslandUnavailableReason::RepoUnreadable)
+        })?;
     out.push(RepoFingerprintEntry {
         relative_path: relative.to_owned(),
         entry_count: 0,
         modified_at_ms,
         is_manifest: false,
     });
-    // Manifest files of this directory are signature entries as well.
-    for (name, _) in &items {
-        let file_name = name.to_string_lossy();
-        if is_manifest_name(&file_name) {
-            let path = dir.join(name);
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.is_symlink() || !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
-                continue;
-            }
-            out.push(RepoFingerprintEntry {
-                relative_path: join_relative(relative, name),
-                entry_count: usize::try_from(meta.len()).unwrap_or(usize::MAX),
-                modified_at_ms: meta
-                    .modified()
-                    .ok()
-                    .and_then(system_time_to_unix_ms)
-                    .unwrap_or(0),
-                is_manifest: true,
-            });
-        }
-    }
+    Ok(())
 }
 
 fn system_time_to_unix_ms(time: SystemTime) -> Option<i64> {
@@ -2068,12 +2181,44 @@ fn map_walk_error(error: io::Error) -> CityIslandUnavailableReason {
 // ---------------------------------------------------------------------------
 
 /// Read of one manifest file bounded by [`MAX_MANIFEST_BYTES`].
-fn read_bounded_file(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    if metadata.is_symlink() || !metadata.is_file() || metadata.len() > max_bytes {
+fn read_bounded_file(
+    path: &Path,
+    max_bytes: u64,
+    budget: ScanBudget<'_>,
+    expected: bool,
+) -> Option<Vec<u8>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if !expected && error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            budget.mark(map_walk_error(error));
+            return None;
+        }
+    };
+    if metadata.is_symlink() {
         return None;
     }
-    fs::read(path).ok()
+    if !metadata.is_file() {
+        if expected {
+            budget.mark(CityIslandUnavailableReason::RepoUnreadable);
+        }
+        return None;
+    }
+    if metadata.len() > max_bytes {
+        budget.mark(CityIslandUnavailableReason::ScanLimit);
+        return None;
+    }
+    match bounded_read_and_parse(path, max_bytes) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            budget.mark(if error.kind() == io::ErrorKind::InvalidData {
+                CityIslandUnavailableReason::ScanLimit
+            } else {
+                map_walk_error(error)
+            });
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2174,14 +2319,38 @@ fn classify_node(relative_path: &str, package_name: &str) -> (CityBuildingKind, 
 
 /// Deadline provider shared through the bounded walk.
 #[derive(Debug, Clone, Copy)]
-struct ScanBudget {
+struct ScanBudget<'a> {
     deadline: Option<Instant>,
+    coverage: Option<&'a Cell<Option<CityIslandUnavailableReason>>>,
 }
 
-impl ScanBudget {
+impl ScanBudget<'_> {
+    fn mark(self, reason: CityIslandUnavailableReason) {
+        if let Some(coverage) = self.coverage {
+            // Prefer a concrete unreadable/invalid result over a numeric cap,
+            // and the time budget over either when the scan actually expired.
+            let priority = |reason| match reason {
+                CityIslandUnavailableReason::ScanTimeout => 3,
+                CityIslandUnavailableReason::ScanLimit => 1,
+                _ => 2,
+            };
+            if coverage
+                .get()
+                .is_none_or(|old| priority(reason) > priority(old))
+            {
+                coverage.set(Some(reason));
+            }
+        }
+    }
+
     fn expired(self) -> bool {
-        self.deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+        let expired = self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        if expired {
+            self.mark(CityIslandUnavailableReason::ScanTimeout);
+        }
+        expired
     }
 }
 
@@ -2195,10 +2364,9 @@ struct WalkedFile {
 
 /// Read-only single-repository scan producing a ready island structure.
 ///
-/// `deadline` is the absolute wall deadline (already including the repo
-/// budget); on exhaustion the caller receives
-/// [`CityIslandUnavailableReason::ScanTimeout`] and decides between the
-/// cached island and a fresh `unavailable` island.
+/// `deadline` is the cooperative wall deadline. If useful modules or files
+/// were observed, exhaustion produces a Partial island; without evidence it
+/// returns ScanTimeout. Individual filesystem calls cannot be preempted.
 pub fn scan_island(
     repo_root: &Path,
     island_id: String,
@@ -2206,15 +2374,32 @@ pub fn scan_island(
     role: CityIslandRole,
     deadline: Option<Instant>,
 ) -> Result<CityIsland, CityIslandUnavailableReason> {
+    scan_island_with_deadlines(repo_root, island_id, display_name, role, deadline, deadline)
+}
+
+// Separate deadline inputs make the manifest-only/partial path deterministic
+// in tests without sleeps or artificial filesystem speed assumptions.
+fn scan_island_with_deadlines(
+    repo_root: &Path,
+    island_id: String,
+    display_name: &str,
+    role: CityIslandRole,
+    discovery_deadline: Option<Instant>,
+    detail_deadline: Option<Instant>,
+) -> Result<CityIsland, CityIslandUnavailableReason> {
     let metadata = fs::symlink_metadata(repo_root).map_err(map_walk_error)?;
     if !metadata.is_dir() {
         return Err(CityIslandUnavailableReason::RepoNotFound);
     }
     let canonical = fs::canonicalize(repo_root).map_err(map_walk_error)?;
-    let budget = ScanBudget { deadline };
+    let coverage = Cell::new(None);
+    let budget = ScanBudget {
+        deadline: discovery_deadline,
+        coverage: Some(&coverage),
+    };
 
     // 1. Ecosystem detection from the bounded root listing.
-    let root_entries = bounded_sorted_entries(&canonical, ScanBudget { deadline: None })?;
+    let root_entries = bounded_sorted_entries(&canonical, budget)?;
     let mut flags = EcosystemFlags {
         rust: manifest_exists(&root_entries, &canonical, "Cargo.toml"),
         node: manifest_exists(&root_entries, &canonical, "package.json"),
@@ -2227,8 +2412,19 @@ pub fn scan_island(
     };
 
     // 2. Building candidates: explicit manifests first, generic fallback last.
-    let root_cargo = read_bounded_file(&canonical.join("Cargo.toml"), MAX_MANIFEST_BYTES)
-        .map(|bytes| parse_cargo_manifest_subset(&bytes));
+    let root_cargo = read_bounded_file(
+        &canonical.join("Cargo.toml"),
+        MAX_MANIFEST_BYTES,
+        budget,
+        flags.rust,
+    )
+    .map(|bytes| parse_cargo_manifest_subset(&bytes));
+    if root_cargo
+        .as_ref()
+        .is_some_and(|manifest| !manifest.is_workspace && manifest.package_name.is_none())
+    {
+        budget.mark(CityIslandUnavailableReason::InvalidManifest);
+    }
     if root_cargo
         .as_ref()
         .is_some_and(|manifest| manifest.is_workspace)
@@ -2237,56 +2433,90 @@ pub fn scan_island(
     }
     let mut candidates = Vec::new();
     let mut node_dependency_edges: Vec<(String, String)> = Vec::new();
-    candidates.extend(rust_module_candidates(
-        &canonical,
-        root_cargo.as_ref(),
-        budget,
-    )?);
-    candidates.extend(node_module_candidates(
+    let mut partial = false;
+    // Keep completed manifest discovery stages when a later stage times out.
+    // Other errors remain failures; a timeout with no evidence is unavailable.
+    macro_rules! discover {
+        ($items:expr) => {
+            if !partial {
+                match $items {
+                    Ok(items) => candidates.extend(items),
+                    Err(CityIslandUnavailableReason::ScanTimeout) => partial = true,
+                    Err(reason) => budget.mark(reason),
+                }
+            }
+        };
+    }
+    match rust_module_candidates(&canonical, root_cargo.as_ref(), &mut candidates, budget) {
+        Ok(()) => {}
+        Err(CityIslandUnavailableReason::ScanTimeout) => partial = true,
+        Err(reason) => budget.mark(reason),
+    }
+    discover!(node_module_candidates(
         &canonical,
         &root_entries,
         &mut node_dependency_edges,
-        budget,
-    )?);
-    candidates.extend(python_module_candidates(&canonical, budget)?);
-    candidates.extend(go_module_candidates(&canonical, budget)?);
-    candidates.extend(dotnet_module_candidates(&canonical, &root_entries, budget)?);
+        budget
+    ));
+    discover!(python_module_candidates(&canonical, budget));
+    discover!(go_module_candidates(&canonical, budget));
+    discover!(dotnet_module_candidates(&canonical, &root_entries, budget));
     // Documentation alone must not suppress the generic source-tree fallback.
-    // In particular Gradle/Android repositories have app/ and docs/ but may
-    // have no manifest recognized by the explicit ecosystem detectors.
     if candidates.is_empty() {
-        candidates.extend(fallback_module_candidates(&canonical, budget)?);
+        discover!(fallback_module_candidates(&canonical, budget));
     }
-    candidates.extend(docs_module_candidates(&canonical, &candidates, budget)?);
+    // Compute before mutating candidates, since docs attribution checks the existing modules.
+    if !partial {
+        let docs = docs_module_candidates(&canonical, &candidates, budget);
+        discover!(docs);
+    }
+    if partial && candidates.is_empty() {
+        return Err(CityIslandUnavailableReason::ScanTimeout);
+    }
+    if candidates.len() > MAX_BUILDINGS_PER_ISLAND {
+        budget.mark(CityIslandUnavailableReason::ScanLimit);
+    }
     candidates.truncate(MAX_BUILDINGS_PER_ISLAND);
     candidates.sort_by(|a, b| {
         (b.relative_path.len(), a.relative_path.as_str())
             .cmp(&(a.relative_path.len(), b.relative_path.as_str()))
     });
 
+    let budget = ScanBudget {
+        deadline: detail_deadline,
+        coverage: Some(&coverage),
+    };
     // 3. Walk source files once and attribute them to the longest-prefix module.
     // Line counting reads file bytes, so it checks the same deadline: a project
     // with a few very large files must not hold the worker past its budget.
     let mut walked = Vec::new();
-    walk_source_files(&canonical, "", 0, &mut walked, budget)?;
+    if !partial {
+        match walk_source_files(&canonical, "", 0, &mut walked, budget) {
+            Ok(()) => {}
+            Err(CityIslandUnavailableReason::ScanTimeout) => partial = true,
+            Err(reason) => budget.mark(reason),
+        }
+    }
     let mut buildings: Vec<CityBuilding> = Vec::new();
     let mut districts: BTreeMap<String, CityDistrict> = BTreeMap::new();
     let mut total_files = 0u64;
     let mut total_lines = 0u64;
     let mut building_stats: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let mut building_file_houses: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if budget.expired() {
-        return Err(CityIslandUnavailableReason::ScanTimeout);
-    }
     for file in &walked {
-        if budget.expired() {
-            return Err(CityIslandUnavailableReason::ScanTimeout);
-        }
+        // File paths were already observed. Their bounded in-memory attribution
+        // is safe even if no time remains for reading text. Line counts are
+        // explicitly a lower bound while the result is Partial.
         total_files += 1;
-        let lines = count_file_lines(&file.absolute_path, &file.extension)
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+        let lines = if budget.expired() {
+            partial = true;
+            0
+        } else {
+            count_file_lines(&file.absolute_path, &file.extension, budget)
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+        };
         total_lines += lines;
         let owner = candidates
             .iter()
@@ -2356,22 +2586,43 @@ pub fn scan_island(
 
     // 4. Edges between modules (cargo path/workspace deps, node internal deps).
     let mut edges = Vec::new();
-    edges.extend(cargo_edges(
-        root_cargo.as_ref(),
-        &candidates,
-        &canonical,
-        budget,
-    )?);
+    if !partial {
+        match cargo_edges(root_cargo.as_ref(), &candidates, &canonical, budget) {
+            Ok(found) => edges.extend(found),
+            Err(CityIslandUnavailableReason::ScanTimeout) => partial = true,
+            Err(reason) => budget.mark(reason),
+        }
+    }
+    partial |= budget.expired();
+    if partial && candidates.is_empty() && walked.is_empty() {
+        return Err(CityIslandUnavailableReason::ScanTimeout);
+    }
     edges.extend(node_edges(&node_dependency_edges, &candidates));
+    if edges.len() > MAX_EDGES_PER_ISLAND {
+        budget.mark(CityIslandUnavailableReason::ScanLimit);
+    }
     edges.truncate(MAX_EDGES_PER_ISLAND);
+    let reason = coverage
+        .get()
+        .or(partial.then_some(CityIslandUnavailableReason::ScanTimeout));
+    if let Some(reason) = reason {
+        if candidates.is_empty() && walked.is_empty() {
+            return Err(reason);
+        }
+    }
 
     let mut island = CityIsland {
         id: island_id,
         name: sanitize_schema_string(display_name),
         role,
         source: CityIslandSource::LiveWorkspace,
-        status: CityIslandStatus::Ready,
-        reason: None,
+        workspace_key: None,
+        status: if reason.is_some() {
+            CityIslandStatus::Partial
+        } else {
+            CityIslandStatus::Ready
+        },
+        reason,
         ecosystem: flags.resolve(),
         structure_hash: String::new(),
         revision_hash: String::new(),
@@ -2400,23 +2651,34 @@ struct SortedEntries(Vec<(String, PathBuf)>);
 
 fn bounded_sorted_entries(
     dir: &Path,
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<SortedEntries, CityIslandUnavailableReason> {
     if budget.expired() {
         return Err(CityIslandUnavailableReason::ScanTimeout);
     }
     let read = fs::read_dir(dir).map_err(map_walk_error)?;
-    let mut items: Vec<(String, PathBuf)> = Vec::new();
+    let mut items = BTreeSet::new();
     for entry in read {
-        let Ok(entry) = entry else { continue };
-        items.push((
+        if budget.expired() {
+            return Err(CityIslandUnavailableReason::ScanTimeout);
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                budget.mark(map_walk_error(error));
+                continue;
+            }
+        };
+        items.insert((
             entry.file_name().to_string_lossy().trim().to_owned(),
             entry.path(),
         ));
+        if items.len() > MAX_ENTRIES_PER_DIR {
+            budget.mark(CityIslandUnavailableReason::ScanLimit);
+            items.pop_last();
+        }
     }
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    items.truncate(MAX_ENTRIES_PER_DIR);
-    Ok(SortedEntries(items))
+    Ok(SortedEntries(items.into_iter().collect()))
 }
 
 fn manifest_exists(entries: &SortedEntries, _root: &Path, name: &str) -> bool {
@@ -2434,124 +2696,160 @@ fn bounded_read_and_parse(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
             "file size exceeds manifest bound",
         ));
     }
-    fs::read(path)
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file size exceeds manifest bound",
+        ));
+    }
+    Ok(bytes)
 }
 
-struct RustModule {
-    relative_path: String,
-    package_name: String,
-    has_bins: bool,
-}
-
-/// Resolves root `Cargo.toml` (workspace or single package) into rust module
-/// candidates and their parsed manifests.
+/// Resolves actual members of the root Cargo manifest. Append each verified
+/// module before the next filesystem operation so a later timeout keeps it.
 fn rust_module_candidates(
     root: &Path,
     root_manifest: Option<&CargoManifest>,
-    budget: ScanBudget,
-) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
-    let mut modules: Vec<RustModule> = Vec::new();
-    if let Some(manifest) = root_manifest {
-        if manifest.is_workspace {
-            for raw_member in &manifest.members {
-                let resolved = resolve_member_path(raw_member, root);
-                for member_rel in resolved {
-                    let member_abs = root.join(&member_rel);
-                    let member_meta = match fs::symlink_metadata(&member_abs) {
-                        Ok(meta) => meta,
-                        Err(_) => continue,
-                    };
-                    if member_meta.is_symlink() || !member_meta.is_dir() {
-                        continue;
-                    }
-                    let manifest_bytes = match bounded_read_and_parse(
-                        &member_abs.join("Cargo.toml"),
-                        MAX_MANIFEST_BYTES,
-                    ) {
-                        Ok(bytes) => bytes,
-                        Err(_) => continue,
-                    };
-                    let member_manifest = parse_cargo_manifest_subset(&manifest_bytes);
-                    let package_name = member_manifest
-                        .package_name
-                        .clone()
-                        .unwrap_or_else(|| last_segment(&canonical_path_string(&member_rel)));
-                    let has_bins = member_abs.join("src").join("bin").is_dir();
-                    modules.push(RustModule {
-                        relative_path: canonical_path_string(&member_rel),
-                        package_name,
-                        has_bins,
-                    });
-                }
+    candidates: &mut Vec<ModuleCandidate>,
+    budget: ScanBudget<'_>,
+) -> Result<(), CityIslandUnavailableReason> {
+    let Some(manifest) = root_manifest else {
+        return Ok(());
+    };
+    let mut add_module = |relative_path: String, package_name: String, has_bins: bool| {
+        let (kind, district) = classify_crate(&relative_path, &package_name, has_bins);
+        candidates.push(ModuleCandidate {
+            relative_path,
+            name: package_name,
+            kind,
+            district,
+            language: "rust".to_owned(),
+        });
+    };
+    if manifest.is_workspace {
+        for raw_member in &manifest.members {
+            if budget.expired() {
+                return Err(CityIslandUnavailableReason::ScanTimeout);
             }
-        } else if let Some(name) = &manifest.package_name {
-            let has_bins = root.join("src").join("bin").is_dir();
-            modules.push(RustModule {
-                relative_path: String::new(),
-                package_name: name.clone(),
-                has_bins,
-            });
+            for member_rel in resolve_member_path(raw_member, root, budget)? {
+                if budget.expired() {
+                    return Err(CityIslandUnavailableReason::ScanTimeout);
+                }
+                let member_abs = root.join(&member_rel);
+                if !safe_member_directory(root, &member_abs, budget) {
+                    continue;
+                }
+                let Some(manifest_bytes) = read_bounded_file(
+                    &member_abs.join("Cargo.toml"),
+                    MAX_MANIFEST_BYTES,
+                    budget,
+                    true,
+                ) else {
+                    continue;
+                };
+                let member_manifest = parse_cargo_manifest_subset(&manifest_bytes);
+                let package_name = member_manifest
+                    .package_name
+                    .clone()
+                    .unwrap_or_else(|| last_segment(&canonical_path_string(&member_rel)));
+                let has_bins = member_abs.join("src").join("bin").is_dir();
+                add_module(canonical_path_string(&member_rel), package_name, has_bins);
+            }
         }
+    } else if let Some(name) = &manifest.package_name {
+        if budget.expired() {
+            return Err(CityIslandUnavailableReason::ScanTimeout);
+        }
+        let has_bins = root.join("src").join("bin").is_dir();
+        add_module(String::new(), name.clone(), has_bins);
     }
     if budget.expired() {
         return Err(CityIslandUnavailableReason::ScanTimeout);
     }
-    Ok(modules
-        .into_iter()
-        .map(|module| {
-            let (kind, district) =
-                classify_crate(&module.relative_path, &module.package_name, module.has_bins);
-            ModuleCandidate {
-                relative_path: module.relative_path,
-                name: module.package_name,
-                kind,
-                district,
-                language: "rust".to_owned(),
+    Ok(())
+}
+
+// Check every ancestor of a manifest member below the registered canonical
+// root, not merely the last component. Manifest-defined links cannot escape.
+fn safe_member_directory(root: &Path, path: &Path, budget: ScanBudget<'_>) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        if is_skipped_dir_name(&name.to_string_lossy(), false, false) {
+            return false;
+        }
+        current.push(name);
+        let meta = match fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(error) => {
+                budget.mark(map_walk_error(error));
+                return false;
             }
-        })
-        .collect())
+        };
+        if !meta.is_dir() || meta.is_symlink() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Expands a raw member entry: supports a single-level trailing glob
 /// (`crates/*`) against the repository root and normalizes separators.
-fn resolve_member_path(raw: &str, root: &Path) -> Vec<String> {
+fn resolve_member_path(
+    raw: &str,
+    root: &Path,
+    budget: ScanBudget<'_>,
+) -> Result<Vec<String>, CityIslandUnavailableReason> {
     let normalized = canonical_path_string(raw);
-    if normalized.is_empty() || normalized.contains("..") {
-        return Vec::new();
+    if normalized.is_empty()
+        || normalized.contains("..")
+        || normalized.starts_with('/')
+        || Path::new(&normalized).is_absolute()
+        || normalized.contains(':')
+    {
+        return Ok(Vec::new());
     }
     if normalized.contains('*') {
-        let (glob_prefix, glob_suffix) = match normalized.split_once('*') {
-            Some((prefix, suffix)) => {
-                (prefix.to_owned(), suffix.trim_start_matches('/').to_owned())
-            }
-            None => return Vec::new(),
+        let Some((glob_prefix, glob_suffix)) = normalized.split_once('*') else {
+            return Ok(Vec::new());
         };
-        // Only a trailing `*` (one directory level) is supported.
-        if !glob_suffix.is_empty() && glob_suffix.contains('/') {
-            return Vec::new();
+        let glob_suffix = glob_suffix.trim_start_matches('/');
+        if glob_suffix.contains('/') {
+            return Ok(Vec::new());
         }
-        let (parent_dir, name_prefix) = match glob_prefix.rsplit_once('/') {
-            Some((dir, name)) => (dir.to_owned(), name.to_owned()),
-            None => (String::new(), glob_prefix.clone()),
-        };
-        let scan_dir = if parent_dir.is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(&parent_dir)
-        };
-        let Ok(read) = fs::read_dir(&scan_dir) else {
-            return Vec::new();
+        let (parent_dir, name_prefix) = glob_prefix.rsplit_once('/').unwrap_or(("", glob_prefix));
+        let scan_dir = root.join(parent_dir);
+        if !safe_member_directory(root, &scan_dir, budget) {
+            return Ok(Vec::new());
+        }
+        let entries = match bounded_sorted_entries(&scan_dir, budget) {
+            Ok(entries) => entries,
+            Err(CityIslandUnavailableReason::ScanTimeout) => {
+                return Err(CityIslandUnavailableReason::ScanTimeout)
+            }
+            Err(reason) => {
+                budget.mark(reason);
+                return Ok(Vec::new());
+            }
         };
         let mut matches = Vec::new();
-        for entry in read {
-            let Ok(entry) = entry else { continue };
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.file_type().is_symlink() || !meta.is_dir() {
+        for (name, path) in entries.0 {
+            if budget.expired() {
+                return Err(CityIslandUnavailableReason::ScanTimeout);
+            }
+            if !name.starts_with(name_prefix) || !safe_member_directory(root, &path, budget) {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().replace('\\', "/");
-            let name = name.clone();
-            if !name.starts_with(&name_prefix) || !entry.path().join("Cargo.toml").exists() {
+            if !optional_regular_file(&path.join("Cargo.toml"), budget) {
                 continue;
             }
             let member = if parent_dir.is_empty() {
@@ -2560,18 +2858,29 @@ fn resolve_member_path(raw: &str, root: &Path) -> Vec<String> {
                 format!("{parent_dir}/{name}")
             };
             let member = canonical_path_string(&member);
-            if glob_suffix.is_empty() || member.ends_with(&glob_suffix) {
+            if glob_suffix.is_empty() || member.ends_with(glob_suffix) {
                 matches.push(member);
             }
         }
         matches.sort();
         matches.dedup();
-        return matches;
+        return Ok(matches);
     }
-    if root.join(&normalized).join("Cargo.toml").exists() {
-        vec![normalized]
-    } else {
-        Vec::new()
+    let member = root.join(&normalized);
+    if !safe_member_directory(root, &member, budget) {
+        return Ok(Vec::new());
+    }
+    match fs::symlink_metadata(member.join("Cargo.toml")) {
+        Ok(meta) if meta.is_file() && !meta.is_symlink() => Ok(vec![normalized]),
+        Ok(meta) if meta.is_symlink() => Ok(Vec::new()),
+        Ok(_) => {
+            budget.mark(CityIslandUnavailableReason::InvalidManifest);
+            Ok(Vec::new())
+        }
+        Err(error) => {
+            budget.mark(map_walk_error(error));
+            Ok(Vec::new())
+        }
     }
 }
 
@@ -2583,7 +2892,7 @@ fn cargo_edges(
     root_manifest: Option<&CargoManifest>,
     candidates: &[ModuleCandidate],
     root: &Path,
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<Vec<(String, String, CityEdgeKind)>, CityIslandUnavailableReason> {
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -2607,9 +2916,12 @@ fn cargo_edges(
         } else {
             root.join(&candidate.relative_path)
         };
-        let Ok(bytes) =
-            bounded_read_and_parse(&manifest_dir.join("Cargo.toml"), MAX_MANIFEST_BYTES)
-        else {
+        let Some(bytes) = read_bounded_file(
+            &manifest_dir.join("Cargo.toml"),
+            MAX_MANIFEST_BYTES,
+            budget,
+            true,
+        ) else {
             continue;
         };
         if budget.expired() {
@@ -2690,14 +3002,31 @@ fn node_module_candidates(
     _root: &Path,
     root_entries: &SortedEntries,
     dependency_edges: &mut Vec<(String, String)>,
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
     let mut candidates = Vec::new();
     let mut collected: Vec<(String, NodePackage)> = Vec::new();
     // Nested package.json at depth 1 (their children give depth 2 paths).
     for (name, path) in &root_entries.0 {
+        if budget.expired() {
+            return Err(CityIslandUnavailableReason::ScanTimeout);
+        }
+        if is_skipped_dir_name(name, false, false) {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                budget.mark(map_walk_error(error));
+                continue;
+            }
+        };
+        if !meta.is_dir() || meta.is_symlink() {
+            continue;
+        }
         let package_path = path.join("package.json");
-        let Some(bytes) = read_bounded_file(&package_path, MAX_MANIFEST_BYTES) else {
+        let Some(bytes) = read_bounded_file(&package_path, MAX_MANIFEST_BYTES, budget, false)
+        else {
             continue;
         };
         if budget.expired() {
@@ -2713,6 +3042,8 @@ fn node_module_candidates(
                     .map(|dep| (relative.clone(), dep)),
             );
             collected.push((relative, package));
+        } else {
+            budget.mark(CityIslandUnavailableReason::InvalidManifest);
         }
     }
     for (relative, package) in collected {
@@ -2777,11 +3108,27 @@ fn node_edges(
     edges
 }
 
+fn optional_regular_file(path: &Path, budget: ScanBudget<'_>) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => false,
+        Ok(meta) if meta.is_file() => true,
+        Ok(_) => {
+            budget.mark(CityIslandUnavailableReason::InvalidManifest);
+            false
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => {
+            budget.mark(map_walk_error(error));
+            false
+        }
+    }
+}
+
 fn python_module_candidates(
     root: &Path,
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
-    if !root.join("pyproject.toml").exists() {
+    if !optional_regular_file(&root.join("pyproject.toml"), budget) {
         return Ok(Vec::new());
     }
     if budget.expired() {
@@ -2794,23 +3141,23 @@ fn python_module_candidates(
         district: CityDistrictKind::Packages,
         language: "python".to_owned(),
     }];
-    if let Ok(read) = fs::read_dir(root) {
-        let mut items: Vec<_> = read.flatten().collect();
-        items.sort_by_key(|item| item.file_name());
-        for entry in items.into_iter().take(MAX_ENTRIES_PER_DIR) {
-            if entry.file_name().to_string_lossy().starts_with('.') {
+    let items = bounded_sorted_entries(root, budget)?;
+    {
+        for (name, path) in items.0 {
+            if budget.expired() {
+                return Err(CityIslandUnavailableReason::ScanTimeout);
+            }
+            if is_skipped_dir_name(&name, false, false)
+                || !safe_member_directory(root, &path, budget)
+            {
                 continue;
             }
-            if !entry.path().join("__init__.py").exists() {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.file_type().is_symlink() || !meta.is_dir() {
+            if !optional_regular_file(&path.join("__init__.py"), budget) {
                 continue;
             }
             candidates.push(ModuleCandidate {
-                relative_path: canonical_path_string(&entry.file_name().to_string_lossy()),
-                name: entry.file_name().to_string_lossy().trim().to_owned(),
+                relative_path: canonical_path_string(&name),
+                name: name.trim().to_owned(),
                 kind: CityBuildingKind::Module,
                 district: CityDistrictKind::Packages,
                 language: "python".to_owned(),
@@ -2822,9 +3169,9 @@ fn python_module_candidates(
 
 fn go_module_candidates(
     root: &Path,
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
-    if !root.join("go.mod").exists() {
+    if !optional_regular_file(&root.join("go.mod"), budget) {
         return Ok(Vec::new());
     }
     if budget.expired() {
@@ -2837,7 +3184,15 @@ fn go_module_candidates(
         district: CityDistrictKind::Runtime,
         language: "go".to_owned(),
     }];
-    if root.join("cmd").is_dir() {
+    let cmd_directory = match fs::symlink_metadata(root.join("cmd")) {
+        Ok(meta) => meta.is_dir() && !meta.is_symlink(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => {
+            budget.mark(map_walk_error(error));
+            false
+        }
+    };
+    if cmd_directory {
         candidates.push(ModuleCandidate {
             relative_path: "cmd".to_owned(),
             name: "cmd".to_owned(),
@@ -2852,15 +3207,29 @@ fn go_module_candidates(
 fn dotnet_module_candidates(
     _root: &Path,
     root_entries: &SortedEntries,
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
     if budget.expired() {
         return Err(CityIslandUnavailableReason::ScanTimeout);
     }
     let mut candidates = Vec::new();
     for (name, path) in &root_entries.0 {
+        if budget.expired() {
+            return Err(CityIslandUnavailableReason::ScanTimeout);
+        }
         let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".csproj") {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                budget.mark(map_walk_error(error));
+                continue;
+            }
+        };
+        if lower.ends_with(".csproj") && !meta.is_file() && !meta.is_symlink() {
+            budget.mark(CityIslandUnavailableReason::InvalidManifest);
+            continue;
+        }
+        if lower.ends_with(".csproj") && meta.is_file() && !meta.is_symlink() {
             candidates.push(ModuleCandidate {
                 relative_path: String::new(),
                 name: name.trim_end_matches(".csproj").to_owned(),
@@ -2870,31 +3239,44 @@ fn dotnet_module_candidates(
             });
         } else {
             // Depth-2 .csproj search inside top-level directories.
-            if let Ok(read) = fs::read_dir(path) {
-                for entry in read.flatten().take(MAX_ENTRIES_PER_DIR) {
-                    let child_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                    if !child_name.ends_with(".csproj") {
-                        continue;
-                    }
+            if is_skipped_dir_name(name, true, false) || !meta.is_dir() || meta.is_symlink() {
+                continue;
+            }
+            let entries = match bounded_sorted_entries(path, budget) {
+                Ok(entries) => entries,
+                Err(CityIslandUnavailableReason::ScanTimeout) => {
+                    return Err(CityIslandUnavailableReason::ScanTimeout)
+                }
+                Err(reason) => {
+                    budget.mark(reason);
+                    continue;
+                }
+            };
+            {
+                for (child_name, child_path) in entries.0 {
                     if budget.expired() {
                         return Err(CityIslandUnavailableReason::ScanTimeout);
                     }
-                    let Ok(meta) = entry.metadata() else { continue };
+                    if !child_name.to_ascii_lowercase().ends_with(".csproj") {
+                        continue;
+                    }
+                    let meta = match fs::symlink_metadata(&child_path) {
+                        Ok(meta) => meta,
+                        Err(error) => {
+                            budget.mark(map_walk_error(error));
+                            continue;
+                        }
+                    };
                     if meta.is_symlink() || !meta.is_file() {
                         continue;
                     }
                     let dir_relative = canonical_path_string(name);
-                    let project_relative =
-                        canonical_path_string(&entry.file_name().to_string_lossy())
-                            .trim_end_matches(".csproj")
-                            .to_owned();
+                    let project_relative = canonical_path_string(&child_name)
+                        .trim_end_matches(".csproj")
+                        .to_owned();
                     candidates.push(ModuleCandidate {
                         relative_path: format!("{dir_relative}/{project_relative}"),
-                        name: entry
-                            .file_name()
-                            .to_string_lossy()
-                            .trim_end_matches(".csproj")
-                            .to_owned(),
+                        name: child_name.trim_end_matches(".csproj").to_owned(),
                         kind: CityBuildingKind::Library,
                         district: CityDistrictKind::App,
                         language: "csharp".to_owned(),
@@ -2915,14 +3297,19 @@ fn dotnet_module_candidates(
 fn docs_module_candidates(
     root: &Path,
     existing: &[ModuleCandidate],
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
     if budget.expired() {
         return Err(CityIslandUnavailableReason::ScanTimeout);
     }
     let docs_dir = root.join("docs");
-    let Ok(meta) = fs::symlink_metadata(&docs_dir) else {
-        return Ok(Vec::new());
+    let meta = match fs::symlink_metadata(&docs_dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            budget.mark(map_walk_error(error));
+            return Ok(Vec::new());
+        }
     };
     if !meta.is_dir() {
         return Ok(Vec::new());
@@ -2944,7 +3331,7 @@ fn docs_module_candidates(
 
 fn fallback_module_candidates(
     root: &Path,
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
     if budget.expired() {
         return Err(CityIslandUnavailableReason::ScanTimeout);
@@ -2952,8 +3339,13 @@ fn fallback_module_candidates(
     let mut candidates = Vec::new();
     for source_dir in FALLBACK_SOURCE_DIR_NAMES {
         let dir = root.join(source_dir);
-        let Ok(meta) = fs::symlink_metadata(&dir) else {
-            continue;
+        let meta = match fs::symlink_metadata(&dir) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                budget.mark(map_walk_error(error));
+                continue;
+            }
         };
         if meta.is_symlink() || !meta.is_dir() {
             continue;
@@ -2975,9 +3367,10 @@ fn walk_source_files(
     relative: &str,
     depth: usize,
     out: &mut Vec<WalkedFile>,
-    budget: ScanBudget,
+    budget: ScanBudget<'_>,
 ) -> Result<(), CityIslandUnavailableReason> {
     if depth > MAX_SCAN_DEPTH || out.len() >= MAX_FILES_PER_REPO {
+        budget.mark(CityIslandUnavailableReason::ScanLimit);
         return Ok(());
     }
     let entries = bounded_sorted_entries(dir, budget)?;
@@ -2987,8 +3380,12 @@ fn walk_source_files(
     });
     let within_src = relative.split('/').any(|part| part == "src");
     for (name, path) in entries.0 {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                budget.mark(map_walk_error(error));
+                continue;
+            }
         };
         if meta.is_symlink() {
             continue;
@@ -2998,9 +3395,16 @@ fn walk_source_files(
             if is_skipped_dir_name(&name, dotnet_here, within_src) {
                 continue;
             }
-            walk_source_files(&path, &child_relative, depth + 1, out, budget)?;
+            match walk_source_files(&path, &child_relative, depth + 1, out, budget) {
+                Ok(()) => {}
+                Err(CityIslandUnavailableReason::ScanTimeout) => {
+                    return Err(CityIslandUnavailableReason::ScanTimeout)
+                }
+                Err(reason) => budget.mark(reason),
+            }
         } else if meta.is_file() {
             if out.len() >= MAX_FILES_PER_REPO {
+                budget.mark(CityIslandUnavailableReason::ScanLimit);
                 return Ok(());
             }
             let extension = extension_of(&name);
@@ -3187,6 +3591,216 @@ mod tests {
         fs::create_dir_all(path.parent().expect("parent exists in fixtures"))
             .expect("fixture mkdir");
         fs::write(path, contents).expect("fixture write");
+    }
+
+    #[test]
+    fn manifest_only_timeout_retains_real_module_and_marks_counts_partial() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_file(
+            &temp.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/api\"]\n",
+        );
+        write_file(
+            &temp.path().join("crates/api/Cargo.toml"),
+            "[package]\nname = \"api\"\n",
+        );
+        write_file(
+            &temp.path().join("crates/api/src/lib.rs"),
+            "pub fn api() {}\n",
+        );
+        let island = scan_island_with_deadlines(
+            temp.path(),
+            CAPITAL_ISLAND_ID.to_owned(),
+            "fixture",
+            CityIslandRole::Capital,
+            None,
+            Some(Instant::now()),
+        )
+        .expect("manifest evidence survives detail timeout");
+        assert_eq!(island.status, CityIslandStatus::Partial);
+        assert_eq!(
+            island.reason,
+            Some(CityIslandUnavailableReason::ScanTimeout)
+        );
+        assert!(island
+            .buildings
+            .iter()
+            .any(|building| building.relative_path == "crates/api"));
+        assert_eq!(island.total_lines, 0);
+        validate_island(&island).expect("partial island contract");
+        let full = scan_island(
+            temp.path(),
+            CAPITAL_ISLAND_ID.to_owned(),
+            "fixture",
+            CityIslandRole::Capital,
+            None,
+        )
+        .expect("full scan");
+        assert_eq!(full.status, CityIslandStatus::Ready);
+        assert!(full.total_lines > island.total_lines);
+        assert_ne!(island.revision_hash, full.revision_hash);
+        assert_eq!(
+            scan_island(
+                temp.path(),
+                CAPITAL_ISLAND_ID.to_owned(),
+                "fixture",
+                CityIslandRole::Capital,
+                Some(Instant::now())
+            ),
+            Err(CityIslandUnavailableReason::ScanTimeout)
+        );
+        assert_eq!(
+            repository_fingerprint_with_deadline(temp.path(), Some(Instant::now())),
+            Err(CityIslandUnavailableReason::ScanTimeout)
+        );
+    }
+
+    #[test]
+    fn bounded_directory_and_depth_cannot_be_ready_or_cached() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for index in 0..=MAX_ENTRIES_PER_DIR {
+            write_file(
+                &temp.path().join(format!("src/f{index:04}.rs")),
+                "fn observed() {}\n",
+            );
+        }
+        let island = scan_island(
+            temp.path(),
+            CAPITAL_ISLAND_ID.to_owned(),
+            "fixture",
+            CityIslandRole::Capital,
+            None,
+        )
+        .expect("bounded map");
+        assert_eq!(island.status, CityIslandStatus::Partial);
+        assert_eq!(island.reason, Some(CityIslandUnavailableReason::ScanLimit));
+        assert_eq!(island.total_files as usize, MAX_ENTRIES_PER_DIR);
+        assert_eq!(
+            repository_fingerprint(temp.path()),
+            Err(CityIslandUnavailableReason::ScanLimit)
+        );
+
+        let deep = tempfile::tempdir().expect("deep fixture");
+        let mut path = deep.path().join("src");
+        for _ in 0..=MAX_SCAN_DEPTH {
+            path.push("nested");
+        }
+        write_file(&path.join("file.rs"), "fn deep() {}\n");
+        let island = scan_island(
+            deep.path(),
+            CAPITAL_ISLAND_ID.to_owned(),
+            "fixture",
+            CityIslandRole::Capital,
+            None,
+        )
+        .expect("depth-limited map");
+        assert_eq!(island.status, CityIslandStatus::Partial);
+        assert_eq!(island.reason, Some(CityIslandUnavailableReason::ScanLimit));
+        assert_eq!(
+            repository_fingerprint(deep.path()),
+            Err(CityIslandUnavailableReason::ScanLimit)
+        );
+    }
+
+    #[test]
+    fn file_cap_and_missing_observed_file_remain_explicit() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let coverage = Cell::new(None);
+        let budget = ScanBudget {
+            deadline: None,
+            coverage: Some(&coverage),
+        };
+        let mut files = vec![
+            WalkedFile {
+                relative_path: "observed.rs".to_owned(),
+                absolute_path: temp.path().join("observed.rs"),
+                extension: "rs".to_owned()
+            };
+            MAX_FILES_PER_REPO
+        ];
+        walk_source_files(temp.path(), "", 0, &mut files, budget).expect("bounded traversal");
+        assert_eq!(coverage.get(), Some(CityIslandUnavailableReason::ScanLimit));
+        assert_eq!(files.len(), MAX_FILES_PER_REPO);
+        coverage.set(None);
+        assert!(count_file_lines(&temp.path().join("vanished.rs"), "rs", budget).is_err());
+        assert_eq!(
+            coverage.get(),
+            Some(CityIslandUnavailableReason::RepoNotFound)
+        );
+    }
+
+    #[test]
+    fn oversized_text_is_partial_but_intentionally_binary_files_are_not() {
+        let temp = tempfile::tempdir().expect("fixture");
+        write_file(&temp.path().join("src/lib.rs"), "fn observed() {}\n");
+        let bytes = vec![b'a'; (MAX_SOURCE_FILE_BYTES + 1) as usize];
+        std::fs::write(temp.path().join("src/binary.png"), &bytes).expect("binary fixture");
+        let scan = || {
+            scan_island(
+                temp.path(),
+                CAPITAL_ISLAND_ID.to_owned(),
+                "fixture",
+                CityIslandRole::Capital,
+                None,
+            )
+            .expect("scan")
+        };
+        assert_eq!(scan().status, CityIslandStatus::Ready);
+        let before = repository_fingerprint(temp.path()).expect("metadata signature");
+        write_file(
+            &temp.path().join("src/lib.rs"),
+            "fn observed() {}\nfn additional() {}\n",
+        );
+        let changed = repository_fingerprint(temp.path()).expect("changed source signature");
+        assert_ne!(before, changed);
+        std::fs::write(temp.path().join("src/oversize.rs"), &bytes).expect("text fixture");
+        let island = scan();
+        assert_eq!(island.status, CityIslandStatus::Partial);
+        assert_eq!(island.reason, Some(CityIslandUnavailableReason::ScanLimit));
+        assert_eq!(island.total_files, 3);
+    }
+
+    #[test]
+    fn invalid_manifest_path_does_not_claim_complete_structure() {
+        let temp = tempfile::tempdir().expect("fixture");
+        std::fs::create_dir(temp.path().join("Cargo.toml")).expect("invalid manifest path");
+        write_file(&temp.path().join("src/lib.rs"), "fn observed() {}\n");
+        let island = scan_island(
+            temp.path(),
+            CAPITAL_ISLAND_ID.to_owned(),
+            "fixture",
+            CityIslandRole::Capital,
+            None,
+        )
+        .expect("partial map");
+        assert_eq!(island.status, CityIslandStatus::Partial);
+        assert_eq!(
+            island.reason,
+            Some(CityIslandUnavailableReason::RepoUnreadable)
+        );
+        assert!(!island.buildings.is_empty());
+        assert_eq!(
+            repository_fingerprint(temp.path()),
+            Err(CityIslandUnavailableReason::InvalidManifest)
+        );
+    }
+
+    #[test]
+    fn workspace_binding_changes_revision_even_for_same_basename() {
+        let island = unavailable_island(
+            CAPITAL_ISLAND_ID.to_owned(),
+            "repo".to_owned(),
+            CityIslandRole::Capital,
+            CityIslandUnavailableReason::ScanTimeout,
+        );
+        let first = bind_island_to_workspace(island.clone(), "G:/one/repo");
+        let other = bind_island_to_workspace(island, "G:/two/repo");
+        assert_eq!(
+            first.workspace_key.as_deref(),
+            Some("27e384a80ac9d0cbba9621f3231aa3e0")
+        );
+        assert_ne!(first.workspace_key, other.workspace_key);
+        assert_ne!(first.revision_hash, other.revision_hash);
     }
 
     #[test]
@@ -3561,14 +4175,26 @@ desktop-bridge = { path = "crates/desktop-bridge" }
             district: CityDistrictKind::App,
             language: "rust".to_owned(),
         }];
-        assert!(
-            docs_module_candidates(root, &owned, ScanBudget { deadline: None })
-                .expect("no error")
-                .is_empty()
-        );
+        assert!(docs_module_candidates(
+            root,
+            &owned,
+            ScanBudget {
+                deadline: None,
+                coverage: None
+            }
+        )
+        .expect("no error")
+        .is_empty());
         // Without an owner of the `docs` prefix the candidate is proposed.
-        let free =
-            docs_module_candidates(root, &[], ScanBudget { deadline: None }).expect("no error");
+        let free = docs_module_candidates(
+            root,
+            &[],
+            ScanBudget {
+                deadline: None,
+                coverage: None,
+            },
+        )
+        .expect("no error");
         assert_eq!(free.len(), 1);
         assert_eq!(free[0].relative_path, "docs");
     }
@@ -3786,6 +4412,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
                 name: format!("satellite city {satellite_index:02} with a long display name"),
                 role: CityIslandRole::Satellite,
                 source: CityIslandSource::LiveWorkspace,
+                workspace_key: None,
                 status: CityIslandStatus::Ready,
                 reason: None,
                 ecosystem: CityEcosystem::Generic,
@@ -3846,6 +4473,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
                 name: format!("satellite {satellite_index:02}"),
                 role: CityIslandRole::Satellite,
                 source: CityIslandSource::LiveWorkspace,
+                workspace_key: None,
                 status: CityIslandStatus::Ready,
                 reason: None,
                 ecosystem: CityEcosystem::Generic,

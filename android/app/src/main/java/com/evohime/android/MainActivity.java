@@ -4489,7 +4489,7 @@ public final class MainActivity extends Activity {
             moduleCard("Память",data.optBoolean("memory_ready")?"Хранилище доступно":"Недоступна",data.optBoolean("memory_ready"));
             for(int i=0;i<cities.length();i++){
                 JSONObject city=cities.getJSONObject(i);
-                String name=city.optString("name");if(name.isEmpty())name=city.optBoolean("primary")?"Главный город":"Город";
+                String name=city.optString("name");if(name.isEmpty())name=SettingsPresentation.hiveSystemFallback(city.optBoolean("primary"),hiveMapEnglish);
                 TextView cityDetails=label(name+" · Секторы: "+city.getInt("sectors")+" · Модули: "+city.getInt("modules")+" · Агенты: "+city.getInt("agents"),12,MUTED);moduleRows.addView(cityDetails);
             }
             if(agents.length()>0){
@@ -4498,7 +4498,7 @@ public final class MainActivity extends Activity {
                 boolean[] busy=new boolean[visible];
                 for(int i=0;i<visible;i++){
                     JSONObject member=agents.getJSONObject(i);
-                    names[i]=member.getString("name");
+                    names[i]=SettingsPresentation.hiveAgentName(member.getString("name"),hiveMapEnglish);
                     busy[i]=member.optBoolean("busy");
                 }
                 agentRows.addView(new TeamCells(this,names,busy),new LinearLayout.LayoutParams(-1,dp(238)));
@@ -4516,7 +4516,7 @@ public final class MainActivity extends Activity {
             }
             for(int i=0;i<agents.length();i++){
                 JSONObject agent=agents.getJSONObject(i);boolean active=agent.optBoolean("busy");
-                LinearLayout card=section(agentRows,agent.getString("name"),2);
+                LinearLayout card=section(agentRows,SettingsPresentation.hiveAgentName(agent.getString("name"),hiveMapEnglish),2);
                 TextView name=(TextView)card.getChildAt(0);
                 name.setTextColor(HiveDiagramModel.agentColor(agent.optString("city"),agent.optString("sector"),agent.getString("name")));
                 card.addView(label(agent.optString("role")+" · "+agent.optString("city")+" · "+agent.optString("sector"),12,MUTED));

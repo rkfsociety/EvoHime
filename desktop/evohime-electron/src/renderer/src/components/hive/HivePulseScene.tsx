@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
 import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
-import { translate } from '../../i18n'
+import { hiveAgentDisplayName, translate } from '../../i18n'
 import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@shared/hive-pulse-palette'
 import { anchorOrbitLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
 import {
@@ -430,6 +430,7 @@ function mapUnavailableText(reason: CityIslandUnavailableReason | null | undefin
     case 'permission_denied': return 'Нет доступа к папке проекта'
     case 'invalid_manifest': return 'Не удалось разобрать структуру проекта'
     case 'scan_timeout': return 'Сканирование проекта превысило лимит времени'
+    case 'scan_limit': return 'Достигнут предел объёма сканирования проекта'
     default: return 'Карта проекта недоступна'
   }
 }
@@ -1040,7 +1041,7 @@ function drawOverviewLabels(
     return alpha
   }
   const labels = agents.sort((a, b) => b.priority - a.priority).flatMap(anchor => {
-    const name = anchor.agent.name
+    const name = hiveAgentDisplayName(anchor.agent.name)
     const lines = wrapPulseLabel(name, Math.min(160, maxTextWidth), measure)
     if (lines.length === 0) return []
     const size = { width: Math.max(...lines.map(measure)) + 18, height: lines.length * lineHeight + 5 }
@@ -1185,9 +1186,9 @@ export function HivePulseScene({
   const visibleActiveAgentCount = projectActiveAgentsCount ?? activeAgentCount
   const { world, liveIds } = useMemo(() => {
     let next = worldProp ?? buildFallbackWorld(projectName, activeAgents ?? [])
-    if (projectMap?.status === 'ready') {
+    if (projectMap && projectMap.status !== 'unavailable') {
       const cityIndex = next.cities.findIndex((city) => city.id === next.primaryCityId)
-      if (cityIndex >= 0) {
+      if (cityIndex >= 0 && (projectMap.status === 'ready' || next.cities[cityIndex]!.modules.length === 0)) {
         const cities = [...next.cities]
         cities[cityIndex] = applyCityIslandToHoneycombCity(projectMap, cities[cityIndex]!)
         next = { ...next, cities }
@@ -1991,7 +1992,7 @@ export function HivePulseScene({
             selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id
           )
           if (!overview && showLabels) {
-            drawAgentLabel(ctx, agent.x, agent.y - Math.max(25 / cam.zoom, 23 + 12 / cam.zoom), agent.name, cam.zoom, color, 'name', palette)
+            drawAgentLabel(ctx, agent.x, agent.y - Math.max(25 / cam.zoom, 23 + 12 / cam.zoom), hiveAgentDisplayName(agent.name), cam.zoom, color, 'name', palette)
           }
           ctx.globalAlpha = dim
         }
@@ -2461,7 +2462,7 @@ export function HivePulseScene({
           const action = approvalIds?.has(taskId) ? 'waiting for approval' : visuals.actions.get(taskId) ?? ''
           const state = activityFor(action, busy, dispatch)
           return {
-            title: agent.name,
+            title: hiveAgentDisplayName(agent.name),
             subtitle: agent.sectorLabel,
             lines: [
               translate(ACTIVITY_LABELS[state]),
@@ -2585,7 +2586,7 @@ export function HivePulseScene({
         <span data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
       </div>
 
-      {mapAvailability !== 'available' || (world.paused && hasAvailableWorld) || (!overview && visibleActiveAgentCount > 0) || normalizedStatus === 'waiting_for_limits' ? (
+      {mapAvailability !== 'available' || projectMap?.status === 'partial' || projectMap?.status === 'stale' || (world.paused && hasAvailableWorld) || (!overview && visibleActiveAgentCount > 0) || normalizedStatus === 'waiting_for_limits' ? (
         <div className="hive-city-scene__status-badges" aria-live="polite">
           {mapAvailability === 'loading' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading">
@@ -2597,9 +2598,14 @@ export function HivePulseScene({
               {translate(mapUnavailableText(mapUnavailableReason))}
             </span>
           ) : null}
+          {mapAvailability === 'available' && (projectMap?.status === 'partial' || projectMap?.status === 'stale') ? (
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-partial">
+              {translate(projectMap.status === 'stale' ? 'Показана последняя доступная карта; данные могли измениться' : 'Сканирование неполное; счётчики могут быть неполными')}
+            </span>
+          ) : null}
           {mapAvailability === 'project-not-found' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-project-map-missing">
-              {translate('Город выбранного проекта не найден')}
+              {translate('Карта выбранного проекта не найдена')}
             </span>
           ) : null}
           {hasAvailableWorld && world.paused ? (

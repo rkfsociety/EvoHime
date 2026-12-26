@@ -15,12 +15,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use evohime_desktop_ipc::{generated, session, transport};
 use evohime_hive::city_map::{
-    assemble_snapshot, canonical_path_string, embedded_capital_island, offline_snapshot,
-    parse_hive_city_blueprint, repository_fingerprint, resolve_repo_root, satellite_id_for,
-    scan_island, unavailable_island, CityIsland, CityIslandRole, CityIslandSource,
-    CityIslandStatus, CityIslandUnavailableReason, HiveCityBlueprint, HiveCityMapSnapshot,
-    RepoFingerprint, CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES,
-    MAX_TOTAL_SCAN_DURATION,
+    assemble_snapshot, bind_island_to_workspace, canonical_path_string, embedded_capital_island,
+    offline_snapshot, parse_hive_city_blueprint, prepare_island,
+    repository_fingerprint_with_deadline, resolve_repo_root, satellite_id_for, scan_island,
+    unavailable_island, CityIsland, CityIslandRole, CityIslandSource, CityIslandStatus,
+    CityIslandUnavailableReason, HiveCityBlueprint, HiveCityMapSnapshot, RepoFingerprint,
+    CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES, MAX_TOTAL_SCAN_DURATION,
 };
 use evohime_hive::honeycomb_db::ProjectSurveyRecord;
 #[cfg(unix)]
@@ -1407,6 +1407,52 @@ impl HiveCoordinator for IpcCoordinator {
                 request.project_root = project_root;
             }
             let task_id = request.task_id.clone();
+            // The Survey must remember the actual isolated basis, not the HEAD
+            // observed before synchronization. A direct Core acknowledgement is
+            // required; the session's fallback audit cache cannot establish this.
+            if let Some(worktree) = lease.as_ref() {
+                if request
+                    .prompt
+                    .starts_with(evohime_hive_contract::pulse_boundary::SURVEY_PROMPT_HEADER)
+                {
+                    let result = if let (Some(project_id), Ok(root)) = (
+                        request.project_id.as_deref(),
+                        worktree.base_root.canonicalize(),
+                    ) {
+                        let payload = serde_json::json!({
+                            "project_id": project_id,
+                            "root": root.to_string_lossy(),
+                            "base_commit": worktree.base_commit,
+                            "worktree_id": worktree.worktree_id,
+                        });
+                        match serde_json::to_vec(&payload) {
+                            Ok(bytes) => {
+                                client
+                                    .submit_hive_audit(
+                                        &task_id,
+                                        "hive.survey.workspace_basis",
+                                        &bytes,
+                                    )
+                                    .await
+                            }
+                            Err(error) => Err(HiveContractError::Serialization(error.to_string())),
+                        }
+                    } else {
+                        Err(HiveContractError::Unavailable(
+                            "survey_basis_missing".into(),
+                        ))
+                    };
+                    if let Err(error) = result {
+                        evohime_hive::worktree::cleanup_if_clean(
+                            Some(journal.as_ref()),
+                            worktree,
+                            &task_id,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                }
+            }
             let result = client.dispatch_task(request).await;
             if let Some(worktree) = lease {
                 if result.is_err() {
@@ -1574,6 +1620,8 @@ struct CityMapShared {
     fingerprints: BTreeMap<String, RepoFingerprint>,
     /// Capital island of the last successful pass (live scan or embedded).
     capital_island: Option<CityIsland>,
+    // Identity survives a failed fingerprint or scan; it is never inferred from the fixed capital id.
+    capital_root: Option<String>,
     /// `(canonical path, fingerprint)` of the capital's last live scan.
     capital_fingerprint: Option<(String, RepoFingerprint)>,
 }
@@ -1736,11 +1784,32 @@ fn rescan_capital(path: &str, total_deadline: Instant) -> CityIsland {
 /// or invalid repository) still surfaces its own reason.
 fn capital_after_failed_scan(scanned: CityIsland, previous: Option<&CityIsland>) -> CityIsland {
     if scanned.reason == Some(CityIslandUnavailableReason::ScanTimeout) {
-        if let Some(previous) = previous.filter(|island| island.status == CityIslandStatus::Ready) {
-            return previous.clone();
+        if let Some(previous) = previous.filter(|island| {
+            island.source == CityIslandSource::LiveWorkspace
+                && (matches!(
+                    island.status,
+                    CityIslandStatus::Ready | CityIslandStatus::Stale
+                ) || (scanned.status == CityIslandStatus::Unavailable
+                    && island.status == CityIslandStatus::Partial))
+        }) {
+            let mut retained = previous.clone();
+            retained.status = CityIslandStatus::Stale;
+            retained.reason = Some(CityIslandUnavailableReason::ScanTimeout);
+            return prepare_island(retained);
         }
     }
     scanned
+}
+
+// A fingerprint is only a cache hint. Leave most of the scan budget for the
+// actual map, and never cache a timeout/oversized traversal as a valid signature.
+fn bounded_city_fingerprint(path: &Path, total_deadline: Instant) -> Option<RepoFingerprint> {
+    let remaining = total_deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return None;
+    }
+    let deadline = Instant::now() + remaining.min(MAX_REPO_SCAN_DURATION / 4);
+    repository_fingerprint_with_deadline(path, Some(deadline)).ok()
 }
 
 /// Computes one maintenance pass: per-repository fingerprint comparison, a
@@ -1749,13 +1818,20 @@ fn capital_after_failed_scan(scanned: CityIsland, previous: Option<&CityIsland>)
 /// instance, including its `generated_at_ms`).
 fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), String> {
     let total_deadline = Instant::now() + MAX_TOTAL_SCAN_DURATION;
-    let (prev_satellites, prev_fingerprints, prev_capital, prev_capital_fingerprint) = {
+    let (
+        prev_satellites,
+        prev_fingerprints,
+        prev_capital,
+        prev_capital_fingerprint,
+        prev_capital_root,
+    ) = {
         match runtime.shared.lock() {
             Ok(shared) => (
                 shared.satellites.clone(),
                 shared.fingerprints.clone(),
                 shared.capital_island.clone(),
                 shared.capital_fingerprint.clone(),
+                shared.capital_root.clone(),
             ),
             Err(_) => return Err("city map state lock poisoned".to_owned()),
         }
@@ -1771,58 +1847,46 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
         .filter(|path| !path.is_empty());
     let mut satellite_cache: BTreeMap<String, CityIsland> = BTreeMap::new();
     let mut capital_fingerprint_entry: Option<(String, RepoFingerprint)> = None;
-    let capital = match capital_path {
-        Some(path) => {
-            let key = canonical_path_string(path);
-            let fresh_fingerprint = match repository_fingerprint(Path::new(path)) {
-                Ok(fingerprint) => Some(fingerprint),
-                Err(reason) => {
-                    tracing::warn!(
-                        reason = ?reason,
-                        "city map: capital fingerprint failed; rescanning"
-                    );
-                    None
-                }
-            };
-            // Only a ready island may be reused: an unavailable one (after a
-            // transient scan timeout) must be retried instead of being cached
-            // as a valid result until the repository happens to change.
-            let reusable = matches!(
-                (
-                    fresh_fingerprint.as_ref(),
-                    prev_capital_fingerprint.as_ref(),
-                    prev_capital.as_ref(),
-                ),
-                (Some(fingerprint), Some((prev_key, prev_fp)), Some(island))
-                    if prev_key == &key
-                        && prev_fp == fingerprint
-                        && island.status == CityIslandStatus::Ready
-                        && island.source == CityIslandSource::LiveWorkspace
-            );
-            if reusable {
-                match prev_capital.clone() {
-                    Some(island) => {
-                        capital_fingerprint_entry =
-                            fresh_fingerprint.map(|fingerprint| (key.clone(), fingerprint));
-                        island
-                    }
-                    None => rescan_capital(path, total_deadline),
-                }
+    let capital_root = capital_path.map(resolve_repo_root);
+    let capital = match (capital_path, capital_root.as_ref()) {
+        (Some(path), Some(key)) => {
+            let same_workspace = prev_capital_root.as_ref() == Some(key);
+            let fresh_fingerprint = bounded_city_fingerprint(Path::new(path), total_deadline);
+            let reusable = same_workspace
+                && matches!(
+                    (fresh_fingerprint.as_ref(), prev_capital_fingerprint.as_ref(), prev_capital.as_ref()),
+                    (Some(fingerprint), Some((prev_key, prev_fp)), Some(island))
+                        if prev_key == key && prev_fp == fingerprint
+                            && island.status == CityIslandStatus::Ready
+                            && island.source == CityIslandSource::LiveWorkspace
+                );
+            let island = if reusable {
+                capital_fingerprint_entry = fresh_fingerprint.map(|fp| (key.clone(), fp));
+                prev_capital
+                    .clone()
+                    .unwrap_or_else(|| rescan_capital(path, total_deadline))
             } else {
                 let scanned = rescan_capital(path, total_deadline);
                 if scanned.status == CityIslandStatus::Ready {
-                    capital_fingerprint_entry =
-                        fresh_fingerprint.map(|fingerprint| (key.clone(), fingerprint));
+                    // Signature must bracket the scan, not describe an older cached map.
+                    if let Some(before) = fresh_fingerprint {
+                        if bounded_city_fingerprint(Path::new(path), total_deadline).as_ref()
+                            == Some(&before)
+                        {
+                            capital_fingerprint_entry = Some((key.clone(), before));
+                        }
+                    }
                     scanned
                 } else {
-                    // A failed scan is not a fingerprint: leaving the entry
-                    // empty makes the next maintenance pass retry a repository
-                    // whose structure has changed since the last good scan.
-                    capital_after_failed_scan(scanned, prev_capital.as_ref())
+                    capital_after_failed_scan(
+                        scanned,
+                        prev_capital.as_ref().filter(|_| same_workspace),
+                    )
                 }
-            }
+            };
+            bind_island_to_workspace(island, path)
         }
-        None => embedded_capital_island(),
+        _ => embedded_capital_island(),
     };
 
     // --- Satellites: canonical identity, bounded rescan of changed repos.
@@ -1830,7 +1894,7 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
     // repository pointing at the same directory must not duplicate it as a
     // second city.
     let capital_canonical = capital_path.map(resolve_repo_root);
-    let mut entries: Vec<(String, String, PathBuf)> = Vec::new();
+    let mut entries: Vec<(String, String, PathBuf, String)> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for raw in &job.watched_repositories {
         let canonical = resolve_repo_root(raw);
@@ -1844,6 +1908,7 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
             satellite_id_for(&canonical),
             last_path_segment(&canonical),
             PathBuf::from(canonical),
+            raw.clone(),
         ));
     }
     entries.sort_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())));
@@ -1851,80 +1916,81 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
 
     let mut satellites: Vec<CityIsland> = Vec::with_capacity(entries.len());
     let mut published_fingerprints: BTreeMap<String, RepoFingerprint> = BTreeMap::new();
-    for (id, name, root) in entries {
+    for (id, name, root, workspace_ref) in entries {
         let canonical = root.to_string_lossy().into_owned();
-        let fingerprint = repository_fingerprint(&root);
-        if let Ok(fp) = &fingerprint {
-            if let Some(prev_fp) = prev_fingerprints.get(&canonical) {
-                if prev_fp == fp {
-                    if let Some(prev_island) = prev_satellites.get(&id) {
-                        satellites.push(prev_island.clone());
-                        published_fingerprints.insert(canonical.clone(), fp.clone());
-                        satellite_cache.insert(id.clone(), prev_island.clone());
-                        continue;
-                    }
-                }
+        let fingerprint = bounded_city_fingerprint(&root, total_deadline);
+        let previous = prev_satellites.get(&id);
+        let reusable = fingerprint
+            .as_ref()
+            .is_some_and(|fp| prev_fingerprints.get(&canonical) == Some(fp))
+            && previous.is_some_and(|island| island.status == CityIslandStatus::Ready);
+        let island = if reusable {
+            if let Some(fp) = fingerprint {
+                published_fingerprints.insert(canonical.clone(), fp);
             }
-        }
-        // The repository is new or its on-disk signature changed.
-        let remaining = total_deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            // Budget exhausted: serve the cached island, else an explicit
-            // unavailable placeholder; the fingerprint stays untouched so the
-            // next pass rescans properly.
-            match prev_satellites.get(&id) {
-                Some(prev_island) => satellites.push(prev_island.clone()),
-                None => satellites.push(unavailable_island(
+            previous.cloned().unwrap_or_else(|| {
+                unavailable_island(
                     id.clone(),
                     name.clone(),
                     CityIslandRole::Satellite,
                     CityIslandUnavailableReason::ScanTimeout,
-                )),
-            }
-            continue;
-        }
-        let deadline = Instant::now() + remaining.min(MAX_REPO_SCAN_DURATION);
-        let (island, fresh_fingerprint) = match scan_island(
-            &root,
-            id.clone(),
-            &name,
-            CityIslandRole::Satellite,
-            Some(deadline),
-        ) {
-            Ok(island) => match &fingerprint {
-                Ok(fp) => (island, Some(fp.clone())),
-                Err(_) => (island, None),
-            },
-            Err(reason) => {
-                tracing::warn!(
-                    island = %id,
-                    reason = ?reason,
-                    "city map: satellite scan failed"
-                );
-                match prev_satellites.get(&id) {
-                    // Keep the previous structure; the fresh fingerprint is
-                    // recorded so the next unchanged pass reuses it.
-                    Some(prev_island) => match &fingerprint {
-                        Ok(fp) => (prev_island.clone(), Some(fp.clone())),
-                        Err(_) => (prev_island.clone(), None),
-                    },
-                    None => (
-                        unavailable_island(
-                            id.clone(),
-                            name.clone(),
-                            CityIslandRole::Satellite,
-                            reason,
-                        ),
-                        None,
+                )
+            })
+        } else {
+            let remaining = total_deadline.saturating_duration_since(Instant::now());
+            let scanned = if remaining.is_zero() {
+                unavailable_island(
+                    id.clone(),
+                    name.clone(),
+                    CityIslandRole::Satellite,
+                    CityIslandUnavailableReason::ScanTimeout,
+                )
+            } else {
+                let deadline = Instant::now() + remaining.min(MAX_REPO_SCAN_DURATION);
+                match scan_island(
+                    &root,
+                    id.clone(),
+                    &name,
+                    CityIslandRole::Satellite,
+                    Some(deadline),
+                ) {
+                    Ok(island) => island,
+                    Err(reason) => unavailable_island(
+                        id.clone(),
+                        name.clone(),
+                        CityIslandRole::Satellite,
+                        reason,
                     ),
                 }
+            };
+            if scanned.status == CityIslandStatus::Ready {
+                if let Some(before) = fingerprint {
+                    if bounded_city_fingerprint(&root, total_deadline).as_ref() == Some(&before) {
+                        published_fingerprints.insert(canonical.clone(), before);
+                    }
+                }
+                scanned
+            } else {
+                // Failed/partial results are never blessed with a fresh signature.
+                capital_after_failed_scan(scanned, previous)
             }
         };
-        if let Some(fp) = fresh_fingerprint {
-            published_fingerprints.insert(canonical.clone(), fp);
-        }
+        let island = bind_island_to_workspace(island, &workspace_ref);
         satellite_cache.insert(id.clone(), island.clone());
         satellites.push(island);
+    }
+
+    // A settings change supersedes this pass. A queued identical refresh may
+    // still reuse the current result; a different project set must not publish.
+    if runtime
+        .shared
+        .lock()
+        .map_err(|_| "city map state lock poisoned".to_owned())?
+        .job
+        .as_ref()
+        .is_some_and(|pending| pending.watched_repositories != job.watched_repositories)
+    {
+        return Ok(());
     }
 
     // --- Cache-hit fast path: identical revision set keeps the old snapshot.
@@ -1949,6 +2015,7 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
                     shared.satellites = satellite_cache;
                     shared.capital_island = Some(capital);
                     shared.capital_fingerprint = capital_fingerprint_entry;
+                    shared.capital_root = capital_root;
                 }
                 return Ok(());
             }
@@ -1966,6 +2033,7 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
         shared.satellites = satellite_cache;
         shared.capital_island = Some(snapshot.capital.clone());
         shared.capital_fingerprint = capital_fingerprint_entry;
+        shared.capital_root = capital_root;
     }
     tracing::info!(
         revision = %snapshot.revision_hash,
@@ -2006,7 +2074,22 @@ async fn run_city_map_maintenance(
         let idle_poll = Duration::from_secs(settings.local_observation_interval_secs.max(1));
         honeycomb.sync_maintenance(&state, &settings, now_ms);
         let job = CityMapJob {
-            watched_repositories: settings.watched_repositories.clone(),
+            // Use the registered project reference for the public correlation
+            // key, even if the watched list uses an equivalent path alias.
+            watched_repositories: settings
+                .watched_repositories
+                .iter()
+                .map(|watched| {
+                    settings
+                        .projects
+                        .iter()
+                        .find(|project| {
+                            evohime_hive::settings::paths_refer_to_same_repo(&project.path, watched)
+                        })
+                        .map(|project| project.path.clone())
+                        .unwrap_or_else(|| watched.clone())
+                })
+                .collect(),
             now_ms,
         };
         city_map.request_rebuild(job);
@@ -3096,6 +3179,7 @@ mod tests {
         let path = dir.path().to_string_lossy().into_owned();
         for (id, timestamp) in [("old", 1), ("current", 2)] {
             db.save_project_survey(&ProjectSurveyRecord {
+                basis: None,
                 project_id: id.into(),
                 workspace_path: path.clone(),
                 fingerprint: id.into(),
@@ -3653,8 +3737,23 @@ mod tests {
             CityIslandUnavailableReason::ScanTimeout,
         );
         let kept = capital_after_failed_scan(timed_out, Some(&ready));
-        assert_eq!(kept.status, CityIslandStatus::Ready);
-        assert_eq!(kept.revision_hash, ready.revision_hash);
+        assert_eq!(kept.status, CityIslandStatus::Stale);
+        assert_eq!(kept.buildings, ready.buildings);
+        assert_ne!(kept.revision_hash, ready.revision_hash);
+
+        let mut partial = ready.clone();
+        partial.status = CityIslandStatus::Partial;
+        partial.reason = Some(CityIslandUnavailableReason::ScanTimeout);
+        let partial = prepare_island(partial);
+        let timeout = unavailable_island(
+            CAPITAL_ISLAND_ID.to_owned(),
+            "capital".to_owned(),
+            CityIslandRole::Capital,
+            CityIslandUnavailableReason::ScanTimeout,
+        );
+        let retained_partial = capital_after_failed_scan(timeout, Some(&partial));
+        assert_eq!(retained_partial.status, CityIslandStatus::Stale);
+        assert_eq!(retained_partial.buildings, partial.buildings);
 
         let missing = unavailable_island(
             CAPITAL_ISLAND_ID.to_owned(),
@@ -3679,7 +3778,8 @@ mod tests {
         std::fs::write(src.join("lib.rs"), "pub fn capital() {}\n").expect("capital file");
         let capital_path = capital_temp.path().to_string_lossy().into_owned();
         let key = canonical_path_string(&capital_path);
-        let fingerprint = repository_fingerprint(Path::new(&capital_path)).expect("fingerprint");
+        let fingerprint = repository_fingerprint_with_deadline(Path::new(&capital_path), None)
+            .expect("fingerprint");
         {
             let mut shared = runtime.shared.lock().expect("city map lock");
             shared.capital_island = Some(unavailable_island(

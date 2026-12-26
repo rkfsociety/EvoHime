@@ -170,7 +170,7 @@ final class HiveCityDiagram extends View {
                 text=tr("ЕВА · Королева","EVA · Queen")+" · "+(model.paused?tr("Пауза","Paused"):marker.busy?tr("Работает","Working"):tr("Ожидание","Idle"));
                 break;
             case HiveDiagramModel.AGENT:
-                text=marker.name+" · "+role(marker.detail)+" · "+(marker.busy?tr("Занят","Busy"):tr("Свободен","Idle"));
+                text=SettingsPresentation.hiveAgentName(marker.name,english)+" · "+role(marker.detail)+" · "+(marker.busy?tr("Занят","Busy"):tr("Свободен","Idle"));
                 break;
             case HiveDiagramModel.SECTOR:
                 text=tr("Сектор","Sector")+" · "+marker.name+(marker.detail.isEmpty()?"":" · "+role(marker.detail));

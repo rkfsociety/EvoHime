@@ -18,10 +18,29 @@ use rusqlite::{params, Connection, OpenFlags};
 use thiserror::Error;
 
 /// Current SQLite schema version of the Hive database.
-pub const HIVE_DB_SCHEMA_VERSION: u32 = 5;
+pub const HIVE_DB_SCHEMA_VERSION: u32 = 6;
 
 /// Maximum number of delta events stored in the replay window.
 const MAX_STORED_EVENTS: i64 = 2_000;
+
+/// Evidence bound by the Hive runtime, never parsed from model-authored prose.
+/// This verifies the paths present in the map, not an exhaustive inventory.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSurveyBasis {
+    pub git_commit: String,
+    pub scope_digest: String,
+    pub task_id: String,
+    pub worktree_id: String,
+    pub report_status: SurveyReportStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurveyReportStatus {
+    CompletedReport,
+    PartialArtifact,
+}
 
 /// Durable result of one Queen project survey.
 ///
@@ -39,12 +58,32 @@ pub struct ProjectSurveyRecord {
     pub fingerprint: String,
     /// Bounded Queen summary used as context by later cycles.
     pub summary: String,
+    /// Runtime-owned provenance; legacy rows have no verified basis.
+    pub basis: Option<ProjectSurveyBasis>,
     /// Unix milliseconds of the last update.
     pub updated_at_ms: i64,
     /// Monotonic revision of the survey record.
     pub revision: u64,
     /// Whether the survey belongs to a removed/archived project world.
     pub archived: bool,
+}
+
+fn decode_survey_basis(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ProjectSurveyBasis>> {
+    let revision: i64 = row.get(5)?;
+    let basis_revision: Option<i64> = row.get(8)?;
+    if basis_revision != Some(revision) {
+        return Ok(None);
+    }
+    let Some(encoded) = row.get::<_, Option<String>>(7)? else {
+        return Ok(None);
+    };
+    match serde_json::from_str(&encoded) {
+        Ok(basis) => Ok(Some(basis)),
+        Err(_) => {
+            tracing::warn!("Ignoring malformed Hive Survey basis");
+            Ok(None)
+        }
+    }
 }
 
 /// Typed error returned by [`HiveDatabase`] operations.
@@ -113,7 +152,7 @@ impl HiveDatabase {
         project_id: &str,
     ) -> Result<Option<ProjectSurveyRecord>, HiveDbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
+            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived, verified_basis, verified_basis_revision
              FROM hive_project_surveys
              WHERE project_id = ?1 AND archived = 0",
         )?;
@@ -126,6 +165,7 @@ impl HiveDatabase {
                 updated_at_ms: row.get(4)?,
                 revision: row.get::<_, i64>(5)?.max(0) as u64,
                 archived: row.get::<_, i64>(6)? != 0,
+                basis: decode_survey_basis(row)?,
             })
         })?;
         match rows.next() {
@@ -141,7 +181,7 @@ impl HiveDatabase {
         workspace_path: &str,
     ) -> Result<Option<ProjectSurveyRecord>, HiveDbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
+            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived, verified_basis, verified_basis_revision
              FROM hive_project_surveys
              WHERE workspace_path = ?1 AND archived = 0
              ORDER BY updated_at_ms DESC, revision DESC, project_id
@@ -156,6 +196,7 @@ impl HiveDatabase {
                 updated_at_ms: row.get(4)?,
                 revision: row.get::<_, i64>(5)?.max(0) as u64,
                 archived: row.get::<_, i64>(6)? != 0,
+                basis: decode_survey_basis(row)?,
             })
         })?;
         match rows.next() {
@@ -175,17 +216,27 @@ impl HiveDatabase {
         } else {
             record.project_id.as_str()
         };
+        let basis = record
+            .basis
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         self.conn.execute(
             "INSERT INTO hive_project_surveys (
-                project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived,
+                verified_basis, verified_basis_revision
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                CASE WHEN ?8 IS NULL THEN NULL ELSE ?6 END)
              ON CONFLICT(project_id) DO UPDATE SET
                 workspace_path = excluded.workspace_path,
                 fingerprint = excluded.fingerprint,
                 summary = excluded.summary,
                 updated_at_ms = excluded.updated_at_ms,
                 revision = hive_project_surveys.revision + 1,
-                archived = excluded.archived",
+                archived = excluded.archived,
+                verified_basis = excluded.verified_basis,
+                verified_basis_revision = CASE WHEN excluded.verified_basis IS NULL THEN NULL
+                    ELSE hive_project_surveys.revision + 1 END",
             params![
                 key,
                 record.workspace_path.as_str(),
@@ -194,6 +245,7 @@ impl HiveDatabase {
                 record.updated_at_ms,
                 record.revision.min(i64::MAX as u64) as i64,
                 i64::from(record.archived),
+                basis,
             ],
         )?;
         Ok(())
@@ -216,7 +268,7 @@ impl HiveDatabase {
         projects: &[evohime_hive_contract::settings::HiveProject],
     ) -> Result<(), HiveDbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
+            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived, verified_basis, verified_basis_revision
              FROM hive_project_surveys
              WHERE archived = 0",
         )?;
@@ -230,6 +282,7 @@ impl HiveDatabase {
                     updated_at_ms: row.get(4)?,
                     revision: row.get::<_, i64>(5)?.max(0) as u64,
                     archived: row.get::<_, i64>(6)? != 0,
+                    basis: decode_survey_basis(row)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -240,7 +293,7 @@ impl HiveDatabase {
             if let Some(project) = projects.iter().find(|p| p.project_id == record.project_id) {
                 if project.path != record.workspace_path {
                     tx.execute(
-                        "UPDATE hive_project_surveys SET workspace_path = ?1 WHERE project_id = ?2",
+                        "UPDATE hive_project_surveys SET workspace_path = ?1, verified_basis = NULL, verified_basis_revision = NULL WHERE project_id = ?2",
                         params![project.path, record.project_id],
                     )?;
                 }
@@ -257,7 +310,7 @@ impl HiveDatabase {
             });
             if let Some(project) = legacy_target {
                 tx.execute(
-                    "UPDATE hive_project_surveys SET project_id = ?1, workspace_path = ?2
+                    "UPDATE hive_project_surveys SET project_id = ?1, workspace_path = ?2, verified_basis = NULL, verified_basis_revision = NULL
                      WHERE project_id = ?3 AND NOT EXISTS (
                          SELECT 1 FROM hive_project_surveys WHERE project_id = ?1
                      )",
@@ -1015,6 +1068,19 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
             )?;
         }
     }
+    let survey_columns: std::collections::BTreeSet<String> = tx
+        .prepare("PRAGMA table_info(hive_project_surveys)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .collect();
+    if !survey_columns.contains("verified_basis") {
+        tx.execute_batch("ALTER TABLE hive_project_surveys ADD COLUMN verified_basis TEXT;")?;
+    }
+    if !survey_columns.contains("verified_basis_revision") {
+        tx.execute_batch(
+            "ALTER TABLE hive_project_surveys ADD COLUMN verified_basis_revision INTEGER;",
+        )?;
+    }
     tx.execute(
         "INSERT OR REPLACE INTO hive_schema_meta (key, value) VALUES ('schema_version', ?1)",
         params![HIVE_DB_SCHEMA_VERSION.to_string()],
@@ -1026,6 +1092,101 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v5_summary_even_with_forged_marker_has_no_runtime_basis() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE hive_schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO hive_schema_meta VALUES ('schema_version', '5');
+             CREATE TABLE hive_project_surveys (
+                project_id TEXT PRIMARY KEY, workspace_path TEXT NOT NULL,
+                fingerprint TEXT NOT NULL, summary TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL, revision INTEGER NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO hive_project_surveys VALUES (
+                'p', 'repo', 'fp', 'survey_basis_v1 invented', 1, 1, 0
+             );",
+        )
+        .unwrap();
+        migrate_if_needed(&mut conn, None).unwrap();
+        let db = HiveDatabase { conn };
+        let row = db.load_project_survey_by_id("p").unwrap().unwrap();
+        assert_eq!(row.summary, "survey_basis_v1 invented");
+        assert!(row.basis.is_none());
+    }
+
+    #[test]
+    fn runtime_basis_binds_summary_revision_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hive.db");
+        let basis = ProjectSurveyBasis {
+            git_commit: "a".repeat(40),
+            scope_digest: "scope".into(),
+            task_id: "eva-pulse-test".into(),
+            worktree_id: "worktree".into(),
+            report_status: SurveyReportStatus::PartialArtifact,
+        };
+        let row = ProjectSurveyRecord {
+            project_id: "p".into(),
+            workspace_path: "repo".into(),
+            fingerprint: "fp".into(),
+            summary: "partial map".into(),
+            basis: Some(basis.clone()),
+            updated_at_ms: 1,
+            revision: 1,
+            archived: false,
+        };
+        let db = HiveDatabase::open(&path).unwrap();
+        db.save_project_survey(&row).unwrap();
+        db.save_project_survey(&row).unwrap();
+        drop(db);
+        let db = HiveDatabase::open(&path).unwrap();
+        let stored = db.load_project_survey_by_id("p").unwrap().unwrap();
+        assert_eq!(stored.revision, 2);
+        assert_eq!(stored.basis, Some(basis.clone()));
+
+        // A downgraded v5 writer increments revision but knows nothing about
+        // the additional columns. The old private receipt cannot authorize its
+        // new model-provided text.
+        db.conn.execute(
+            "UPDATE hive_project_surveys SET summary = 'other', revision = revision + 1 WHERE project_id = 'p'",
+            [],
+        ).unwrap();
+        assert!(db
+            .load_project_survey_by_id("p")
+            .unwrap()
+            .unwrap()
+            .basis
+            .is_none());
+
+        db.save_project_survey(&row).unwrap();
+        db.conn.execute(
+            "UPDATE hive_project_surveys SET verified_basis = 'malformed' WHERE project_id = 'p'",
+            [],
+        ).unwrap();
+        assert!(db
+            .load_project_survey_by_id("p")
+            .unwrap()
+            .unwrap()
+            .basis
+            .is_none());
+
+        db.save_project_survey(&row).unwrap();
+        let mut db = db;
+        db.migrate_surveys_to_projects(&[evohime_hive_contract::settings::HiveProject {
+            project_id: "p".into(),
+            path: "other-repo".into(),
+            name: "Moved".into(),
+            permissions: Default::default(),
+            max_parallel_subagents: None,
+        }])
+        .unwrap();
+        let moved = db.load_project_survey_by_id("p").unwrap().unwrap();
+        assert_eq!(moved.summary, "partial map");
+        assert!(moved.basis.is_none());
+    }
 
     #[test]
     fn migration_preserves_legacy_sector_capacity() {
@@ -1215,6 +1376,7 @@ mod tests {
             .is_none());
 
         db.save_project_survey(&ProjectSurveyRecord {
+            basis: None,
             project_id: "proj-eva".to_string(),
             workspace_path: workspace.to_string(),
             fingerprint: "commit:clean".to_string(),
@@ -1233,6 +1395,7 @@ mod tests {
         assert_eq!(first.revision, 1);
 
         db.save_project_survey(&ProjectSurveyRecord {
+            basis: None,
             project_id: "proj-eva".to_string(),
             workspace_path: workspace.to_string(),
             fingerprint: "commit-2:clean".to_string(),
@@ -1265,6 +1428,7 @@ mod tests {
         };
         for id in ["current", "old", path.as_str()] {
             db.save_project_survey(&ProjectSurveyRecord {
+                basis: None,
                 project_id: id.into(),
                 workspace_path: path.clone(),
                 fingerprint: id.into(),
@@ -1296,6 +1460,7 @@ mod tests {
         let path_new = dir.path().join("alpha_new").to_string_lossy().into_owned();
 
         db.save_project_survey(&ProjectSurveyRecord {
+            basis: None,
             project_id: "proj-alpha".to_string(),
             workspace_path: path_old.clone(),
             fingerprint: "fp-1".to_string(),

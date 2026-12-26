@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { HiveCityMapSnapshot } from '../src/shared/hive-city-map'
 import {
   MAX_CITY_MAP_FRAME_BYTES,
+  findCityIslandForProject,
   parseHiveCityMapSnapshot
 } from '../src/shared/hive-city-map'
 import { FrameReader } from '../src/main/ipc/frame-reader'
@@ -222,9 +223,35 @@ describe('hive-daemon-client', () => {
       })
     })
 
+    it('принимает неполную карту v2 и не подменяет одноимённый проект другой папкой', () => {
+      const fixture = JSON.parse(fixtureSnapshotJson())
+      const snapshot = parseHiveCityMapSnapshot({
+        ...fixture, schema_version: 2,
+        capital: {...fixture.capital, name: 'repo', status: 'partial', reason: 'scan_timeout', workspace_key: '27e384a80ac9d0cbba9621f3231aa3e0'},
+        satellites: [{...fixture.satellites[0], name: 'repo', status: 'stale', reason: 'scan_timeout', workspace_key: 'b58b51a80ac9d0f36e1ce3f6d0b3faa2'}]
+      })
+      expect(snapshot?.capital.status).toBe('partial')
+      expect(snapshot?.capital.buildings.length).toBe(1)
+      if (!snapshot) throw new Error('partial snapshot must parse')
+      expect(findCityIslandForProject(snapshot, 'repo', 0, 'G:/two/repo')?.status).toBe('stale')
+      expect(findCityIslandForProject(snapshot, 'repo', 1, 'G:/one/repo')?.status).toBe('partial')
+      expect(findCityIslandForProject(snapshot, 'repo', 0, 'G:/other/repo')).toBeNull()
+      expect(findCityIslandForProject(snapshot, 'repo', 0)).toBeNull()
+      const keyless = parseHiveCityMapSnapshot({...fixture, schema_version: 2, capital: {...fixture.capital, source: 'embedded_manifest'}, satellites: []})
+      if (!keyless) throw new Error('keyless startup map must parse')
+      expect(findCityIslandForProject(keyless, 'repo', 0, 'G:/one/repo')).toBeNull()
+      expect(findCityIslandForProject(keyless, 'repo', 0)).toBeNull()
+      expect(findCityIslandForProject(keyless, undefined, 0)?.source).toBe('embedded_manifest')
+      const ambiguous = {...snapshot, satellites: [{...snapshot.satellites[0]!, workspace_key: snapshot.capital.workspace_key!}]}
+      expect(findCityIslandForProject(ambiguous, 'repo', 0, 'G:/one/repo')).toBeNull()
+      const limited = parseHiveCityMapSnapshot({...fixture, schema_version: 2, capital: {...fixture.capital, status: 'partial', reason: 'scan_limit'}})
+      expect(limited?.capital.reason).toBe('scan_limit')
+      expect(parseHiveCityMapSnapshot({...fixture, schema_version: 2, capital: {...fixture.capital, workspace_key: 'raw path'}})).toBeNull()
+    })
+
     it('отклоняет снапшот с неверной схемой или битой структурой', () => {
       const good = JSON.parse(fixtureSnapshotJson())
-      const badSchema = { ...good, schema_version: 2 }
+      const badSchema = { ...good, schema_version: 99 }
       expect(decodeCityMapFrame(Buffer.from(JSON.stringify(badSchema), 'utf8'))).toEqual({
         available: false,
         snapshot: null

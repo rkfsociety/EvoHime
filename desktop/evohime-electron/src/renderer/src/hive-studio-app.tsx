@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { BrandLotus } from './BrandLotus'
 import { HiveDashboard } from './OperationsPanel'
+import { translate } from './i18n'
 import { ProviderStateProvider } from './provider-state'
 import {
   buildHoneycombStudioWorld,
@@ -23,10 +24,10 @@ import { UiIcon } from './UiIcon'
 import { SidebarAccount } from './SidebarAccount'
 
 const STAGE_OPTIONS: readonly { value: StudioGrowthStage; label: string }[] = [
-  { value: 'zero', label: '0. Нулевой старт (только Цитадель)' },
+  { value: 'zero', label: '0. Нулевой старт (только Королева)' },
   { value: 'scouting', label: '1. Разведка проекта' },
   { value: 'pipeline', label: '2. Полный конвейер и общение' },
-  { value: 'remodeled', label: '3. Перестроенный город' }
+  { value: 'remodeled', label: '3. Перестроенная система' }
 ]
 
 /** Экспортирован для smoke-тестов стенда (tests/hive-studio.test.tsx). */
@@ -248,7 +249,7 @@ export function StudioApp(): React.JSX.Element {
             ) : null}
           </fieldset>
           <fieldset className="hive-studio__group">
-            <legend>Этап роста города</legend>
+            <legend>{translate('Этап развития системы')}</legend>
             <label className="hive-studio__row">
               <span>Сценарий</span>
               <select
@@ -257,7 +258,7 @@ export function StudioApp(): React.JSX.Element {
               >
                 {STAGE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                    {translate(opt.label)}
                   </option>
                 ))}
               </select>
@@ -282,7 +283,7 @@ export function StudioApp(): React.JSX.Element {
                   setRemodelSeed((s) => s + 1)
                 }}
               >
-                Перестроить город (анимация)
+                {translate('Перестроить систему (анимация)')}
               </button>
             </div>
           </fieldset>
@@ -328,7 +329,7 @@ export function StudioApp(): React.JSX.Element {
               >
                 − проект
               </button>
-              <span className="hive-studio__count">городов: {projectCount}</span>
+              <span className="hive-studio__count">{translate('проектов:')} {projectCount}</span>
               <button
                 type="button"
                 onClick={() => setProjectCount((v) => Math.min(4, v + 1))}

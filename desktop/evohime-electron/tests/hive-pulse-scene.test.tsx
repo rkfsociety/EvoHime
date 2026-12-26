@@ -563,6 +563,23 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
   })
 
+  it('renders actual partial modules on a cold empty city and labels incomplete counts', () => {
+    render(
+      <HivePulseScene status="active" mapAvailability="available" projectMap={{
+        id: 'capital-evohime', name: 'fixture', role: 'capital', source: 'live_workspace',
+        status: 'partial', reason: 'scan_timeout', ecosystem: 'rust',
+        structure_hash: 'a', revision_hash: 'b', accent_hue: 200,
+        districts: [{ id: 'core', label: 'Core', kind: 'core' }],
+        buildings: [{ id: 'crate', name: 'crate', district_id: 'core', kind: 'library',
+          relative_path: 'crate', file_count: 0, line_count: 0, height_weight_bp: 150, language: 'rust' }],
+        edges: [], total_files: 0, total_lines: 0
+      }} />
+    )
+    expect(screen.getByTestId('hive-city-scene').getAttribute('data-project-building-count')).toBe('1')
+    expect(screen.getByTestId('hive-map-partial').textContent).toContain('Сканирование неполное')
+    expect(screen.queryByTestId('hive-map-unavailable')).toBeNull()
+  })
+
   it('visualizes active agents from the Hive snapshot while the project map is unavailable', () => {
     render(
       <HivePulseScene

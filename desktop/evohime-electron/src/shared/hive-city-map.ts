@@ -8,7 +8,7 @@
  * imports: it is compiled into the sandboxed renderer bundle.
  */
 
-export const HIVE_CITY_MAP_SCHEMA_VERSION = 1 as const
+export const HIVE_CITY_MAP_SCHEMA_VERSION = 2 as const
 
 /** Ceiling of one incoming daemon frame: strictly above the 256 KiB
  * serialization ceiling and strictly below the 4 MiB Core frame limit. */
@@ -18,7 +18,7 @@ export type CityIslandRole = 'capital' | 'satellite'
 
 export type CityIslandSource = 'live_workspace' | 'embedded_manifest'
 
-export type CityIslandStatus = 'ready' | 'unavailable'
+export type CityIslandStatus = 'ready' | 'unavailable' | 'partial' | 'stale'
 
 export type CityIslandUnavailableReason =
   | 'repo_not_found'
@@ -26,6 +26,7 @@ export type CityIslandUnavailableReason =
   | 'permission_denied'
   | 'invalid_manifest'
   | 'scan_timeout'
+  | 'scan_limit'
 
 export type CityEcosystem =
   | 'rust'
@@ -95,6 +96,7 @@ export interface CityIsland {
   readonly name: string
   readonly role: CityIslandRole
   readonly source: CityIslandSource
+  readonly workspace_key?: string
   readonly status: CityIslandStatus
   readonly reason: CityIslandUnavailableReason | null
   readonly ecosystem: CityEcosystem
@@ -130,13 +132,14 @@ export type HiveCityMapOutcome =
 
 const CITY_ISLAND_ROLES: readonly CityIslandRole[] = ['capital', 'satellite']
 const CITY_ISLAND_SOURCES: readonly CityIslandSource[] = ['live_workspace', 'embedded_manifest']
-const CITY_ISLAND_STATUSES: readonly CityIslandStatus[] = ['ready', 'unavailable']
+const CITY_ISLAND_STATUSES: readonly CityIslandStatus[] = ['ready', 'unavailable', 'partial', 'stale']
 const CITY_ISLAND_REASONS: readonly CityIslandUnavailableReason[] = [
   'repo_not_found',
   'repo_unreadable',
   'permission_denied',
   'invalid_manifest',
-  'scan_timeout'
+  'scan_timeout',
+  'scan_limit'
 ]
 const CITY_ECOSYSTEMS: readonly CityEcosystem[] = [
   'rust',
@@ -264,6 +267,8 @@ function parseIsland(value: unknown): CityIsland | null {
   const role = enumValue(value['role'], CITY_ISLAND_ROLES)
   const source = enumValue(value['source'], CITY_ISLAND_SOURCES)
   const status = enumValue(value['status'], CITY_ISLAND_STATUSES)
+  const workspaceKey = value['workspace_key']
+  if (workspaceKey !== undefined && (typeof workspaceKey !== 'string' || !/^[0-9a-f]{32}$/.test(workspaceKey))) return null
   const reasonValue = value['reason']
   const reason =
     reasonValue === undefined || reasonValue === null
@@ -338,6 +343,7 @@ function parseIsland(value: unknown): CityIsland | null {
     name,
     role,
     source,
+    ...(typeof workspaceKey === 'string' ? { workspace_key: workspaceKey } : {}),
     status,
     reason,
     ecosystem,
@@ -358,7 +364,8 @@ function parseIsland(value: unknown): CityIsland | null {
  */
 export function parseHiveCityMapSnapshot(value: unknown): HiveCityMapSnapshot | null {
   if (!isRecord(value)) return null
-  if (value['schema_version'] !== HIVE_CITY_MAP_SCHEMA_VERSION) return null
+  const schemaVersion = value['schema_version']
+  if (schemaVersion !== 1 && schemaVersion !== HIVE_CITY_MAP_SCHEMA_VERSION) return null
   const generatedAtMs = value['generated_at_ms']
   const revisionHash = boundedString(value['revision_hash'], MAX_HASH_CHARS)
   if (
@@ -371,6 +378,8 @@ export function parseHiveCityMapSnapshot(value: unknown): HiveCityMapSnapshot | 
   }
   const capital = parseIsland(value['capital'])
   if (capital === null || capital.role !== 'capital') return null
+  if (schemaVersion === 1 && (capital.workspace_key !== undefined || capital.status === 'partial' || capital.status === 'stale' || capital.reason === 'scan_limit')) return null
+  if (schemaVersion === 2 && ((capital.status === 'ready') !== (capital.reason === null))) return null
   const satellitesRaw = value['satellites']
   if (!Array.isArray(satellitesRaw) || satellitesRaw.length >= MAX_ISLANDS) return null
   const satellites: CityIsland[] = []
@@ -378,11 +387,13 @@ export function parseHiveCityMapSnapshot(value: unknown): HiveCityMapSnapshot | 
   for (const raw of satellitesRaw) {
     const island = parseIsland(raw)
     if (island === null || island.role !== 'satellite' || islandIds.has(island.id)) return null
+    if (schemaVersion === 1 && (island.workspace_key !== undefined || island.status === 'partial' || island.status === 'stale' || island.reason === 'scan_limit')) return null
+    if (schemaVersion === 2 && ((island.status === 'ready') !== (island.reason === null))) return null
     islandIds.add(island.id)
     satellites.push(island)
   }
   return {
-    schema_version: HIVE_CITY_MAP_SCHEMA_VERSION,
+    schema_version: schemaVersion,
     generated_at_ms: generatedAtMs,
     revision_hash: revisionHash,
     capital,
@@ -964,16 +975,40 @@ export function applyCityIslandToHoneycombCity(
   return { ...city, modules: scannedModules, edges }
 }
 
-/** Selects the city-map island for an ordered Hive project. */
+/** Matches Rust's FNV-1a 128-bit hash of the exact configured workspace reference. */
+function cityWorkspaceKey(path: string): string {
+  let hash = 0x6c62272e07bb014262b821756295c58dn
+  for (const byte of new TextEncoder().encode(path.trim())) {
+    hash = BigInt.asUintN(128, (hash ^ BigInt(byte)) * 0x0000010000000000000000000000013bn)
+  }
+  return hash.toString(16).padStart(32, '0')
+}
+
+/** Selects only the bound workspace when supported by the daemon.
+ * Older daemon snapshots are resolved only when the legacy name is unique.
+ */
 export function findCityIslandForProject(
   snapshot: HiveCityMapSnapshot,
   projectName: string | undefined,
-  projectIndex: number
+  projectIndex: number,
+  projectPath?: string
 ): CityIsland | null {
+  const islands = [snapshot.capital, ...snapshot.satellites]
+  if (snapshot.schema_version >= 2) {
+    if (!projectPath?.trim()) {
+      return projectName === undefined && projectIndex <= 0 &&
+        snapshot.capital.source === 'embedded_manifest' && snapshot.capital.workspace_key === undefined
+        ? snapshot.capital : null
+    }
+    const key = cityWorkspaceKey(projectPath)
+    const matching = islands.filter((island) => island.workspace_key === key)
+    return matching.length === 1 ? matching[0]! : null
+  }
   if (projectIndex <= 0) return snapshot.capital
   const normalizedName = projectName?.trim().toLowerCase()
   if (!normalizedName) return null
-  return snapshot.satellites.find((island) => island.name.trim().toLowerCase() === normalizedName) ?? null
+  const matching = snapshot.satellites.filter((island) => island.name.trim().toLowerCase() === normalizedName)
+  return matching.length === 1 ? matching[0]! : null
 }
 
 function relayRoleForSlug(role: string): HoneycombAgentRole {
