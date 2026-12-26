@@ -467,6 +467,20 @@ impl TaskCoordinator {
         state.tasks.contains_key(task_id)
     }
 
+    /// Live Hive root IDs for the exact registered project; no inference from
+    /// daemon counters, task names or journal history.
+    pub(crate) async fn active_hive_task_ids(&self, project_id: &str) -> Vec<String> {
+        let state = self.state.lock().await;
+        let mut ids: Vec<_> = state
+            .tasks
+            .iter()
+            .filter(|(_, task)| task.hive_project_id.as_deref() == Some(project_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// Returns whether any foreground Core task is currently active.
     pub async fn has_active_tasks(&self) -> bool {
         let state = self.state.lock().await;

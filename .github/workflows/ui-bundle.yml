@@ -7,6 +7,8 @@ on:
     paths:
       - 'desktop/evohime-electron/src/renderer/**'
       - 'desktop/evohime-electron/tests/**'
+      - 'desktop/evohime-electron/scripts/capture-desktop-studio.mjs'
+      - 'desktop/evohime-electron/vite.studio.config.ts'
       - 'desktop/evohime-electron/src/shared/**'
       - 'desktop/evohime-electron/package*.json'
       - 'desktop/evohime-electron/vite.config.*'
@@ -62,7 +64,9 @@ jobs:
         if: matrix.shard == 2
         with:
           name: desktop-studio-visual
-          path: desktop/evohime-electron/desktop-studio-artifacts/*.png
+          path: |
+            desktop/evohime-electron/desktop-studio-artifacts/*.png
+            desktop/evohime-electron/desktop-studio-artifacts/hive-scene-performance.json
           retention-days: 7
           if-no-files-found: error
       - run: npm run build

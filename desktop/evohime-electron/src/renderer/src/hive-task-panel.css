@@ -1,0 +1,113 @@
+/* Goal/receipt UI is in the dashboard's normal layout, not a scene overlay. */
+.hive-stage--dashboard .hive-stage__departments:has(.hive-current-goal) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.hive-current-goal {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 7px 16px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--hive-hud-border, var(--border));
+  background: linear-gradient(110deg, color-mix(in srgb, var(--accent) 10%, var(--hive-hud-bg)), var(--hive-hud-bg) 70%);
+}
+.hive-current-goal__main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.hive-task-kicker {
+  color: var(--fg-muted);
+  font-size: 11px;
+  letter-spacing: .06em;
+  font-weight: 650;
+  text-transform: uppercase;
+}
+.hive-current-goal__main strong {
+  color: var(--fg);
+  font-size: clamp(14px, 1.2vw, 18px);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hive-current-goal__scope,
+.hive-current-goal__status > span:not(.hive-task-badge) {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+.hive-current-goal__status {
+  display: flex;
+  gap: 6px 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.hive-task-badge {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 8px;
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.hive-task-badge[data-status="running"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.hive-task-badge[data-status="successful"] { color: #61cba4; border-color: #3a8069; }
+.hive-task-badge[data-status="partial"], .hive-task-badge[data-status="budget_exhausted"], .hive-task-badge[data-status="blocked"] { color: #dfb86e; border-color: #846c42; }
+.hive-task-badge[data-status="failed"] { color: #f1959b; border-color: #a45b62; }
+.hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs button { overflow-wrap: anywhere; font-size: clamp(10px, .75vw, 12px); }
+.hive-work-panel__body--task { flex: 1 1 auto; }
+.hive-task-panel { display: grid; gap: 11px; min-width: 0; color: var(--fg); }
+.hive-task-panel__heading { display: grid; gap: 5px; }
+.hive-task-panel__heading h3 { margin: 0; font-size: 16px; line-height: 1.35; overflow-wrap: anywhere; }
+.hive-task-panel__select { display: grid; gap: 4px; color: var(--fg-muted); font-size: 11px; }
+.hive-task-panel__select select {
+  min-width: 0; width: 100%; padding: 7px 8px; border: 1px solid var(--border);
+  border-radius: 8px; color: var(--fg); background: var(--bg-sunken);
+}
+.hive-task-panel__facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.hive-task-panel__facts > div {
+  padding: 9px 10px; min-width: 0; background: var(--bg-sunken); border: 1px solid var(--border);
+  border-radius: 9px; display: grid; gap: 3px;
+}
+.hive-task-panel__facts strong { font-size: 21px; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--fg); }
+.hive-task-panel__facts span, .hive-task-panel p, .hive-task-panel__foot > span {
+  color: var(--fg-muted); font-size: 11px; line-height: 1.5; margin: 0; overflow-wrap: anywhere;
+}
+.hive-task-panel__section { display: grid; gap: 6px; min-width: 0; }
+.hive-task-panel__section h4 { margin: 0; font-size: 12px; font-weight: 650; }
+.hive-task-checklist {
+  display: grid; gap: 5px; list-style: none; padding: 0; margin: 0;
+}
+.hive-task-checklist li {
+  display: grid; grid-template-columns: 19px minmax(0, 1fr) auto; gap: 7px; align-items: start;
+  border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; min-width: 0;
+}
+.hive-task-checklist li[data-status="running"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.hive-task-checklist__mark {
+  border-radius: 50%; width: 18px; height: 18px; display: grid; place-items: center;
+  color: var(--fg-muted); border: 1px solid var(--border); line-height: 1;
+}
+.hive-task-checklist li[data-status="accepted"] .hive-task-checklist__mark { color: #61cba4; border-color: #3a8069; }
+.hive-task-checklist li[data-status="failed"] .hive-task-checklist__mark { color: #f1959b; border-color: #a45b62; }
+.hive-task-checklist li[data-status="running"] .hive-task-checklist__mark { color: var(--accent); border-color: var(--accent); }
+.hive-task-checklist li > div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.hive-task-checklist li strong { font-size: 12px; line-height: 1.3; }
+.hive-task-checklist li span:not(.hive-task-checklist__mark), .hive-task-checklist time { color: var(--fg-muted); font-size: 10px; line-height: 1.4; }
+.hive-task-checklist time { max-width: 72px; text-align: right; }
+.hive-task-panel__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; }
+@media (max-width: 760px) {
+  .hive-current-goal { padding: 8px 10px; gap: 4px; }
+  .hive-task-checklist time { max-width: 55px; }
+}
+
+.hive-task-run-filter { display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: center; justify-content: space-between; font-size: 11px; color: var(--fg-muted); }

@@ -125,6 +125,7 @@ export function drawActivity(ctx: CanvasRenderingContext2D, point: Point, state:
 }
 
 /** Узнаваемый силуэт корабля с корпусом, кабиной и подсветкой двигателя. */
+/** Корпус реального dispatch; направление и габариты остаются прежними. */
 export function drawPacket(ctx: CanvasRenderingContext2D, point: Point, target: Point, kind: string, radius: number, color = '#bdeaff'): void {
   ctx.save()
   ctx.translate(point.x, point.y)
@@ -132,18 +133,27 @@ export function drawPacket(ctx: CanvasRenderingContext2D, point: Point, target: 
   ctx.scale(radius, radius)
   const cargo = kind === 'file_access'
   const wing = cargo ? .86 : 1.04
+  // Два узких двигателя, цвет которых соответствует фактическому
+  // dispatch. Не расширяем корпус и не добавляем фиктивные маркеры.
   const exhaust = ctx.createLinearGradient(-1.7, 0, -.62, 0)
   exhaust.addColorStop(0, 'transparent')
-  exhaust.addColorStop(.64, color + '88')
-  exhaust.addColorStop(1, '#ffffff')
+  exhaust.addColorStop(.55, color + '78')
+  exhaust.addColorStop(1, '#fff')
   ctx.fillStyle = exhaust
-  ctx.beginPath()
-  ctx.moveTo(-1.7, 0); ctx.lineTo(-.62, -.28); ctx.lineTo(-.62, .28); ctx.closePath(); ctx.fill()
+  for (const y of [-.095, .095]) {
+    ctx.beginPath()
+    ctx.moveTo(-1.7, y * .5); ctx.lineTo(-.62, y - .11); ctx.lineTo(-.62, y + .11)
+    ctx.closePath(); ctx.fill()
+  }
+
+  // Темнее нижняя грань, холодный металл на освещённой верхней,
+  // тонкий центральный киль и отдельное стекло кабины.
   const hull = ctx.createLinearGradient(0, -wing, 0, wing)
-  hull.addColorStop(0, '#d7eaff')
-  hull.addColorStop(.42, '#72869e')
-  hull.addColorStop(.55, '#dfedff')
-  hull.addColorStop(1, '#53687e')
+  hull.addColorStop(0, '#f2eaff')
+  hull.addColorStop(.28, '#9098b9')
+  hull.addColorStop(.48, '#34415c')
+  hull.addColorStop(.58, '#cad5e9')
+  hull.addColorStop(1, '#34405a')
   ctx.fillStyle = hull
   ctx.beginPath()
   ctx.moveTo(1.38, 0)
@@ -159,16 +169,38 @@ export function drawPacket(ctx: CanvasRenderingContext2D, point: Point, target: 
   ctx.lineTo(.18, .35)
   ctx.closePath()
   ctx.fill()
-  ctx.strokeStyle = '#d9e8ff'
-  ctx.lineWidth = .075
+  ctx.strokeStyle = '#e8e8f5'
+  ctx.lineWidth = .055
   ctx.stroke()
-  ctx.fillStyle = '#091728'
+
+  ctx.fillStyle = '#233049'
+  for (const side of [-1, 1]) {
+    ctx.beginPath()
+    ctx.moveTo(.45, side * .17)
+    ctx.lineTo(-.49, side * wing * .78)
+    ctx.lineTo(-.70, side * wing * .62)
+    ctx.lineTo(-.48, side * .16)
+    ctx.closePath(); ctx.fill()
+  }
+  ctx.beginPath()
+  ctx.moveTo(1.17, 0)
+  ctx.lineTo(-.65, -.095)
+  ctx.lineTo(-.65, .095)
+  ctx.closePath()
+  ctx.fillStyle = '#e4e6f4'
+  ctx.fill()
+
+  const canopy = ctx.createLinearGradient(.2, -.21, .58, .21)
+  canopy.addColorStop(0, '#b8cced')
+  canopy.addColorStop(.33, '#526381')
+  canopy.addColorStop(1, '#0c182b')
+  ctx.fillStyle = canopy
   ctx.beginPath()
   ctx.ellipse(.45, 0, .35, .18, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.fillStyle = color
   ctx.fillRect(-.98, -.13, .32, .26)
-  ctx.fillRect(-.62, -wing * .83, .20, .14)
-  ctx.fillRect(-.62, wing * .69, .20, .14)
+  ctx.fillRect(-.62, -wing * .83, .20, .09)
+  ctx.fillRect(-.62, wing * .74, .20, .09)
   ctx.restore()
 }

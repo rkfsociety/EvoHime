@@ -1,5 +1,5 @@
 import { UiIcon } from '../../UiIcon'
-import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetTerrain, paintStellarSurface } from './cosmic-art'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, paintStellarCorona, paintStellarSurface, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, type PlanetDetailCandidate } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -679,44 +679,50 @@ function districtInk(hue: number, palette: PulsePalette): string {
   return `hsl(${hue}, ${dark ? 92 : 72}%, ${dark ? 70 : 30}%)`
 }
 
-/** A department is a planet; its real module positions remain clickable surface stations. */
+/** Геометрия остаётся общей с layout/маршрутами; это только материал планеты. */
 function drawDistrictPlatform(
   ctx: CanvasRenderingContext2D,
   radius: number,
   hue: number,
-  anchored: boolean,
   palette: PulsePalette,
   identity: string,
   layer: 'base' | 'surface' | 'shade' | 'front'
 ): void {
   const dark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
   const planet = radius * 0.80
-  // Visual variety is tied to the department identity, not to transient activity.
   let hash = 2166136261
   for (const char of identity) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
   const terrain = hash % 3
   const ringed = terrain === 0 || radius > 75
   const tint = (alpha: number): string => districtTint(hue, alpha)
   const tilt = -0.37 + Math.sin(hue * 0.017) * 0.34
-  if (layer === 'base') {
-  ctx.save()
-  // The ring is a decorative silhouette, never a dispatch route.
-  ctx.rotate(tilt)
-  if (ringed) for (const [factor, width, opacity] of [[1.12, 4.1, 0.24], [1.24, 2.8, 0.48], [1.34, 1, 0.35]] as const) {
-    ctx.beginPath()
-    ctx.ellipse(0, 0, planet * factor, planet * factor * 0.32, 0, Math.PI, Math.PI * 2)
-    ctx.strokeStyle = tint(opacity)
-    ctx.lineWidth = width
-    ctx.stroke()
+  const paintRings = (front: boolean): void => {
+    if (!ringed) return
+    ctx.save()
+    ctx.rotate(tilt)
+    // Декоративные кольца не являются маршрутами. Тонкие неоднородные
+    // полосы, промежутки и полупрозрачные края читаются как один материал.
+    for (const [factor, width, opacity] of [
+      [1.12, 3.2, .19], [1.18, 1.1, .30], [1.24, 2.0, .38], [1.30, .7, .23], [1.34, .6, .18]
+    ] as const) {
+      ctx.beginPath()
+      ctx.ellipse(0, 0, planet * factor, planet * factor * .32, 0, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
+      ctx.strokeStyle = tint(front ? opacity : opacity * .67)
+      ctx.lineWidth = width
+      ctx.stroke()
+    }
+    ctx.restore()
   }
-  ctx.restore()
 
-  const halo = ctx.createRadialGradient(0, 0, planet * 0.78, 0, 0, radius * 1.08)
-  halo.addColorStop(0, tint(0))
-  halo.addColorStop(0.52, tint(anchored ? 0.24 : 0.13))
-  halo.addColorStop(1, tint(0))
-  ctx.fillStyle = halo
-  ctx.fillRect(-radius * 1.08, -radius * 1.08, radius * 2.16, radius * 2.16)
+  if (layer === 'base') {
+    paintRings(false)
+    // Тихий атмосферный ореол вокруг всех планет, а не датчик активности.
+    const halo = ctx.createRadialGradient(0, 0, planet * .84, 0, 0, radius * 1.08)
+    halo.addColorStop(0, tint(0))
+    halo.addColorStop(.24, tint(dark ? .17 : .09))
+    halo.addColorStop(1, tint(0))
+    ctx.fillStyle = halo
+    ctx.fillRect(-radius * 1.08, -radius * 1.08, radius * 2.16, radius * 2.16)
   }
 
   ctx.save()
@@ -724,52 +730,80 @@ function drawDistrictPlatform(
   ctx.arc(0, 0, planet, 0, Math.PI * 2)
   ctx.clip()
   if (layer === 'base') {
-  const surface = ctx.createLinearGradient(-planet, -planet, planet, planet)
-  surface.addColorStop(0, `hsl(${hue}, 72%, ${dark ? 64 : 57}%)`)
-  surface.addColorStop(0.36, `hsl(${hue}, 61%, ${dark ? 39 : 52}%)`)
-  surface.addColorStop(1, `hsl(${hue + 16}, 65%, ${dark ? 13 : 33}%)`)
-  ctx.fillStyle = surface
-  ctx.fillRect(-planet, -planet, planet * 2, planet * 2)
+    // Нейтральная основа; направление настоящего света задаёт отдельная тень.
+    ctx.fillStyle = `hsl(${hue}, 48%, ${dark ? 32 : 46}%)`
+    ctx.fillRect(-planet, -planet, planet * 2, planet * 2)
   }
   if (layer === 'surface') {
-  // Проекционный материал с облаками, пылью и рельефом (кешированный слой).
-  ctx.rotate(tilt)
-  paintPlanetTerrain(ctx, planet, hue, hash, terrain)
-  ctx.rotate(-tilt)
+    ctx.rotate(tilt)
+    paintPlanetTerrain(ctx, planet, hue, hash, terrain)
+    ctx.rotate(-tilt)
   }
-  if (layer === 'shade') {
-  const shade = ctx.createRadialGradient(-planet * .42, -planet * .48, planet * .10, planet * .19, planet * .20, planet * 1.27)
-  shade.addColorStop(0, 'rgba(255,255,255,.28)')
-  shade.addColorStop(.46, 'rgba(0,0,0,0)')
-  shade.addColorStop(.67, 'rgba(5,9,24,.24)')
-  shade.addColorStop(.85, 'rgba(3,6,17,.63)')
-  shade.addColorStop(1, 'rgba(3,6,17,.88)')
-  ctx.fillStyle = shade
-  ctx.fillRect(-planet, -planet, planet * 2, planet * 2)
-  }
+  if (layer === 'shade') paintPlanetIllumination(ctx, planet, hue, dark)
   ctx.restore()
   if (layer !== 'front') return
 
+  // Светящийся кант расположен в слое тени и поворачивается к Еве.
+  // Здесь тонкий нейтральный контур и передняя часть кольца.
   ctx.beginPath()
   ctx.arc(0, 0, planet, 0, Math.PI * 2)
-  ctx.strokeStyle = tint(anchored ? .8 : .50)
-  ctx.lineWidth = 1.2
+  ctx.strokeStyle = tint(dark ? .26 : .40)
+  ctx.lineWidth = .8
   ctx.stroke()
-  ctx.beginPath()
-  ctx.arc(0, 0, planet * .985, -Math.PI * .99, -Math.PI * .29)
-  ctx.strokeStyle = tint(.85)
-  ctx.lineWidth = 2.5
-  ctx.stroke()
+  paintRings(true)
+}
 
-  ctx.save()
-  ctx.rotate(tilt)
-  if (ringed) for (const [factor, width, opacity] of [[1.12, 4.1, 0.22], [1.24, 2.8, 0.53], [1.34, 1, 0.37]] as const) {
+/** Реальная привязка агента: дешёвый локальный overlay, не новый растр. */
+function drawPlanetAccessHalo(ctx: CanvasRenderingContext2D, radius: number, hue: number): void {
+  const planet = radius * .80
+  const glow = ctx.createRadialGradient(0, 0, planet * .88, 0, 0, radius * 1.08)
+  glow.addColorStop(0, districtTint(hue, 0))
+  glow.addColorStop(.23, districtTint(hue, .26))
+  glow.addColorStop(1, districtTint(hue, 0))
+  ctx.fillStyle = glow
+  ctx.fillRect(-radius * 1.08, -radius * 1.08, radius * 2.16, radius * 2.16)
+}
+
+/** Дешёвая сфера того же физического радиуса; без создания растров. */
+function drawCompactPlanet(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  hue: number,
+  identity: string,
+  dark: boolean,
+  sunAngle: number
+): void {
+  const planet = radius * .80
+  let hash = 2166136261
+  for (const char of identity) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
+  const ringed = hash % 3 === 0 || radius > 75
+  const tilt = -.37 + Math.sin(hue * .017) * .34
+  const ring = (front: boolean): void => {
+    if (!ringed) return
     ctx.beginPath()
-    ctx.ellipse(0, 0, planet * factor, planet * factor * .32, 0, 0, Math.PI)
-    ctx.strokeStyle = tint(opacity)
-    ctx.lineWidth = width
+    ctx.ellipse(0, 0, planet * 1.24, planet * 1.24 * .32, tilt, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
+    ctx.strokeStyle = districtTint(hue, front ? .34 : .20)
+    ctx.lineWidth = 1.2
     ctx.stroke()
   }
+  ctx.save()
+  ring(false)
+  ctx.rotate(sunAngle)
+  const light = ctx.createRadialGradient(planet * .47, 0, planet * .04, 0, 0, planet * 1.23)
+  light.addColorStop(0, `hsl(${hue + 9}, 48%, ${dark ? 76 : 71}%)`)
+  light.addColorStop(.43, `hsl(${hue}, 51%, ${dark ? 42 : 53}%)`)
+  light.addColorStop(.78, `hsl(${hue + 14}, 40%, ${dark ? 17 : 30}%)`)
+  light.addColorStop(1, dark ? '#070b18' : '#28304a')
+  ctx.beginPath(); ctx.arc(0, 0, planet, 0, Math.PI * 2)
+  ctx.fillStyle = light; ctx.fill()
+  ctx.strokeStyle = districtTint(hue, dark ? .30 : .42)
+  ctx.lineWidth = .8; ctx.stroke()
+  // Светлый кант в сторону Евы, кольца сохраняют прежнюю ориентацию.
+  ctx.beginPath(); ctx.arc(0, 0, planet * .986, -.95, .95)
+  ctx.strokeStyle = districtTint(hue + 15, .55)
+  ctx.lineWidth = 1.15; ctx.stroke()
+  ctx.rotate(-sunAngle)
+  ring(true)
   ctx.restore()
 }
 
@@ -777,9 +811,9 @@ function drawDistrictPlatform(
 function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number, palette: PulsePalette): void {
   const dark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
   const bg = ctx.createRadialGradient(width * .48, height * .44, 0, width * .50, height * .50, Math.max(width, height) * .78)
-  bg.addColorStop(0, dark ? '#11182d' : palette.background)
-  bg.addColorStop(.55, dark ? '#090d20' : palette.background)
-  bg.addColorStop(1, dark ? '#03050e' : palette.edge)
+  bg.addColorStop(0, dark ? '#171024' : palette.background)
+  bg.addColorStop(.55, dark ? '#0c0920' : palette.background)
+  bg.addColorStop(1, dark ? '#03040d' : palette.edge)
   ctx.fillStyle = bg
   ctx.fillRect(0, 0, width, height)
   if (!dark) return
@@ -796,7 +830,7 @@ function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, heigh
     const x = width * (along * 1.18 - .09)
     const y = height * (.77 - along * .53 + (random() - .5) * .35)
     const extent = span * (.075 + random() * .16)
-    const tint = i % 4 === 0 ? '#9954a1' : i % 3 === 0 ? '#306db7' : '#303569'
+    const tint = i % 4 === 0 ? '#934cbb' : i % 3 === 0 ? '#2d6ca7' : '#55326f'
     const cloud = ctx.createRadialGradient(x, y, 0, x, y, extent)
     cloud.addColorStop(0, tint + (i % 3 === 0 ? '32' : '22'))
     cloud.addColorStop(.42, tint + '11')
@@ -845,44 +879,27 @@ function drawModuleGlyph(ctx: CanvasRenderingContext2D, x: number, y: number, ki
 function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: PulsePalette): void {
   const color = palette.working
   const starRadius = radius * 1.22
-  const strength = 0.66
-  const corona = ctx.createRadialGradient(0, 0, starRadius * 0.55, 0, 0, radius * 2.45)
-  corona.addColorStop(0, color + 'c0')
-  corona.addColorStop(0.30, '#ffb75988')
-  corona.addColorStop(0.65, '#d877342a')
+  const strength = .82
+  const corona = ctx.createRadialGradient(0, 0, starRadius * .78, 0, 0, radius * 2.75)
+  corona.addColorStop(0, '#fff1beec')
+  corona.addColorStop(.15, '#ffc15d98')
+  corona.addColorStop(.45, '#e78a423d')
+  corona.addColorStop(.76, '#a76b2c10')
   corona.addColorStop(1, 'transparent')
   ctx.save()
   ctx.globalAlpha *= strength
   ctx.fillStyle = corona
-  ctx.fillRect(-radius * 2.45, -radius * 2.45, radius * 4.9, radius * 4.9)
+  ctx.fillRect(-radius * 2.75, -radius * 2.75, radius * 5.5, radius * 5.5)
   ctx.restore()
 
-  for (const [factor, opacity] of [[1.50, '45'], [1.73, '23']] as const) {
-    ctx.beginPath()
-    ctx.arc(0, 0, radius * factor, 0, Math.PI * 2)
-    ctx.strokeStyle = color + opacity
-    ctx.lineWidth = 0.9
-    ctx.stroke()
-  }
-  // Subtle stellar flares behind the real star, fixed in world coordinates.
-  ctx.save()
-  ctx.rotate(-0.31)
-  const flare = ctx.createLinearGradient(-radius * 2.8, 0, radius * 2.8, 0)
-  flare.addColorStop(0, 'transparent')
-  flare.addColorStop(.39, '#fcbc6c44')
-  flare.addColorStop(.50, '#fff0b4e0')
-  flare.addColorStop(.61, '#fcbc6c44')
-  flare.addColorStop(1, 'transparent')
-  ctx.fillStyle = flare
-  ctx.beginPath()
-  ctx.ellipse(0, 0, radius * 2.8, radius * .14, 0, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.restore()
+  // Неподвижные тонкие нити и дуги короны. В отличие от пульсов,
+  // не означают, что Ева работает или отправляет данные.
+  paintStellarCorona(ctx, starRadius)
   const photosphere = ctx.createRadialGradient(-radius * 0.23, -radius * 0.29, 0, 0, 0, starRadius)
-  photosphere.addColorStop(0, '#fff3d4')
-  photosphere.addColorStop(0.38, '#f4d28c')
-  photosphere.addColorStop(0.77, color)
-  photosphere.addColorStop(1, '#a45d31')
+  photosphere.addColorStop(0, '#fff1b1')
+  photosphere.addColorStop(.38, '#f8bf5e')
+  photosphere.addColorStop(.77, color)
+  photosphere.addColorStop(1, '#a64c1d')
   ctx.beginPath()
   ctx.arc(0, 0, starRadius, 0, Math.PI * 2)
   ctx.fillStyle = photosphere
@@ -891,7 +908,7 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: Pulse
   ctx.beginPath()
   ctx.arc(0, 0, starRadius, 0, Math.PI * 2)
   ctx.strokeStyle = '#ffe4ab'
-  ctx.lineWidth = 1.7
+  ctx.lineWidth = Math.max(.75, radius * .035)
   ctx.stroke()
 
   // The lotus is an emblem, not a sensor or synthetic activity indicator.
@@ -1434,6 +1451,8 @@ export function HivePulseScene({
     let backdropBackground = '', backdropEdge = '', cosmicDark = false
     let ambientTime = 0, ambientPanX = 0, ambientPanY = 0
     const planetSprites = new Map<string, readonly HTMLCanvasElement[]>()
+    let previousPlanetDetail = new Set<string>()
+    const planetRasterFailures = new Set<string>()
     const stellarSprites = new Map<string, HTMLCanvasElement>()
     const stationSprites = new Map<string, HTMLCanvasElement>()
     const labelOpacity = new Map<string, number>()
@@ -1466,6 +1485,8 @@ export function HivePulseScene({
       const alphaFor = (id: string): number => focus && id !== focus ? 0.22 : 1
       if (previousCity !== currentWorld.primaryCityId) {
         previousCity = currentWorld.primaryCityId
+        previousPlanetDetail.clear()
+        planetRasterFailures.clear()
         lastAgents.clear()
         labelOpacity.clear()
         previousFlightRoutes = undefined
@@ -1632,6 +1653,7 @@ export function HivePulseScene({
           palette.background !== backdropBackground || palette.edge !== backdropEdge) {
         backdropWidth = width; backdropHeight = height; backdropDpr = dpr
         backdropBackground = palette.background; backdropEdge = palette.edge
+        planetRasterFailures.clear()
         cosmicDark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
         const margin = cosmicDark ? COSMIC_OVERSCAN : 0
         const textureWidth = width + margin * 2, textureHeight = height + margin * 2
@@ -1720,6 +1742,63 @@ export function HivePulseScene({
       ctx.globalAlpha = dim
 
       const allCities = [effectivePrimary, ...effectiveSecondary]
+
+      // Выбираем растры по реальному экранному размеру и текущему выбору, а
+      // не по порядку обхода. Остальные планеты рисуются дешёвым материалом,
+      // без изменения геометрии, выбора, спутников, маршрутов или подписей.
+      const planetKeyFor = (id: string, radius: number, hue: number): string =>
+        `${id}:${radius}:${hue}:${palette.background}:${dpr}`
+      const candidates: PlanetDetailCandidate[] = []
+      const planetMaterials = new Map<string, { id: string; radius: number; hue: number; pixels: number; visible: boolean }>()
+      const selectedDetail = selectedRef.current
+      const hoveredDetail = hoveredRef.current
+      for (const cityLayout of allCities) for (const cluster of cityLayout.clusters) {
+        const pose = poses.get(cluster.id)
+        if (!pose) continue
+        const radius = cosmicPlanetRadius(cluster)
+        const key = planetKeyFor(cluster.id, radius, cluster.accentHue)
+        const extent = radius * 1.12
+        const pixels = Math.min(768, Math.max(32, Math.ceil(extent * 4 * dpr)))
+        const includes = (target: SelectedTarget | null): boolean =>
+          (target?.kind === 'cluster' && target.id === cluster.id) ||
+          (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
+        const x = (pose.x - cam.x) * cam.zoom + width / 2
+        const y = (pose.y - cam.y) * cam.zoom + height / 2
+        const projectedRadius = radius * .80 * pose.scale * cam.zoom
+        const projectedExtent = extent * pose.scale * cam.zoom
+        const visible = x + projectedExtent >= 0 && x - projectedExtent <= width &&
+          y + projectedExtent >= 0 && y - projectedExtent <= height
+        candidates.push({ key, x, y, projectedRadius, spritePixels: pixels * pixels * 4,
+          priority: includes(selectedDetail) ? 2 : includes(hoveredDetail) ? 1 : 0 })
+        planetMaterials.set(key, { id: cluster.id, radius, hue: cluster.accentHue, pixels, visible })
+      }
+      const rankedDetails = selectPlanetDetail(candidates, previousPlanetDetail, width, height)
+      const activeDetails = new Set(rankedDetails)
+      previousPlanetDetail = activeDetails
+      for (const key of planetRasterFailures) if (!activeDetails.has(key)) planetRasterFailures.delete(key)
+      // Не более двух новых многослойных спрайтов на кадр. Прогреваем именно
+      // приоритетный набор; никакой асинхронной фоновой очереди не создаём.
+      const warmup = planPlanetWarmup(rankedDetails, key => planetSprites.has(key) || !planetMaterials.get(key)?.visible, planetRasterFailures)
+      const layers = ['base', 'surface', 'shade', 'front'] as const
+      for (const key of warmup.keys) {
+        const item = planetMaterials.get(key)
+        if (!item) continue
+        const sprites: HTMLCanvasElement[] = []
+        const extent = item.radius * 1.12
+        for (const layer of layers) {
+          const sprite = document.createElement('canvas')
+          sprite.width = sprite.height = item.pixels
+          const spriteCtx = sprite.getContext('2d')
+          if (!spriteCtx) break
+          spriteCtx.translate(item.pixels / 2, item.pixels / 2)
+          spriteCtx.scale(item.pixels / (extent * 2), item.pixels / (extent * 2))
+          drawDistrictPlatform(spriteCtx, item.radius, item.hue, palette, item.id, layer)
+          sprites.push(sprite)
+        }
+        if (sprites.length !== layers.length || !rememberBoundedPlanetSprite(
+          planetSprites, key, sprites, activeDetails, surfaces => surfaces.reduce((sum, surface) => sum + surface.width * surface.height, 0)
+        )) planetRasterFailures.add(key)
+      }
 
       // The guide geometry is derived from the invariant orbit radii, never
       // from the changing extrema of the moving planets and agent ships.
@@ -1932,16 +2011,15 @@ export function HivePulseScene({
           }
           // Кешированный механический корпус вращается отдельно от читаемого индикатора.
           const materialKey = `${agent.role}:${roleColor}`
-          let station = stationSprites.get(materialKey)
+          let station = getCosmicSprite(stationSprites, materialKey)
           if (!station) {
-            if (stationSprites.size >= 48) stationSprites.clear()
             const sprite = document.createElement('canvas')
             sprite.width = sprite.height = 192
             const material = sprite.getContext('2d')
             if (material) {
               material.translate(96, 96); material.scale(4, 4)
               paintAgentStation(material, roleColor, agent.role)
-              stationSprites.set(materialKey, sprite)
+              rememberCosmicSprite(stationSprites, materialKey, sprite, 48)
               station = sprite
             }
           }
@@ -2003,10 +2081,9 @@ export function HivePulseScene({
           ctx.save()
           ctx.translate(q.x, q.y)
           const starKey = `${cityLayout.queenRadius}:${palette.working}:${dpr}`
-          let star = stellarSprites.get(starKey)
+          let star = getCosmicSprite(stellarSprites, starKey)
           const extent = cityLayout.queenRadius * 2.85
           if (!star) {
-            if (stellarSprites.size >= 12) stellarSprites.clear()
             const sprite = document.createElement('canvas')
             const pixels = Math.min(1024, Math.max(128, Math.ceil(extent * 4 * dpr)))
             sprite.width = sprite.height = pixels
@@ -2015,7 +2092,7 @@ export function HivePulseScene({
               spriteCtx.translate(pixels / 2, pixels / 2)
               spriteCtx.scale(pixels / (extent * 2), pixels / (extent * 2))
               drawQueen(spriteCtx, cityLayout.queenRadius, palette)
-              stellarSprites.set(starKey, sprite)
+              rememberCosmicSprite(stellarSprites, starKey, sprite, 12)
               star = sprite
             }
           }
@@ -2085,50 +2162,37 @@ export function HivePulseScene({
           // An orbital group of actual module satellites, not a sector box.
           // Routing still uses the conservative bounds from the layout.
           const platformRadius = cosmicPlanetRadius(cluster)
-          // Rasterize planet surface once per visual state; only routes and events animate.
-          const planetKeyFor = (active: boolean): string =>
-            `${cluster.id}:${platformRadius}:${hue}:${active}:${palette.background}:${dpr}`
-          const planetKey = planetKeyFor(anchored)
-          let planetSprite = planetSprites.get(planetKey)
-          const extent = platformRadius * 1.12
-          const layers = ['base', 'surface', 'shade', 'front'] as const
-          if (!planetSprite) {
-            // Terrain/shade are identical between anchored and idle variants.
-            // Reuse those costly rasters instead of repainting every material layer.
-            const opposite = planetSprites.get(planetKeyFor(!anchored))
-            if (planetSprites.size >= 32) planetSprites.clear()
-            const sprites: HTMLCanvasElement[] = []
-            const pixels = Math.min(768, Math.max(32, Math.ceil(extent * 4 * dpr)))
-            for (const [index, layer] of layers.entries()) {
-              const shared = layer === 'surface' || layer === 'shade' ? opposite?.[index] : undefined
-              if (shared) {
-                sprites.push(shared)
-                continue
+          const planetKey = planetKeyFor(cluster.id, platformRadius, hue)
+          // За пределами холста culling касается только материала;
+          // спутники, маршруты, выбор и подписи остаются в общей проекции.
+          if (planetMaterials.get(planetKey)?.visible !== false) {
+            const planetSprite = activeDetails.has(planetKey) ? getCosmicSprite(planetSprites, planetKey) : undefined
+            const sunAngle = Math.atan2(cityLayout.centerY - cy, cityLayout.centerX - cx)
+            if (anchored) drawPlanetAccessHalo(ctx, platformRadius, hue)
+            if (planetSprite) {
+              const extent = platformRadius * 1.12
+              // Вращается только поверхность, освещение по-прежнему смотрит на Еву.
+              const spin = reduceMotion ? 0 : (time / (3700 + hue * 12)) % (Math.PI * 2)
+              for (const [index, layer] of layers.entries()) {
+                ctx.save()
+                if (layer === 'surface') ctx.rotate(spin)
+                if (layer === 'shade') ctx.rotate(sunAngle)
+                const sprite = planetSprite[index]
+                if (sprite) ctx.drawImage(sprite, -extent, -extent, extent * 2, extent * 2)
+                ctx.restore()
               }
-              const sprite = document.createElement('canvas')
-              sprite.width = sprite.height = pixels
-              const spriteCtx = sprite.getContext('2d')
-              if (!spriteCtx) break
-              spriteCtx.translate(pixels / 2, pixels / 2)
-              spriteCtx.scale(pixels / (extent * 2), pixels / (extent * 2))
-              drawDistrictPlatform(spriteCtx, platformRadius, hue, anchored, palette, cluster.id, layer)
-              sprites.push(sprite)
+            } else {
+              drawCompactPlanet(ctx, platformRadius, hue, cluster.id, cosmicDark, sunAngle)
             }
-            if (sprites.length === layers.length) {
-              planetSprites.set(planetKey, sprites)
-              planetSprite = sprites
+            // Отдельный контур показывает подтверждённую привязку агента,
+            // не меняя световой терминатор или художественный материал.
+            if (anchored) {
+              ctx.beginPath()
+              ctx.arc(0, 0, platformRadius * .80, 0, Math.PI * 2)
+              ctx.strokeStyle = tint(.67)
+              ctx.lineWidth = 1
+              ctx.stroke()
             }
-          }
-          // Spin the surface only, keeping the illumination and planetary rings stable.
-          const spin = reduceMotion ? 0 : (time / (3700 + hue * 12)) % (Math.PI * 2)
-          for (const [index, layer] of layers.entries()) {
-            ctx.save()
-            if (layer === 'surface') ctx.rotate(spin)
-            if (layer === 'shade') ctx.rotate(Math.atan2(cityLayout.centerY - cy, cityLayout.centerX - cx) + Math.PI * .74)
-            const sprite = planetSprite?.[index]
-            if (sprite) ctx.drawImage(sprite, -extent, -extent, extent * 2, extent * 2)
-            else drawDistrictPlatform(ctx, platformRadius, hue, anchored, palette, cluster.id, layer)
-            ctx.restore()
           }
           const selectedCluster = selectedRef.current?.kind === 'cluster' && selectedRef.current.id === cluster.id
           const hoveredCluster = hoveredRef.current?.kind === 'cluster' && hoveredRef.current.id === cluster.id
@@ -2311,13 +2375,15 @@ export function HivePulseScene({
           x: point.x, y: point.y,
           opacity: index === 0 ? 1 : Math.max(0, 1 - (time - ('at' in point ? point.at : time)) / 200)
         }))
+        ctx.save()
+        ctx.lineCap = 'round'
         for (let i = 1; i < points.length; i += 1) {
           const a = points[i - 1]!
           const b = points[i]!
           const trail = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
           trail.addColorStop(0, color + Math.round(a.opacity * 255).toString(16).padStart(2, '0'))
           trail.addColorStop(1, color + Math.round(b.opacity * 255).toString(16).padStart(2, '0'))
-          drawLine(ctx, a.x, a.y, b.x, b.y, trail, 4)
+          drawLine(ctx, a.x, a.y, b.x, b.y, trail, 2.8)
           if (animateActivity) {
             for (const tail of [0.68, 0.36, 0.12]) {
               if (tail >= a.opacity || tail < b.opacity) continue
@@ -2326,8 +2392,9 @@ export function HivePulseScene({
             }
           }
         }
+        ctx.restore()
         const radius = shipRadius
-        drawPulseDot(ctx, pose.x, pose.y, color, radius)
+        drawPulseDot(ctx, pose.x, pose.y, color, radius * .66)
         const dx = pose.to.x - pose.from.x
         const dy = pose.to.y - pose.from.y
         if (dx || dy) drawPacket(ctx, pose, { x: dx, y: dy }, journey.pulseKind, radius, color)
@@ -2401,7 +2468,9 @@ export function HivePulseScene({
 
       const continuous = pulseNeedsContinuousFrames(paused, reduceMotion, journeyState.journeys.size)
       if (!continuous) lastTs = null
-      return continuous
+      // Даже в статичной сцене завершаем конечный прогрев выбранных растров.
+      // Неуспешная попытка остаётся в fallback до смены области/размера.
+      return continuous || warmup.pending
     }
 
     const scheduler = createPulseFrameScheduler(renderFrame)

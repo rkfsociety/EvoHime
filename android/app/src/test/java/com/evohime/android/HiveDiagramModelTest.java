@@ -69,6 +69,25 @@ public class HiveDiagramModelTest {
         assertFalse(model.markers().containsKey("invalid"));
     }
 
+    @Test public void projectStatusUsesOnlyActualSelectedMapAndDoesNotInventGoalProgress(){
+        HiveDiagramModel active=city(false,0,0);
+        active.addSector("sector","Разведка","researcher",1,0);
+        active.addAgent("a","Агент А","researcher","sector",true);
+        assertEquals("Королева работает · Занятых среди показанных агентов: 1",active.statusLine(false));
+        assertEquals("Queen working · Busy among visible agents: 1",active.statusLine(true));
+        active.addAgent("b","Агент Б","reviewer","sector",false);
+        assertEquals("Королева работает · Занятых агентов: 1",active.statusLine(false));
+        assertTrue(active.caption(true).startsWith("Queen working · Busy agents: 1"));
+
+        HiveDiagramModel idle=new HiveDiagramModel("other","city-logical-other","Other",true,false,false,0,0,0,0,false);
+        assertEquals("Queen waiting · Busy agents: 0",idle.statusLine(true));
+        HiveDiagramModel absent=new HiveDiagramModel("unknown","city-logical-unknown","Unknown",false,true,false,0,0,0,0,false);
+        assertEquals("Королева недоступна · Занятых агентов: 0",absent.statusLine(false));
+        assertEquals("Улей на паузе · Занятых среди показанных агентов: 0",city(true,0,0).statusLine(false));
+        assertFalse(active.caption(true).contains("%"));
+        assertFalse(active.caption(true).contains("Checklist"));
+    }
+
     @Test public void russianPageKeepsMapRussianRegardlessOfDeviceLocale(){
         assertFalse(HiveDiagramModel.englishPage("Улей"));
         assertTrue(HiveDiagramModel.englishPage("Hive"));

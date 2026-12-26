@@ -2366,13 +2366,290 @@ impl IpcBridge {
             });
             periods.insert(period.to_owned(), report);
         }
+        let active_root_ids = match &self.coordinator {
+            Some(coordinator) => Some(coordinator.active_hive_task_ids(project_id).await),
+            None => None,
+        };
+        let task_runs = hive_task_runs_projection(
+            &events,
+            project_id,
+            active_root_ids.as_deref(),
+            truncated,
+            generated_at_ms,
+        );
         Ok(serde_json::json!({
             "schema_version": 1,
             "project_id": project_id,
             "truncated": truncated,
             "periods": periods,
+            "task_runs": task_runs,
         }))
     }
+}
+
+/// Read-only, bounded recent run/assignment receipts. The existing journal
+/// does not prove a complete mandatory plan: this is explicitly not a progress
+/// denominator. Active roots come from the coordinator, not stale "running"
+/// events. Historical roots require the exact persisted project scope.
+fn hive_task_runs_projection(
+    events: &[evohime_local_storage::EventRecord],
+    project_id: &str,
+    active_root_ids: Option<&[String]>,
+    truncated: bool,
+    generated_at_ms: i64,
+) -> serde_json::Value {
+    use std::collections::{BTreeMap, HashSet};
+    const RUN_LIMIT: usize = 8;
+    const CHILD_LIMIT: usize = 64;
+    let active: HashSet<&str> = active_root_ids
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut scoped = BTreeMap::<String, i64>::new();
+    let mut ambiguous = HashSet::<String>::new();
+    for event in events
+        .iter()
+        .filter(|event| event.event_type == "hive.task.scope")
+    {
+        let Some(body) = hive_event_body(&event.payload) else {
+            continue;
+        };
+        let Some(scope) = body.get("project_id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if scope == project_id && !event.task_id.is_empty() && event.task_id.len() <= 256 {
+            scoped.insert(event.task_id.clone(), event.sequence_id);
+        } else {
+            ambiguous.insert(event.task_id.clone());
+        }
+    }
+    scoped.retain(|id, _| !ambiguous.contains(id));
+    // The coordinator owns an active root's project even if the bounded
+    // history omitted its scope record. Never include a conflicting journal ID.
+    for id in &active {
+        if id.len() <= 256 && !ambiguous.contains(*id) {
+            scoped.entry((*id).to_owned()).or_insert(0);
+        }
+    }
+    let all_root_ids: HashSet<_> = events
+        .iter()
+        .filter(|event| event.event_type == "hive.task.scope")
+        .map(|event| event.task_id.clone())
+        .chain(scoped.keys().cloned())
+        .collect();
+    let mut roots: Vec<_> = scoped.into_iter().collect();
+    roots.sort_by(|(left_id, left_seq), (right_id, right_seq)| {
+        active
+            .contains(right_id.as_str())
+            .cmp(&active.contains(left_id.as_str()))
+            .then_with(|| right_seq.cmp(left_seq))
+            .then_with(|| left_id.cmp(right_id))
+    });
+    let omitted_runs = roots.len() > RUN_LIMIT;
+    roots.truncate(RUN_LIMIT);
+    let at = |event: &evohime_local_storage::EventRecord| {
+        chrono::DateTime::parse_from_rfc3339(&event.created_at)
+            .ok()
+            .map(|value| value.timestamp_millis())
+    };
+    // Parse child records once. A direct Core receipt is bound to the exact
+    // audit parent and project; typed workflow receipts inherit the exact root
+    // scope only when their original schema omits a project identifier.
+    let selected_roots: HashSet<_> = roots.iter().map(|(id, _)| id.clone()).collect();
+    let mut children_by_root =
+        BTreeMap::<String, BTreeMap<String, (i64, bool, serde_json::Value)>>::new();
+    let mut conflicting_children = HashSet::<String>::new();
+    let mut child_parents = BTreeMap::<String, String>::new();
+    for event in events
+        .iter()
+        .filter(|event| event.event_type == "child.workflow")
+    {
+        let Some(body) = hive_event_body(&event.payload) else {
+            continue;
+        };
+        let Some(id) = body.get("child_task_id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let Some(parent) = body.get("parent_task_id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if id.is_empty() || id.len() > 256 || parent.len() > 256 || all_root_ids.contains(id) {
+            continue;
+        }
+        if let Some(previous) = child_parents.get(id) {
+            if previous != parent {
+                conflicting_children.insert(id.to_owned());
+            }
+        } else {
+            child_parents.insert(id.to_owned(), parent.to_owned());
+        }
+        if !selected_roots.contains(parent) {
+            continue;
+        }
+        let event_project = body.get("project_id").and_then(|value| value.as_str());
+        if event_project.is_some_and(|scope| scope != project_id) {
+            conflicting_children.insert(id.to_owned());
+            continue;
+        }
+        let source = body.get("receipt_source").and_then(|value| value.as_str());
+        let direct_prefix = format!("{parent}:role-");
+        let direct_id = id.starts_with(direct_prefix.as_str())
+            && id
+                .len()
+                .checked_sub(36)
+                .and_then(|index| id.get(index..))
+                .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok());
+        let trusted = event.task_id == parent
+            && match source {
+                Some("core.hive_delegate.v1") => event_project == Some(project_id) && direct_id,
+                Some("core.child_projection.v1") => true,
+                _ => false,
+            };
+        let raw_state = body.get("state").and_then(|value| value.as_str());
+        let rows = children_by_root.entry(parent.to_owned()).or_default();
+        let prior = rows.get(id);
+        // Startup reconciliation is the sole generic daemon write. An abort
+        // can retire a known live receipt, but must never add a child or
+        // downgrade an already terminal accepted report.
+        let reconciled_abort = source.is_none()
+            && raw_state == Some("aborted")
+            && (event.task_id == parent || event.task_id == id)
+            && prior.is_some_and(|(_, verified, row)| {
+                *verified
+                    && matches!(
+                        row["status"].as_str(),
+                        Some("running" | "queued" | "blocked" | "unknown")
+                    )
+            });
+        if !trusted
+            && !reconciled_abort
+            && (event_project != Some(project_id)
+                || event.task_id != parent
+                || prior.is_some_and(|(_, verified, _)| *verified))
+        {
+            continue;
+        }
+        let verified = trusted || reconciled_abort;
+        let state = if !verified {
+            // Before the generic audit admission was closed, matching legacy
+            // payloads could be externally submitted. Retain the identity as
+            // an unverified journal observation; never count it as accepted.
+            "unknown"
+        } else {
+            match raw_state {
+                Some("running") => "running",
+                Some("queued" | "ready" | "assigned" | "pending") => "queued",
+                Some("accepted") => "accepted",
+                Some("completed" | "submitted" | "reported") => "reported",
+                Some("partial" | "needs_revision" | "revise_plan" | "rejected") => "partial",
+                Some("failed" | "timed_out" | "dead_letter") => "failed",
+                Some("cancelled" | "canceled" | "aborted") => "stopped",
+                Some("blocked" | "waiting_approval") => "blocked",
+                _ => "unknown",
+            }
+        };
+        let role = body
+            .get("role")
+            .and_then(|value| value.as_str())
+            .filter(|role| {
+                matches!(
+                    *role,
+                    "researcher"
+                        | "planner"
+                        | "architect"
+                        | "reviewer"
+                        | "implementer"
+                        | "tester"
+                        | "releaser"
+                        | "worker"
+                )
+            });
+        let first_sequence = prior.map(|row| row.0).unwrap_or(event.sequence_id);
+        rows.insert(
+            id.to_owned(),
+            (
+                first_sequence,
+                verified,
+                serde_json::json!({
+                    "id": id, "role": role, "status": state, "updated_at_ms": at(event),
+                    "receipt_verified": verified,
+                }),
+            ),
+        );
+    }
+    let mut runs = Vec::new();
+    for (root_id, _) in roots {
+        let live = active.contains(root_id.as_str());
+        let mut start = None;
+        let mut terminal = None::<(&str, Option<i64>)>;
+
+        // Direct assignments alone are exact for the current root; deeper
+        // assignments require an independently proven parent chain.
+        for event in events {
+            if event.task_id == root_id {
+                match event.event_type.as_str() {
+                    "task.started" => start = at(event),
+                    "task.failed" => terminal = Some(("failed", at(event))),
+                    "task.stopped" => terminal = Some(("stopped", at(event))),
+                    "task.completed" => {
+                        let outcome = hive_event_body(&event.payload).and_then(|body| {
+                            body.get("terminal_status")
+                                .and_then(|value| value.as_str())
+                                .map(str::to_owned)
+                        });
+                        let status = match outcome.as_deref() {
+                            Some("completed" | "success") => "successful",
+                            Some("partial") => "partial",
+                            Some("budget_exhausted") => "budget_exhausted",
+                            Some("cancelled" | "canceled") => "stopped",
+                            _ => "completed_unverified",
+                        };
+                        terminal = Some((status, at(event)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut child_rows = children_by_root.remove(&root_id).unwrap_or_default();
+        child_rows.retain(|id, _| !conflicting_children.contains(id));
+        let (status, ended_at_ms) = if live {
+            // Terminal receipt may have been recorded just before the
+            // coordinator released the task. Prefer the actual receipt.
+            terminal.unwrap_or(("running", None))
+        } else {
+            terminal.unwrap_or(("unknown", None))
+        };
+        let mut children: Vec<_> = child_rows.into_values().collect();
+        children.sort_by_key(|row| row.0);
+        let omitted_children = children.len() > CHILD_LIMIT;
+        children.truncate(CHILD_LIMIT);
+        let children: Vec<_> = children
+            .into_iter()
+            .map(|(_, _, mut row)| {
+                if status != "running"
+                    && matches!(row["status"].as_str(), Some("running" | "queued"))
+                {
+                    row["status"] = serde_json::json!("unknown");
+                }
+                row
+            })
+            .collect();
+        runs.push(serde_json::json!({
+            "id": root_id, "status": status, "started_at_ms": start, "ended_at_ms": ended_at_ms,
+            "children": children, "children_truncated": truncated || omitted_children,
+            "plan_complete": false,
+        }));
+    }
+    serde_json::json!({
+        "schema_version": 1,
+        "project_id": project_id,
+        "generated_at_ms": generated_at_ms,
+        "live_available": active_root_ids.is_some()
+            && !active.iter().any(|id| id.len() > 256 || ambiguous.contains(*id)),
+        "truncated": truncated || omitted_runs,
+        "runs": runs,
+    })
 }
 
 // None is the protocol's regular completion (including older journal events).
@@ -2697,6 +2974,184 @@ mod hive_task_projection_tests {
         hive_summary_completion_status, hive_summary_failure_row, hive_summary_latest_failures,
         hive_task_is_same_or_child,
     };
+
+    #[test]
+    fn current_task_projection_uses_exact_scope_and_receipts_without_plan_denominator() {
+        use evohime_local_storage::EventRecord;
+        let mut records = Vec::new();
+        let mut row = |task: &str, kind: &str, body: serde_json::Value| {
+            records.push(EventRecord {
+                sequence_id: records.len() as i64 + 1,
+                task_id: task.to_owned(),
+                event_type: kind.to_owned(),
+                payload: serde_json::to_vec(&body).unwrap(),
+                created_at: "2026-12-26T10:00:00Z".into(),
+            });
+        };
+        row(
+            "old",
+            "hive.task.scope",
+            serde_json::json!({"project_id":"p"}),
+        );
+        row(
+            "old",
+            "task.started",
+            serde_json::json!({"prompt":"private prompt"}),
+        );
+        row(
+            "old",
+            "task.completed",
+            serde_json::json!({"terminal_status":"budget_exhausted"}),
+        );
+        row(
+            "active",
+            "hive.task.scope",
+            serde_json::json!({"project_id":"p"}),
+        );
+        row(
+            "active",
+            "task.started",
+            serde_json::json!({"prompt":"private task"}),
+        );
+        row(
+            "other",
+            "hive.task.scope",
+            serde_json::json!({"project_id":"q"}),
+        );
+        row(
+            "other",
+            "task.completed",
+            serde_json::json!({"terminal_status":"completed"}),
+        );
+        for n in 0..5 {
+            row(
+                "active",
+                "child.workflow",
+                serde_json::json!({
+                    "project_id":"p", "parent_task_id":"active", "child_task_id":format!("active:role-researcher-12345678-1234-1234-1234-{n:012}"),
+                    "receipt_source":"core.hive_delegate.v1",
+                    "role":"researcher", "display_name":"private title", "state":"running"
+                }),
+            );
+        }
+        for n in 0..2 {
+            row(
+                "active",
+                "child.workflow",
+                serde_json::json!({
+                    "project_id":"p", "parent_task_id":"active", "child_task_id":format!("active:role-researcher-12345678-1234-1234-1234-{n:012}"),
+                    "receipt_source":"core.hive_delegate.v1",
+                    "role":"researcher", "display_name":"private title", "state":"accepted"
+                }),
+            );
+        }
+        row(
+            "other",
+            "child.workflow",
+            serde_json::json!({
+                "project_id":"q", "parent_task_id":"other", "child_task_id":"foreign",
+                "role":"researcher", "state":"accepted"
+            }),
+        );
+        row(
+            "active",
+            "child.workflow",
+            serde_json::json!({
+                "project_id":"p", "parent_task_id":"child-0", "child_task_id":"nested",
+                "role":"worker", "state":"running"
+            }),
+        );
+        let active = vec!["active".to_owned()];
+        let snapshot = super::hive_task_runs_projection(
+            &records,
+            "p",
+            Some(&active),
+            false,
+            1_800_000_000_000,
+        );
+        let runs = snapshot["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0]["id"], "active");
+        assert_eq!(runs[0]["status"], "running");
+        assert_eq!(runs[0]["plan_complete"], false);
+        let children = runs[0]["children"].as_array().unwrap();
+        assert_eq!(children.len(), 5);
+        assert_eq!(
+            children
+                .iter()
+                .filter(|row| row["status"] == "accepted")
+                .count(),
+            2
+        );
+        assert_eq!(runs[1]["status"], "budget_exhausted");
+        assert!(!snapshot.to_string().contains("private"));
+        assert!(!snapshot.to_string().contains("foreign"));
+        assert!(!snapshot.to_string().contains("nested"));
+        let unavailable =
+            super::hive_task_runs_projection(&records, "p", None, true, 1_800_000_000_000);
+        assert_eq!(unavailable["live_available"], false);
+        assert_eq!(unavailable["truncated"], true);
+        let unfinished = unavailable["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "active")
+            .unwrap();
+        assert_eq!(unfinished["status"], "unknown");
+
+        // Historical forged acceptance must not count. A daemon abort may
+        // close a known running receipt, not overwrite a verified acceptance.
+        let mut add = |body: serde_json::Value| {
+            records.push(EventRecord {
+                sequence_id: records.len() as i64 + 1,
+                task_id: "active".into(),
+                event_type: "child.workflow".into(),
+                payload: serde_json::to_vec(&body).unwrap(),
+                created_at: "2026-12-26T10:01:00Z".into(),
+            });
+        };
+        add(
+            serde_json::json!({"project_id":"p","parent_task_id":"active","child_task_id":"legacy-forged","state":"accepted"}),
+        );
+        add(
+            serde_json::json!({"project_id":"p","parent_task_id":"active","child_task_id":"active:role-researcher-12345678-1234-1234-1234-000000000000","state":"aborted"}),
+        );
+        add(
+            serde_json::json!({"project_id":"p","parent_task_id":"active","child_task_id":"active:role-researcher-12345678-1234-1234-1234-000000000002","state":"aborted"}),
+        );
+        add(
+            serde_json::json!({"parent_task_id":"active","child_task_id":"typed-child","state":"accepted","receipt_source":"core.child_projection.v1"}),
+        );
+        let hardened = super::hive_task_runs_projection(
+            &records,
+            "p",
+            Some(&active),
+            false,
+            1_800_000_000_000,
+        );
+        let rows = hardened["runs"][0]["children"].as_array().unwrap();
+        let state = |id: &str| {
+            rows.iter().find(|row| row["id"] == id).unwrap()["status"]
+                .as_str()
+                .unwrap()
+        };
+        assert_eq!(state("legacy-forged"), "unknown");
+        assert_eq!(
+            rows.iter()
+                .find(|row| row["id"] == "legacy-forged")
+                .unwrap()["receipt_verified"],
+            false
+        );
+        assert_eq!(
+            state("active:role-researcher-12345678-1234-1234-1234-000000000000"),
+            "accepted"
+        );
+        assert_eq!(
+            state("active:role-researcher-12345678-1234-1234-1234-000000000002"),
+            "stopped"
+        );
+        assert_eq!(state("typed-child"), "accepted");
+    }
 
     #[test]
     fn completion_breakdown_uses_typed_status_not_answer_text() {

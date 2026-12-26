@@ -26,6 +26,8 @@ import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
 import { HivePulseScene } from './components/hive'
+import { HiveCurrentGoal, HiveTaskPanel, readHiveTaskRuns, selectHiveTaskRun } from './HiveTaskPanel'
+import type { HiveTaskRun } from './HiveTaskPanel'
 import { HIVE_PULSE_COLORS } from './components/hive/pulse-effects'
 import { catalogErrorMessage, safeCatalogErrorCode } from './catalog-error'
 import { canonicalTool } from './tool-names'
@@ -2743,7 +2745,10 @@ export function HiveDashboard({
   const [commandError, setCommandError] = useState<string | null>(null)
   const [preference, setPreference] = useState<HivePreference>(() => loadHivePreference())
   const [allLogs, setAllLogs] = useState(false)
-  const [hivePanel, setHivePanel] = useState<'activity' | 'summary' | 'settings'>('activity')
+  const [hivePanel, setHivePanel] = useState<'task' | 'activity' | 'summary' | 'settings'>('activity')
+  const taskTabChosen = useRef(false)
+  const [selectedTaskRun, setSelectedTaskRun] = useState<{ projectId: string; id: string } | null>(null)
+  const [activityRunFilter, setActivityRunFilter] = useState<{ projectId: string; ids: readonly string[] } | null>(null)
   const [activityAgentId, setActivityAgentId] = useState('')
   const [hiveSummaryPeriod, setHiveSummaryPeriod] = useState<HiveSummaryPeriod>('day')
   const [watchedRepositories, setWatchedRepositories] = useState<readonly string[]>([])
@@ -4955,11 +4960,18 @@ export function HiveDashboard({
     ? activityAgentId : ''
   const selectActivityAgent = (id: string | null): void => {
     setActivityAgentId(id ?? '')
-    if (id) setHivePanel('activity')
+    setActivityRunFilter(null)
+    if (id) {
+      taskTabChosen.current = true
+      setHivePanel('activity')
+    }
   }
-  const activity = groupHiveActivity(selectedActivityAgentId
-    ? visibleActivity.filter((entry) => entry.taskId === selectedActivityAgentId)
-    : visibleActivity)
+  const exactRunFilter = activityRunFilter?.projectId === selectedProjectIdForDetail ? activityRunFilter : null
+  const activity = groupHiveActivity(exactRunFilter
+    ? visibleActivity.filter((entry) => exactRunFilter.ids.includes(entry.taskId))
+    : selectedActivityAgentId
+      ? visibleActivity.filter((entry) => entry.taskId === selectedActivityAgentId)
+      : visibleActivity)
   const latestHiveTerminalKey = events.reduce((latest, event) => {
     if (!event.taskId.startsWith('eva-pulse-') || !['task.completed', 'task.failed', 'task.stopped'].includes(event.eventType)) return latest
     return event.sequenceId > latest.sequenceId ? { sequenceId: event.sequenceId, taskId: event.taskId } : latest
@@ -4968,6 +4980,51 @@ export function HiveDashboard({
     if (event.eventType !== 'hive_project.detail') return false
     return eventBody(event)['project_id'] === selectedProjectIdForDetail
   })
+  const taskRuns = useMemo(() => {
+    if (!selectedProjectIdForDetail) return null
+    // A reply from an earlier request can arrive out of order. Core's
+    // observed-at value belongs to that projection, unlike arrival order.
+    let latest: ReturnType<typeof readHiveTaskRuns> = null
+    for (const event of events) {
+      if (event.eventType !== 'hive_project.detail') continue
+      const candidate = readHiveTaskRuns(eventBody(event), selectedProjectIdForDetail)
+      if (candidate && (!latest || candidate.observedAtMs > latest.observedAtMs)) latest = candidate
+    }
+    return latest
+  }, [events, selectedProjectIdForDetail])
+  const selectedRunId = selectedTaskRun && selectedTaskRun.projectId === selectedProjectIdForDetail ? selectedTaskRun.id : null
+  const selectedRun = selectHiveTaskRun(taskRuns, selectedRunId)
+  // The card intentionally tracks the live/current run even while the user
+  // inspects an older run in the Task tab.
+  const currentRun = selectHiveTaskRun(taskRuns, null)
+  const goalForRun = (run: HiveTaskRun | null): string | null => {
+    if (!run) return null
+    const prompt = [...localPrompts, ...historyPrompts].find((item) => item.taskId === run.id)?.text
+      ?? promptForHiveTask(run.id, activityEvents)
+    const goal = visibleHiveGoal(prompt)
+    return goal ? shortText(goal, 180) : null
+  }
+  const waitingForRun = (run: HiveTaskRun | null): boolean => Boolean(run && (
+    activeApprovalTaskIds.has(run.id) || run.children.some((child) => child.receiptVerified && activeApprovalTaskIds.has(child.id))))
+  useEffect(() => {
+    // Default to the useful task workspace once an actual run first arrives;
+    // never steal the user's chosen tab on a later refresh.
+    if (!taskTabChosen.current && currentRun?.status === 'running') {
+      taskTabChosen.current = true
+      setHivePanel('task')
+    }
+  }, [currentRun?.id, currentRun?.status])
+  useEffect(() => {
+    setSelectedTaskRun(null)
+    setActivityRunFilter(null)
+  }, [selectedProjectIdForDetail])
+  const openRunJournal = (run: HiveTaskRun): void => {
+    if (!selectedProjectIdForDetail) return
+    setActivityAgentId('')
+    setActivityRunFilter({ projectId: selectedProjectIdForDetail, ids: [run.id, ...run.children.filter((child) => child.receiptVerified).map((child) => child.id)] })
+    taskTabChosen.current = true
+    setHivePanel('activity')
+  }
   const hiveActivitySummary = selectedProjectIdForDetail
     ? readHiveActivitySummary(hiveDetailEvent, selectedProjectIdForDetail)
     : null
@@ -5224,6 +5281,8 @@ export function HiveDashboard({
           )}
         </section>
         <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
+          <HiveCurrentGoal data={taskRuns} run={currentRun} selectedId={null} title={goalForRun(currentRun)}
+            connected={connected} waiting={waitingForRun(currentRun)} />
           <header className="hive-map-heading">
             <h3><UiIcon name="workflow" size={16} />{translate('Карта проекта')}</h3>
             <ul className="hive-map-legend" aria-label={translate('Цвета пульсов')}>
@@ -5262,11 +5321,24 @@ export function HiveDashboard({
 
         <aside className="hive-work-panel">
           <div className="hive-work-panel__tabs" role="group" aria-label={translate('Панель Улья')}>
-            {([['activity', 'Активность'], ['summary', 'Сводка'], ['settings', 'Настройки']] as const).map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={hivePanel === id} onClick={() => setHivePanel(id)}>
+            {([['task', 'Задача'], ['activity', 'Активность'], ['summary', 'Сводка'], ['settings', 'Настройки']] as const).map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={hivePanel === id} onClick={() => {
+                taskTabChosen.current = true
+                setHivePanel(id)
+              }}>
                 {translate(label)}
               </button>
             ))}
+          </div>
+          <div className="hive-work-panel__body hive-work-panel__body--task" hidden={hivePanel !== 'task'}>
+            <HiveTaskPanel data={taskRuns} run={selectedRun} selectedId={selectedRunId} title={goalForRun(selectedRun)}
+              connected={connected} waiting={waitingForRun(selectedRun)}
+              onSelect={(id) => setSelectedTaskRun(id && selectedProjectIdForDetail ? { projectId: selectedProjectIdForDetail, id } : null)}
+              onJournal={openRunJournal}
+              nameForChild={(id) => {
+                const child = selectedHiveActiveAgents.find((agent) => agent.id === id)
+                return child?.displayName ? hiveAgentDisplayName(child.displayName) : null
+              }} />
           </div>
           <div className="hive-work-panel__body hive-work-panel__body--summary" hidden={hivePanel !== 'summary'}>
             <section className="hive-summary-card" aria-label={translate('Сводка работы Улья')}>
@@ -5486,6 +5558,10 @@ export function HiveDashboard({
                 </button>
               </div>
             </div>
+            {exactRunFilter && <div className="hive-task-run-filter">
+              <span>{translate('Доступные записи запуска (недавние события)')}</span>
+              <button type="button" className="hive-link-button" onClick={() => setActivityRunFilter(null)}>{translate('Показать весь журнал')}</button>
+            </div>}
             <select
               className="hive-activity-filter"
               aria-label={translate('Фильтр по агенту')}

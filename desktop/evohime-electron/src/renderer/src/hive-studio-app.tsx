@@ -118,6 +118,37 @@ export function StudioApp(): React.JSX.Element {
         } : action === 'failed' ? { error_code: 'permission_denied' } : {})
       }]
     }))
+    const taskFixtureAt = Date.now()
+    const taskFixtureId = 'eva-pulse-studio-root'
+    const taskFixtureStatus = phase === 'completed' ? 'successful' : phase === 'failed' ? 'failed' : paused ? 'unknown' : 'running'
+    const taskFixtureEvents = demoProjects.map((project, index) => ({
+      sequenceId: 10_000 + index,
+      taskId: '',
+      eventType: 'hive_project.detail',
+      executionEvent: null,
+      payload: JSON.stringify({
+        project_id: project.project_id,
+        history: { project_id: project.project_id, task_runs: {
+          schema_version: 1, project_id: project.project_id, generated_at_ms: taskFixtureAt,
+          live_available: true, truncated: false,
+          runs: index === 0 && agents.length > 0 ? [{
+            id: taskFixtureId, status: taskFixtureStatus,
+            started_at_ms: taskFixtureAt - 24 * 60_000,
+            ended_at_ms: phase === 'completed' || phase === 'failed' ? taskFixtureAt : null,
+            plan_complete: false, children_truncated: false,
+            children: agents.slice(0, 64).map((agent, childIndex) => ({
+              id: `eva-pulse-studio-${agent.id}`,
+              role: ['researcher', 'architect', 'implementer', 'reviewer'][childIndex % 4],
+              status: taskFixtureStatus === 'successful' ? 'accepted' :
+                taskFixtureStatus === 'failed' ? 'failed' : paused ? 'unknown' :
+                  childIndex < 2 ? 'accepted' : 'running',
+              receipt_verified: true,
+              updated_at_ms: taskFixtureAt
+            }))
+          }] : []
+        }}
+      })
+    }))
     return [{
       sequenceId: 1,
       taskId: '',
@@ -162,7 +193,11 @@ export function StudioApp(): React.JSX.Element {
         tool_name: 'hive_delegate_agent',
         arguments: JSON.stringify({ role: agent.role, agent_name: agent.name, prompt: agent.topic })
       })
-    })), ...phaseEvents]
+    })), ...phaseEvents, ...taskFixtureEvents, ...(agents.length > 0 ? [{
+      sequenceId: 9_999, taskId: taskFixtureId, eventType: 'task.started', executionEvent: null,
+      timestampMs: taskFixtureAt - 24 * 60_000,
+      payload: JSON.stringify({ prompt: 'Построить актуальную карту проекта (пример Studio)' })
+    }] : [])]
   }, [world, paused, phase, scenario, timeline, step, betweenEvents])
 
   return (
@@ -309,6 +344,9 @@ export function StudioApp(): React.JSX.Element {
                 + агент
               </button>
             </div>
+            <p className="hive-studio__hint" data-testid="studio-project-sector-count">
+              Секторов проекта: {new Set(primaryCity?.modules.map((module) => module.sectorId) ?? []).size}
+            </p>
           </fieldset>
 
           <fieldset className="hive-studio__group">

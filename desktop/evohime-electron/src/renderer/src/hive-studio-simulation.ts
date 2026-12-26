@@ -31,7 +31,8 @@ export const STUDIO_SCENARIOS = {
   files: 'Массовое чтение и запись',
   retry: 'Ошибка и повторная попытка',
   cycle: 'От поручения до отчёта',
-  large: 'Большой проект · 240 модулей'
+  large: 'Большой проект · 240 модулей',
+  'many-sectors': 'Стресс-сценарий · 48 секторов проекта'
 } as const
 
 export type StudioScenario = keyof typeof STUDIO_SCENARIOS
@@ -231,7 +232,8 @@ function buildModulesForProject(
   stage: StudioGrowthStage,
   remodelSeed: number,
   isPrimary: boolean,
-  large = false
+  large = false,
+  manySectors = false
 ): { readonly modules: readonly HoneycombModuleNode[]; readonly edges: readonly HoneycombEdge[]; readonly maxRing: number } {
   if (stage === 'zero') {
     return { modules: [], edges: [], maxRing: 0 }
@@ -239,7 +241,7 @@ function buildModulesForProject(
 
   const baseModules = isPrimary ? REAL_MODULES : SECONDARY_MODULES
 
-  const limit = stage === 'scouting' ? Math.min(3, baseModules.length) : large ? 240 : baseModules.length
+  const limit = stage === 'scouting' ? Math.min(3, baseModules.length) : manySectors ? 48 : large ? 240 : baseModules.length
   const shift = stage === 'remodeled' ? (remodelSeed % 5) + 1 : 0
 
   const modules: HoneycombModuleNode[] = []
@@ -253,8 +255,10 @@ function buildModulesForProject(
       ring,
       name: i < baseModules.length ? spec.name : `${spec.name}-${i}`,
       kind: spec.kind,
-      sectorId: `${cityId}:project-sector:${spec.kind}`,
-      sectorLabel: spec.kind.replace(/[_-]/g, ' '),
+      // Visual planets group by module.sectorId, not by worker-role sectors.
+      // The stress fixture creates distinct project groups only, no new agents.
+      sectorId: manySectors ? `${cityId}:synthetic-project-sector:${i}` : `${cityId}:project-sector:${spec.kind}`,
+      sectorLabel: manySectors ? `Сектор стенда ${String(i + 1).padStart(2, '0')} · ${spec.name}` : spec.kind.replace(/[_-]/g, ' '),
       sectorHue: (i * 37 + 180) % 360,
       relativePath: i < baseModules.length ? spec.path : `packages/${i}/${spec.path}`,
       fileCount: spec.files,
@@ -374,7 +378,8 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
     options.stage,
     options.remodelSeed,
     true,
-    options.scenario === 'large'
+    options.scenario === 'large',
+    options.scenario === 'many-sectors'
   )
   const primaryMaxRing = Math.max(
     sectors.length > 0 ? 1 : 0,

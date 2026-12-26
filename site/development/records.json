@@ -10,10 +10,38 @@
         "en": "Single delegation after parallel research"
       },
       "summary": {
-        "ru": "Core 966/Hive 182: два исследователя завершились, три одноэлементных пакета отклонены, архитектор и карта отсутствуют. Core 967/Hive 183 — явный одиночный инструмент и ограниченный совместимый путь ошибочного одиночного запроса через действующий допуск; настоящий пакет по-прежнему минимум два независимых поручения. CI и живой повтор ожидаются.",
-        "en": "Core 966/Hive 182: two researchers completed, three single-item batches were refused, no architect or map. Core 967/Hive 183 adds an explicit singleton tool and a bounded compatibility route for an erroneous single-item request through existing admission; real batches remain at least two independent assignments. CI and live replay pending."
+        "ru": "Core 966/Hive 182: два исследователя завершились, три одноэлементных пакета отклонены, архитектор и карта отсутствуют. Core 967/Hive 183 — явный одиночный инструмент и ограниченный совместимый путь ошибочного одиночного запроса через действующий допуск; настоящий пакет по-прежнему минимум два независимых поручения. Десять обязательных CI успешны, совместимый комплект 1307 опубликован; живой повтор ожидается.",
+        "en": "Core 966/Hive 182: two researchers completed, three single-item batches were refused, no architect or map. Core 967/Hive 183 adds an explicit singleton tool and a bounded compatibility route for an erroneous single-item request through existing admission; real batches remain at least two independent assignments. Ten required CI workflows passed and compatibility set 1307 was published; live replay is pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-desktop-session-2026-12-26.md"
+    },
+    {
+      "id": "hive-current-goal-checklist-plan-218",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: текущая цель и этапы задачи",
+        "en": "Hive: current objective and task checklist"
+      },
+      "summary": {
+        "ru": "План 218: начальная реализация карточки текущей цели, отдельной вкладки задачи и подтверждённых прямых поручений, с привязкой к точному запуску. Неполные и неподтверждённые записи не считаются завершёнными; процент без доказанного состава плана отсутствует. CI и живая приёмка ожидаются.",
+        "en": "Plan 218: initial implementation of the current objective card, a dedicated Task tab and verified direct assignments bound to an exact run. Incomplete or unverified records are not counted as completed; no percentage without a proven plan manifest. CI and live acceptance are pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/218-0-hive-current-goal-and-task-checklist.md"
+    },
+    {
+      "id": "hive-cinematic-cosmos-plan-219",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: кинематографическая космическая карта",
+        "en": "Hive: cinematic cosmic map"
+      },
+      "summary": {
+        "ru": "План 219: начальная реализация более выразительной локальной Canvas2D сцены с материалами звезды и планет, светом, туманностью, кораблями и ограниченной детальной отрисовкой на больших картах. Геометрия и реальные события сохранены. Android остаётся лёгким; визуальная проверка и сопоставимые замеры в CI ожидаются.",
+        "en": "Plan 219: initial implementation of a richer local Canvas2D scene with stellar and planetary materials, lighting, nebula, ships, and bounded detail for large maps. Geometry and actual events are preserved. Android stays lightweight; CI visual acceptance and comparable measurements are pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/219-0-hive-cinematic-cosmos.md"
     },
     {
       "id": "hive-verified-project-memory-plan-215",

@@ -263,7 +263,17 @@ impl EventJournal {
             CoreEvent::StorageProgress { progress, .. } => serialize_payload(progress)?,
             CoreEvent::WorkspaceIndexProgress { progress, .. } => serialize_payload(progress)?,
             CoreEvent::WorkspaceRetrievalProgress { progress, .. } => serialize_payload(progress)?,
-            CoreEvent::ChildWorkflowProjection { projection, .. } => serialize_payload(projection)?,
+            CoreEvent::ChildWorkflowProjection { projection, .. } => {
+                let mut payload = serde_json::to_value(projection)
+                    .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
+                if let Some(object) = payload.as_object_mut() {
+                    object.insert(
+                        "receipt_source".into(),
+                        serde_json::json!("core.child_projection.v1"),
+                    );
+                }
+                serialize_payload(&payload)?
+            }
             CoreEvent::WorkflowProgress { projection, .. } => serialize_payload(projection)?,
             CoreEvent::WorkspaceBootstrapManifest { .. } => serialize_payload(event)?,
             CoreEvent::TeamCoordinationPolicies { .. } => serialize_payload(event)?,

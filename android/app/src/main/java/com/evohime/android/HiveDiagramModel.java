@@ -11,7 +11,7 @@ final class HiveDiagramModel {
     private static final int[] COLORS={0xff91d8ee,0xffb7aaff,0xff80dfb4,0xffffba85,0xffe6a9d8,0xffb5c8ff};
     static final int QUEEN=0,SECTOR=1,MODULE=2,AGENT=3;
     final String projectId,cityId,name;
-    final boolean queenWorking,paused,truncated;
+    final boolean hasQueen,queenWorking,paused,truncated;
     final int sectorCount,moduleCount,agentCount,dispatchCount;
     private final Map<String,Marker> cells=new LinkedHashMap<>();
     private final Map<String,Agent> agents=new LinkedHashMap<>();
@@ -48,7 +48,7 @@ final class HiveDiagramModel {
 
     HiveDiagramModel(String projectId,String cityId,String name,boolean hasQueen,boolean queenWorking,boolean paused,
                      int sectorCount,int moduleCount,int agentCount,int dispatchCount,boolean truncated){
-        this.projectId=projectId;this.cityId=cityId;this.name=name;this.queenWorking=queenWorking;this.paused=paused;
+        this.projectId=projectId;this.cityId=cityId;this.name=name;this.hasQueen=hasQueen;this.queenWorking=queenWorking;this.paused=paused;
         this.sectorCount=Math.max(0,sectorCount);this.moduleCount=Math.max(0,moduleCount);
         this.agentCount=Math.max(0,agentCount);this.dispatchCount=Math.max(0,dispatchCount);this.truncated=truncated;
         if(hasQueen)cells.put(cityId+":citadel",new Marker(cityId+":citadel","",name,QUEEN,0,0,.82f,42,0xffefc577,queenWorking&&!paused,0));
@@ -169,6 +169,19 @@ final class HiveDiagramModel {
     int visibleDispatches(){return dispatches.size();}
     int visibleSectors(){int count=0;for(Marker item:cells.values())if(item.kind==SECTOR)count++;return count;}
     int visibleModules(){int count=0;for(Marker item:cells.values())if(item.kind==MODULE)count++;return count;}
+    // Native selected-project state only. This is not task completion progress:
+    // neither a current goal nor a complete checklist is in visual_map v1.
+    String statusLine(boolean en){
+        String queen=paused?(en?"Hive paused":"Улей на паузе"):
+                !hasQueen?(en?"Queen unavailable":"Королева недоступна"):
+                queenWorking?(en?"Queen working":"Королева работает"):(en?"Queen waiting":"Королева ожидает");
+        int busy=0;
+        for(Agent agent:agents.values())if(agent.busy)busy++;
+        boolean completeAgents=visibleAgents()==agentCount;
+        String workers=completeAgents?(en?"Busy agents: ":"Занятых агентов: "):
+                (en?"Busy among visible agents: ":"Занятых среди показанных агентов: ");
+        return queen+" · "+workers+busy;
+    }
     String caption(boolean en){
         String text=en?"Sectors "+sectorCount+" · Agents "+agentCount:"Секторов "+sectorCount+" · Агентов "+agentCount;
         text+=moduleCount==0?(en?" · Module map unavailable":" · Карта модулей недоступна"):(en?" · Modules ":" · Модулей ")+moduleCount;
@@ -176,7 +189,7 @@ final class HiveDiagramModel {
         if(truncated||visibleAgents()<agentCount||visibleSectors()<sectorCount||visibleModules()<moduleCount||visibleDispatches()<dispatchCount)
             text+=en?"\nPartial view: "+visibleAgents()+" agents, "+visibleSectors()+" sectors, "+visibleModules()+" modules, "+visibleDispatches()+" pulses shown":
                     "\nПоказано агентов "+visibleAgents()+", секторов "+visibleSectors()+", модулей "+visibleModules()+", импульсов "+visibleDispatches();
-        return text;
+        return statusLine(en)+"\n"+text;
     }
     static int agentColor(String city,String sector,String name){
         return COLORS[Math.floorMod((city+"|"+sector+"|"+name).hashCode(),COLORS.length)];

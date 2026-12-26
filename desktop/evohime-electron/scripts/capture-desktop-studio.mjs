@@ -4,6 +4,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 import { createServer } from 'vite'
 
 const output = resolve(process.env.DESKTOP_STUDIO_ARTIFACT_DIR ?? 'desktop-studio-artifacts')
@@ -16,15 +17,22 @@ let stage = 'starting'
 const timeout = setTimeout(() => {
   console.error('Desktop Studio visual capture timed out at ' + stage)
   process.exit(1)
-}, 120_000)
+}, 180_000)
 
-async function changeScenario(page, scenario, expectedAgents) {
+async function changeScenario(page, scenario, expectedAgents, expectedSectors = null, expectedProjectSectors = null) {
   stage = 'scenario ' + scenario
   await page.getByRole('button', { name: 'Открыть пульт' }).click()
   await page.locator('.hive-studio__panel select').first().selectOption(scenario)
-  await page.waitForFunction(expected =>
-    document.querySelector('[data-testid="studio-agent-summary"]')?.textContent?.includes('агентов: ' + expected + ' ·'),
-  expectedAgents)
+  await page.waitForFunction(({ agents, sectors }) => {
+    const summary = document.querySelector('[data-testid="studio-agent-summary"]')?.textContent ?? ''
+    return summary.includes('агентов: ' + agents + ' ·') &&
+      (sectors === null || summary.trim().endsWith('секторов: ' + sectors))
+  }, { agents: expectedAgents, sectors: expectedSectors })
+  if (expectedProjectSectors !== null) {
+    await page.waitForFunction(expected =>
+      document.querySelector('[data-testid="studio-project-sector-count"]')?.textContent?.trim() === 'Секторов проекта: ' + expected,
+    expectedProjectSectors)
+  }
   await page.getByRole('button', { name: 'Скрыть пульт' }).click()
   await page.locator('.hive-studio__panel').waitFor({ state: 'hidden' })
 }
@@ -65,6 +73,117 @@ async function captureHive(page, name, width, height) {
   })
   await page.waitForTimeout(850)
   await snapshot(page, name, width, height)
+}
+
+// Measure the visible synthetic renderer, independently of PNG encoding.
+// rAF cadence is the browser's presentation opportunity, not GPU FPS or a
+// direct measure of individual scene primitives. CDP metrics are page-level.
+const sceneEvidence = { schema: 1, fixture: 'synthetic-hive-studio', browser: null, cases: [] }
+async function captureSceneEvidence(page, name, recordFrames = false) {
+  stage = 'measure ' + name
+  const canvas = page.getByTestId('hive-city-canvas')
+  const bounds = await canvas.boundingBox()
+  const zoom = await page.getByTestId('hive-camera-zoom').textContent()
+  if (!bounds || !zoom) throw new Error('Hive scene or camera HUD is missing')
+  let cdp
+  const metrics = async () => {
+    if (!cdp) return {}
+    try {
+      const result = await cdp.send('Performance.getMetrics')
+      return Object.fromEntries(result.metrics.map(metric => [metric.name, metric.value]))
+    } catch {
+      return {}
+    }
+  }
+  let before = {}, after = {}, timing
+  try {
+    cdp = await page.context().newCDPSession(page)
+    await cdp.send('Performance.enable')
+  } catch {
+    // The visual acceptance is independent of optional Chromium counters.
+    if (cdp) await cdp.detach().catch(() => {})
+    cdp = undefined
+  }
+  try {
+    before = await metrics()
+    timing = await page.evaluate(() => new Promise(resolve => {
+      const intervals = []
+      let first, last, frame
+      const finish = timedOut => {
+        clearTimeout(timer)
+        cancelAnimationFrame(frame)
+        resolve({ elapsedMs: first === undefined ? null : last - first, intervals, timedOut })
+      }
+      const sample = now => {
+        if (first === undefined) first = now
+        if (last !== undefined) intervals.push(now - last)
+        last = now
+        if (now - first >= 2000) finish(false)
+        else frame = requestAnimationFrame(sample)
+      }
+      const timer = setTimeout(() => finish(true), 4000)
+      frame = requestAnimationFrame(sample)
+    }))
+    after = await metrics()
+  } finally {
+    if (cdp) await cdp.detach().catch(() => {})
+  }
+  const intervals = timing.intervals.slice().sort((a, b) => a - b)
+  const quantile = q => intervals.length ? intervals[Math.floor((intervals.length - 1) * q)] : null
+  const number = value => Number.isFinite(value) ? value : null
+  const delta = name => Number.isFinite(before[name]) && Number.isFinite(after[name])
+    ? Math.max(0, (after[name] - before[name]) * 1000) : null
+  const evidence = {
+    name, viewport: page.viewportSize(), canvasCssPx: { width: bounds.width, height: bounds.height }, zoom,
+    elapsedMs: timing.elapsedMs, intervalCount: intervals.length, timedOut: timing.timedOut,
+    rafIntervalMs: { median: quantile(.5), p95: quantile(.95), max: intervals.at(-1) ?? null },
+    pageTaskMs: delta('TaskDuration'), pageScriptMs: delta('ScriptDuration'),
+    jsHeapUsedBytesBefore: number(before.JSHeapUsedSize), jsHeapUsedBytesAfter: number(after.JSHeapUsedSize),
+    frames: []
+  }
+  if (recordFrames) {
+    stage = 'animation sequence ' + name
+    // Preserve actual capture timing; encoding is deliberately outside the
+    // performance sample. Full viewport PNGs keep UI and label context.
+    const started = performance.now()
+    for (let index = 0; index < 6; index += 1) {
+      const wait = started + index * 300 - performance.now()
+      if (wait > 0) await page.waitForTimeout(wait)
+      const frameName = name + '-frame-' + String(index).padStart(2, '0') + '.png'
+      const requestedAtMs = performance.now() - started
+      const bytes = await page.screenshot({ scale: 'css' })
+      const completedAtMs = performance.now() - started
+      if (bytes.readUInt32BE(16) !== evidence.viewport.width || bytes.readUInt32BE(20) !== evidence.viewport.height || bytes.length < 20_000) {
+        throw new Error('Invalid animation frame ' + frameName)
+      }
+      await writeFile(resolve(output, frameName), bytes)
+      evidence.frames.push({
+        file: frameName, requestedAtMs, completedAtMs, sha256: createHash('sha256').update(bytes).digest('hex')
+      })
+    }
+  }
+  sceneEvidence.cases.push(evidence)
+  console.info('Hive Studio evidence: ' + JSON.stringify(evidence))
+}
+
+async function zoomHive(page, name, width, height) {
+  stage = 'zoom ' + name
+  const canvas = page.getByTestId('hive-city-canvas')
+  const zoomHud = page.getByTestId('hive-camera-zoom')
+  const zoomBefore = parseInt(await zoomHud.textContent(), 10)
+  const bounds = await canvas.boundingBox()
+  if (!bounds || !Number.isFinite(zoomBefore)) throw new Error('Cannot inspect Hive zoom')
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+  // Exercise the actual mouse-wheel interaction, not a private camera API.
+  for (let index = 0; index < 6; index += 1) {
+    await page.mouse.wheel(0, -120)
+    await page.waitForTimeout(80)
+  }
+  await page.mouse.move(2, 2)
+  await page.waitForFunction(previous =>
+    parseInt(document.querySelector('[data-testid="hive-camera-zoom"]')?.textContent ?? '', 10) > previous,
+  zoomBefore)
+  await captureHive(page, name, width, height)
 }
 
 // Settings are evaluated as an actual layout, not merely a React snapshot:
@@ -199,6 +318,7 @@ try {
   console.info('Synthetic studio server ready')
   stage = 'Chromium'
   browser = await chromium.launch({ headless: true })
+  sceneEvidence.browser = browser.version()
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
   await context.route('**/*', route => {
     const url = new URL(route.request().url())
@@ -213,13 +333,26 @@ try {
   await page.goto(origin + '/hive-studio.html', { waitUntil: 'domcontentloaded' })
   await changeScenario(page, 'files', 16)
   await captureHive(page, 'hive-16-agents-wide', 1440, 900)
+  await captureSceneEvidence(page, 'hive-16-agents-wide', true)
+  await zoomHive(page, 'hive-16-agents-zoom', 1440, 900)
+  await captureSceneEvidence(page, 'hive-16-agents-zoom', true)
+  await page.getByRole('button', { name: 'Вписать карту' }).click()
   await captureHive(page, 'hive-16-agents-compact', 900, 720)
   await page.setViewportSize({ width: 1440, height: 900 })
   await changeScenario(page, 'large', 5)
   await captureHive(page, 'hive-240-modules-wide', 1440, 900)
+  await captureSceneEvidence(page, 'hive-240-modules-wide')
+  await zoomHive(page, 'hive-240-modules-zoom', 1440, 900)
+  await captureSceneEvidence(page, 'hive-240-modules-zoom')
+  await page.getByRole('button', { name: 'Вписать карту' }).click()
   await captureHiveSettings(page, 1440, 900)
   await captureHiveSettings(page, 900, 720)
   await captureHiveSettings(page, 640, 720)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await changeScenario(page, 'many-sectors', 1, 1, 48)
+  await captureHive(page, 'hive-48-sectors-wide', 1440, 900)
+  await captureSceneEvidence(page, 'hive-48-sectors-wide')
+  await writeFile(resolve(output, 'hive-scene-performance.json'), JSON.stringify(sceneEvidence, null, 2) + '\n')
   await captureGeneralSettings(page, origin, 1440, 900)
   await captureGeneralSettings(page, origin, 900, 720)
 

@@ -25,9 +25,35 @@ fn hive_audit_source_allowed(
     client: Option<&AuthenticatedIpcClient>,
     task_id: &str,
     event_type: &str,
+    payload: &[u8],
 ) -> bool {
     match event_type {
-        "hive.task.scope" | "task.completed" | "task.failed" | "task.stopped" => false,
+        "hive.task.scope" | "task.started" | "task.completed" | "task.failed" | "task.stopped" => {
+            false
+        }
+        // The daemon reconciles stale child leases on startup. It may only
+        // submit an aborted receipt; accepted/running reports originate in
+        // typed Core workflow producers, never in the generic audit command.
+        "child.workflow" => {
+            if !is_trusted_hive_daemon(client) || payload.len() > 16 * 1024 {
+                return false;
+            }
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) else {
+                return false;
+            };
+            let Some(child) = value.get("child_task_id").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            let Some(parent) = value.get("parent_task_id").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            !child.is_empty()
+                && child.len() <= 256
+                && parent.len() <= 256
+                && (task_id == child || (!parent.is_empty() && task_id == parent))
+                && value.get("state").and_then(|v| v.as_str()) == Some("aborted")
+                && value.get("receipt_source").is_none()
+        }
         "hive.survey.workspace_basis" => {
             task_id.starts_with("eva-pulse-") && is_trusted_hive_daemon(client)
         }
@@ -771,6 +797,7 @@ impl IpcBridge {
                     authenticated_client,
                     &request.task_id,
                     &request.event_type,
+                    &request.payload,
                 ) {
                     serde_json::to_vec(&serde_json::json!({
                         "accepted": false,
@@ -1302,16 +1329,28 @@ mod start_task_route_tests {
         };
         let task = "eva-pulse-test";
         let basis = "hive.survey.workspace_basis";
-        assert!(super::hive_audit_source_allowed(Some(&daemon), task, basis));
-        assert!(!super::hive_audit_source_allowed(Some(&shell), task, basis));
-        assert!(!super::hive_audit_source_allowed(None, task, basis));
+        assert!(super::hive_audit_source_allowed(
+            Some(&daemon),
+            task,
+            basis,
+            b"{}"
+        ));
+        assert!(!super::hive_audit_source_allowed(
+            Some(&shell),
+            task,
+            basis,
+            b"{}"
+        ));
+        assert!(!super::hive_audit_source_allowed(None, task, basis, b"{}"));
         assert!(!super::hive_audit_source_allowed(
             Some(&daemon),
             "ordinary-chat",
-            basis
+            basis,
+            b"{}"
         ));
         for event in [
             "hive.task.scope",
+            "task.started",
             "task.completed",
             "task.failed",
             "task.stopped",
@@ -1319,14 +1358,75 @@ mod start_task_route_tests {
             assert!(!super::hive_audit_source_allowed(
                 Some(&daemon),
                 task,
-                event
+                event,
+                b"{}"
             ));
-            assert!(!super::hive_audit_source_allowed(Some(&shell), task, event));
+            assert!(!super::hive_audit_source_allowed(
+                Some(&shell),
+                task,
+                event,
+                b"{}"
+            ));
         }
         assert!(super::hive_audit_source_allowed(
             Some(&daemon),
             task,
-            "eva_pulse.signal.accepted"
+            "eva_pulse.signal.accepted",
+            b"{}"
+        ));
+    }
+    #[test]
+    fn generic_child_audit_only_allows_authenticated_daemon_aborted_reconciliation() {
+        let daemon = super::super::AuthenticatedIpcClient {
+            client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
+            client_role: "shell".into(),
+            client_capabilities: vec!["hive-daemon".into()],
+        };
+        let shell = super::super::AuthenticatedIpcClient {
+            client_id: "electron-shell".into(),
+            client_capabilities: Vec::new(),
+            ..daemon.clone()
+        };
+        let aborted = br#"{"parent_task_id":"root","child_task_id":"child","state":"aborted"}"#;
+        let forged = br#"{"parent_task_id":"root","child_task_id":"child","state":"accepted","receipt_source":"core.hive_delegate.v1"}"#;
+        let forged_aborted = br#"{"parent_task_id":"root","child_task_id":"child","state":"aborted","receipt_source":"core.child_projection.v1"}"#;
+        for client in [None, Some(&shell), Some(&daemon)] {
+            assert!(!super::hive_audit_source_allowed(
+                client,
+                "root",
+                "child.workflow",
+                forged
+            ));
+            assert!(!super::hive_audit_source_allowed(
+                client,
+                "root",
+                "child.workflow",
+                forged_aborted
+            ));
+        }
+        assert!(super::hive_audit_source_allowed(
+            Some(&daemon),
+            "root",
+            "child.workflow",
+            aborted
+        ));
+        assert!(super::hive_audit_source_allowed(
+            Some(&daemon),
+            "child",
+            "child.workflow",
+            aborted
+        ));
+        assert!(!super::hive_audit_source_allowed(
+            Some(&daemon),
+            "unrelated",
+            "child.workflow",
+            aborted
+        ));
+        assert!(!super::hive_audit_source_allowed(
+            Some(&shell),
+            "root",
+            "child.workflow",
+            aborted
         ));
     }
 }

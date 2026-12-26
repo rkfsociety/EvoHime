@@ -11,6 +11,7 @@ import type {
   HoneycombWorldOutcome
 } from '../src/shared/hive-city-map'
 import { HiveDashboard, formatHiveLogDiagnostics, formatHiveLogsMarkdown, hiveLogLevel } from '../src/renderer/src/OperationsPanel'
+import { readHiveTaskRuns, selectHiveTaskRun } from '../src/renderer/src/HiveTaskPanel'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 import { PROVIDER_PROFILE_LABELS } from '../src/renderer/src/provider-labels'
@@ -3531,4 +3532,73 @@ describe('Hive diagnostic export', () => {
     expect(result).toContain('Origin | Clock')
     expect(result).not.toMatch(/PRIVATE_|sk-secret/)
   })
+  it('shows exact task receipts, not an invented progress denominator, and filters run history', async () => {
+    const now = Date.now()
+    const root = 'eva-pulse-goal-fixture'
+    const project = { project_id: 'p-goal', path: 'C:/goal', name: 'Goal', permissions: {}, queen: { status: 'active' } }
+    const other = { project_id: 'p-other', path: 'C:/other', name: 'Other', permissions: {}, queen: { status: 'idle' } }
+    const childRows = Array.from({ length: 5 }, (_, i) => ({
+      id: `${root}:role-worker-${i}`, role: 'researcher', status: i < 2 ? 'accepted' : 'running', receipt_verified: true, updated_at_ms: now
+    }))
+    const scoped = (projectId: string, runs: unknown[], observed = now) => event('hive_project.detail', {
+      project_id: projectId,
+      history: { project_id: projectId, task_runs: {
+        schema_version: 1, project_id: projectId, generated_at_ms: observed,
+        live_available: true, truncated: false, runs
+      } }
+    })
+    const run = { id: root, status: 'running', started_at_ms: now - 60_000, ended_at_ms: null,
+      plan_complete: false, children_truncated: false, children: [...childRows, { id: 'eva-pulse-foreign', role: 'researcher', status: 'unknown', receipt_verified: false, updated_at_ms: now }] }
+    const full = [
+      event('hive_state.snapshot', snapshot({ projects: [project, other], active_agents: [], metrics: { active_tasks: 28 } })),
+      scoped('p-goal', [run]),
+      scoped('p-other', []),
+      // Late obsolete response must not clear current receipts.
+      scoped('p-goal', [], now - 500),
+      event('task.started', { prompt: 'Проверить структуру проекта' }, root),
+      event('tool.started', { tool_name: 'read', arguments: JSON.stringify({ path: 'actual.rs' }) }, childRows[2]!.id),
+      event('tool.started', { tool_name: 'read', arguments: JSON.stringify({ path: 'unrelated.rs' }) }, 'eva-pulse-foreign')
+    ]
+    const rendered = render(<HiveDashboard connection="connected" events={full} />)
+    const goal = screen.getByRole('region', { name: 'Текущая цель' })
+    expect(within(goal).getByText('Проверить структуру проекта')).toBeTruthy()
+    expect(goal.textContent).toContain('Полный план не подтверждён')
+    expect(goal.textContent).not.toContain('2 из 5')
+    await userEvent.click(screen.getByRole('button', { name: 'Задача', exact: true }))
+    const assignments = screen.getByRole('region', { name: 'Назначения агентов' })
+    expect(within(assignments).getAllByText('Отчёт принят')).toHaveLength(2)
+    expect(within(assignments).getAllByText('В работе')).toHaveLength(3)
+    expect(within(assignments).getByText('Запись не подтверждена')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Показать журнал запуска' }))
+    const activity = screen.getByRole('region', { name: 'Ход работы Королевы' })
+    expect(activity.textContent).toContain('actual.rs')
+    expect(activity.textContent).not.toContain('unrelated.rs')
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'p-other')
+    expect(screen.getByRole('region', { name: 'Текущая цель' }).textContent).not.toContain('Проверить структуру проекта')
+    expect(screen.getByRole('region', { name: 'Текущая цель' }).textContent).toContain('Нет активной задачи')
+    rendered.rerender(<HiveDashboard connection="fatal" events={full} />)
+    expect(screen.getByRole('region', { name: 'Текущая цель' }).textContent).toContain('Данные задачи недоступны')
+    expect(calls.some(({ command }) => command === 'core.startTask')).toBe(false)
+  })
+
+  it('rejects malformed, cross-project and duplicate run receipts without fabricating a plan', () => {
+    const now = Date.now()
+    const base = { project_id: 'p', schema_version: 1, generated_at_ms: now, live_available: true, truncated: false }
+    const row = { id: 'root', status: 'partial', started_at_ms: now - 1000, ended_at_ms: now,
+      plan_complete: false, children_truncated: false, children: [] }
+    const detail = (runs: unknown[], projectId = 'p') => ({
+      project_id: projectId, history: { project_id: projectId, task_runs: { ...base, runs } }
+    })
+    expect(readHiveTaskRuns(detail([row]), 'other')).toBeNull()
+    expect(readHiveTaskRuns(detail([row, row]), 'p')).toBeNull()
+    expect(readHiveTaskRuns(detail([{ ...row, plan_complete: true }]), 'p')).toBeNull()
+    expect(readHiveTaskRuns(detail([{ ...row, children: [{ id: 'child', status: 'accepted', receipt_verified: false }] }]), 'p')).toBeNull()
+    expect(readHiveTaskRuns(detail([{ ...row, children: Array.from({ length: 65 }, () => ({})) }]), 'p')).toBeNull()
+    const legacy = readHiveTaskRuns(detail([{ ...row, children: [{ id: 'legacy', status: 'unknown' }] }]), 'p')
+    expect(legacy?.runs[0]?.children[0]?.receiptVerified).toBe(false)
+    const valid = readHiveTaskRuns(detail([row]), 'p')
+    expect(selectHiveTaskRun(valid, null)?.status).toBe('partial')
+    expect(selectHiveTaskRun(valid, 'missing')).toBeNull()
+  })
+
 })

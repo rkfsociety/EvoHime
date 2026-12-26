@@ -1467,6 +1467,7 @@ impl ToolAgent {
             return;
         };
         let payload = serde_json::json!({
+            "receipt_source": "core.hive_delegate.v1",
             "child_task_id": child_task_id,
             "parent_task_id": parent_task_id,
             "project_id": project_id,
