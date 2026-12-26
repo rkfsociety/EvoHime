@@ -24,9 +24,8 @@ use std::io::{self, Write};
 
 use evohime_service_contract::execution_trace_evaluation::{
     evaluate_trace, ExecutionTrace, ExecutionTraceEvent, TraceEvaluationContract,
-    TraceEvaluationOutcome,
-    TraceEvaluationReport, TraceEventKind, TraceEventOutcome, TraceTerminalState, MAX_TRACE_EVENTS,
-    TRACE_SCHEMA_VERSION,
+    TraceEvaluationOutcome, TraceEvaluationReport, TraceEventKind, TraceEventOutcome,
+    TraceTerminalState, MAX_TRACE_EVENTS, TRACE_SCHEMA_VERSION,
 };
 
 /// Errors for the durable synthetic turn owner. No raw trace or actor text is logged.
@@ -865,8 +864,8 @@ impl ScenarioCapture<'_> {
         else {
             return Err(ScenarioJournalError::Evidence);
         };
-        let calls_left = self.claim.scenario.bounds().max_steps_per_turn
-            - self.claim.fixture_attempts;
+        let calls_left =
+            self.claim.scenario.bounds().max_steps_per_turn - self.claim.fixture_attempts;
         if task_id != self.claim.trace_scope()
             || phase != "response"
             || *iteration != self.responses
