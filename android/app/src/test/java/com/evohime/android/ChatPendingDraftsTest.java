@@ -91,8 +91,8 @@ public class ChatPendingDraftsTest {
         ChatPendingDrafts.Entry entry=reopened.reconcile("chat",Set.of()).get(0);
         assertEquals(digest,entry.imageDigest);assertEquals(item.provider.id,entry.imageProvider);assertEquals(item.model,entry.imageModel);
         assertFalse(reopened.moveToDraft("chat",item.turnId));assertEquals("",store.draft("chat"));
-        ChatSendQueue.Item restored=ChatSendQueue.Item.restoredImage("chat",entry.turn,item.provider,item.model,entry.prompt,entry.imageDigest);
-        assertEquals(item.turnId,restored.turnId);assertEquals(digest,restored.imageDigest);assertEquals(0,restored.accessGrant);
+        ChatSendQueue.Item restored=ChatSendQueue.Item.restoredImage("chat",entry.turn,item.provider,item.model,entry.prompt,item.effort,entry.imageDigest);
+        assertEquals(item.turnId,restored.turnId);assertEquals(digest,restored.imageDigest);assertEquals(item.effort,restored.effort);assertEquals(0,restored.accessGrant);
         assertTrue(reopened.reconcile("chat",Set.of(item.turnId)).isEmpty());
     }
     @Test public void imageByteReaderRejectsOversizeRatherThanTruncating()throws Exception{
