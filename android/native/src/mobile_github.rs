@@ -61,6 +61,18 @@ pub(super) fn relative_path(mut path:&str)->&str{
     while let Some(rest)=path.strip_prefix("./"){path=rest;}
     path
 }
+// Directory filters are inside the already selected Git tree, not paths on
+// the device. Only explicit root aliases and one trailing directory slash
+// are normalized. File reads and write-plan validation remain strict.
+pub(super) fn tree_prefix(raw:&str)->Result<&str,&'static str>{
+    if matches!(raw,""|"."|"./"|"/"){return Ok("");}
+    let relative=relative_path(raw);
+    if matches!(relative,""|"."){return Ok("");}
+    if relative.starts_with('/')||(relative.as_bytes().get(1)==Some(&b':')&&relative.as_bytes()[0].is_ascii_alphabetic()){return Err("github_invalid_path");}
+    let prefix=relative.strip_suffix('/').unwrap_or(relative);
+    if !valid_path(prefix){return Err("github_invalid_path");}
+    Ok(prefix)
+}
 fn segment(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len()<=max && !matches!(s,"."|"..")
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'|b'.'))
@@ -236,7 +248,11 @@ pub(super) fn recovery_observation(account:&Account,call:&NativeToolCall,result:
         "github_find_files" if input["query"].as_str().unwrap_or("").is_empty()=>"tree",
         _=>return None,
     };
-    let path=if operation=="tree"{input["prefix"].as_str().unwrap_or("")}else{input["path"].as_str().unwrap_or("")};
+    let path=if operation=="tree"{
+        let prefix=tree_prefix(input.get("prefix").map(Value::as_str).unwrap_or(Some(""))?).ok()?;
+        if output["prefix"].as_str()!=Some(prefix){return None;}
+        prefix
+    }else{input["path"].as_str().unwrap_or("")};
     if !path.is_empty()&&(!valid_path(path)||path.len()>512){return None;}
     Some(json!({"scope":{"account_id":account.id,"repository":account.repository,"branch":account.branch,"base_sha":base},
         "operation":operation,"path":path,"output":output}))
@@ -313,7 +329,7 @@ pub(super) fn specs()->Vec<ToolSpec>{
         ToolSpec::function("gh_cli","Scoped GitHub CLI-style operations: auth status, repo view, issue list, pr list. No shell or arbitrary API calls.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["auth status","repo view","issue list","pr list"]}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("git_cli","Remote Git CLI-style operations: ls-remote, log, show (path), ls-tree (optional path). For commit/push use github_propose_commit, then user review.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["ls-remote","log","show","ls-tree"]},"path":{"type":"string"}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("github_account_read","Read an accessible repository. Specify owner/repo, or omit to use the project default. Omit branch to use its default. Use repo to obtain base_sha.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
-        ToolSpec::function("github_find_files","Find paths in the complete Git tree at the current branch HEAD. Filter by directory prefix, case-insensitive path substring and kind (file/directory/all). Returns up to 20 sorted entries with modes, SHA and size when available. Not a content search. Continue with next_offset, identical filters and base_sha. Fails if the tree is incomplete.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"prefix":{"type":"string"},"query":{"type":"string"},"kind":{"type":"string","enum":["all","file","directory"]},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0}},"additionalProperties":false})),
+        ToolSpec::function("github_find_files","Find paths in the complete Git tree at the current branch HEAD. Filter by repository-relative directory prefix (omit or use empty string, . or / for the repository root), case-insensitive path substring and kind (file/directory/all). Returns the canonical prefix and up to 20 sorted entries with modes, SHA and size when available. Not a content search. Continue with next_offset, identical filters and base_sha. Fails if the tree is incomplete.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"prefix":{"type":"string"},"query":{"type":"string"},"kind":{"type":"string","enum":["all","file","directory"]},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0}},"additionalProperties":false})),
         ToolSpec::function("github_search_file","Find literal text within one existing UTF-8 file (up to 4 MiB). Returns numbered matching lines, up to 10 per page, with bounded snippets. Use next_offset (zero-based line index), same query and base_sha to continue. Case-sensitive by default; not a regex or repository-wide content search.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string"},"query":{"type":"string","minLength":1,"maxLength":256},"case_sensitive":{"type":"boolean"},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["path","query"],"additionalProperties":false})),
         ToolSpec::function("github_read_file_range","Read an exact UTF-8 character range from a file at the current branch HEAD. Offset is zero-based Unicode character index, not bytes. Continue at next_offset, passing returned base_sha to detect changes. A nonzero offset requires base_sha. Default and max 12000 characters; exact output is also byte-bounded, so follow returned next_offset. Omit length for a complete small file; specify a shorter length for an excerpt. Files up to 4 MiB are supported.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string"},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":MAX_REMOTE_RANGE_CHARS}},"required":["path"],"additionalProperties":false})),
         ToolSpec::function("github_propose_patch","Required format: {\"base_sha\":\"...\",\"message\":\"...\",\"files\":[{\"path\":\"...\",\"edits\":[{\"old\":\"...\",\"new\":\"...\"}]}]}. Stage exact unique replacements in existing or already staged UTF-8 files, preserving other text. Read github_staged or the original first and use its base_sha. Every old fragment must be nonempty, occur exactly once in the original, and not overlap another edit. Empty new text deletes the fragment. All edits in a batch refer to the file as staged before that batch, not earlier replacements in the same batch. Never publishes.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
@@ -500,7 +516,13 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
             input["base_sha"]=json!(base);
         }
     }
-    if matches!(call.name.as_str(),"github_account_read"|"github_read_file_range"|"github_search_file"|"github_find_files") {
+    if call.name=="github_find_files" {
+        // Validate locally before resolving a target or making a tree request.
+        let (prefix,_,_)=tree_filter(&input)?;
+        input["prefix"]=json!(prefix.to_owned());
+        let offset=usize::try_from(optional_uint(&input,"offset",0)?).map_err(|_|"github_invalid_range")?;
+        let _=expected_pinned_base(&input,offset)?;
+    } else if matches!(call.name.as_str(),"github_account_read"|"github_read_file_range"|"github_search_file") {
         for key in ["path","prefix"] {
             if let Some(path)=input.get(key).and_then(Value::as_str) {
                 let normalized=relative_path(path).to_owned();
@@ -735,26 +757,29 @@ async fn fetch_text(account:&Account,base:&str,path:&str)->Result<String,&'stati
 fn optional_uint(input:&Value,key:&str,default:u64)->Result<u64,&'static str>{
     input.get(key).map(|v|v.as_u64().ok_or("github_invalid_range")).transpose().map(|v|v.unwrap_or(default))
 }
-fn validate_pinned_base(input:&Value,base:&str,offset:usize)->Result<(),&'static str>{
+fn expected_pinned_base(input:&Value,offset:usize)->Result<Option<&str>,&'static str>{
     match input.get("base_sha"){
-        Some(v)=>{
-            let expected=v.as_str().filter(|s|sha(s)).ok_or("github_invalid_ref")?;
-            if expected!=base{return Err("github_head_changed");}
-        },
-        None if offset>0=>return Err("github_base_required"),
-        None=>{},
+        Some(v)=>v.as_str().filter(|s|sha(s)).map(Some).ok_or("github_invalid_ref"),
+        None if offset>0=>Err("github_base_required"),
+        None=>Ok(None),
     }
+}
+fn validate_pinned_base(input:&Value,base:&str,offset:usize)->Result<(),&'static str>{
+    if expected_pinned_base(input,offset)?.is_some_and(|expected|expected!=base){return Err("github_head_changed");}
     Ok(())
 }
 const TREE_PAGE_SIZE:usize=20;
-fn tree_page(tree:&[Value],input:&Value,offset:usize)->Result<Value,&'static str>{
-    let prefix=input.get("prefix").map(|v|v.as_str().ok_or("github_invalid_path")).transpose()?.unwrap_or("");
-    if !prefix.is_empty()&&!valid_path(prefix){return Err("github_invalid_path");}
+fn tree_filter(input:&Value)->Result<(&str,&str,&str),&'static str>{
+    let prefix=tree_prefix(input.get("prefix").map(|v|v.as_str().ok_or("github_invalid_path")).transpose()?.unwrap_or(""))?;
     let query=input.get("query").map(|v|v.as_str().ok_or("github_invalid_query")).transpose()?.unwrap_or("");
     if query.len()>256||query.chars().any(char::is_control){return Err("github_invalid_query");}
-    let query=query.to_lowercase();
     let filter=input.get("kind").map(|v|v.as_str().ok_or("github_invalid_kind")).transpose()?.unwrap_or("all");
     if !matches!(filter,"all"|"file"|"directory"){return Err("github_invalid_kind");}
+    Ok((prefix,query,filter))
+}
+fn tree_page(tree:&[Value],input:&Value,offset:usize)->Result<Value,&'static str>{
+    let (prefix,query,filter)=tree_filter(input)?;
+    let query=query.to_lowercase();
     let descendant=format!("{prefix}/");
     let mut matched=Vec::new();let mut skipped=0usize;
     for entry in tree{
@@ -785,6 +810,8 @@ fn tree_page(tree:&[Value],input:&Value,offset:usize)->Result<Value,&'static str
 }
 async fn find_files(account:&Account,input:&Value)->Result<Value,&'static str>{
     let offset=usize::try_from(optional_uint(input,"offset",0)?).map_err(|_|"github_invalid_range")?;
+    tree_filter(input)?;
+    let _=expected_pinned_base(input,offset)?;
     let base=head(account).await?;
     validate_pinned_base(input,&base,offset)?;
     let (_,tree)=read_tree(account,&base).await?;
@@ -1080,6 +1107,11 @@ mod tests{
         assert!(recovery_observation(&account,&call("github_account_read",r#"{"operation":"file","path":"config/.env.local"}"#),&result).is_none());
         assert!(recovery_observation(&account,&call("github_account_read",r#"{"operation":"issues"}"#),&result).is_none());
         assert!(recovery_observation(&account,&call("github_find_files",r#"{"query":"private"}"#),&result).is_none());
+        let tree_result=json!({"ok":true,"output":{"repository":"owner/repo","branch":"main","base_sha":"a".repeat(40),"prefix":"","items":[]}}).to_string();
+        let root=recovery_observation(&account,&call("github_find_files",r#"{"prefix":"/"}"#),&tree_result).unwrap();
+        assert_eq!(root["path"],"");
+        assert!(recovery_observation(&account,&call("github_find_files",r#"{"prefix":"/src"}"#),&tree_result).is_none());
+        assert!(recovery_observation(&account,&call("github_find_files",r#"{"prefix":"src"}"#),&tree_result).is_none());
         assert!(recovery_observation(&account,&call("github_propose_patch","{}"),&result).is_none());
         assert!(recovery_observation(&account,&call("github_account_read",r#"{"operation":"file","path":"a.js"}"#),&result.replace("owner/repo","owner/other")).is_none());
     }
@@ -1240,6 +1272,14 @@ mod tests{
         assert_eq!(tree_page(&tree,&json!({"prefix":"src","query":"link"}),0).unwrap()["items"][0]["kind"],"symlink");
         assert!(tree_page(&tree,&filter,24).is_err());
         assert!(tree_page(&tree,&json!({"prefix":"../"}),0).is_err());
+        let root=tree_page(&tree,&json!({}),0).unwrap();
+        for alias in ["",".","./","/"]{assert_eq!(tree_page(&tree,&json!({"prefix":alias}),0).unwrap(),root);}
+        assert_eq!(tree_page(&tree,&json!({"prefix":"./src/","query":"FILE","kind":"file"}),0).unwrap(),page);
+        for invalid in ["../","/src","src//","./../src",".//","C:/src","src/.git/"]{
+            assert_eq!(tree_filter(&json!({"prefix":invalid})),Err("github_invalid_path"));
+        }
+        assert_eq!(tree_filter(&json!({"prefix":42})),Err("github_invalid_path"));
+        assert_eq!(expected_pinned_base(&json!({}),20),Err("github_base_required"));
     }
     #[test]fn literal_search_is_numbered_bounded_and_resumable(){
         let text=(0..23).map(|i|format!("item {i}: needle\r\n")).collect::<String>();

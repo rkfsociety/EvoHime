@@ -153,7 +153,9 @@ fn github_read_identity(call:&NativeToolCall,account:Option<&super::mobile_githu
     }
     for key in ["path", "prefix"] {
         if let Some(path)=fields.get(key).and_then(Value::as_str) {
-            let normalized=super::mobile_github::relative_path(path).to_owned();
+            let normalized=if name=="github_find_files"&&key=="prefix"{
+                super::mobile_github::tree_prefix(path).unwrap_or(path)
+            }else{super::mobile_github::relative_path(path)}.to_owned();
             fields.insert(key.to_owned(),json!(normalized));
         }
     }
@@ -667,6 +669,11 @@ mod tests {
         assert_eq!(github_read_identity(&first,None,0),github_read_identity(&explicit,None,0));
         let next=call("github_read_file_range",r#"{"path":"a.js","offset":4000}"#);
         assert_ne!(github_read_identity(&first,None,0),github_read_identity(&next,None,0));
+        let root=call("github_find_files",r#"{}"#);
+        for alias in [r#"{"prefix":"."}"#,r#"{"prefix":"/"}"#,r#"{"prefix":"./"}"#]{
+            assert_eq!(github_read_identity(&root,None,0),github_read_identity(&call("github_find_files",alias),None,0));
+        }
+        assert_ne!(github_read_identity(&root,None,0),github_read_identity(&call("github_find_files",r#"{"prefix":"/src"}"#),None,0));
         let staged=call("github_staged",r#"{"path":"a.js"}"#);
         assert_ne!(github_read_identity(&staged,None,0),github_read_identity(&staged,None,1));
     }
