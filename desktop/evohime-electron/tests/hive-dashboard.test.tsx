@@ -1564,7 +1564,7 @@ describe('hive dashboard', () => {
     await userEvent.click(screen.getByText('Лимиты', { selector: 'summary' }))
     expect(screen.getByText('лимиты запросов не настроены')).toBeTruthy()
     expect(screen.getByText('история отправок недоступна')).toBeTruthy()
-    expect(screen.getByText('1 / —')).toBeTruthy()
+    expect(screen.getByTestId('hive-parallel-capacity').textContent).toBe('Проект: — · Весь улей: 1 · Настройка: —')
   })
 
   it('показывает проект, провайдера и лимит модели из снимка Улья v9', async () => {
