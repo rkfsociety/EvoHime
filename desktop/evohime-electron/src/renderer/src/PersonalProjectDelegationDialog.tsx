@@ -5,12 +5,21 @@ import { useT } from './i18n'
 
 type Outcome = Extract<PersonalDelegationResult, {kind:'outcome'}>
 
+/** A visible message can seed an editable objective, never dispatch or grant.
+ * Do not silently truncate a longer message into a different task. */
+export function delegationDraft(text: string): string {
+  const draft = text.replace(/\s+/g,' ').trim()
+  return draft.length > 0 && new TextEncoder().encode(draft).length <= 512 && !/[\x00-\x1f\x7f-\x9f]/.test(draft) ? draft : ''
+}
+
 /** Contextual user action for one accepted personal-chat turn. The project
  * picker uses existing saved workspaces; opening or choosing never starts work. */
-export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCreated}: {
+export function PersonalProjectDelegationDialog({sourceTaskId,initialObjective='',onClose,onChatCreated,onOpenChat}: {
   readonly sourceTaskId: string
+  readonly initialObjective?: string
   readonly onClose: () => void
   readonly onChatCreated: () => void
+  readonly onOpenChat?: (chatId: string, workspacePath: string) => void
 }): React.JSX.Element {
   const api = useShellApi()
   const t = useT()
@@ -19,7 +28,7 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
   const [projects,setProjects] = useState<readonly WorkspaceOption[]>([])
   const [loading,setLoading] = useState(true)
   const [projectId,setProjectId] = useState('')
-  const [objective,setObjective] = useState('')
+  const [objective,setObjective] = useState(()=>delegationDraft(initialObjective))
   const [proposal,setProposal] = useState<PersonalDelegationProposal|null>(null)
   const [outcome,setOutcome] = useState<Outcome|null>(null)
   const [launchAttempted,setLaunchAttempted] = useState(false)
@@ -59,7 +68,22 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
   // The dialog is mounted for one source turn only.
   }, [api,refreshHistory])
 
-  const send = async (request: PersonalDelegationRequest) => {
+  const openLocalChat = async (localChatId: string) => {
+    if (!api || !onOpenChat || !/^delegated-chat-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(localChatId)) { setError('Не удалось открыть рабочий чат.');return }
+    const chat = await api.invoke('chat.open',{chatId:localChatId})
+    if (!alive.current) return
+    if (!chat.ok || chat.value?.id !== localChatId || !chat.value.workspacePath) {
+      setError('Не удалось открыть рабочий чат.');return
+    }
+    const selected = await api.invoke('workspace.select',{path:chat.value.workspacePath})
+    if (!alive.current) return
+    if (!selected.ok || !selected.value.selected || selected.value.selected.toLowerCase() !== chat.value.workspacePath.toLowerCase()) {
+      setError('Не удалось выбрать проект рабочего чата.');return
+    }
+    onOpenChat(localChatId,selected.value.selected)
+  }
+
+  const send = async (request: PersonalDelegationRequest, openDirect=false) => {
     if (!api || busy) return
     setBusy(true);setError('')
     if (request.operation === 'launch') setLaunchAttempted(true)
@@ -74,7 +98,10 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
       if (result.value.kind === 'proposal') setProposal(result.value.proposal)
       else if (result.value.kind === 'outcome') {
         setOutcome(result.value)
-        if (result.value.localChatId) onChatCreated()
+        if (result.value.localChatId) {
+          onChatCreated()
+          if (openDirect) { await openLocalChat(result.value.localChatId);return }
+        }
       }
       void refreshHistory()
     } catch {
@@ -98,7 +125,7 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
           {projects.map(project=><option key={project.delegationProjectId} value={project.delegationProjectId}>{project.name ?? project.path}</option>)}
         </select></label>
         <label>{t('Краткая задача')}<input value={objective} maxLength={512} style={{width:'100%'}} disabled={busy} onChange={event=>setObjective(event.target.value)} /></label>
-        <small>{bytes}/512 {t('байт')}</small>
+        <small>{bytes}/512 {t('байт')}{initialObjective && objective ? ` · ${t('Проверьте цель перед подтверждением.')}` : ''}</small>
         <button type="button" disabled={!canPrepare} onClick={()=>void send({operation:'prepare',projectId,sourceTaskId,objective:objective.trim()})}>{t('Подготовить предложение')}</button>
       </>}
     </div> : null}
@@ -117,6 +144,7 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
         : outcome.state === 'not_launched' ? 'Запуск не найден. Автоматического повтора не будет.'
         : 'Исход запуска неизвестен. Повторный запуск заблокирован.')}</p>
       {(!outcome.localChatId && outcome.state !== 'failed') ? <button type="button" disabled={busy} onClick={()=>void send({operation:'status',handoffId:outcome.handoffId})}>{t('Проверить состояние')}</button> : null}
+      {outcome.localChatId && onOpenChat ? <button type="button" disabled={busy} onClick={()=>void send({operation:'status',handoffId:outcome.handoffId},true)}>{t('Открыть рабочий чат')}</button> : null}
     </section> : null}
     <section aria-label={t('История переданных задач')} style={{marginTop:16,borderTop:'1px solid var(--border, #625477)',paddingTop:12}}>
       <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}>
@@ -141,7 +169,7 @@ export function PersonalProjectDelegationDialog({sourceTaskId,onClose,onChatCrea
           : row.recordState === 'expired' ? 'Предложение просрочено'
           : 'Запуск не найден. Автоматического повтора не будет.')}</p>
         {row.excerpt !== undefined ? <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{row.excerpt}{row.excerptTruncated?'…':''}</p> : null}
-        {row.dispatchState==='dispatched'||row.dispatchState==='claimed' ? <button type="button" disabled={busy} onClick={()=>void send({operation:'status',handoffId:row.handoffId})}>{t('Найти рабочий чат')}</button> : null}
+        {row.dispatchState==='dispatched'||row.dispatchState==='claimed' ? <button type="button" disabled={busy} onClick={()=>void send({operation:'status',handoffId:row.handoffId},Boolean(onOpenChat))}>{t(onOpenChat?'Открыть рабочий чат':'Найти рабочий чат')}</button> : null}
       </article>)}
       {historyMore ? <small>{t('Показаны 16 последних передач этой задачи.')}</small> : null}
     </section>

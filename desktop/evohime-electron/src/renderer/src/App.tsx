@@ -481,6 +481,12 @@ function AppContent(): React.JSX.Element {
                       setChatId(id)
                       setChatRevision((value) => value + 1)
                     }}
+                    onDelegatedChatOpened={(id,path) => {
+                      changeWorkspace(path)
+                      setView('chat')
+                      setChatId(id)
+                      setChatRevision((value) => value + 1)
+                    }}
                     identityName={identity?.name ?? null}
                     chatRevision={chatRevision}
                     resolvedApprovalIds={resolvedApprovalIds}

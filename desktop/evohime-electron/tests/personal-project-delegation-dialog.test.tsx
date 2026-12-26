@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { PersonalProjectDelegationDialog } from '../src/renderer/src/PersonalProjectDelegationDialog'
+import { delegationDraft, PersonalProjectDelegationDialog } from '../src/renderer/src/PersonalProjectDelegationDialog'
 import type { PersonalDelegationProposal } from '../src/shared/api'
 
 const mock = vi.hoisted(() => ({invoke: vi.fn()}))
@@ -67,4 +67,34 @@ it('restores a completed exact delegation after reopening without dispatching',a
   fireEvent.click(screen.getByRole('button',{name:'Обновить историю'}))
   await waitFor(()=>expect(mock.invoke.mock.calls.filter(call=>call[1]?.operation==='history')).toHaveLength(2))
   expect(mock.invoke.mock.calls.some(call=>['prepare','confirm','launch'].includes(call[1]?.operation))).toBe(false)
+})
+
+it('prefills only a bounded editable visible objective without any launch',async()=>{
+  mock.invoke.mockImplementation(async (command:string)=>command==='workspace.list'?{ok:true,value:{options:[{name:'Registered',path:'C:\\repo',available:true,lastUsedMs:1,delegationProjectId:projectId}]}}:{ok:true,value:{kind:'history',sourceTaskId:'accepted-source',rows:[],hasMore:false}})
+  expect(delegationDraft('a'.repeat(513))).toBe('')
+  expect(delegationDraft('Read\npackage.json')).toBe('Read package.json')
+  render(<PersonalProjectDelegationDialog sourceTaskId="accepted-source" initialObjective="Read package.json" onClose={()=>{}} onChatCreated={()=>{}} />)
+  // Choosing a target and explicit confirmations are still required.
+  await screen.findByRole('option',{name:'Registered'})
+  expect((screen.getByLabelText('Краткая задача') as HTMLInputElement).value).toBe('Read package.json')
+  expect(mock.invoke.mock.calls.some(call=>['prepare','confirm','launch'].includes(call[1]?.operation))).toBe(false)
+})
+
+it('opens a recovered child only after exact chat identity and workspace selection',async()=>{
+  const localChatId='delegated-chat-12345678-1234-4123-a123-123456789abc',path='C:\\repo',onOpenChat=vi.fn()
+  const history={kind:'history',sourceTaskId:'accepted-source',hasMore:false,rows:[{handoffId:proposal.handoffId,projectTitle:'Registered',objective:'Read package.json',recordState:'active',dispatchState:'dispatched',executionState:'completed',updatedAtMs:1000,excerpt:'Actual child answer'}]}
+  mock.invoke.mockImplementation(async (command:string,payload:Record<string,unknown>)=>{
+    if(command==='workspace.list')return {ok:true,value:{options:[]}}
+    if(command==='chat.open')return {ok:true,value:{id:localChatId,workspacePath:path}}
+    if(command==='workspace.select')return {ok:true,value:{selected:path,options:[]}}
+    if(payload.operation==='history')return {ok:true,value:history}
+    return {ok:true,value:{kind:'outcome',handoffId:proposal.handoffId,state:'dispatched',localChatId}}
+  })
+  render(<PersonalProjectDelegationDialog sourceTaskId="accepted-source" onClose={()=>{}} onChatCreated={()=>{}} onOpenChat={onOpenChat} />)
+  await screen.findByText('Actual child answer')
+  fireEvent.click(screen.getByRole('button',{name:'Открыть рабочий чат'}))
+  await waitFor(()=>expect(onOpenChat).toHaveBeenCalledWith(localChatId,path))
+  expect(mock.invoke).toHaveBeenCalledWith('chat.open',{chatId:localChatId})
+  expect(mock.invoke).toHaveBeenCalledWith('workspace.select',{path})
+  expect(mock.invoke.mock.calls.some(call=>call[1]?.operation==='launch')).toBe(false)
 })

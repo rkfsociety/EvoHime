@@ -4186,6 +4186,18 @@ impl ToolAgent {
             project_instruction_context,
             project_instruction_snapshot_hash
         );
+        if let Some(instruction) =
+            crate::typed_agent_handoff_contract::personal_delegation_instruction(
+                conversation_id.as_deref(),
+                standalone_chat,
+                hive_world,
+                read_only_subagent,
+                agent_depth,
+            )
+        {
+            system_prompt.push('\n');
+            system_prompt.push_str(instruction);
+        }
         if !project_instruction_context.is_empty() {
             system_prompt.push_str("\nProject instructions above are already loaded for this snapshot. They are mandatory: read and apply them before any other workspace exploration or mutation. Read additional scoped instructions when entering a new directory, and refresh rules when required by the project or when the snapshot changes. Before any search or mutation, obey the loaded rules and verify the target from the user's request.");
         }

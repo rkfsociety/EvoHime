@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "windows-personal-answer-to-project-939-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Передача ответа Евы в проект",
+        "en": "Use Eva’s answer as a project objective"
+      },
+      "summary": {
+        "ru": "Кандидат Core 939 / UI 533: подсказка личной беседе, редактируемая цель из завершённого видимого ответа и открытие точного рабочего чата из истории с проверкой workspace. Никакого автозапуска, новых прав или дополнительного запроса модели. CI и живая приёмка ожидаются.",
+        "en": "Core 939 / UI 533 candidate: personal-chat guidance, editable objective from a finalized visible answer, and opening the exact child chat from history after verifying its workspace. No automatic dispatch, new grants or extra model request. CI and live acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
+    },
+    {
       "id": "windows-personal-delegation-history-938-2026-12-26",
       "kind": "decision",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Delegation history and project-chat outcome"
       },
       "summary": {
-        "ru": "Кандидат Core 938 / Shell 241 / UI 532: история до 16 точных поручений исходного сообщения, подтверждённый статус начальной дочерней задачи и ограниченный финальный ответ; проверка и поиск чата без повторного запуска. CI и живая приёмка ожидаются.",
-        "en": "Core 938 / Shell 241 / UI 532 candidate: up to 16 exact source-message delegations, recorded initial child-task outcome and bounded final answer; history refresh and chat reconciliation never relaunch work. CI and live acceptance pending."
+        "ru": "Core 938 / Shell 241 / UI 532, комплект 1270, опубликованы: история до 16 точных поручений исходного сообщения, подтверждённый статус начальной дочерней задачи и ограниченный финальный ответ. CI зелёный, живая приёмка ожидается.",
+        "en": "Core 938 / Shell 241 / UI 532, compatibility 1270, published: up to 16 exact source-message delegations, recorded initial child-task outcome and bounded final answer. CI passed, live acceptance pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },

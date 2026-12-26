@@ -10,7 +10,7 @@ import { ModelPicker } from './ModelPicker'
 import { ThinkingEffortPicker } from './ThinkingEffortPicker'
 import { HomeScreen, HomeSuggestions } from './HomeScreen'
 import { PERSONAL_CHAT_ID } from '@shared/personal-chat'
-import { PersonalProjectDelegationDialog } from './PersonalProjectDelegationDialog'
+import { delegationDraft, PersonalProjectDelegationDialog } from './PersonalProjectDelegationDialog'
 import { ActivityLine } from './ActivityLine'
 import { AgentExecutionDetails } from './AgentExecutionDetails'
 import { buildTranscript } from './transcript'
@@ -198,6 +198,7 @@ export interface TaskTimelineProps {
   readonly onChatTouched: () => void
   /** A chat created from the composer becomes the open one. */
   readonly onChatOpened: (chatId: string) => void
+  readonly onDelegatedChatOpened?: (chatId: string, workspacePath: string) => void
   readonly onReportError?: (taskId: string) => void
   readonly onContextSelection?: (selection: {chatId:string|null; workspace:string|null; model:string|null}) => void
   readonly identityName: string | null
@@ -217,6 +218,7 @@ export function TaskTimeline({
   chatId,
   onChatTouched,
   onChatOpened,
+  onDelegatedChatOpened,
   onContextSelection,
   onReportError,
   identityName,
@@ -229,7 +231,7 @@ export function TaskTimeline({
   const api = useShellApi()
   const locale = useAppLocale()
   const [chat, setChat] = useState<ChatRecord | null>(null)
-  const [delegationSource, setDelegationSource] = useState<string|null>(null)
+  const [delegationSource, setDelegationSource] = useState<{taskId:string;objective:string}|null>(null)
   useEffect(() => { setDelegationSource(null) }, [chatId])
   const [prompt, setPrompt] = useState('')
   const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([])
@@ -888,6 +890,46 @@ export function TaskTimeline({
       ? projectedConversationEvents.filter(event => event.kind === 'user_message_accepted').map(event => event.taskId)
       : []
   ), [chatId, conversationLog?.conversationId, projectedConversationEvents])
+  const finalizedPersonalAnswers = useMemo(() => {
+    const completed = new Set<string>()
+    for (const event of projectedConversationEvents) {
+      if (event.kind === 'task_completed') {
+        const payload = event.payload as Record<string,unknown>|null
+        const status = payload?.['terminal_status'] ?? payload?.['status']
+        if (status !== 'partial' && status !== 'budget_exhausted') completed.add(event.taskId)
+        else completed.delete(event.taskId)
+      } else if (event.kind === 'task_failed' || event.kind === 'task_stopped') completed.delete(event.taskId)
+    }
+    const answers = new Map<string,string>()
+    for (const event of projectedConversationEvents) {
+      if (event.kind !== 'assistant_message_finalized' || !acceptedPersonalTasks.has(event.taskId) || !completed.has(event.taskId)) continue
+      const content = (event.payload as Record<string,unknown>|null)?.['content']
+      if (typeof content === 'string' && content.trim()) answers.set(event.taskId,content)
+    }
+    return answers
+  }, [projectedConversationEvents,acceptedPersonalTasks])
+  // A streamed final reply may have no separate result bubble. Attach the
+  // action once to the last visible text fragment of that exact completed turn.
+  const delegationAnswerAnchors = useMemo(() => {
+    const anchors = new Map<string,{key:string;draft:string}>()
+    let fragmentTask:string|null = null, fragmentText = '', overflow = false
+    for (const item of timelineItems) {
+      if (item.kind !== 'transcript' || !item.taskId || item.entry.kind !== 'agent' || fragmentTask !== item.taskId) {
+        fragmentTask = null;fragmentText = '';overflow = false
+      }
+      if (item.kind !== 'transcript' || !item.taskId || !finalizedPersonalAnswers.has(item.taskId)) continue
+      if (item.entry.kind === 'result' && !item.entry.failed && item.entry.terminalStatus !== 'partial' && item.entry.terminalStatus !== 'budget_exhausted') {
+        anchors.set(item.taskId,{key:item.key,draft:delegationDraft(item.entry.text)})
+      } else if (item.entry.kind === 'agent') {
+        fragmentTask = item.taskId
+        if (!overflow && fragmentText.length + item.entry.text.length <= 512) fragmentText += item.entry.text
+        else overflow = true
+        // Never seed a truncated or unrelated fragment as the complete answer.
+        anchors.set(item.taskId,{key:item.key,draft:!overflow&&fragmentText===finalizedPersonalAnswers.get(item.taskId)?delegationDraft(fragmentText):''})
+      }
+    }
+    return anchors
+  }, [timelineItems,finalizedPersonalAnswers])
   const renderedTimelineItems = useMemo(
     () => renderedTimelineDescriptors.map((item, index) => {
       if (item.kind === 'transcript') {
@@ -904,7 +946,10 @@ export function TaskTimeline({
           copiedMessageId,
           setCopiedMessageId,
           item.taskId && onReportError ? () => onReportError(item.taskId!) : undefined,
-          compact
+          compact,
+          item.taskId && delegationAnswerAnchors.get(item.taskId)?.key===item.key && CONNECTED_STATES.includes(connection)
+            ? selected => setDelegationSource({taskId:item.taskId!,objective:selected ? delegationDraft(selected) : delegationAnswerAnchors.get(item.taskId!)?.draft ?? ''})
+            : undefined
         )
       }
       const messageId = item.key
@@ -933,7 +978,7 @@ export function TaskTimeline({
           ) : null}
           {acceptedPersonalTasks.has(message.taskId) && !delivery ? (
             <button type="button" className="message__journal-link" disabled={!CONNECTED_STATES.includes(connection)}
-              onClick={() => setDelegationSource(message.taskId)}>{translate('Передать в проект')}</button>
+              onClick={() => setDelegationSource({taskId:message.taskId,objective:delegationDraft(displayUserPrompt(message.prompt))})}>{translate('Передать в проект')}</button>
           ) : null}
           <MessageActions
             id={messageId}
@@ -945,7 +990,7 @@ export function TaskTimeline({
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError, acceptedPersonalTasks, connection]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError, acceptedPersonalTasks, delegationAnswerAnchors, connection]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
@@ -1296,8 +1341,9 @@ export function TaskTimeline({
 
   return (
     <section className={`chat${empty ? ' chat--empty' : ''}`} aria-label={translate("Ход задачи")}>
-      {personalChat && delegationSource !== null && <PersonalProjectDelegationDialog key={delegationSource}
-        sourceTaskId={delegationSource} onClose={() => setDelegationSource(null)} onChatCreated={onChatTouched} />}
+      {personalChat && delegationSource !== null && <PersonalProjectDelegationDialog key={delegationSource.taskId}
+        sourceTaskId={delegationSource.taskId} initialObjective={delegationSource.objective} onClose={() => setDelegationSource(null)} onChatCreated={onChatTouched}
+        {...(onDelegatedChatOpened ? {onOpenChat:onDelegatedChatOpened} : {})} />}
       <RecoveryBanner
         connection={connection}
         events={taskEvents}
@@ -1744,7 +1790,8 @@ function renderTranscriptEntry(
   copiedMessageId: string | null,
   onCopy: (id: string) => void,
   onReportError?: () => void,
-  compact = false
+  compact = false,
+  onDelegateAnswer?: (selected?:string) => void
 ): React.JSX.Element | null {
   if (entry.kind === 'approval') {
     return (
@@ -1776,6 +1823,7 @@ function renderTranscriptEntry(
       copied={copiedMessageId === messageId}
       onCopy={onCopy}
       onReportError={onReportError}
+      onDelegateAnswer={onDelegateAnswer}
     />
   )
 }
@@ -1791,6 +1839,7 @@ interface TranscriptMessageProps {
   readonly copied: boolean
   readonly onCopy: (id: string) => void
   readonly onReportError?: (() => void) | undefined
+  readonly onDelegateAnswer?: ((selected?:string)=>void) | undefined
 }
 
 const TranscriptMessage = memo(function TranscriptMessage({
@@ -1803,7 +1852,8 @@ const TranscriptMessage = memo(function TranscriptMessage({
   entryTimes,
   copied,
   onCopy,
-  onReportError
+  onReportError,
+  onDelegateAnswer
 }: TranscriptMessageProps): React.JSX.Element {
   useAppLocale()
   return (
@@ -1814,6 +1864,16 @@ const TranscriptMessage = memo(function TranscriptMessage({
         {terminalStatus === 'partial' ? <strong className="message__note">{translate('Частичный результат')}</strong> : null}
         {terminalStatus === 'budget_exhausted' ? <strong className="message__note">{translate('Бюджет исчерпан')}</strong> : null}
         <MarkdownMessage text={text} />
+        {!failed && onDelegateAnswer ? (
+          <button type="button" className="message__journal-link" onMouseDown={event=>event.preventDefault()}
+            onClick={event=>{
+              const bubble = event.currentTarget.closest('.message__bubble')
+              const selection = window.getSelection()
+              const selected = selection && bubble?.contains(selection.anchorNode) && bubble.contains(selection.focusNode)
+                ? delegationDraft(selection.toString()) : ''
+              onDelegateAnswer(selected || undefined)
+            }}>{translate('Передать ответ в проект')}</button>
+        ) : null}
         {kind === 'result' && (failed || terminalStatus === 'partial' || terminalStatus === 'budget_exhausted') && onReportError ? (
           <button type="button" className="message__report-error" onClick={onReportError}>{translate('Отправить ошибку в GitHub')}</button>
         ) : null}
@@ -1838,6 +1898,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
   && previous.copied === next.copied
   && previous.onCopy === next.onCopy
   && previous.onReportError === next.onReportError
+  && previous.onDelegateAnswer === next.onDelegateAnswer
 )
 
 function messageTime(times: React.MutableRefObject<Map<string, number>>, id: string): number {

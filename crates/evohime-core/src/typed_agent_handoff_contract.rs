@@ -16,6 +16,23 @@ pub const MAX_CONTEXT_BYTES: u32 = 256 * 1024;
 /// personal-chat.ts. It is an identity check, never an access grant.
 pub(crate) const PERSONAL_CONVERSATION_ID: &str = "a7740a0c-5810-4b13-8050-6f63726d17ec";
 
+/// Only the reserved standalone personal chat, at root depth, receives the
+/// local handoff guidance. It offers no tools, workspace identity or grant.
+pub(crate) fn personal_delegation_instruction(
+    conversation_id: Option<&str>,
+    standalone: bool,
+    hive_world: bool,
+    read_only_subagent: bool,
+    agent_depth: u32,
+) -> Option<&'static str> {
+    (conversation_id == Some(PERSONAL_CONVERSATION_ID)
+        && standalone
+        && !hive_world
+        && !read_only_subagent
+        && agent_depth == 0)
+        .then_some("В личной беседе, если отдельная задача по проекту полезна и соответствует запросу пользователя, сформулируй её как короткую проверяемую цель (одна строка, не более 512 байт UTF-8). Пользователь может передать ответ в проект через действие рядом с сообщением и выбрать цель и проект. Не утверждай, что новый чат создан или работа запущена, пока это не подтверждено. Не выдумывай путь, права или результат. Не навязывай делегирование, если вопрос решается обычным ответом.")
+}
+
 /// Bounded selection of context categories to include in a handoff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1117,6 +1134,54 @@ pub(crate) fn finish_project_launch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn personal_delegation_guidance_is_exact_root_standalone_only() {
+        assert!(super::personal_delegation_instruction(
+            Some(super::PERSONAL_CONVERSATION_ID),
+            true,
+            false,
+            false,
+            0
+        )
+        .is_some());
+        assert!(
+            super::personal_delegation_instruction(Some("ordinary"), true, false, false, 0)
+                .is_none()
+        );
+        assert!(super::personal_delegation_instruction(
+            Some(super::PERSONAL_CONVERSATION_ID),
+            false,
+            false,
+            false,
+            0
+        )
+        .is_none());
+        assert!(super::personal_delegation_instruction(
+            Some(super::PERSONAL_CONVERSATION_ID),
+            true,
+            true,
+            false,
+            0
+        )
+        .is_none());
+        assert!(super::personal_delegation_instruction(
+            Some(super::PERSONAL_CONVERSATION_ID),
+            true,
+            false,
+            true,
+            0
+        )
+        .is_none());
+        assert!(super::personal_delegation_instruction(
+            Some(super::PERSONAL_CONVERSATION_ID),
+            true,
+            false,
+            false,
+            1
+        )
+        .is_none());
+    }
+
     use super::*;
 
     #[test]

@@ -745,9 +745,15 @@ describe('task timeline', () => {
     const accepted=conversationPage('history',{...conversationProjection(1,'accepted','user_message_accepted','personal-task',{content:'Личное сообщение'}),conversationId:PERSONAL_CHAT_ID,clientMessageId:'accepted-message'})
     view.rerender(<TaskTimeline {...props} events={[accepted]} />)
     await screen.findByRole('button',{name:'Передать в проект'})
+    expect(screen.queryByRole('button',{name:'Передать ответ в проект'})).toBeNull()
+    const finalized=conversationPage('live',{...conversationProjection(2,'final','assistant_message_finalized','personal-task',{content:'Изучи структуру проекта'}),conversationId:PERSONAL_CHAT_ID})
+    const completed=conversationPage('live',{...conversationProjection(3,'completed','task_completed','personal-task',{}),conversationId:PERSONAL_CHAT_ID})
+    view.rerender(<TaskTimeline {...props} events={[accepted,finalized,completed]} />)
+    await screen.findByRole('button',{name:'Передать ответ в проект'})
     expect(calls.some(call=>call.command==='workspace.personalDelegation')).toBe(false)
-    view.rerender(<TaskTimeline {...props} chatId="chat-1" events={[accepted]} />)
+    view.rerender(<TaskTimeline {...props} chatId="chat-1" events={[accepted,finalized,completed]} />)
     await waitFor(()=>expect(screen.queryByRole('button',{name:'Передать в проект'})).toBeNull())
+    expect(screen.queryByRole('button',{name:'Передать ответ в проект'})).toBeNull()
   })
 
   it('distinguishes an empty personal chat from an ordinary standalone chat', async () => {
