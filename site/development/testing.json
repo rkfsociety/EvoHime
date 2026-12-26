@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-installer-84-recovery-bootstrap-2158-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.000084",
+      "model": null,
+      "provider": null,
+      "component": "installer",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "21:58:40 UTC+02 официальный установщик 84 завершился с кодом 0 при восстановлении существующей установки; размеры и время последнего изменения трёх баз (events/settings/hive) сохранились. Новый bootstrap marker подтверждает updater 178, интерфейс updater запущен 21:58:50. Эти проверки подтверждают установку bootstrap и сохранение наблюдавшихся атрибутов баз, не полную побайтовую проверку данных или установку остальных модулей. Полный запуск и health приложения ещё ожидаются.",
+        "en": "21:58:40 UTC+02: official installer 84 exited 0 during repair of the existing installation; size and last-modified timestamps of three databases (events/settings/hive) were unchanged. A new bootstrap marker confirms updater 178, updater UI launched at 21:58:50. These checks verify bootstrap installation and preservation of the observed database attributes, not byte-for-byte data verification or installation of all remaining modules. Full application startup and health are still pending."
+      }
+    },
+    {
+      "id": "windows-updater-177-178-handoff-stuck-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": "0.0.0177",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "21:56 UTC+02: остались updater 177/Core 963/Hive 177/Shell 248, процессы EvoHime и маркер ожидающего самообновления отсутствовали. Статус обновления от 21:51:08 — applying, requires_exit=true, цель updater 178; журнал восстановления downloaded, retry_count=3 (не число полных попыток). В логе повторяются подготовка и штатный выход для установки. Совместимый комплект содержал Core 964/Hive 179/Shell 250/updater 178. Обновление не подтверждено; точная команда с ошибкой и код завершения этого живого запуска не наблюдались. Отдельно по исходникам выявлена несовместимость старой команды проверки с новым защитным шлюзом.",
+        "en": "21:56 UTC+02: updater 177/Core 963/Hive 177/Shell 248 remained installed; no EvoHime-owned processes or pending self-update marker were present. The 21:51:08 status was applying, requires_exit=true, targeting updater 178; recovery was downloaded, retry_count=3 (not a count of complete attempts). Logs repeated preparation and normal exit for installation. The compatible set contained Core 964/Hive 179/Shell 250/updater 178. Upgrade not verified; the precise failing command and exit code were not observed in this live run. Source review separately identified an incompatibility between the old verification command and new guard."
+      }
+    },
+    {
       "id": "windows-hive-autonomy-survey-stopped-2101-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",
@@ -3321,6 +3357,26 @@
     }
   ],
   "issues": [
+    {
+      "id": "updater-legacy-bootstrap-check-incompat-2026-12-26",
+      "area": "updater",
+      "status": "open",
+      "title": {
+        "ru": "Центр обновлений: несовместимая проверка перехода 177→178",
+        "en": "Updater: incompatible legacy verification in 177→178 transition"
+      },
+      "note": {
+        "ru": "При повторном запросе обновления старые версии остались установлены; видимый статус завис в applying. Исходник updater 177 запускает обычный --check внутри старой транзакции; updater 178 отклоняет обычную проверку при активном владельце и возвращает 75. Старый скрипт при ненулевом коде откатывает замену. Это воспроизводимая несовместимость контрактов исходников, а не наблюдавшийся код завершения данного запуска. Требуется отдельное подтверждение уже заменённого и проверенного пакета без изменения состояния; живой повтор и результат восстановления пока неизвестны.",
+        "en": "After repeated update requests, old versions remained installed and the displayed status stalled at applying. Updater 177 source invokes plain --check inside the old transaction; updater 178 denies a normal check while an owner is active and returns 75. The old script rolls back on nonzero exit. This is a deterministic source-contract incompatibility, not an observed exit code in this live run. An already-swapped verified package needs a separate acknowledgement without state mutation; live replay and recovery outcome are unknown."
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "history": [
+        {
+          "date": "2026-12-26",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "hive-survey-basis-retry-2026-12-26",
       "area": "hive",

@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "windows-updater-legacy-verification-2026-12-26",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Совместимость проверки самообновления Windows",
+        "en": "Windows legacy self-update verification"
+      },
+      "summary": {
+        "ru": "Код 177 вызывает обычную проверку нового worker, тогда как 178 блокирует её при активной транзакции. Кандидат 179/installer 85 разрешает только чтение и подтверждение уже установленного комплекта по трём совпадающим квитанциям и проверке архива/worker/UI; конкурентное применение по-прежнему запрещено. CI и живой переход ожидаются.",
+        "en": "Updater 177 calls a normal check on the new worker, while 178 blocks it during an active transaction. Candidate 179/installer 85 permits only read-only verification of the already swapped set using matching receipts and archive/worker/UI bytes; concurrent apply remains blocked. CI and live transition are pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/shell-ui.md"
+    },
+    {
       "id": "hive-autonomous-survey-live-2026-12-26",
       "kind": "analysis",
       "status": "partial",

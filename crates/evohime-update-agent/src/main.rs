@@ -170,6 +170,23 @@ fn control_update(args: &[String]) -> ExitCode {
         match active_bootstrap_owner(&bootstrap_state, &install_dir) {
             Ok(false) => {}
             Ok(true) => {
+                // Older detached scripts (including updater 177) verify the
+                // newly installed worker by calling plain --check. Treat only
+                // a fully swapped, verified legacy transaction as a read-only
+                // verification; never let it reach the ordinary check/stage
+                // code that writes status, refreshes fallback or touches cache.
+                if legacy_bootstrap_check_args(args) {
+                    if let Ok(executable) = env::current_exe() {
+                        match verify_legacy_bootstrap_installation(
+                            &bootstrap_state,
+                            &install_dir,
+                            &executable,
+                        ) {
+                            Ok(()) => return ExitCode::SUCCESS,
+                            Err(error) => eprintln!("{error}"),
+                        }
+                    }
+                }
                 eprintln!("updater: ожидается завершение транзакции самообновления");
                 return ExitCode::from(APPLY_LOCK_BUSY_EXIT_CODE);
             }
@@ -681,6 +698,372 @@ fn active_bootstrap_owner(state: &Path, install_dir: &Path) -> Result<bool, Stri
         }
     }
     Err(ambiguous())
+}
+
+// The old detached cmd invokes precisely this four-element argv. A regular
+// check can have the same shape, but it can only verify an already swapped
+// set and cannot run any side-effecting operation while the owner is active.
+fn legacy_bootstrap_check_args(args: &[String]) -> bool {
+    args.len() == 4
+        && args[1] == "--check"
+        && args[2] == "--install-dir"
+        && !args[3].is_empty()
+        && !args[3].starts_with("--")
+}
+
+fn verify_legacy_bootstrap_installation(
+    state: &Path,
+    install_dir: &Path,
+    executable: &Path,
+) -> Result<(), String> {
+    let rejected = || "updater: legacy bootstrap verification not established".to_owned();
+    let Some((version, pid)) = read_pending_bootstrap(state)? else {
+        return Err(rejected());
+    };
+    if !compare_semver(&version, RUNNING_UPDATER_VERSION.trim()).is_eq() {
+        return Err(rejected());
+    }
+    let script_path = state.join(format!("updater-bootstrap-{pid}.cmd"));
+    if bootstrap_path_metadata(&script_path, false)?.is_none() {
+        return Err(rejected());
+    }
+    let script = read_bounded_text(&script_path)?;
+    let legacy_check = r#""%UPDATER%" --check --install-dir "%INSTALL_DIR%" >NUL 2>NUL"#;
+    if !script.lines().any(|line| line == legacy_check) || script.contains("--verify-bootstrap") {
+        return Err(rejected());
+    }
+    let guard = state.join(format!("updater-replace-source-{pid}.exe"));
+    let backup = state.join("updater-previous.exe");
+    let worker = install_dir.join("evohime-updater.exe");
+    let package = install_dir.join("updater.zip");
+    let inventory = install_dir.join("evohime.components.json");
+    let cache = state.join(COMPATIBLE_MANIFEST_CACHE_FILE);
+    let prior_inventory = state.join("components-previous.json");
+    let staging = state.parent().ok_or_else(rejected)?.join("update-staging");
+    let staged_receipt = staging.join(STAGED_CACHE_FILE);
+    if bootstrap_path_metadata(&staging, true)?.is_none() {
+        return Err(rejected());
+    }
+    // The full old worker backup must still match its source guard; a
+    // pre-swap worker or a different executable may not acknowledge the swap.
+    for path in [
+        &guard,
+        &backup,
+        &worker,
+        &package,
+        &inventory,
+        &cache,
+        &prior_inventory,
+        &staged_receipt,
+    ] {
+        if bootstrap_path_metadata(path, false)?.is_none() {
+            return Err(rejected());
+        }
+    }
+    if fs::canonicalize(executable).map_err(|_| rejected())?
+        != fs::canonicalize(&worker).map_err(|_| rejected())?
+    {
+        return Err(rejected());
+    }
+    for path in [&guard, &backup, &worker] {
+        let metadata = bootstrap_path_metadata(path, false)?.ok_or_else(rejected)?;
+        if metadata.len() == 0 || metadata.len() > MAX_UPDATE_ARTIFACT_BYTES {
+            return Err(rejected());
+        }
+    }
+    let previous: InstalledManifest = parse_json_text(&read_bounded_text(&prior_inventory)?)?;
+    let mut previous = previous
+        .components
+        .iter()
+        .filter(|entry| entry.id == "updater");
+    let previous_worker = previous.next().ok_or_else(rejected)?;
+    if previous.next().is_some()
+        || !is_valid_semver(&previous_worker.version)
+        || !compare_semver(&previous_worker.version, &version).is_lt()
+    {
+        return Err(rejected());
+    }
+    let old = stream_file_hash(&guard)?;
+    if old != stream_file_hash(&backup)? || old == stream_file_hash(&worker)? {
+        return Err(rejected());
+    }
+    for path in [
+        install_dir.join("updater"),
+        install_dir.join("updater/resources"),
+    ] {
+        if bootstrap_path_metadata(&path, true)?.is_none() {
+            return Err(rejected());
+        }
+    }
+    for path in [
+        install_dir.join("updater/EvoHimeUpdater.exe"),
+        install_dir.join("updater/resources/app.asar"),
+    ] {
+        if bootstrap_path_metadata(&path, false)?.is_none() {
+            return Err(rejected());
+        }
+    }
+
+    // The old worker had already fetched/validated the compatible set and
+    // written the exact archive receipt into the next installed inventory.
+    // Read both receipts without refreshing the cache or starting a request.
+    let compatible: CompatibleManifest = parse_json_text(&read_bounded_text(&cache)?)?;
+    validate_compatible_manifest(&compatible)?;
+    let component = compatible
+        .components
+        .iter()
+        .find(|entry| entry.id == "updater")
+        .ok_or_else(rejected)?;
+    if !compare_semver(&component.version, &version).is_eq()
+        || component.artifact.as_deref() != Some("updater.zip")
+    {
+        return Err(rejected());
+    }
+    let staged: StagedCacheManifest = parse_json_text(&read_bounded_text(&staged_receipt)?)?;
+    let mut staged_records = staged
+        .modules
+        .iter()
+        .filter(|entry| entry.module == "updater");
+    let staged_record = staged_records.next().ok_or_else(rejected)?;
+    if staged.schema != STAGED_CACHE_SCHEMA
+        || staged_records.next().is_some()
+        || !compare_semver(&staged_record.version, &version).is_eq()
+        || staged_record.artifact != "updater.zip"
+        || staged_record.size != component.size
+        || !staged_record.sha256.eq_ignore_ascii_case(&component.sha256)
+    {
+        return Err(rejected());
+    }
+    let inventory: serde_json::Value = parse_json_text(&read_bounded_text(&inventory)?)?;
+    let records = inventory
+        .get("components")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(rejected)?;
+    let mut records = records
+        .iter()
+        .filter(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some("updater"));
+    let record = records.next().ok_or_else(rejected)?;
+    if records.next().is_some()
+        || record
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|value| !compare_semver(value, &version).is_eq())
+        || record.get("artifact").and_then(serde_json::Value::as_str) != Some("updater.zip")
+        || record.get("path").and_then(serde_json::Value::as_str) != Some("updater.zip")
+        || record.get("size").and_then(serde_json::Value::as_u64) != Some(component.size)
+        || record
+            .get("sha256")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|value| !value.eq_ignore_ascii_case(&component.sha256))
+    {
+        return Err(rejected());
+    }
+    verify_bootstrap_installation(
+        install_dir,
+        &state.join("updater-relaunch.pending"),
+        component.size,
+        &component.sha256,
+    )?;
+    verify_legacy_bootstrap_archive_entries(&package, install_dir)?;
+    // This compatibility acknowledgement is read-only. Re-read the owner
+    // after hashing so the old script cannot be mistaken for an orphan.
+    if read_pending_bootstrap(state)?.as_ref() != Some(&(version, pid))
+        || !active_bootstrap_owner(state, install_dir)?
+    {
+        return Err(rejected());
+    }
+    Ok(())
+}
+
+// The official package contains one worker at its root and an updater/
+// Electron directory. Match every regular entry against the digest-verified
+// ZIP without extracting or mutating installed files. Track implicit parent
+// directories as well as explicit entries, including Windows case aliases.
+fn verify_legacy_bootstrap_archive_entries(
+    package: &Path,
+    install_dir: &Path,
+) -> Result<(), String> {
+    let rejected = || "updater: legacy bootstrap installed bytes do not match package".to_owned();
+    let mut archive = zip::ZipArchive::new(fs::File::open(package).map_err(|_| rejected())?)
+        .map_err(|_| rejected())?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES || bootstrap_path_metadata(install_dir, true)?.is_none()
+    {
+        return Err(rejected());
+    }
+    let required = [
+        PathBuf::from("evohime-updater.exe"),
+        Path::new("updater").join("EvoHimeUpdater.exe"),
+        Path::new("updater").join("resources").join("app.asar"),
+    ];
+    let mut found = [false; 3];
+    let mut declared = std::collections::HashSet::new();
+    let mut layout = std::collections::HashMap::<String, (PathBuf, bool)>::new();
+    let mut canonical_layout = std::collections::HashMap::<PathBuf, PathBuf>::new();
+    let mut total_bytes = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|_| rejected())?;
+        let name = entry.name().map_err(|_| rejected())?;
+        let relative =
+            normalize_enclosed_archive_path(&name, entry.enclosed_name()).ok_or_else(rejected)?;
+        let directory = entry.is_dir();
+        if entry.is_symlink()
+            || !(relative.starts_with("updater")
+                || (!directory && relative == Path::new("evohime-updater.exe")))
+            || (relative == Path::new("updater") && !directory)
+            || (directory && entry.size() != 0)
+        {
+            return Err(rejected());
+        }
+        let mut prefix = PathBuf::new();
+        let mut folded = String::new();
+        for part in relative.components() {
+            let name = part.as_os_str().to_str().ok_or_else(rejected)?;
+            // Reject Win32 path aliases and device names rather than trying
+            // to reconcile their different filesystem identities.
+            let stem = name
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(' ')
+                .to_ascii_uppercase();
+            if name.ends_with('.')
+                || name.ends_with(' ')
+                || name
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*'))
+                || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                    && stem.len() == 4
+                    && stem.as_bytes()[3].is_ascii_digit())
+                || ["COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"].contains(&stem.as_str())
+            {
+                return Err(rejected());
+            }
+            prefix.push(name);
+            if !folded.is_empty() {
+                folded.push('/');
+            }
+            folded.push_str(&name.to_lowercase());
+            let leaf = prefix == relative;
+            let is_directory = !leaf || directory;
+            if let Some((existing, existing_directory)) = layout.get(&folded) {
+                if existing != &prefix || *existing_directory != is_directory {
+                    return Err(rejected());
+                }
+            } else {
+                layout.insert(folded.clone(), (prefix.clone(), is_directory));
+            }
+            if layout.len() > MAX_ARCHIVE_ENTRIES {
+                return Err(rejected());
+            }
+            let installed_path = install_dir.join(&prefix);
+            if bootstrap_path_metadata(&installed_path, is_directory)?.is_none() {
+                return Err(rejected());
+            }
+            let canonical = fs::canonicalize(installed_path).map_err(|_| rejected())?;
+            if let Some(previous) = canonical_layout.get(&canonical) {
+                if previous != &prefix {
+                    return Err(rejected());
+                }
+            } else {
+                canonical_layout.insert(canonical, prefix.clone());
+            }
+            if leaf && !declared.insert(folded.clone()) {
+                return Err(rejected());
+            }
+        }
+        if directory {
+            continue;
+        }
+        total_bytes = total_bytes.checked_add(entry.size()).ok_or_else(rejected)?;
+        if total_bytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
+            return Err(rejected());
+        }
+        let installed = install_dir.join(&relative);
+        let metadata = bootstrap_path_metadata(&installed, false)?.ok_or_else(rejected)?;
+        if metadata.len() != entry.size() {
+            return Err(rejected());
+        }
+        let (size, installed_digest) = stream_file_hash(&installed)?;
+        if size != entry.size() {
+            return Err(rejected());
+        }
+        let mut digest = sha2::Sha256::new();
+        let mut bytes = 0u64;
+        loop {
+            let count = entry.read(&mut buffer).map_err(|_| rejected())?;
+            if count == 0 {
+                break;
+            }
+            bytes = bytes.checked_add(count as u64).ok_or_else(rejected)?;
+            if bytes > size {
+                return Err(rejected());
+            }
+            digest.update(&buffer[..count]);
+        }
+        let archived_digest = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        if bytes != size || archived_digest != installed_digest {
+            return Err(rejected());
+        }
+        if let Some(slot) = required.iter().position(|path| path == &relative) {
+            found[slot] = true;
+        }
+    }
+    if !found.iter().all(|matched| *matched) {
+        return Err(rejected());
+    }
+    // A moved pre-extracted Electron directory must not contain unexpected
+    // executables or libraries. Enumerate only updater/ and only known
+    // directories, with the same bound as the archive layout.
+    let mut expected = layout
+        .into_values()
+        .collect::<std::collections::HashMap<_, _>>();
+    expected.remove(Path::new("evohime-updater.exe"));
+    verify_legacy_bootstrap_installed_tree(install_dir, expected)?;
+    Ok(())
+}
+
+fn verify_legacy_bootstrap_installed_tree(
+    install_dir: &Path,
+    mut expected: std::collections::HashMap<PathBuf, bool>,
+) -> Result<(), String> {
+    let rejected = || "updater: legacy bootstrap installed tree does not match package".to_owned();
+    let mut pending = vec![PathBuf::from("updater")];
+    let mut visited = 0usize;
+    while let Some(relative) = pending.pop() {
+        visited = visited.checked_add(1).ok_or_else(rejected)?;
+        if visited > MAX_ARCHIVE_ENTRIES {
+            return Err(rejected());
+        }
+        let directory = expected.remove(&relative).ok_or_else(rejected)?;
+        let installed = install_dir.join(&relative);
+        if bootstrap_path_metadata(&installed, directory)?.is_none() {
+            return Err(rejected());
+        }
+        if !directory {
+            continue;
+        }
+        for entry in fs::read_dir(installed).map_err(|_| rejected())? {
+            let entry = entry.map_err(|_| rejected())?;
+            let child = relative.join(entry.file_name());
+            // Check before queueing: unexpected paths never get traversed.
+            if !expected.contains_key(&child)
+                || visited.saturating_add(pending.len()) >= MAX_ARCHIVE_ENTRIES
+            {
+                return Err(rejected());
+            }
+            pending.push(child);
+        }
+    }
+    if !expected.is_empty() {
+        return Err(rejected());
+    }
+    Ok(())
 }
 
 struct VerifiedRecoveryWorker {

@@ -1486,6 +1486,219 @@ fn detached_bootstrap_ownership_blocks_before_first_backup_and_preserves_orphan_
 }
 
 #[test]
+fn legacy_bootstrap_check_verifies_direct_old_to_new_swap_without_writing_state() {
+    let root = test_temp_dir("legacy-bootstrap-verify");
+    let state = root.join("update-state");
+    let staging = root.join("update-staging");
+    let install = root.join("install");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    fs::create_dir_all(install.join("updater/resources")).unwrap();
+    let pending = state.join("updater-relaunch.pending");
+    let script_path = state.join("updater-bootstrap-42.cmd");
+    let guard = state.join("updater-replace-source-42.exe");
+    let backup = state.join("updater-previous.exe");
+    let worker = install.join("evohime-updater.exe");
+    let package = install.join("updater.zip");
+    let version = super::RUNNING_UPDATER_VERSION.trim();
+    let quote = |path: &Path| path.display().to_string().replace('%', "%%");
+    let script = format!(
+        "set \"SCRIPT_PID=42\"\r\nset \"SOURCE_GUARD={}\"\r\nset \"MARKER={}\"\r\n\"%UPDATER%\" --check --install-dir \"%INSTALL_DIR%\" >NUL 2>NUL\r\n",
+        quote(&guard), quote(&pending)
+    );
+    fs::write(&script_path, &script).unwrap();
+    super::write_updater_relaunch_marker(&pending, version, 42).unwrap();
+    fs::write(&guard, b"old worker").unwrap();
+    fs::write(&backup, b"old worker").unwrap();
+    let inputs: [(&str, &[u8]); 4] = [
+        ("evohime-updater.exe", b"new worker"),
+        ("updater/EvoHimeUpdater.exe", b"new UI"),
+        ("updater/resources/app.asar", b"new asar"),
+        ("updater/support.dll", b"support DLL"),
+    ];
+    let mut zip = zip::ZipWriter::new(fs::File::create(&package).unwrap());
+    for (name, bytes) in inputs {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+        fs::write(install.join(name), bytes).unwrap();
+    }
+    zip.finish().unwrap();
+    let (size, sha256) = super::stream_file_hash(&package).unwrap();
+    let inventory = install.join("evohime.components.json");
+    let prior = state.join("components-previous.json");
+    let compatible = state.join(super::COMPATIBLE_MANIFEST_CACHE_FILE);
+    let stage = staging.join(super::STAGED_CACHE_FILE);
+    let status = state.join("updater.json");
+    let previous =
+        serde_json::json!({"components":[{"id":"updater","version":"0.0.0177","dependencies":[]}]});
+    fs::write(&prior, previous.to_string()).unwrap();
+    let receipt = serde_json::json!({"components":[{
+        "id":"updater","version":version,"artifact":"updater.zip","path":"updater.zip",
+        "sha256":sha256,"size":size,"dependencies":[]
+    }]});
+    fs::write(&inventory, receipt.to_string()).unwrap();
+    fs::write(&compatible, serde_json::json!({
+        "schema":"evohime.compatible-set.v1","product":"EvoHime","os":"windows","architecture":"x64",
+        "updater":{"minimum_version":version,"update_first":true},
+        "components":[{"id":"updater","version":version,"release_tag":format!("module-updater-v{version}"),
+            "manifest_asset":"updater.manifest.json","artifact":"updater.zip","size":size,"sha256":sha256,
+            "dependencies":[],"restart":"module"}]
+    }).to_string()).unwrap();
+    let staged = serde_json::json!({"schema":super::STAGED_CACHE_SCHEMA,"modules":[{
+        "module":"updater","version":version,"sha256":sha256,"size":size,"artifact":"updater.zip"
+    }]});
+    fs::write(&stage, staged.to_string()).unwrap();
+    fs::write(&status, b"active transaction status").unwrap();
+    let unchanged = [
+        &pending,
+        &script_path,
+        &guard,
+        &backup,
+        &inventory,
+        &prior,
+        &compatible,
+        &stage,
+        &status,
+        &worker,
+        &package,
+    ];
+    let before: Vec<_> = unchanged
+        .iter()
+        .map(|path| fs::read(path).unwrap())
+        .collect();
+    let args = ["worker", "--check", "--install-dir", "folder"].map(str::to_owned);
+    assert!(super::legacy_bootstrap_check_args(&args));
+    let wrong = ["worker", "--stage", "--install-dir", "folder"].map(str::to_owned);
+    assert!(!super::legacy_bootstrap_check_args(&wrong));
+    let extra = [
+        "worker",
+        "--check",
+        "--install-dir",
+        "folder",
+        "--retry-bootstrap",
+    ]
+    .map(str::to_owned);
+    assert!(!super::legacy_bootstrap_check_args(&extra));
+    assert!(super::active_bootstrap_owner(&state, &install).unwrap());
+    let verify = || super::verify_legacy_bootstrap_installation(&state, &install, &worker);
+    assert!(verify().is_ok());
+    assert_eq!(
+        before,
+        unchanged
+            .iter()
+            .map(|path| fs::read(path).unwrap())
+            .collect::<Vec<_>>()
+    );
+
+    // Before swapping, or for a different executable, never grant the special check.
+    fs::write(&worker, b"old worker").unwrap();
+    assert!(verify().is_err());
+    fs::write(&worker, b"new worker").unwrap();
+    assert!(super::verify_legacy_bootstrap_installation(&state, &install, &backup).is_err());
+    fs::write(&backup, b"unrelated").unwrap();
+    assert!(verify().is_err());
+    fs::write(&backup, b"old worker").unwrap();
+
+    // A strict modern owner must still use --verify-bootstrap explicitly.
+    fs::write(&script_path, format!("{script}--verify-bootstrap")).unwrap();
+    assert!(verify().is_err());
+    fs::write(&script_path, &script).unwrap();
+    super::write_updater_relaunch_marker(&pending, "0.0.0177", 42).unwrap();
+    assert!(verify().is_err());
+    super::write_updater_relaunch_marker(&pending, version, 42).unwrap();
+    fs::write(&prior, receipt.to_string()).unwrap();
+    assert!(verify().is_err());
+    fs::write(&prior, previous.to_string()).unwrap();
+    fs::write(&stage, b"missing receipt").unwrap();
+    assert!(verify().is_err());
+    fs::write(&stage, staged.to_string()).unwrap();
+    fs::write(install.join("updater/resources/app.asar"), b"bad asar").unwrap();
+    assert!(verify().is_err());
+    fs::write(install.join("updater/resources/app.asar"), b"new asar").unwrap();
+    fs::remove_file(install.join("updater/support.dll")).unwrap();
+    assert!(verify().is_err());
+    fs::write(install.join("updater/support.dll"), b"broken DLL!").unwrap();
+    assert!(verify().is_err());
+    fs::write(install.join("updater/support.dll"), b"support DLL").unwrap();
+    assert!(verify().is_ok());
+    fs::write(
+        install.join("updater/unexpected.dll"),
+        b"unexpected library",
+    )
+    .unwrap();
+    assert!(verify().is_err());
+    fs::remove_file(install.join("updater/unexpected.dll")).unwrap();
+    fs::create_dir(install.join("updater/unexpected-directory")).unwrap();
+    assert!(verify().is_err());
+    fs::remove_dir(install.join("updater/unexpected-directory")).unwrap();
+    assert!(verify().is_ok());
+    fs::remove_file(&compatible).unwrap();
+    assert!(verify().is_err());
+    fs::write(&compatible, &before[6]).unwrap();
+    fs::write(&inventory, b"{\"components\":[]}").unwrap();
+    assert!(verify().is_err());
+    fs::write(&inventory, receipt.to_string()).unwrap();
+    assert!(verify().is_ok());
+    assert_eq!(
+        before,
+        unchanged
+            .iter()
+            .map(|path| fs::read(path).unwrap())
+            .collect::<Vec<_>>()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_bootstrap_archive_rejects_unexpected_root_case_alias_and_missing_ancestor() {
+    let root = test_temp_dir("legacy-bootstrap-archive-layout");
+    let install = root.join("install");
+    fs::create_dir_all(install.join("updater/resources")).unwrap();
+    let package = root.join("updater.zip");
+    let base: [(&str, &[u8]); 4] = [
+        ("evohime-updater.exe", b"worker"),
+        ("updater/EvoHimeUpdater.exe", b"ui"),
+        ("updater/resources/app.asar", b"asar"),
+        ("updater/support.dll", b"dll"),
+    ];
+    let write_archive = |extra: Option<(&str, &[u8])>| {
+        let mut archive = zip::ZipWriter::new(fs::File::create(&package).unwrap());
+        for (name, bytes) in base.into_iter().chain(extra) {
+            archive
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(bytes).unwrap();
+            fs::write(install.join(name), bytes).unwrap();
+        }
+        archive.finish().unwrap();
+    };
+    write_archive(None);
+    assert!(super::verify_legacy_bootstrap_archive_entries(&package, &install).is_ok());
+    write_archive(Some(("unrelated.exe", b"unexpected")));
+    assert!(super::verify_legacy_bootstrap_archive_entries(&package, &install).is_err());
+    write_archive(Some(("updater/SUPPORT.dll", b"dll")));
+    assert!(super::verify_legacy_bootstrap_archive_entries(&package, &install).is_err());
+    write_archive(None);
+    fs::rename(
+        install.join("updater/resources"),
+        root.join("saved-resources"),
+    )
+    .unwrap();
+    assert!(super::verify_legacy_bootstrap_archive_entries(&package, &install).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            root.join("saved-resources"),
+            install.join("updater/resources"),
+        )
+        .unwrap();
+        assert!(super::verify_legacy_bootstrap_archive_entries(&package, &install).is_err());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn bootstrap_metadata_rejects_unexpected_objects_instead_of_guessing_absence() {
     let root = test_temp_dir("bootstrap-metadata");
     let state = root.join("state");
