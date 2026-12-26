@@ -10,8 +10,8 @@
         "en": "One-shot GitHub tree lookup correction"
       },
       "summary": {
-        "ru": "Кандидат Core 943 / Android 223: после ошибки пути и паузы поиска только ранее разрешённая операция поиска дерева получает одну попытку с исправленными аргументами при отсутствии исходных фактов. Новых прав и увеличения бюджета нет. CI и повтор теста ожидаются.",
-        "en": "Core 943 / Android 223 candidate: after an invalid tree path and a search pause, one previously authorized tree lookup may be corrected if no source evidence exists. No new permissions or budget expansion. CI and live retest pending."
+        "ru": "Core 943 / Android 223 опубликованы: после ошибки пути и паузы поиска только ранее разрешённая операция поиска дерева получает одну попытку с исправленными аргументами при отсутствии исходных фактов. Новых прав и увеличения бюджета нет. CI зелёный, APK и Core проверены; живой повтор теста ожидается.",
+        "en": "Core 943 / Android 223 published: after an invalid tree path and a search pause, one previously authorized tree lookup may be corrected if no source evidence exists. No new permissions or budget expansion. CI passed, APK and Core verified; live retest pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
     },
