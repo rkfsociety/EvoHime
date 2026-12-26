@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-live-1230-2026-12-26",
+      "date": "2026-12-26",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 113,
+        "toolCalls": 139,
+        "inputTokens": 2092980,
+        "outputTokens": 73074,
+        "totalTokens": 2166054,
+        "cachedTokens": 1373537,
+        "errors": 13,
+        "completedTasks": 1
+      },
+      "source": "docs/audit-hive-desktop-session-2026-12-26.md",
+      "note": {
+        "ru": "Срез 12:00–12:30, версия менялась внутри окна; Core 946 проверен к его концу. 113/113 ответов без ошибок провайдера; 107 Qwen, 6 без метки. Кеш подтверждён в 87/113 отчётах. 126/139 инструментов успешны, 8 повторных штатных отказов прямого запуска интерпретатора и один вызов без обязательного аргумента. Два push подтверждены результатами инструмента, SHA/CI независимо не подтверждены.",
+        "en": "12:00–12:30 window crosses a version change; Core 946 verified at the end. 113/113 model responses, no provider errors; 107 Qwen, 6 unlabeled. Cache reported in 87/113 usage records. 126/139 tools succeeded, including eight repeated expected interpreter-policy rejections and one missing required argument among failures. Two push tool results succeeded; exact SHA/CI not independently verified."
+      }
+    },
+    {
       "id": "windows-hive-live-1200-2026-12-26",
       "date": "2026-12-26",
       "platform": "Windows",

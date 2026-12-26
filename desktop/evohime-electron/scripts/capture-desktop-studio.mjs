@@ -159,6 +159,13 @@ async function captureGeneralSettings(page, origin, width, height) {
   await page.locator('.settings-directory input[type="search"]').fill('Диагностика')
   await page.locator('#settings-tab-diagnostics').waitFor({ state: 'visible' })
   await page.locator('#settings-tab-diagnostics').click()
+  // Technical export filters are intentionally collapsed by default.
+  const diagnosticDisclosure = page.locator('.diagnostics-settings details').filter({ has: page.locator('.diagnostics-settings__filters') })
+  await diagnosticDisclosure.locator('summary').waitFor({ state: 'visible' })
+  if (await page.locator('.diagnostics-settings__filters').isVisible()) {
+    throw new Error('Technical diagnostics filters must be collapsed on first open')
+  }
+  await diagnosticDisclosure.locator('summary').click()
   await page.locator('.diagnostics-settings__filters').waitFor({ state: 'visible' })
   const diagnosticLayout = await page.locator('.diagnostics-settings').evaluate(element => {
     const filters = element.querySelector('.diagnostics-settings__filters').getBoundingClientRect()
