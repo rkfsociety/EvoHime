@@ -781,6 +781,7 @@ pub(super) async fn handle(
                 let mut stagnation_count: u32 = 0;
                 let mut last_attempt_output: Option<String> = None;
                 let mut terminal_status = None;
+                let mut executor_drain_unknown = false;
                 loop {
                     let attempt = if let Some((run, policy)) = &continuation_context {
                         if policy.budget.max_wall_clock_ms.is_some_and(|limit| {
@@ -939,10 +940,23 @@ pub(super) async fn handle(
                                 cancellation.clone(),
                                 execution_events.clone(),
                             );
-                            match await_with_optional_timeout(task_timeout, execution).await {
+                            match await_with_optional_timeout(
+                                task_timeout,
+                                execution,
+                                &cancellation,
+                                TASK_CANCEL_DRAIN_GRACE,
+                            )
+                            .await
+                            {
                                 Ok(result) => result,
-                                Err(()) => {
-                                    cancellation.cancel();
+                                Err(drain) => {
+                                    executor_drain_unknown = drain == TimeoutDrain::Unknown;
+                                    if executor_drain_unknown {
+                                        write_model_trace(
+                                            "task.timeout_drain_unknown",
+                                            serde_json::json!({"task_id": task_id}),
+                                        );
+                                    }
                                     Err(AgentRunError::Timeout(task_timeout_secs))
                                 }
                             }
@@ -992,8 +1006,16 @@ pub(super) async fn handle(
                                         database.connection(),
                                         &run.run_id,
                                         "running",
-                                        "failed",
-                                        Some("agent_run_failed"),
+                                        if executor_drain_unknown {
+                                            "blocked"
+                                        } else {
+                                            "failed"
+                                        },
+                                        Some(if executor_drain_unknown {
+                                            "task_timeout_drain_unknown"
+                                        } else {
+                                            "agent_run_failed"
+                                        }),
                                         crate::task_memory::now_millis() as i64,
                                     );
                                     break;
@@ -1218,6 +1240,7 @@ pub(super) async fn handle(
                             "success": success,
                             "terminal_status": terminal_status,
                             "elapsed_ms": attempt_elapsed_ms,
+                            "executor_drain_unknown": executor_drain_unknown,
                             "error": result.as_ref().err().map(ToString::to_string)
                         }))
                         .unwrap_or_default();
@@ -1277,7 +1300,9 @@ pub(super) async fn handle(
                                         ) && goal.remaining_criteria.is_empty()
                                     })
                             });
-                        let decision = if budget_exhausted {
+                        let decision = if executor_drain_unknown {
+                            crate::continuation::Decision::Blocked
+                        } else if budget_exhausted {
                             crate::continuation::Decision::BudgetLimited
                         } else {
                             crate::continuation::decide(&crate::continuation::DecisionEvidence {
@@ -1369,7 +1394,11 @@ pub(super) async fn handle(
                                 &run.run_id,
                                 "running",
                                 next_state,
-                                Some(&format!("continuation_{next_state}")),
+                                Some(&if executor_drain_unknown {
+                                    "task_timeout_drain_unknown".to_owned()
+                                } else {
+                                    format!("continuation_{next_state}")
+                                }),
                                 crate::task_memory::now_millis() as i64,
                             );
                         }
@@ -1415,7 +1444,7 @@ pub(super) async fn handle(
                 }
                 let heartbeat_error = heartbeat_failure.lock().await.clone();
                 if let Some(journal) = &journal {
-                    let checkpoint_status = if heartbeat_error.is_some() {
+                    let checkpoint_status = if heartbeat_error.is_some() || executor_drain_unknown {
                         crate::task_checkpoint::CheckpointStatus::Conflicted
                     } else if result.is_ok() && terminal_status.is_none() {
                         crate::task_checkpoint::CheckpointStatus::Completed
@@ -1445,7 +1474,18 @@ pub(super) async fn handle(
                             )));
                         }
                     }
-                    if heartbeat_error.is_none() || result.is_err() {
+                    // A timed-out executor that did not acknowledge the
+                    // bounded drain may still have an unknown effect. Keep
+                    // the existing durable run unresolved for reconciliation.
+                    if executor_drain_unknown {
+                        let _ = journal
+                            .record_audit(
+                                &task_id,
+                                "task.executor_drain_unknown",
+                                br#"{"reason_code":"task_timeout_drain_unknown"}"#,
+                            )
+                            .await;
+                    } else if heartbeat_error.is_none() || result.is_err() {
                         let _ = journal
                             .complete_agent_run(
                                 &run_id,
@@ -1454,19 +1494,45 @@ pub(super) async fn handle(
                             .await;
                     }
                 }
-                let mut state_guard = state.lock().await;
-                state_guard.tasks.remove(&task_id);
-                let events = state_guard.events.clone();
-                let kernel_host = state_guard.kernel_host.clone();
-                drop(state_guard);
+                let (events, kernel_host) = {
+                    let state_guard = state.lock().await;
+                    (state_guard.events.clone(), state_guard.kernel_host.clone())
+                };
                 if let Some(kernel_host) = kernel_host {
                     kernel_host.stop_sessions_for_task(&task_id).await;
                 }
                 let _ = hive_worktree_lease;
                 if let Some(lease) = chat_worktree_lease.as_ref() {
-                    let _ =
-                        crate::chat_worktree::finalize_chat_worktree(journal.as_ref(), lease).await;
+                    // An active detached workflow can still use the root.
+                    // Unknown executor/workflow state preserves its worktree.
+                    let safe_to_finalize = !executor_drain_unknown
+                        && match journal.as_ref() {
+                            Some(journal) => {
+                                matches!(journal.has_active_workflow_run(&task_id).await, Ok(false))
+                            }
+                            None => true,
+                        };
+                    if safe_to_finalize {
+                        let _ =
+                            crate::chat_worktree::finalize_chat_worktree(journal.as_ref(), lease)
+                                .await;
+                    } else {
+                        write_model_trace(
+                            "task.chat_worktree_preserved",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "reason": if executor_drain_unknown {
+                                    "executor_drain_unknown"
+                                } else {
+                                    "workflow_active_or_unknown"
+                                },
+                            }),
+                        );
+                    }
                 }
+                // Do not announce availability or admit the same task ID
+                // while its earlier executor or cleanup is still draining.
+                state.lock().await.tasks.remove(&task_id);
                 if let Err(error) = &result {
                     let _ = events
                         .send(CoreEvent::RoutingTrace {
@@ -1502,6 +1568,14 @@ pub(super) async fn handle(
                         let task_id = task_id;
                         if matches!(error, AgentRunError::Cancelled) {
                             let _ = events.send(CoreEvent::TaskStopped { task_id }).await;
+                        } else if executor_drain_unknown {
+                            emit_task_failed(
+                                &events,
+                                task_id,
+                                format!("{error}; task_timeout_drain_unknown: итог исполнения не подтверждён, требуется сверка состояния"),
+                                queen_task,
+                            )
+                            .await;
                         } else {
                             emit_task_failed(&events, task_id, error.to_string(), queen_task).await;
                         }
@@ -1550,8 +1624,10 @@ pub(super) async fn handle(
             });
         }
         CoreCommand::StopTask { task_id } => {
-            let mut state_guard = state.lock().await;
-            if let Some(active) = state_guard.tasks.remove(&task_id) {
+            let state_guard = state.lock().await;
+            if let Some(active) = state_guard.tasks.get(&task_id) {
+                // A stop request is not successful draining. The executor
+                // owns the active entry until finalization.
                 active.cancellation.cancel();
             }
         }
@@ -1559,15 +1635,42 @@ pub(super) async fn handle(
     }
 }
 
+const TASK_CANCEL_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimeoutDrain {
+    Drained,
+    Unknown,
+}
+
 async fn await_with_optional_timeout<F>(
     timeout_duration: Option<Duration>,
     future: F,
-) -> Result<F::Output, ()>
+    cancellation: &CancellationToken,
+    drain_grace: Duration,
+) -> Result<F::Output, TimeoutDrain>
 where
     F: std::future::Future,
 {
     match timeout_duration {
-        Some(duration) => timeout(duration, future).await.map_err(|_| ()),
+        Some(duration) => {
+            // Retain the executor after its deadline; cancellation gets one
+            // bounded opportunity to drain. A non-cooperative executor must
+            // not hang Core, nor be mistaken for a confirmed completion.
+            tokio::pin!(future);
+            match timeout(duration, &mut future).await {
+                Ok(result) => Ok(result),
+                Err(_) => {
+                    cancellation.cancel();
+                    let drain = if timeout(drain_grace, &mut future).await.is_ok() {
+                        TimeoutDrain::Drained
+                    } else {
+                        TimeoutDrain::Unknown
+                    };
+                    Err(drain)
+                }
+            }
+        }
         None => Ok(future.await),
     }
 }
@@ -1789,10 +1892,16 @@ mod timeout_tests {
 
     #[tokio::test]
     async fn zero_task_timeout_waits_for_execution_to_finish() {
-        let result = await_with_optional_timeout(task_timeout_duration(0), async {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-            7
-        })
+        let cancellation = CancellationToken::new();
+        let result = await_with_optional_timeout(
+            task_timeout_duration(0),
+            async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                7
+            },
+            &cancellation,
+            Duration::from_millis(10),
+        )
         .await;
 
         assert_eq!(result, Ok(7));
@@ -1801,13 +1910,133 @@ mod timeout_tests {
     #[tokio::test]
     async fn positive_task_timeout_still_applies() {
         assert_eq!(task_timeout_duration(1), Some(Duration::from_secs(1)));
+        let cancellation = CancellationToken::new();
         let result = await_with_optional_timeout(
             Some(Duration::from_millis(1)),
-            tokio::time::sleep(Duration::from_millis(20)),
+            std::future::pending::<()>(),
+            &cancellation,
+            Duration::from_millis(1),
         )
         .await;
 
-        assert!(result.is_err());
+        assert_eq!(result, Err(TimeoutDrain::Unknown));
+        assert!(cancellation.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn deadline_signals_executor_and_waits_for_bounded_cooperative_drain() {
+        let cancellation = CancellationToken::new();
+        let observer = cancellation.clone();
+        let drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&drained);
+        let result = await_with_optional_timeout(
+            Some(Duration::from_millis(1)),
+            async move {
+                observer.cancelled().await;
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+            &cancellation,
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(result, Err(TimeoutDrain::Drained));
+        assert!(drained.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn stopping_task_keeps_identity_until_executor_cleanup_finishes() {
+        struct DrainExecutor {
+            starts: Arc<std::sync::atomic::AtomicUsize>,
+            started: Arc<tokio::sync::Notify>,
+            stopping: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Semaphore>,
+        }
+
+        impl crate::TaskExecutor for DrainExecutor {
+            fn execute(
+                &self,
+                _task_id: String,
+                _prompt: String,
+                cancellation: CancellationToken,
+                _events: EventSink,
+            ) -> futures_util::future::BoxFuture<'static, Result<String, AgentRunError>>
+            {
+                let starts = self.starts.clone();
+                let started = self.started.clone();
+                let stopping = self.stopping.clone();
+                let release = self.release.clone();
+                Box::pin(async move {
+                    starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started.notify_one();
+                    cancellation.cancelled().await;
+                    stopping.notify_one();
+                    let _permit = release.acquire().await.expect("cleanup barrier");
+                    Err(AgentRunError::Cancelled)
+                })
+            }
+        }
+
+        let executor = Arc::new(DrainExecutor {
+            starts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            started: Arc::new(tokio::sync::Notify::new()),
+            stopping: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Semaphore::new(0)),
+        });
+        let (coordinator, mut events) =
+            TaskCoordinator::new_with_executor(16, Some(executor.clone()));
+        let root = tempfile::tempdir().expect("workspace");
+        let start = || CoreCommand::StartTask {
+            task_id: "draining-task".into(),
+            prompt: "test".into(),
+            workspace_root: Some(root.path().to_path_buf()),
+            hive_project_root: None,
+            hive_project_id: None,
+            preferred_route_hint: None,
+            conversation: None,
+            goal_id: None,
+            session_binding: None,
+        };
+        coordinator.dispatch(start()).await.expect("start");
+        timeout(Duration::from_secs(5), executor.started.notified())
+            .await
+            .expect("started");
+        coordinator
+            .dispatch(CoreCommand::StopTask {
+                task_id: "draining-task".into(),
+            })
+            .await
+            .expect("stop");
+        timeout(Duration::from_secs(5), executor.stopping.notified())
+            .await
+            .expect("stopping");
+        assert!(coordinator.has_active_task("draining-task").await);
+
+        coordinator.dispatch(start()).await.expect("duplicate");
+        // A subsequent reply-bearing command is a deterministic FIFO barrier
+        // proving the duplicate has been processed before cleanup can finish.
+        let (reply, response) = tokio::sync::oneshot::channel();
+        coordinator
+            .dispatch(CoreCommand::ResolveRoutingDecision {
+                trace_id: "draining-test-barrier".into(),
+                approve: false,
+                reply,
+            })
+            .await
+            .expect("barrier");
+        let _ = timeout(Duration::from_secs(5), response)
+            .await
+            .expect("barrier processed");
+        assert_eq!(executor.starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(coordinator.has_active_task("draining-task").await);
+        executor.release.add_permits(1);
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(events.recv().await, Ok(CoreEvent::TaskStopped { task_id }) if task_id == "draining-task") {
+                    break;
+                }
+            }
+        }).await.expect("stopped");
+        assert!(!coordinator.has_active_task("draining-task").await);
     }
 
     #[test]

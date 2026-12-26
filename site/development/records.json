@@ -2,6 +2,20 @@
   "updated": "2026-12-26",
   "items": [
     {
+      "id": "hive-isolated-draft-preflight-2026-12-26",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: изоляция черновиков и интеграция",
+        "en": "Hive: isolated drafts and integration"
+      },
+      "summary": {
+        "ru": "Core 955/Hive 173 в исходниках: отмена не удаляет активную задачу до завершения, неизвестное исполнение сохраняется для сверки; сбой создания worktree не переводит задачу в основной каталог, существующие ветки не сбрасываются. Предварительная проверка черновиков и политики реализована, не подключена к параллельной записи: необходим единый владелец рабочего каталога, защищённая передача разрешений и доказательство завершения эффектов. CI и живой тест ожидаются.",
+        "en": "Core 955/Hive 173 source: cancellation retains the active task until completion; unknown drain is preserved for reconciliation; failed worktree creation cannot fall back to the primary checkout, and existing branches are not reset. Draft and policy preflight is implemented but not connected to parallel writes: a shared workspace owner, authenticated grants and confirmed effect drain are required. CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "hive-queen-project-instruction-2026-12-26",
       "kind": "decision",
       "status": "progress",

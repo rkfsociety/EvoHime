@@ -614,6 +614,75 @@ injection, arbitrary destination, merge, force/reset и push запрещены.
 и filesystem semantics применяются к конкретному worktree backend, а не к
 primary checkout.
 
+### Политика подготовки Git workspace: следующий этап
+
+Существующий daemon Hive по-прежнему использует прежний режим изолированного
+task worktree для зарегистрированных Git-проектов. При выбранном Git-режиме
+ошибка создания worktree теперь останавливает запуск с
+`hive_worktree_isolation_unavailable`, а не переводит его в исходный checkout.
+Коллизия существующей ветки или каталога возвращает
+`hive_worktree_existing_lease_requires_reconciliation`: прежние правки
+сохраняются, ветка не сбрасывается, повтор требует проверки прежней квитанции.
+Обычная зарегистрированная папка вне Git остаётся отдельным существующим
+режимом, а не fallback после ошибки Git.
+
+**Контракт, пока без подключения к runtime.** Чистые функции
+`assess_root_workspace_policy` и `preflight_git_workspace_policy` распознают
+точные поддерживаемые запреты новых веток/worktree, включая правила EvoHime,
+а также отдельные строки-директивы
+`<!-- evohime-hive: workspace=primary-main -->` и
+`<!-- evohime-hive: workspace=isolated-worktree -->`.
+Запрет имеет приоритет; неизвестные, отсутствующие или слишком большие
+инструкции не дают новых полномочий. Это не универсальный интерпретатор
+AGENTS.md. Изолированная подготовка дополнительно потребует существующего
+разрешения Edit/Commit, проверки точного committed policy и live grant.
+
+Следующий этап: единый Core-owned владелец канонического workspace для обычных
+чатов и Hive, pin настроек/разрешений, безопасный отказ при dirty/unknown
+состоянии, отдельная миграция legacy проектов. Для `primary-main` разрешённый
+read-only не выполняет Git sync/switch; мутация без эксклюзивного владельца
+отклоняется preflight. Этот контракт сам не запускает работу и не переключает
+режим ранее настроенных проектов. Пока миграция не завершена, не заявляем,
+что legacy daemon автоматически учитывает произвольные правила AGENTS.md.
+
+### Черновики исполнителей и общий владелец: границы текущего этапа
+
+`agent_git_change_sets::isolated_children::preflight` — чистая проверка
+подтверждённых Core-квитанций: immutable project/parent/root/base SHA и
+snapshot/dirty fingerprint, revision grants, полный список исполнителей,
+scope, точный hash/absence каждого файла и проверенные предки пути.
+Проверяются конфликты путей и предков, регистр Windows, dirty-файлы пользователя,
+неизвестные/отозванные/отменённые состояния. Результат — упорядоченный
+manifest и digest, без реальной записи, ветки, worktree, merge или publication.
+На первом этапе принимаются только однозначные ASCII logical names;
+поддержка Unicode/коротких имён Windows требует проверки канонической
+идентичности, а не угадывания. Сам manifest не является разрешением на запись.
+
+`core_coordinator_routing` сохраняет active task при запросе Stop до
+завершения исполнителя и доступной очистки. При таймауте тот же future получает
+cancel и ограниченное двухсекундное окно drain; итог остаётся timeout.
+Если drain не подтверждён, сохраняются неизвестный durable run effect,
+conflicted checkpoint и черновик, continuation блокируется. Worktree
+отдельного чата не удаляется при активном/неизвестном detached workflow.
+Это не доказательство завершения всех OS-процессов и не блокировка общего root.
+
+Следующий вертикальный шаг — общий Core-owned canonical workspace writer
+owner до подготовки Git для обычного чата и Hive. Идентичность должна
+включать физически проверенный root, ancestor overlap и общий Git metadata
+directory, а не только строковый project/memory id. Существующий per-run lease
+не является workspace lease. Для daemon требуется аутентифицированная
+Core-квитанция claim/prepare/dispatch/drain/integrate с exact project/task,
+generation и grant revision; заявленная capability сама по себе не
+доказывает полномочия. Cancellation/timeout не должны освобождать ownership
+до реального drain; потерянная квитанция или неизвестный effect требуют
+reconciliation, а не TTL takeover. Тем же owner закрываются прямые
+commit/undo/checkpoint restore и остальные mutation entrypoints.
+Только после проверки этого контура можно подключить mutable primary-main
+с соблюдением AGENTS, реальные независимые черновики и одного интегратора с
+общим проверенным commit/push по существующей политике публикации.
+До этого процесса нет общего exclusive writer и полноценной параллельной
+изоляции; legacy projects не мигрируются автоматически.
+
 ## Team Resource Budget v1 (план 62)
 
 Team Resource Budget — отдельный Core-owned слой над существующими goal/run

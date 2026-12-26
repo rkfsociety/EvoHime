@@ -31,6 +31,9 @@ pub const MAX_WORKSPACE_ROOT_BYTES: usize = 32 * 1024;
 pub const MAX_REFERENCE_BYTES: usize = 256;
 const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Deterministic validation of isolated child drafts (no execution or mutation).
+pub mod isolated_children;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathAttribution {

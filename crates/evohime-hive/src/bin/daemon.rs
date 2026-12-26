@@ -1332,36 +1332,55 @@ impl HiveCoordinator for IpcCoordinator {
             }
             let lease = if let Some(ref root) = request.workspace_root {
                 request.project_root = Some(root.clone());
-                let is_repository_root = std::process::Command::new("git")
-                    .args(["-C", root, "rev-parse", "--is-inside-work-tree"])
+                let top = std::process::Command::new("git")
+                    .args(["-C", root, "rev-parse", "--show-toplevel"])
+                    .env("LC_ALL", "C")
                     .output()
-                    .is_ok_and(|output| output.status.success())
-                    && std::process::Command::new("git")
-                        .args(["-C", root, "rev-parse", "--show-toplevel"])
-                        .output()
-                        .is_ok_and(|output| {
-                            output.status.success()
-                                && Path::new(root).canonicalize().ok()
-                                    == Path::new(String::from_utf8_lossy(&output.stdout).trim())
-                                        .canonicalize()
-                                        .ok()
-                        });
-                if is_repository_root {
-                    evohime_hive::worktree::synchronize_checkout(Path::new(root))
-                        .await
-                        .map_err(HiveContractError::Unavailable)?;
-                }
-                let prepared = evohime_hive::worktree::prepare_for_task(
-                    Some(journal.as_ref()),
-                    &request.task_id,
-                    Path::new(root),
-                )
-                .await;
-                if let Some(ref worktree) = prepared {
+                    .map_err(|_| {
+                        HiveContractError::Unavailable("hive_workspace_git_state_unknown".into())
+                    })?;
+                if !top.status.success() {
+                    // This is the established plain-directory mode, not a
+                    // fallback after a failed Git isolation attempt.
+                    let non_git = top.status.code() == Some(128)
+                        && String::from_utf8_lossy(&top.stderr).contains("not a git repository");
+                    let no_git_marker = Path::new(root).ancestors().all(|ancestor| {
+                        std::fs::symlink_metadata(ancestor.join(".git"))
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                    });
+                    if !non_git || !no_git_marker {
+                        return Err(HiveContractError::Unavailable(
+                            "hive_workspace_git_state_unknown".into(),
+                        ));
+                    }
+                    None
+                } else {
+                    let actual_root = Path::new(String::from_utf8_lossy(&top.stdout).trim())
+                        .canonicalize()
+                        .map_err(|_| {
+                            HiveContractError::Unavailable(
+                                "hive_workspace_git_state_unknown".into(),
+                            )
+                        })?;
+                    let selected_root = Path::new(root).canonicalize().map_err(|_| {
+                        HiveContractError::Unavailable("hive_workspace_git_state_unknown".into())
+                    })?;
+                    if actual_root != selected_root {
+                        return Err(HiveContractError::Unavailable(
+                            "hive_workspace_not_repository_root".into(),
+                        ));
+                    }
+                    let worktree = evohime_hive::worktree::prepare_for_task(
+                        Some(journal.as_ref()),
+                        &request.task_id,
+                        Path::new(root),
+                    )
+                    .await
+                    .map_err(HiveContractError::Unavailable)?;
                     request.workspace_root =
                         Some(worktree.worktree_root.to_string_lossy().into_owned());
+                    Some(worktree)
                 }
-                prepared
             } else {
                 None
             };

@@ -283,6 +283,8 @@ mod trace_diagnostics;
 pub mod typed_agent_handoff_contract;
 pub use task_memory::project_scope_id;
 pub(crate) mod agent_git_change_sets;
+/// Read-only integration preflight for verified isolated child drafts.
+pub use agent_git_change_sets::isolated_children;
 pub(crate) mod architect_editor_model_pipeline;
 mod core_protocol;
 pub mod plan_context;

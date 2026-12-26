@@ -2,9 +2,9 @@
 //!
 //! Ordinary chats and the Hive can target the same repository at the same time.
 //! To prevent concurrent edits and Git index lock contention, each Hive task
-//! runs in its own detached worktree under the selected project's ignored
-//! `.evohime/worktrees/hive/` directory whenever the target directory is a Git
-//! repository with an existing `HEAD` commit.
+//! can use a named task worktree under the selected project's ignored
+//! `.evohime/worktrees/hive/` directory. The explicit policy preflight below
+//! is a foundation for a future shared owner; it does not migrate legacy mode.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,7 +12,7 @@ use std::process::Stdio;
 use evohime_hive_contract::{HiveJournalProvider, HiveWorktreeLeaseRequest};
 use tokio::{io::AsyncWriteExt, process::Command};
 
-/// Active detached worktree allocated for a single Hive task.
+/// Active named task worktree allocated for a single Hive task.
 #[derive(Debug, Clone)]
 pub struct HiveWorktreeLease {
     /// Base Git repository root directory.
@@ -205,6 +205,112 @@ async fn run_git(root: &Path, args: &[&str]) -> Option<std::process::Output> {
         .ok()
 }
 
+/// Bounded, explicit policy for a future shared workspace dispatch owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspacePolicy {
+    /// Existing main checkout only; no branch/worktree creation or switching.
+    PrimaryMain,
+    /// Explicit opt-in to the existing isolated worktree mode.
+    IsolatedWorktree,
+    /// No authoritative supported isolation policy was observed.
+    Unknown,
+}
+
+/// Evaluates only the supported root-policy directives and known explicit
+/// denials. This is not a general natural-language instruction interpreter.
+/// Unrecognized, absent, unreadable or oversized instructions never grant
+/// new isolation authority. Legacy runtime mode migration must be explicit.
+pub fn assess_root_workspace_policy(text: Option<&str>) -> WorkspacePolicy {
+    let Some(text) = text.filter(|text| text.len() <= 64 * 1024) else {
+        return WorkspacePolicy::Unknown;
+    };
+    let normalized = text.to_lowercase().replace('`', "");
+    let prohibitions = [
+        "не создавай новые ветки",
+        "не создавай ветки",
+        "не используй отдельные worktree",
+        "не используй worktree",
+        "работай только в существующей ветке main",
+        "do not create new branches",
+        "do not create branches",
+        "do not use separate worktrees",
+        "do not use worktrees",
+        "never create branches",
+        "never use worktrees",
+        "work only in the existing main branch",
+        "work only on main",
+    ];
+    if prohibitions
+        .iter()
+        .any(|phrase| normalized.contains(phrase))
+        || text
+            .lines()
+            .any(|line| line.trim() == "<!-- evohime-hive: workspace=primary-main -->")
+    {
+        return WorkspacePolicy::PrimaryMain;
+    }
+    let directives: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("<!-- evohime-hive: workspace="))
+        .collect();
+    if directives.as_slice() == ["<!-- evohime-hive: workspace=isolated-worktree -->"] {
+        WorkspacePolicy::IsolatedWorktree
+    } else {
+        WorkspacePolicy::Unknown
+    }
+}
+
+/// A read-only authorization preflight for new Git workspace preparation.
+/// This result grants no tool permission and performs no filesystem operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspacePolicyDecision {
+    /// Explicit read-only grant on the existing main branch.
+    PrimaryReadOnly,
+    /// Explicit isolation policy and an existing editing/commit grant.
+    Isolated,
+    /// Primary mutation must wait for a Core-wide canonical workspace owner.
+    ExclusivePrimaryOwnerRequired,
+    /// Current branch is not confirmed as the permitted main branch.
+    MainRequired,
+    /// Missing/unknown/contradictory isolation policy; no new authority.
+    PolicyUnavailable,
+    /// Existing project permissions do not authorize the selected mode.
+    GrantRequired,
+}
+
+/// Pure policy preflight for the eventual canonical workspace owner. It does
+/// not activate a new mode in legacy projects, select a root, synchronize Git,
+/// or create a lease. An isolated result still needs exact committed policy,
+/// canonical path, live grant and actual lease checks at the effect boundary.
+pub fn preflight_git_workspace_policy(
+    policy: WorkspacePolicy,
+    permissions: evohime_hive_contract::settings::HiveProjectPermissions,
+    current_main: bool,
+) -> WorkspacePolicyDecision {
+    if !permissions.read {
+        return WorkspacePolicyDecision::GrantRequired;
+    }
+    match policy {
+        WorkspacePolicy::Unknown => WorkspacePolicyDecision::PolicyUnavailable,
+        WorkspacePolicy::IsolatedWorktree if permissions.edit && permissions.commit => {
+            WorkspacePolicyDecision::Isolated
+        }
+        WorkspacePolicy::IsolatedWorktree => WorkspacePolicyDecision::GrantRequired,
+        WorkspacePolicy::PrimaryMain if !current_main => WorkspacePolicyDecision::MainRequired,
+        WorkspacePolicy::PrimaryMain
+            if permissions.edit
+                || permissions.commit
+                || permissions.push
+                || permissions.run_commands
+                || permissions.allow_self_tools =>
+        {
+            WorkspacePolicyDecision::ExclusivePrimaryOwnerRequired
+        }
+        WorkspacePolicy::PrimaryMain => WorkspacePolicyDecision::PrimaryReadOnly,
+    }
+}
+
 /// Prepares a repository before Hive starts work in an isolated task worktree.
 ///
 /// Clean checkouts that are strictly behind their configured upstream are
@@ -347,18 +453,43 @@ pub async fn synchronize_checkout(root: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Ensures an isolated detached worktree exists for a Hive task when
+/// Creates an isolated named worktree for a Hive task when
 /// `base_root` is a Git repository with a valid `HEAD`.
 ///
-/// Returns `None` when `base_root` is not a Git repository (for example, in
-/// plain directory tests) or when worktree creation fails, allowing the caller
-/// to fall back cleanly without breaking non-Git workspaces.
+/// Returns a typed error when Git or worktree creation fails. A selected Git
+/// isolation route must refuse the task rather than fall back to base.
+/// Existing ambiguous lease identities are preserved for reconciliation.
 pub async fn prepare_for_task(
     journal: Option<&dyn HiveJournalProvider>,
     task_id: &str,
     base_root: &Path,
-) -> Option<HiveWorktreeLease> {
-    prepare_for_task_in(journal, task_id, base_root, None).await
+) -> Result<HiveWorktreeLease, String> {
+    // Refuse ambiguous old lease identities before even synchronizing the
+    // checkout. Never reset a branch or discard recoverable draft files.
+    let worktree_id = sanitize_worktree_id(task_id);
+    let worktree_root = project_hive_worktree_base_dir(base_root).join(&worktree_id);
+    match tokio::fs::symlink_metadata(&worktree_root).await {
+        Ok(_) => return Err("hive_worktree_existing_lease_requires_reconciliation".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("hive_worktree_isolation_unavailable".into()),
+    }
+    let reference = format!("refs/heads/{}", worktree_branch_name(&worktree_id));
+    let branch = run_git(base_root, &["show-ref", "--verify", "--quiet", &reference])
+        .await
+        .ok_or_else(|| "hive_worktree_isolation_unavailable".to_owned())?;
+    if branch.status.success() {
+        return Err("hive_worktree_existing_lease_requires_reconciliation".into());
+    }
+    if branch.status.code() != Some(1) {
+        return Err("hive_worktree_isolation_unavailable".into());
+    }
+    if !synchronize_checkout(base_root).await? {
+        return Err("hive_worktree_isolation_unavailable".into());
+    }
+    // A competing creation after this check is refused by create-only -b.
+    prepare_for_task_in(journal, task_id, base_root, None)
+        .await
+        .ok_or_else(|| "hive_worktree_isolation_unavailable".to_owned())
 }
 
 async fn prepare_for_task_in(
@@ -392,38 +523,40 @@ async fn prepare_for_task_in(
             tracing::warn!(
                 task_id = %task_id,
                 worktree_parent = %worktree_parent.display(),
-                "project worktree directory is unavailable or escapes the project; using the base workspace"
+                "project worktree directory is unavailable or escapes the project"
             );
             return None;
         }
     }
 
-    if !worktree_root.exists() {
-        if worktree_base_dir.is_some() && tokio::fs::create_dir_all(&worktree_parent).await.is_err()
-        {
-            return None;
-        }
-        let worktree_str = worktree_root.to_string_lossy().into_owned();
-        let add_output = run_git(
-            base_root,
-            &[
-                "worktree",
-                "add",
-                "-B",
-                &branch_name,
-                &worktree_str,
-                &base_commit,
-            ],
-        )
-        .await?;
-        if !add_output.status.success() {
-            tracing::warn!(
-                task_id = %task_id,
-                stderr = %String::from_utf8_lossy(&add_output.stderr).trim(),
-                "failed to create isolated hive worktree; falling back to base workspace"
-            );
-            return None;
-        }
+    if worktree_root.exists() {
+        // A retry must reconcile its prior lease rather than reset or reuse
+        // a possibly dirty/unrelated directory under the same sanitized ID.
+        return None;
+    }
+    if worktree_base_dir.is_some() && tokio::fs::create_dir_all(&worktree_parent).await.is_err() {
+        return None;
+    }
+    let worktree_str = worktree_root.to_string_lossy().into_owned();
+    let add_output = run_git(
+        base_root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            &branch_name,
+            &worktree_str,
+            &base_commit,
+        ],
+    )
+    .await?;
+    if !add_output.status.success() {
+        tracing::warn!(
+            task_id = %task_id,
+            stderr = %String::from_utf8_lossy(&add_output.stderr).trim(),
+            "failed to create isolated hive worktree"
+        );
+        return None;
     }
 
     if let Some(journal) = journal {
@@ -906,6 +1039,143 @@ mod tests {
             "hive-hive-123abcxyz"
         );
         assert!(sanitize_worktree_id("///").starts_with("hive-"));
+    }
+
+    #[test]
+    fn supported_workspace_policy_refuses_branch_and_worktree_denials() {
+        let marker = "<!-- evohime-hive: workspace=isolated-worktree -->";
+        for rule in [
+            "Работай только в существующей ветке `main`: не создавай новые ветки и не используй отдельные worktree.",
+            "Do not create new branches.",
+            "Do not use separate worktrees.",
+        ] {
+            assert_eq!(assess_root_workspace_policy(Some(rule)), WorkspacePolicy::PrimaryMain);
+            assert_eq!(
+                assess_root_workspace_policy(Some(&format!("{marker}\n{rule}"))),
+                WorkspacePolicy::PrimaryMain
+            );
+        }
+        assert_eq!(
+            assess_root_workspace_policy(Some(marker)),
+            WorkspacePolicy::IsolatedWorktree
+        );
+        assert_eq!(assess_root_workspace_policy(None), WorkspacePolicy::Unknown);
+        assert_eq!(
+            assess_root_workspace_policy(Some("Follow project conventions.")),
+            WorkspacePolicy::Unknown
+        );
+        assert_eq!(
+            assess_root_workspace_policy(Some(&"x".repeat(65_537))),
+            WorkspacePolicy::Unknown
+        );
+        assert_eq!(
+            assess_root_workspace_policy(Some(&format!(
+                "{marker}\n<!-- evohime-hive: workspace=unknown -->"
+            ))),
+            WorkspacePolicy::Unknown
+        );
+    }
+
+    #[test]
+    fn workspace_preflight_keeps_grants_and_primary_owner_boundary() {
+        use evohime_hive_contract::settings::HiveProjectPermissions;
+        let read = HiveProjectPermissions::default();
+        let write = HiveProjectPermissions {
+            edit: true,
+            commit: true,
+            ..read
+        };
+        assert_eq!(
+            preflight_git_workspace_policy(WorkspacePolicy::PrimaryMain, read, true),
+            WorkspacePolicyDecision::PrimaryReadOnly
+        );
+        assert_eq!(
+            preflight_git_workspace_policy(WorkspacePolicy::PrimaryMain, write, true),
+            WorkspacePolicyDecision::ExclusivePrimaryOwnerRequired
+        );
+        assert_eq!(
+            preflight_git_workspace_policy(WorkspacePolicy::PrimaryMain, read, false),
+            WorkspacePolicyDecision::MainRequired
+        );
+        assert_eq!(
+            preflight_git_workspace_policy(WorkspacePolicy::Unknown, write, true),
+            WorkspacePolicyDecision::PolicyUnavailable
+        );
+        assert_eq!(
+            preflight_git_workspace_policy(WorkspacePolicy::IsolatedWorktree, read, true),
+            WorkspacePolicyDecision::GrantRequired
+        );
+        assert_eq!(
+            preflight_git_workspace_policy(WorkspacePolicy::IsolatedWorktree, write, true),
+            WorkspacePolicyDecision::Isolated
+        );
+        assert_eq!(
+            preflight_git_workspace_policy(
+                WorkspacePolicy::IsolatedWorktree,
+                HiveProjectPermissions {
+                    read: false,
+                    ..write
+                },
+                true
+            ),
+            WorkspacePolicyDecision::GrantRequired
+        );
+    }
+
+    #[tokio::test]
+    async fn existing_branch_or_worktree_identity_is_preserved_and_refused() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+
+        let task = "collision";
+        let branch = worktree_branch_name(&sanitize_worktree_id(task));
+        assert!(git(repo.path(), &["branch", &branch]).status.success());
+        let before = git(repo.path(), &["rev-parse", &branch]).stdout;
+        let refused = prepare_for_task(None, task, repo.path()).await;
+        assert_eq!(
+            refused.unwrap_err(),
+            "hive_worktree_existing_lease_requires_reconciliation"
+        );
+        assert_eq!(git(repo.path(), &["rev-parse", &branch]).stdout, before);
+        let current_branch = git(repo.path(), &["symbolic-ref", "--short", "HEAD"]);
+        assert!(current_branch.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&current_branch.stdout).trim(),
+            "main"
+        );
+
+        let task = "directory-collision";
+        let root = project_hive_worktree_base_dir(repo.path()).join(sanitize_worktree_id(task));
+        std::fs::create_dir_all(&root).expect("existing draft directory");
+        std::fs::write(root.join("draft.txt"), "preserve").expect("draft");
+        let refused = prepare_for_task(None, task, repo.path()).await;
+        assert_eq!(
+            refused.unwrap_err(),
+            "hive_worktree_existing_lease_requires_reconciliation"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("draft.txt")).unwrap(),
+            "preserve"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_git_isolation_returns_error_not_primary_workspace() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        std::fs::write(repo.path().join(".evohime"), "not a directory").expect("blocked root");
+        let before = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
+        let result = prepare_for_task(None, "blocked", repo.path()).await;
+        assert_eq!(result.unwrap_err(), "hive_worktree_isolation_unavailable");
+        assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, before);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join(".evohime")).unwrap(),
+            "not a directory"
+        );
     }
 
     #[tokio::test]

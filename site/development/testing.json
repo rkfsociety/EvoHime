@@ -3823,20 +3823,24 @@
     {
       "id": "android229-diagnostics-invalid-tools-quota",
       "area": "hive",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Повторные ошибки инструментов и ожидания квоты Android",
         "en": "Repeated Android tool errors and quota waits"
       },
       "note": {
-        "ru": "В обезличенном отчёте 17 уникальных HTTP 429, 5 исчерпаний бюджета и 4 ошибочных CI ID подряд. Недостаточно идентификаторов для связи отдельных агентов и их исходов. Требуются проверяемые исправления и повторный тест с соблюдением лимитов.",
-        "en": "An anonymized report contains 17 distinct HTTP 429 events, five tool budget exhaustions, and four consecutive invalid CI IDs. Agent correlation and outcomes are insufficient. Verified fixes and a replay respecting provider limits are needed."
+        "ru": "В обезличенном отчёте 17 уникальных HTTP 429, 5 исчерпаний бюджета и 4 ошибочных CI ID подряд. Недостаточно идентификаторов для связи отдельных агентов и их исходов. Требуются проверяемые исправления и повторный тест с соблюдением лимитов. Core 954 / Android 231: 1 369 тестов Core, 95 native и публикация подписанного APK зелёные; повторный живой тест требуется. Исправлен учёт повторных отказов, корректное ограниченное восстановление и обезличенная корреляция. Лимиты провайдера сохраняются.",
+        "en": "An anonymized report contains 17 distinct HTTP 429 events, five tool budget exhaustions, and four consecutive invalid CI IDs. Agent correlation and outcomes are insufficient. Verified fixes and a replay respecting provider limits are needed. Core 954 / Android 231: 1,369 Core tests, 95 native tests and signed APK publication passed; a live replay is required. Repeated invalid calls, bounded recovery and anonymous correlation improved. Provider limits remain enforced."
       },
       "source": "docs/audit-android-diagnostics-2026-12-26.md",
       "history": [
         {
           "date": "2026-12-26",
           "status": "open"
+        },
+        {
+          "date": "2026-12-26",
+          "status": "partial"
         }
       ]
     }
