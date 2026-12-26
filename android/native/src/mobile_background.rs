@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
+use super::mobile_tools::{DiagnosticAttempt, DiagnosticOutcome, DiagnosticScope};
 
 struct Active {
     run: String,
@@ -99,21 +100,116 @@ fn append_live_activity(view: &mut Value, root: &str, run: &str) {
     }
 }
 
-// Only the scheduled leader may retry a rejected model round once. No
-// tool execution or publication is replayed, no provider/model is changed.
-const MAX_HIVE_RATE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
-const MIN_HIVE_RATE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+// One retry per rejected logical model round, and at most two recovered
+// rounds in one occurrence. Tools/publications are never replayed. Keep a
+// separate cumulative wait budget: two normal minute windows (including
+// the provider's pacing margin) fit, but prolonged throttling must defer.
+use std::time::Duration;
+const MAX_HIVE_RATE_WAIT: Duration = Duration::from_secs(120);
+const MIN_HIVE_RATE_WAIT: Duration = Duration::from_secs(60);
+const MAX_HIVE_RATE_WAIT_TOTAL: Duration = Duration::from_secs(150);
+const MAX_HIVE_RATE_RETRIES: u8 = 2;
+const HIVE_RETRY_HEADROOM: Duration = Duration::from_secs(30);
+const HIVE_OCCURRENCE_TIMEOUT: Duration = Duration::from_secs(480);
 
-fn hive_rate_retry_delay(
-    error: &evohime_model_gateway::providers::ProviderError,
-    used: bool,
-    observed_wait: std::time::Duration,
-) -> Option<std::time::Duration> {
-    if used || error.http_status() != Some(429) || error.failure_code() != "provider_rate_limited" {
-        return None;
+#[derive(Default)]
+struct HiveRateRetryBudget {
+    used: u8,
+    waited: Duration,
+}
+
+impl HiveRateRetryBudget {
+    fn reserve(
+        &mut self,
+        error: &evohime_model_gateway::providers::ProviderError,
+        observed_wait: Duration,
+        remaining: Duration,
+    ) -> Option<Duration> {
+        if self.used >= MAX_HIVE_RATE_RETRIES
+            || error.http_status() != Some(429)
+            || error.failure_code() != "provider_rate_limited"
+        {
+            return None;
+        }
+        let delay = observed_wait.max(MIN_HIVE_RATE_WAIT);
+        let total = self.waited.checked_add(delay)?;
+        if delay > MAX_HIVE_RATE_WAIT
+            || total > MAX_HIVE_RATE_WAIT_TOTAL
+            || delay.checked_add(HIVE_RETRY_HEADROOM)? > remaining
+        {
+            // Preserve the returned typed error and the gateway's cooldown.
+            // Never shorten the delay merely to fit this occurrence.
+            return None;
+        }
+        self.used += 1;
+        self.waited = total;
+        Some(delay)
     }
-    let delay = observed_wait.max(MIN_HIVE_RATE_WAIT);
-    (delay <= MAX_HIVE_RATE_WAIT).then_some(delay)
+}
+
+fn selected_model_cooldown(model: &str) -> Duration {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()
+        .and_then(|time| i64::try_from(time.as_millis()).ok());
+    let Some(now) = now else {
+        return evohime_model_gateway::request_cooldown_wait_duration();
+    };
+    // Match the model and conservative wildcard signals, not an unrelated
+    // model's cooldown. The ordinary gateway admission still runs before
+    // each actual request and is the authority on additional limits.
+    evohime_model_gateway::request_cooldown_until(model)
+        .into_iter()
+        .chain(evohime_model_gateway::request_cooldown_until("*"))
+        .max()
+        .map(|until| Duration::from_millis(until.saturating_sub(now).max(0) as u64))
+        .unwrap_or_default()
+}
+
+enum HiveRateRetryStage {
+    Waiting(Duration),
+    Attempt,
+}
+
+// Isolate the same logical round from the scheduled host so a fake model and
+// fake wait can test retry behavior without network, tool effects or a minute
+// of wall-clock sleep. The second rejection is returned directly, never looped.
+#[allow(clippy::too_many_arguments)]
+async fn model_round_with_rate_retry<M, W>(
+    inner: &mut M,
+    messages: &[ChatMessage],
+    tools: &[evohime_model_gateway::ToolSpec],
+    options: ChatRequestOptions,
+    budget: &mut HiveRateRetryBudget,
+    deadline: tokio::time::Instant,
+    observed_wait: impl Fn() -> Duration,
+    sleep: impl FnOnce(Duration) -> W,
+    mut stage: impl FnMut(HiveRateRetryStage),
+) -> Result<(evohime_model_gateway::ChatResult, bool), evohime_model_gateway::providers::ProviderError>
+where
+    M: portable_agent::PortableModelRound,
+    W: std::future::Future<Output = ()>,
+{
+    let options = ChatRequestOptions { max_retries: Some(0), ..options };
+    let error = match inner.chat(messages, tools, options).await {
+        Ok(result) => return Ok(result),
+        Err(error) => error,
+    };
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let Some(delay) = budget.reserve(&error, observed_wait(), remaining) else {
+        return Err(error);
+    };
+    stage(HiveRateRetryStage::Waiting(delay));
+    sleep(delay).await;
+    // The occurrence deadline and cancellation outside this future remain
+    // authoritative. If the provider extended the cooldown during the sleep,
+    // defer rather than spend an unbudgeted extra interval or retry early.
+    if deadline.saturating_duration_since(tokio::time::Instant::now()) < HIVE_RETRY_HEADROOM
+        || !observed_wait().is_zero()
+    {
+        return Err(error);
+    }
+    stage(HiveRateRetryStage::Attempt);
+    inner.chat(messages, tools, options).await
 }
 
 struct ScheduledLeaderRound<'a, M> {
@@ -121,7 +217,10 @@ struct ScheduledLeaderRound<'a, M> {
     run: &'a str,
     root: &'a Path,
     activity: &'a Mutex<background::RunActivity>,
-    retry_used: bool,
+    model: &'a str,
+    deadline: tokio::time::Instant,
+    retry_budget: HiveRateRetryBudget,
+    diagnostic_scope: DiagnosticScope,
 }
 
 impl<M: portable_agent::PortableModelRound> portable_agent::PortableModelRound for ScheduledLeaderRound<'_, M> {
@@ -131,31 +230,31 @@ impl<M: portable_agent::PortableModelRound> portable_agent::PortableModelRound f
         tools: &[evohime_model_gateway::ToolSpec],
         options: ChatRequestOptions,
     ) -> Result<(evohime_model_gateway::ChatResult, bool), evohime_model_gateway::providers::ProviderError> {
-        let options = ChatRequestOptions { max_retries: Some(0), ..options };
-        let error = match self.inner.chat(messages, tools, options).await {
-            Ok(result) => return Ok(result),
-            Err(error) => error,
-        };
-        let Some(delay) = hive_rate_retry_delay(&error, self.retry_used,
-            evohime_model_gateway::request_cooldown_wait_duration()) else { return Err(error); };
-        self.retry_used = true;
-        let seconds = delay.as_secs().saturating_add(if delay.subsec_nanos() != 0 { 1 } else { 0 });
-        if let Ok(mut activity) = self.activity.lock() {
-            activity.diagnostic("provider_rate_limited", 429);
-            activity.diagnostic("provider_rate_retry_wait_s", seconds);
-        }
-        super::mobile_tools::diagnostic(self.root, "agent_provider_rate_limited", 429);
-        super::mobile_tools::diagnostic(self.root, "agent_provider_rate_retry_wait_s", seconds);
-        set_phase(self.run, "provider_wait");
-        // Outer occurrence timeout and stop signal govern this sleep as well
-        // as the gateway's own longer reported cooldown on the next attempt.
-        tokio::time::sleep(delay).await;
-        if let Ok(mut activity) = self.activity.lock() {
-            activity.diagnostic("provider_rate_retry_attempt", 1);
-        }
-        super::mobile_tools::diagnostic(self.root, "agent_provider_rate_retry_attempt", 1);
-        set_phase(self.run, "model");
-        self.inner.chat(messages, tools, options).await
+        let (activity, root, run, model, diagnostic_scope) = (self.activity, self.root, self.run, self.model, self.diagnostic_scope);
+        model_round_with_rate_retry(
+            self.inner, messages, tools, options, &mut self.retry_budget, self.deadline,
+            || selected_model_cooldown(model),
+            tokio::time::sleep,
+            |stage| match stage {
+                HiveRateRetryStage::Waiting(delay) => {
+                    let seconds = delay.as_secs().saturating_add(if delay.subsec_nanos() != 0 { 1 } else { 0 });
+                    if let Ok(mut activity) = activity.lock() {
+                        activity.diagnostic("provider_rate_limited", 429);
+                        activity.diagnostic("provider_rate_retry_wait_s", seconds);
+                    }
+                    diagnostic_scope.emit(root, "provider_rate_limited", 429);
+                    diagnostic_scope.emit(root, "provider_rate_retry_wait_s", seconds);
+                    set_phase(run, "provider_wait");
+                }
+                HiveRateRetryStage::Attempt => {
+                    if let Ok(mut activity) = activity.lock() {
+                        activity.diagnostic("provider_rate_retry_attempt", 1);
+                    }
+                    diagnostic_scope.emit(root, "provider_rate_retry_attempt", 1);
+                    set_phase(run, "model");
+                }
+            },
+        ).await
     }
 }
 
@@ -384,6 +483,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
         let journal = journal(&root)?;
         runtime()?.block_on(async {
             let def = background::claim(&journal, &run).await?;
+            let diagnostic_scope = DiagnosticScope::new();
+            let mut diagnostic = DiagnosticAttempt::begin(Path::new(&root), diagnostic_scope, false, 1);
             let work = async {
                 if provider != def.provider || key.trim().is_empty() { return Err("provider_mismatch".to_owned()); }
                 let account = if def.github_session.is_empty() {
@@ -398,6 +499,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                 };
                 let activity = Arc::new(Mutex::new(background::RunActivity::default()));
                 let (registration, stop) = register(&run, &root, Arc::clone(&activity))?;
+                let occurrence_deadline = tokio::time::Instant::now() + HIVE_OCCURRENCE_TIMEOUT;
                 let execute = async {
                     let route = super::android_provider_route(&provider, key, def.model.clone()).await?;
                     let mut session = evohime_core::portable_model_session::PortableModelSession::new_scoped(
@@ -406,7 +508,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                     ).map_err(|_| "provider_unavailable")?;
                     let options = ChatRequestOptions { max_retries: Some(0), ..Default::default() };
                     let account_ref = account.as_ref();
-                    let reads = super::mobile_tools::ReadOnlyHost::new(Path::new(&root), account_ref, def.network);
+                    let reads = super::mobile_tools::ReadOnlyHost::new(Path::new(&root), account_ref, def.network)
+                        .with_diagnostic_scope(diagnostic_scope);
                     let mut specs = reads.specs();
                     specs.push(super::mobile_team::spec());
                     if def.publish && account_ref.is_some() {
@@ -420,7 +523,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                     known_tools.push("tool_search".into());
                     let mut host = super::mobile_team::LeaderHost {
                         reads, team: super::mobile_team::Context { route, provider:provider.clone(),
-                            journal:journal.clone(), project:def.project.clone(), batches:0, traffic_scope:session.traffic_scope() },
+                            journal:journal.clone(), project:def.project.clone(), batches:0, traffic_scope:session.traffic_scope(), diagnostic_scope:Some(diagnostic_scope) },
                         root:Path::new(&root), account:account_ref, network:def.network, options,
                         publish:def.publish, proposal:None, write_failed:false, activity:&activity,
                     };
@@ -456,7 +559,10 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                         }
                     };
                     let mut leader_round = ScheduledLeaderRound {
-                        inner: &mut session, run: &run, root: Path::new(&root), activity: &activity, retry_used: false,
+                        inner: &mut session, run: &run, root: Path::new(&root), activity: &activity,
+                        model: &def.model, deadline: occurrence_deadline,
+                        retry_budget: HiveRateRetryBudget::default(),
+                        diagnostic_scope,
                     };
                     let result = portable_agent::run(&mut leader_round, &def.model, messages, options, &specs,
                         &registry, &mut host, TaskBudget::from_profile(0), &mut progress).await?;
@@ -507,7 +613,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                 };
                 let outcome = tokio::select! {
                     _ = stop => Err("cancelled_by_system".to_owned()),
-                    result = tokio::time::timeout(std::time::Duration::from_secs(480), execute) =>
+                    result = tokio::time::timeout_at(occurrence_deadline, execute) =>
                         result.unwrap_or_else(|_| Err("task_timeout".into())),
                 };
                 // Store observed activity even after a timeout; a cancelled or
@@ -517,12 +623,46 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                 drop(registration);
                 outcome
             }.await;
-            match work {
-                Ok((text, _, Some(issue))) => background::finish_incomplete_publication(&journal, &run, &text, issue).await?,
-                Ok((text, true, None)) => background::finish_partial(&journal, &run, &text).await?,
-                Ok((text, false, None)) => background::finish(&journal, &run, Ok(&text)).await?,
-                Err(error) => background::finish(&journal, &run, Err(&error)).await?,
-            }
+            // Record the terminal outcome only after the actual durable
+            // finish accepts it. A fenced/failed store operation is not success.
+            let observed = match work {
+                Ok((text, _, Some(issue))) => {
+                    background::finish_incomplete_publication(&journal, &run, &text, issue).await?;
+                    DiagnosticOutcome::Blocked
+                }
+                Ok((text, true, None)) => {
+                    background::finish_partial(&journal, &run, &text).await?;
+                    DiagnosticOutcome::Partial
+                }
+                Ok((text, false, None)) => {
+                    background::finish(&journal, &run, Ok(&text)).await?;
+                    DiagnosticOutcome::Completed
+                }
+                Err(error) => {
+                    background::finish(&journal, &run, Err(&error)).await?;
+                    match error.as_str() {
+                        "cancelled_by_system" => DiagnosticOutcome::Cancelled,
+                        "task_timeout" => DiagnosticOutcome::TimedOut,
+                        _ => DiagnosticOutcome::Failed,
+                    }
+                }
+            };
+            // The durable coordinator can normalize a nominal result to
+            // blocked (for example if publication evidence is incomplete).
+            // Verify its final state before emitting an outcome; never export
+            // the returned definition, raw identifiers, or result content.
+            let state = background::run_history(&journal, &run).await.ok()
+                .and_then(|view| view["state"].as_str().map(str::to_owned));
+            let exact = match state.as_deref() {
+                Some("completed") => DiagnosticOutcome::Completed,
+                Some("blocked") if matches!(observed, DiagnosticOutcome::Partial) => DiagnosticOutcome::Partial,
+                Some("blocked") => DiagnosticOutcome::Blocked,
+                Some("cancelled") => DiagnosticOutcome::Cancelled,
+                Some("failed") if matches!(observed, DiagnosticOutcome::Cancelled | DiagnosticOutcome::TimedOut) => observed,
+                Some("failed") => DiagnosticOutcome::Failed,
+                _ => DiagnosticOutcome::Unknown,
+            };
+            diagnostic.finish(exact);
             Ok(json!({}))
         })
     })).unwrap_or_else(|_| Err("Ошибка фоновой задачи".into()));
@@ -564,20 +704,135 @@ fn stop_run_id(run: &str) -> jni::sys::jboolean {
 mod live_history_tests {
     use super::*;
 
+    fn rate_limited() -> evohime_model_gateway::providers::ProviderError {
+        evohime_model_gateway::providers::ProviderError::Api("429: rate limit".into())
+    }
+
     #[test]
-    fn scheduled_leader_rate_retry_is_once_and_only_for_exact_http_429() {
+    fn scheduled_leader_rate_retry_has_strict_occurrence_budget() {
         use evohime_model_gateway::providers::ProviderError;
-        use std::time::Duration;
-        let limited = ProviderError::Api("429: rate limit".into());
-        let quota = ProviderError::Api("429: insufficient quota".into());
-        let unavailable = ProviderError::Api("503: unavailable".into());
-        assert_eq!(hive_rate_retry_delay(&limited,false,Duration::ZERO),Some(Duration::from_secs(60)));
-        assert_eq!(hive_rate_retry_delay(&limited,false,Duration::from_secs(90)),Some(Duration::from_secs(90)));
-        assert_eq!(hive_rate_retry_delay(&limited,true,Duration::ZERO),None);
-        assert_eq!(hive_rate_retry_delay(&limited,false,Duration::from_secs(121)),None);
-        assert_eq!(hive_rate_retry_delay(&quota,false,Duration::ZERO),None);
-        assert_eq!(hive_rate_retry_delay(&unavailable,false,Duration::ZERO),None);
-        assert_eq!(hive_rate_retry_delay(&ProviderError::Api("rate limit".into()),false,Duration::ZERO),None);
+        let mut budget = HiveRateRetryBudget::default();
+        let remaining = Duration::from_secs(300);
+        assert_eq!(budget.reserve(&rate_limited(), Duration::from_secs(61), remaining),
+            Some(Duration::from_secs(61)));
+        assert_eq!(budget.reserve(&rate_limited(), Duration::from_secs(61), remaining),
+            Some(Duration::from_secs(61)));
+        assert_eq!(budget.reserve(&rate_limited(), Duration::ZERO, remaining), None);
+
+        let mut budget = HiveRateRetryBudget::default();
+        assert_eq!(budget.reserve(&rate_limited(), Duration::from_secs(121), remaining), None);
+        assert_eq!(budget.reserve(&rate_limited(), Duration::from_secs(90), Duration::from_secs(119)), None);
+        assert_eq!(budget.reserve(&rate_limited(), Duration::from_secs(120), remaining),
+            Some(Duration::from_secs(120)));
+        assert_eq!(budget.reserve(&rate_limited(), Duration::ZERO, remaining), None);
+        assert_eq!(budget.used, 1);
+        assert_eq!(budget.waited, Duration::from_secs(120));
+
+        let mut budget = HiveRateRetryBudget::default();
+        for error in [
+            ProviderError::Api("429: insufficient quota".into()),
+            ProviderError::Api("503: unavailable".into()),
+            ProviderError::Api("rate limit".into()),
+            ProviderError::Http("transport".into()),
+        ] {
+            assert_eq!(budget.reserve(&error, Duration::ZERO, remaining), None);
+        }
+        assert_eq!(budget.used, 0);
+    }
+
+    struct FakeRound {
+        responses: std::collections::VecDeque<bool>,
+        observed_requests: Vec<Vec<String>>,
+    }
+
+    impl portable_agent::PortableModelRound for FakeRound {
+        async fn chat(&mut self, messages: &[ChatMessage], _: &[evohime_model_gateway::ToolSpec],
+            options: ChatRequestOptions,
+        ) -> Result<(evohime_model_gateway::ChatResult, bool), evohime_model_gateway::providers::ProviderError> {
+            assert_eq!(options.max_retries, Some(0));
+            self.observed_requests.push(messages.iter().map(|message| message.content.clone()).collect());
+            if self.responses.pop_front().expect("expected fake round") {
+                Ok((evohime_model_gateway::ChatResult { content: "ok".into(), ..Default::default() }, true))
+            } else {
+                Err(rate_limited())
+            }
+        }
+    }
+
+    #[test]
+    fn later_fresh_429_after_success_can_retry_without_replaying_tools() {
+        runtime().expect("test runtime").block_on(async {
+            let mut model = FakeRound {
+                responses: [false, true, true, false, true].into(),
+                observed_requests: Vec::new(),
+            };
+            let mut budget = HiveRateRetryBudget::default();
+            let deadline = tokio::time::Instant::now() + HIVE_OCCURRENCE_TIMEOUT;
+            let mut waits = Vec::new();
+            for label in ["first round", "successful next round", "fresh later round"] {
+                let messages = vec![ChatMessage::text(ChatRole::User, label)];
+                let answer = model_round_with_rate_retry(&mut model, &messages, &[], ChatRequestOptions::default(),
+                    &mut budget, deadline, || Duration::ZERO, |delay| {
+                        waits.push(delay);
+                        std::future::ready(())
+                    }, |_| {}).await;
+                assert!(answer.is_ok());
+            }
+            assert_eq!(waits, [Duration::from_secs(60), Duration::from_secs(60)]);
+            assert_eq!(model.observed_requests, vec![
+                vec!["first round"], vec!["first round"], vec!["successful next round"],
+                vec!["fresh later round"], vec!["fresh later round"],
+            ]);
+            assert_eq!(budget.used, 2);
+            assert!(model.responses.is_empty());
+        });
+    }
+
+    #[test]
+    fn second_rejection_of_same_round_is_returned_without_another_attempt() {
+        runtime().expect("test runtime").block_on(async {
+            let mut model = FakeRound { responses: [false, false, true].into(), observed_requests: Vec::new() };
+            let mut budget = HiveRateRetryBudget::default();
+            let result = model_round_with_rate_retry(&mut model, &[ChatMessage::text(ChatRole::User, "same round")],
+                &[], ChatRequestOptions::default(), &mut budget,
+                tokio::time::Instant::now() + HIVE_OCCURRENCE_TIMEOUT, || Duration::ZERO,
+                |_| std::future::ready(()), |_| {}).await;
+            assert_eq!(result.expect_err("the retry failed").failure_code(), "provider_rate_limited");
+            assert_eq!(model.observed_requests.len(), 2);
+            assert_eq!(model.responses.len(), 1);
+            assert_eq!(budget.used, 1);
+        });
+    }
+
+    #[test]
+    fn cooldown_extension_and_cancelled_wait_never_dispatch_retry() {
+        runtime().expect("test runtime").block_on(async {
+            let mut model = FakeRound { responses: [false, true].into(), observed_requests: Vec::new() };
+            let mut budget = HiveRateRetryBudget::default();
+            let reads = std::cell::Cell::new(0);
+            let result = model_round_with_rate_retry(&mut model, &[ChatMessage::text(ChatRole::User, "extension")],
+                &[], ChatRequestOptions::default(), &mut budget,
+                tokio::time::Instant::now() + HIVE_OCCURRENCE_TIMEOUT, || {
+                    let before = reads.get();
+                    reads.set(before + 1);
+                    if before == 0 { Duration::ZERO } else { Duration::from_secs(180) }
+                }, |_| std::future::ready(()), |_| {}).await;
+            assert_eq!(result.expect_err("cooldown extended").failure_code(), "provider_rate_limited");
+            assert_eq!(model.observed_requests.len(), 1);
+
+            let mut model = FakeRound { responses: [false, true].into(), observed_requests: Vec::new() };
+            let mut budget = HiveRateRetryBudget::default();
+            let messages = vec![ChatMessage::text(ChatRole::User, "cancel wait")];
+            let mut future = Box::pin(model_round_with_rate_retry(&mut model, &messages, &[],
+                ChatRequestOptions::default(), &mut budget,
+                tokio::time::Instant::now() + HIVE_OCCURRENCE_TIMEOUT,
+                || Duration::ZERO, |_| std::future::pending::<()>(), |_| {}));
+            assert!(futures_util::poll!(&mut future).is_pending());
+            // The occurrence's outer stop/timeout has this same drop boundary.
+            drop(future);
+            assert_eq!(model.observed_requests.len(), 1);
+            assert_eq!(model.responses.len(), 1);
+        });
     }
 
     #[test]

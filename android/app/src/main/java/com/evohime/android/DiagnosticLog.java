@@ -82,13 +82,18 @@ final class DiagnosticLog {
         String header="# Системные журналы EvoHime\n\nEvoHime Android "+BuildConfig.VERSION_NAME+"\nAndroid SDK "+android.os.Build.VERSION.SDK_INT+
             "\nВремя экспорта (UTC): "+java.time.Instant.now()+
             "\nДиагностика: время UTC · источник · событие · значение. HTTP 0 означает неизвестный статус.\n"+
-            "Журнал содержит сохранённые технические события. Тексты запросов, ответы и ключи API исключены.\n\n## Хронология UTC\n\n\n";
+            "Журнал содержит сохранённые технические события. Тексты запросов, ответы и ключи API исключены.\n"+
+            "R/A — псевдонимы запуска и агента внутри этого экспорта. Старые события без R/A не связаны с конкретным запуском; старые task_metric и agent_task_metric могли дублироваться. Незавершённое или обрезанное событие не доказывает исход.\n\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
         java.util.List<ExportEvent> events=new java.util.ArrayList<>();
         readEvents(directory,"android-ui-diagnostics.log","UI",events,since);
         readEvents(directory,"android-native-diagnostics.log","Core",events,since);
         events.sort(java.util.Comparator.comparingLong(event->event.time));
-        for(ExportEvent event:events)out.write(formatEvent(event).getBytes(StandardCharsets.UTF_8));
+        ExportAliases aliases=new ExportAliases();
+        for(ExportEvent event:events)aliases.observe(event);
+        out.write(aliases.summary().getBytes(StandardCharsets.UTF_8));
+        out.write("\n## Хронология UTC\n\n".getBytes(StandardCharsets.UTF_8));
+        for(ExportEvent event:events)out.write(formatEvent(event,aliases).getBytes(StandardCharsets.UTF_8));
         File exceptions=new File(directory,"android-exceptions.log");
         if(exceptions.isFile()){
             out.write("\n## Исключения Android\n\n".getBytes(StandardCharsets.UTF_8));
@@ -109,8 +114,70 @@ final class DiagnosticLog {
         out.flush();
     }
     private static final class ExportEvent{
-        final long time,value;final String source,code;
-        ExportEvent(long time,String source,String code,long value){this.time=time;this.source=source;this.code=code;this.value=value;}
+        final long time,value,run,agent;final String source,code;
+        ExportEvent(long time,String source,String code,long value,long run,long agent){
+            this.time=time;this.source=source;this.code=code;this.value=value;this.run=run;this.agent=agent;
+        }
+    }
+    private static final class ExportAliases{
+        final java.util.Map<Long,Integer> runs=new java.util.LinkedHashMap<>();
+        final java.util.Map<Long,java.util.Map<Long,Integer>> agents=new java.util.HashMap<>();
+        final java.util.Map<Long,RunEvidence> evidence=new java.util.LinkedHashMap<>();
+        void observe(ExportEvent event){
+            if(event.run==0||event.agent==0)return;
+            label(event);
+            RunEvidence run=evidence.computeIfAbsent(event.run,k->new RunEvidence());
+            if("run_started".equals(event.code))run.started=true;
+            else if("run_outcome".equals(event.code))run.terminal=event.value;
+            else if("agent_started".equals(event.code)){
+                run.startedAgents.add(event.agent);
+                run.openAgents.add(event.agent);
+                run.peak=Math.max(run.peak,run.openAgents.size());
+            }else if("agent_outcome".equals(event.code)){
+                run.terminalAgents.add(event.agent);
+                run.openAgents.remove(event.agent);
+            }
+        }
+        String summary(){
+            if(evidence.isEmpty())return "";
+            StringBuilder result=new StringBuilder("## Наблюдаемые запуски\n\n"+
+                "Пик — только число одновременно начатых и ещё не завершённых в журнале специалистов, не число параллельных API-запросов. При обрезке или неполном периоде точная параллельность неизвестна.\n\n");
+            for(java.util.Map.Entry<Long,RunEvidence> entry:evidence.entrySet()){
+                RunEvidence run=entry.getValue();
+                result.append("- R").append(runs.get(entry.getKey())).append(": начало ").append(run.started?"есть":"не наблюдалось")
+                    .append(", исход ").append(run.terminal==null?"не наблюдался":outcome(run.terminal))
+                    .append(", специалистов начато ").append(run.startedAgents.size())
+                    .append(", исходов ").append(run.terminalAgents.size())
+                    .append(", наблюдаемый пик ").append(run.startedAgents.isEmpty()?"неизвестен":Integer.toString(run.peak))
+                    .append("\n");
+            }
+            return result.toString();
+        }
+        String label(ExportEvent event){
+            if(event.run==0||event.agent==0)return "";
+            int run=runs.computeIfAbsent(event.run,k->runs.size()+1);
+            java.util.Map<Long,Integer> scoped=agents.computeIfAbsent(event.run,k->new java.util.LinkedHashMap<>());
+            int agent=scoped.computeIfAbsent(event.agent,k->scoped.size()+1);
+            return " · R"+run+"/A"+agent;
+        }
+    }
+    private static final class RunEvidence {
+        boolean started;
+        Long terminal;
+        int peak;
+        final java.util.Set<Long> startedAgents=new java.util.HashSet<>();
+        final java.util.Set<Long> terminalAgents=new java.util.HashSet<>();
+        final java.util.Set<Long> openAgents=new java.util.HashSet<>();
+    }
+    private static String outcome(long value){
+        if(value==0)return "выполнено";
+        if(value==1)return "частично";
+        if(value==2)return "ошибка";
+        if(value==3)return "тайм-аут";
+        if(value==4)return "отменено";
+        if(value==5)return "заблокировано";
+        if(value==6)return "прервано";
+        return "неизвестно";
     }
     static String describe(String code,long value){
         for(AndroidReleaseDiscovery.Source source:AndroidReleaseDiscovery.Source.values()){
@@ -143,6 +210,10 @@ final class DiagnosticLog {
             case "BACKGROUND_STOP":return "Фоновая служба остановлена · задач "+value;
             case "BACKGROUND_UNAVAILABLE":return "Фоновая защита недоступна · код "+value;
             case "BACKGROUND_TIMEOUT":return "Лимит фоновой службы Android · задач "+value;
+            case "run_started":return "Начало запуска · "+(value==1?"Королева по расписанию":value==2?"Команда специалистов":"неизвестный тип");
+            case "agent_started":return "Начало работы агента · "+(value==1?"аналитик":value==2?"стратег":value==3?"ревьюер":"неизвестная роль");
+            case "run_outcome":return "Исход запуска · "+outcome(value);
+            case "agent_outcome":return "Исход агента · "+outcome(value);
             case "provider_request":return "Запрос к модели №"+(value+1);
             case "provider_response":return "Ответ модели · инструментов "+value;
             case "provider_api":return "Ошибка API провайдера · "+(value==0?"HTTP-статус неизвестен":"HTTP "+value);
@@ -173,8 +244,8 @@ final class DiagnosticLog {
                 return "Техническое событие";
         }
     }
-    private static String formatEvent(ExportEvent event){
-        return "- "+java.time.Instant.ofEpochMilli(event.time)+" · "+event.source+" · "+describe(event.code,event.value)+" ["+event.code+" "+event.value+"]\n";
+    private static String formatEvent(ExportEvent event,ExportAliases aliases){
+        return "- "+java.time.Instant.ofEpochMilli(event.time)+" · "+event.source+aliases.label(event)+" · "+describe(event.code,event.value)+" ["+event.code+" "+event.value+"]\n";
     }
     private static void readEvents(File directory,String name,String source,java.util.List<ExportEvent> events,long since) throws IOException {
         File file=new File(directory,name);
@@ -183,10 +254,19 @@ final class DiagnosticLog {
             byte[] buffer=new byte[4096];int n;long remaining=LIMIT+512;
             while(remaining>0&&(n=in.read(buffer,0,(int)Math.min(buffer.length,remaining)))!=-1){data.write(buffer,0,n);remaining-=n;}
             for(String line:data.toString("UTF-8").split("\\n")){
-                if(line.matches("[0-9]{1,20} [a-zA-Z0-9_]{1,80} -?[0-9]{1,20}")){
+                // The old format remains valid. Only Core accepts the optional
+                // two positive diagnostic tokens; never copy them to the report.
+                if(line.matches("[0-9]{1,20} [a-zA-Z0-9_]{1,80} -?[0-9]{1,20}( [0-9]{1,19} [0-9]{1,19})?")){
                     String[] fields=line.split(" ");
-                    try{long time=Long.parseLong(fields[0]);if(time>=since)events.add(new ExportEvent(time,source,fields[1],Long.parseLong(fields[2])));}
-                    catch(NumberFormatException ignored){}
+                    try{
+                        long time=Long.parseLong(fields[0]),run=0,agent=0;
+                        if(fields.length==5){
+                            if(!"Core".equals(source))continue;
+                            run=Long.parseLong(fields[3]);agent=Long.parseLong(fields[4]);
+                            if(run<=0||agent<=0)continue;
+                        }
+                        if(time>=since)events.add(new ExportEvent(time,source,fields[1],Long.parseLong(fields[2]),run,agent));
+                    }catch(NumberFormatException ignored){}
                 }
             }
         }

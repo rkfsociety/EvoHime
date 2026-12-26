@@ -669,16 +669,45 @@ fn permanent_read_error(code: &str) -> bool {
     )
 }
 
+fn permanent_actions_argument_error(code: &str) -> bool {
+    matches!(
+        code,
+        "github_invalid_actions_id"
+            | "github_invalid_page"
+            | "github_invalid_ref"
+            | "github_invalid_input"
+            | "github_invalid_operation"
+    )
+}
+
+fn actions_error_hint(call: &NativeToolCall, code: &str) -> Option<&'static str> {
+    if call.name != "github_actions"
+        || !matches!(
+            code,
+            "github_invalid_actions_id" | "github_not_found" | "github_log_unavailable"
+        )
+    {
+        return None;
+    }
+    let input = serde_json::from_str::<Value>(&call.arguments).unwrap_or(Value::Null);
+    match input["operation"].as_str() {
+        Some("run" | "jobs") => Some("Use the positive numeric run_id (items[].id) from github_actions with operation=runs, optionally filtered by the exact head_sha. Do not use workflow_id, SHA, job_id, or a guessed ID. If an ID was not found or accessible, list runs again."),
+        Some("job" | "logs") => Some("Use the positive numeric job_id (items[].id) returned by operation=jobs for the selected run_id. If you have no run_id, list runs first. Do not substitute run_id, step number, SHA or URL. If logs are unavailable, inspect the job and report the limitation."),
+        Some("annotations") => Some("Use the positive numeric check_run_id returned by operation=jobs or job. Do not substitute run_id or job_id. If check_run_id is absent, report that annotations are unavailable."),
+        _ => Some("Start with github_actions operation=runs (no ID, optional exact head_sha). Use returned run IDs to list jobs and returned job/check-run IDs for details. Never guess an ID."),
+    }
+}
+
 fn tool_error_hint(code: &str) -> Option<&'static str> {
     match code {
         "github_non_advancing_cursor" => Some("Stop paging. The returned cursor did not advance; use the evidence already collected or choose another file."),
         "github_invalid_range" => Some("Use a nonnegative Unicode character offset; remote read length 1-12000, staged length 1-4000. Continue with the returned next_offset and base_sha; stop when next_offset is null."),
-        "github_invalid_path" => Some("Use a repository-relative path returned by github_find_files. Do not use absolute paths or .. segments."),
+        "github_invalid_path" => Some("Use a repository-relative file path exactly as returned by github_find_files. To list the repository root, call github_find_files with prefix=\"\"; for a directory use a relative prefix such as src. Never put a URL, drive, absolute path or .. segment in path/prefix."),
         "github_invalid_commit_message" => Some("Use a short nonempty commit subject without control characters. Keep the existing staged plan; do not restage."),
         "github_no_staged_plan" => Some("No staged transaction exists. Inspect github_staged and stage only missing changes."),
         "github_invalid_plan" => Some("Inspect the existing staged transaction and its base_sha. Use the existing commit subject when finalizing; do not repeat an unchanged invalid call."),
         "github_stage_changed" => Some("The local staged transaction changed. Read github_staged again rather than relying on cached evidence."),
-        "github_base_required" => Some("Read the repository or file first. Reuse its base_sha for subsequent pages and changes."),
+        "github_base_required" => Some("A nonzero offset requires the exact full base_sha returned by the first page of this same repository, branch, path and filters. Repeat the initial lookup at offset=0 without base_sha if it has not been observed; then pass the returned base_sha and next_offset. Do not guess or use a branch name."),
         "github_head_changed" => Some("The branch changed. Read the new HEAD and re-evaluate the proposed edits before staging."),
         "github_unsupported_file_type" | "github_non_text" => Some("This entry is not an editable regular UTF-8 file. Inspect its type in github_find_files and choose a regular file."),
         "github_network_error" => Some("The read could not reach GitHub after bounded retries. Preserve the plan and retry later. Never repeat an uncertain publication."),
@@ -1613,6 +1642,13 @@ async fn run_inner(
             } else {
                 None
             };
+            // Actions can change while the task is running: retain only exact
+            // permanent argument refusals, never cache its successful statuses.
+            let failure_signature = signature.clone().or_else(|| {
+                (advertised && call.name == "github_actions")
+                    .then(|| read_signature(&call, &host.read_arguments(&call)))
+                    .flatten()
+            });
             let covered = if call.name == "github_read_file_range" {
                 let args = host.read_arguments(&call);
                 state.coverage.lookup(&args)
@@ -1742,16 +1778,22 @@ async fn run_inner(
                         "message": "The identical successful read is already in this context. No fresh remote read was performed."
                     }).to_string()
                 }
-            } else if let Some((code, _)) = signature
+            } else if let Some((code, _)) = failure_signature
                 .as_ref()
                 .and_then(|key| state.guard.failures.get(key))
-                .filter(|(code, count)| permanent_read_error(code) || *count >= 2)
+                .filter(|(code, count)| {
+                    if call.name == "github_actions" {
+                        permanent_actions_argument_error(code)
+                    } else {
+                        permanent_read_error(code) || *count >= 2
+                    }
+                })
             {
                 last_batch_failed = true;
                 state.skipped += 1;
                 progress("tool_skipped", &detail);
                 host.diagnostic("tool_error_reused", state.skipped as u64);
-                json!({"ok":false,"error":code,"message":"Identical read previously failed. Correct the arguments or use a different tool; do not retry unchanged."}).to_string()
+                json!({"ok":false,"error":code,"message":"Identical read previously failed. Correct the arguments or use a different tool; do not retry unchanged.","hint":actions_error_hint(&call, code).or_else(||tool_error_hint(code))}).to_string()
             } else {
                 state.calls += 1;
                 let result = match precomputed {
@@ -1888,7 +1930,9 @@ async fn run_inner(
                     }
                     Err(code) => {
                         last_batch_failed = true;
-                        if let Some(key) = signature {
+                        if let Some(key) = failure_signature.filter(|_| {
+                            call.name != "github_actions" || permanent_actions_argument_error(code)
+                        }) {
                             let entry = state.guard.failures.entry(key).or_insert((code, 0));
                             entry.0 = code;
                             entry.1 += 1;
@@ -1906,7 +1950,7 @@ async fn run_inner(
                                 "hint": "Use one small unique edit. Required strings: base_sha, message, files[].path, files[].edits[].old and .new. Inspect github_staged before correcting. After two failures switch to a complete github_propose_commit only with verified full content, otherwise report partial work."
                             }).to_string()
                         } else {
-                            json!({"ok": false, "error": code, "hint":tool_error_hint(code)})
+                            json!({"ok": false, "error": code, "hint":actions_error_hint(&call,code).or_else(||tool_error_hint(code))})
                                 .to_string()
                         }
                     }
@@ -2074,6 +2118,12 @@ mod tests {
             _call_number: u64,
         ) -> Result<String, &'static str> {
             self.executed.push(call.name.clone());
+            if call.name == "github_actions" {
+                let args: Value = serde_json::from_str(&call.arguments).expect("actions args");
+                if args["operation"] == "logs" && args["job_id"].as_u64().is_none() {
+                    return Err("github_invalid_actions_id");
+                }
+            }
             if call.name == "github_read_file_range" {
                 let args: Value = serde_json::from_str(&call.arguments).expect("range args");
                 let text = "class Example {\n    String label = \"Maximum\";\n}\n";
@@ -2379,6 +2429,62 @@ mod tests {
         assert!(result.content.contains("необработанную ошибку"));
         assert_eq!(host.executed, ["read"]);
         assert_eq!(provider.tool_counts, [1, 1]);
+    }
+
+    #[tokio::test]
+    async fn actions_invalid_id_is_rejected_once_but_valid_live_refresh_is_not_cached() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: VecDeque::from([
+                ChatResult {
+                    tool_calls: vec![
+                        call("1", "github_actions", r#"{"operation":"logs","run_id":42}"#),
+                        call("2", "github_actions", r#"{"run_id":42,"operation":"logs"}"#),
+                        call("3", "github_actions", r#"{"operation":"logs","run_id":42}"#),
+                        call("4", "github_actions", r#"{"operation":"logs","job_id":12}"#),
+                        call("5", "github_actions", r#"{"operation":"logs","job_id":12}"#),
+                    ],
+                    ..Default::default()
+                },
+                ChatResult {
+                    content: "done".into(),
+                    ..Default::default()
+                },
+            ]),
+            tool_counts: Vec::new(),
+        };
+        let specs = [ToolSpec::function(
+            "github_actions",
+            "Actions",
+            json!({"type":"object"}),
+        )];
+        run(
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |_, _| {},
+        )
+        .await
+        .expect("answer");
+        assert_eq!(
+            host.executed,
+            ["github_actions", "github_actions", "github_actions"]
+        );
+        let hint = actions_error_hint(
+            &call("1", "github_actions", r#"{"operation":"logs","run_id":42}"#),
+            "github_invalid_actions_id",
+        )
+        .expect("correct ID hint");
+        assert!(hint.contains("job_id"));
+        assert!(hint.contains("operation=jobs"));
+        assert!(!permanent_actions_argument_error("github_not_found"));
+        assert!(!permanent_actions_argument_error("github_log_unavailable"));
     }
 
     #[tokio::test]

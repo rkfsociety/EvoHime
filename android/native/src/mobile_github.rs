@@ -529,6 +529,11 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
                 input[key]=json!(normalized);
             }
         }
+        if matches!(call.name.as_str(),"github_read_file_range"|"github_search_file"){
+            // Reject invalid paths and missing pagination identity before
+            // resolving a repository or reading its current branch HEAD.
+            validate_read_location(&input)?;
+        }
     }
     let output=match call.name.as_str(){
         "github_list_repositories"=>serde_json::from_str(&repositories(&account.token,input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_list_failed")?).map_err(|_|"github_invalid_response")?,
@@ -763,6 +768,13 @@ fn expected_pinned_base(input:&Value,offset:usize)->Result<Option<&str>,&'static
         None if offset>0=>Err("github_base_required"),
         None=>Ok(None),
     }
+}
+fn validate_read_location(input:&Value)->Result<(),&'static str>{
+    let path=string(input,"path")?;
+    if !valid_path(path){return Err("github_invalid_path");}
+    let offset=usize::try_from(optional_uint(input,"offset",0)?).map_err(|_|"github_invalid_range")?;
+    let _=expected_pinned_base(input,offset)?;
+    Ok(())
 }
 fn validate_pinned_base(input:&Value,base:&str,offset:usize)->Result<(),&'static str>{
     if expected_pinned_base(input,offset)?.is_some_and(|expected|expected!=base){return Err("github_head_changed");}
@@ -1280,6 +1292,10 @@ mod tests{
         }
         assert_eq!(tree_filter(&json!({"prefix":42})),Err("github_invalid_path"));
         assert_eq!(expected_pinned_base(&json!({}),20),Err("github_base_required"));
+        assert_eq!(validate_read_location(&json!({"path":"../outside","offset":0})),Err("github_invalid_path"));
+        assert_eq!(validate_read_location(&json!({"path":"src/lib.rs","offset":20})),Err("github_base_required"));
+        assert!(validate_read_location(&json!({"path":"src/lib.rs","offset":20,"base_sha":"a".repeat(40)})).is_ok());
+        assert!(validate_read_location(&json!({"path":"src/lib.rs"})).is_ok());
     }
     #[test]fn literal_search_is_numbered_bounded_and_resumable(){
         let text=(0..23).map(|i|format!("item {i}: needle\r\n")).collect::<String>();
