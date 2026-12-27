@@ -48,8 +48,8 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' &&
-      github.event.before == 'd829bcb6b30fc5fbb03d3e2b5ba8f4cf35cf4dd0' &&
-      github.event.head_commit.message == 'ci: validate corrected scheduled chats and CI repair [once-2452c129-d829bcb6]'))
+      github.event.before == '043ee38b98c0c055c380fe9c27ccf22d350df0b5' &&
+      github.event.head_commit.message == 'ci: verify scheduled chats with scoped Gradle outputs [once-2452c129-043ee38b]'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -206,6 +206,27 @@ jobs:
           rustup target add aarch64-linux-android --toolchain 1.100.1
           cargo +1.100.1 install cargo-ndk --version 4.1.2 --locked
           cargo +1.100.1 ndk -t arm64-v8a --platform 29 check --manifest-path android/native/Cargo.toml --locked
+      - name: Verify native tests left exact formatted source
+        shell: bash
+        env:
+          FORMATTED_TREE: ${{ steps.format.outputs.tree }}
+        run: |
+          set -euo pipefail
+          actual_head=$(git rev-parse HEAD)
+          actual_tree=$(git write-tree)
+          printf 'HEAD: %s\nIndex tree: %s\n' "$actual_head" "$actual_tree"
+          test "$actual_head" = "$CANDIDATE_SHA"
+          test "$actual_tree" = "$FORMATTED_TREE"
+          git diff --exit-code
+          python3 - <<'PY'
+          import subprocess
+          raw = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"])
+          paths = raw.split(b"\0")[:-1]
+          print("Untracked before Gradle:", len(paths))
+          for path in paths[:40]:
+              print(repr(path.decode("utf-8", "backslashreplace")))
+          assert not paths, "Native tests left untracked files"
+          PY
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
@@ -221,7 +242,7 @@ jobs:
           set -euo pipefail
           for attempt in 1 2 3 4; do
             log=$(mktemp)
-            if gradle --no-daemon :app:testDebugUnitTest 2>&1 | tee "$log"; then
+            if gradle --no-daemon --project-cache-dir "$RUNNER_TEMP/evohime-scheduled-chats-project-cache" :app:testDebugUnitTest 2>&1 | tee "$log"; then
               rm -f "$log"
               break
             fi
@@ -247,13 +268,23 @@ jobs:
               ("HomeChatIndexTest", "scheduledActivityOrdersByActualTimestampInsteadOfOpeningNow"),
           }
           found = set()
+          totals = {key: 0 for key in ('passed', 'failed', 'error', 'skipped')}
           for path in report.glob("TEST-*.xml"):
               suite = ET.parse(path).getroot()
               for case in suite.findall("testcase"):
                   cls = case.attrib.get("classname", "").rsplit(".", 1)[-1]
                   name = case.attrib.get("name", "")
-                  if not any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
+                  if case.find("failure") is not None:
+                      totals["failed"] += 1
+                  elif case.find("error") is not None:
+                      totals["error"] += 1
+                  elif case.find("skipped") is not None:
+                      totals["skipped"] += 1
+                  else:
+                      totals["passed"] += 1
                       found.add((cls, name))
+          print("Android JVM total:", sum(totals.values()), totals)
+          assert totals["passed"] > 0 and not totals["failed"] and not totals["error"], totals
           assert required <= found, sorted(required - found)
           print("Required Android JVM regressions passed:", len(required))
           PY
@@ -264,7 +295,45 @@ jobs:
           FORMATTED_TREE: ${{ steps.format.outputs.tree }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-          test "$(git write-tree)" = "$FORMATTED_TREE"
+          actual_head=$(git rev-parse HEAD)
+          actual_tree=$(git write-tree)
+          printf 'HEAD: %s\nIndex tree: %s\n' "$actual_head" "$actual_tree"
+          test "$actual_head" = "$CANDIDATE_SHA"
+          test "$actual_tree" = "$FORMATTED_TREE"
           git diff --exit-code
-          test -z "$(git ls-files --others --exclude-standard)"
+          python3 - <<'PY'
+          import pathlib, subprocess
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          checkout = pathlib.Path.cwd().resolve(strict=True)
+          roots = ("android/app/build", "android/build")
+          # These are Gradle's explicit generated output directories, never source.
+          assert not git("ls-files", "-z", "--", *roots), "Tracked files under Gradle output roots"
+          paths = git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")[:-1]
+          allowed = []
+          unexpected = []
+          def controlled(raw):
+              try:
+                  name = raw.decode("utf-8", "strict")
+                  rel = pathlib.PurePosixPath(name)
+                  if rel.is_absolute() or any(part in ("", ".", "..") for part in name.split("/")):
+                      return False
+                  if not any(name.startswith(root + "/") for root in roots):
+                      return False
+                  cursor = checkout
+                  for part in rel.parts:
+                      cursor = cursor / part
+                      if cursor.is_symlink():
+                          return False
+                  return cursor.is_file() and cursor.resolve(strict=True).is_relative_to(checkout)
+              except (UnicodeError, OSError, ValueError):
+                  return False
+          for raw in paths:
+              (allowed if controlled(raw) else unexpected).append(raw)
+          status = git("status", "--porcelain", "--untracked-files=all", "-z").split(b"\0")[:-1]
+          print("Porcelain status records:", len(status))
+          print("Untracked Gradle output files:", len(allowed), "Unexpected:", len(unexpected))
+          for raw in unexpected[:40]:
+              print("Unexpected:", repr(raw.decode("utf-8", "backslashreplace")))
+          assert not unexpected, "Untracked files outside controlled Gradle outputs"
+          PY
