@@ -1,0 +1,343 @@
+name: Manual local assistant fixture package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evohime-manual-local-assistant-fixture
+  cancel-in-progress: false
+
+# Fixed reviewed detached production candidate; build-only unsigned test
+# package. No installer, release/tag, signing, model call or app launch.
+env:
+  BRIDGE_SOURCE_COMMIT: 776656d4ffd17b7b8b8ea0e98f863e5908d6f4c0
+  BRIDGE_SOURCE_TREE: cd09053e8f7ce7c681a078b3f74fccfe40a3cbd9
+  BRIDGE_SOURCE_PARENT: 9565d72a0e24c5b6759ee88281bc825c52bd5e3d
+  BRIDGE_HARNESS_BLOB: 99849caf393e80711030f9e0ca51074e460df3f9
+  BRIDGE_MANUAL_DOC_BLOB: a75c6250799b0e51febefa44e000e7d66fcb94a2
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  package:
+    name: Build unsigned offline Windows acceptance fixture
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-source
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRIDGE_SOURCE_COMMIT }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify fixed candidate and reviewed harness sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$BRIDGE_SOURCE_COMMIT"
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = "$BRIDGE_SOURCE_TREE"
+          test "$(git -C candidate rev-list --parents -n 1 HEAD)" = "$BRIDGE_SOURCE_COMMIT $BRIDGE_SOURCE_PARENT"
+          test "$(git -C workflow-source rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C workflow-source rev-parse 'HEAD:scripts/manual-local-assistant-smoke.mjs')" = "$BRIDGE_HARNESS_BLOB"
+          test "$(git -C workflow-source rev-parse 'HEAD:docs/testing-local-assistant-manual.md')" = "$BRIDGE_MANUAL_DOC_BLOB"
+          test -z "$(git -C candidate status --porcelain --untracked-files=no)"
+          test -z "$(git -C workflow-source status --porcelain --untracked-files=no)"
+          echo "Verified source $BRIDGE_SOURCE_COMMIT tree $BRIDGE_SOURCE_TREE; workflow $GITHUB_SHA"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Add Windows SDK resource compiler to PATH
+        shell: pwsh
+        run: |
+          if (Get-Command rc.exe -ErrorAction SilentlyContinue) { return }
+          $sdkBin = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin'
+          $rcPath = Get-ChildItem -LiteralPath $sdkBin -Directory -ErrorAction Stop |
+            Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\rc.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+          if (-not $rcPath) { throw 'Windows SDK resource compiler unavailable.' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path -Parent $rcPath) -Encoding utf8
+      - name: Build actual native siblings
+        working-directory: candidate
+        run: cargo build --locked -p evohime-core -p evohime-supervisor -p evohime-cli --bin evohime-core --bin evohime-supervisor --bin eva
+      - name: Build normal Electron shell and independent UI bundle
+        working-directory: candidate/desktop/evohime-electron
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
+          node scripts/postinstall-allowlist.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Approved postinstall failed.' }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Electron build failed.' }
+          npm run package:from-build
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned unpacked shell package failed.' }
+
+      - name: Assemble unsigned fixture and exact file manifest
+        id: fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows') { throw 'Hosted Windows packaging only.' }
+          function Assert-SafeRelative([string]$Rel) {
+            if ($Rel.Length -eq 0 -or $Rel.Length -gt 1024 -or [IO.Path]::IsPathRooted($Rel) -or $Rel.Contains('\') -or $Rel.Contains(':')) { throw 'Unsafe fixture relative path.' }
+            foreach ($part in $Rel.Split('/')) {
+              if ($part -cnotmatch '\A[A-Za-z0-9._ -]{1,255}\z' -or $part -in @('.','..') -or
+                  $part.EndsWith('.') -or $part.EndsWith(' ') -or $part.StartsWith(' ')) { throw 'Unsafe fixture path segment.' }
+              $baseName = $part.Split('.')[0].TrimEnd().ToUpperInvariant()
+              if ($baseName -cmatch '\A(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$)\z') { throw 'Reserved Windows device path.' }
+            }
+          }
+          function Assert-NoReparseAncestors([string]$Path) {
+            $ancestors = [System.Collections.Generic.Stack[string]]::new()
+            $current = [IO.Path]::GetFullPath($Path)
+            while ($current) {
+              $ancestors.Push($current)
+              $current = [IO.Path]::GetDirectoryName($current)
+            }
+            while ($ancestors.Count -gt 0) {
+              $item = Get-Item -LiteralPath ($ancestors.Pop()) -Force
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point in fixture ancestry.' }
+            }
+          }
+          function Get-RegularInventory([string]$Base) {
+            Assert-NoReparseAncestors $Base
+            $basePath = (Get-Item -LiteralPath $Base -Force).FullName
+            if (-not (Get-Item -LiteralPath $basePath).PSIsContainer) { throw 'Fixture tree root is not a directory.' }
+            $stack = [System.Collections.Generic.Stack[string]]::new()
+            $stack.Push($basePath)
+            $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $result = [System.Collections.Generic.List[object]]::new()
+            while ($stack.Count -gt 0) {
+              $dir = $stack.Pop()
+              Assert-NoReparseAncestors $dir
+              foreach ($child in @(Get-ChildItem -LiteralPath $dir -Force)) {
+                if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point in fixture descendants.' }
+                $rel = [IO.Path]::GetRelativePath($basePath,$child.FullName).Replace('\','/')
+                Assert-SafeRelative $rel
+                if (-not $seen.Add($rel) -or $seen.Count -gt 8193) { throw 'Fixture inventory collision or limit.' }
+                if ($child.PSIsContainer) {
+                  $result.Add([pscustomobject]@{path=$rel;full=$child.FullName;directory=$true;size=0})
+                  $stack.Push($child.FullName)
+                } else {
+                  if ($child.Length -gt 512MB) { throw 'Fixture file exceeds bound.' }
+                  $result.Add([pscustomobject]@{path=$rel;full=$child.FullName;directory=$false;size=$child.Length})
+                }
+              }
+            }
+            return $result.ToArray()
+          }
+          function Copy-RegularInventory($Entries,[string]$Destination) {
+            Assert-NoReparseAncestors $Destination
+            $destRoot = (Get-Item -LiteralPath $Destination).FullName
+            foreach ($entry in @($Entries | Where-Object directory | Sort-Object { $_.path.Length })) {
+              Assert-NoReparseAncestors $entry.full
+              $target = [IO.Path]::GetFullPath((Join-Path $destRoot $entry.path.Replace('/','\')))
+              if (-not $target.StartsWith($destRoot + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Fixture copy escaped root.' }
+              [IO.Directory]::CreateDirectory($target) | Out-Null
+              Assert-NoReparseAncestors $target
+            }
+            foreach ($entry in @($Entries | Where-Object { -not $_.directory })) {
+              Assert-NoReparseAncestors $entry.full
+              $actual = Get-Item -LiteralPath $entry.full -Force
+              if ($actual.PSIsContainer -or $actual.Length -ne $entry.size) { throw 'Build file changed during fixture copy.' }
+              $target = [IO.Path]::GetFullPath((Join-Path $destRoot $entry.path.Replace('/','\')))
+              if (-not $target.StartsWith($destRoot + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Fixture copy escaped root.' }
+              Assert-NoReparseAncestors ([IO.Path]::GetDirectoryName($target))
+              [IO.File]::Copy($entry.full,$target,$false)
+            }
+          }
+          $source = Join-Path $env:GITHUB_WORKSPACE 'candidate'
+          $workflowSource = Join-Path $env:GITHUB_WORKSPACE 'workflow-source'
+          $out = Join-Path $env:RUNNER_TEMP ("eva-manual-bridge-package-" + [Guid]::NewGuid().ToString('N'))
+          $root = Join-Path $out 'payload'
+          $install = Join-Path $root 'install'
+          Assert-NoReparseAncestors $env:RUNNER_TEMP
+          New-Item -ItemType Directory -Path $install -Force | Out-Null
+          $shell = Join-Path $source 'desktop\evohime-electron\release\win-unpacked'
+          $ui = Join-Path $source 'desktop\evohime-electron\out\ui-bundle'
+          # Inspect each actual build root and all descendants before any copy.
+          # Explicit bounded file copies, not a recursive copy through junctions.
+          $shellInventory = @(Get-RegularInventory $shell)
+          $uiInventory = @(Get-RegularInventory $ui)
+          if (@($shellInventory | Where-Object { -not $_.directory -and $_.path -ceq 'EvoHime.exe' }).Count -ne 1 -or
+              @($shellInventory | Where-Object { -not $_.directory -and $_.path -ceq 'resources/app.asar' }).Count -ne 1 -or
+              @($uiInventory | Where-Object { -not $_.directory -and $_.path -ceq 'index.html' }).Count -ne 1) { throw 'Actual shell/UI output absent.' }
+          if (@($shellInventory | Where-Object { -not $_.directory -and [IO.Path]::GetFileName($_.path) -ieq 'EvoHimeUpdater.exe' }).Count -ne 0) { throw 'Unexpected updater in Shell fixture.' }
+          $nativeImages = @('evohime-core.exe','evohime-supervisor.exe','eva.exe')
+          foreach ($image in $nativeImages) {
+            $native = Join-Path $source "target\debug\$image"
+            Assert-NoReparseAncestors $native
+            $nativeItem = Get-Item -LiteralPath $native -Force
+            if ($nativeItem.PSIsContainer -or $nativeItem.Length -le 0 -or $nativeItem.Length -gt 512MB) { throw 'Invalid native build output.' }
+          }
+          Copy-RegularInventory $shellInventory $install
+          $version = (Get-Content -LiteralPath (Join-Path $source 'release-versions\ui-bundle.txt') -Raw).Trim()
+          if ($version -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Invalid actual UI module version.' }
+          $bundle = Join-Path (Join-Path $install 'ui-bundles') $version
+          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+          Copy-RegularInventory $uiInventory $bundle
+          @{version=$version} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $install 'ui-active.json') -Encoding utf8NoBOM
+          @{components=@(@{id='ui-bundle';version=$version})} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $install 'evohime.components.json') -Encoding utf8NoBOM
+          foreach ($image in $nativeImages) {
+            $native = Join-Path $source "target\debug\$image"
+            Assert-NoReparseAncestors $native
+            Assert-NoReparseAncestors $install
+            [IO.File]::Copy($native,(Join-Path $install $image),$false)
+          }
+          # Read exact reviewed Git blob bytes; do not copy checkout line-ending
+          # transformations or interpolate source into an executable command.
+          $copyExact = @'
+          const {spawnSync}=require('node:child_process')
+          const {createHash}=require('node:crypto')
+          const {writeFileSync}=require('node:fs')
+          const [repo,sha,dest]=process.argv.slice(1)
+          if(!/^[0-9a-f]{40}$/.test(sha))process.exit(2)
+          const b=spawnSync('git',['-C',repo,'cat-file','blob',sha],{maxBuffer:128*1024,shell:false})
+          if(b.error||b.status!==0||!Buffer.isBuffer(b.stdout))process.exit(3)
+          const digest=createHash('sha1').update('blob '+b.stdout.length+'\0').update(b.stdout).digest('hex')
+          if(digest!==sha)process.exit(4)
+          writeFileSync(dest,b.stdout,{flag:'wx'})
+          '@
+          node -e $copyExact $workflowSource $env:BRIDGE_HARNESS_BLOB (Join-Path $root 'manual-local-assistant-smoke.mjs')
+          if ($LASTEXITCODE -ne 0) { throw 'Exact reviewed harness copy failed.' }
+          node -e $copyExact $workflowSource $env:BRIDGE_MANUAL_DOC_BLOB (Join-Path $root 'MANUAL-ACCEPTANCE.md')
+          if ($LASTEXITCODE -ne 0) { throw 'Exact reviewed manual instructions copy failed.' }
+          node --check (Join-Path $root 'manual-local-assistant-smoke.mjs')
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone manual harness syntax failed.' }
+
+          $entries = @(Get-RegularInventory $root)
+          $files = @($entries | Where-Object { -not $_.directory } | Sort-Object path)
+          $directories = @($entries | Where-Object directory | Select-Object -ExpandProperty path | Sort-Object)
+          if ($files.Count -lt 6 -or $files.Count -gt 4096 -or $directories.Count -gt 4096) { throw 'Fixture inventory outside bound.' }
+          foreach ($entry in $entries) {
+            if ($entry.path -match '(^|/)(\.git|fixture-data|fixture-profile|update-state|logs)(/|$)' -or
+                [IO.Path]::GetFileName($entry.path) -match '(^\.env$|^provider\.env$|^session\.json$|\.(sqlite[0-9]*|log|pem|pfx|key)$)') { throw 'Unexpected runtime/private path in package.' }
+          }
+          $total = [long]0
+          $manifestFiles = @(
+            foreach ($file in $files) {
+              Assert-NoReparseAncestors $file.full
+              $total += $file.size
+              [ordered]@{path=$file.path;size=$file.size;sha256=(Get-FileHash -LiteralPath $file.full -Algorithm SHA256).Hash.ToLowerInvariant()}
+            }
+          )
+          if ($total -gt 2GB) { throw 'Fixture payload exceeds bound.' }
+          $manifest = [ordered]@{
+            schema=1; synthetic_fixture=$true; unsigned=$true
+            source_commit=$env:BRIDGE_SOURCE_COMMIT; source_tree=$env:BRIDGE_SOURCE_TREE; source_parent=$env:BRIDGE_SOURCE_PARENT
+            workflow_commit=$env:GITHUB_SHA; run_id=$env:GITHUB_RUN_ID; run_attempt=$env:GITHUB_RUN_ATTEMPT
+            harness_git_blob=$env:BRIDGE_HARNESS_BLOB; manual_git_blob=$env:BRIDGE_MANUAL_DOC_BLOB
+            payload_files=$files.Count; payload_directories=$directories.Count; payload_bytes=$total
+            files=$manifestFiles; directories=$directories
+          }
+          $manifestPath = Join-Path $root 'manifest.json'
+          if (Test-Path -LiteralPath $manifestPath) { throw 'Unexpected existing manifest.' }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+          if ((Get-Item -LiteralPath $manifestPath).Length -gt 2MB) { throw 'Fixture manifest exceeds bound.' }
+          $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          # Recheck entire output tree before archive creation.
+          $checked = @(Get-RegularInventory $root)
+          if ($checked.Count -ne ($entries.Count+1)) { throw 'Fixture output inventory changed.' }
+          $expected = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+          foreach ($entry in $manifestFiles) { $expected.Add($entry.path,$entry) }
+          $expected.Add('manifest.json',@{size=(Get-Item -LiteralPath $manifestPath).Length;sha256=$manifestHash})
+          $expectedDirs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($dir in $directories) { if (-not $expectedDirs.Add($dir)) { throw 'Duplicate directory.' } }
+          foreach ($entry in $checked) {
+            if ($entry.directory) {
+              if (-not $expectedDirs.Contains($entry.path)) { throw 'Unexpected output directory.' }
+            } elseif (-not $expected.ContainsKey($entry.path) -or $entry.size -ne $expected[$entry.path].size) { throw 'Unexpected output file.' }
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = Join-Path $out 'bridge-fixture.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory($root,$archive,[IO.Compression.CompressionLevel]::Optimal,$false)
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            if ($zip.Entries.Count -gt 8193) { throw 'Archive entry count exceeds bound.' }
+            $actual = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $actualDirs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $actualFiles = 0
+            foreach ($entry in $zip.Entries) {
+              $isDir = $entry.Name -eq ''
+              $name = $entry.FullName
+              if ($isDir) {
+                if (-not $name.EndsWith('/') -or $name.EndsWith('//')) { throw 'Unsafe archive directory path.' }
+                $name = $name.Substring(0,$name.Length-1)
+              }
+              Assert-SafeRelative $name
+              if (-not $actual.Add($name)) { throw 'Duplicate generated archive entry.' }
+              $attrs = $entry.ExternalAttributes
+              $unixType = ($attrs -shr 16) -band 0xF000
+              if (($attrs -band 0x400) -ne 0 -or ($unixType -ne 0 -and $unixType -ne $(if ($isDir) { 0x4000 } else { 0x8000 }))) { throw 'Unsafe generated archive attributes.' }
+              $parts = $name.Split('/')
+              for ($index=1; $index -lt $parts.Length; $index++) {
+                $parent = [string]::Join('/',$parts[0..($index-1)])
+                if (-not $expectedDirs.Contains($parent)) { throw 'Unexpected archive ancestor.' }
+                $null = $actualDirs.Add($parent)
+              }
+              if ($isDir) {
+                if ($entry.Length -ne 0 -or -not $expectedDirs.Contains($name)) { throw 'Unexpected archive directory.' }
+                $null = $actualDirs.Add($name)
+              } else {
+                if (-not $expected.ContainsKey($name) -or $entry.Length -ne $expected[$name].size) { throw 'Unexpected generated archive entry.' }
+                $stream = $entry.Open()
+                try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant() }
+                finally { $stream.Dispose() }
+                if ($digest -cne $expected[$name].sha256) { throw 'Decompressed archive file digest mismatch.' }
+                $actualFiles++
+              }
+            }
+            if ($actualFiles -ne $expected.Count -or $actualDirs.Count -ne $expectedDirs.Count) { throw 'Archive omits manifest payload.' }
+          } finally { $zip.Dispose() }
+          $receipt = Join-Path $out 'receipt.json'
+          $archiveSize = (Get-Item -LiteralPath $archive).Length
+          if ($archiveSize -le 0 -or $archiveSize -gt 2GB) { throw 'Archive size outside bound.' }
+          [ordered]@{
+            schema=1; synthetic_fixture=$true; unsigned=$true
+            source_commit=$env:BRIDGE_SOURCE_COMMIT; source_tree=$env:BRIDGE_SOURCE_TREE; source_parent=$env:BRIDGE_SOURCE_PARENT
+            workflow_commit=$env:GITHUB_SHA; workflow_ref=$env:GITHUB_REF; run_id=$env:GITHUB_RUN_ID; run_attempt=$env:GITHUB_RUN_ATTEMPT
+            harness_git_blob=$env:BRIDGE_HARNESS_BLOB; manual_git_blob=$env:BRIDGE_MANUAL_DOC_BLOB
+            archive='bridge-fixture.zip'; archive_size=$archiveSize; archive_sha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            manifest_sha256=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant(); payload_files=$files.Count; payload_directories=$directories.Count; payload_bytes=$total
+          } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $receipt -Encoding utf8NoBOM
+          "archive=$archive" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "receipt=$receipt" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Confirm exact source remained unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$BRIDGE_SOURCE_COMMIT"
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = "$BRIDGE_SOURCE_TREE"
+          test -z "$(git -C candidate status --porcelain --untracked-files=no)"
+          test "$(git -C workflow-source rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git -C workflow-source status --porcelain --untracked-files=no)"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-local-assistant-manual-fixture-776656d4
+          path: |
+            ${{ steps.fixture.outputs.archive }}
+            ${{ steps.fixture.outputs.receipt }}
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
