@@ -2,6 +2,20 @@
   "updated": "2026-12-27",
   "items": [
     {
+      "id": "android240-hive-scheduled-preflight-2026-12-27",
+      "kind": "analysis",
+      "status": "progress",
+      "title": {
+        "ru": "Улей Android: допуск расписаний и безрезультатные повторы",
+        "en": "Android Hive: scheduled admission and no-effect retries"
+      },
+      "summary": {
+        "ru": "73 маркированных запуска за 22 ч 18 мин: 60 блокировок, 7 ошибок, 5 отмен, 1 частичный итог, 0 полных успехов. 13,3 млн токенов по 68 отчётам; специалисты не подтверждены. Причина — общий код остановки после 14 раундов без правки и повтор на неизменной основе. Core983/Android241 кандидат проверяет точный HEAD/CI/ограничение провайдера перед моделью, ограничивает безрезультатные повторы и уточняет диагностику. Предрелизный CI 52178562933 зелёный: 709 тестов и arm64/API 29; публикация и живой повтор не подтверждены. Доступность назначения специалистов отдельно.",
+        "en": "73 tagged runs over 22h18m: 60 blocked, 7 failed, 5 cancelled, 1 partial result, 0 complete successes. 13.3M tokens across 68 reports; no specialist lifecycle confirmed. The generic stop after 14 rounds without an edit and retries on an unchanged basis explain the repeat. Core983/Android241 candidate checks exact HEAD/CI/provider cooldown before the model, bounds no-effect retries and improves diagnostics. Prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; release and live replay unverified. Specialist admission separate."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-hive-240-long-run-2026-12-27.md"
+    },
+    {
       "id": "hive-qwen-live-command-validation-2026-12-27",
       "kind": "analysis",
       "status": "progress",

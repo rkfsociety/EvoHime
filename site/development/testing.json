@@ -2,6 +2,34 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android240-hive-long-run-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Android",
+      "version": "0.0.240",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 10486.139,
+        "modelRequests": 992,
+        "toolCalls": 1198,
+        "inputTokens": 12693862,
+        "outputTokens": 605615,
+        "totalTokens": 13299477,
+        "cachedTokens": 6779372,
+        "completedTasks": 0,
+        "failedTasks": 7
+      },
+      "source": "docs/audit-android-hive-240-long-run-2026-12-27.md",
+      "note": {
+        "ru": "73 маркированных запуска за 22 ч 18 мин: 60 заблокированы (прежний общий код бюджета), 7 ошибок, 5 отмен, 1 частичный, 0 полных успехов. Суммарная длительность всех запусков 2 ч 54 мин 46 с; расход только 68 финальных отчётов. 76 событий 429 в 61 запуске, 72 ожидания по 60 секунд; 10 блокировок без 429. Пик специалистов неизвестен. Единственная передача публикации без подтверждённого успешного CI; Core983/Android241: предрелизный CI 52178562933 прошёл 709 тестов и проверку arm64/API 29; выпуск и живой повтор не подтверждены.",
+        "en": "73 tagged runs over 22h18m: 60 blocked (old generic budget code), 7 failed, 5 cancelled, 1 partial, 0 complete successes. Combined run duration 2h54m46s; usage covers only 68 terminal reports. 76 rate-limit events in 61 runs, 72 waits of 60 seconds; 10 blocked runs without 429. Specialist peak unknown. One publication handoff without verified successful CI; Core983/Android241 prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; release and live replay unverified."
+      }
+    },
+    {
       "id": "windows-hive-ui557-routing-regression-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",
@@ -3742,6 +3770,26 @@
     }
   ],
   "issues": [
+    {
+      "id": "android240-scheduled-no-effect-recurrence-2026-12-27",
+      "area": "hive",
+      "status": "open",
+      "title": {
+        "ru": "Повтор безрезультатных расписаний Android",
+        "en": "Repeated Android schedules without effects"
+      },
+      "note": {
+        "ru": "60 из 73 запусков заблокированы на прежней общей причине бюджета; 15 запросов по каждой финальной метрике. 10 блокировок без 429. Core983/Android241 кандидат ограничивает повтор на той же подтверждённой основе, проверяет HEAD/CI и cooldown перед моделью; причины остановки различаются. Предрелизный CI 52178562933 зелёный, 709 тестов, arm64/API 29; выпуск и живая проверка ожидаются. Допуск специалистов остаётся отдельной задачей.",
+        "en": "60 of 73 runs were blocked under the old generic budget reason; each reported 15 model requests. Ten blocks had no 429. Core983/Android241 candidate limits repeated attempts on the same verified basis, checks HEAD/CI and cooldown before the model, and distinguishes stop causes. Prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; publication and live replay remain pending. Specialist admission is separate."
+      },
+      "source": "docs/audit-android-hive-240-long-run-2026-12-27.md",
+      "history": [
+        {
+          "date": "2026-12-27",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "hive-layout-live-visual-stability-2026-12-27",
       "area": "ui",

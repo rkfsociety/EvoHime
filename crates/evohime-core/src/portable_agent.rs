@@ -721,6 +721,7 @@ enum BudgetStop {
     Calls,
     Output,
     Stalled,
+    NoEffect,
 }
 
 impl BudgetStop {
@@ -730,6 +731,7 @@ impl BudgetStop {
             Self::Calls => "calls",
             Self::Output => "output",
             Self::Stalled => "stalled",
+            Self::NoEffect => "no_effect",
         }
     }
 
@@ -739,6 +741,7 @@ impl BudgetStop {
             Self::Calls => "вызовов инструментов",
             Self::Output => "объёма результатов",
             Self::Stalled => "работы без прогресса",
+            Self::NoEffect => "работы без подтверждённых изменений",
         }
     }
 }
@@ -1056,11 +1059,22 @@ async fn finish_at_budget(
     state: &TaskState,
 ) -> ChatResult {
     progress("budget", stop.code());
-    host.diagnostic("tool_budget_exhausted", state.calls as u64);
+    host.diagnostic(
+        match stop {
+            BudgetStop::NoEffect => "task_no_effect_stop",
+            BudgetStop::Stalled => "task_stalled_stop",
+            _ => "tool_budget_exhausted",
+        },
+        state.calls as u64,
+    );
     messages.push(
         ChatMessage::text(
             ChatRole::System,
-            "The tool budget is exhausted. No more tools are available. Give a concise final report based only on the evidence already collected. Clearly distinguish verified work, partial findings and unfinished work. Never claim an unexecuted action succeeded. If a GitHub proposal was prepared, publication is handled separately by the application; report it as prepared, not published.",
+            match stop {
+                BudgetStop::NoEffect => "Execution stopped after a bounded investigation without confirmed changes. No more tools are available. Give a concise final report based only on collected evidence. Distinguish verified facts from partial findings and unfinished work; never claim an unexecuted action succeeded. If a GitHub proposal was prepared, publication is handled separately by the application; report it as prepared, not published.",
+                BudgetStop::Stalled => "Execution stopped because no new evidence was confirmed. No more tools are available. Give a concise final report based only on collected evidence. Distinguish verified facts from partial findings and unfinished work; never claim an unexecuted action succeeded. If a GitHub proposal was prepared, publication is handled separately by the application; report it as prepared, not published.",
+                _ => "The tool budget is exhausted. No more tools are available. Give a concise final report based only on the evidence already collected. Clearly distinguish verified work, partial findings and unfinished work. Never claim an unexecuted action succeeded. If a GitHub proposal was prepared, publication is handled separately by the application; report it as prepared, not published.",
+            },
         ),
     );
     progress(
@@ -1332,7 +1346,9 @@ async fn run_inner(
             host.diagnostic("task_budget_expanded", limits.active.rounds as u64);
             progress("budget_expanded", "");
         }
-        let stop = if state.stalled(round) || (state.requires_effect && action_idle >= 14) {
+        let stop = if state.requires_effect && action_idle >= 14 {
+            Some(BudgetStop::NoEffect)
+        } else if state.stalled(round) {
             Some(BudgetStop::Stalled)
         } else {
             state.stop(limits.active, round)
@@ -3511,7 +3527,7 @@ mod tests {
         )
         .await
         .expect("partial report");
-        assert_eq!(stop, "stalled");
+        assert_eq!(stop, "no_effect");
         assert_eq!(expansions, 0);
         // Fresh evidence justifies a local implementation attempt, not a Hive detour.
         assert_eq!(host.recoveries, 0);

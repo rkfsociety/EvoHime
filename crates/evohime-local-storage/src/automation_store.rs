@@ -601,6 +601,65 @@ pub fn list_runs(
     rows.collect()
 }
 
+/// Returns a bounded exact-schedule history in immutable creation order.
+/// Updating a terminal run or appending an owner retry receipt does not reorder it.
+pub fn list_runs_by_creation(
+    connection: &Connection,
+    owner_scope: &str,
+    definition_id: &str,
+    limit: u32,
+) -> rusqlite::Result<Vec<AutomationRunRecord>> {
+    let mut statement = connection.prepare(
+        "SELECT run_id, definition_id, revision, owner_scope, idempotency_key, payload_hash, state, generation, permission_snapshot, approval_snapshot FROM automation_runs WHERE owner_scope=?1 AND definition_id=?2 ORDER BY created_at_ms DESC, run_id DESC LIMIT ?3",
+    )?;
+    let rows = statement.query_map(
+        params![owner_scope, definition_id, limit.clamp(1, 256)],
+        map_run,
+    )?;
+    rows.collect()
+}
+
+/// Bounded exact-schedule history of decisive Android Hive records only.
+/// Cheap observation/deferred wakes cannot push failures or owner/publication
+/// boundaries out of this window. A revision of None includes all revisions.
+pub fn list_android_preflight_history(
+    connection: &Connection,
+    owner_scope: &str,
+    definition_id: &str,
+    revision: Option<u64>,
+    boundary_only: bool,
+    limit: u32,
+) -> rusqlite::Result<Vec<AutomationRunRecord>> {
+    let events = if boundary_only {
+        "'android_hive.retry_requested','android_hive.publish_intent'"
+    } else {
+        "'android_hive.retry_requested','android_hive.publish_intent','android_hive.preflight_attempt_result'"
+    };
+    let sql=format!("SELECT run_id,definition_id,revision,owner_scope,idempotency_key,payload_hash,state,generation,permission_snapshot,approval_snapshot FROM automation_runs r WHERE owner_scope=?1 AND definition_id=?2 AND (?3 IS NULL OR revision=?3) AND EXISTS(SELECT 1 FROM automation_run_events e WHERE e.run_id=r.run_id AND e.event_type IN ({events})) ORDER BY created_at_ms DESC,run_id DESC LIMIT ?4");
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement.query_map(
+        params![
+            owner_scope,
+            definition_id,
+            revision.map(|value| value as i64),
+            limit.clamp(1, 256)
+        ],
+        map_run,
+    )?;
+    rows.collect()
+}
+
+/// Fetch the latest exact event type regardless of total history length.
+pub fn latest_run_event(
+    connection: &Connection,
+    run_id: &str,
+    event_type: &str,
+) -> rusqlite::Result<Option<AutomationRunEventRecord>> {
+    connection.query_row("SELECT run_sequence,event_type,generation,payload_json,created_at_ms FROM automation_run_events WHERE run_id=?1 AND event_type=?2 ORDER BY run_sequence DESC LIMIT 1", params![run_id,event_type], |row| {
+        Ok(AutomationRunEventRecord {run_sequence:row.get::<_,i64>(0)? as u64,event_type:row.get(1)?,generation:row.get::<_,i64>(2)? as u64,payload_json:row.get(3)?,created_at_ms:row.get(4)?})
+    }).optional()
+}
+
 /// Lists events after `after_sequence`, ordered by sequence and capped at 256 rows.
 pub fn list_run_events(
     connection: &Connection,

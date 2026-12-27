@@ -144,6 +144,7 @@ pub async fn enable(
     if !id_valid(id) {
         return Err("Неверный ID команды".into());
     }
+    let mut explicitly_resumed = false;
     if enabled {
         let db = journal.database.lock().await;
         let schedule = schedules::list_background_schedules(db.connection(), SCOPE, 256)
@@ -151,6 +152,7 @@ pub async fn enable(
             .into_iter()
             .find(|schedule| schedule.schedule_id == id)
             .ok_or("Расписание недоступно")?;
+        explicitly_resumed = !schedule.enabled;
         let record = runs::get_definition(
             db.connection(),
             &schedule.definition_id,
@@ -168,17 +170,44 @@ pub async fn enable(
     }
     if enabled && !confirmed_publication {
         let db = journal.database.lock().await;
-        for run in runs::list_runs(db.connection(), SCOPE, id, 256).map_err(failure)? {
-            let events =
-                runs::list_run_events(db.connection(), &run.run_id, -1, 256).map_err(failure)?;
-            if events
-                .iter()
-                .any(|e| e.event_type == "android_hive.publish_intent")
+        let boundary = latest_publication_boundary(db.connection(), id)?;
+        if !retry_after_intent(&boundary) && publication_uncertain(&boundary) {
+            return Err(
+                "Проверьте исход предыдущей публикации в GitHub и подтвердите возобновление в Улье"
+                    .into(),
+            );
+        }
+    }
+    if explicitly_resumed {
+        // Preserve the last terminal result and record a new explicit owner
+        // retry boundary before enabling the schedule. A later wake never
+        // interprets a periodic scheduler tick as an owner retry.
+        let mut db = journal.database.lock().await;
+        if let Some(prior) = runs::list_runs_by_creation(db.connection(), SCOPE, id, 256)
+            .map_err(failure)?
+            .into_iter()
+            .find(|run| {
+                matches!(
+                    run.state.as_str(),
+                    "completed" | "blocked" | "failed" | "cancelled"
+                )
+            })
+        {
+            if !runs::transition_run(
+                db.connection_mut(),
+                runs::RunTransition {
+                    run_id: &prior.run_id,
+                    from_state: &prior.state,
+                    to_state: &prior.state,
+                    generation: prior.generation,
+                    event_type: "android_hive.retry_requested",
+                    payload_json: "{}",
+                    now_ms: now(),
+                },
+            )
+            .map_err(failure)?
             {
-                if publication_uncertain(&events) {
-                    return Err("Проверьте исход предыдущей публикации в GitHub и подтвердите возобновление в Улье".into());
-                }
-                break;
+                return Err("Не удалось сохранить повторный запуск".into());
             }
         }
     }
@@ -334,6 +363,476 @@ pub async fn claim(journal: &EventJournal, run_id: &str) -> Result<AgentDefiniti
     Ok(definition)
 }
 
+/// A complete, exact-HEAD CI observation used only for preflight admission.
+/// Observed success is not a publication receipt or proof all required checks ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreflightCi {
+    /// All observed, complete exact-HEAD runs succeeded.
+    ObservedSuccess,
+    /// Terminal observed failure, with no active runs.
+    Failed,
+    /// Actual active exact-HEAD runs.
+    Pending,
+    /// Workflow files exist but no exact-HEAD runs were observed.
+    Untriggered,
+    /// Terminal skipped/neutral/other non-success checks; not active and not green.
+    Inconclusive,
+    /// Complete tree proves absence of workflow files and runs.
+    NoWorkflows,
+    /// Incomplete, malformed or unavailable observations.
+    Unknown,
+}
+
+impl PreflightCi {
+    fn eligible(self) -> bool {
+        matches!(
+            self,
+            Self::ObservedSuccess | Self::Failed | Self::NoWorkflows
+        )
+    }
+}
+
+/// Bounded CI evidence projected before any model request.
+#[derive(Clone, Debug)]
+pub struct PreflightObservation {
+    /// Classified exact observation, never publication success proof.
+    pub ci: PreflightCi,
+    /// Canonical hash of bounded run metadata (not raw text).
+    pub digest: String,
+    /// Exact failed run IDs only; no logs, secrets or names in the digest.
+    pub failed_runs: Vec<u64>,
+}
+
+fn preflight_observation(
+    ci: PreflightCi,
+    rows: &Value,
+    failed_runs: Vec<u64>,
+) -> PreflightObservation {
+    let bytes = serde_json::to_vec(&(ci, rows)).unwrap_or_default();
+    PreflightObservation {
+        ci,
+        digest: hex::encode(Sha256::digest(bytes)),
+        failed_runs,
+    }
+}
+
+/// Classify one complete, scoped Actions observation. An empty list requires
+/// independent full-tree workflow presence evidence; no checks is never green.
+pub fn observe_preflight_ci(
+    report: &Value,
+    head: &str,
+    branch: &str,
+    workflows_configured: Option<bool>,
+) -> PreflightObservation {
+    let unknown = || preflight_observation(PreflightCi::Unknown, &Value::Null, Vec::new());
+    if !valid_digest(head, 40)
+        || branch.is_empty()
+        || report["sha"] != head
+        || report["truncated"] != false
+    {
+        return unknown();
+    }
+    let Some(items) = report["items"].as_array() else {
+        return unknown();
+    };
+    if items.len() > 256 || report["total_count"].as_u64() != Some(items.len() as u64) {
+        return unknown();
+    }
+    if items.is_empty() {
+        return preflight_observation(
+            match workflows_configured {
+                Some(false) => PreflightCi::NoWorkflows,
+                Some(true) => PreflightCi::Untriggered,
+                None => PreflightCi::Unknown,
+            },
+            &json!([]),
+            Vec::new(),
+        );
+    }
+    let mut rows = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    let mut failures = Vec::new();
+    let mut active = false;
+    let mut unknown_conclusion = false;
+    for row in items {
+        if row["head_sha"] != head || row["head_branch"] != branch {
+            return unknown();
+        }
+        let Some(id) = row["id"].as_u64().filter(|n| *n > 0) else {
+            return unknown();
+        };
+        let Some(attempt) = row["run_attempt"].as_u64().filter(|n| *n > 0) else {
+            return unknown();
+        };
+        let Some(workflow) = row["workflow_id"].as_u64().filter(|n| *n > 0) else {
+            return unknown();
+        };
+        let Some(status) = row["status"].as_str() else {
+            return unknown();
+        };
+        let conclusion = row["conclusion"].as_str().unwrap_or("");
+        if !ids.insert(id) {
+            return unknown();
+        }
+        if matches!(
+            status,
+            "queued" | "in_progress" | "requested" | "waiting" | "pending"
+        ) {
+            if !conclusion.is_empty() {
+                return unknown();
+            }
+            active = true;
+        } else if status == "completed" {
+            if matches!(
+                conclusion,
+                "failure" | "startup_failure" | "timed_out" | "action_required" | "cancelled"
+            ) {
+                failures.push(id);
+            } else if conclusion != "success" {
+                unknown_conclusion = true;
+            }
+        } else {
+            return unknown();
+        }
+        rows.push((id, attempt, workflow, status, conclusion));
+    }
+    rows.sort_unstable_by_key(|row| row.0);
+    failures.sort_unstable();
+    let ci = if active {
+        PreflightCi::Pending
+    } else if !failures.is_empty() {
+        PreflightCi::Failed
+    } else if unknown_conclusion {
+        PreflightCi::Inconclusive
+    } else {
+        PreflightCi::ObservedSuccess
+    };
+    preflight_observation(ci, &json!(rows), failures)
+}
+
+/// Caller-supplied observation from the authenticated GitHub adapter. Core
+/// validates target and derives the fingerprint from its durable definition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledPreflightBasis {
+    /// Authenticated GitHub account numeric identity.
+    pub account_id: u64,
+    /// Bound repository name.
+    pub repository: String,
+    /// Bound branch name.
+    pub branch: String,
+    /// Immutable branch head observed before model admission.
+    pub head_sha: String,
+    /// Canonical exact CI basis digest.
+    pub ci_digest: String,
+    /// Observed CI state.
+    pub ci: PreflightCi,
+}
+
+const MAX_UNCHANGED_ATTEMPTS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreflightAdmission {
+    /// Model may perform one bounded occurrence.
+    Proceed,
+    /// CI not settled; no model call.
+    CiPending,
+    /// CI evidence unavailable; no model call.
+    CiUnknown,
+    /// Configured but untriggered exact revision, not known applicable.
+    CiUntriggered,
+    /// Terminal checks cannot prove success or required applicability.
+    CiInconclusive,
+    /// Provider cooldown; no model call.
+    ProviderCooldown,
+    /// Two unchanged unsuccessful attempts; no model call.
+    UnchangedBlocked,
+    /// Previous publication evidence incomplete; no model call.
+    PreviousPublicationUnverified,
+}
+
+impl PreflightAdmission {
+    /// Stable blocked-publication outcome, or none for an admitted model.
+    pub fn incomplete(self) -> Option<IncompletePublication> {
+        match self {
+            Self::Proceed => None,
+            Self::CiPending => Some(IncompletePublication::PreflightPending),
+            Self::CiUnknown => Some(IncompletePublication::PreflightUnknown),
+            Self::CiUntriggered => Some(IncompletePublication::PreflightUntriggered),
+            Self::CiInconclusive => Some(IncompletePublication::PreflightInconclusive),
+            Self::ProviderCooldown => Some(IncompletePublication::ProviderCooldown),
+            Self::UnchangedBlocked => Some(IncompletePublication::UnchangedBlocked),
+            Self::PreviousPublicationUnverified => {
+                Some(IncompletePublication::PreviousPublicationUnverified)
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreflightRecord {
+    schema: u32,
+    fingerprint: String,
+    eligible: bool,
+    admission: PreflightAdmission,
+}
+
+fn valid_digest(value: &str, chars: usize) -> bool {
+    value.len() == chars && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn preflight_fingerprint(
+    definition: &AgentDefinition,
+    definition_hash: &str,
+    basis: &ScheduledPreflightBasis,
+) -> Result<String, String> {
+    if !definition.valid()
+        || !definition.publish
+        || basis.account_id == 0
+        || basis.repository != definition.repository
+        || basis.branch != definition.branch
+        || !valid_digest(definition_hash, 64)
+        || !valid_digest(&basis.head_sha, 40)
+        || !valid_digest(&basis.ci_digest, 64)
+    {
+        return Err("preflight_scope_mismatch".into());
+    }
+    let bytes =
+        serde_json::to_vec(&(definition_hash, &definition.project, basis)).map_err(failure)?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+const PREFLIGHT_ADMITTED: &str = "android_hive.preflight_admitted";
+const PREFLIGHT_DEFERRED: &str = "android_hive.preflight";
+const PREFLIGHT_ATTEMPT_RESULT: &str = "android_hive.preflight_attempt_result";
+
+// One latest event of each decisive type, not the first page of the run log.
+// This also protects late publication/retry evidence against history length.
+fn decisive_run_events(
+    connection: &rusqlite::Connection,
+    run_id: &str,
+) -> Result<Vec<runs::AutomationRunEventRecord>, String> {
+    let mut events = Vec::new();
+    for kind in [
+        "android_hive.publish_intent",
+        "android_hive.publish_receipt",
+        "android_hive.publish_verification",
+        "android_hive.retry_requested",
+        PREFLIGHT_ADMITTED,
+        PREFLIGHT_DEFERRED,
+        PREFLIGHT_ATTEMPT_RESULT,
+        "android_hive.result",
+        "android_hive.interrupted",
+        "android_hive.activity",
+    ] {
+        if let Some(event) = runs::latest_run_event(connection, run_id, kind).map_err(failure)? {
+            events.push(event);
+        }
+    }
+    events.sort_unstable_by_key(|event| event.run_sequence);
+    Ok(events)
+}
+
+fn retry_after_intent(events: &[runs::AutomationRunEventRecord]) -> bool {
+    let retry = events
+        .iter()
+        .rev()
+        .find(|event| event.event_type == "android_hive.retry_requested");
+    let intent = events
+        .iter()
+        .rev()
+        .find(|event| event.event_type == "android_hive.publish_intent");
+    retry.is_some_and(|retry| intent.is_none_or(|intent| retry.run_sequence > intent.run_sequence))
+}
+
+fn latest_publication_boundary(
+    connection: &rusqlite::Connection,
+    definition_id: &str,
+) -> Result<Vec<runs::AutomationRunEventRecord>, String> {
+    match runs::list_android_preflight_history(connection, SCOPE, definition_id, None, true, 1)
+        .map_err(failure)?
+        .into_iter()
+        .next()
+    {
+        Some(prior) => decisive_run_events(connection, &prior.run_id),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn projection_run_events(
+    connection: &rusqlite::Connection,
+    run_id: &str,
+) -> Result<Vec<runs::AutomationRunEventRecord>, String> {
+    let mut events = runs::list_run_events(connection, run_id, -1, 256).map_err(failure)?;
+    for event in decisive_run_events(connection, run_id)? {
+        if !events
+            .iter()
+            .any(|existing| existing.run_sequence == event.run_sequence)
+        {
+            events.push(event);
+        }
+    }
+    events.sort_unstable_by_key(|event| event.run_sequence);
+    Ok(events)
+}
+
+/// Admit at most two unsuccessful model occurrences on an unchanged, known
+/// repo/definition/HEAD/CI basis. Scheduled wakeups remain active for cheap
+/// metadata rechecks. A new basis or explicit owner retry resets the bound.
+/// Unknown/pending observations never erase the preceding actual attempt.
+pub async fn admit_preflight(
+    journal: &EventJournal,
+    run_id: &str,
+    basis: &ScheduledPreflightBasis,
+    provider_cooling: bool,
+) -> Result<PreflightAdmission, String> {
+    let mut db = journal.database.lock().await;
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
+    if run.owner_scope != SCOPE || run.state != "running" {
+        return Err("Задача остановлена".into());
+    }
+    if !schedules::list_background_schedules(db.connection(), SCOPE, 256)
+        .map_err(failure)?
+        .iter()
+        .any(|schedule| {
+            schedule.definition_id == run.definition_id
+                && schedule.revision == run.revision
+                && schedule.enabled
+        })
+    {
+        return Err("Расписание выключено".into());
+    }
+    let own_events = decisive_run_events(db.connection(), run_id)?;
+    if own_events.iter().any(|event| {
+        matches!(
+            event.event_type.as_str(),
+            PREFLIGHT_ADMITTED | PREFLIGHT_DEFERRED
+        )
+    }) {
+        return Err("preflight_already_recorded".into());
+    }
+    let stored = runs::get_definition(db.connection(), &run.definition_id, run.revision, SCOPE)
+        .map_err(failure)?
+        .ok_or("Определение не найдено")?;
+    if hex::encode(Sha256::digest(stored.definition_json.as_bytes())) != stored.definition_hash {
+        return Err("Определение повреждено".into());
+    }
+    let definition: AgentDefinition =
+        serde_json::from_str(&stored.definition_json).map_err(failure)?;
+    let fingerprint = preflight_fingerprint(&definition, &stored.definition_hash, basis)?;
+    let mut unchanged = 0usize;
+    // Publication uncertainty stands independently of any bounded attempt scan.
+    let boundary = latest_publication_boundary(db.connection(), &run.definition_id)?;
+    let prior_unverified = !retry_after_intent(&boundary)
+        && (publication_uncertain(&boundary)
+            || confirmed_publication(&boundary).is_some_and(|receipt| {
+                receipt["sha"] == basis.head_sha
+                    && (receipt["readback_verified"] != true
+                        || (basis.ci == PreflightCi::NoWorkflows
+                            && receipt["ci_state"] != "success"))
+            }));
+    // Only atomic, countable terminal attempt records and owner/publication
+    // boundaries participate. Unlimited cheap deferred wakes do not age out
+    // either of the two decisive failed attempts.
+    for prior in runs::list_android_preflight_history(
+        db.connection(),
+        SCOPE,
+        &run.definition_id,
+        Some(run.revision),
+        false,
+        256,
+    )
+    .map_err(failure)?
+    {
+        if prior.run_id == run_id {
+            continue;
+        }
+        let events = decisive_run_events(db.connection(), &prior.run_id)?;
+        if retry_after_intent(&events)
+            || events
+                .iter()
+                .any(|event| event.event_type == "android_hive.publish_intent")
+        {
+            break;
+        }
+        let Some(event) = events
+            .iter()
+            .find(|event| event.event_type == PREFLIGHT_ADMITTED)
+        else {
+            return Err("preflight_record_invalid".into());
+        };
+        let observed: PreflightRecord =
+            serde_json::from_str(&event.payload_json).map_err(failure)?;
+        if observed.schema != 1
+            || !valid_digest(&observed.fingerprint, 64)
+            || !observed.eligible
+            || observed.admission != PreflightAdmission::Proceed
+            || !matches!(prior.state.as_str(), "blocked" | "failed")
+            || !events
+                .iter()
+                .any(|event| event.event_type == PREFLIGHT_ATTEMPT_RESULT)
+        {
+            return Err("preflight_record_invalid".into());
+        }
+        if observed.fingerprint != fingerprint {
+            break;
+        }
+        unchanged = unchanged.saturating_add(1);
+        if unchanged >= MAX_UNCHANGED_ATTEMPTS {
+            break;
+        }
+    }
+    let admission = if prior_unverified {
+        PreflightAdmission::PreviousPublicationUnverified
+    } else if basis.ci == PreflightCi::Pending {
+        PreflightAdmission::CiPending
+    } else if basis.ci == PreflightCi::Unknown {
+        PreflightAdmission::CiUnknown
+    } else if basis.ci == PreflightCi::Untriggered {
+        PreflightAdmission::CiUntriggered
+    } else if basis.ci == PreflightCi::Inconclusive {
+        PreflightAdmission::CiInconclusive
+    } else if unchanged >= MAX_UNCHANGED_ATTEMPTS {
+        PreflightAdmission::UnchangedBlocked
+    } else if provider_cooling {
+        PreflightAdmission::ProviderCooldown
+    } else {
+        PreflightAdmission::Proceed
+    };
+    let record = PreflightRecord {
+        schema: 1,
+        fingerprint,
+        eligible: basis.ci.eligible(),
+        admission,
+    };
+    if !runs::transition_run(
+        db.connection_mut(),
+        runs::RunTransition {
+            run_id,
+            from_state: "running",
+            to_state: "running",
+            generation: run.generation,
+            event_type: if admission == PreflightAdmission::Proceed {
+                PREFLIGHT_ADMITTED
+            } else {
+                PREFLIGHT_DEFERRED
+            },
+            payload_json: &serde_json::to_string(&record).map_err(failure)?,
+            now_ms: now(),
+        },
+    )
+    .map_err(failure)?
+    {
+        return Err("Задача остановлена".into());
+    }
+    Ok(admission)
+}
+
 /// Persists a publication intent before any remote mutation. A missing outcome
 /// after a restart requires manual remote verification and is never replayed.
 pub async fn publication_intent(
@@ -369,7 +868,7 @@ pub async fn publication_intent(
     {
         return Err("Публикация не разрешена".into());
     }
-    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    let events = decisive_run_events(db.connection(), run_id)?;
     if events
         .iter()
         .any(|e| e.event_type == "android_hive.publish_intent")
@@ -414,7 +913,7 @@ pub async fn publication_receipt(
     if run.owner_scope != SCOPE || run.state != "running" {
         return Err("Задача остановлена".into());
     }
-    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    let events = decisive_run_events(db.connection(), run_id)?;
     if !events
         .iter()
         .any(|e| e.event_type == "android_hive.publish_intent")
@@ -474,7 +973,7 @@ pub async fn publication_verification(
     if run.owner_scope != SCOPE || run.state != "running" {
         return Err("Задача остановлена".into());
     }
-    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    let events = decisive_run_events(db.connection(), run_id)?;
     let receipt = events
         .iter()
         .find(|event| event.event_type == "android_hive.publish_receipt")
@@ -521,7 +1020,9 @@ fn confirmed_publication(events: &[runs::AutomationRunEventRecord]) -> Option<Va
         .iter()
         .find(|event| event.event_type == "android_hive.publish_receipt")
         .and_then(|event| serde_json::from_str::<Value>(&event.payload_json).ok())?;
-    let sha = receipt["sha"].as_str()?;
+    let sha = receipt["sha"]
+        .as_str()
+        .filter(|sha| valid_digest(sha, 40))?;
     let evidence = publication_evidence(events, sha);
     receipt["readback_verified"] = json!(evidence
         .as_ref()
@@ -539,9 +1040,7 @@ fn publication_uncertain(events: &[runs::AutomationRunEventRecord]) -> bool {
     events
         .iter()
         .any(|e| e.event_type == "android_hive.publish_intent")
-        && !events
-            .iter()
-            .any(|e| e.event_type == "android_hive.publish_receipt")
+        && confirmed_publication(events).is_none()
 }
 
 fn pause_uncertain_schedule(
@@ -573,6 +1072,22 @@ pub enum IncompletePublication {
     ToolFailed,
     /// The publication proposal was incomplete and could not be finalized.
     PlanIncomplete,
+    /// Exact preflight observed active checks.
+    PreflightPending,
+    /// Workflow files exist but no runs for exact HEAD were observed.
+    PreflightUntriggered,
+    /// Terminal checks do not prove required success.
+    PreflightInconclusive,
+    /// Exact-head check configuration or observations were unavailable.
+    PreflightUnknown,
+    /// No new model work while provider cooldown is active.
+    ProviderCooldown,
+    /// Repeated admitted attempts produced no effect on this basis.
+    UnchangedBlocked,
+    /// Prior write receipt has no independent readback or remains uncertain.
+    PreviousPublicationUnverified,
+    /// No successful implementation action occurred before the bounded stop.
+    NoEffect,
 }
 
 impl IncompletePublication {
@@ -581,6 +1096,14 @@ impl IncompletePublication {
             Self::NotPerformed => "publication_not_performed",
             Self::ToolFailed => "publication_tool_failed",
             Self::PlanIncomplete => "unpublished_incomplete_plan",
+            Self::PreflightPending => "preflight_ci_pending",
+            Self::PreflightUntriggered => "preflight_ci_untriggered",
+            Self::PreflightInconclusive => "preflight_ci_inconclusive",
+            Self::PreflightUnknown => "preflight_ci_unknown",
+            Self::ProviderCooldown => "provider_cooldown",
+            Self::UnchangedBlocked => "preflight_unchanged_blocked",
+            Self::PreviousPublicationUnverified => "previous_publication_unverified",
+            Self::NoEffect => "unpublished_no_effect",
         }
     }
 }
@@ -620,7 +1143,12 @@ impl RunActivity {
         ) {
             return;
         }
-        if kind == "budget" && matches!(detail, "stalled" | "rounds" | "calls" | "output") {
+        if kind == "budget"
+            && matches!(
+                detail,
+                "stalled" | "no_effect" | "rounds" | "calls" | "output"
+            )
+        {
             self.stop_reason = Some(detail.to_owned());
         }
         let mut event = json!({"at_ms":now(),"kind":kind});
@@ -633,6 +1161,7 @@ impl RunActivity {
                 "change_not_staged"
                     | "unresolved_tool_error"
                     | "stalled"
+                    | "no_effect"
                     | "rounds"
                     | "calls"
                     | "output"
@@ -641,6 +1170,11 @@ impl RunActivity {
             event["reason"] = json!(detail);
         }
         self.push(event);
+    }
+
+    /// Exact Core stop reason, not a guessed tool count.
+    pub fn no_effect(&self) -> bool {
+        self.stop_reason.as_deref() == Some("no_effect")
     }
 
     /// Retain static Core diagnostic codes and numeric metrics only.
@@ -702,6 +1236,8 @@ impl RunActivity {
                 | "tool_not_allowed"
                 | "task_strategy_changed"
                 | "task_action_strategy_changed"
+                | "task_no_effect_stop"
+                | "task_stalled_stop"
                 | "task_premature_final"
                 | "task_implementation_reminder"
                 | "provider_unstructured_tool_markup"
@@ -734,7 +1270,7 @@ pub async fn record_activity(
     if run.owner_scope != SCOPE || run.state != "running" {
         return Err("Задача остановлена".into());
     }
-    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    let events = decisive_run_events(db.connection(), run_id)?;
     if events
         .iter()
         .any(|e| e.event_type == "android_hive.activity")
@@ -804,7 +1340,7 @@ async fn finish_with_partial(
     if run.owner_scope != SCOPE || run.state != "running" {
         return Err("Задача остановлена".into());
     }
-    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    let events = decisive_run_events(db.connection(), run_id)?;
     let uncertain = publication_uncertain(&events);
     if uncertain {
         // Never start another automatic publication until the user has
@@ -854,6 +1390,15 @@ async fn finish_with_partial(
     if !contract::transition_allowed(contract::RunState::Running, next) {
         return Err("Неверный переход".into());
     }
+    let counted_attempt = unpublished
+        && matches!(state, "blocked" | "failed")
+        && events
+            .iter()
+            .any(|event| event.event_type == PREFLIGHT_ADMITTED)
+        && !matches!(
+            payload["error"].as_str(),
+            Some("cancelled_by_system" | "unknown_after_restart")
+        );
     let saved = runs::transition_run(
         db.connection_mut(),
         runs::RunTransition {
@@ -861,7 +1406,11 @@ async fn finish_with_partial(
             from_state: "running",
             to_state: state,
             generation: run.generation,
-            event_type: "android_hive.result",
+            event_type: if counted_attempt {
+                PREFLIGHT_ATTEMPT_RESULT
+            } else {
+                "android_hive.result"
+            },
             payload_json: &payload.to_string(),
             now_ms: now(),
         },
@@ -878,8 +1427,7 @@ pub async fn recover(journal: &EventJournal) -> Result<(), String> {
     let mut db = journal.database.lock().await;
     for run in runs::list_runs(db.connection(), SCOPE, "", 256).map_err(failure)? {
         if matches!(run.state.as_str(), "starting" | "running") {
-            let events =
-                runs::list_run_events(db.connection(), &run.run_id, -1, 256).map_err(failure)?;
+            let events = decisive_run_events(db.connection(), &run.run_id)?;
             let uncertain = publication_uncertain(&events);
             if uncertain {
                 pause_uncertain_schedule(db.connection_mut(), &run.definition_id)?;
@@ -929,7 +1477,7 @@ fn project_run(
         .find(|e| {
             matches!(
                 e.event_type.as_str(),
-                "android_hive.result" | "android_hive.interrupted"
+                "android_hive.result" | "android_hive.interrupted" | PREFLIGHT_ATTEMPT_RESULT
             )
         })
         .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok());
@@ -963,8 +1511,13 @@ fn project_run(
         .find(|e| e.event_type == "android_hive.transition")
         .map(|e| e.created_at_ms);
     let last_event_at_ms = events.last().map(|e| e.created_at_ms);
+    let preflight=events.iter().find(|event|matches!(event.event_type.as_str(),PREFLIGHT_ADMITTED|PREFLIGHT_DEFERRED))
+        .and_then(|event|serde_json::from_str::<PreflightRecord>(&event.payload_json).ok())
+        .filter(|record|record.schema==1 && valid_digest(&record.fingerprint,64))
+        .map(|record|json!({"admission":record.admission,"model_admitted":record.admission==PreflightAdmission::Proceed}));
     json!({
         "id":run.run_id,"schedule":run.definition_id,"state":run.state,"outcome":payload,
+        "preflight":preflight,
         "definition":definition.map(definition_view),
         "started_at_ms":started_at_ms,"last_event_at_ms":last_event_at_ms
     })
@@ -990,7 +1543,7 @@ pub async fn run_history(journal: &EventJournal, run_id: &str) -> Result<Value, 
     {
         return Err("Определение повреждено".into());
     }
-    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    let events = projection_run_events(db.connection(), run_id)?;
     let mut value = project_run(&run, &events, Some(&definition));
     value["activity"] = events
         .iter()
@@ -1053,8 +1606,7 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
     }
     let mut history = Vec::new();
     for run in runs::list_runs(db.connection(), SCOPE, "", 40).map_err(failure)? {
-        let events =
-            runs::list_run_events(db.connection(), &run.run_id, -1, 256).map_err(failure)?;
+        let events = projection_run_events(db.connection(), &run.run_id)?;
         let definition =
             runs::get_definition(db.connection(), &run.definition_id, run.revision, SCOPE)
                 .map_err(failure)?
@@ -1092,6 +1644,604 @@ mod tests {
             interval_ms: MIN_INTERVAL,
         }
     }
+    fn report(head: &str, items: Vec<Value>) -> Value {
+        json!({"sha":head,"truncated":false,"total_count":items.len(),"items":items})
+    }
+
+    fn run_item(head: &str, id: u64, attempt: u64, status: &str, conclusion: &str) -> Value {
+        json!({"head_sha":head,"head_branch":"main","id":id,"run_attempt":attempt,"workflow_id":7,"status":status,"conclusion":conclusion})
+    }
+
+    #[test]
+    fn preflight_ci_distinguishes_empty_unknown_pending_and_exact_failure() {
+        let head = "a".repeat(40);
+        let empty = report(&head, vec![]);
+        assert_eq!(
+            observe_preflight_ci(&empty, &head, "main", None).ci,
+            PreflightCi::Unknown
+        );
+        assert_eq!(
+            observe_preflight_ci(&empty, &head, "main", Some(true)).ci,
+            PreflightCi::Untriggered
+        );
+        assert_eq!(
+            observe_preflight_ci(
+                &report(&head, vec![run_item(&head, 9, 1, "completed", "skipped")]),
+                &head,
+                "main",
+                None
+            )
+            .ci,
+            PreflightCi::Inconclusive
+        );
+        assert_eq!(
+            observe_preflight_ci(
+                &report(&head, vec![run_item(&head, 9, 1, "completed", "neutral")]),
+                &head,
+                "main",
+                None
+            )
+            .ci,
+            PreflightCi::Inconclusive
+        );
+        assert_eq!(
+            observe_preflight_ci(&empty, &head, "main", Some(false)).ci,
+            PreflightCi::NoWorkflows
+        );
+        let failed = run_item(&head, 3, 1, "completed", "failure");
+        let active = run_item(&head, 4, 1, "in_progress", "");
+        assert_eq!(
+            observe_preflight_ci(
+                &report(&head, vec![failed.clone(), active]),
+                &head,
+                "main",
+                None
+            )
+            .ci,
+            PreflightCi::Pending
+        );
+        let observation =
+            observe_preflight_ci(&report(&head, vec![failed.clone()]), &head, "main", None);
+        assert_eq!(observation.ci, PreflightCi::Failed);
+        assert_eq!(observation.failed_runs, vec![3]);
+        let rerun = observe_preflight_ci(
+            &report(&head, vec![run_item(&head, 3, 2, "completed", "failure")]),
+            &head,
+            "main",
+            None,
+        );
+        assert_ne!(observation.digest, rerun.digest);
+        let green = run_item(&head, 5, 1, "completed", "success");
+        let one = observe_preflight_ci(
+            &report(&head, vec![green.clone(), failed.clone()]),
+            &head,
+            "main",
+            None,
+        );
+        let two = observe_preflight_ci(
+            &report(&head, vec![failed.clone(), green.clone()]),
+            &head,
+            "main",
+            None,
+        );
+        assert_eq!(one.digest, two.digest);
+        assert_eq!(
+            observe_preflight_ci(&report(&head, vec![green.clone()]), &head, "main", None).ci,
+            PreflightCi::ObservedSuccess
+        );
+        assert_eq!(
+            observe_preflight_ci(
+                &report(&head, vec![green.clone(), green]),
+                &head,
+                "main",
+                None
+            )
+            .ci,
+            PreflightCi::Unknown
+        );
+        assert_eq!(
+            observe_preflight_ci(&report(&head, vec![failed.clone()]), &head, "other", None).ci,
+            PreflightCi::Unknown
+        );
+        let mut truncated = report(&head, vec![failed]);
+        truncated["truncated"] = json!(true);
+        assert_eq!(
+            observe_preflight_ci(&truncated, &head, "main", None).ci,
+            PreflightCi::Unknown
+        );
+    }
+
+    fn preflight_test_definition() -> AgentDefinition {
+        let mut def = definition();
+        def.github_session = uuid::Uuid::new_v4().to_string();
+        def.repository = "owner/repo".into();
+        def.branch = "main".into();
+        def.publish = true;
+        def
+    }
+
+    fn preflight_test_basis() -> ScheduledPreflightBasis {
+        ScheduledPreflightBasis {
+            account_id: 1,
+            repository: "owner/repo".into(),
+            branch: "main".into(),
+            head_sha: "a".repeat(40),
+            ci_digest: "b".repeat(64),
+            ci: PreflightCi::ObservedSuccess,
+        }
+    }
+
+    async fn next_preflight_occurrence(journal: &EventJournal, at: i64) -> String {
+        journal.poll_durable_background_execution(at).await.unwrap();
+        let run = due(journal).await.unwrap().remove(0);
+        claim(journal, &run).await.unwrap();
+        run
+    }
+
+    #[tokio::test]
+    async fn preflight_defer_persists_and_resets_only_on_changed_basis_or_explicit_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let journal = EventJournal::open(&path).unwrap();
+        let id = create(&journal, preflight_test_definition()).await.unwrap();
+        let first = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &first).await.unwrap();
+        let basis = preflight_test_basis();
+        let time = now();
+        assert_eq!(
+            admit_preflight(&journal, &first, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        assert!(admit_preflight(&journal, &first, &basis, false)
+            .await
+            .is_err());
+        finish_incomplete_publication(
+            &journal,
+            &first,
+            "no effect",
+            IncompletePublication::NoEffect,
+        )
+        .await
+        .unwrap();
+        let second = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 2).await;
+        assert_eq!(
+            admit_preflight(&journal, &second, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        finish(&journal, &second, Err("provider_rate_limited"))
+            .await
+            .unwrap();
+        drop(journal);
+        let journal = EventJournal::open(&path).unwrap();
+        let third = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 3).await;
+        assert_eq!(
+            admit_preflight(&journal, &third, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::UnchangedBlocked
+        );
+        assert_eq!(
+            run_history(&journal, &third).await.unwrap()["publication_intent"],
+            false
+        );
+        finish_incomplete_publication(
+            &journal,
+            &third,
+            "deferred",
+            IncompletePublication::UnchangedBlocked,
+        )
+        .await
+        .unwrap();
+        let fourth = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 4).await;
+        let mut waiting = basis.clone();
+        waiting.ci = PreflightCi::Pending;
+        waiting.ci_digest = "c".repeat(64);
+        assert_eq!(
+            admit_preflight(&journal, &fourth, &waiting, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::CiPending
+        );
+        finish_incomplete_publication(
+            &journal,
+            &fourth,
+            "waiting",
+            IncompletePublication::PreflightPending,
+        )
+        .await
+        .unwrap();
+        let fifth = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 5).await;
+        assert_eq!(
+            admit_preflight(&journal, &fifth, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::UnchangedBlocked
+        );
+        finish_incomplete_publication(
+            &journal,
+            &fifth,
+            "deferred",
+            IncompletePublication::UnchangedBlocked,
+        )
+        .await
+        .unwrap();
+        enable(&journal, &id, false, false).await.unwrap();
+        enable(&journal, &id, true, false).await.unwrap();
+        let sixth = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 6).await;
+        assert_eq!(
+            admit_preflight(&journal, &sixth, &basis, true)
+                .await
+                .unwrap(),
+            PreflightAdmission::ProviderCooldown
+        );
+        finish_incomplete_publication(
+            &journal,
+            &sixth,
+            "cooldown",
+            IncompletePublication::ProviderCooldown,
+        )
+        .await
+        .unwrap();
+        let seventh = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 7).await;
+        assert_eq!(
+            admit_preflight(&journal, &seventh, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        finish_incomplete_publication(
+            &journal,
+            &seventh,
+            "no effect",
+            IncompletePublication::NoEffect,
+        )
+        .await
+        .unwrap();
+        let eighth = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 8).await;
+        let mut changed = basis.clone();
+        changed.head_sha = "d".repeat(40);
+        assert_eq!(
+            admit_preflight(&journal, &eighth, &changed, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_defer_does_not_age_out_after_256_cheap_wakes_or_late_retry_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let journal = EventJournal::open(&path).unwrap();
+        let id = create(&journal, preflight_test_definition()).await.unwrap();
+        let time = now();
+        let first = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &first).await.unwrap();
+        let basis = preflight_test_basis();
+        assert_eq!(
+            admit_preflight(&journal, &first, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        finish_incomplete_publication(
+            &journal,
+            &first,
+            "no effect",
+            IncompletePublication::NoEffect,
+        )
+        .await
+        .unwrap();
+        let second = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 2).await;
+        assert_eq!(
+            admit_preflight(&journal, &second, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        finish(&journal, &second, Err("provider_rate_limited"))
+            .await
+            .unwrap();
+        let third = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 3).await;
+        assert_eq!(
+            admit_preflight(&journal, &third, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::UnchangedBlocked
+        );
+        finish_incomplete_publication(
+            &journal,
+            &third,
+            "deferred",
+            IncompletePublication::UnchangedBlocked,
+        )
+        .await
+        .unwrap();
+        {
+            // Stable fixture of 260 later metadata-only wakes using the actual
+            // deferred receipt, not 260 calls to provider or wall-clock sleeps.
+            let mut db = journal.database.lock().await;
+            let payload = runs::latest_run_event(db.connection(), &third, PREFLIGHT_DEFERRED)
+                .unwrap()
+                .unwrap()
+                .payload_json;
+            for index in 0..260 {
+                let key = format!("fixture-cheap-{index}");
+                let row = runs::AutomationRunRecord {
+                    run_id: key.clone(),
+                    definition_id: id.clone(),
+                    revision: 1,
+                    owner_scope: SCOPE.into(),
+                    idempotency_key: key.clone(),
+                    payload_hash: "a".repeat(64),
+                    state: "blocked".into(),
+                    generation: 1,
+                    permission_snapshot: "{}".into(),
+                    approval_snapshot: "{}".into(),
+                };
+                let timestamp = time + MIN_INTERVAL * 3 + 1000 + index;
+                runs::insert_run(db.connection(), &row, timestamp).unwrap();
+                assert!(runs::transition_run(
+                    db.connection_mut(),
+                    runs::RunTransition {
+                        run_id: &key,
+                        from_state: "blocked",
+                        to_state: "blocked",
+                        generation: 1,
+                        event_type: PREFLIGHT_DEFERRED,
+                        payload_json: &payload,
+                        now_ms: timestamp,
+                    }
+                )
+                .unwrap());
+            }
+            assert_eq!(
+                runs::list_android_preflight_history(
+                    db.connection(),
+                    SCOPE,
+                    &id,
+                    Some(1),
+                    false,
+                    256
+                )
+                .unwrap()
+                .len(),
+                2
+            );
+        }
+        drop(journal);
+        let journal = EventJournal::open(&path).unwrap();
+        let fourth = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 4).await;
+        assert_eq!(
+            admit_preflight(&journal, &fourth, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::UnchangedBlocked
+        );
+        finish_incomplete_publication(
+            &journal,
+            &fourth,
+            "deferred",
+            IncompletePublication::UnchangedBlocked,
+        )
+        .await
+        .unwrap();
+        {
+            let mut db = journal.database.lock().await;
+            let run = runs::get_run(db.connection(), &fourth).unwrap().unwrap();
+            for _ in 0..260 {
+                assert!(runs::transition_run(
+                    db.connection_mut(),
+                    runs::RunTransition {
+                        run_id: &fourth,
+                        from_state: "blocked",
+                        to_state: "blocked",
+                        generation: run.generation,
+                        event_type: "fixture.noise",
+                        payload_json: "{}",
+                        now_ms: now(),
+                    }
+                )
+                .unwrap());
+            }
+        }
+        enable(&journal, &id, false, false).await.unwrap();
+        enable(&journal, &id, true, false).await.unwrap();
+        let fifth = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 5).await;
+        assert_eq!(
+            admit_preflight(&journal, &fifth, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+    }
+
+    #[tokio::test]
+    async fn late_publication_intent_keeps_uncertain_gate_beyond_first_event_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        let id = create(&journal, preflight_test_definition()).await.unwrap();
+        let first = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &first).await.unwrap();
+        {
+            let mut db = journal.database.lock().await;
+            let run = runs::get_run(db.connection(), &first).unwrap().unwrap();
+            for _ in 0..260 {
+                assert!(runs::transition_run(
+                    db.connection_mut(),
+                    runs::RunTransition {
+                        run_id: &first,
+                        from_state: "running",
+                        to_state: "running",
+                        generation: run.generation,
+                        event_type: "fixture.noise",
+                        payload_json: "{}",
+                        now_ms: now(),
+                    }
+                )
+                .unwrap());
+            }
+        }
+        publication_intent(
+            &journal,
+            &first,
+            &json!({"ready":true,"repository":"owner/repo","branch":"main"}),
+        )
+        .await
+        .unwrap();
+        finish(&journal, &first, Err("publication_uncertain_check_github"))
+            .await
+            .unwrap();
+        assert_eq!(
+            run_history(&journal, &first).await.unwrap()["publication_intent"],
+            true
+        );
+        assert!(enable(&journal, &id, true, false).await.is_err());
+        assert!(enable(&journal, &id, true, true).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn configured_untriggered_and_inconclusive_remain_no_model_after_owner_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        let id = create(&journal, preflight_test_definition()).await.unwrap();
+        let time = now();
+        let first = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &first).await.unwrap();
+        let mut basis = preflight_test_basis();
+        basis.ci = PreflightCi::Untriggered;
+        assert_eq!(
+            admit_preflight(&journal, &first, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::CiUntriggered
+        );
+        finish_incomplete_publication(
+            &journal,
+            &first,
+            "untriggered",
+            IncompletePublication::PreflightUntriggered,
+        )
+        .await
+        .unwrap();
+        enable(&journal, &id, false, false).await.unwrap();
+        enable(&journal, &id, true, false).await.unwrap();
+        let second = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 2).await;
+        assert_eq!(
+            admit_preflight(&journal, &second, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::CiUntriggered
+        );
+        finish_incomplete_publication(
+            &journal,
+            &second,
+            "untriggered",
+            IncompletePublication::PreflightUntriggered,
+        )
+        .await
+        .unwrap();
+        let third = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 3).await;
+        basis.ci = PreflightCi::Inconclusive;
+        assert_eq!(
+            admit_preflight(&journal, &third, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::CiInconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_user_cancellation_does_not_consume_failure_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        create(&journal, preflight_test_definition()).await.unwrap();
+        let base = now();
+        let first = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &first).await.unwrap();
+        let basis = preflight_test_basis();
+        assert_eq!(
+            admit_preflight(&journal, &first, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        finish(&journal, &first, Err("cancelled_by_system"))
+            .await
+            .unwrap();
+        let second = next_preflight_occurrence(&journal, base + MIN_INTERVAL * 2).await;
+        assert_eq!(
+            admit_preflight(&journal, &second, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        finish_incomplete_publication(
+            &journal,
+            &second,
+            "no effect",
+            IncompletePublication::NoEffect,
+        )
+        .await
+        .unwrap();
+        let third = next_preflight_occurrence(&journal, base + MIN_INTERVAL * 3).await;
+        assert_eq!(
+            admit_preflight(&journal, &third, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_rejects_foreign_scope_and_fences_prior_unverified_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        create(&journal, preflight_test_definition()).await.unwrap();
+        let first = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &first).await.unwrap();
+        let basis = preflight_test_basis();
+        let mut foreign = basis.clone();
+        foreign.branch = "other".into();
+        assert!(admit_preflight(&journal, &first, &foreign, false)
+            .await
+            .is_err());
+        assert_eq!(
+            admit_preflight(&journal, &first, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        publication_intent(
+            &journal,
+            &first,
+            &json!({"ready":true,"repository":"owner/repo","branch":"main"}),
+        )
+        .await
+        .unwrap();
+        publication_receipt(
+            &journal,
+            &first,
+            &json!({"sha":basis.head_sha,"branch":"main","url":"https://example.invalid/receipt"}),
+        )
+        .await
+        .unwrap();
+        finish_partial(&journal, &first, "no readback yet")
+            .await
+            .unwrap();
+        let second = next_preflight_occurrence(&journal, now() + MIN_INTERVAL * 2).await;
+        assert_eq!(
+            admit_preflight(&journal, &second, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::PreviousPublicationUnverified
+        );
+    }
+
     #[tokio::test]
     async fn scheduled_runs_are_claimed_once_and_results_survive_restart() {
         let dir = tempfile::tempdir().unwrap();
