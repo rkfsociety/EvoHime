@@ -635,7 +635,9 @@ fn survey_architect_report_state(
 pub(super) fn neutralize_rejected_survey(summary: &str, reason: &str) -> String {
     let summary = summary
         .replace("<hive_city_blueprint>", "[неутверждённая карта]")
-        .replace("</hive_city_blueprint>", "[/неутверждённая карта]");
+        .replace("</hive_city_blueprint>", "[/неутверждённая карта]")
+        .replace("<hive_survey_artifact_ref>", "[неутверждённая ссылка]")
+        .replace("</hive_survey_artifact_ref>", "[/неутверждённая ссылка]");
     format!("{summary}\n\nCore: структурная карта Survey не подтверждена ({reason}); результат неполный.")
 }
 
@@ -647,11 +649,17 @@ fn blueprint_digest(
         .map_err(|_| "blueprint encoding failed".to_owned())
 }
 
-fn survey_architect_digest(
+#[derive(Debug)]
+pub(super) struct StoredSurveyArtifact {
+    canonical_block: String,
+    attestation: SurveyArtifactAttestation,
+}
+
+fn survey_architect_artifact(
     survey: bool,
     role: &str,
     summary: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, String)>, String> {
     if !survey || role != "architect" {
         return Ok(None);
     }
@@ -670,7 +678,21 @@ fn survey_architect_digest(
             "blueprint could not be delivered unchanged through the safety guard".to_owned(),
         );
     }
-    blueprint_digest(&blueprint).map(Some)
+    let digest = blueprint_digest(&blueprint)?;
+    let encoded =
+        serde_json::to_string(&blueprint).map_err(|_| "blueprint encoding failed".to_owned())?;
+    let block = format!("<hive_city_blueprint>{encoded}</hive_city_blueprint>");
+    // Canonicalization must neither create ambiguous markers nor expose
+    // previously redacted bytes, and must stay within the same child bound.
+    if block.len() > HIVE_CHILD_OUTPUT_BYTES
+        || block.contains("<hive_survey_artifact_ref")
+        || block.contains("</hive_survey_artifact_ref")
+        || crate::redact_tool_output_text(&block).as_deref().ok() != Some(block.as_str())
+        || evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(&block).is_err()
+    {
+        return Err("canonical blueprint cannot be delivered safely".to_owned());
+    }
+    Ok(Some((digest, block)))
 }
 
 async fn validate_hive_workspace(root: &std::path::Path) -> Result<(), ToolError> {
@@ -1161,7 +1183,7 @@ pub(super) struct HiveDelivery {
     // Digests of intact architect artifacts from this exact Queen run, with
     // the best independently observed child terminal status for each digest.
     pub(super) accepted_survey_blueprints:
-        tokio::sync::Mutex<HashMap<String, SurveyArtifactAttestation>>,
+        tokio::sync::Mutex<HashMap<String, StoredSurveyArtifact>>,
     pub(super) direct_admission: Arc<direct_admission::DirectRunAdmission>,
 }
 
@@ -1237,24 +1259,33 @@ impl HiveEvidence {
 impl HiveDelivery {
     async fn remember_survey_blueprint(
         &self,
-        digest: String,
+        artifact: (String, String),
         attestation: SurveyArtifactAttestation,
     ) -> Result<(), String> {
         const MAX_ACCEPTED_SURVEY_BLUEPRINTS: usize = 16;
+        let (digest, canonical_block) = artifact;
         let mut accepted = self.accepted_survey_blueprints.lock().await;
         if accepted.len() >= MAX_ACCEPTED_SURVEY_BLUEPRINTS && !accepted.contains_key(&digest) {
             return Err("too many distinct architect artifacts in one Survey".to_owned());
         }
         // A later partial report cannot downgrade a previously completed
         // attestation for the same exact typed map.
-        accepted
-            .entry(digest)
-            .and_modify(|previous| {
-                if attestation == SurveyArtifactAttestation::Complete {
-                    *previous = attestation;
-                }
-            })
-            .or_insert(attestation);
+        if let Some(previous) = accepted.get_mut(&digest) {
+            if previous.canonical_block != canonical_block {
+                return Err("conflicting verified Survey artifact payload".to_owned());
+            }
+            if attestation == SurveyArtifactAttestation::Complete {
+                previous.attestation = attestation;
+            }
+        } else {
+            accepted.insert(
+                digest,
+                StoredSurveyArtifact {
+                    canonical_block,
+                    attestation,
+                },
+            );
+        }
         Ok(())
     }
 
@@ -1268,11 +1299,81 @@ impl HiveDelivery {
             .lock()
             .await
             .get(&digest)
-            .copied()
+            .map(|artifact| artifact.attestation)
             .ok_or_else(|| {
                 "final blueprint does not match a usable architect artifact from this Survey"
                     .to_owned()
             })
+    }
+
+    /// A Queen explicitly approves an exact previously attested artifact by
+    /// short reference, rather than recopying its entire JSON. Existing tagged
+    /// replies remain supported, but a reference and an embedded map cannot mix.
+    pub(super) async fn resolve_survey_final(
+        &self,
+        summary: &str,
+    ) -> Result<(SurveyArtifactAttestation, Option<String>), String> {
+        const OPEN: &str = "<hive_survey_artifact_ref>";
+        const CLOSE: &str = "</hive_survey_artifact_ref>";
+        let has_ref = summary.contains("<hive_survey_artifact_ref")
+            || summary.contains("</hive_survey_artifact_ref");
+        if !has_ref {
+            return self
+                .validate_survey_final(summary)
+                .await
+                .map(|status| (status, None));
+        }
+        if summary.contains("<hive_city_blueprint")
+            || summary.contains("</hive_city_blueprint")
+            || summary.matches("<hive_survey_artifact_ref").count() != 1
+            || summary.matches("</hive_survey_artifact_ref").count() != 1
+        {
+            return Err("multiple or conflicting Survey artifact references".to_owned());
+        }
+        // Selection is a standalone exact line, not a quoted example embedded
+        // in prose, a malformed marker, or an arbitrary model-authored ID.
+        let line = summary
+            .trim_end()
+            .lines()
+            .last()
+            .ok_or("missing standalone Survey artifact reference")?;
+        if summary.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("```") || line.starts_with("~~~")
+        }) {
+            return Err("quoted Survey artifact reference".to_owned());
+        }
+        let digest = line
+            .strip_prefix(OPEN)
+            .and_then(|line| line.strip_suffix(CLOSE))
+            .ok_or("malformed Survey artifact reference")?;
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("invalid Survey artifact reference".to_owned());
+        }
+        let accepted = self.accepted_survey_blueprints.lock().await;
+        let artifact = accepted
+            .get(digest)
+            .ok_or("unknown or unapproved Survey artifact reference")?;
+        let resolved = summary.replacen(line, &artifact.canonical_block, 1);
+        // Keep the existing durable daemon contract; reject ambiguous output.
+        evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(&resolved)?;
+        Ok((artifact.attestation, Some(resolved)))
+    }
+
+    pub(super) async fn survey_artifact_references(&self) -> Vec<String> {
+        let mut refs: Vec<_> = self
+            .accepted_survey_blueprints
+            .lock()
+            .await
+            .keys()
+            .cloned()
+            .collect();
+        refs.sort_unstable();
+        refs
     }
 
     pub(super) async fn current(&self, root: &std::path::Path) -> (bool, bool) {
@@ -1940,17 +2041,20 @@ impl ToolAgent {
                 let base_state = hive_report_state(completion_status.get().copied(), had_answer);
                 let mut blueprint_valid = None;
                 let mut blueprint_attestation = None;
-                let blueprint_error = match survey_architect_digest(
+                let mut blueprint_reference = None;
+                let blueprint_error = match survey_architect_artifact(
                     delivery.survey,
                     &role,
                     &summary,
                 ) {
-                    Ok(Some(digest)) => {
+                    Ok(Some(artifact)) => {
+                        let digest = artifact.0.clone();
                         blueprint_valid = Some(true);
                         match SurveyArtifactAttestation::from_child_terminal(completion_status.get().copied(), had_answer) {
-                            Some(attestation) => match delivery.remember_survey_blueprint(digest, attestation).await {
+                            Some(attestation) => match delivery.remember_survey_blueprint(artifact, attestation).await {
                                 Ok(()) => {
                                     blueprint_attestation = Some(attestation);
+                                    blueprint_reference = Some(digest);
                                     None
                                 }
                                 Err(error) => Some(error),
@@ -1974,6 +2078,9 @@ impl ToolAgent {
                     (_, Some(error)) => format!("\nCore: структурная карта не принята: {error}. Исправь только данный артефакт из уже полученных фактов; не повторяй исследование и не добавляй выдуманные связи.\n"),
                     _ => String::new(),
                 };
+                let reference_notice = blueprint_reference.as_deref().map(|digest| format!(
+                    "Core: чтобы выбрать эту проверенную карту, включи в итог последнюю отдельную точную строку <hive_survey_artifact_ref>{digest}</hive_survey_artifact_ref> вместо копирования JSON. Не объединяй ссылку с блоком карты.\n"
+                )).unwrap_or_default();
                 self.record_child_workflow_projection(
                     parent_task_id,
                     &child_task_id,
@@ -2031,7 +2138,7 @@ impl ToolAgent {
                 let evidence = format!("Core: mutated={mutated}, verified={verified}, diff_checked={diff_checked}, commit={commit}, terminal_status={delivery_status}");
                 Ok(ToolResult {
                     output: format!(
-                        "hive_delegate_agent ({display_name}, role={role}, status={report_state}):\n{evidence}\n{bounded}{blueprint_repair}"
+                        "hive_delegate_agent ({display_name}, role={role}, status={report_state}):\n{evidence}\n{reference_notice}{bounded}{blueprint_repair}"
                     ),
                     structured: serde_json::json!({
                         "role": role,
@@ -2044,6 +2151,7 @@ impl ToolAgent {
                         "survey_blueprint_valid": blueprint_valid,
                         "survey_blueprint_usable": blueprint_valid.map(|_| blueprint_attestation.is_some()),
                         "survey_blueprint_attestation": blueprint_attestation.map(SurveyArtifactAttestation::as_str),
+                        "survey_blueprint_ref": blueprint_reference,
                         "summary": bounded,
                         "read_only": read_only,
                         "researched": researched,
@@ -2274,7 +2382,7 @@ mod tests {
     async fn only_survey_architect_requires_a_checked_blueprint() {
         let missing_groups = r#"{"schema_version":2,"modules":[{"path":"src","name":"Source","kind":"code","sector_id":"src","language":"Rust"}],"sectors":[{"id":"src","label":"Source","accent_hue":90}],"worker_groups":[],"edges":[]}"#;
         let error =
-            survey_architect_digest(true, "architect", missing_groups).expect_err("invalid map");
+            survey_architect_artifact(true, "architect", missing_groups).expect_err("invalid map");
         assert!(error.contains("worker_groups"));
         assert_eq!(
             survey_architect_report_state("accepted", Some(&error)),
@@ -2285,16 +2393,20 @@ mod tests {
             survey_architect_report_state("failed", Some(&error)),
             "failed"
         );
-        assert!(survey_architect_digest(false, "architect", missing_groups)
-            .unwrap()
-            .is_none());
-        assert!(survey_architect_digest(true, "researcher", missing_groups)
-            .unwrap()
-            .is_none());
+        assert!(
+            survey_architect_artifact(false, "architect", missing_groups)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            survey_architect_artifact(true, "researcher", missing_groups)
+                .unwrap()
+                .is_none()
+        );
         let mut repaired: serde_json::Value = serde_json::from_str(missing_groups).unwrap();
         repaired["worker_groups"] = serde_json::json!([{"role_id":"source_review","label":"Review","objective":"Inspect current code","module_paths":["src"],"capacity":1}]);
         let tagged = format!("<hive_city_blueprint>{repaired}</hive_city_blueprint>");
-        let digest = survey_architect_digest(true, "architect", &tagged)
+        let digest = survey_architect_artifact(true, "architect", &tagged)
             .unwrap()
             .expect("accepted map digest");
         let delivery = HiveDelivery::default();
@@ -2302,10 +2414,10 @@ mod tests {
         // Live regression: the architect returned one unique valid map plus
         // a prose suffix, with an explicit partial task terminal receipt.
         let with_prose = format!("{tagged}\nFurther analysis remains.");
-        let partial_digest = survey_architect_digest(true, "architect", &with_prose)
+        let partial_artifact = survey_architect_artifact(true, "architect", &with_prose)
             .unwrap()
             .unwrap();
-        assert_eq!(partial_digest, digest);
+        assert_eq!(partial_artifact, digest);
         let partial = SurveyArtifactAttestation::from_child_terminal(
             Some(Some(crate::core_protocol::TASK_TERMINAL_PARTIAL)),
             true,
@@ -2326,7 +2438,7 @@ mod tests {
         )
         .is_none());
         delivery
-            .remember_survey_blueprint(partial_digest, partial)
+            .remember_survey_blueprint(partial_artifact, partial)
             .await
             .unwrap();
         assert_eq!(
@@ -2336,6 +2448,48 @@ mod tests {
                 .unwrap(),
             SurveyArtifactAttestation::Partial
         );
+        let reference = format!(
+            "<hive_survey_artifact_ref>{}</hive_survey_artifact_ref>",
+            digest.0
+        );
+        let report = format!("report\n{reference}");
+        let (attestation, resolved) = delivery.resolve_survey_final(&report).await.unwrap();
+        assert_eq!(attestation, SurveyArtifactAttestation::Partial);
+        let resolved = resolved.unwrap();
+        assert_eq!(
+            evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(&resolved)
+                .unwrap(),
+            evohime_hive_contract::city_blueprint::checked_unique_city_blueprint(&tagged).unwrap()
+        );
+        assert!(resolved.starts_with("report\n"));
+        assert!(!resolved.contains("hive_survey_artifact_ref"));
+        assert_eq!(
+            delivery.resolve_survey_final(&tagged).await.unwrap(),
+            (SurveyArtifactAttestation::Partial, None)
+        );
+        assert!(HiveDelivery::default()
+            .resolve_survey_final(&reference)
+            .await
+            .is_err());
+        assert!(delivery
+            .resolve_survey_final(&reference.replace(&digest.0, &"a".repeat(64)))
+            .await
+            .is_err());
+        for malformed in [
+            format!("{reference}\n{reference}"),
+            format!("{tagged}\n{reference}"),
+            format!("quoted: {reference}"),
+            format!("```\n{reference}\n```"),
+            format!("{reference}\nnot an approval"),
+            reference.replace("</hive_survey_artifact_ref>", ""),
+            reference.replace(&digest.0, "not-a-digest"),
+        ] {
+            assert!(
+                delivery.resolve_survey_final(&malformed).await.is_err(),
+                "{malformed}"
+            );
+        }
+        assert!(delivery.resolve_survey_final("No map").await.is_err());
         let complete = SurveyArtifactAttestation::from_child_terminal(Some(None), true).unwrap();
         assert_eq!(complete, SurveyArtifactAttestation::Complete);
         delivery
@@ -2343,13 +2497,45 @@ mod tests {
             .await
             .unwrap();
         delivery
-            .remember_survey_blueprint(digest, partial)
+            .remember_survey_blueprint(digest.clone(), partial)
             .await
             .unwrap();
         assert_eq!(
             delivery.validate_survey_final(&tagged).await.unwrap(),
             SurveyArtifactAttestation::Complete
         );
+        assert_eq!(
+            delivery.resolve_survey_final(&reference).await.unwrap().0,
+            SurveyArtifactAttestation::Complete
+        );
+        assert_eq!(
+            delivery.survey_artifact_references().await,
+            vec![digest.0.clone()]
+        );
+        let distinct = tagged.replace("Inspect current code", "Different verified objective");
+        let distinct_artifact = survey_architect_artifact(true, "architect", &distinct)
+            .unwrap()
+            .unwrap();
+        let other_ref = format!(
+            "<hive_survey_artifact_ref>{}</hive_survey_artifact_ref>",
+            distinct_artifact.0
+        );
+        delivery
+            .remember_survey_blueprint(distinct_artifact, partial)
+            .await
+            .unwrap();
+        assert_eq!(
+            delivery.resolve_survey_final(&other_ref).await.unwrap().0,
+            partial
+        );
+        assert!(delivery
+            .resolve_survey_final(&format!("{reference}\n{other_ref}"))
+            .await
+            .is_err());
+        assert!(delivery
+            .resolve_survey_final("No map, even with multiple accepted artifacts")
+            .await
+            .is_err());
         assert!(HiveDelivery::default()
             .validate_survey_final(&tagged)
             .await
@@ -2367,7 +2553,7 @@ mod tests {
             .validate_survey_final(&format!("{tagged}{tagged}"))
             .await
             .is_err());
-        assert!(survey_architect_digest(
+        assert!(survey_architect_artifact(
             true,
             "architect",
             &(tagged + &"x".repeat(HIVE_CHILD_OUTPUT_BYTES))

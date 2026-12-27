@@ -6797,24 +6797,26 @@ impl ToolAgent {
                         "Не удалось получить текстовый итог от модели после выполнения задачи."
                             .into();
                 }
-                if rag_context_removed {
-                    final_message.push_str("\n\nCore: отчёт сформирован повторно без устаревшего исходного RAG-блока. Актуальность документов подтверждается только новыми наблюдениями инструментов.");
-                }
                 let survey_final = if pulse_survey {
-                    Some(hive_delivery.validate_survey_final(&final_message).await)
+                    Some(hive_delivery.resolve_survey_final(&final_message).await)
                 } else {
                     None
                 };
                 let survey_final_partial = survey_final.as_ref().is_some_and(|result| {
                     result
                         .as_ref()
-                        .is_ok_and(|attestation| attestation.requires_partial())
+                        .is_ok_and(|(attestation, _)| attestation.requires_partial())
                 });
                 let survey_final_error = survey_final
                     .as_ref()
                     .and_then(|result| result.as_ref().err());
+                if let Some(Ok((_, Some(resolved)))) = survey_final.as_ref() {
+                    final_message = resolved.clone();
+                }
                 if let Some(error) = survey_final_error {
-                    if has_next_step && !survey_artifact_repair_attempted {
+                    let references = hive_delivery.survey_artifact_references().await;
+                    if has_next_step && !survey_artifact_repair_attempted && !references.is_empty()
+                    {
                         survey_artifact_repair_attempted = true;
                         write_model_trace(
                             "hive.survey.artifact_repair",
@@ -6825,7 +6827,8 @@ impl ToolAgent {
                         );
                         messages.push(ChatMessage::text(ChatRole::Assistant, result.content));
                         messages.push(ChatMessage::text(ChatRole::User, format!(
-                            "Core не подтвердил структуру итоговой карты: {error}. Исправь только карту: используй уже проверенный пригодный блок архитектора (включая частичный, если это единственная подтверждённая карта); если в Codex результат разбит на страницы и доступен eva_delegate_result, дочитай существующий подтверждённый отчёт через него. Исправь только недостающие поля по уже полученным фактам. Не запускай новое исследование, не выдумывай группы и связи. Если карту нельзя достоверно завершить, верни неполный отчёт с причиной."
+                            "Core не подтвердил структуру итоговой карты: {error}. Доступны точные ссылки на уже проверенные артефакты архитектора этого Survey: {}. Выбери только подходящий по фактам артефакт: в последней отдельной строке итога напиши <hive_survey_artifact_ref>точный_хеш</hive_survey_artifact_ref>, подставив один из этих хешей. Не копируй JSON, не объединяй ссылки, не запускай новое исследование. Если ни один артефакт не подходит, верни неполный отчёт с причиной.",
+                            references.join(", ")
                         )));
                         continue;
                     }
@@ -6833,6 +6836,9 @@ impl ToolAgent {
                         super::hive_delegation::neutralize_rejected_survey(&final_message, error);
                 } else if survey_final_partial {
                     final_message.push_str("\n\nCore: структурный блок подтверждён как частичный артефакт архитектора; полнота Survey не доказана.");
+                }
+                if rag_context_removed {
+                    final_message.push_str("\n\nCore: отчёт сформирован повторно без устаревшего исходного RAG-блока. Актуальность документов подтверждается только новыми наблюдениями инструментов.");
                 }
                 if survey_final_error.is_none()
                     && !survey_final_partial

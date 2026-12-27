@@ -2,6 +2,20 @@
   "updated": "2026-12-27",
   "items": [
     {
+      "id": "hive-survey-artifact-reference-2026-12-27",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: явный выбор проверенной карты проекта",
+        "en": "Hive: explicit selection of a verified project map"
+      },
+      "summary": {
+        "ru": "Кандидат Core 978/Hive 186 сохраняет ограниченный проверенный артефакт архитектора в текущей задаче и позволяет Королеве явно выбрать его по точной ссылке вместо повторного копирования JSON. Неполные карты остаются неполными; неизвестные и конфликтующие ссылки отклоняются. Формат долговечной записи, проверки Git и разрешения не меняются. Добавлены регрессии; CI и живой повтор ожидаются.",
+        "en": "Core 978/Hive 186 candidate retains a bounded verified architect artifact within the current task and allows the Queen to explicitly select it by exact reference instead of copying JSON again. Partial maps remain partial; unknown and conflicting references are rejected. Durable record format, Git checks and permissions are unchanged. Regressions added; CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "hive-survey-sector-persistence-2026-12-27",
       "kind": "analysis",
       "status": "partial",
