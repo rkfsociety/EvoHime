@@ -13,8 +13,8 @@ concurrency:
 # Fixed reviewed detached source, not a workflow input. No release, installer,
 # update manifest, signing secret, public listener or user installation involved.
 env:
-  BRIDGE_CANDIDATE_COMMIT: 1efbd4f1225e8cb632306cfd41a4a657a7964a1e
-  BRIDGE_CANDIDATE_TREE: 9bcb6cc4ad1970b4e5e646c2213d5da23785df34
+  BRIDGE_CANDIDATE_COMMIT: 776656d4ffd17b7b8b8ea0e98f863e5908d6f4c0
+  BRIDGE_CANDIDATE_TREE: cd09053e8f7ce7c681a078b3f74fccfe40a3cbd9
   BRIDGE_CANDIDATE_PARENT: 9565d72a0e24c5b6759ee88281bc825c52bd5e3d
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
