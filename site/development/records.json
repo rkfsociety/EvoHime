@@ -2,6 +2,20 @@
   "updated": "2026-12-27",
   "items": [
     {
+      "id": "hive-codex-readonly-final-report-2026-12-27",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: финальный отчёт без повторного запуска инструментов",
+        "en": "Hive: final reports without replaying tools"
+      },
+      "summary": {
+        "ru": "27 декабря в 16:36:45 два исследователя завершились hive_codex_invalid_tool_catalog/hive_codex_recovery_required после финального шага; Survey не завершён. Версия и число отказов неизвестны. Кандидат Core 979 для доверенных read-only ролей требует точного терминала исходной сессии и при необходимости формирует отдельный отчёт с пустым каталогом; неоднозначный исход не разрешает повтор. Три mock-регрессии транспорта и SQLite, полный turn/start финализатора ещё не проверен. CI и живой повтор ожидаются.",
+        "en": "On December 27 at 16:36:45 two researchers failed with hive_codex_invalid_tool_catalog/hive_codex_recovery_required after the final step; Survey remained incomplete. Session version and refusal count are unknown. Core 979 candidate for trusted read-only roles requires the original session's exact terminal and, if needed, a separate report with an empty tool catalog; ambiguity does not authorize replay. Three mocked transport and SQLite regressions; full finalizer turn/start not yet covered. CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
       "id": "hive-survey-artifact-reference-2026-12-27",
       "kind": "decision",
       "status": "partial",

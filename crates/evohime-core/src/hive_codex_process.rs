@@ -186,6 +186,15 @@ pub(crate) fn verify_chatgpt_account(value: &Value) -> Result<(), ProtocolError>
 }
 
 impl HiveCodexProcess {
+    #[cfg(test)]
+    pub(crate) fn for_test(client: AppServerClient, neutral_root: PathBuf) -> Self {
+        Self {
+            client,
+            neutral_root,
+            admission: Mutex::new(None),
+        }
+    }
+
     /// Check the real app-server catalog; Electron's presentation defaults
     /// are not proof that the account may use a model or effort.
     pub(crate) async fn validate_selection(

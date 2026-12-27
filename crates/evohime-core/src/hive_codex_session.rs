@@ -551,6 +551,27 @@ impl PendingTool {
 #[derive(Default)]
 struct RefusalBudget(u8);
 
+/// A final report is a different, tool-free assignment, not a retry of the
+/// already dispatched original. The same pinned model and scope remain bound.
+pub(crate) fn final_answer_assignment(assignment: &CodexAssignment) -> CodexAssignment {
+    let mut final_assignment = assignment.clone();
+    final_assignment.assignment_id = format!("{}:final-answer", assignment.assignment_id);
+    final_assignment.scope_hash =
+        crate::sha256_hex(format!("{}:final-answer:tools=[]", assignment.scope_hash).as_bytes());
+    final_assignment
+}
+
+fn final_answer_drain_request_matches(event: &ThreadEvent, thread: &str, turn: &str) -> bool {
+    event.method == "item/tool/call"
+        && event.params.get("threadId").and_then(Value::as_str) == Some(thread)
+        && event.params.get("turnId").and_then(Value::as_str) == Some(turn)
+        && event
+            .params
+            .get("callId")
+            .and_then(Value::as_str)
+            .is_some_and(valid_id)
+}
+
 impl RefusalBudget {
     fn record(&mut self) -> Result<(), HiveCodexError> {
         if self.0 >= 8 {
@@ -750,6 +771,21 @@ impl HiveCodexSession {
         matches!(
             self.record.phase,
             CodexSessionPhase::Ready | CodexSessionPhase::Completed
+        )
+    }
+
+    pub(crate) fn running_turn(&self) -> bool {
+        self.record.phase == CodexSessionPhase::Running
+    }
+
+    pub(crate) fn completed_turn(&self) -> bool {
+        self.record.phase == CodexSessionPhase::Completed
+    }
+
+    pub(crate) fn failed_or_empty_terminal(&self) -> bool {
+        matches!(
+            self.record.phase,
+            CodexSessionPhase::Completed | CodexSessionPhase::Failed
         )
     }
 
@@ -1194,6 +1230,80 @@ impl HiveCodexSession {
         Ok(None)
     }
 
+    /// Settle the original live read-only turn before a tool-free finalizer.
+    /// No new tool is dispatched, and only its exact terminal permits another
+    /// assignment. A racing completed turn is valid evidence, not recovery.
+    pub(crate) async fn settle_for_final_answer(
+        &mut self,
+    ) -> Result<Option<ChatResult>, HiveCodexError> {
+        let result = self.settle_for_final_answer_inner().await;
+        if let Err(error) = &result {
+            self.recovery().await;
+            self.trace_failure("final_answer_settle", error);
+        }
+        result
+    }
+
+    async fn settle_for_final_answer_inner(
+        &mut self,
+    ) -> Result<Option<ChatResult>, HiveCodexError> {
+        if self.record.phase != CodexSessionPhase::Running {
+            return Err(HiveCodexError::Turn);
+        }
+        // Reply with any real completed outcomes, refusing missing ones. Never
+        // discard a pending request and then replay the original assignment.
+        self.deny_unexecuted().await?;
+        let thread = self.record.thread_id.clone().ok_or(HiveCodexError::Turn)?;
+        let turn = self.record.turn_id.clone().ok_or(HiveCodexError::Turn)?;
+        // An RPC error can race a terminal notification already in the queue.
+        // It is not proof of interruption; require the terminal either way.
+        let _ = self
+            .process
+            .client
+            .request("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
+            .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let event = tokio::time::timeout_at(deadline, self.subscription.events.recv())
+                .await
+                .map_err(|_| HiveCodexError::Recovery)?
+                .ok_or(HiveCodexError::Recovery)?;
+            if event.params.get("threadId").and_then(Value::as_str) != Some(thread.as_str()) {
+                return Err(HiveCodexError::Turn);
+            }
+            if event.request_id.is_some() {
+                if !final_answer_drain_request_matches(&event, &thread, &turn) {
+                    return Err(HiveCodexError::Turn);
+                }
+                let id = event.request_id.ok_or(HiveCodexError::Turn)?;
+                tokio::time::timeout_at(
+                    deadline,
+                    self.subscription.reply_tool(id, false,
+                        "Core has ended the tool budget. No new effect. Report only already confirmed evidence."),
+                ).await.map_err(|_| HiveCodexError::Recovery)??;
+                continue;
+            }
+            // Reuse the normal verified event parser and durable terminal CAS.
+            // Completed may return an actual answer; Interrupted or Failed are
+            // allowed only after the record itself became exactly terminal.
+            match self.handle_event(event, &[], 0).await {
+                Ok(Some(answer)) => return Ok(Some(answer)),
+                Ok(None) => {}
+                Err(HiveCodexError::Failed | HiveCodexError::Interrupted)
+                    if matches!(
+                        self.record.phase,
+                        CodexSessionPhase::Completed
+                            | CodexSessionPhase::Failed
+                            | CodexSessionPhase::Interrupted
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub(crate) async fn interrupt(&mut self) -> Result<(), HiveCodexError> {
         let (Some(thread), Some(turn)) = (&self.record.thread_id, &self.record.turn_id) else {
             self.recovery().await;
@@ -1318,6 +1428,340 @@ mod tests {
             "role":"researcher","prompt":format!("Audit component {index}"),
             "agent_name":format!("Аудит Модуль {index}"),"max_steps":4
         })).collect::<Vec<_>>()})
+    }
+
+    async fn test_wire_write(writer: &mut (impl tokio::io::AsyncWrite + Unpin), value: Value) {
+        use tokio::io::AsyncWriteExt;
+        writer
+            .write_all(value.to_string().as_bytes())
+            .await
+            .unwrap();
+        writer.write_all(b"\n").await.unwrap();
+        writer.flush().await.unwrap();
+    }
+
+    async fn test_wire_read(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Value {
+        use tokio::io::AsyncBufReadExt;
+        let mut line = String::new();
+        assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn running_test_session(
+        journal: EventJournal,
+        process: Arc<HiveCodexProcess>,
+        tools: &[ToolSpec],
+    ) -> HiveCodexSession {
+        let assignment = CodexAssignment {
+            assignment_id: "child-a".into(),
+            role: "researcher".into(),
+            model: "test-model".into(),
+            scope_hash: "a".repeat(64),
+        };
+        let reserved = journal
+            .reserve_hive_codex_session(&assignment, 1)
+            .await
+            .unwrap();
+        let ready = journal
+            .bind_hive_codex_thread(&reserved, "thread-a", 2)
+            .await
+            .unwrap();
+        let started = journal.begin_hive_codex_turn(&ready, 3).await.unwrap();
+        let record = journal
+            .acknowledge_hive_codex_turn(&started, "thread-a", "turn-a", 4)
+            .await
+            .unwrap();
+        let subscription = process.client.subscribe("thread-a").await.unwrap();
+        HiveCodexSession {
+            journal,
+            process,
+            record,
+            subscription,
+            catalog: Catalog::new(tools, 0).unwrap(),
+            pending: None,
+            report_receipts: BTreeMap::new(),
+            seen_calls: BTreeSet::new(),
+            refusals: RefusalBudget::default(),
+            last_answer: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn final_answer_drains_owned_pending_calls_and_racing_terminal_without_closing_sibling() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let (server_rx, mut server_tx) = tokio::io::split(server);
+        let mut server_rx = tokio::io::BufReader::new(server_rx);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let read = ToolSpec::function("read_file", "Read", json!({"type":"object"}));
+        let mut session =
+            running_test_session(journal.clone(), process, std::slice::from_ref(&read)).await;
+        let mut sibling = client.subscribe("thread-b").await.unwrap();
+        let server = async {
+            // An ordinary request reached Core on the last tool-capable step.
+            test_wire_write(
+                &mut server_tx,
+                json!({"id":"req-1","method":"item/tool/call",
+                "params":{"threadId":"thread-a","turnId":"turn-a","callId":"call-1",
+                    "tool":"eva_tool_0","arguments":{}}}),
+            )
+            .await;
+            let quota = test_wire_read(&mut server_rx).await;
+            assert_eq!(quota["method"], "account/rateLimits/read");
+            test_wire_write(&mut server_tx, json!({"id":quota["id"],"result":{
+                "ordinaryUsageAllowed":true,"rateLimits":{"credits":{"hasCredits":false,"unlimited":false}}
+            }})).await;
+            let denied = test_wire_read(&mut server_rx).await;
+            assert_eq!(denied["id"], "req-1");
+            assert_eq!(denied["result"]["success"], false);
+            let stop = test_wire_read(&mut server_rx).await;
+            assert_eq!(stop["method"], "turn/interrupt");
+            assert_eq!(stop["params"]["threadId"], "thread-a");
+            assert_eq!(stop["params"]["turnId"], "turn-a");
+            // Another dynamic call and a completed terminal raced the stop RPC;
+            // both are real messages from the transport, not injected states.
+            test_wire_write(
+                &mut server_tx,
+                json!({"id":"req-2","method":"item/tool/call",
+                "params":{"threadId":"thread-a","turnId":"turn-a","callId":"call-2",
+                    "tool":"eva_tool_0","arguments":{}}}),
+            )
+            .await;
+            test_wire_write(
+                &mut server_tx,
+                json!({"method":"item/completed",
+                "params":{"threadId":"thread-a","turnId":"turn-a",
+                    "item":{"type":"agentMessage","text":"Confirmed limited report"}}}),
+            )
+            .await;
+            test_wire_write(
+                &mut server_tx,
+                json!({"method":"turn/completed",
+                "params":{"threadId":"thread-b","turn":{"id":"turn-b","status":"completed"}}}),
+            )
+            .await;
+            test_wire_write(
+                &mut server_tx,
+                json!({"method":"turn/completed",
+                "params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"completed"}}}),
+            )
+            .await;
+            test_wire_write(
+                &mut server_tx,
+                json!({"id":stop["id"],
+                "error":{"code":-32602,"message":"already terminal"}}),
+            )
+            .await;
+            let denied = test_wire_read(&mut server_rx).await;
+            assert_eq!(denied["id"], "req-2");
+            assert_eq!(denied["result"]["success"], false);
+        };
+        let runtime = async {
+            let call = session
+                .next(&CancellationToken::new(), &[read])
+                .await
+                .unwrap();
+            assert_eq!(call.tool_calls.len(), 1);
+            // No tool is executed by this fixture; the pending response must
+            // therefore be a refusal, not manufactured evidence.
+            let answer = session.settle_for_final_answer().await.unwrap().unwrap();
+            assert_eq!(answer.content, "Confirmed limited report");
+            assert_eq!(session.record.phase, CodexSessionPhase::Completed);
+            assert!(session.pending.is_none());
+            assert_eq!(
+                sibling.events.recv().await.unwrap().params["threadId"],
+                "thread-b"
+            );
+            assert!(!client.is_closed());
+            let saved = journal
+                .hive_codex_session("child-a")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.phase, CodexSessionPhase::Completed);
+            assert!(journal.begin_hive_codex_turn(&saved, now()).await.is_err());
+            // The finalizer, if needed, has a deterministic separate identity
+            // and the actual thread/start params advertise an empty catalog.
+            let assignment = final_answer_assignment(&saved.assignment);
+            assert_eq!(assignment.assignment_id, "child-a:final-answer");
+            assert_eq!(assignment.model, saved.assignment.model);
+            assert_ne!(assignment.scope_hash, saved.assignment.scope_hash);
+            assert_eq!(assignment, final_answer_assignment(&saved.assignment));
+            let catalog = Catalog::new(&[], 0).unwrap();
+            let start = start_params(&session.process, &assignment.model, &catalog).unwrap();
+            assert_eq!(start["dynamicTools"], json!([]));
+            assert_eq!(start["isolatedDynamicTools"], true);
+            assert_eq!(start["allowProviderModelFallback"], false);
+            assert_eq!(start["approvalPolicy"], "never");
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, runtime);
+        })
+        .await
+        .unwrap();
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn exact_interruption_permits_one_separately_reserved_tool_free_final_report() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let (server_rx, mut server_tx) = tokio::io::split(server);
+        let mut server_rx = tokio::io::BufReader::new(server_rx);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let mut session = running_test_session(journal.clone(), process, &[]).await;
+        let server = async {
+            let stop = test_wire_read(&mut server_rx).await;
+            assert_eq!(stop["method"], "turn/interrupt");
+            test_wire_write(&mut server_tx, json!({"id":stop["id"],"result":{}})).await;
+            test_wire_write(
+                &mut server_tx,
+                json!({"method":"turn/completed",
+                "params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"interrupted"}}}),
+            )
+            .await;
+        };
+        let runtime = async {
+            assert!(session.settle_for_final_answer().await.unwrap().is_none());
+            assert_eq!(session.record.phase, CodexSessionPhase::Interrupted);
+            assert!(!client.is_closed());
+            let original = journal
+                .hive_codex_session("child-a")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(original.phase, CodexSessionPhase::Interrupted);
+            assert!(journal
+                .begin_hive_codex_turn(&original, now())
+                .await
+                .is_err());
+            let final_assignment = final_answer_assignment(&original.assignment);
+            let final_reserved = journal
+                .reserve_hive_codex_session(&final_assignment, now())
+                .await
+                .unwrap();
+            assert_eq!(final_reserved.phase, CodexSessionPhase::Reserved);
+            let ready = journal
+                .bind_hive_codex_thread(&final_reserved, "final-thread", now())
+                .await
+                .unwrap();
+            let dispatching = journal.begin_hive_codex_turn(&ready, now()).await.unwrap();
+            assert!(journal.begin_hive_codex_turn(&ready, now()).await.is_err());
+            let existing = journal
+                .reserve_hive_codex_session(&final_assignment, now())
+                .await
+                .unwrap();
+            assert_eq!(existing, dispatching);
+            assert_eq!(
+                journal
+                    .hive_codex_session("child-a")
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                original
+            );
+            let start = start_params(
+                &session.process,
+                &final_assignment.model,
+                &Catalog::new(&[], 0).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(start["dynamicTools"], json!([]));
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, runtime);
+        })
+        .await
+        .unwrap();
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn final_answer_rejects_foreign_turn_and_does_not_authorize_finalizer() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let (server_rx, mut server_tx) = tokio::io::split(server);
+        let mut server_rx = tokio::io::BufReader::new(server_rx);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let mut session = running_test_session(journal.clone(), process, &[]).await;
+        let server = async {
+            let stop = test_wire_read(&mut server_rx).await;
+            test_wire_write(&mut server_tx, json!({"id":stop["id"],"result":{}})).await;
+            test_wire_write(&mut server_tx, json!({"method":"turn/completed",
+                "params":{"threadId":"thread-a","turn":{"id":"foreign-turn","status":"completed"}}})).await;
+        };
+        let runtime = async {
+            assert!(matches!(
+                session.settle_for_final_answer().await,
+                Err(HiveCodexError::Turn)
+            ));
+            assert_eq!(session.record.phase, CodexSessionPhase::RecoveryRequired);
+            assert!(client.is_closed());
+            let saved = journal
+                .hive_codex_session("child-a")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.phase, CodexSessionPhase::RecoveryRequired);
+            assert!(journal
+                .hive_codex_session("child-a:final-answer")
+                .await
+                .unwrap()
+                .is_none());
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, runtime);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn final_answer_drain_refuses_only_exact_owned_tool_request() {
+        let mut event = ThreadEvent {
+            method: "item/tool/call".into(),
+            params: json!({"threadId":"thread-1","turnId":"turn-1","callId":"call-1"}),
+            request_id: Some(json!(1)),
+        };
+        assert!(final_answer_drain_request_matches(
+            &event, "thread-1", "turn-1"
+        ));
+        assert!(!final_answer_drain_request_matches(
+            &event, "thread-2", "turn-1"
+        ));
+        assert!(!final_answer_drain_request_matches(
+            &event, "thread-1", "turn-2"
+        ));
+        event.params["callId"] = json!("invalid id");
+        assert!(!final_answer_drain_request_matches(
+            &event, "thread-1", "turn-1"
+        ));
+        event.params["callId"] = json!("call-1");
+        event.method = "item/other".into();
+        assert!(!final_answer_drain_request_matches(
+            &event, "thread-1", "turn-1"
+        ));
     }
 
     #[test]

@@ -1778,6 +1778,24 @@ const MAX_DELIVERY_REVIEW_ATTEMPTS: u8 = 2;
 /// proves the task is moving and re-reading changed files is legitimate.
 const DUPLICATE_FORCE_FINAL_CYCLE: u32 = 6;
 
+// Only delegated roles whose work is read-only and cannot owe publication.
+fn codex_read_only_final_step(
+    final_iteration: bool,
+    read_only_subagent: bool,
+    contract: Option<HiveChildDeliveryContract>,
+) -> bool {
+    final_iteration
+        && read_only_subagent
+        && matches!(
+            contract,
+            Some(
+                HiveChildDeliveryContract::Research
+                    | HiveChildDeliveryContract::Review
+                    | HiveChildDeliveryContract::Plan
+            )
+        )
+}
+
 /// True when the current iteration is the reserved final answer step.
 ///
 /// Bounded runs (`max_iterations < DEFAULT_TOOL_ITERATIONS`) allow
@@ -5267,6 +5285,7 @@ impl ToolAgent {
         let mut delivery_review_complete_in_run = false;
         let mut delivery_review_missing = Vec::<String>::new();
         let mut delivery_review_unavailable = false;
+        let mut codex_finalizer_report_missing = false;
         let mut empty_final_recovery_attempted = false;
         let mut survey_artifact_repair_attempted = false;
         let mut hive_auto_push_extension_until = None;
@@ -5956,10 +5975,21 @@ impl ToolAgent {
                 .await;
 
             let provenance_result = if let Some(assignment) = codex_assignment.as_ref() {
+                let read_only_final_step = codex_read_only_final_step(
+                    final_iteration,
+                    read_only_subagent,
+                    hive_child_contract,
+                );
                 if codex_session.is_none() {
                     let journal = self.journal.clone().ok_or_else(|| {
                         AgentRunError::Internal("hive_codex_storage_error".into())
                     })?;
+                    let mut initial_assignment = assignment.clone();
+                    if read_only_final_step {
+                        initial_assignment.scope_hash = crate::sha256_hex(
+                            format!("{}:final-answer:tools=[]", assignment.scope_hash).as_bytes(),
+                        );
+                    }
                     // The Codex schema is immutable for this role session. Its
                     // ceiling must not be reduced by transient occupancy of an
                     // otherwise valid project; each invocation still uses fresh
@@ -5981,9 +6011,17 @@ impl ToolAgent {
                     codex_session = Some(
                         crate::hive_codex_session::HiveCodexSession::create(
                             journal,
-                            assignment.clone(),
-                            &codex_catalog,
-                            advertised_capacity,
+                            initial_assignment,
+                            if read_only_final_step {
+                                &[]
+                            } else {
+                                &codex_catalog
+                            },
+                            if read_only_final_step {
+                                0
+                            } else {
+                                advertised_capacity
+                            },
                         )
                         .await
                         .map_err(|error| AgentRunError::Internal(error.to_string()))?,
@@ -5995,7 +6033,20 @@ impl ToolAgent {
                 if cancellation.is_cancelled() {
                     return Err(AgentRunError::Cancelled);
                 }
-                if session.needs_new_turn() {
+                let finalize_read_only =
+                    read_only_final_step && (session.running_turn() || session.completed_turn());
+                let settled_answer = if finalize_read_only && session.running_turn() {
+                    session
+                        .settle_for_final_answer()
+                        .await
+                        .map_err(|error| AgentRunError::Internal(error.to_string()))?
+                } else {
+                    None
+                };
+                if cancellation.is_cancelled() {
+                    return Err(AgentRunError::Cancelled);
+                }
+                if !finalize_read_only && session.needs_new_turn() {
                     session
                         .begin(
                             &request_messages,
@@ -6011,7 +6062,49 @@ impl ToolAgent {
                         serde_json::json!({"task_id":task_id,"model":assignment.model,"role":assignment.role,"logical_turn":true}),
                     );
                 }
-                let result = if is_hive_queen && !final_iteration {
+                let result = if finalize_read_only {
+                    if let Some(answer) = settled_answer {
+                        Ok(answer)
+                    } else {
+                        // This detached assignment is a final report only. The
+                        // original turn is durably terminal; there is no replay
+                        // and the new thread has no dynamic tools.
+                        let journal = self.journal.clone().ok_or_else(|| {
+                            AgentRunError::Internal("hive_codex_storage_error".into())
+                        })?;
+                        let final_assignment =
+                            crate::hive_codex_session::final_answer_assignment(assignment);
+                        let mut finalizer = crate::hive_codex_session::HiveCodexSession::create(
+                            journal, final_assignment, &[], 0,
+                        ).await.map_err(|error| AgentRunError::Internal(error.to_string()))?;
+                        if cancellation.is_cancelled() {
+                            return Err(AgentRunError::Cancelled);
+                        }
+                        finalizer.begin(
+                            &request_messages,
+                            codex_selection.as_ref().and_then(|pin| pin.effort.as_deref()),
+                        ).await.map_err(|error| AgentRunError::Internal(error.to_string()))?;
+                        task_metrics.model_requests = task_metrics.model_requests.saturating_add(1);
+                        write_model_trace("hive_codex.final_answer.started",
+                            serde_json::json!({"task_id":task_id,"role":assignment.role}));
+                        match finalizer.next(&cancellation, &[]).await {
+                            Err(crate::hive_codex_session::HiveCodexError::Failed)
+                                if finalizer.failed_or_empty_terminal() =>
+                            {
+                                codex_finalizer_report_missing = true;
+                                write_model_trace("hive_codex.final_answer.unavailable",
+                                    serde_json::json!({"task_id":task_id,"reason":"confirmed_terminal_without_report"}));
+                                Ok(evohime_model_gateway::ChatResult {
+                                    content: "Core: финальный отчёт не получен. Собранные подтверждённые результаты сохранены; задание не подтверждено как завершённое.".into(),
+                                    thinking: None,
+                                    tool_calls: vec![],
+                                    usage: None,
+                                })
+                            }
+                            other => other,
+                        }
+                    }
+                } else if is_hive_queen && !final_iteration {
                     let available = self
                         .hive_direct_capacity(
                             &hive_delivery,
@@ -6840,7 +6933,8 @@ impl ToolAgent {
                 if rag_context_removed {
                     final_message.push_str("\n\nCore: отчёт сформирован повторно без устаревшего исходного RAG-блока. Актуальность документов подтверждается только новыми наблюдениями инструментов.");
                 }
-                if survey_final_error.is_none()
+                if !codex_finalizer_report_missing
+                    && survey_final_error.is_none()
                     && !survey_final_partial
                     && blocked_child_requirements.is_empty()
                     && (delivery_review_required || created_goal_id_in_run.is_some())
@@ -7236,7 +7330,8 @@ impl ToolAgent {
                 if hive_publication_deferred {
                     final_message.push_str(hive_boundary_deferred_notice(commit_done));
                 }
-                let review_gap = hive_publication_deferred
+                let review_gap = codex_finalizer_report_missing
+                    || hive_publication_deferred
                     || survey_final_error.is_some()
                     || survey_final_partial
                     || goal_state_unavailable
@@ -11541,6 +11636,29 @@ mod tests {
             false,
             true,
         ));
+    }
+
+    #[test]
+    fn codex_finalizer_applies_only_to_read_only_delegated_report_roles() {
+        for role in [
+            HiveChildDeliveryContract::Research,
+            HiveChildDeliveryContract::Review,
+            HiveChildDeliveryContract::Plan,
+        ] {
+            assert!(codex_read_only_final_step(true, true, Some(role)));
+            assert!(!codex_read_only_final_step(false, true, Some(role)));
+            assert!(!codex_read_only_final_step(true, false, Some(role)));
+        }
+        for role in [
+            HiveChildDeliveryContract::ReadOnlyReport,
+            HiveChildDeliveryContract::Implement,
+            HiveChildDeliveryContract::ScopedImplement,
+            HiveChildDeliveryContract::Test,
+            HiveChildDeliveryContract::Release,
+        ] {
+            assert!(!codex_read_only_final_step(true, true, Some(role)));
+        }
+        assert!(!codex_read_only_final_step(true, true, None));
     }
 
     #[test]
