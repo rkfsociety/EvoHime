@@ -1,0 +1,156 @@
+name: Hive Studio backing experiment
+
+on:
+  workflow_dispatch:
+
+# One fixed, reviewed synthetic experiment. This workflow cannot publish a
+# module and is intentionally not subscribed by compatible-manifest/cache cleanup.
+permissions:
+  contents: read
+
+concurrency:
+  group: evohime-module-ui-bundle module
+  cancel-in-progress: false
+
+env:
+  BACKING_EXPERIMENT_COMMIT: e0547bb8b28c1b36e61cfc8be9ca7d6ac415e393
+  BACKING_EXPERIMENT_TREE: 826759e3c764743e23fd47d41df58a644984dea7
+  BACKING_EXPERIMENT_PARENT: 3058b7972495d0b0517c1c8c96f351179dd27485
+
+jobs:
+  experiment:
+    name: Hive Studio backing — Vitest ${{ matrix.shard }}/2
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    timeout-minutes: 12
+    strategy:
+      matrix:
+        shard: [1, 2]
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop/evohime-electron
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BACKING_EXPERIMENT_COMMIT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the exact reviewed candidate before execution
+        shell: pwsh
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:BACKING_EXPERIMENT_COMMIT) { throw 'Incorrect experiment commit.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cne $env:BACKING_EXPERIMENT_TREE) { throw 'Incorrect experiment tree.' }
+          $line = git rev-list --parents -n 1 HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify experiment parent.' }
+          $parents = @($line -split '\s+' | Where-Object { $_ })
+          if ($parents.Count -ne 2 -or $parents[0] -cne $head -or $parents[1] -cne $env:BACKING_EXPERIMENT_PARENT) {
+            throw 'Incorrect experiment parent.'
+          }
+          $tracked = @(git status --porcelain --untracked-files=no)
+          if ($LASTEXITCODE -ne 0 -or $tracked.Count -ne 0) { throw 'Experiment checkout is not clean.' }
+          Write-Host "Verified experiment commit=$head tree=$tree parent=$($parents[1])"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: node scripts/postinstall-allowlist.mjs
+      - run: npm test -- --shard=${{ matrix.shard }}/2
+      - run: npm run check:protocol
+        if: matrix.shard == 2
+      - run: npm run typecheck
+        if: matrix.shard == 2
+      - name: Capture the fixed synthetic DPR2 A/B
+        if: matrix.shard == 2
+        shell: pwsh
+        env:
+          DESKTOP_STUDIO_BACKING_AB: '1'
+        run: |
+          $browserDir = Join-Path $env:RUNNER_TEMP 'desktop-studio-browser'
+          npm install --prefix $browserDir --no-save --ignore-scripts playwright@1.55.0
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
+          & (Join-Path $browserDir 'node_modules\.bin\playwright.cmd') install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed' }
+          $env:DESKTOP_STUDIO_PLAYWRIGHT_PATH = Join-Path $browserDir 'node_modules\playwright'
+          node scripts/capture-desktop-studio.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop studio capture failed' }
+      - run: npm run build
+        if: matrix.shard == 2
+      - name: Verify unchanged candidate and record experiment identity
+        shell: pwsh
+        env:
+          EXPERIMENT_SHARD: ${{ matrix.shard }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:BACKING_EXPERIMENT_COMMIT) { throw 'Experiment commit changed.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cne $env:BACKING_EXPERIMENT_TREE) { throw 'Experiment tree changed.' }
+          $tracked = @(git status --porcelain --untracked-files=no)
+          if ($LASTEXITCODE -ne 0 -or $tracked.Count -ne 0) { throw 'Experiment modified tracked source.' }
+          if ($env:EXPERIMENT_SHARD -eq '2') {
+            $dir = 'desktop-studio-artifacts'
+            $evidencePath = Join-Path $dir 'hive-scene-performance.json'
+            if (-not (Test-Path -LiteralPath $evidencePath -PathType Leaf)) { throw 'Missing synthetic comparison evidence.' }
+            $evidence = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
+            $receipt = [ordered]@{
+              schema = 1
+              synthetic_only = $true
+              source_commit = $head
+              source_tree = $tree
+              source_parent = $env:BACKING_EXPERIMENT_PARENT
+              workflow_commit = $env:GITHUB_SHA
+              workflow_ref = $env:GITHUB_REF
+              run_id = $env:GITHUB_RUN_ID
+              run_attempt = $env:GITHUB_RUN_ATTEMPT
+              shard = $env:EXPERIMENT_SHARD
+              evidence_sha256 = (Get-FileHash -LiteralPath $evidencePath -Algorithm SHA256).Hash.ToLowerInvariant()
+              comparison_status = $evidence.highDpiComparison.status
+            }
+            $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir 'backing-experiment-source.json') -Encoding utf8
+          }
+      - uses: actions/upload-artifact@v7
+        if: matrix.shard == 2
+        with:
+          name: hive-backing-e0547bb8b28c1b36e61cfc8be9ca7d6ac415e393
+          path: |
+            desktop/evohime-electron/desktop-studio-artifacts/hive-scene-performance.json
+            desktop/evohime-electron/desktop-studio-artifacts/hive-dense64-dpr2-capped-label-crop.png
+            desktop/evohime-electron/desktop-studio-artifacts/hive-dense64-dpr2-uncapped-label-crop.png
+            desktop/evohime-electron/desktop-studio-artifacts/backing-experiment-source.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Require a comparable experiment and both native crops
+        if: matrix.shard == 2
+        shell: pwsh
+        run: |
+          $evidence = Get-Content -LiteralPath 'desktop-studio-artifacts/hive-scene-performance.json' -Raw | ConvertFrom-Json
+          if ($evidence.highDpiComparison.status -cne 'comparable' -or
+              $evidence.highDpi.backingMode -cne 'capped' -or $evidence.highDpiUncapped.backingMode -cne 'uncapped' -or
+              $evidence.highDpi.labelCrop.status -cne 'ready' -or $evidence.highDpiUncapped.labelCrop.status -cne 'ready') {
+            throw 'Synthetic DPR2 A/B or native crops not confirmed; inspect evidence artifact.'
+          }
+          function Assert-NativeCrop($Crop, [string]$ExpectedName) {
+            if ($Crop.file -cne $ExpectedName -or [string]$Crop.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                $Crop.clipCssPx.width -ne 480 -or $Crop.clipCssPx.height -ne 280 -or
+                $Crop.devicePx.width -ne 960 -or $Crop.devicePx.height -ne 560) {
+              throw "Invalid native crop receipt: $ExpectedName"
+            }
+            $path = Join-Path 'desktop-studio-artifacts' $ExpectedName
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing native crop: $ExpectedName" }
+            $item = Get-Item -LiteralPath $path
+            if ($item.Length -lt 24 -or $item.Length -gt 4MB) { throw "Unexpected native crop length: $ExpectedName" }
+            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($digest -cne $Crop.sha256) { throw "Native crop SHA256 mismatch: $ExpectedName" }
+            $bytes = [IO.File]::ReadAllBytes($item.FullName)
+            if ([Convert]::ToHexString([byte[]]$bytes[0..7]) -cne '89504E470D0A1A0A' -or
+                [System.Text.Encoding]::ASCII.GetString($bytes, 12, 4) -cne 'IHDR') {
+              throw "Native crop is not a PNG: $ExpectedName"
+            }
+            $width = ([uint32]$bytes[16] -shl 24) -bor ([uint32]$bytes[17] -shl 16) -bor ([uint32]$bytes[18] -shl 8) -bor [uint32]$bytes[19]
+            $height = ([uint32]$bytes[20] -shl 24) -bor ([uint32]$bytes[21] -shl 16) -bor ([uint32]$bytes[22] -shl 8) -bor [uint32]$bytes[23]
+            if ($width -ne 960 -or $height -ne 560) { throw "Native crop PNG dimensions mismatch: $ExpectedName" }
+          }
+          Assert-NativeCrop $evidence.highDpi.labelCrop 'hive-dense64-dpr2-capped-label-crop.png'
+          Assert-NativeCrop $evidence.highDpiUncapped.labelCrop 'hive-dense64-dpr2-uncapped-label-crop.png'
