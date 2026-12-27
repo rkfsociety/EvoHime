@@ -819,7 +819,6 @@ impl<'a> ClaimedScenarioTurn<'a> {
             || model.trim().is_empty()
             || model.len() > 256
             || self.fixture_attempts != 0
-            || self.approval_gate.is_some()
         {
             return Err(ScenarioJournalError::Evidence);
         }
@@ -938,21 +937,174 @@ impl ScenarioCapture<'_> {
         Ok((self, result))
     }
 
+    /// Record the owner's requirement for explicit approval without dispatching
+    /// the request. This does not grant a policy capability.
+    pub fn request_approval(
+        mut self,
+        request: &SimulationRequest,
+    ) -> Result<TransitionTarget, ScenarioJournalError> {
+        if self.claim.approval_gate.is_some() {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        let mut event = self.checked_call(request)?;
+        self.claim.begin_fixture_attempt()?;
+        if !self
+            .claim
+            .scenario
+            .environment
+            .fixtures
+            .iter()
+            .any(|fixture| {
+                event.tool_id.as_ref() == Some(&fixture.tool_id)
+                    && event.args_digest.as_ref() == Some(&fixture.input_hash)
+            })
+        {
+            return Err(SimulationError::FixtureMissing.into());
+        }
+        event.outcome = TraceEventOutcome::Denied;
+        self.events.push(event);
+        self.commit_trace(
+            TurnObservation::ApprovalRequired,
+            TraceTerminalState::Partial,
+        )
+    }
+
+    fn checked_call(
+        &self,
+        request: &SimulationRequest,
+    ) -> Result<ExecutionTraceEvent, ScenarioJournalError> {
+        let snapshot = &self.claim.scenario.snapshot;
+        if self.outstanding != 1
+            || request.run_id != snapshot.run_id
+            || request.policy_hash != snapshot.policy_hash
+            || !matches!(
+                request.mode,
+                ToolSimulationMode::Fixture | ToolSimulationMode::DryRun
+            )
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        super::super::validate_request(request)?;
+        let mut event = self.event(TraceEventKind::ToolCall)?;
+        event.tool_id = Some(request.tool_id.clone());
+        event.args_digest = Some(super::super::value_hash(&request.input)?);
+        Ok(event)
+    }
+
+    /// Resolve the previous committed gate. Denial uses the existing failure
+    /// edge and cannot dispatch a tool or manufacture an approval receipt.
+    pub fn resolve_approval(
+        mut self,
+        runtime: &mut ToolSimulationRuntime,
+        request: SimulationRequest,
+        contract: Option<&ResponseContract>,
+        decision: SyntheticApprovalDecision,
+    ) -> Result<TransitionTarget, ScenarioJournalError> {
+        let mut call = self.checked_call(&request)?;
+        let gate = self
+            .claim
+            .approval_gate
+            .as_ref()
+            .ok_or(ScenarioJournalError::Evidence)?;
+        if call.tool_id.as_ref() != Some(&gate.tool_id)
+            || call.args_digest.as_ref() != Some(&gate.input_hash)
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        if decision == SyntheticApprovalDecision::Deny {
+            let target = self.claim.scenario.transition(
+                &self.claim.turn_id,
+                TurnObservation::ToolFailed,
+                self.claim.position,
+            )?;
+            if !matches!(
+                target,
+                TransitionTarget::Finish {
+                    outcome: ScenarioOutcome::Failed | ScenarioOutcome::Inconclusive
+                }
+            ) {
+                return Err(ScenarioJournalError::Evidence);
+            }
+            self.claim.begin_fixture_attempt()?;
+            call.outcome = TraceEventOutcome::Denied;
+            self.events.push(call);
+            return self.commit_trace(TurnObservation::ToolFailed, TraceTerminalState::Failed);
+        }
+        let (_, id) = self
+            .claim
+            .simulate_approved_fixture(runtime, request, contract, decision)?;
+        let mut granted = self.event(TraceEventKind::ApprovalGranted)?;
+        granted.approval_id = Some(id);
+        self.events.push(granted);
+        let mut success = self.event(TraceEventKind::ToolCall)?;
+        success.tool_id = call.tool_id;
+        success.args_digest = call.args_digest;
+        self.events.push(success);
+        self.commit_trace(TurnObservation::Completed, TraceTerminalState::Completed)
+    }
+
+    /// Execute a final synthetic tool step. Only known fixture misses or
+    /// response-contract failures may follow a scripted failure edge.
+    pub fn final_fixture(
+        mut self,
+        runtime: &mut ToolSimulationRuntime,
+        request: SimulationRequest,
+        contract: Option<&ResponseContract>,
+    ) -> Result<TransitionTarget, ScenarioJournalError> {
+        let mut call = self.checked_call(&request)?;
+        let observation = match self.claim.simulate_fixture(runtime, request, contract) {
+            Ok(_) => TurnObservation::Completed,
+            Err(ScenarioJournalError::Contract(SimulationError::FixtureMissing)) => {
+                TurnObservation::FixtureUnavailable
+            }
+            Err(ScenarioJournalError::Contract(SimulationError::StructuredResponse(_))) => {
+                TurnObservation::ToolFailed
+            }
+            Err(error) => return Err(error),
+        };
+        let state = if observation == TurnObservation::Completed {
+            TraceTerminalState::Completed
+        } else {
+            call.outcome = TraceEventOutcome::Failed;
+            TraceTerminalState::Failed
+        };
+        self.events.push(call);
+        self.commit_trace(observation, state)
+    }
+
+    /// Cancel even before the first response or while a call is outstanding.
+    pub fn cancel(mut self) -> Result<TransitionTarget, ScenarioJournalError> {
+        let mut event = self.event(TraceEventKind::EvidenceAttached)?;
+        event.evidence_refs.push("synthetic-cancelled".into());
+        self.events.push(event);
+        self.commit_trace(TurnObservation::Cancelled, TraceTerminalState::Interrupted)
+    }
+
     /// Commit only the trace built by this capture. Gate and failure paths
     /// require separate evidence and cannot be synthesized from a response.
     pub fn finish(
         self,
         observation: TurnObservation,
     ) -> Result<TransitionTarget, ScenarioJournalError> {
-        if self.responses == 0 || self.outstanding != 0 {
+        if observation == TurnObservation::Cancelled {
+            return self.cancel();
+        }
+        if self.responses == 0 || self.outstanding != 0 || self.claim.approval_gate.is_some() {
             return Err(ScenarioJournalError::Evidence);
         }
         let terminal_state = match observation {
             TurnObservation::Completed => TraceTerminalState::Completed,
             TurnObservation::ClarificationRequested => TraceTerminalState::Partial,
-            TurnObservation::Cancelled => TraceTerminalState::Interrupted,
             _ => return Err(ScenarioJournalError::Evidence),
         };
+        self.commit_trace(observation, terminal_state)
+    }
+
+    fn commit_trace(
+        self,
+        observation: TurnObservation,
+        terminal_state: TraceTerminalState,
+    ) -> Result<TransitionTarget, ScenarioJournalError> {
         let trace = ExecutionTrace {
             schema_version: TRACE_SCHEMA_VERSION,
             run_id: self.claim.scenario.snapshot.run_id.clone(),

@@ -1262,6 +1262,125 @@ mod tests {
         }
     }
 
+    fn capture_call<'a>(
+        frozen: &'a FrozenScenario,
+        db: &'a evohime_local_storage::LocalDatabase,
+        attempt: &str,
+    ) -> journal::ScenarioCapture<'a> {
+        let claim = frozen.claim_next_turn(db, attempt, MODEL, None).unwrap();
+        let event = synthetic_response(claim.trace_scope(), 0, Some(12), 1);
+        claim
+            .start_capture("synthetic", MODEL)
+            .unwrap()
+            .response(&event)
+            .unwrap()
+    }
+
+    #[test]
+    fn captured_gate_survives_reopen_and_denial_never_dispatches() {
+        use journal::SyntheticApprovalDecision::{ApproveFixture, Deny};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("scenario.db");
+        let db = journal_db(&path);
+        let mut test = approval_scenario();
+        let failed = TransitionTarget::Finish {
+            outcome: ScenarioOutcome::Failed,
+        };
+        let failure = test.definition.turns[1]
+            .transitions
+            .iter_mut()
+            .find(|edge| edge.observation == TurnObservation::ToolFailed)
+            .unwrap();
+        failure.target = failed.clone();
+        let frozen = test.freeze(1).unwrap();
+        for attempt in ["deny", "changed", "approve"] {
+            capture_call(&frozen, &db, attempt)
+                .request_approval(&approval_fixture_request())
+                .unwrap();
+        }
+        drop(db);
+        let db = evohime_local_storage::LocalDatabase::open(&path).unwrap();
+        let denied = capture_call(&frozen, &db, "deny")
+            .resolve_approval(&mut test.runtime, approval_fixture_request(), None, Deny)
+            .unwrap();
+        assert_eq!(denied, failed);
+        assert_eq!(frozen.recover_committed_turn(&db, "deny").unwrap(), failed);
+        let mut changed = approval_fixture_request();
+        changed.input = json!({"value": 2});
+        assert!(capture_call(&frozen, &db, "changed")
+            .resolve_approval(&mut test.runtime, changed, None, ApproveFixture)
+            .is_err());
+        assert_eq!(test.runtime.completed_count(), 0);
+        let approved = capture_call(&frozen, &db, "approve")
+            .resolve_approval(
+                &mut test.runtime,
+                approval_fixture_request(),
+                None,
+                ApproveFixture,
+            )
+            .unwrap();
+        assert_eq!(
+            approved,
+            TransitionTarget::Finish {
+                outcome: ScenarioOutcome::Satisfied
+            }
+        );
+        assert_eq!(test.runtime.completed_count(), 1);
+        drop(db);
+        let db = evohime_local_storage::LocalDatabase::open(&path).unwrap();
+        assert_eq!(
+            frozen.recover_committed_turn(&db, "approve").unwrap(),
+            approved
+        );
+    }
+
+    #[test]
+    fn captured_cancellation_and_fixture_miss_are_terminal_without_real_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let mut test = TestScenario::new();
+        let failed = TransitionTarget::Finish {
+            outcome: ScenarioOutcome::Failed,
+        };
+        test.definition.turns[0]
+            .transitions
+            .push(ScenarioTransition {
+                observation: TurnObservation::FixtureUnavailable,
+                target: failed.clone(),
+            });
+        let frozen = test.freeze(1).unwrap();
+        let early = frozen
+            .claim_next_turn(&db, "early", MODEL, None)
+            .unwrap()
+            .start_capture("synthetic", MODEL)
+            .unwrap();
+        for capture in [early, capture_call(&frozen, &db, "pending")] {
+            assert_eq!(
+                capture.cancel().unwrap(),
+                TransitionTarget::Finish {
+                    outcome: ScenarioOutcome::Inconclusive,
+                }
+            );
+        }
+        let mut missing = approval_fixture_request();
+        missing.input = json!({"value": 404});
+        let target = capture_call(&frozen, &db, "missing")
+            .final_fixture(&mut test.runtime, missing, None)
+            .unwrap();
+        assert_eq!(target, failed);
+        assert_eq!(
+            frozen.recover_committed_turn(&db, "missing").unwrap(),
+            failed
+        );
+        let mut real = approval_fixture_request();
+        real.mode = ToolSimulationMode::Real;
+        assert!(capture_call(&frozen, &db, "real")
+            .final_fixture(&mut test.runtime, real, None)
+            .is_err());
+        assert_eq!(test.runtime.completed_count(), 0);
+    }
+
     #[test]
     fn captured_turns_bind_usage_and_fixture_events_across_reopen() {
         let temp = tempfile::tempdir().unwrap();
