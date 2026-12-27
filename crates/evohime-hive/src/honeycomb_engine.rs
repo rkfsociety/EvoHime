@@ -103,7 +103,6 @@ pub struct HoneycombEngine {
     return_trip_ids: BTreeSet<String>,
     agent_last_active_ms: HashMap<String, i64>,
     paused_since_ms: Option<i64>,
-    next_id_seq: u64,
     worker_sector_capacity_limit: u16,
 }
 
@@ -138,7 +137,6 @@ impl HoneycombEngine {
             return_trip_ids: BTreeSet::new(),
             agent_last_active_ms: HashMap::new(),
             paused_since_ms: None,
-            next_id_seq: 1,
             worker_sector_capacity_limit: 1,
         };
         let mut renamed_agents = false;
@@ -1270,7 +1268,8 @@ impl HoneycombEngine {
             {
                 return Ok(false);
             }
-            let Some(city) = self.world.cities.iter_mut().find(|city| city.id == city_id) else {
+            let mut candidate = self.world.clone();
+            let Some(city) = candidate.cities.iter_mut().find(|city| city.id == city_id) else {
                 return Ok(false);
             };
             let changed =
@@ -1279,13 +1278,16 @@ impl HoneycombEngine {
             city.edges.clear();
             city.sectors.clear();
             city.max_ring = 0;
+            if changed {
+                candidate.revision = candidate.revision.saturating_add(1);
+                self.db.save_world_state(&candidate)?;
+                self.world = candidate;
+            }
+            // Cooldown/provenance belong to the successful durable state.
             self.last_blueprint_hashes
                 .insert(city_id.to_owned(), AWAITING_AI_BLUEPRINT.to_owned());
             self.last_remodel_at_ms.insert(city_id.to_owned(), now_ms);
-            if changed {
-                self.world.revision = self.world.revision.saturating_add(1);
-                self.db.save_world_state(&self.world)?;
-            }
+            self.last_structure_hashes.remove(city_id);
             return Ok(changed);
         };
 
@@ -1447,22 +1449,25 @@ impl HoneycombEngine {
             }
         }
 
-        if let Some(city_mut) = self.world.cities.iter_mut().find(|c| c.id == city_id) {
+        // Prepare the entire world separately. A failed SQLite transaction
+        // must not publish conflicting sectors or poison the retry cooldown.
+        let mut candidate = self.world.clone();
+        if let Some(city_mut) = candidate.cities.iter_mut().find(|c| c.id == city_id) {
             let max_mod_ring = modules.iter().map(|module| module.ring).max().unwrap_or(0);
             city_mut.max_ring = max_mod_ring.max(if sectors.is_empty() { 0 } else { 1 });
             city_mut.sectors = sectors;
             city_mut.modules = modules;
             city_mut.edges = edges;
         }
-
+        Self::recompute_world_intercity_layout(&mut candidate);
+        candidate.revision = candidate.revision.saturating_add(1);
+        self.db.save_world_state(&candidate)?;
+        self.world = candidate;
         self.last_remodel_at_ms.insert(city_id.to_string(), now_ms);
         self.last_blueprint_hashes
             .insert(city_id.to_string(), blueprint_fingerprint);
         self.last_structure_hashes
             .insert(city_id.to_string(), structure_hash);
-        self.recompute_intercity_layout();
-        self.world.revision = self.world.revision.saturating_add(1);
-        self.db.save_world_state(&self.world)?;
         Ok(true)
     }
 
@@ -1524,24 +1529,27 @@ impl HoneycombEngine {
     }
 
     fn recompute_intercity_layout(&mut self) {
+        Self::recompute_world_intercity_layout(&mut self.world);
+    }
+
+    fn recompute_world_intercity_layout(world: &mut HoneycombWorldState) {
         // Each project city is an isolated sandbox: never create intercity links.
-        self.world.intercity_links.clear();
-        if self.world.cities.len() <= 1 {
+        world.intercity_links.clear();
+        if world.cities.len() <= 1 {
             return;
         }
-        let primary_id = self.world.primary_city_id.clone();
-        let primary_city = self.world.cities.iter().find(|c| c.id == primary_id);
+        let primary_id = world.primary_city_id.clone();
+        let primary_city = world.cities.iter().find(|c| c.id == primary_id);
         let primary_outer_r = primary_city.map(city_outer_hex_radius).unwrap_or(0.0);
 
-        let max_ext_outer_r = self
-            .world
+        let max_ext_outer_r = world
             .cities
             .iter()
             .filter(|c| c.id != primary_id)
             .map(city_outer_hex_radius)
             .fold(0.0_f64, f64::max);
 
-        let ext_count = self.world.cities.len().saturating_sub(1);
+        let ext_count = world.cities.len().saturating_sub(1);
         let min_dist_from_primary = primary_outer_r + max_ext_outer_r + INTERCITY_GAP_PX;
         let min_dist_between_exts = if ext_count >= 2 {
             (max_ext_outer_r * 2.0 + INTERCITY_GAP_PX)
@@ -1552,7 +1560,7 @@ impl HoneycombEngine {
         let distance = min_dist_from_primary.max(min_dist_between_exts);
         let mut ext_idx = 0_usize;
 
-        for city in &mut self.world.cities {
+        for city in &mut world.cities {
             if city.id == primary_id {
                 city.world_center_x = 0.0;
                 city.world_center_y = 0.0;
@@ -1577,10 +1585,29 @@ impl HoneycombEngine {
         Ok(())
     }
 
-    fn alloc_id(&mut self, prefix: &str) -> String {
-        let seq = self.next_id_seq;
-        self.next_id_seq = self.next_id_seq.saturating_add(1);
-        format!("{prefix}-{seq}")
+    fn alloc_id(&self, prefix: &str) -> String {
+        // IDs are opaque and global in SQLite, not local role/group names.
+        // Preserve old IDs verbatim; new process generations must not restart
+        // the numeric sequence and reuse an existing project or event ID.
+        loop {
+            let id = format!("{prefix}-{}", uuid::Uuid::new_v4().simple());
+            let retained = self.world.cities.iter().any(|city| {
+                city.id == id
+                    || city.sectors.iter().any(|sector| {
+                        sector.id == id || sector.agents.iter().any(|agent| agent.id == id)
+                    })
+                    || city.modules.iter().any(|module| module.id == id)
+                    || city.edges.iter().any(|edge| edge.id == id)
+            }) || self
+                .world
+                .active_dispatches
+                .iter()
+                .any(|dispatch| dispatch.id == id)
+                || self.world.intercity_links.iter().any(|link| link.id == id);
+            if !retained {
+                return id;
+            }
+        }
     }
 }
 
@@ -2235,6 +2262,270 @@ mod tests {
         let done = engine.poll_trip_arrival(&trip.trip_id, 120_000);
         assert!(done.arrived);
         assert!(engine.world().active_dispatches.is_empty());
+    }
+
+    fn survey_fixture_blueprint() -> HiveCityBlueprint {
+        crate::city_map::parse_hive_city_blueprint(
+            r#"<hive_city_blueprint>{"schema_version":2,"modules":[{"path":"src","name":"Source","kind":"code","sector_id":"source","language":"rust"}],"sectors":[{"id":"source","label":"Source","accent_hue":180}],"worker_groups":[{"role_id":"researcher","label":"Researchers","objective":"Inspect source","module_paths":["src"],"capacity":2}],"edges":[]}</hive_city_blueprint>"#,
+        )
+        .expect("valid common survey blueprint")
+    }
+
+    #[test]
+    fn reopened_world_keeps_legacy_sector_ids_and_builds_same_role_in_other_project() {
+        let root = tempfile::tempdir().expect("db fixture");
+        let path = root.path().join("hive.db");
+        let checkout_a = tempfile::tempdir().expect("project a");
+        let checkout_b = tempfile::tempdir().expect("project b");
+        for checkout in [&checkout_a, &checkout_b] {
+            std::fs::create_dir_all(checkout.path().join("src")).expect("module");
+            std::fs::write(checkout.path().join("src/lib.rs"), "pub fn example() {}\n")
+                .expect("file");
+        }
+        let projects = vec![
+            ("a".into(), "Project A".into()),
+            ("b".into(), "Project B".into()),
+        ];
+        let mut engine =
+            HoneycombEngine::open_logical_world(HiveDatabase::open(&path).expect("db"))
+                .expect("open");
+        engine.sync_logical_projects(&projects).expect("projects");
+        let blueprint = survey_fixture_blueprint();
+        engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-a",
+                checkout_a.path(),
+                1_000,
+                Some(&blueprint),
+            )
+            .expect("survey a");
+        // Persist the exact legacy format produced by the pre-fix allocator.
+        // No agents exist yet, so the sector has no dependent foreign keys.
+        engine.world.cities[0].sectors[0].id = "sector-1".into();
+        engine
+            .db
+            .save_world_state(&engine.world)
+            .expect("legacy whole world");
+        drop(engine);
+
+        let mut engine =
+            HoneycombEngine::open_logical_world(HiveDatabase::open(&path).expect("db"))
+                .expect("reopen");
+        assert_eq!(engine.world.cities[0].sectors[0].id, "sector-1");
+        assert!(engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-b",
+                checkout_b.path(),
+                2_000,
+                Some(&blueprint),
+            )
+            .expect("survey b after restart"));
+        let b_id = engine.world.cities[1].sectors[0].id.clone();
+        assert_ne!(b_id, "sector-1");
+        assert!(b_id.starts_with("sector-"));
+        assert_eq!(engine.world.cities[0].sectors[0].id, "sector-1");
+        assert_eq!(engine.world.cities[0].sectors[0].role, "researcher");
+        assert_eq!(engine.world.cities[1].sectors[0].role, "researcher");
+        let a_modules = serde_json::to_value(&engine.world.cities[0].modules).expect("modules");
+        let mut revised = blueprint.clone();
+        revised.worker_groups[0].label = "Updated researchers".into();
+        assert!(engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-b",
+                checkout_b.path(),
+                2_001,
+                Some(&revised),
+            )
+            .expect("re-survey changed group"));
+        assert_eq!(engine.world.cities[1].sectors[0].id, b_id);
+        assert_eq!(engine.world.cities[0].sectors[0].id, "sector-1");
+        assert_eq!(
+            serde_json::to_value(&engine.world.cities[0].modules).expect("a remains"),
+            a_modules
+        );
+        drop(engine);
+        let reopened = HoneycombEngine::open_logical_world(HiveDatabase::open(&path).expect("db"))
+            .expect("reopen final");
+        assert_eq!(reopened.world.cities[0].sectors[0].id, "sector-1");
+        assert_eq!(reopened.world.cities[1].sectors[0].id, b_id);
+        assert_eq!(
+            reopened.world.cities[1].sectors[0].label,
+            "Updated researchers"
+        );
+    }
+
+    #[test]
+    fn in_memory_world_distinguishes_roles_and_all_generated_id_types() {
+        let root = tempfile::tempdir().expect("project checkout");
+        std::fs::create_dir_all(root.path().join("src")).expect("module");
+        std::fs::write(root.path().join("src/lib.rs"), "pub fn example() {}\n").expect("file");
+        let mut engine =
+            HoneycombEngine::open_logical_world(HiveDatabase::open_in_memory().expect("db"))
+                .expect("open");
+        engine
+            .sync_logical_projects(&[
+                ("a".into(), "Project A".into()),
+                ("b".into(), "Project B".into()),
+            ])
+            .expect("projects");
+        let blueprint = survey_fixture_blueprint();
+        for city_id in ["city-logical-a", "city-logical-b"] {
+            engine
+                .remodel_city_from_checkout_with_blueprint(
+                    city_id,
+                    root.path(),
+                    1_000,
+                    Some(&blueprint),
+                )
+                .expect("two projects with same role");
+        }
+        let sectors: BTreeSet<_> = engine
+            .world
+            .cities
+            .iter()
+            .flat_map(|city| city.sectors.iter().map(|sector| sector.id.clone()))
+            .collect();
+        assert_eq!(sectors.len(), 2);
+        let mut ids = sectors;
+        for prefix in ["sector", "agent", "trip", "return", "file"] {
+            for _ in 0..2 {
+                let id = engine.alloc_id(prefix);
+                assert!(id.starts_with(&format!("{prefix}-")));
+                assert!(ids.insert(id));
+            }
+        }
+        let loaded = engine
+            .db
+            .load_world_state(true, false, Vec::new())
+            .expect("durable world");
+        assert_eq!(
+            loaded.cities[0].sectors[0].role,
+            loaded.cities[1].sectors[0].role
+        );
+        assert_ne!(
+            loaded.cities[0].sectors[0].id,
+            loaded.cities[1].sectors[0].id
+        );
+    }
+
+    #[test]
+    fn failed_remodel_keeps_memory_revision_cooldown_and_durable_world_retryable() {
+        let root = tempfile::tempdir().expect("db fixture");
+        let checkout = tempfile::tempdir().expect("checkout");
+        std::fs::create_dir_all(checkout.path().join("src")).expect("module");
+        std::fs::write(checkout.path().join("src/lib.rs"), "pub fn example() {}\n").expect("file");
+        let path = root.path().join("hive.db");
+        let mut engine =
+            HoneycombEngine::open_logical_world(HiveDatabase::open(&path).expect("db"))
+                .expect("open");
+        engine
+            .sync_logical_projects(&[
+                ("a".into(), "Project A".into()),
+                ("b".into(), "Project B".into()),
+            ])
+            .expect("projects");
+        let blueprint = survey_fixture_blueprint();
+        engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-a",
+                checkout.path(),
+                1_000,
+                Some(&blueprint),
+            )
+            .expect("survey a");
+        let before = serde_json::to_value(engine.world()).expect("world");
+        let before_remodel = engine.last_remodel_at_ms.clone();
+        let before_blueprint = engine.last_blueprint_hashes.clone();
+        let before_structure = engine.last_structure_hashes.clone();
+        let conn = rusqlite::Connection::open(&path).expect("isolated test db");
+        conn.execute_batch(
+            "CREATE TRIGGER reject_fixture_sector BEFORE INSERT ON hive_sectors
+             WHEN NEW.city_id = 'city-logical-b'
+             BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
+        )
+        .expect("install synthetic failure");
+        assert!(engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-b",
+                checkout.path(),
+                2_000,
+                Some(&blueprint)
+            )
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(engine.world()).expect("same world"),
+            before
+        );
+        assert_eq!(engine.last_remodel_at_ms, before_remodel);
+        assert_eq!(engine.last_blueprint_hashes, before_blueprint);
+        assert_eq!(engine.last_structure_hashes, before_structure);
+        let persisted = engine
+            .db
+            .load_world_state(true, false, Vec::new())
+            .expect("durable world");
+        assert_eq!(persisted.revision, engine.world.revision);
+        assert_eq!(
+            persisted.cities[0].sectors[0].id,
+            engine.world.cities[0].sectors[0].id
+        );
+        assert!(persisted.cities[1].sectors.is_empty());
+        conn.execute_batch("DROP TRIGGER reject_fixture_sector")
+            .expect("remove failure");
+        assert!(engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-b",
+                checkout.path(),
+                2_001,
+                Some(&blueprint)
+            )
+            .expect("retry immediately"));
+        let before_clear = serde_json::to_value(engine.world()).expect("world before clear");
+        let before_remodel = engine.last_remodel_at_ms.clone();
+        let before_blueprint = engine.last_blueprint_hashes.clone();
+        let before_structure = engine.last_structure_hashes.clone();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_fixture_clear BEFORE DELETE ON hive_sectors
+             WHEN OLD.city_id = 'city-logical-b'
+             BEGIN SELECT RAISE(ABORT, 'fixture clear failure'); END;",
+        )
+        .expect("install synthetic clear failure");
+        assert!(engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-b",
+                checkout.path(),
+                2_002,
+                None
+            )
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(engine.world()).expect("world unchanged"),
+            before_clear
+        );
+        assert_eq!(engine.last_remodel_at_ms, before_remodel);
+        assert_eq!(engine.last_blueprint_hashes, before_blueprint);
+        assert_eq!(engine.last_structure_hashes, before_structure);
+        conn.execute_batch("DROP TRIGGER reject_fixture_clear")
+            .expect("remove failure");
+        assert!(engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-b",
+                checkout.path(),
+                2_003,
+                None
+            )
+            .expect("retry clear"));
+        // Clearing must not leave the old structure hash suppressing a later
+        // repair of the same blueprint.
+        assert!(engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-logical-b",
+                checkout.path(),
+                2_004,
+                Some(&blueprint)
+            )
+            .expect("rebuild identical blueprint"));
+        assert_eq!(engine.world.cities[0].sectors.len(), 1);
+        assert_eq!(engine.world.cities[1].sectors.len(), 1);
     }
 
     #[test]

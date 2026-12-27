@@ -2,6 +2,20 @@
   "updated": "2026-12-27",
   "items": [
     {
+      "id": "hive-survey-sector-persistence-2026-12-27",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: отказ сохранения карты второго проекта",
+        "en": "Hive: second project survey persistence failure"
+      },
+      "summary": {
+        "ru": "27 декабря, 16:26–16:37: три начальных Survey отклонены (нет открывающего тега карты, конфликт hive_sectors.id, survey_not_completed). Восемь дочерних назначений, пик 2 из 8; 42 вызова, 38 успешны. Версия сеанса и токены не подтверждены. Кандидат Hive 185 устраняет повтор числового ID после перезапуска и публикует карту в памяти только после успешной записи. CI и живой повтор ожидаются; остальные отказы открыты.",
+        "en": "December 27, 16:26–16:37: three initial Surveys rejected (missing opening map tag, hive_sectors.id conflict, survey_not_completed). Eight child assignments, peak 2 of 8; 42 tool calls, 38 successful. Session version and token usage unverified. Hive 185 candidate fixes reused numeric IDs after restart and publishes the in-memory map only after durable save. CI and live replay pending; other failures remain open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-survey-sector-persistence-2026-12-27.md"
+    },
+    {
       "id": "hive-live-recovery-role-audit-2026-12-27",
       "kind": "analysis",
       "status": "partial",

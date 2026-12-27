@@ -2,6 +2,27 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-survey-sector-persistence-live-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": null,
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "toolCalls": 42,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-survey-sector-persistence-2026-12-27.md",
+      "note": {
+        "ru": "Три отклонённых Survey: нет открывающего тега, конфликт hive_sectors.id, survey_not_completed. 56 попыток шагов Codex/53 результата, не число запросов к модели; токены неизвестны. Во всех 56 попытках журнальный псевдоним модели gpt-6-luna; фактическая идентичность модели поставщика не установлена. Восемь дочерних назначений: 4 приняты, 3 неуспешны, 1 revise_plan; пик 2 из 8. 42 вызова инструментов: 38 успешны, 4 отказа. Последняя запись исполняемых файлов 08:21 до Core 976; версия сеанса не подтверждена. Исправление конфликта в Hive 185 — кандидат, CI и живой повтор ожидаются.",
+        "en": "Three rejected Surveys: missing opening tag, hive_sectors.id conflict, survey_not_completed. 56 Codex step attempts/53 results are not confirmed model request counts; token usage unknown. All 56 attempts report the log model alias gpt-6-luna; the underlying provider model identity is not established. Eight child assignments: 4 accepted, 3 failed, 1 revise_plan; peak 2 of 8. 42 tool calls: 38 successful, 4 failed. Executable files last written at 08:21 before Core 976; session version unverified. Hive 185 persistence fix is a candidate; CI and live replay pending."
+      }
+    },
+    {
       "id": "windows-hive-live-4h-repeat-recovery-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",
@@ -3623,6 +3644,30 @@
     }
   ],
   "issues": [
+    {
+      "id": "hive-survey-sector-persistence-2026-12-27",
+      "area": "hive",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: конфликт идентификатора сектора после перезапуска",
+        "en": "Hive: sector identifier conflict after restart"
+      },
+      "note": {
+        "ru": "27 декабря, 16:26–16:37: три начальных Survey отклонены (нет открывающего тега карты, конфликт hive_sectors.id, survey_not_completed). Восемь дочерних назначений, пик 2 из 8; 42 вызова, 38 успешны. Версия сеанса и токены не подтверждены. Кандидат Hive 185 устраняет повтор числового ID после перезапуска и публикует карту в памяти только после успешной записи. CI и живой повтор ожидаются; остальные отказы открыты.",
+        "en": "December 27, 16:26–16:37: three initial Surveys rejected (missing opening map tag, hive_sectors.id conflict, survey_not_completed). Eight child assignments, peak 2 of 8; 42 tool calls, 38 successful. Session version and token usage unverified. Hive 185 candidate fixes reused numeric IDs after restart and publishes the in-memory map only after durable save. CI and live replay pending; other failures remain open."
+      },
+      "source": "docs/audit-hive-survey-sector-persistence-2026-12-27.md",
+      "history": [
+        {
+          "date": "2026-12-27",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-27",
+          "status": "partial"
+        }
+      ]
+    },
     {
       "id": "hive-recovery-repeated-denial-2026-12-27",
       "area": "hive",
