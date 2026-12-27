@@ -24,8 +24,8 @@
         "en": "Hive: stable planets, labels and compact workspace"
       },
       "summary": {
-        "ru": "Кандидат UI557 удерживает реальные границы орбит в пределах текущего проекта, не перестраивает карту от временных агентов и не сбрасывает ручную камеру. Подписи не пересортировываются при каждом обращении к файлу; панели компактнее, неизвестная цель не дублируется. Настоящие обратные маршруты сохраняются по точному ID; исправление серверной адресации ещё готовится. CI и живой повтор ожидаются.",
-        "en": "UI557 candidate retains real orbit clearance for the current workspace, avoids transient-worker map churn and preserves manual camera. Labels no longer reorder on every file access; panels are compact and unknown goal is not duplicated. Actual return trips retained by exact ID; backend addressing remains in preparation. CI and live replay pending."
+        "ru": "Кандидат UI558 удерживает реальные границы орбит в пределах текущего проекта, не перестраивает карту от временных агентов и не сбрасывает ручную камеру. Подписи не пересортировываются при каждом обращении к файлу; панели компактнее, неизвестная цель не дублируется. Настоящие обратные маршруты сохраняются по точному ID; исправление серверной адресации ещё готовится. CI и живой повтор ожидаются. UI557 не опубликован из-за legacy-пересечения; прежний порядок слотов восстановлен.",
+        "en": "UI558 candidate retains real orbit clearance for the current workspace, avoids transient-worker map churn and preserves manual camera. Labels no longer reorder on every file access; panels are compact and unknown goal is not duplicated. Actual return trips retained by exact ID; backend addressing remains in preparation. CI and live replay pending. UI557 not published due to a legacy crossing; original slot order restored."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-visual-stability-2026-12-27.md"
     },

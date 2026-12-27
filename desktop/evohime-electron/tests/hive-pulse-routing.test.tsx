@@ -173,6 +173,31 @@ describe('направление пульса соответствует реа�
  * - не пересекают чужие лучи «королева ↔ агент»;
  * - не пересекают друг друга.
  */
+describe('module slots stay stable only in the cosmic renderer', () => {
+  it('preserves legacy relay slot order and sorts actual cosmic satellite IDs across polls', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 16, remodelSeed: 0
+    })
+    const city = world.cities[0]!
+    const reversed = { ...world, cities: [{ ...city, modules: [...city.modules].reverse() }] }
+    const moduleIds = (layout: ReturnType<typeof buildPulseLayout>['primary']) =>
+      new Map(layout.clusters.map(cluster => [cluster.id, cluster.modules.map(module => module.id)]))
+    const legacy = buildPulseLayout(reversed).primary
+    const originalLegacy = buildPulseLayout(world).primary
+    const legacySlots = moduleIds(legacy)
+    expect(originalLegacy.clusters.some(cluster => cluster.modules.length > 1)).toBe(true)
+    for (const cluster of originalLegacy.clusters) {
+      expect(legacySlots.get(cluster.id)).toEqual(cluster.modules.map(module => module.id).reverse())
+    }
+    const cosmic = (state: typeof world) => buildPulseLayout(state, false, true, true, 1.8, true).primary
+    expect(moduleIds(cosmic(reversed))).toEqual(moduleIds(cosmic(world)))
+    for (const ids of moduleIds(cosmic(world)).values()) {
+      expect(ids).toEqual([...ids].sort())
+    }
+  })
+})
+
 describe('маршруты линий «агент → модуль» без пересечений', () => {
   it('линии чисты для всех чисел агентов и зёрен перестройки', () => {
     let checkedTrips = 0

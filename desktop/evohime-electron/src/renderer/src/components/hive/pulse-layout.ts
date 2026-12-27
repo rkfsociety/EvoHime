@@ -272,14 +272,17 @@ export function chooseModuleRotation(
  * Связи отображаются отдельными соединителями районов и не переопределяют
  * выбранные визуальные границы.
  */
-export function groupModulesIntoClusters(city: HoneycombCity): readonly ClusterGroup[] {
+export function groupModulesIntoClusters(city: HoneycombCity, stableModuleOrder = false): readonly ClusterGroup[] {
   const groups = new Map<
     string,
     { readonly label: string; readonly accentHue: number; readonly modules: HoneycombModuleNode[] }
   >()
-  // The same observed module IDs keep their satellite slots even when a full
-  // snapshot contains the rows in a different order than an earlier delta.
-  for (const module of [...city.modules].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+  // Stable satellite slots are specific to the cosmic renderer. The relay
+  // planner's original module order is part of its non-crossing geometry.
+  const modules = stableModuleOrder
+    ? [...city.modules].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    : city.modules
+  for (const module of modules) {
     const rawSectorId = typeof module.sectorId === 'string' ? module.sectorId.trim() : ''
     const sectorId = rawSectorId || `module:${module.id}`
     const current = groups.get(sectorId)
@@ -468,7 +471,7 @@ export function buildPrimaryPulseLayout(
     sector.agents.filter((agent) => !activeAgentsOnly || agent.busy).map((agent) => ({ agent, sectorLabel: sector.label }))
   )
 
-  const groups = groupModulesIntoClusters(city)
+  const groups = groupModulesIntoClusters(city, cityBlocks && cosmicOrbits)
   const groupById = new Map(groups.map((g) => [g.id, g] as const))
 
   // Кому какой кластер сейчас нужен (и какой модуль в нём целевой).

@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-ui557-routing-regression-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.0557",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/audit-hive-visual-stability-2026-12-27.md",
+      "note": {
+        "ru": "CI 52140015101 обнаружил пересечение маршрутов в legacy-компоновке: глобальная сортировка модулей по ID меняла прежний порядок слотов. UI557 не опубликован. UI558 возвращает исходный порядок legacy, сохраняет стабильную сортировку только в космической компоновке и добавляет регрессию. Повтор CI ожидается.",
+        "en": "CI 52140015101 detected a route crossing in legacy layout: globally sorting module IDs altered previous slot order. UI557 was not published. UI558 restores legacy ordering, retains stable sorting only in cosmic layout and adds a regression. CI replay pending."
+      }
+    },
+    {
       "id": "windows-hive-dpr2-backing-2p4m-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",
@@ -3733,8 +3751,8 @@
         "en": "Hive map churn and missing trips"
       },
       "note": {
-        "ru": "Причины скачков планет и подписей локализованы в layout/auto-fit и приоритете активности. Кандидат UI557 стабилизирует проектную геометрию, подписи и сохраняет подтверждённый настоящий обратный маршрут. Ошибка адресации Core/Hive и живое подтверждение ещё открыты.",
-        "en": "Planet and label jumps localized to layout/auto-fit and activity priority. UI557 candidate stabilizes project geometry and labels and preserves a verified real return trip. Backend routing and live replay remain open."
+        "ru": "Причины скачков планет и подписей локализованы в layout/auto-fit и приоритете активности. Кандидат UI557 стабилизирует проектную геометрию, подписи и сохраняет подтверждённый настоящий обратный маршрут. Ошибка адресации Core/Hive и живое подтверждение ещё открыты. CI UI557 обнаружил регрессию маршрутов legacy; UI558 исправляет порядок слотов, повторная проверка ожидается.",
+        "en": "Planet and label jumps localized to layout/auto-fit and activity priority. UI557 candidate stabilizes project geometry and labels and preserves a verified real return trip. Backend routing and live replay remain open. UI557 CI found a legacy route regression; UI558 restores slot order, replay pending."
       },
       "source": "docs/audit-hive-visual-stability-2026-12-27.md",
       "history": [
