@@ -13,9 +13,9 @@ concurrency:
 # Fixed reviewed detached source including hosted-only tests. No arbitrary
 # workflow input, release publication, signing, installer or user machine.
 env:
-  BRIDGE_PACKAGED_COMMIT: 5c46c208c1afe43faa58ee8ca997359f2ca0252f
-  BRIDGE_PACKAGED_TREE: 28cfdeb1ef5820060f4cf0b8fb63dcb334e3ad7c
-  BRIDGE_PACKAGED_PARENT: e5ef14495ac7276f9a33bd181bddbd21d17c7748
+  BRIDGE_PACKAGED_COMMIT: 054125124f3ab9beac4fe33addd7617a08b36de8
+  BRIDGE_PACKAGED_TREE: 5ed306ba5ba99a14e92adfcc5b14ed0ac0255130
+  BRIDGE_PACKAGED_PARENT: 5c46c208c1afe43faa58ee8ca997359f2ca0252f
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
