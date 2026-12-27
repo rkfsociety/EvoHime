@@ -20,7 +20,7 @@ import {
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames, overviewScenePadding } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
-import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles } from '../src/renderer/src/components/hive/cosmic-art'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles, stationHullVertices } from '../src/renderer/src/components/hive/cosmic-art'
 import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, cachedOrbitLabelVariant, ORBIT_LABEL_VARIANT_CACHE_LIMIT, compactOrbitLabel, orbitLabelOverlaps, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
@@ -161,6 +161,18 @@ describe('cosmic station material', () => {
       }
     }
     expect(stationArmAngles('unknown')).toEqual(shapes[0])
+  })
+
+  it('uses distinct bounded hulls for role silhouettes without changing station geometry', () => {
+    const roles = ['executor', 'analyst', 'strategist', 'decision_coordinator']
+    const hulls = roles.map(stationHullVertices)
+    expect(hulls.map(hull => hull.length)).toEqual([6, 3, 4, 5])
+    expect(new Set(hulls.map(hull => JSON.stringify(hull))).size).toBe(4)
+    for (const [index, hull] of hulls.entries()) {
+      expect(stationHullVertices(roles[index]!)).toEqual(hull)
+      expect(hull.every(([x, y]) => Math.hypot(x, y) <= 24)).toBe(true)
+    }
+    expect(stationHullVertices('unknown')).toEqual(hulls[0])
   })
 })
 

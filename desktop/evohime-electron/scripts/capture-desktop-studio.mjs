@@ -17,7 +17,7 @@ let stage = 'starting'
 const timeout = setTimeout(() => {
   console.error('Desktop Studio visual capture timed out at ' + stage)
   process.exit(1)
-}, 240_000)
+}, 300_000)
 
 async function changeScenario(page, scenario, expectedAgents, expectedSectors = null, expectedProjectSectors = null) {
   stage = 'scenario ' + scenario
@@ -279,8 +279,11 @@ async function captureDensePhaseProfile(page, origin) {
 
 // Coordinates come from the opt-in actual paint, not a fabricated map or
 // private camera mutation. Only ordinary wheel and middle-button pan change it.
-async function captureFocusedObject(page, origin, kind) {
-  stage = 'close-up ' + kind
+async function captureFocusedObject(page, origin, kind, role = null) {
+  stage = 'close-up ' + kind + (role ? ':' + role : '')
+  const desiredZoom = role ? 2.2 : 1.1
+  const minimumZoom = role ? 1.17 : 1
+  const maximumZoom = role ? 2.6 : 1.5
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(origin + '/hive-studio.html?sceneCapture=1', { waitUntil: 'domcontentloaded' })
   await changeScenario(page, 'standard', 5)
@@ -296,23 +299,23 @@ async function captureFocusedObject(page, origin, kind) {
   const visible = (report, item) => item && Number.isFinite(item.x) && Number.isFinite(item.y)
     && Number.isFinite(item.radius) && item.radius > 0 && item.x - item.radius >= 0
     && item.x + item.radius <= report.width && item.y - item.radius >= 0 && item.y + item.radius <= report.height
-  await page.waitForFunction(expected => {
+  await page.waitForFunction(({ expected, role }) => {
     try {
       const result = JSON.parse(document.querySelector('[data-testid="studio-scene-targets"]')?.textContent ?? '')
-      return result.targets?.some(target => target.kind === expected && target.radius > 0 &&
+      return result.targets?.some(target => target.kind === expected && (role === null || target.role === role) && target.radius > 0 &&
         target.x - target.radius >= 0 && target.x + target.radius <= result.width &&
         target.y - target.radius >= 0 && target.y + target.radius <= result.height)
     } catch { return false }
-  }, kind)
+  }, { expected: kind, role })
   const initial = await readTargets()
-  const candidates = initial.targets.filter(item => item.kind === kind && typeof item.id === 'string' && visible(initial, item)
-    // At 150% avoid choosing a body too large to fit in the viewport.
-    && item.radius / initial.zoom * 1.5 < Math.min(initial.width, initial.height) / 2 - 12)
+  const candidates = initial.targets.filter(item => item.kind === kind && (role === null || item.role === role) && typeof item.id === 'string' && visible(initial, item)
+    // Avoid choosing a body too large to fit at the intended close-up scale.
+    && item.radius / initial.zoom * maximumZoom < Math.min(initial.width, initial.height) / 2 - 12)
   const target = candidates.sort((a, b) => b.radius - a.radius)[0]
   if (!target) throw new Error('No visible painted ' + kind + ' fits close-up')
   const point = async () => {
     const report = await readTargets()
-    const item = report.targets.find(t => t.id === target.id && t.kind === kind)
+    const item = report.targets.find(t => t.id === target.id && t.kind === kind && (role === null || t.role === role))
     const bounds = await canvas.boundingBox()
     if (!bounds || !item || ![item.x, item.y, item.radius].every(Number.isFinite)) throw new Error('Painted target lost')
     return { report, item, bounds, dx: report.width / 2 - item.x, dy: report.height / 2 - item.y }
@@ -334,7 +337,7 @@ async function captureFocusedObject(page, origin, kind) {
   for (let step = 0; step < 30; step += 1) {
     await center()
     const { report, bounds } = await point()
-    if (report.zoom >= 1.1) break
+    if (report.zoom >= desiredZoom) break
     await page.mouse.move(bounds.x + report.width / 2, bounds.y + report.height / 2)
     await page.mouse.wheel(0, -120)
     await page.waitForTimeout(90)
@@ -343,17 +346,19 @@ async function captureFocusedObject(page, origin, kind) {
   await page.mouse.move(2, 2)
   const final = await point()
   const zoomHud = parseInt(await page.getByTestId('hive-camera-zoom').textContent(), 10)
-  if (!Number.isFinite(zoomHud) || final.report.zoom < 1 || final.report.zoom > 1.5 || Math.abs(zoomHud - final.report.zoom * 100) > 2 ||
-      !visible(final.report, final.item) || Math.hypot(final.dx, final.dy) > 50) {
+  if (!Number.isFinite(zoomHud) || final.report.zoom < minimumZoom || final.report.zoom > maximumZoom || Math.abs(zoomHud - final.report.zoom * 100) > 2 ||
+      !visible(final.report, final.item) || Math.hypot(final.dx, final.dy) > 50 ||
+      (role !== null && (final.item.radiusMeaning !== 'station-paint-bound' || final.item.radius < 40))) {
     throw new Error('Unexpected actual close-up geometry: ' + JSON.stringify({ zoom: final.report.zoom, zoomHud, dx: final.dx, dy: final.dy, body: final.item }))
   }
-  const name = kind === 'queen' ? 'hive-star-close-up' : 'hive-planet-close-up'
+  const name = role ? 'hive-station-' + role + '-close-up' : kind === 'queen' ? 'hive-star-close-up' : 'hive-planet-close-up'
   await snapshot(page, name, 1440, 900)
   // Verify the target stayed in frame while the actual PNG was encoded.
   const after = await point()
   if (!visible(after.report, after.item) || Math.hypot(after.dx, after.dy) > 80) throw new Error('Close-up target drifted out of frame')
   return {
     file: name + '.png', kind, targetId: target.id, zoomPercent: zoomHud,
+    ...(role ? { role, radiusMeaning: final.item.radiusMeaning } : {}),
     viewport: { width: 1440, height: 900 }, canvas: { width: final.report.width, height: final.report.height },
     target: { x: final.item.x, y: final.item.y, radius: final.item.radius },
     afterCapture: { x: after.item.x, y: after.item.y, radius: after.item.radius }
@@ -541,6 +546,11 @@ try {
   const closeUps = []
   for (const kind of ['queen', 'cluster']) {
     const receipt = await captureFocusedObject(page, origin, kind)
+    closeUps.push(receipt)
+    console.info('Hive Studio close-up: ' + JSON.stringify(receipt))
+  }
+  for (const role of ['executor', 'analyst', 'strategist', 'decision_coordinator']) {
+    const receipt = await captureFocusedObject(page, origin, 'station', role)
     closeUps.push(receipt)
     console.info('Hive Studio close-up: ' + JSON.stringify(receipt))
   }

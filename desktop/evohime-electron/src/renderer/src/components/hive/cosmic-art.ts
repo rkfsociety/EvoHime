@@ -562,6 +562,19 @@ export function stationArmAngles(role: string): readonly number[] {
   return Array.from({ length: count }, (_, index) => offset + index * 2 * Math.PI / count)
 }
 
+/** Stable hull outline inside the existing 24-unit station radius.
+ * Executor (and unknown) uses an elongated capsule, analyst a triangle,
+ * strategist a diamond, and decision coordinator a pentagon.
+ */
+export function stationHullVertices(role: string): readonly (readonly [number, number])[] {
+  const arms = stationArmAngles(role)
+  if (arms.length === 2) return [
+    [-16.5, 0], [-10.5, -10.5], [10.5, -10.5],
+    [16.5, 0], [10.5, 10.5], [-10.5, 10.5]
+  ]
+  return arms.map(angle => [Math.cos(angle) * 17.2, Math.sin(angle) * 17.2] as const)
+}
+
 /** Металлический корпус, солнечные панели и огни одной существующей станции агента.
  * Неподвижный материал рисуется один раз в спрайт; орбита и статус отдельно.
  * Геометрия укладывается в прежнюю зону выбора радиусом 24 мировых единицы.
@@ -577,34 +590,35 @@ export function paintAgentStation(ctx: CanvasRenderingContext2D, color: string, 
   for (const angle of stationArmAngles(role)) {
     ctx.save(); ctx.rotate(angle)
     // Соединительный ферменный узел и тонкий край двухслойной батареи.
-    ctx.fillStyle = '#12233a'; ctx.fillRect(10, -3.1, 8, 6.2)
-    ctx.fillStyle = metal; ctx.fillRect(10, -1.5, 6.5, 3)
-    const panel = ctx.createLinearGradient(13, -5, 20, 5)
+    ctx.fillStyle = '#12233a'; ctx.fillRect(10, -3.5, 11, 7)
+    ctx.fillStyle = metal; ctx.fillRect(10, -1.8, 9.5, 3.6)
+    const panel = ctx.createLinearGradient(13, -6, 22, 6)
     panel.addColorStop(0, '#385f86'); panel.addColorStop(.5, '#183754'); panel.addColorStop(1, '#09192b')
     ctx.fillStyle = panel
-    ctx.beginPath(); ctx.moveTo(13.5, -5.8); ctx.lineTo(19.2, -4.5); ctx.lineTo(20, 4.5); ctx.lineTo(13.5, 5.8); ctx.closePath(); ctx.fill()
-    ctx.lineWidth = .65; ctx.strokeStyle = '#a4bfd7'; ctx.stroke()
-    ctx.strokeStyle = '#6084a0'; ctx.beginPath(); ctx.moveTo(16.5, -5); ctx.lineTo(16.5, 5); ctx.moveTo(13.8, 0); ctx.lineTo(19.5, 0); ctx.stroke()
-    ctx.fillStyle = color; ctx.fillRect(18, -1.15, 1.65, 2.3)
+    ctx.beginPath(); ctx.moveTo(14.5, -6.2); ctx.lineTo(22, -4.8); ctx.lineTo(22, 4.8); ctx.lineTo(14.5, 6.2); ctx.closePath(); ctx.fill()
+    ctx.lineWidth = .9; ctx.strokeStyle = '#bcd2e5'; ctx.stroke()
+    ctx.strokeStyle = '#6084a0'; ctx.beginPath(); ctx.moveTo(18.5, -5); ctx.lineTo(18.5, 5); ctx.moveTo(15, 0); ctx.lineTo(21.5, 0); ctx.stroke()
+    ctx.fillStyle = color; ctx.fillRect(20, -1.35, 1.6, 2.7)
     ctx.restore()
   }
-  // Фасетированное кольцо с тёмным иллюминатором для индикатора состояния.
-  ctx.beginPath()
-  for (let i = 0; i < 12; i++) {
-    const a = i * Math.PI / 6 - Math.PI / 12
-    const x = Math.cos(a) * 14.2, y = Math.sin(a) * 14.2
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+  // Different hull silhouettes remain legible even without color or a label.
+  const hull = stationHullVertices(role)
+  const traceHull = (scale: number): void => {
+    ctx.beginPath()
+    hull.forEach(([x, y], index) => {
+      if (index === 0) ctx.moveTo(x * scale, y * scale)
+      else ctx.lineTo(x * scale, y * scale)
+    })
+    ctx.closePath()
   }
-  ctx.closePath(); ctx.fillStyle = metal; ctx.fill(); ctx.strokeStyle = '#152235'; ctx.lineWidth = .8; ctx.stroke()
-  ctx.beginPath(); ctx.arc(0, 0, 11.6, 0, Math.PI * 2); ctx.fillStyle = '#101b2c'; ctx.fill()
-  const glass = ctx.createRadialGradient(-3.8, -4.8, 0, 0, 0, 11.2)
-  glass.addColorStop(0, color + '60'); glass.addColorStop(.55, '#172638'); glass.addColorStop(1, '#070f1c')
-  ctx.beginPath(); ctx.arc(0, 0, 10.9, 0, Math.PI * 2); ctx.fillStyle = glass; ctx.fill()
-  ctx.strokeStyle = color + 'd0'; ctx.lineWidth = 1.15; ctx.stroke()
-  // Прерывистые габаритные огни отделены от настоящих пульсов-поручений.
-  for (let i = 0; i < 6; i++) {
-    const a = i * Math.PI / 3
-    ctx.beginPath(); ctx.arc(0, 0, 13, a + .04, a + .17); ctx.strokeStyle = i % 2 ? '#f0f7ff' : color; ctx.lineWidth = .95; ctx.stroke()
-  }
+  traceHull(1)
+  ctx.fillStyle = metal; ctx.fill(); ctx.strokeStyle = '#101b2c'; ctx.lineWidth = .8; ctx.stroke()
+  traceHull(.82)
+  ctx.fillStyle = '#26374c'; ctx.fill(); ctx.strokeStyle = color + 'e0'; ctx.lineWidth = 1.25; ctx.stroke()
+  // The compact central well stays dark for the independent activity glyph.
+  const glass = ctx.createRadialGradient(-2.2, -2.7, 0, 0, 0, 6.5)
+  glass.addColorStop(0, color + '49'); glass.addColorStop(.55, '#172638'); glass.addColorStop(1, '#070f1c')
+  ctx.beginPath(); ctx.arc(0, 0, 6.5, 0, Math.PI * 2); ctx.fillStyle = glass; ctx.fill()
+  ctx.strokeStyle = '#b6c8dc'; ctx.lineWidth = .75; ctx.stroke()
   ctx.restore()
 }

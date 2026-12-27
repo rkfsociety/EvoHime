@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-studio-ui555-module-material-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.0555",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-hive-studio-2026-12-27.md",
+      "note": {
+        "ru": "Синтетический Chromium Hive Studio: 1462 теста прошли, 10 пропущено; семь сценариев, 12 разных кадров, крупные планы 117%, артефакт 17974646570. В отдельных 20+120 кадрах точно 64 агента/dispatch/journeys каждый; p50/p95/max маршрутов 1,7/3,7/11,8 мс, общих фаз 6,7/10,2/28,2 мс. Неинструментированный rAF плотного широкого кадра p95/max 16,8/33,4 мс, приближение 33,3/33,4 мс. Разные хосты CI, материал спутников активен только выше 1,15, профиль при 0,23; причинная связь с производительностью, реальный FPS и живая приёмка не подтверждены.",
+        "en": "Synthetic Chromium Hive Studio: 1,462 tests passed, ten skipped; seven cases, 12 distinct frames, 117% close-ups, artifact 17974646570. Separate 20+120 frames retained exactly 64 agents/dispatches/journeys each; route p50/p95/max 1.7/3.7/11.8 ms, total phases 6.7/10.2/28.2 ms. Uninstrumented dense wide rAF p95/max 16.8/33.4 ms, zoom 33.3/33.4 ms. Different CI hosts; satellite material applies only above 1.15 while profile used 0.23. No causal performance attribution, live FPS or live acceptance."
+      }
+    },
+    {
       "id": "windows-hive-studio-ui554-route-comparison-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",

@@ -1,5 +1,5 @@
 import { UiIcon } from '../../UiIcon'
-import type { StudioSceneProfile, StudioSceneTargets } from './pulse-studio-diagnostics'
+import { projectStudioStationTarget, type StudioSceneProfile, type StudioSceneTargets } from './pulse-studio-diagnostics'
 import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, createModuleMoonMaterial, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, type PlanetDetailCandidate } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -2412,7 +2412,8 @@ export function HivePulseScene({
           ...(city.city.hasQueenCitadel ? [{ kind: 'queen' as const, id: city.city.id,
             ...project(city.centerX, city.centerY, stellarBodyRadius(city.queenRadius)) }] : []),
           ...city.clusters.map(cluster => ({ kind: 'cluster' as const, id: cluster.id,
-            ...project(cluster.x, cluster.y, planetBodyRadius(cosmicPlanetRadius(cluster)) * (poses.get(cluster.id)?.scale ?? 1)) }))
+            ...project(cluster.x, cluster.y, planetBodyRadius(cosmicPlanetRadius(cluster)) * (poses.get(cluster.id)?.scale ?? 1)) })),
+          ...city.agents.map(agent => projectStudioStationTarget(agent, cam, width, height))
         ]) })
       }
 

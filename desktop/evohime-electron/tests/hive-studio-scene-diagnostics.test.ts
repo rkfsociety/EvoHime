@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createStudioSceneProfile, STUDIO_SCENE_PHASES, STUDIO_SCENE_SAMPLES, STUDIO_SCENE_WARMUP,
+import { createStudioSceneProfile, projectStudioStationTarget, STUDIO_SCENE_PHASES, STUDIO_SCENE_SAMPLES, STUDIO_SCENE_WARMUP,
   type StudioSceneFrame, type StudioScenePhase, type StudioSceneProfileSummary } from '../src/renderer/src/components/hive/pulse-studio-diagnostics'
 
 function sample(value: number, agents = 64): StudioSceneFrame {
@@ -8,6 +8,12 @@ function sample(value: number, agents = 64): StudioSceneFrame {
 }
 
 describe('профиль кадров только синтетического Studio', () => {
+  it('projects the real station role and existing bounded paint, not a new node', () => {
+    const camera = { x: 10, y: -5, zoom: 2 }
+    expect(projectStudioStationTarget({ id: 'real-agent-7', role: 'analyst', x: 25, y: 15 }, camera, 1000, 480))
+      .toEqual({ kind: 'station', id: 'real-agent-7', role: 'analyst', radiusMeaning: 'station-paint-bound',
+        x: 530, y: 280, radius: 48 })
+  })
   it('исключает прогрев, считает ограниченный набор и прекращает измерение', () => {
     const results: StudioSceneProfileSummary[] = []
     const profile = createStudioSceneProfile(result => results.push(result))

@@ -14,12 +14,33 @@ export interface StudioSceneProfile {
   readonly active: () => boolean
   readonly record: (frame: StudioSceneFrame) => void
 }
+interface StudioSceneTargetGeometry {
+  readonly id: string
+  readonly x: number
+  readonly y: number
+  readonly radius: number
+}
+export interface StudioStationTarget extends StudioSceneTargetGeometry {
+  readonly kind: 'station'
+  readonly role: string
+  // The hull fits inside the existing 24 world-unit paint envelope, not a
+  // physical radius, hit-test radius, or the larger activity halo.
+  readonly radiusMeaning: 'station-paint-bound'
+}
 export interface StudioSceneTargets {
   readonly width: number
   readonly height: number
   readonly zoom: number
-  readonly targets: readonly { readonly kind: 'queen' | 'cluster'; readonly id: string;
-    readonly x: number; readonly y: number; readonly radius: number }[]
+  readonly targets: readonly (StudioStationTarget | (StudioSceneTargetGeometry & { readonly kind: 'queen' | 'cluster' }))[]
+}
+
+/** Project one actual station's existing paint bound. Called only by opt-in Studio capture. */
+export function projectStudioStationTarget(agent: { readonly id: string; readonly role: string; readonly x: number; readonly y: number },
+  camera: { readonly x: number; readonly y: number; readonly zoom: number }, width: number, height: number): StudioStationTarget {
+  return { kind: 'station', id: agent.id, role: agent.role, radiusMeaning: 'station-paint-bound',
+    x: width / 2 + (agent.x - camera.x) * camera.zoom,
+    y: height / 2 + (agent.y - camera.y) * camera.zoom,
+    radius: 24 * camera.zoom }
 }
 interface PhaseSummary { readonly p50Ms: number; readonly p95Ms: number; readonly maxMs: number }
 interface CountRange { readonly min: number; readonly max: number }
