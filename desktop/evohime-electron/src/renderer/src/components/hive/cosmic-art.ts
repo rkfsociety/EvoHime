@@ -194,12 +194,12 @@ function rasterizePlanetTerrain(hue: number, seed: number, terrain: number): HTM
     const warp = fbm(px * .6 + 4, py * .7, seed + 83) - .5
     const fractal = fbm(px + warp * 1.5, py + warp * 1.8, seed, 5)
     const ridged = 1 - Math.abs(2 * fbm(px * 2.7 + 7, py * 2.7 - 3, seed + 7, 3) - 1)
-    const cloud = Math.pow(clamp((fbm(px * 1.9 + warp * 4, py * 1.4 - warp * 2, seed + 145) - .49) * 3.2), 1.45)
+    const cloud = Math.pow(clamp((fbm(px * 1.9 + warp * 4, py * 1.4 - warp * 2, seed + 145) - .52) * 3.5), 1.65)
     const band = .5 + .5 * Math.sin(lat * 50 + warp * 3 + fractal * 1.4)
     const land = terrain === 0 ? clamp(band * .74 + ridged * .26) : smooth(clamp((fractal - .37) * 3.2))
     const height = smooth(clamp((fractal - .53) * 3.6))
     const grain = .97 + hash2(x, y, seed + 609) * .06
-    const clouds = clamp(cloud * (terrain === 2 ? .28 : .70) + (terrain === 1 ? Math.abs(ny) ** 5 * .55 : 0))
+    const clouds = clamp(cloud * (terrain === 2 ? .25 : .60) + (terrain === 1 ? Math.abs(ny) ** 5 * .55 : 0))
     const i = (y * size + x) * 4
     for (let channel = 0; channel < 3; channel++) {
       const low = terrain === 1 ? basin[channel]! : rock[channel]!
@@ -458,16 +458,16 @@ export function rememberBoundedPlanetSprite<T>(
 /** Статичная неоднородная корона и тонкие протуберанцы, а не датчик активности. */
 export function paintStellarCorona(ctx: CanvasRenderingContext2D, radius: number): void {
   ctx.save()
-  const count = 64
+  const count = 48
   for (let index = 0; index < count; index++) {
     const a = index * Math.PI * 2 / count + (hash2(index, 6, 481) - .5) * .07
     const lance = hash2(index, 7, 481)
-    const end = radius * (1.025 + lance ** 3 * .55)
+    const end = radius * (1.025 + lance ** 3 * .53)
     const sx = Math.cos(a) * radius * .97, sy = Math.sin(a) * radius * .97
     const ex = Math.cos(a + .035) * end, ey = Math.sin(a + .035) * end
     const strand = ctx.createLinearGradient(sx, sy, ex, ey)
-    strand.addColorStop(0, '#fff0bdad')
-    strand.addColorStop(.24, '#ffb44975')
+    strand.addColorStop(0, '#fff0bd91')
+    strand.addColorStop(.24, '#ffb4495c')
     strand.addColorStop(1, '#f17b2300')
     ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey)
     ctx.strokeStyle = strand
@@ -484,7 +484,7 @@ export function paintStellarCorona(ctx: CanvasRenderingContext2D, radius: number
     ctx.quadraticCurveTo(Math.cos(a) * peak * 1.38, Math.sin(a) * peak * 1.38,
       Math.cos(a + width) * radius * .99, Math.sin(a + width) * radius * .99)
     ctx.lineWidth = Math.max(.45, radius * .014)
-    ctx.strokeStyle = '#ffc66a65'
+    ctx.strokeStyle = '#ffc66a4d'
     ctx.stroke()
   }
   ctx.restore()
@@ -502,17 +502,25 @@ export function paintStellarSurface(ctx: CanvasRenderingContext2D, radius: numbe
     const nx = (x + .5 - size / 2) / (size / 2), ny = (y + .5 - size / 2) / (size / 2)
     const rr = nx * nx + ny * ny
     if (rr >= 1) continue
-    const convection = fbm(nx * 7, ny * 7, 43, 3)
-    const granular = fbm(nx * 31 + convection * 3.5, ny * 31 - convection * 3.5, 816, 4)
-    const ridged = 1 - Math.abs(granular * 2 - 1)
-    const filament = Math.pow(clamp((ridged - .48) * 2.1), 2.8)
-    const hot = clamp(convection * .56 + filament * .76)
-    const limb = Math.sqrt(1 - rr)
+    const z = Math.sqrt(1 - rr)
+    // Project the convection pattern onto a sphere. Granules compress at
+    // the limb rather than remaining uniform screen-space speckle.
+    const lon = Math.atan2(nx, z) / Math.PI
+    const lat = Math.asin(ny) / Math.PI
+    const px = lon * 19, py = lat * 21
+    const convection = fbm(px * .38, py * .38, 43, 3)
+    const granular = fbm(px + convection * 3.2, py - convection * 2.8, 816, 4)
+    const filament = smooth(clamp((granular - .30) / .48))
+    const brightCell = smooth(clamp((convection - .32) / .38))
+    const heat = clamp(.31 + brightCell * .43 + filament * .26)
+    // Limb darkening gives the self-luminous star a spherical volume.
+    // Keep broad convection visible; tiny detail only modulates the color.
+    const limb = .48 + .52 * Math.pow(z, .56)
     const i = (y * size + x) * 4
-    image.data[i] = Math.round(198 + hot * 57)
-    image.data[i + 1] = Math.round(64 + hot * 154 + limb * 18)
-    image.data[i + 2] = Math.round(19 + hot * 119 + limb * 22)
-    image.data[i + 3] = Math.round(clamp((1 - rr) * 48) * 220)
+    image.data[i] = Math.round((212 + heat * 43) * (.76 + limb * .24))
+    image.data[i + 1] = Math.round((82 + heat * 151) * limb)
+    image.data[i + 2] = Math.round((21 + heat * 126) * limb)
+    image.data[i + 3] = Math.round(clamp((1 - rr) * 48) * 248)
   }
   material.putImageData(image, 0, 0)
   ctx.drawImage(canvas, -radius, -radius, radius * 2, radius * 2)

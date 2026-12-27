@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-studio-ui553-dense-phases-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.0553",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-hive-studio-2026-12-27.md",
+      "note": {
+        "ru": "Синтетический Chromium Hive Studio, не живой запуск: 1459 тестов прошли, 10 пропущено; 7 сценариев. Крупные планы 117%: радиусы звезды 54,54 и планеты 72,17 CSS-пикселя. Плотная инструментированная диагностика p50/p95/max расчёта маршрутов 4,4/10,3/14 мс, общих фаз 11,3/18,8/24,1 мс. Неинструментированный rAF 64 агентов: широкий p95/max 33,4/49,9 мс, приближение 50/66,7 мс. Ускорение, реальный FPS и живая приёмка не подтверждены.",
+        "en": "Synthetic Chromium Hive Studio, not a live run: 1,459 tests passed, ten skipped; seven cases. Close-ups at 117%: star and planet radii 54.54 and 72.17 CSS pixels. Dense instrumented p50/p95/max route calculation 4.4/10.3/14 ms, total phases 11.3/18.8/24.1 ms. Uninstrumented 64-agent rAF wide p95/max 33.4/49.9 ms, zoom 50/66.7 ms. No demonstrated speedup, installed-app FPS, or live acceptance."
+      }
+    },
+    {
       "id": "windows-hive-studio-ui552-max-projection-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",

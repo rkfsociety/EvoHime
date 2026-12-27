@@ -11,7 +11,7 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
-import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry, roundRouteCorners, spaceFlightPath, separateSpaceFlight, smoothSpaceFlight, buildCosmicFlightRoutes, spaceFlightObstacles, spaceFlightReachedLeg, journeyPulsePose } from '../src/renderer/src/components/hive/pulse-journeys'
+import { acceptsCrossingRefinement, chooseOrbitAlignment, clusterAccessPath, ellipticRelayPaths, journeyTrail, routeCirclePenetration, routeCrossingCount, routeObstacleGeometry, roundRouteCorners, spaceFlightPath, separateSpaceFlight, smoothSpaceFlight, buildCosmicFlightRoutes, spaceFlightObstacles, spaceFlightReachedLeg, journeyPulsePose, type SpaceFlightObstacle } from '../src/renderer/src/components/hive/pulse-journeys'
 import { agentOrbitRole, buildCosmicAgentOrbits, cosmicPlanetRadius, dispatchTargetModule, easeCosmicAgentPosition, fileSatelliteOffset, orbitalModulePosition, resolveDispatchCluster, rotatePulseCity, rotatePulseAgents, rotateCosmicSectors, type PulseAgentNode } from '../src/renderer/src/components/hive/pulse-layout'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
@@ -844,5 +844,127 @@ describe('Role-specific cosmic station orbits', () => {
     expect(Math.hypot(halfway.x / 1.8, halfway.y)).toBeCloseTo(200, 6)
     expect(Math.abs(halfway.y)).toBeCloseTo(200, 6)
     expect(easeCosmicAgentPosition(current, target, 0, 0, 1.8, 1, 1)).toEqual(target)
+  })
+})
+
+type RoutePoint = { x: number; y: number }
+const referencePoint = (x: number, y: number): RoutePoint => ({ x, y })
+function referenceRouteLength(path: readonly RoutePoint[]): number {
+  let total = 0
+  for (let i = 1; i < path.length; i++) total += Math.hypot(path[i]!.x - path[i - 1]!.x, path[i]!.y - path[i - 1]!.y)
+  return total
+}
+function referencePairCrossings(a: readonly RoutePoint[], b: readonly RoutePoint[]): number {
+  let count = 0
+  for (let i = 1; i < a.length; i++) for (let j = 1; j < b.length; j++) {
+    if (segmentsCross(a[i - 1]!, a[i]!, b[j - 1]!, b[j]!)) count++
+  }
+  return count
+}
+
+// Reference oracle: pre-optimization tangent search, stable sort and exhaustive
+// strict crossing scoring. Keep this independent of the broad phase.
+function referenceSpaceFlightPath(from: RoutePoint, to: RoutePoint, obstacles: readonly SpaceFlightObstacle[],
+  peers: readonly (readonly RoutePoint[])[] = [], previous?: readonly RoutePoint[]): RoutePoint[] {
+  let path = [from, to]
+  const clearance = (route: readonly RoutePoint[]): number => {
+    let penetration = 0
+    for (let i = 1; i < route.length; i++) {
+      const a = route[i - 1]!, b = route[i]!
+      for (const obstacle of obstacles) penetration += routeCirclePenetration(obstacle, a, b)
+    }
+    return penetration
+  }
+  // Preserve a still-clear detour across frames, instead of changing its side
+  // whenever a rotating body moves by a fraction of a unit.
+  if (previous && previous.length > 2) {
+    const continuity = [from, ...previous.slice(1, -1), to]
+    const directLength = Math.hypot(to.x - from.x, to.y - from.y)
+    if (clearance(continuity) <= .001 && referenceRouteLength(continuity) < directLength * 1.65 + 35) return continuity
+  }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let blocked: { index: number; obstacle: SpaceFlightObstacle } | undefined
+    for (let i = 1; i < path.length && !blocked; i++) {
+      const a = path[i - 1]!, b = path[i]!
+      const hits = obstacles.filter(obstacle => routeCirclePenetration(obstacle, a, b) > .001)
+      if (hits.length) {
+        hits.sort((one, two) => Math.hypot(one.center.x - a.x, one.center.y - a.y) -
+          Math.hypot(two.center.x - a.x, two.center.y - a.y))
+        blocked = { index: i, obstacle: hits[0]! }
+      }
+    }
+    if (!blocked) return path
+    const a = path[blocked.index - 1]!, b = path[blocked.index]!, o = blocked.obstacle
+    const r = o.radius + 3.5
+    const da = Math.hypot(a.x - o.center.x, a.y - o.center.y)
+    const db = Math.hypot(b.x - o.center.x, b.y - o.center.y)
+    if (da <= r || db <= r) return []
+    const aa = Math.atan2(a.y - o.center.y, a.x - o.center.x)
+    const ab = Math.atan2(b.y - o.center.y, b.x - o.center.x)
+    let best: RoutePoint[] | undefined
+    let bestViolation = Infinity, bestCost = Infinity
+    for (const sideFrom of [-1, 1]) for (const sideTo of [-1, 1]) {
+      const start = aa + sideFrom * Math.acos(r / da)
+      const end = ab + sideTo * Math.acos(r / db)
+      for (const direction of [-1, 1]) {
+        const tau = Math.PI * 2
+        const positive = (angle: number): number => ((angle % tau) + tau) % tau
+        const angular = direction > 0 ? positive(end - start) : -positive(start - end)
+        if (Math.abs(angular) > Math.PI * 1.6) continue
+        const steps = Math.max(1, Math.ceil(Math.abs(angular) / .20))
+        const arc = Array.from({ length: steps + 1 }, (_, index) => {
+          const angle = start + angular * index / steps
+          return referencePoint(o.center.x + r * Math.cos(angle), o.center.y + r * Math.sin(angle))
+        })
+        const segment = [a, ...arc, b]
+        if (segment.some((p, index) => index > 0 && routeCirclePenetration(o, segment[index - 1]!, p) > .001)) continue
+        const candidate = [...path.slice(0, blocked.index), ...arc, ...path.slice(blocked.index)]
+        const violation = clearance(candidate)
+        const cost = referenceRouteLength(candidate) + peers.reduce((sum, peer) => sum + referencePairCrossings(candidate, peer) * 24, 0)
+        if (violation < bestViolation - .001 || (Math.abs(violation - bestViolation) <= .001 && cost < bestCost)) {
+          best = candidate; bestViolation = violation; bestCost = cost
+        }
+      }
+    }
+    if (!best) return []
+    path = best
+  }
+  // Никакой корабль не изображается внутри препятствия, даже если свободный путь пока отсутствует.
+  return clearance(path) <= .001 ? path : []
+}
+
+describe('Оптимизация космических маршрутов без изменения геометрии', () => {
+  it('считает те же строгие пересечения на плотных, раздельных и касающихся путях', () => {
+    const paths = Array.from({ length: 64 }, (_, i) =>
+      Array.from({ length: 5 }, (_, j) => ({ x: (j - 2) * 70 + i % 4, y: ((i * 13 + j * 23) % 80) - 40 })))
+    paths.push([], [{ x: 0, y: 0 }], [{ x: 0, y: 0 }, { x: 0, y: 0 }],
+      [{ x: 0, y: 0 }, { x: 100, y: 0 }], [{ x: 100, y: 0 }, { x: 200, y: 0 }],
+      [{ x: 25, y: 0 }, { x: 75, y: 0 }], [{ x: 500, y: 500 }, { x: 600, y: 600 }])
+    const expected = paths.reduce((sum, path, i) =>
+      sum + paths.slice(i + 1).reduce((count, peer) => count + referencePairCrossings(path, peer), 0), 0)
+    expect(routeCrossingCount(paths)).toBe(expected)
+    expect(routeCrossingCount(paths.map(path => [...path].reverse()).reverse())).toBe(expected)
+  })
+
+  it('сохраняет точный выбор обхода, равные расстояния и повторную проверку движущихся тел', () => {
+    const peers = Array.from({ length: 24 }, (_, i) =>
+      [{ x: -40 + i * 4, y: -80 }, { x: -40 + i * 4, y: 0 }, { x: 40 - i * 4, y: 80 }])
+    for (const direction of [-1, 1]) {
+      const from = { x: -120, y: 0 }, to = { x: 120, y: 0 }
+      const obstacles = [
+        { id: 'tie-first', center: { x: -20, y: 12 * direction }, radius: 22 },
+        { id: 'tie-second', center: { x: -20, y: -12 * direction }, radius: 22 },
+        { id: 'planet', center: { x: 48, y: 5 * direction }, radius: 18 }
+      ]
+      const before = referenceSpaceFlightPath(from, to, obstacles, peers)
+      expect(spaceFlightPath(from, to, obstacles, peers)).toEqual(before)
+      const moved = obstacles.map((o, i) => ({ ...o, center: { x: o.center.x + i * 5, y: o.center.y + 8 } }))
+      const next = { x: 130, y: 5 * direction }
+      expect(spaceFlightPath(from, next, moved, peers, before)).toEqual(referenceSpaceFlightPath(from, next, moved, peers, before))
+      const simple = [{ id: 'one', center: { x: 0, y: 0 }, radius: 24 }]
+      const detour = referenceSpaceFlightPath(from, to, simple, peers)
+      expect(detour.length).toBeGreaterThan(2)
+      expect(spaceFlightPath(from, to, simple, peers)).toEqual(detour)
+    }
   })
 })

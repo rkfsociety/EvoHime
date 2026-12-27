@@ -240,6 +240,9 @@ export function buildCosmicFlightRoutes(
 export function spaceFlightPath(from: RoutePoint, to: RoutePoint, obstacles: readonly SpaceFlightObstacle[],
   peers: readonly (readonly RoutePoint[])[] = [], previous?: readonly RoutePoint[]): RoutePoint[] {
   let path = [from, to]
+  // Peer paths are immutable within this call. Recompute bounds from current
+  // coordinates, never from a previous frame. Direct/continuous paths need no preparation.
+  let preparedPeers: PreparedCrossingPath[] | undefined
   const clearance = (route: readonly RoutePoint[]): number => {
     let penetration = 0
     for (let i = 1; i < route.length; i++) {
@@ -261,12 +264,15 @@ export function spaceFlightPath(from: RoutePoint, to: RoutePoint, obstacles: rea
     for (let i = 1; i < path.length && !blocked; i++) {
       const a = path[i - 1]!, b = path[i]!
       const box = segmentBounds(a, b)
-      const hits = obstacles.filter(obstacle => routeCirclePenetration(obstacle, a, b, box) > .001)
-      if (hits.length) {
-        hits.sort((one, two) => Math.hypot(one.center.x - a.x, one.center.y - a.y) -
-          Math.hypot(two.center.x - a.x, two.center.y - a.y))
-        blocked = { index: i, obstacle: hits[0]! }
+      // Same nearest hit and stable input-order ties as the previous stable sort.
+      let hit: SpaceFlightObstacle | undefined
+      let distance = Infinity
+      for (const obstacle of obstacles) {
+        if (!(routeCirclePenetration(obstacle, a, b, box) > .001)) continue
+        const next = Math.hypot(obstacle.center.x - a.x, obstacle.center.y - a.y)
+        if (!hit || next < distance) { hit = obstacle; distance = next }
       }
+      if (hit) blocked = { index: i, obstacle: hit }
     }
     if (!blocked) return path
     const a = path[blocked.index - 1]!, b = path[blocked.index]!, o = blocked.obstacle
@@ -295,8 +301,15 @@ export function spaceFlightPath(from: RoutePoint, to: RoutePoint, obstacles: rea
         if (segment.some((p, index) => index > 0 && routeCirclePenetration(o, segment[index - 1]!, p) > .001)) continue
         const candidate = [...path.slice(0, blocked.index), ...arc, ...path.slice(blocked.index)]
         const violation = clearance(candidate)
-        const cost = routeLength(candidate) + peers.reduce((sum, peer) => sum + pairCrossings(candidate, peer) * 24, 0)
-        if (violation < bestViolation - .001 || (Math.abs(violation - bestViolation) <= .001 && cost < bestCost)) {
+        const improves = violation < bestViolation - .001
+        const ties = Math.abs(violation - bestViolation) <= .001
+        // Neither the length nor crossing score can rescue a worse clearance.
+        if (!improves && !ties) continue
+        preparedPeers ??= peers.map(prepareCrossingPath)
+        const prepared = preparedPeers.length ? prepareCrossingPath(candidate) : undefined
+        const cost = routeLength(candidate) + (prepared
+          ? preparedPeers.reduce((sum, peer) => sum + preparedCrossings(prepared, peer) * 24, 0) : 0)
+        if (improves || (ties && cost < bestCost)) {
           best = candidate; bestViolation = violation; bestCost = cost
         }
       }
@@ -368,11 +381,46 @@ export function smoothSpaceFlight(
 export function routeCrossingCount(
   paths: readonly (readonly RoutePoint[])[]
 ): number {
+  const prepared = paths.map(prepareCrossingPath)
   let total = 0
-  for (let i = 0; i < paths.length; i++) {
-    for (let j = i + 1; j < paths.length; j++) total += pairCrossings(paths[i]!, paths[j]!)
+  for (let i = 0; i < prepared.length; i++) {
+    for (let j = i + 1; j < prepared.length; j++) total += preparedCrossings(prepared[i]!, prepared[j]!)
   }
   return total
+}
+
+interface PreparedCrossingPath {
+  readonly bounds: SegmentBounds
+  readonly segments: readonly { readonly from: RoutePoint; readonly to: RoutePoint; readonly bounds: SegmentBounds }[]
+}
+
+/** A conservative broad phase only. Touching boxes still use the original strict predicate. */
+function disjointSegmentBounds(a: SegmentBounds, b: SegmentBounds): boolean {
+  const padding = 1e-6
+  return a.maxX + padding < b.minX || b.maxX + padding < a.minX ||
+    a.maxY + padding < b.minY || b.maxY + padding < a.minY
+}
+
+function prepareCrossingPath(path: readonly RoutePoint[]): PreparedCrossingPath {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const segments: { from: RoutePoint; to: RoutePoint; bounds: SegmentBounds }[] = []
+  for (let i = 1; i < path.length; i++) {
+    const from = path[i - 1]!, to = path[i]!
+    const bounds = segmentBounds(from, to)
+    minX = Math.min(minX, bounds.minX); maxX = Math.max(maxX, bounds.maxX)
+    minY = Math.min(minY, bounds.minY); maxY = Math.max(maxY, bounds.maxY)
+    segments.push({ from, to, bounds })
+  }
+  return { bounds: { minX, minY, maxX, maxY }, segments }
+}
+
+function preparedCrossings(a: PreparedCrossingPath, b: PreparedCrossingPath): number {
+  if (disjointSegmentBounds(a.bounds, b.bounds)) return 0
+  let count = 0
+  for (const one of a.segments) for (const two of b.segments) {
+    if (!disjointSegmentBounds(one.bounds, two.bounds) && segmentsCross(one.from, one.to, two.from, two.to)) count++
+  }
+  return count
 }
 
 function pairCrossings(a: readonly RoutePoint[], b: readonly RoutePoint[]): number {

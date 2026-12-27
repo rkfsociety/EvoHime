@@ -867,8 +867,8 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: Pulse
   paintStellarSurface(ctx, starRadius)
   ctx.beginPath()
   ctx.arc(0, 0, starRadius, 0, Math.PI * 2)
-  ctx.strokeStyle = '#ffe4ab'
-  ctx.lineWidth = Math.max(.75, radius * .035)
+  ctx.strokeStyle = '#ffc17a85'
+  ctx.lineWidth = Math.max(.5, radius * .018)
   ctx.stroke()
 
   // The lotus is an emblem, not a sensor or synthetic activity indicator.
