@@ -40,6 +40,8 @@ use crate::state::{
 const MAX_REPORTED_FAILURES: usize = 8;
 /// Maximum number of child ids kept in the deduplication set.
 const MAX_SEEN_FAILURES: usize = 512;
+/// Bound the process-lifetime recovery incident ledger; exhaustion stops recovery admission.
+const MAX_RECOVERY_INCIDENTS: usize = 4096;
 /// Maximum number of uncompleted roadmap items passed to the Queen in one cycle.
 const MAX_ROADMAP_ITEMS: usize = 30;
 const MAX_DISPATCH_CANDIDATES: usize = 3;
@@ -189,6 +191,8 @@ pub struct ObservationCycleReport {
     pub failed_workers: Vec<String>,
     /// Enriched diagnostic contexts for `failed_workers`.
     pub failed_worker_contexts: Vec<FailedWorkerContext>,
+    /// Bounded diagnostics for suppressed or attempted recovery, not proof of repair.
+    pub recovery_notices: Vec<RecoveryIncidentNotice>,
     /// Whether the active route is the primary LiteRouter route.
     pub route_is_primary: bool,
     /// Root of the project selected for this observation cycle.
@@ -225,6 +229,19 @@ pub struct ObservationCycleReport {
     pub literouter_all_models_exhausted: bool,
     /// Whether a proactive evolution task is currently in flight.
     pub evolution_in_flight: bool,
+}
+
+/// Local recovery disposition without prompt or tool contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryIncidentNotice {
+    /// Exact worker from the observed incident.
+    pub child_task_id: String,
+    /// Recovery task, if one was admitted.
+    pub recovery_task_id: Option<String>,
+    /// Stable outcome code; a completed review does not certify the underlying repair.
+    pub reason: &'static str,
+    /// Whether a single bounded retry remains eligible under existing provider limits.
+    pub retry_eligible: bool,
 }
 
 /// Discovered uncompleted roadmap item and its workspace-relative file path.
@@ -659,6 +676,19 @@ impl Inner {
                 return local_interval;
             }
         };
+        for notice in &report.recovery_notices {
+            self.log(
+                "warning",
+                "hive.recovery_incident_disposition",
+                serde_json::json!({
+                    "child_task_id": notice.child_task_id,
+                    "recovery_task_id": notice.recovery_task_id,
+                    "reason": notice.reason,
+                    "retry_eligible": notice.retry_eligible,
+                    "repair_verified": false,
+                }),
+            );
+        }
         if let Some(reason) = report.survey_rejection.as_deref() {
             self.log(
                 "warning",
@@ -1598,6 +1628,8 @@ pub(crate) struct JournalObservationProbe {
     workspace_provider: Arc<dyn WorkspaceProvider>,
     survey_store: Option<Arc<dyn ProjectSurveyStore>>,
     seen_failures: std::sync::Mutex<HashSet<String>>,
+    recovery_retry_used: std::sync::Mutex<HashSet<String>>,
+    recovery_ledger_saturated: AtomicBool,
     pending_recoveries: std::sync::Mutex<Vec<PendingRecovery>>,
     pending_evolutions: std::sync::Mutex<Vec<PendingEvolution>>,
     handled_evolutions: std::sync::Mutex<HashSet<String>>,
@@ -1635,6 +1667,8 @@ impl JournalObservationProbe {
             workspace_provider,
             survey_store: None,
             seen_failures: std::sync::Mutex::new(HashSet::new()),
+            recovery_retry_used: std::sync::Mutex::new(HashSet::new()),
+            recovery_ledger_saturated: AtomicBool::new(false),
             pending_recoveries: std::sync::Mutex::new(Vec::new()),
             pending_evolutions: std::sync::Mutex::new(Vec::new()),
             handled_evolutions: std::sync::Mutex::new(HashSet::new()),
@@ -1931,7 +1965,11 @@ impl JournalObservationProbe {
         items
     }
 
-    fn reconcile_pending_recoveries(&self, records: &[HiveEventRecord]) -> HashSet<String> {
+    fn reconcile_pending_recoveries(
+        &self,
+        records: &[HiveEventRecord],
+        notices: &mut Vec<RecoveryIncidentNotice>,
+    ) -> HashSet<String> {
         let mut pending = self
             .pending_recoveries
             .lock()
@@ -1943,28 +1981,33 @@ impl JournalObservationProbe {
             .seen_failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut retried = self
+            .recovery_retry_used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut in_flight = HashSet::new();
         let mut still_pending = Vec::with_capacity(pending.len());
         for entry in pending.drain(..) {
-            match task_terminal_outcome(records, &entry.task_id) {
-                Some(true) => {
-                    for id in entry.failed_workers {
-                        if seen.len() < MAX_SEEN_FAILURES {
-                            seen.insert(id);
-                        }
+            if let Some(reason) = recovery_terminal_reason(records, &entry.task_id) {
+                for id in entry.failed_workers {
+                    // One typed transient retry, still subject to the existing provider cooldown.
+                    let retry_eligible =
+                        reason == "provider_rate_limited" && retried.insert(id.clone());
+                    if !retry_eligible {
+                        seen.insert(id.clone());
                     }
+                    notices.push(RecoveryIncidentNotice {
+                        child_task_id: id,
+                        recovery_task_id: Some(entry.task_id.clone()),
+                        reason,
+                        retry_eligible,
+                    });
                 }
-                Some(false) => {
-                    // Recovery task failed (e.g. 429 rate limit) or stopped:
-                    // drop from pending without marking workers as seen so the
-                    // next wake retries the incident.
+            } else {
+                for id in &entry.failed_workers {
+                    in_flight.insert(id.clone());
                 }
-                None => {
-                    for id in &entry.failed_workers {
-                        in_flight.insert(id.clone());
-                    }
-                    still_pending.push(entry);
-                }
+                still_pending.push(entry);
             }
         }
         *pending = still_pending;
@@ -1974,39 +2017,71 @@ impl JournalObservationProbe {
     fn new_failures(
         &self,
         projections: &[ObservationChildProjection],
+        records: &[HiveEventRecord],
         in_flight: &HashSet<String>,
+        notices: &mut Vec<RecoveryIncidentNotice>,
     ) -> Vec<String> {
         let first_scan = self.first_scan.swap(false, Ordering::SeqCst);
         let mut seen = self
             .seen_failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let retried = self
+            .recovery_retry_used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Never evict an incident from this process-lifetime ledger merely because
+        // its projection left the bounded replay window. Reserve room for admitted
+        // candidates and in-flight work; exhaustion fails closed instead of recycling IDs.
+        let mut occupied = seen.union(&retried).count()
+            + in_flight
+                .iter()
+                .filter(|id| !seen.contains(*id) && !retried.contains(*id))
+                .count();
         let mut failures = Vec::new();
         for projection in projections {
-            if !is_terminal_failure(projection) {
-                continue;
-            }
-            if seen.contains(&projection.child_task_id) {
-                continue;
-            }
-            if first_scan {
-                if seen.len() < MAX_SEEN_FAILURES {
-                    seen.insert(projection.child_task_id.clone());
-                }
+            if !is_terminal_failure(projection) || seen.contains(&projection.child_task_id) {
                 continue;
             }
             if in_flight.contains(&projection.child_task_id) {
                 continue;
             }
-            if projection.reason_code.as_deref().is_some_and(|code| {
-                matches!(
-                    code,
-                    "permission_denied" | "cancelled" | "hive_project_busy"
-                ) || code.starts_with("provider_")
-            }) {
+            let already_tracked = retried.contains(&projection.child_task_id);
+            if occupied >= MAX_RECOVERY_INCIDENTS && !already_tracked {
+                if !self.recovery_ledger_saturated.swap(true, Ordering::SeqCst) {
+                    notices.push(RecoveryIncidentNotice {
+                        child_task_id: projection.child_task_id.clone(),
+                        recovery_task_id: None,
+                        reason: "recovery_incident_ledger_full",
+                        retry_eligible: false,
+                    });
+                }
+                continue;
+            }
+            if first_scan {
+                if !already_tracked {
+                    occupied += 1;
+                }
+                seen.insert(projection.child_task_id.clone());
+                continue;
+            }
+            if let Some(reason) = recovery_exclusion_reason(projection, records) {
+                if !already_tracked {
+                    occupied += 1;
+                }
+                seen.insert(projection.child_task_id.clone());
+                notices.push(RecoveryIncidentNotice {
+                    child_task_id: projection.child_task_id.clone(),
+                    recovery_task_id: None,
+                    reason,
+                    retry_eligible: false,
+                });
                 continue;
             }
             if failures.len() < MAX_REPORTED_FAILURES {
+                if !already_tracked {
+                    occupied += 1;
+                }
                 failures.push(projection.child_task_id.clone());
             }
         }
@@ -2112,10 +2187,22 @@ impl ObservationProbe for JournalObservationProbe {
     }
 
     fn remove_pending_recovery(&self, task_id: &str) {
-        self.pending_recoveries
+        let mut pending = self
+            .pending_recoveries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|entry| entry.task_id != task_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut seen = self
+            .seen_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.retain(|entry| {
+            if entry.task_id == task_id {
+                seen.extend(entry.failed_workers.iter().cloned());
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn observe(&self) -> ObservationFuture<'_, Result<ObservationCycleReport, String>> {
@@ -2189,7 +2276,7 @@ impl ObservationProbe for JournalObservationProbe {
                     HIVE_REPLAY_WINDOW as usize,
                 )
                 .await
-                .unwrap_or_default();
+                .map_err(|error| error.to_string())?;
             let projections = replay_projections_from_records(&projection_records);
             let latest = self.journal.latest_sequence().await;
             let after = latest.saturating_sub(i64::from(HIVE_REPLAY_WINDOW) - 1);
@@ -2197,7 +2284,11 @@ impl ObservationProbe for JournalObservationProbe {
                 .journal
                 .replay_events(after, HIVE_REPLAY_WINDOW as usize)
                 .await
-                .unwrap_or_default();
+                .map_err(|error| error.to_string())?;
+            // Reuse the already bounded typed projection replay for terminal receipts.
+            records.extend(projection_records);
+            records.sort_by_key(|record| record.sequence_id);
+            records.dedup_by_key(|record| record.sequence_id);
             let has_pending = !self
                 .pending_evolutions
                 .lock()
@@ -2240,10 +2331,12 @@ impl ObservationProbe for JournalObservationProbe {
                 &roles,
                 &observation,
             );
-            let in_flight = self.reconcile_pending_recoveries(&records);
+            let mut recovery_notices = Vec::new();
+            let in_flight = self.reconcile_pending_recoveries(&records, &mut recovery_notices);
             let (completed_surveys, mut survey_rejection) =
                 self.reconcile_pending_evolutions(&records, now_ms);
-            let mut failed_workers = self.new_failures(&projections, &in_flight);
+            let mut failed_workers =
+                self.new_failures(&projections, &records, &in_flight, &mut recovery_notices);
             // Не повторяем автоматически назначение с неизвестным результатом Codex.
             if codex {
                 failed_workers.clear();
@@ -2467,6 +2560,7 @@ impl ObservationProbe for JournalObservationProbe {
                 rate_limit_hint_kind,
                 failed_workers,
                 failed_worker_contexts,
+                recovery_notices,
                 route_is_primary,
                 project_root,
                 active_project_id,
@@ -2551,6 +2645,107 @@ fn task_terminal_outcome(records: &[HiveEventRecord], target_task_id: &str) -> O
         }
     }
     outcome
+}
+
+// Only structured codes, not a match in arbitrary error prose.
+fn typed_failure_has_code(payload: &[u8], code: &str) -> bool {
+    ["error_code", "reason_code"]
+        .iter()
+        .any(|field| extract_event_text_field(payload, "TaskFailed", field) == code)
+}
+
+fn recovery_rate_limit_confirmed(payload: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) else {
+        return false;
+    };
+    let Some(root) = value.as_object() else {
+        return false;
+    };
+    let nested = match root.get("TaskFailed") {
+        Some(value) => match value.as_object() {
+            Some(object) => Some(object),
+            None => return false,
+        },
+        None => None,
+    };
+    let mut confirmed = false;
+    for object in std::iter::once(root).chain(nested) {
+        for field in ["error_code", "reason_code"] {
+            if let Some(value) = object.get(field) {
+                if value.as_str() != Some("provider_rate_limited") {
+                    return false;
+                }
+                confirmed = true;
+            }
+        }
+    }
+    confirmed
+}
+
+fn latest_terminal_record<'a>(
+    records: &'a [HiveEventRecord],
+    task_id: &str,
+) -> Option<&'a HiveEventRecord> {
+    records.iter().rev().find(|record| {
+        matches!(
+            record.event_type.as_str(),
+            "task.completed" | "task.failed" | "task.stopped"
+        ) && observation::resolve_event_task_id(&record.task_id, &record.payload).as_deref()
+            == Some(task_id)
+    })
+}
+
+fn recovery_terminal_reason(records: &[HiveEventRecord], task_id: &str) -> Option<&'static str> {
+    if task_terminal_outcome(records, task_id)? {
+        return Some("recovery_completed");
+    }
+    let record = latest_terminal_record(records, task_id)?;
+    Some(match record.event_type.as_str() {
+        "task.completed" => {
+            match extract_event_text_field(&record.payload, "TaskCompleted", "terminal_status")
+                .as_str()
+            {
+                "partial" => "recovery_partial",
+                "budget_exhausted" => "recovery_budget_exhausted",
+                _ => "recovery_incomplete",
+            }
+        }
+        "task.stopped" => "recovery_stopped",
+        "task.failed" if typed_failure_has_code(&record.payload, "permission_denied") => {
+            "permission_denied"
+        }
+        "task.failed" if recovery_rate_limit_confirmed(&record.payload) => "provider_rate_limited",
+        _ => "recovery_failed",
+    })
+}
+
+fn recovery_exclusion_reason(
+    projection: &ObservationChildProjection,
+    records: &[HiveEventRecord],
+) -> Option<&'static str> {
+    let terminal = latest_terminal_record(records, &projection.child_task_id)
+        .filter(|record| record.event_type == "task.failed");
+    for reason in ["permission_denied", "cancelled", "hive_project_busy"] {
+        if projection.reason_code.as_deref() == Some(reason)
+            || terminal.is_some_and(|record| typed_failure_has_code(&record.payload, reason))
+        {
+            return Some(reason);
+        }
+    }
+    if projection
+        .reason_code
+        .as_deref()
+        .is_some_and(|code| code.starts_with("provider_"))
+        || terminal.is_some_and(|record| {
+            ["error_code", "reason_code"].iter().any(|field| {
+                extract_event_text_field(&record.payload, "TaskFailed", field)
+                    .starts_with("provider_")
+            })
+        })
+    {
+        return Some("provider_failure_not_recovered");
+    }
+    None
 }
 
 fn evolution_task_outcome(
@@ -3874,6 +4069,7 @@ mod tests {
             rate_limit_hint_kind: None,
             failed_workers: Vec::new(),
             failed_worker_contexts: Vec::new(),
+            recovery_notices: Vec::new(),
             route_is_primary: true,
             project_root: None,
             active_project_id: None,
@@ -4092,6 +4288,31 @@ mod tests {
                     .take(limit)
                     .cloned()
                     .collect())
+            })
+        }
+
+        fn replay_recent_events_by_types<'a>(
+            &'a self,
+            event_types: &'a [&'a str],
+            limit: usize,
+        ) -> evohime_hive_contract::BoxFuture<
+            'a,
+            Result<Vec<HiveEventRecord>, evohime_hive_contract::HiveContractError>,
+        > {
+            Box::pin(async move {
+                let events = self
+                    .events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut records: Vec<_> = events
+                    .iter()
+                    .rev()
+                    .filter(|record| event_types.contains(&record.event_type.as_str()))
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                records.reverse();
+                Ok(records)
             })
         }
 
@@ -4803,6 +5024,199 @@ mod tests {
             decide(&report_4, now_millis()),
             ObservationDecision::AllGood
         );
+    }
+
+    #[tokio::test]
+    async fn recovery_partial_retires_incident_even_when_old_seen_set_was_full() {
+        let journal = Arc::new(MockJournal::default());
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        );
+        let _ = probe.observe().await.expect("initial");
+        journal.record_event(
+            "child.workflow",
+            "queen",
+            failed_projection_json("worker-old", "releaser", Some("worker_failed")),
+        );
+        let report = probe.observe().await.expect("worker detected");
+        assert_eq!(report.failed_workers, vec!["worker-old".to_owned()]);
+        probe.mark_recovery_dispatched("recovery-old", &report.failed_workers);
+        probe
+            .seen_failures
+            .lock()
+            .expect("lock")
+            .extend((0..MAX_SEEN_FAILURES).map(|id| format!("obsolete-{id}")));
+        journal.record_event(
+            "task.completed",
+            "recovery-old",
+            serde_json::json!({
+                "TaskCompleted": { "task_id": "recovery-old", "terminal_status": "partial" }
+            }),
+        );
+        // Terminal remains in the typed projection even after raw tool traffic.
+        for _ in 0..HIVE_REPLAY_WINDOW {
+            journal.record_event("tool.started", "another-task", serde_json::json!({}));
+        }
+        let report = probe.observe().await.expect("partial recovery");
+        assert!(report.failed_workers.is_empty());
+        assert_eq!(
+            report.recovery_notices,
+            vec![RecoveryIncidentNotice {
+                child_task_id: "worker-old".into(),
+                recovery_task_id: Some("recovery-old".into()),
+                reason: "recovery_partial",
+                retry_eligible: false,
+            }]
+        );
+        for _ in 0..5 {
+            let again = probe.observe().await.expect("no new recovery");
+            assert!(again.failed_workers.is_empty());
+            assert!(again.recovery_notices.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_rate_limited_twice_is_not_dispatched_a_third_time() {
+        let journal = Arc::new(MockJournal::default());
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        );
+        let _ = probe.observe().await.expect("initial");
+        journal.record_event(
+            "child.workflow",
+            "queen",
+            failed_projection_json("worker-transient", "coder", Some("worker_failed")),
+        );
+        let report = probe.observe().await.expect("initial incident");
+        probe.mark_recovery_dispatched("retry-1", &report.failed_workers);
+        journal.record_event(
+            "task.failed",
+            "retry-1",
+            serde_json::json!({
+                "TaskFailed": { "task_id": "retry-1", "error_code": "provider_rate_limited" }
+            }),
+        );
+        let retry = probe.observe().await.expect("first retry");
+        assert_eq!(retry.failed_workers, vec!["worker-transient".to_owned()]);
+        assert!(retry.recovery_notices[0].retry_eligible);
+        // A bounded projection can disappear and reappear; the retry receipt must survive.
+        assert!(probe
+            .new_failures(&[], &[], &HashSet::new(), &mut Vec::new())
+            .is_empty());
+        let reappeared = probe.observe().await.expect("same incident reappears");
+        assert_eq!(reappeared.failed_workers, retry.failed_workers);
+        probe.mark_recovery_dispatched("retry-2", &reappeared.failed_workers);
+        journal.record_event(
+            "task.failed",
+            "retry-2",
+            serde_json::json!({
+                "TaskFailed": { "task_id": "retry-2", "error_code": "provider_rate_limited" }
+            }),
+        );
+        let exhausted = probe.observe().await.expect("retry exhausted");
+        assert!(exhausted.failed_workers.is_empty());
+        assert!(!exhausted.recovery_notices[0].retry_eligible);
+        assert!(probe
+            .observe()
+            .await
+            .expect("no third admission")
+            .failed_workers
+            .is_empty());
+        assert!(!recovery_rate_limit_confirmed(
+            br#"{"error":"provider_rate_limited"}"#
+        ));
+        assert!(!recovery_rate_limit_confirmed(
+            br#"{"error_code":"provider_rate_limited","reason_code":42}"#
+        ));
+        assert!(!recovery_rate_limit_confirmed(
+            br#"{"error_code":"provider_rate_limited","TaskFailed":{"reason_code":null}}"#
+        ));
+        assert!(!recovery_rate_limit_confirmed(
+            br#"{"error_code":"permission_denied","reason_code":"provider_rate_limited"}"#
+        ));
+    }
+
+    #[tokio::test]
+    async fn full_recovery_incident_ledger_refuses_new_work_without_recycling() {
+        let journal = Arc::new(MockJournal::default());
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        );
+        let _ = probe.observe().await.expect("initial");
+        probe
+            .seen_failures
+            .lock()
+            .expect("lock")
+            .extend((0..MAX_RECOVERY_INCIDENTS).map(|id| format!("retired-{id}")));
+        journal.record_event(
+            "child.workflow",
+            "queen",
+            failed_projection_json("new-worker", "coder", Some("worker_failed")),
+        );
+        let report = probe.observe().await.expect("ledger full");
+        assert!(report.failed_workers.is_empty());
+        assert_eq!(report.recovery_notices.len(), 1);
+        assert_eq!(
+            report.recovery_notices[0].reason,
+            "recovery_incident_ledger_full"
+        );
+        let later = probe.observe().await.expect("still full");
+        assert!(later.failed_workers.is_empty());
+        assert!(later.recovery_notices.is_empty());
+        assert_eq!(
+            probe.seen_failures.lock().expect("lock").len(),
+            MAX_RECOVERY_INCIDENTS
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_worker_permission_denied_overrides_generic_projection_but_not_other_workers() {
+        let journal = Arc::new(MockJournal::default());
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        );
+        let _ = probe.observe().await.expect("initial");
+        journal.record_event(
+            "child.workflow",
+            "queen",
+            failed_projection_json("denied", "releaser", Some("worker_failed")),
+        );
+        journal.record_event("task.failed", "denied", serde_json::json!({
+            "TaskFailed": { "task_id": "denied", "error_code": "permission_denied", "operation": "task.execute" }
+        }));
+        journal.record_event(
+            "child.workflow",
+            "queen",
+            failed_projection_json("other", "coder", Some("worker_failed")),
+        );
+        journal.record_event("task.failed", "other", serde_json::json!({
+            "task_id": "other", "error": "diagnostic mentions permission_denied, not a typed policy decision"
+        }));
+        let report = probe.observe().await.expect("permission filter");
+        assert_eq!(report.failed_workers, vec!["other".to_owned()]);
+        assert_eq!(
+            report.recovery_notices,
+            vec![RecoveryIncidentNotice {
+                child_task_id: "denied".into(),
+                recovery_task_id: None,
+                reason: "permission_denied",
+                retry_eligible: false,
+            }]
+        );
+        assert!(probe
+            .observe()
+            .await
+            .expect("no repeated notice")
+            .recovery_notices
+            .is_empty());
     }
 
     fn init_git_repo(dir: &std::path::Path) {

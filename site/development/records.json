@@ -2,6 +2,34 @@
   "updated": "2026-12-27",
   "items": [
     {
+      "id": "hive-live-recovery-role-audit-2026-12-27",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Живой Улей: повтор восстановления и контракт ролей",
+        "en": "Live Hive: repeated recovery and role contracts"
+      },
+      "summary": {
+        "ru": "117 запусков агентов, пик 2 из 8; один из 11 циклов завершён полностью. Найдены повторение одного отказа доступа и требования недоступных действий. Подготовлены Hive 184/Core 976, ожидаются CI и живой повтор.",
+        "en": "117 worker starts, peak 2 of 8; one of eleven cycles fully completed. Repeated recovery of one access denial and unavailable operations identified. Hive 184/Core 976 prepared; CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-session-and-dpr2-2026-12-27.md"
+    },
+    {
+      "id": "hive-dpr2-backing-ab-2026-12-27",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: адаптивное разрешение отрисовки",
+        "en": "Hive: adaptive scene backing"
+      },
+      "summary": {
+        "ru": "На точном синтетическом A/B 64 агента медиана интервала кадров 100→50 мс, число пикселей −61,4%. Снимки показали размытие; ограничение не опубликовано, нужна более чёткая настройка.",
+        "en": "Exact synthetic 64-agent A/B: median frame interval 100→50 ms, backing pixels −61.4%. Crops show softening; cap not shipped, sharper compromise pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-session-and-dpr2-2026-12-27.md"
+    },
+    {
       "id": "hive-codex-singleton-routing-2026-12-27",
       "kind": "decision",
       "status": "partial",

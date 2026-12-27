@@ -263,18 +263,36 @@ impl TaskIntentContract {
 enum HiveChildDeliveryContract {
     Research,
     Review,
+    Plan,
+    ReadOnlyReport,
+    Implement,
+    ScopedImplement,
     Test,
+    Release,
 }
 
 impl HiveChildDeliveryContract {
-    fn resolve(hive_world: bool, agent_depth: u32, role: Option<&str>) -> Option<Self> {
+    fn resolve(
+        hive_world: bool,
+        agent_depth: u32,
+        role: Option<&str>,
+        read_only: bool,
+        scoped_implementer: bool,
+    ) -> Option<Self> {
         if !hive_world || agent_depth != 1 {
             return None;
         }
         match role {
             Some("researcher") => Some(Self::Research),
             Some("reviewer") => Some(Self::Review),
+            Some("planner" | "architect") => Some(Self::Plan),
+            Some("implementer") if scoped_implementer => Some(Self::ScopedImplement),
+            Some("implementer") => Some(Self::Implement),
             Some("tester") => Some(Self::Test),
+            Some("releaser") => Some(Self::Release),
+            // This flag is computed by Core from the resolved role allowlist,
+            // not supplied in the model's delegation arguments.
+            Some(_) if read_only => Some(Self::ReadOnlyReport),
             _ => None,
         }
     }
@@ -283,7 +301,12 @@ impl HiveChildDeliveryContract {
         match self {
             Self::Research => "research_report",
             Self::Review => "review_report",
+            Self::Plan => "planning_report",
+            Self::ReadOnlyReport => "read_only_report",
+            Self::Implement => "implementation",
+            Self::ScopedImplement => "scoped_implementation",
             Self::Test => "verified_test",
+            Self::Release => "verified_commit",
         }
     }
 
@@ -293,13 +316,51 @@ impl HiveChildDeliveryContract {
                 research: true,
                 ..DeliveryRequirements::default()
             },
+            Self::Plan | Self::ReadOnlyReport => DeliveryRequirements {
+                research: requested.research,
+                ..DeliveryRequirements::default()
+            },
+            Self::ScopedImplement => DeliveryRequirements {
+                research: requested.research,
+                mutation: requested.mutation,
+                ..DeliveryRequirements::default()
+            },
+            Self::Implement => DeliveryRequirements {
+                commit: false,
+                ..requested
+            },
             Self::Test => DeliveryRequirements {
                 verification: true,
                 verification_command: true,
                 diff_check: requested.diff_check,
                 ..DeliveryRequirements::default()
             },
+            Self::Release => DeliveryRequirements {
+                mutation: false,
+                ..requested
+            },
         }
+    }
+
+    // These are not proof of missing global actions: lexical requirements
+    // may only mention an operation. The Queen keeps its own delivery contract
+    // and may delegate real remaining operations to a compatible role.
+    fn deferred(self, requested: DeliveryRequirements) -> Vec<&'static str> {
+        let local = self.requirements(requested);
+        let mut deferred = Vec::new();
+        if requested.mutation && !local.mutation {
+            deferred.push("изменение файлов");
+        }
+        if requested.verification_command && !local.verification_command {
+            deferred.push("выполнение проверки");
+        }
+        if requested.diff_check && !local.diff_check {
+            deferred.push("git diff --check");
+        }
+        if requested.commit && !local.commit {
+            deferred.push("commit");
+        }
+        deferred
     }
 
     fn guidance(self) -> &'static str {
@@ -310,11 +371,45 @@ impl HiveChildDeliveryContract {
             Self::Review => {
                 "Результат роли — фактический отчёт о проверенном содержимом или реально прочитанном git_diff. Укажи замечания и неподтверждённые проверки. Не изменяй код; замечание о необходимом исправлении не является поручением исправить его."
             }
+            Self::Plan | Self::ReadOnlyReport => {
+                "Результат роли — план, карта или фактический отчёт в пределах поручения. Используй уже подтверждённые факты, читай только недостающее. Не вноси изменения, не заявляй о выполнении тестов или коммита. Если такие шаги нужны общей задаче, передай их Королеве."
+            }
+            Self::ScopedImplement => {
+                "Результат роли — правка только назначенной области и фактический отчёт. Команды, git и публикация исключены из этой роли. Передай Королеве нужные проверки и коммит; не заявляй о выполнении этих шагов."
+            }
+            Self::Implement => {
+                "Результат роли — порученная правка и доступные проверки. Коммит и публикация остаются отдельным этапом Королевы."
+            }
             Self::Test => {
                 "Результат роли — успешная фактическая проверка текущей ревизии в этом запуске. Выполняй только разрешённые проектом проверки. Не подменяй тест проверкой diff, чужим отчётом или предположением. Если проект разрешает только CI, а подходящая проверка недоступна, сообщи блокер."
             }
+            Self::Release => {
+                "Результат роли — порученный коммит уже подготовленных изменений с подтверждёнными обязательными проверками. Не изменяй исходники и не обходи проверку коммита. Публикация остаётся у Королевы."
+            }
         }
     }
+}
+
+/// An unavailable operation is a real incomplete delivery, not a model hint
+/// to repeat an impossible action. The caller retains these in the final
+/// receipt while giving the child only actionable next steps.
+fn unavailable_delivery_requirements(dropped: &[&str]) -> Vec<&'static str> {
+    dropped
+        .iter()
+        .filter_map(|requirement| match *requirement {
+            "mutation" => Some("внести изменение (инструмент недоступен)"),
+            "verification" => Some("проверить результат (инструмент недоступен)"),
+            "commit" => Some("создать commit (инструмент недоступен)"),
+            _ => None,
+        })
+        .collect()
+}
+
+fn unmet_delivery_with_blockers(
+    actionable: &[&'static str],
+    blocked: &[&'static str],
+) -> Vec<&'static str> {
+    actionable.iter().chain(blocked).copied().collect()
 }
 
 /// Сохраняем только успешную проверку с подтверждённой неизменной ревизией.
@@ -3555,8 +3650,17 @@ impl ToolAgent {
             assignment,
             !hive_world && agent_depth == 0 && !self_development_intent,
         );
-        let hive_child_contract =
-            HiveChildDeliveryContract::resolve(hive_world, agent_depth, child_role.as_deref());
+        let hive_child_contract = HiveChildDeliveryContract::resolve(
+            hive_world,
+            agent_depth,
+            child_role.as_deref(),
+            read_only_subagent,
+            is_scoped_implementer,
+        );
+        let hive_child_role = hive_world && agent_depth == 1 && child_role.is_some();
+        let deferred_role_requirements = hive_child_contract
+            .map(|contract| contract.deferred(task_intent.delivery))
+            .unwrap_or_default();
         let project_review_only = task_intent.is_workspace_review();
         for tool in self.tools.list() {
             if !task_intent.allows_tool(tool.name) {
@@ -3733,7 +3837,8 @@ impl ToolAgent {
                 "effective_mutation_loadout": mutation_intent,
                 "workspace_research": task_intent.workspace_research,
                 "desktop_push_requested": task_intent.desktop_push_requested,
-                "hive_child_delivery_contract": hive_child_contract.map(HiveChildDeliveryContract::name)
+                "hive_child_delivery_contract": hive_child_contract.map(HiveChildDeliveryContract::name),
+                "role_operations_left_to_queen": &deferred_role_requirements
             }),
         );
         let browser_owner = if cfg!(windows)
@@ -4283,6 +4388,11 @@ impl ToolAgent {
         } else {
             delivery_requirements.degrade_unavailable(&tool_names)
         };
+        let blocked_child_requirements = if hive_child_role {
+            unavailable_delivery_requirements(&dropped_requirements)
+        } else {
+            Vec::new()
+        };
         if !dropped_requirements.is_empty() {
             write_model_trace(
                 "task.delivery_requirements_degraded",
@@ -4495,6 +4605,18 @@ impl ToolAgent {
         if let Some(contract) = hive_child_contract {
             system_prompt.push_str("\n\n");
             system_prompt.push_str(contract.guidance());
+            if !deferred_role_requirements.is_empty() {
+                system_prompt.push_str(&format!(
+                    "\nОперации вне результата этой роли: {}. Если они действительно требуются общей задаче, передай их Королеве; отчёт роли не подтверждает их выполнение.",
+                    deferred_role_requirements.join(", ")
+                ));
+            }
+        }
+        if !blocked_child_requirements.is_empty() {
+            system_prompt.push_str(&format!(
+                "\nНедоступные требования этой роли: {}. Выполни доступные независимые шаги и сообщи точный блокер. Не повторяй недоступную операцию.",
+                blocked_child_requirements.join(", ")
+            ));
         }
         if hive_world && child_role.is_some() && delivery_requirements.research {
             system_prompt.push_str("\n\nДля отчёта изучи содержимое нужных файлов и найди их через поиск или обзор. Используй уже полученные результаты, повторяй чтение только при нехватке данных.");
@@ -6384,7 +6506,9 @@ impl ToolAgent {
                     verification_done,
                     commit_done,
                 );
-                if hive_child_contract == Some(HiveChildDeliveryContract::Test) {
+                if hive_child_contract == Some(HiveChildDeliveryContract::Test)
+                    && !dropped_requirements.contains(&"verification")
+                {
                     let verified_this_run = if let Some(revision) = role_tester_revision.as_deref()
                     {
                         crate::agent_git_change_sets::verification_revision(&context.workspace_root)
@@ -6400,17 +6524,9 @@ impl ToolAgent {
                         );
                     }
                 }
-                if !is_hive_queen {
-                    for requirement in &dropped_requirements {
-                        match *requirement {
-                            "mutation" => missing.push("внести изменение (инструмент недоступен)"),
-                            "verification" => {
-                                missing.push("проверить результат (инструмент недоступен)")
-                            }
-                            "commit" => missing.push("создать commit (инструмент недоступен)"),
-                            _ => {}
-                        }
-                    }
+                if !is_hive_queen && !hive_child_role {
+                    // Keep the legacy direct-chat behavior outside Hive.
+                    missing.extend(unavailable_delivery_requirements(&dropped_requirements));
                 }
                 if desktop_gui_only && !desktop_document_file_verified {
                     missing
@@ -6465,7 +6581,18 @@ impl ToolAgent {
                         auto_git_push_due_logged = true;
                     }
                 }
-                let unmet_delivery_requirements = missing.clone();
+                let unmet_delivery_requirements =
+                    unmet_delivery_with_blockers(&missing, &blocked_child_requirements);
+                if !blocked_child_requirements.is_empty() && missing.is_empty() {
+                    write_model_trace(
+                        "task.delivery_gate.blocked",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "unavailable": &blocked_child_requirements,
+                            "actionable_remaining": 0
+                        }),
+                    );
+                }
                 let queen_explicit_terminal = is_hive_queen && {
                     let trimmed = result.content.trim();
                     trimmed == "SKIP"
@@ -6533,15 +6660,22 @@ impl ToolAgent {
                                 is_hive_queen,
                             )
                         };
-                        let continuation = format!(
+                        let mut continuation = format!(
                             "Задача ещё не завершена. Не выполнены: {}. {next_step}",
                             missing.join(", ")
                         );
+                        if !blocked_child_requirements.is_empty() {
+                            continuation.push_str(&format!(
+                                " Недоступные требования оставь как блокер, не повторяй: {}.",
+                                blocked_child_requirements.join(", ")
+                            ));
+                        }
                         write_model_trace(
                             "task.delivery_gate",
                             serde_json::json!({
                                 "task_id": task_id,
                                 "missing": missing,
+                                "unavailable": &blocked_child_requirements,
                                 "continuation": continuation
                             }),
                         );
@@ -6661,6 +6795,7 @@ impl ToolAgent {
                 }
                 if survey_final_error.is_none()
                     && !survey_final_partial
+                    && blocked_child_requirements.is_empty()
                     && (delivery_review_required || created_goal_id_in_run.is_some())
                     && delivery_review_attempts < MAX_DELIVERY_REVIEW_ATTEMPTS
                     && !delivery_review_complete_in_run
@@ -6698,6 +6833,12 @@ impl ToolAgent {
                             goal.as_ref(),
                             &evidence,
                         );
+                        if let (Some(role_contract), Some(system)) =
+                            (hive_child_contract, review_messages.first_mut())
+                        {
+                            system.content.push_str("\nJudge this child only against its trusted role deliverable, not the Queen's separate obligations. ");
+                            system.content.push_str(role_contract.guidance());
+                        }
                         if desktop_gui_only {
                             if let Some(system) = review_messages.first_mut() {
                                 system.content.push_str(if desktop_document_file_verified {
@@ -6959,6 +7100,12 @@ impl ToolAgent {
                     delivery_review_unavailable,
                 );
                 append_incomplete_delivery_notice(&mut final_message, &unmet_delivery_requirements);
+                if !deferred_role_requirements.is_empty() {
+                    final_message.push_str(&format!(
+                        "\n\nCore: вне контракта этой роли: {}. Если эти операции нужны общей задаче, они остаются Королеве и не подтверждены этим отчётом.",
+                        deferred_role_requirements.join(", ")
+                    ));
+                }
                 if let Some(step) = stalled_delivery_step {
                     final_message.push_str(&format!(
                         "\n\nCore остановил повторяющиеся шаги. Осталось {step}."
@@ -12718,7 +12865,7 @@ mod tests {
         assert!(requested.verification_command);
         assert!(requested.commit);
         for role in ["researcher", "reviewer"] {
-            let contract = Contract::resolve(true, 1, Some(role)).unwrap();
+            let contract = Contract::resolve(true, 1, Some(role), true, false).unwrap();
             let requirements = contract.requirements(requested);
             assert!(requirements.research);
             assert!(!requirements.mutation);
@@ -12727,7 +12874,7 @@ mod tests {
             assert!(requirements.missing(true, false, false, false).is_empty());
             assert!(!requirements.missing(false, false, false, false).is_empty());
         }
-        let tester = Contract::resolve(true, 1, Some("tester")).unwrap();
+        let tester = Contract::resolve(true, 1, Some("tester"), false, false).unwrap();
         let requirements = tester.requirements(requested);
         assert!(!requirements.mutation);
         assert!(!requirements.commit);
@@ -12736,11 +12883,80 @@ mod tests {
         assert!(requirements.diff_check);
         assert!(!requirements.missing(true, false, false, false).is_empty());
         assert!(requirements.missing(true, false, true, false).is_empty());
-        assert!(Contract::resolve(true, 0, None).is_none());
-        assert!(Contract::resolve(true, 0, Some("tester")).is_none());
-        assert!(Contract::resolve(false, 1, Some("reviewer")).is_none());
-        assert!(Contract::resolve(true, 1, Some("releaser")).is_none());
-        assert!(requested.mutation && requested.commit);
+        assert!(Contract::resolve(true, 0, None, false, false).is_none());
+        assert!(Contract::resolve(true, 0, Some("tester"), false, false).is_none());
+        assert!(Contract::resolve(false, 1, Some("reviewer"), true, false).is_none());
+        for role in ["planner", "architect", "custom_read_only"] {
+            let contract = Contract::resolve(true, 1, Some(role), true, false).unwrap();
+            let requirements = contract.requirements(requested);
+            assert!(requirements.research);
+            assert!(!requirements.mutation);
+            assert!(!requirements.verification);
+            assert!(!requirements.diff_check);
+            assert!(!requirements.commit);
+            assert!(contract.deferred(requested).contains(&"commit"));
+        }
+        let scoped = Contract::resolve(true, 1, Some("implementer"), false, true).unwrap();
+        let scoped_requirements = scoped.requirements(requested);
+        assert!(scoped_requirements.mutation);
+        assert!(!scoped_requirements.verification);
+        assert!(!scoped_requirements.diff_check);
+        assert!(!scoped_requirements.commit);
+        assert!(scoped.deferred(requested).contains(&"выполнение проверки"));
+        let implementer = Contract::resolve(true, 1, Some("implementer"), false, false).unwrap();
+        let implementation = implementer.requirements(requested);
+        assert!(implementation.mutation && implementation.verification);
+        assert!(implementation.diff_check && !implementation.commit);
+        let releaser = Contract::resolve(true, 1, Some("releaser"), false, false).unwrap();
+        let release = releaser.requirements(requested);
+        assert!(!release.mutation && release.commit);
+        assert!(release.verification_command && release.diff_check);
+        assert!(Contract::resolve(true, 1, Some("custom_writer"), false, false).is_none());
+        // The Queen's original requirements are retained.
+        assert!(requested.mutation && requested.commit && requested.verification);
+    }
+
+    #[test]
+    fn hive_child_blockers_are_retained_without_actionable_nudges() {
+        let blocked = super::unavailable_delivery_requirements(&["verification", "commit"]);
+        let actionable = super::DeliveryRequirements::default().missing(true, true, true, true);
+        assert!(actionable.is_empty());
+        assert_eq!(
+            super::unmet_delivery_with_blockers(&actionable, &blocked),
+            vec![
+                "проверить результат (инструмент недоступен)",
+                "создать commit (инструмент недоступен)",
+            ]
+        );
+        let actionable = super::DeliveryRequirements {
+            mutation: true,
+            ..super::DeliveryRequirements::default()
+        }
+        .missing(true, false, false, false);
+        assert_eq!(actionable, vec!["внести изменение"]);
+        assert_eq!(
+            super::unmet_delivery_with_blockers(&actionable, &blocked).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn hive_child_unavailable_verification_does_not_invent_test_capability() {
+        let mut requested = super::DeliveryRequirements {
+            verification: true,
+            verification_command: true,
+            ..super::DeliveryRequirements::default()
+        };
+        // Preserve the established verifier-availability gate until actual
+        // typed command requirements distinguish tests, format and builds.
+        let tools = vec!["run_script".to_owned(), "cargo_fmt".to_owned()];
+        let dropped = requested.degrade_unavailable(&tools);
+        assert_eq!(dropped, vec!["verification"]);
+        assert!(!requested.verification);
+        assert_eq!(
+            super::unavailable_delivery_requirements(&dropped),
+            vec!["проверить результат (инструмент недоступен)"]
+        );
     }
 
     #[test]

@@ -2,6 +2,76 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-live-4h-repeat-recovery-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 18098162,
+        "outputTokens": 705249,
+        "totalTokens": 18803411,
+        "cachedTokens": 11775020,
+        "durationSeconds": 15421.13,
+        "modelRequests": 1154,
+        "toolCalls": 1390,
+        "loops": 13,
+        "recoveries": 5,
+        "completedTasks": 1,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-session-and-dpr2-2026-12-27.md",
+      "note": {
+        "ru": "Обезличенный живой сеанс: 1150 успешных ответов и 4 таймаута с повтором, 117 запусков, пик 2 из 8, 11 циклов (1 полный, 8 частичных, 2 бюджет). Пять восстановлений одного отказа доступа, 43 снижения требований из-за недоступных инструментов, 16 остановок проверки. Модель/версия неизвестны; пик не общее число агентов, циклы не итог успешной публикации.",
+        "en": "Anonymized live session: 1,150 successful responses and four retried timeouts, 117 worker starts, peak 2 of 8, 11 cycles (1 complete, 8 partial, 2 budget-exhausted). Five recoveries of one access denial, 43 unavailable-requirement degradations and 16 verification stalls. Model/version unknown; peak is not total workers, cycles are not proof of publication."
+      }
+    },
+    {
+      "id": "windows-hive-dpr2-backing-ab-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "activeAgents": 64
+      },
+      "source": "docs/audit-hive-session-and-dpr2-2026-12-27.md",
+      "note": {
+        "ru": "Точный синтетический эксперимент 52119970808: 1467 тестов, 10 пропущено, стабильные 64 агента и маршрута; буфер −61,4%, медиана rAF 100→50 мс, p95 отрисовки 59,8→29,6 мс. Реальные PNG подтвердили размытие, ограничение не публикуется. Не живой FPS.",
+        "en": "Exact synthetic experiment 52119970808: 1,467 tests, ten skipped, stable 64 agents/routes; backing pixels −61.4%, median rAF 100→50 ms, scene paint p95 59.8→29.6 ms. Verified PNGs show softening; cap not shipped. Not live FPS."
+      }
+    },
+    {
+      "id": "windows-hive-studio-ui556-role-portraits-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.0556",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "activeAgents": 64
+      },
+      "source": "docs/audit-hive-session-and-dpr2-2026-12-27.md",
+      "note": {
+        "ru": "UI556 опубликован, 1464 теста прошли/10 пропущено; четыре роли проверены крупными снимками, плотный сценарий с 64 агентами, не доказательство живой параллельности. DPR2 отдельным прогоном показал узкое место отрисовки, принято отдельное сравнение.",
+        "en": "UI556 published, 1,464 tests passed/10 skipped; four role close-ups verified, dense synthetic 64-agent fixture is not live concurrency proof. Separate DPR2 run exposed paint cost; controlled comparison followed."
+      }
+    },
+    {
       "id": "windows-hive-studio-ui555-module-material-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",
@@ -3553,6 +3623,74 @@
     }
   ],
   "issues": [
+    {
+      "id": "hive-recovery-repeated-denial-2026-12-27",
+      "area": "hive",
+      "status": "partial",
+      "title": {
+        "ru": "Повторное восстановление одного отказа доступа",
+        "en": "Repeated recovery of one access denial"
+      },
+      "note": {
+        "ru": "Пять попыток одного инцидента. Подготовлено ограничение в рамках процесса; CI и живой повтор ожидаются, долговечность между перезапусками не доказана.",
+        "en": "Five repeated attempts of one incident. Process-lifetime bound prepared; CI and live replay pending, restart durability unproven."
+      },
+      "source": "docs/audit-hive-session-and-dpr2-2026-12-27.md",
+      "history": [
+        {
+          "date": "2026-12-27",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-27",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "hive-role-unavailable-deliverable-2026-12-27",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Повтор недоступного действия дочерней роли",
+        "en": "Repeated unavailable child-role action"
+      },
+      "note": {
+        "ru": "Недоступность 43 раза и 16 остановок проверки. Подготовлены границы роли и явный незакрытый результат вместо бесполезных повторов; обязательства Королевы сохраняются.",
+        "en": "43 unavailable-requirement degradations and 16 stalls. Role boundaries and explicit incomplete output prepared instead of futile retries; Queen obligations remain."
+      },
+      "source": "docs/audit-hive-session-and-dpr2-2026-12-27.md",
+      "history": [
+        {
+          "date": "2026-12-27",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-27",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "hive-dpr2-quality-performance-2026-12-27",
+      "area": "ui",
+      "status": "open",
+      "title": {
+        "ru": "Высокий DPR: качество и нагрузка сцены",
+        "en": "High DPR: scene quality and cost"
+      },
+      "note": {
+        "ru": "Снижение пикселей ускорило синтетический кадр, но размыло подписи и станции. Не включено в релиз.",
+        "en": "Reduced backing sped up synthetic frames but softened labels and stations. Not shipped."
+      },
+      "source": "docs/audit-hive-session-and-dpr2-2026-12-27.md",
+      "history": [
+        {
+          "date": "2026-12-27",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "updater-legacy-bootstrap-check-incompat-2026-12-26",
       "area": "updater",
