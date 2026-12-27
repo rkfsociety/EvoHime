@@ -2,6 +2,50 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android241-hive-r74-no-effect-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Android",
+      "version": "0.0.241",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "durationSeconds": 161.129,
+        "modelRequests": 15,
+        "toolCalls": 16,
+        "inputTokens": 251877,
+        "outputTokens": 19633,
+        "totalTokens": 271510,
+        "cachedTokens": 41472
+      },
+      "source": "docs/audit-android-hive-240-long-run-2026-12-27.md",
+      "note": {
+        "ru": "Отдельный обезличенный живой запуск R74: blocked (5), task_no_effect_stop на 16-м вызове, 14 раундов, 3 попадания в кеш чтения, usage 15/15. Core 157,182 с, стенное время 161,129 с; один HTTP 429 с ожиданием 60 с. Четыре обращения к Actions, точные операции неизвестны; нет patch/stage/finalize или запуска специалистов, подтверждённой публикации либо успешного CI. Стоимость неизвестна. Не сравнивать с detached CI 52184570695.",
+        "en": "Separate anonymized live run R74: blocked (5), task_no_effect_stop at call 16, 14 rounds, three read-cache hits, usage 15/15. Core 157.182 s, wall time 161.129 s; one HTTP 429 with 60 s retry wait. Four Actions accesses, exact operations unknown; no patch/stage/finalize or specialist start, verified publication or successful CI. Cost unknown. Not comparable to detached CI 52184570695."
+      }
+    },
+    {
+      "id": "android242-scheduled-delegation-detached-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Android",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/android-hive-scheduled-delegation.md",
+      "note": {
+        "ru": "Изолированный предрелизный CI 52184570695 кандидата Core984/Android242: 82 portable Core, 537 local storage и 100 Android native host тестов, всего 719, 0 ошибок; arm64/API 29 прошла. Проверено форматированное дерево a488c073752215e2ee374a3fcfd3fd709c65d57a. Это не живой запуск, не APK и не доказательство экономии/успешной публикации.",
+        "en": "Detached prerelease CI 52184570695 for the Core984/Android242 candidate: 82 portable Core, 537 local storage and 100 Android native host tests, 719 total, zero failures; arm64/API 29 passed. Formatted tree a488c073752215e2ee374a3fcfd3fd709c65d57a verified. No live run, APK, token savings or successful publication established."
+      }
+    },
+    {
       "id": "android240-hive-long-run-2026-12-27",
       "date": "2026-12-27",
       "platform": "Android",
@@ -25,8 +69,8 @@
       },
       "source": "docs/audit-android-hive-240-long-run-2026-12-27.md",
       "note": {
-        "ru": "73 маркированных запуска за 22 ч 18 мин: 60 заблокированы (прежний общий код бюджета), 7 ошибок, 5 отмен, 1 частичный, 0 полных успехов. Суммарная длительность всех запусков 2 ч 54 мин 46 с; расход только 68 финальных отчётов. 76 событий 429 в 61 запуске, 72 ожидания по 60 секунд; 10 блокировок без 429. Пик специалистов неизвестен. Единственная передача публикации без подтверждённого успешного CI; Core983/Android241: предрелизный CI 52178562933 прошёл 709 тестов и проверку arm64/API 29; выпуск и живой повтор не подтверждены.",
-        "en": "73 tagged runs over 22h18m: 60 blocked (old generic budget code), 7 failed, 5 cancelled, 1 partial, 0 complete successes. Combined run duration 2h54m46s; usage covers only 68 terminal reports. 76 rate-limit events in 61 runs, 72 waits of 60 seconds; 10 blocked runs without 429. Specialist peak unknown. One publication handoff without verified successful CI; Core983/Android241 prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; release and live replay unverified."
+        "ru": "73 маркированных запуска за 22 ч 18 мин: 60 заблокированы (прежний общий код бюджета), 7 ошибок, 5 отмен, 1 частичный, 0 полных успехов. Суммарная длительность всех запусков 2 ч 54 мин 46 с; расход только 68 финальных отчётов. 76 событий 429 в 61 запуске, 72 ожидания по 60 секунд; 10 блокировок без 429. Пик специалистов неизвестен. Единственная передача публикации без подтверждённого успешного CI; Core983/Android241: предрелизный CI 52178562933 прошёл 709 тестов и проверку arm64/API 29; затем Core983/Android241 выпущены (028a), живой R74 подтвердил остановку без эффекта, но не устранение самой проблемы.",
+        "en": "73 tagged runs over 22h18m: 60 blocked (old generic budget code), 7 failed, 5 cancelled, 1 partial, 0 complete successes. Combined run duration 2h54m46s; usage covers only 68 terminal reports. 76 rate-limit events in 61 runs, 72 waits of 60 seconds; 10 blocked runs without 429. Specialist peak unknown. One publication handoff without verified successful CI; Core983/Android241 prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; subsequently Core983/Android241 were released (028a); live R74 confirmed the no-effect stop, not its elimination."
       }
     },
     {
@@ -3779,8 +3823,8 @@
         "en": "Repeated Android schedules without effects"
       },
       "note": {
-        "ru": "60 из 73 запусков заблокированы на прежней общей причине бюджета; 15 запросов по каждой финальной метрике. 10 блокировок без 429. Core983/Android241 кандидат ограничивает повтор на той же подтверждённой основе, проверяет HEAD/CI и cooldown перед моделью; причины остановки различаются. Предрелизный CI 52178562933 зелёный, 709 тестов, arm64/API 29; выпуск и живая проверка ожидаются. Допуск специалистов остаётся отдельной задачей.",
-        "en": "60 of 73 runs were blocked under the old generic budget reason; each reported 15 model requests. Ten blocks had no 429. Core983/Android241 candidate limits repeated attempts on the same verified basis, checks HEAD/CI and cooldown before the model, and distinguishes stop causes. Prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; publication and live replay remain pending. Specialist admission is separate."
+        "ru": "60 из 73 запусков заблокированы на прежней общей причине бюджета; 15 запросов по каждой финальной метрике. 10 блокировок без 429. Core983/Android241 кандидат ограничивает повтор на той же подтверждённой основе, проверяет HEAD/CI и cooldown перед моделью; причины остановки различаются. Предрелизный CI 52178562933 зелёный, 709 тестов, arm64/API 29; затем Core983/Android241 выпущены (028a), живой R74 подтвердил остановку без эффекта, но не устранение самой проблемы. Допуск специалистов остаётся отдельной задачей. Ограниченное делегирование Core984/Android242 проверено отдельно в detached CI 52184570695 (719 тестов); живой результат нового поведения ещё не подтверждён.",
+        "en": "60 of 73 runs were blocked under the old generic budget reason; each reported 15 model requests. Ten blocks had no 429. Core983/Android241 candidate limits repeated attempts on the same verified basis, checks HEAD/CI and cooldown before the model, and distinguishes stop causes. Prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; subsequently Core983/Android241 were released (028a); live R74 confirmed the no-effect stop, not its elimination. Specialist admission is separate. Bounded delegation for Core984/Android242 passed separate detached CI 52184570695 (719 tests); its live outcome remains unverified."
       },
       "source": "docs/audit-android-hive-240-long-run-2026-12-27.md",
       "history": [

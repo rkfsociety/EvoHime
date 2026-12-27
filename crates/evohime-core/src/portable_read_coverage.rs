@@ -2,7 +2,7 @@
 
 use super::{MAX_REMOTE_RANGE_CHARS, MAX_REMOTE_RANGE_TEXT_BYTES};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Key = (String, String, String, String);
 
@@ -11,6 +11,9 @@ pub(super) struct Coverage {
     pins: BTreeMap<(String, String), String>,
     ranges: BTreeMap<Key, Range>,
     chars: usize,
+    // Legacy file reads and line-based searches identify a file, but cannot
+    // establish exact character intervals. Withhold that file from delegates.
+    opaque_files: BTreeSet<Key>,
 }
 
 #[derive(Default)]
@@ -183,6 +186,60 @@ impl Coverage {
         novel || changed || new_file
     }
 
+    // Do not use legacy text/search snippets for reconstruction or mutation
+    // proof. Their exact revision/path may still conservatively exclude a file
+    // from a specialist assignment; this is not a claim of full coverage.
+    pub(super) fn note_opaque_file(&mut self, data: &Value, path: &str) {
+        let path = path.trim_start_matches("./");
+        let (Some(repo), Some(branch), Some(base)) = (
+            field(data, "repository"),
+            field(data, "branch"),
+            field(data, "base_sha"),
+        ) else {
+            return;
+        };
+        if path.is_empty() || !valid_sha(base) || self.opaque_files.len() >= 4096 {
+            return;
+        }
+        self.opaque_files.insert((
+            repo.to_owned(),
+            branch.to_owned(),
+            base.to_owned(),
+            path.to_owned(),
+        ));
+    }
+
+    // Reject any intersection with already observed exact ranges, including
+    // ranges whose text was evicted from the bounded reconstruction cache.
+    pub(super) fn overlaps(&self, v: &Value) -> bool {
+        let Some(key) = (|| {
+            Some((
+                field(v, "repository")?.to_owned(),
+                field(v, "branch")?.to_owned(),
+                field(v, "base_sha")?.to_owned(),
+                field(v, "path")?.to_owned(),
+            ))
+        })() else {
+            return true;
+        };
+        let Some(start) = v["offset"].as_u64().and_then(|n| usize::try_from(n).ok()) else {
+            return true;
+        };
+        let Some(end) = v["length"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .and_then(|n| start.checked_add(n))
+        else {
+            return true;
+        };
+        self.opaque_files.contains(&key)
+            || self
+                .ranges
+                .get(&key)
+                .is_some_and(|range| range.intervals.iter().any(|&(a, b)| a < end && start < b))
+    }
+
     // Reconstruct only fully covered requests at the same immutable revision.
     pub(super) fn lookup(&self, args: &str) -> Option<String> {
         let v: Value = serde_json::from_str(args).ok()?;
@@ -336,6 +393,49 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auxiliary_scope_detects_any_exact_range_overlap() {
+        let mut coverage = Coverage::default();
+        let base = "a".repeat(40);
+        let scope = json!({"repository":"o/r","branch":"main","base_sha":base,"path":"x",
+            "offset":10,"start_line":1,"total_chars":30,"text":"abcde"});
+        assert!(coverage.record(&scope));
+        for (start, length, expected) in
+            [(0, 10, false), (9, 2, true), (12, 1, true), (15, 2, false)]
+        {
+            let mut query = scope.clone();
+            query["offset"] = json!(start);
+            query["length"] = json!(length);
+            assert_eq!(coverage.overlaps(&query), expected);
+        }
+        let mut query = scope;
+        query["offset"] = json!(10);
+        query["length"] = json!(2);
+        query["base_sha"] = json!("b".repeat(40));
+        assert!(!coverage.overlaps(&query));
+        query["length"] = json!(0);
+        assert!(coverage.overlaps(&query));
+    }
+
+    #[test]
+    fn opaque_file_observation_excludes_same_revision_without_claiming_coverage() {
+        let mut coverage = Coverage::default();
+        let data = json!({"repository":"o/r","branch":"main","base_sha":"a".repeat(40),
+            "text":"prefix","truncated":true});
+        coverage.note_opaque_file(&data, "./src/x");
+        let query = json!({"repository":"o/r","branch":"main","base_sha":"a".repeat(40),
+            "path":"src/x","offset":9000,"length":10});
+        assert!(coverage.overlaps(&query));
+        assert!(coverage.lookup(&query.to_string()).is_none());
+        assert!(!coverage.has_file_evidence());
+        let mut other = query;
+        other["base_sha"] = json!("b".repeat(40));
+        assert!(!coverage.overlaps(&other));
+        other["base_sha"] = data["base_sha"].clone();
+        other["path"] = json!("src/y");
+        assert!(!coverage.overlaps(&other));
+    }
 
     #[test]
     fn range_defaults_and_oversized_lengths_are_normalized() {

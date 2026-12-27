@@ -94,5 +94,9 @@ resume и provider cooldown, foreign scope, прежняя непроверен�
 публикация. Android: полный tree workflow presence и честное указание
 failure/no-workflow. Portable agent: fresh reads без effect дают
 no_effect, generic stall остаётся отдельно. Проверить существующие
-publication/uncertain/cancel/owner gates. CI и живой Android-прогон
-ещё не выполнены, поэтому это не подтверждённая экономия токенов.
+publication/uncertain/cancel/owner gates. Изолированный предрелизный
+[CI 52178562933](https://github.com/rkfsociety/EvoHime/actions/runs/52178562933)
+успешен: 709 тестов, arm64/API 29. Core 983 / Android 241 выпущены
+на коммите `028a`. Живой повтор R74 Android 241 подтвердил отдельный
+`task_no_effect_stop`, но не устранение безрезультатной работы или
+экономию токенов; см. [обезличенный аудит](audit-android-hive-240-long-run-2026-12-27.md).

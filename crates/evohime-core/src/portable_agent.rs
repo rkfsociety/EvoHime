@@ -53,6 +53,24 @@ impl TaskBudget {
         }
     }
 
+    /// Scheduled leader shares fourteen tool-bearing rounds plus the final
+    /// tool-free summary with explicitly reserved specialist requests.
+    pub fn scheduled_hive() -> Self {
+        Self {
+            rounds: 14,
+            ..Self::from_profile(0)
+        }
+    }
+
+    /// One tool-free specialist analysis; the host obtains scoped evidence first.
+    pub fn scheduled_hive_specialist() -> Self {
+        Self {
+            rounds: 1,
+            calls: 1,
+            ..Self::from_profile(0)
+        }
+    }
+
     /// Resolves four bounded profiles; existing profile indices remain valid.
     pub fn from_profile(profile: i32) -> Self {
         match profile {
@@ -103,6 +121,20 @@ pub trait PortableToolHost {
     /// Preferred initial schemas, intersected with the authorized snapshot.
     fn preferred_tool_ids(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Reserve bounded auxiliary model requests and tool calls before any I/O.
+    /// The remaining limits exclude the current round and all queued calls.
+    /// Default hosts do not use auxiliary work. Reservations are charged even
+    /// if admission/execution subsequently fails; actual request metrics stay separate.
+    fn reserve_auxiliary_work(
+        &mut self,
+        _call: &NativeToolCall,
+        _remaining_rounds: usize,
+        _remaining_calls: usize,
+        _overlaps: &dyn Fn(&Value) -> bool,
+    ) -> Result<(usize, usize), &'static str> {
+        Ok((0, 0))
     }
 
     /// Whether a successful identical read may be suppressed in this turn.
@@ -797,6 +829,19 @@ impl TaskState {
             return;
         }
         let data = &value["output"];
+        if call.name == "github_account_read" && data["text"].as_str().is_some() {
+            if let Ok(args) = serde_json::from_str::<Value>(&call.arguments) {
+                if args["operation"] == "file" {
+                    if let Some(path) = args["path"].as_str() {
+                        self.coverage.note_opaque_file(data, path);
+                    }
+                }
+            }
+        } else if call.name == "github_search_file" {
+            if let Some(path) = data["path"].as_str() {
+                self.coverage.note_opaque_file(data, path);
+            }
+        }
         if call.name == "github_find_files"
             && data["items"].as_array().is_some_and(|items| {
                 items
@@ -1845,7 +1890,65 @@ async fn run_inner(
                                 }
                             }
                         }
-                        let result = host.execute(&request, state.calls as u64).await;
+                        let remaining_rounds = limits.active.rounds.saturating_sub(round + 1);
+                        let remaining_calls = limits
+                            .active
+                            .calls
+                            .saturating_sub(state.attempts)
+                            .saturating_sub(pending.len());
+                        // Delegates may not duplicate even a not-yet-executed
+                        // file read in the parent's current response batch.
+                        let pending_files: Vec<Value> = if call.name == "hive_delegate" {
+                            pending
+                                .iter()
+                                .filter_map(|queued| {
+                                    let args: Value =
+                                        serde_json::from_str(&host.read_arguments(queued)).ok()?;
+                                    if matches!(
+                                        queued.name.as_str(),
+                                        "github_read_file_range" | "github_search_file"
+                                    ) || (queued.name == "github_account_read"
+                                        && args["operation"] == "file")
+                                    {
+                                        Some(args)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let reservation = host.reserve_auxiliary_work(
+                            &request,
+                            remaining_rounds,
+                            remaining_calls,
+                            &|scope| {
+                                state.coverage.overlaps(scope)
+                                    || pending_files.iter().any(|queued| {
+                                        ["repository", "branch", "path"]
+                                            .iter()
+                                            .all(|key| queued[*key] == scope[*key])
+                                            && (queued["base_sha"].is_null()
+                                                || queued["base_sha"] == scope["base_sha"])
+                                    })
+                            },
+                        );
+                        let result = match reservation {
+                            Ok((rounds, calls))
+                                if rounds <= remaining_rounds
+                                    && calls <= remaining_calls
+                                    && (!budget.adaptive || (rounds == 0 && calls == 0)) =>
+                            {
+                                // Auxiliary admission is only available to fixed-budget hosts.
+                                // Do not change actual parent round/attempt counters.
+                                limits.active.rounds -= rounds;
+                                limits.active.calls -= calls;
+                                host.execute(&request, state.calls as u64).await
+                            }
+                            Ok(_) => Err("auxiliary_budget_exhausted"),
+                            Err(code) => Err(code),
+                        };
                         if request.arguments != call.arguments {
                             // The omitted prefix is already cached. Preserve the actual
                             // returned offsets so subsequent overlap accounting stays exact.
@@ -2260,6 +2363,278 @@ mod tests {
                 .ok_or_else(|| ProviderError::Config("unexpected model request".into()))?;
             Ok((response, true))
         }
+    }
+
+    #[derive(Default)]
+    struct AuxiliaryHost {
+        executed: Vec<String>,
+        seen_headroom: Vec<(usize, usize)>,
+        deny: bool,
+        scope: Option<Value>,
+    }
+
+    impl PortableToolHost for AuxiliaryHost {
+        fn repeatable_read(&self, _: &str) -> bool {
+            false
+        }
+        fn reserve_auxiliary_work(
+            &mut self,
+            call: &NativeToolCall,
+            rounds: usize,
+            calls: usize,
+            overlaps: &dyn Fn(&Value) -> bool,
+        ) -> Result<(usize, usize), &'static str> {
+            if call.name != "hive_delegate" {
+                return Ok((0, 0));
+            }
+            self.seen_headroom.push((rounds, calls));
+            if self.deny {
+                return Err("team_budget_exhausted");
+            }
+            if self.scope.as_ref().is_some_and(overlaps) {
+                return Err("team_duplicate_evidence");
+            }
+            Ok((2, 2))
+        }
+        async fn execute(&mut self, call: &NativeToolCall, _: u64) -> Result<String, &'static str> {
+            self.executed.push(call.name.clone());
+            if call.name == "hive_delegate" {
+                return Err("team_unavailable");
+            }
+            if call.name == "github_account_read" {
+                return Ok(
+                    json!({"ok":true,"output":{"repository":"o/r","branch":"main",
+                    "base_sha":"a".repeat(40),"text":"observed prefix","truncated":true}})
+                    .to_string(),
+                );
+            }
+            Ok(json!({"ok":true,"output":{"id":call.id}}).to_string())
+        }
+        fn diagnostic(&self, _: &'static str, _: u64) {}
+    }
+
+    #[tokio::test]
+    async fn auxiliary_reservation_charges_failed_admission_and_preserves_pending_calls() {
+        let registry = ModuleRegistry::linked_portable().unwrap();
+        let specs: Vec<_> = ["hive_delegate", "write"]
+            .iter()
+            .map(|name| ToolSpec::function(*name, "test", json!({"type":"object"})))
+            .collect();
+        let mut host = AuxiliaryHost::default();
+        let mut model = Model {
+            responses: VecDeque::from([
+                ChatResult {
+                    tool_calls: vec![call("1", "hive_delegate", "{}"), call("2", "write", "{}")],
+                    ..Default::default()
+                },
+                ChatResult {
+                    tool_calls: vec![call("3", "write", "{}")],
+                    ..Default::default()
+                },
+                ChatResult {
+                    tool_calls: vec![call("4", "write", "{}")],
+                    ..Default::default()
+                },
+                ChatResult {
+                    content: "summary".into(),
+                    ..Default::default()
+                },
+            ]),
+            tool_counts: Vec::new(),
+        };
+        let budget = TaskBudget {
+            rounds: 5,
+            calls: 8,
+            ..TaskBudget::scheduled_hive()
+        };
+        let result = run(
+            &mut model,
+            "test",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            budget,
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(host.seen_headroom, [(4, 6)]);
+        assert_eq!(host.executed, ["hive_delegate", "write", "write", "write"]);
+        assert_eq!(model.tool_counts.len(), 4);
+        assert!(result.content.contains("summary"));
+        assert_eq!(model.tool_counts.last(), Some(&0));
+    }
+
+    #[test]
+    fn legacy_parent_file_read_and_search_exclude_delegated_file_without_reconstruction() {
+        let mut state = TaskState::default();
+        let output=json!({"ok":true,"output":{"repository":"o/r","branch":"main","base_sha":"a".repeat(40),
+            "text":"prefix","truncated":true}}).to_string();
+        state.observe(
+            &call(
+                "1",
+                "github_account_read",
+                r#"{"operation":"file","path":"./src/a"}"#,
+            ),
+            &output,
+            0,
+        );
+        let scope = json!({"repository":"o/r","branch":"main","base_sha":"a".repeat(40),
+            "path":"src/a","offset":9000,"length":10});
+        assert!(state.coverage.overlaps(&scope));
+        assert!(state.coverage.lookup(&scope.to_string()).is_none());
+        let output=json!({"ok":true,"output":{"repository":"o/r","branch":"main","base_sha":"a".repeat(40),
+            "path":"src/b","items":[{"line":1,"text":"result"}]}}).to_string();
+        state.observe(
+            &call("2", "github_search_file", r#"{"path":"src/b"}"#),
+            &output,
+            1,
+        );
+        let mut scope = scope;
+        scope["path"] = json!("src/b");
+        assert!(state.coverage.overlaps(&scope));
+        scope["base_sha"] = json!("b".repeat(40));
+        assert!(!state.coverage.overlaps(&scope));
+    }
+
+    #[tokio::test]
+    async fn observed_or_queued_parent_file_blocks_delegate_before_host_dispatch() {
+        let registry = ModuleRegistry::linked_portable().unwrap();
+        let specs: Vec<_> = ["github_account_read", "hive_delegate"]
+            .iter()
+            .map(|name| ToolSpec::function(*name, "test", json!({"type":"object"})))
+            .collect();
+        let scope = json!({"repository":"o/r","branch":"main","base_sha":"a".repeat(40),
+            "path":"src/a","offset":9000,"length":10});
+        let read = call(
+            "1",
+            "github_account_read",
+            r#"{"operation":"file","repository":"o/r","branch":"main","path":"src/a"}"#,
+        );
+        let delegate = call("2", "hive_delegate", "{}");
+        for pending in [false, true] {
+            let mut host = AuxiliaryHost {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            };
+            let mut responses = VecDeque::new();
+            if pending {
+                responses.push_back(ChatResult {
+                    tool_calls: vec![delegate.clone(), read.clone()],
+                    ..Default::default()
+                });
+            } else {
+                responses.push_back(ChatResult {
+                    tool_calls: vec![read.clone()],
+                    ..Default::default()
+                });
+                responses.push_back(ChatResult {
+                    tool_calls: vec![delegate.clone()],
+                    ..Default::default()
+                });
+            }
+            responses.push_back(ChatResult {
+                content: "summary".into(),
+                ..Default::default()
+            });
+            let mut model = Model {
+                responses,
+                tool_counts: Vec::new(),
+            };
+            let _ = run(
+                &mut model,
+                "test",
+                Vec::new(),
+                ChatRequestOptions::default(),
+                &specs,
+                &registry,
+                &mut host,
+                TaskBudget::scheduled_hive(),
+                &mut |_, _| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(host.executed, ["github_account_read"]);
+            assert_eq!(host.seen_headroom.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_specialist_tool_free_analysis_never_dispatches_hallucinated_tool() {
+        let registry = ModuleRegistry::linked_portable().unwrap();
+        let mut host = Host::default();
+        for response in [
+            ChatResult {
+                content: "analysis".into(),
+                ..Default::default()
+            },
+            ChatResult {
+                tool_calls: vec![call("1", "write", "{}")],
+                ..Default::default()
+            },
+        ] {
+            let mut model = Model {
+                responses: VecDeque::from([response]),
+                tool_counts: Vec::new(),
+            };
+            let _ = run(
+                &mut model,
+                "test",
+                Vec::new(),
+                ChatRequestOptions::default(),
+                &[],
+                &registry,
+                &mut host,
+                TaskBudget::scheduled_hive_specialist(),
+                &mut |_, _| {},
+            )
+            .await;
+            assert_eq!(model.tool_counts, [0]);
+            assert!(host.executed.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn auxiliary_rejection_never_dispatches_host_io() {
+        let registry = ModuleRegistry::linked_portable().unwrap();
+        let specs = vec![ToolSpec::function(
+            "hive_delegate",
+            "test",
+            json!({"type":"object"}),
+        )];
+        let mut host = AuxiliaryHost {
+            deny: true,
+            ..Default::default()
+        };
+        let mut model = Model {
+            responses: VecDeque::from([
+                ChatResult {
+                    tool_calls: vec![call("1", "hive_delegate", "{}")],
+                    ..Default::default()
+                },
+                ChatResult {
+                    content: "blocked".into(),
+                    ..Default::default()
+                },
+            ]),
+            tool_counts: Vec::new(),
+        };
+        let _ = run(
+            &mut model,
+            "test",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::scheduled_hive(),
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert!(host.executed.is_empty());
     }
 
     #[derive(Default)]

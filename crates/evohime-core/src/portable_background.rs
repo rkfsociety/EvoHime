@@ -1219,13 +1219,43 @@ impl RunActivity {
                 json!({"at_ms":now(),"kind":"diagnostic","reason":code,"wait_seconds":number}),
             );
         } else if code == "provider_rate_retry_attempt" && number == 1 {
-            // An additional physical attempt is not an additional logical
-            // round or a tool call. Keep the two counters distinguishable.
-            self.metrics.insert(code, number);
+            // Count explicit adapter retries separately from logical rounds.
+            // Provider compatibility fallbacks may perform other HTTP sends.
+            let count = self.metrics.entry(code).or_default();
+            *count = count.saturating_add(1);
             self.push(json!({"at_ms":now(),"kind":"diagnostic","reason":code}));
         } else if matches!(
             code,
-            "github_invalid_path"
+            "team_reserved_specialist_requests" | "team_admitted_specialists"
+        ) && (1..=2).contains(&number)
+        {
+            self.metrics.insert(code, number);
+            self.push(json!({"at_ms":now(),"kind":"diagnostic","reason":code,"count":number}));
+        } else if matches!(
+            code,
+            "team_scoped_read_attempts"
+                | "team_specialist_logical_requests"
+                | "team_specialist_completed"
+                | "team_specialist_incomplete"
+        ) && number == 1
+        {
+            let count = self.metrics.entry(code).or_default();
+            *count = count.saturating_add(1);
+            self.push(json!({"at_ms":now(),"kind":"diagnostic","reason":code}));
+        } else if matches!(
+            code,
+            "team_budget_exhausted"
+                | "team_scope_unavailable"
+                | "team_invalid_scope"
+                | "team_duplicate_evidence"
+                | "team_invalid_input"
+                | "team_invalid_role"
+                | "team_invalid_task"
+                | "team_duplicate_role"
+                | "team_input_too_large"
+                | "team_unavailable"
+                | "auxiliary_budget_exhausted"
+                | "github_invalid_path"
                 | "github_invalid_query"
                 | "github_invalid_range"
                 | "github_invalid_plan"
@@ -2313,14 +2343,36 @@ mod tests {
         activity.diagnostic("provider_rate_retry_attempt", 1);
         activity.diagnostic("provider_rate_retry_wait_s", 121);
         activity.diagnostic("provider_rate_retry_attempt", 2);
+        activity.diagnostic("provider_rate_retry_attempt", 1);
         activity.diagnostic("provider_private_detail", 429);
         let value = serde_json::to_value(&activity).unwrap();
-        assert_eq!(value["events"].as_array().unwrap().len(), 4);
+        assert_eq!(value["events"].as_array().unwrap().len(), 5);
         assert_eq!(value["events"][0]["http_status"], 429);
         assert!(value["events"][1]["http_status"].is_null());
         assert_eq!(value["events"][2]["wait_seconds"], 60);
-        assert_eq!(value["metrics"]["provider_rate_retry_attempt"], 1);
+        assert_eq!(value["metrics"]["provider_rate_retry_attempt"], 2);
         assert!(!value.to_string().contains("provider_private_detail"));
+    }
+
+    #[test]
+    fn run_activity_keeps_reserved_admitted_and_actual_specialist_counts_separate() {
+        let mut activity = RunActivity::default();
+        activity.diagnostic("team_reserved_specialist_requests", 2);
+        activity.diagnostic("team_admitted_specialists", 2);
+        activity.diagnostic("team_scoped_read_attempts", 1);
+        activity.diagnostic("team_scoped_read_attempts", 1);
+        activity.diagnostic("team_specialist_logical_requests", 1);
+        activity.diagnostic("team_specialist_completed", 1);
+        activity.diagnostic("team_specialist_incomplete", 1);
+        activity.diagnostic("team_duplicate_evidence", 0);
+        let value = serde_json::to_value(&activity).unwrap();
+        assert_eq!(value["metrics"]["team_reserved_specialist_requests"], 2);
+        assert_eq!(value["metrics"]["team_admitted_specialists"], 2);
+        assert_eq!(value["metrics"]["team_scoped_read_attempts"], 2);
+        assert_eq!(value["metrics"]["team_specialist_logical_requests"], 1);
+        assert_eq!(value["metrics"]["team_specialist_completed"], 1);
+        assert_eq!(value["metrics"]["team_specialist_incomplete"], 1);
+        assert!(value["metrics"]["task_metric_model_requests"].is_null());
     }
 
     #[tokio::test]

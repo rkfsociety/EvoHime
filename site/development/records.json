@@ -2,6 +2,20 @@
   "updated": "2026-12-27",
   "items": [
     {
+      "id": "android242-scheduled-delegation-detached-2026-12-27",
+      "kind": "analysis",
+      "status": "progress",
+      "title": {
+        "ru": "Улей Android: ограниченное делегирование расписаний",
+        "en": "Android Hive: bounded scheduled delegation"
+      },
+      "summary": {
+        "ru": "Кандидат Core984/Android242: после проверки точного HEAD один пакет до двух специалистов на независимых участках, один анализ без инструментов у каждого; общий бюджет задачи сохранён, реальные допуски и повторы учитываются отдельно. Изолированный CI 52184570695: 719 тестов, 0 ошибок, arm64/API 29. Живой Android241 R74 остановился без эффекта; новый APK, фактическое участие специалистов и экономия токенов ещё не подтверждены.",
+        "en": "Core984/Android242 candidate: after exact HEAD admission, one batch of up to two specialists on independent ranges, one tool-free analysis each; shared task budget retained, actual admissions and retries measured separately. Detached CI 52184570695: 719 tests, zero failures, arm64/API 29. Live Android241 R74 stopped without effect; new APK, actual specialist activity and token savings remain unverified."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-scheduled-delegation.md"
+    },
+    {
       "id": "android240-hive-scheduled-preflight-2026-12-27",
       "kind": "analysis",
       "status": "progress",
@@ -10,8 +24,8 @@
         "en": "Android Hive: scheduled admission and no-effect retries"
       },
       "summary": {
-        "ru": "73 маркированных запуска за 22 ч 18 мин: 60 блокировок, 7 ошибок, 5 отмен, 1 частичный итог, 0 полных успехов. 13,3 млн токенов по 68 отчётам; специалисты не подтверждены. Причина — общий код остановки после 14 раундов без правки и повтор на неизменной основе. Core983/Android241 кандидат проверяет точный HEAD/CI/ограничение провайдера перед моделью, ограничивает безрезультатные повторы и уточняет диагностику. Предрелизный CI 52178562933 зелёный: 709 тестов и arm64/API 29; публикация и живой повтор не подтверждены. Доступность назначения специалистов отдельно.",
-        "en": "73 tagged runs over 22h18m: 60 blocked, 7 failed, 5 cancelled, 1 partial result, 0 complete successes. 13.3M tokens across 68 reports; no specialist lifecycle confirmed. The generic stop after 14 rounds without an edit and retries on an unchanged basis explain the repeat. Core983/Android241 candidate checks exact HEAD/CI/provider cooldown before the model, bounds no-effect retries and improves diagnostics. Prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; release and live replay unverified. Specialist admission separate."
+        "ru": "73 маркированных запуска за 22 ч 18 мин: 60 блокировок, 7 ошибок, 5 отмен, 1 частичный итог, 0 полных успехов. 13,3 млн токенов по 68 отчётам; специалисты не подтверждены. Причина — общий код остановки после 14 раундов без правки и повтор на неизменной основе. Core983/Android241 кандидат проверяет точный HEAD/CI/ограничение провайдера перед моделью, ограничивает безрезультатные повторы и уточняет диагностику. Предрелизный CI 52178562933 зелёный: 709 тестов и arm64/API 29; затем Core983/Android241 выпущены (028a), живой R74 подтвердил остановку без эффекта, но не устранение самой проблемы. Доступность назначения специалистов отдельно.",
+        "en": "73 tagged runs over 22h18m: 60 blocked, 7 failed, 5 cancelled, 1 partial result, 0 complete successes. 13.3M tokens across 68 reports; no specialist lifecycle confirmed. The generic stop after 14 rounds without an edit and retries on an unchanged basis explain the repeat. Core983/Android241 candidate checks exact HEAD/CI/provider cooldown before the model, bounds no-effect retries and improves diagnostics. Prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; subsequently Core983/Android241 were released (028a); live R74 confirmed the no-effect stop, not its elimination. Specialist admission separate."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-hive-240-long-run-2026-12-27.md"
     },
