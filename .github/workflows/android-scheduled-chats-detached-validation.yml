@@ -1,0 +1,270 @@
+name: Android scheduled chats detached validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-scheduled-chats-detached-validation.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-scheduled-chats-detached-validation
+  cancel-in-progress: false
+
+env:
+  CANDIDATE_SHA: d2aee69488e34c325167d6a79f9387248226196d
+  CANDIDATE_TREE: 9955d731a8cb0ee8d3d6db1504ce5804b4f4ae93
+  CANDIDATE_PARENT: 77d07941f0706671bc295b3b7f3bf3992538b1af
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  RUST_MIN_STACK: '33554432'
+  CANDIDATE_PATHS: |
+    android/app/src/main/java/com/evohime/android/ChatCatalog.java
+    android/app/src/main/java/com/evohime/android/HiveTaskHistory.java
+    android/app/src/main/java/com/evohime/android/HomeChatIndex.java
+    android/app/src/main/java/com/evohime/android/MainActivity.java
+    android/app/src/test/java/com/evohime/android/ChatCatalogStateTest.java
+    android/app/src/test/java/com/evohime/android/HiveTaskHistoryTest.java
+    android/app/src/test/java/com/evohime/android/HomeChatIndexTest.java
+    android/native/src/lib.rs
+    android/native/src/mobile_background.rs
+    android/native/src/mobile_github.rs
+    android/native/src/mobile_github_actions.rs
+    android/native/src/mobile_history.rs
+    android/native/src/mobile_team.rs
+    crates/evohime-core/src/portable_background.rs
+    crates/evohime-local-storage/src/automation_store.rs
+    crates/evohime-local-storage/src/conversation_event_log_store.rs
+    docs/android-hive-scheduled-chats.md
+    docs/android-hive-scheduled-preflight.md
+
+jobs:
+  validate:
+    name: Format and validate exact scheduled chats and CI repair candidate
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+      github.event.before == '77d07941f0706671bc295b3b7f3bf3992538b1af' &&
+      github.event.head_commit.message == 'ci: validate exact scheduled chats and CI repair [once-d2aee694-77d07941]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable checkout and source scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          test "$(git rev-list --parents -n1 HEAD)" = "$CANDIDATE_SHA $CANDIDATE_PARENT"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python3 - <<'PY'
+          import os, subprocess
+          expected = set(os.environ["CANDIDATE_PATHS"].splitlines())
+          actual = set(subprocess.check_output(
+              ["git", "diff", "--name-only", "-z", os.environ["CANDIDATE_PARENT"], "HEAD"]
+          ).decode().rstrip("\0").split("\0"))
+          assert actual == expected, (sorted(actual), sorted(expected))
+          for path in expected:
+              mode = subprocess.check_output(["git", "ls-tree", "HEAD", "--", path]).split(maxsplit=1)[0]
+              assert mode == b"100644", (path, mode)
+          PY
+          git diff --check "$CANDIDATE_PARENT" HEAD
+          printf 'EVOHIME_DATA_DIR=%s/evohime-detached-test-data\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Set up exact Android Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          rustc +1.100.1 --version
+          rustfmt +1.100.1 --version
+      - name: Format reviewed source only and record exact resulting tree
+        id: format
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 fmt --all
+          while IFS= read -r path; do
+            [[ "$path" == android/native/src/*.rs ]] || continue
+            rustfmt +1.100.1 --edition 2021 --config skip_children=true "$path"
+            rustfmt +1.100.1 --edition 2021 --config skip_children=true --check "$path"
+          done <<< "$CANDIDATE_PATHS"
+          cargo +1.100.1 fmt --all -- --check
+          git diff --check HEAD
+          mkdir -p "$RUNNER_TEMP/format-review"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def paths(raw):
+              return set(raw.decode().rstrip("\0").split("\0")) if raw else set()
+          permitted = {p for p in os.environ["CANDIDATE_PATHS"].splitlines() if p.endswith(".rs")}
+          changed = paths(git("diff", "--name-only", "-z", "HEAD"))
+          assert changed <= permitted, sorted(changed - permitted)
+          assert not git("ls-files", "--others", "--exclude-standard", "-z")
+          assert not git("diff", "--cached", "--name-only", "-z")
+          files = []
+          for path in sorted(permitted):
+              old = git("show", "HEAD:" + path)
+              new = pathlib.Path(path).read_bytes()
+              assert b"\0" not in old and b"\0" not in new
+              files.append({
+                  "path": path,
+                  "candidate_git_blob": git("rev-parse", "HEAD:" + path).decode().strip(),
+                  "candidate_sha256": hashlib.sha256(old).hexdigest(),
+                  "formatted_git_blob": git("hash-object", "--", path).decode().strip(),
+                  "formatted_sha256": hashlib.sha256(new).hexdigest(),
+              })
+          patch = git("diff", "--no-ext-diff", "--no-textconv", "--full-index", "HEAD", "--", *sorted(permitted))
+          assert len(patch) <= 512 * 1024, "Formatting patch exceeds review bound"
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "format-review"
+          (out / "format-review.patch").write_bytes(patch)
+          if changed:
+              subprocess.check_call(["git", "add", "--", *sorted(changed)])
+          tree = git("write-tree").decode().strip()
+          assert not git("diff", "--name-only", "-z")
+          manifest = {
+              "candidate_sha": os.environ["CANDIDATE_SHA"],
+              "candidate_tree": os.environ["CANDIDATE_TREE"],
+              "candidate_parent": os.environ["CANDIDATE_PARENT"],
+              "formatted_tree": tree,
+              "rustfmt": subprocess.check_output(["rustfmt", "+1.100.1", "--version"], text=True).strip(),
+              "changed_paths": sorted(changed),
+              "patch_bytes": len(patch),
+              "patch_sha256": hashlib.sha256(patch).hexdigest(),
+              "files": files,
+          }
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              print(f"tree={tree}", file=outputs)
+          print(f"Formatted tree {tree}; {len(changed)} source files; {len(patch)} patch bytes")
+          PY
+      - name: Upload bounded source review evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-scheduled-chats-format-review
+          path: |
+            ${{ runner.temp }}/format-review/format-review.patch
+            ${{ runner.temp }}/format-review/manifest.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Discover and execute required portable Core regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --locked --lib -p evohime-core portable_ -- --list > "$RUNNER_TEMP/portable-tests.txt"
+          for test in \
+            portable_background::tests::missing_repair_evidence_is_distinct_and_never_counts_as_admitted_attempt \
+            portable_background::tests::real_scheduled_chat_modes_freeze_epoch_and_keep_exact_project_turns \
+            portable_background::tests::scheduled_chat_terminal_projection_recovers_exactly_once_and_keeps_real_reason \
+            portable_background::tests::scheduled_chat_collision_never_adopts_an_existing_unmanaged_conversation \
+            portable_background::tests::cancelled_real_chat_accepts_one_late_actual_activity_without_new_result_or_attempt \
+            portable_background::tests::shared_chat_catalog_refreshes_old_late_activity_without_changing_latest_turn \
+            portable_background::tests::scheduled_chat_projection_keeps_known_provider_error_and_honest_omission \
+            portable_background::tests::scheduled_chat_projection_exposes_only_confirmed_publication_and_real_ci \
+            portable_background::tests::scheduled_chat_catalog_keyset_reaches_all_real_chats_beyond_recent_runs
+          do
+            grep -Fx "$test: test" "$RUNNER_TEMP/portable-tests.txt"
+          done
+          cargo +1.100.1 test --locked --lib -p evohime-core portable_ -- --show-output
+      - name: Test full local storage library
+        run: cargo +1.100.1 test --locked --lib -p evohime-local-storage
+      - name: Discover and execute Android native host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --manifest-path android/native/Cargo.toml --locked -- --list > "$RUNNER_TEMP/android-native-tests.txt"
+          python3 - <<'PY'
+          import os, pathlib
+          names = {
+              line.removesuffix(": test").rsplit("::", 1)[-1]
+              for line in (pathlib.Path(os.environ["RUNNER_TEMP"]) / "android-native-tests.txt").read_text().splitlines()
+              if line.endswith(": test")
+          }
+          required = {
+              "managed_scheduled_chat_uses_real_history_and_preserves_failed_export_and_delete_guard",
+              "scheduled_red_repair_intent_refuses_changed_basis_without_detail_reads",
+              "scheduled_repair_requires_exact_attempt_and_actual_failed_step",
+              "scheduled_failed_candidates_and_detail_budget_are_bounded_and_scope_safe",
+          }
+          assert required <= names, sorted(required - names)
+          print("Required Android native host regressions discovered:", len(required))
+          PY
+          cargo +1.100.1 test --manifest-path android/native/Cargo.toml --locked
+      - name: Check Android native arm64 target without APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android --toolchain 1.100.1
+          cargo +1.100.1 install cargo-ndk --version 4.1.2 --locked
+          cargo +1.100.1 ndk -t arm64-v8a --platform 29 check --manifest-path android/native/Cargo.toml --locked
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+      - name: Compile production Android UI and run all JVM tests
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            log=$(mktemp)
+            if gradle --no-daemon :app:testDebugUnitTest 2>&1 | tee "$log"; then
+              rm -f "$log"
+              break
+            fi
+            if [[ "$attempt" == 4 ]] || ! grep -Eqi 'Received status code (429|502|503|504)|Read timed out|Connection reset|Connect timed out' "$log"; then
+              rm -f "$log"
+              exit 1
+            fi
+            rm -f "$log"
+            sleep $((attempt * 45))
+          done
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          report = pathlib.Path("app/build/test-results/testDebugUnitTest")
+          required = {
+              ("ChatCatalogStateTest", "scheduledChatsAppearUnderExactProjectAndPreserveUserMetadata"),
+              ("HiveTaskHistoryTest", "chatModesDefaultToIndependentFutureRunsAndKeepExactTargets"),
+              ("HiveTaskHistoryTest", "onlyAuthoritativeManagedDescriptorsAreAccepted"),
+              ("HiveTaskHistoryTest", "directLinkArrivingDuringUnchangedQuietHistoryConsumesExactAnchor"),
+              ("HiveTaskHistoryTest", "runningManagedChatRefreshesWithoutInventingTimestamp"),
+              ("HiveTaskHistoryTest", "knownNoEffectStopIsNotGenericUnknown"),
+              ("HiveTaskHistoryTest", "modeRoundTripDoesNotReusePreviousEpochWithoutAnInterveningRun"),
+              ("HiveTaskHistoryTest", "exactPreflightReasonsAreBilingualAndNotGeneric"),
+              ("HomeChatIndexTest", "scheduledActivityOrdersByActualTimestampInsteadOfOpeningNow"),
+          }
+          found = set()
+          for path in report.glob("TEST-*.xml"):
+              suite = ET.parse(path).getroot()
+              for case in suite.findall("testcase"):
+                  cls = case.attrib.get("classname", "").rsplit(".", 1)[-1]
+                  name = case.attrib.get("name", "")
+                  if not any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
+                      found.add((cls, name))
+          assert required <= found, sorted(required - found)
+          print("Required Android JVM regressions passed:", len(required))
+          PY
+      - name: Verify tests preserved the formatted source tree
+        if: always() && steps.format.outcome == 'success'
+        shell: bash
+        env:
+          FORMATTED_TREE: ${{ steps.format.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git write-tree)" = "$FORMATTED_TREE"
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
