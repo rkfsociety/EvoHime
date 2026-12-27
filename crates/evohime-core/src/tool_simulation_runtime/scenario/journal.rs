@@ -7,6 +7,12 @@ use super::{
     digest, valid_digest, validate_id, FrozenScenario, ScenarioOutcome, TransitionTarget,
     TurnObservation,
 };
+use crate::agent_benchmark_matrix::{
+    run_matrix, AgentProfile, AttemptOutcome, AttemptResult, BenchmarkAttemptContext,
+    BenchmarkChallenge, BenchmarkExecutor, BenchmarkMode, BenchmarkPolicy, BenchmarkReport,
+    BenchmarkSuite, BenchmarkTraceFixture, BenchmarkTraceObservation, FailureClass, ModelProfile,
+    TraceFixtureBenchmarkExecutor, UnavailableBenchmarkExecutor, MAX_TRACE_FIXTURE_OBSERVATIONS,
+};
 use crate::tool_simulation_runtime::{
     ResponseContract, SimulationError, SimulationRequest, SimulationResult, ToolSimulationMode,
     ToolSimulationRuntime,
@@ -431,6 +437,187 @@ pub struct CommittedScenarioEvaluation {
     pub report_hash: String,
 }
 
+/// Matrix binding for retained scenarios. The suite supplies one synthetic
+/// challenge without external traces. Snapshots are ordered by model, then
+/// attempt number. Agent profiles share snapshots but never journal keys.
+pub struct ScenarioMatrix<'a> {
+    /// Database that owns the committed turn chains.
+    pub database: &'a LocalDatabase,
+    /// Original validated suite, before attaching verified observations.
+    pub suite: &'a BenchmarkSuite,
+    /// Deterministic execution policy used when reserving turns.
+    pub policy: &'a BenchmarkPolicy,
+    /// Frozen snapshots for each model and seed.
+    pub scenarios: &'a [&'a FrozenScenario],
+    /// Assertions used when freezing the scenarios.
+    pub contract: &'a TraceEvaluationContract,
+}
+
+/// Stable storage key for use with claim_next_turn before matrix evaluation.
+/// Bind full inputs so a repeated seed or a relabeled profile cannot borrow proof.
+pub fn matrix_attempt_key(
+    challenge: &BenchmarkChallenge,
+    model: &ModelProfile,
+    agent: &AgentProfile,
+    number: u16,
+) -> Result<String, ScenarioJournalError> {
+    if number == 0 || !challenge.synthetic_only || challenge.trace_fixture.is_some() {
+        return Err(ScenarioJournalError::Evidence);
+    }
+    challenge
+        .validate()
+        .map_err(|_| ScenarioJournalError::Evidence)?;
+    model
+        .validate()
+        .map_err(|_| ScenarioJournalError::Evidence)?;
+    agent
+        .validate()
+        .map_err(|_| ScenarioJournalError::Evidence)?;
+    Ok(digest(&(
+        "scenario-matrix-v1",
+        challenge,
+        model,
+        agent,
+        number,
+    ))?)
+}
+
+struct VerifiedAttempts(std::collections::BTreeMap<String, CommittedScenarioEvaluation>);
+
+impl BenchmarkExecutor for VerifiedAttempts {
+    fn execute_attempt(&self, context: BenchmarkAttemptContext<'_>) -> AttemptResult {
+        let mut result = TraceFixtureBenchmarkExecutor.execute_attempt(context);
+        let Some(verified) = result
+            .trace_source_attempt_id
+            .as_ref()
+            .and_then(|id| self.0.get(id))
+        else {
+            result.outcome = AttemptOutcome::Unavailable;
+            result.trace_evaluation = None;
+            result.trace_reason_code = Some("trace_observation_missing".into());
+            return result;
+        };
+        if result.trace_evaluation != verified.trace_report || verified.trace_report.is_none() {
+            result.outcome = AttemptOutcome::Unavailable;
+            result.failure_class = Some(FailureClass::Evaluator);
+            result.trace_evaluation = None;
+            result.trace_reason_code = Some("trace_unavailable".into());
+            return result;
+        }
+        result.output_digest = verified.report_hash.clone();
+        if !verified.accepted {
+            result.outcome = AttemptOutcome::Failed;
+            result.failure_class = Some(FailureClass::Evaluator);
+        }
+        result
+    }
+
+    fn execute(
+        &self,
+        challenge: &BenchmarkChallenge,
+        model: &ModelProfile,
+        agent: &AgentProfile,
+        seed: u64,
+    ) -> AttemptResult {
+        UnavailableBenchmarkExecutor.execute(challenge, model, agent, seed)
+    }
+}
+
+impl ScenarioMatrix<'_> {
+    /// Revalidate committed evidence and aggregate it through the existing
+    /// matrix. No live execution, replay or external trace injection is allowed.
+    pub fn evaluate(&self, source_commit: &str) -> Result<BenchmarkReport, ScenarioJournalError> {
+        self.suite
+            .validate()
+            .map_err(|_| ScenarioJournalError::Evidence)?;
+        self.policy
+            .validate()
+            .map_err(|_| ScenarioJournalError::Evidence)?;
+        let [challenge] = self.suite.challenges.as_slice() else {
+            return Err(ScenarioJournalError::Evidence);
+        };
+        let count = self.suite.model_profiles.len() * usize::from(self.policy.attempts);
+        if self.policy.mode != BenchmarkMode::Deterministic
+            || count != self.scenarios.len()
+            || count * self.suite.agent_profiles.len() > MAX_TRACE_FIXTURE_OBSERVATIONS
+            || !challenge.synthetic_only
+            || challenge.trace_fixture.is_some()
+            || self.suite.thresholds.max_latency_p95_ms.is_some()
+            || self.suite.thresholds.max_cost_p95_micros.is_some()
+            || self.policy.global_cost_budget_micros.is_some()
+            || challenge.max_cost_micros.is_some()
+            || challenge.max_tokens.is_some()
+            || self.policy.global_token_budget.is_some()
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        let first = self
+            .scenarios
+            .first()
+            .ok_or(ScenarioJournalError::Evidence)?;
+        let run_id = &first.snapshot.run_id;
+        let mut attempts = VerifiedAttempts(std::collections::BTreeMap::new());
+        let mut observations = Vec::new();
+        let mut event_count = 0usize;
+        for (index, scenario) in self.scenarios.iter().enumerate() {
+            let repeats = usize::from(self.policy.attempts);
+            let model = &self.suite.model_profiles[index / repeats];
+            let number = (index % repeats) as u16 + 1;
+            let snapshot = scenario.snapshot();
+            if snapshot.run_id != *run_id
+                || snapshot.model_hash != model.content_hash
+                || snapshot.seed != self.policy.seed.wrapping_add(u64::from(number - 1))
+                || scenario.bounds().timeout_ms_per_turn > challenge.timeout_ms
+                || scenario.definition.scenario_id != challenge.id
+                || snapshot.scenario_hash != first.snapshot.scenario_hash
+                || snapshot.actor_hash != first.snapshot.actor_hash
+                || snapshot.environment_hash != first.snapshot.environment_hash
+                || snapshot.policy_hash != first.snapshot.policy_hash
+                || snapshot.authority_hash != first.snapshot.authority_hash
+                || model
+                    .max_output_tokens
+                    .is_some_and(|max| scenario.bounds().max_output_tokens_per_turn > max)
+            {
+                return Err(ScenarioJournalError::Evidence);
+            }
+            for agent in &self.suite.agent_profiles {
+                let key = matrix_attempt_key(challenge, model, agent, number)?;
+                let (evaluation, trace) =
+                    scenario.evaluation_with_trace(self.database, &key, self.contract)?;
+                event_count += trace.events.len();
+                if event_count > MAX_TRACE_EVENTS
+                    || trace.events.len() > challenge.max_steps as usize
+                {
+                    return Err(SimulationError::Limit("scenario_matrix_events").into());
+                }
+                if attempts.0.insert(key, evaluation).is_some() {
+                    return Err(ScenarioJournalError::Evidence);
+                }
+                observations.push(BenchmarkTraceObservation {
+                    model_profile_id: model.id.clone(),
+                    agent_profile_id: agent.id.clone(),
+                    attempt_number: number,
+                    trace,
+                });
+            }
+        }
+        let mut suite = self.suite.clone();
+        suite.challenges[0].trace_fixture = Some(BenchmarkTraceFixture {
+            observations,
+            contract: self.contract.clone(),
+        });
+        run_matrix(
+            &suite,
+            self.policy,
+            run_id,
+            source_commit,
+            &attempts,
+            &Default::default(),
+        )
+        .map_err(|_| ScenarioJournalError::Evidence)
+    }
+}
+
 impl FrozenScenario {
     fn verify_checkpoint(
         &self,
@@ -599,6 +786,16 @@ impl FrozenScenario {
         attempt_id: &str,
         contract: &TraceEvaluationContract,
     ) -> Result<CommittedScenarioEvaluation, ScenarioJournalError> {
+        self.evaluation_with_trace(database, attempt_id, contract)
+            .map(|(evaluation, _)| evaluation)
+    }
+
+    fn evaluation_with_trace(
+        &self,
+        database: &LocalDatabase,
+        attempt_id: &str,
+        contract: &TraceEvaluationContract,
+    ) -> Result<(CommittedScenarioEvaluation, ExecutionTrace), ScenarioJournalError> {
         if contract
             .canonical_hash()
             .map_err(|_| ScenarioJournalError::Evidence)?
@@ -662,13 +859,16 @@ impl FrozenScenario {
             &trace_report,
             accepted,
         ))?;
-        Ok(CommittedScenarioEvaluation {
-            scenario_outcome,
-            committed_turns,
-            trace_report,
-            accepted,
-            report_hash,
-        })
+        Ok((
+            CommittedScenarioEvaluation {
+                scenario_outcome,
+                committed_turns,
+                trace_report,
+                accepted,
+                report_hash,
+            },
+            trace,
+        ))
     }
 
     /// Reconstructs and validates the latest retained committed evidence.

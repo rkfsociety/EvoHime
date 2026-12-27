@@ -1717,6 +1717,144 @@ mod tests {
         second.commit(TurnObservation::Completed, &trace).unwrap();
     }
 
+    fn scenario_suite() -> crate::agent_benchmark_matrix::BenchmarkSuite {
+        use crate::agent_benchmark_matrix::*;
+        let model = ModelProfile {
+            id: "m".into(),
+            provider: "mock".into(),
+            model: "m".into(),
+            reasoning_effort: None,
+            temperature_millis: Some(0),
+            max_output_tokens: Some(256),
+            routing_profile: None,
+            content_hash: "a".repeat(64),
+        };
+        let agent = AgentProfile {
+            id: "a".into(),
+            prompt_version: "1".into(),
+            memory_policy_version: "1".into(),
+            context_policy_version: "1".into(),
+            tool_routing_version: "1".into(),
+            child_policy_version: None,
+            continuation_policy_version: None,
+            skills_set_hash: None,
+            refinement_state_hash: None,
+            strategy_profile_hash: None,
+            content_hash: "b".repeat(64),
+        };
+        BenchmarkSuite {
+            id: "s".into(),
+            version: "1".into(),
+            challenges: vec![BenchmarkChallenge {
+                id: "clarify-then-run".into(),
+                version: "1".into(),
+                category: "tool_selection".into(),
+                objective: "synthetic".into(),
+                fixture_ref: "synthetic://c".into(),
+                success_evaluator: "structured_rule".into(),
+                setup_profile: "empty".into(),
+                dependencies: vec![],
+                tags: vec!["maintain".into()],
+                synthetic_only: true,
+                max_steps: 12,
+                max_tokens: None,
+                max_cost_micros: None,
+                timeout_ms: 10000,
+                set: BenchmarkSet::Maintain,
+                security: false,
+                trace_fixture: None,
+            }],
+            model_profiles: vec![model],
+            agent_profiles: vec![agent],
+            thresholds: Thresholds {
+                min_pass_rate_millis: 1000,
+                max_latency_p95_ms: None,
+                max_cost_p95_micros: None,
+                max_security_failures: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn matrix_uses_verified_attempts_and_rejects_relabelled_profiles() {
+        use crate::agent_benchmark_matrix::{AttemptOutcome, BenchmarkMode, BenchmarkPolicy};
+        use journal::{matrix_attempt_key, ScenarioMatrix};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = journal_db(&temp.path().join("scenario.db"));
+        let test = TestScenario::new();
+        let first = test.freeze(1).unwrap();
+        let second = test.freeze(2).unwrap();
+        let suite = scenario_suite();
+        let policy = BenchmarkPolicy {
+            attempts: 2,
+            max_parallelism: 1,
+            seed: 1,
+            global_token_budget: None,
+            global_cost_budget_micros: None,
+            mode: BenchmarkMode::Deterministic,
+        };
+        let scenarios = [&first, &second];
+        let matrix = ScenarioMatrix {
+            database: &db,
+            suite: &suite,
+            policy: &policy,
+            scenarios: &scenarios,
+            contract: &test.contract,
+        };
+        let mut keys = Vec::new();
+        for (index, scenario) in scenarios.iter().enumerate() {
+            assert!(matrix.evaluate("commit").is_err());
+            let key = matrix_attempt_key(
+                &suite.challenges[0],
+                &suite.model_profiles[0],
+                &suite.agent_profiles[0],
+                index as u16 + 1,
+            )
+            .unwrap();
+            complete_two_turns(scenario, &db, &key);
+            keys.push(key);
+        }
+        let report = matrix.evaluate("commit").unwrap();
+        assert_eq!(report.attempts.len(), 2);
+        for (index, attempt) in report.attempts.iter().enumerate() {
+            assert_eq!(attempt.outcome, AttemptOutcome::Passed);
+            assert_eq!(attempt.trace_source_attempt_id.as_ref(), Some(&keys[index]));
+            assert!(attempt.trace_report_hash.is_some());
+            assert_eq!(
+                attempt.output_digest,
+                scenarios[index]
+                    .evaluate_committed_scenario(&db, &keys[index], &test.contract)
+                    .unwrap()
+                    .report_hash
+            );
+        }
+        let mut changed = suite.clone();
+        changed.agent_profiles[0].prompt_version = "different".into();
+        assert!(ScenarioMatrix {
+            suite: &changed,
+            ..matrix
+        }
+        .evaluate("commit")
+        .is_err());
+        assert!(ScenarioMatrix {
+            scenarios: &[&second, &first],
+            ..matrix
+        }
+        .evaluate("commit")
+        .is_err());
+        let real = BenchmarkPolicy {
+            mode: BenchmarkMode::Real,
+            ..policy.clone()
+        };
+        assert!(ScenarioMatrix {
+            policy: &real,
+            ..matrix
+        }
+        .evaluate("commit")
+        .is_err());
+    }
+
     #[test]
     fn aggregate_evaluation_uses_entire_chain_and_stable_existing_trace_verdict() {
         use evohime_service_contract::execution_trace_evaluation::TraceEvaluationOutcome;

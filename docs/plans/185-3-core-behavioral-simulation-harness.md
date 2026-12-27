@@ -32,8 +32,23 @@ aggregate trace hash и результаты. Нет нового aggregate/base
 Ограничение MAX_TRACE_EVENTS не ослабляется. Четыре добавленные регрессии:
 contiguous bounded history and snapshot mismatch, deterministic report/
 reopen+earlier corruption, scripted satisfied + failed assertion,
-pending/partial/cancelled never passes. Матрица и CLI ещё не вызывают
-новый метод, authoritative model/capture owner 185.2 не принят.
+pending/partial/cancelled never passes. На момент выпуска Core 907 вызова из Matrix не было.
+
+## Проверка сохранённых сценариев через Matrix
+
+ScenarioMatrix принимает одно синтетическое задание без сторонних трасс,
+профили и замороженные сценарии в порядке модель → номер попытки.
+До резервирования шага matrix_attempt_key связывает задание, полные
+профили модели и агента и номер повтора. Run, seed и снимок проверяет
+журнал. Неполные цепочки и несовместимые профили не переисполняются.
+
+События проверенной цепочки передаются существующему run_matrix.
+Статус Passed требует выполнения условия сценария и проверок трассы.
+В output_digest передаётся хеш отчёта сценария. Общий предел событий
+равен MAX_TRACE_EVENTS. Оценка доступна только в Deterministic.
+Сценарии с бюджетами стоимости или общего расхода токенов и порогами
+задержки не принимаются без подтверждающих метрик. Автоматический
+запуск из CLI, подключение исполнителя и метрики остаются открытыми.
 
 ## Recovery и rollback
 
