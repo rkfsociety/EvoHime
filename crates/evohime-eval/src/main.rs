@@ -135,6 +135,9 @@ fn main() -> ExitCode {
 }
 
 async fn run(args: Vec<String>) -> Result<(), EvalError> {
+    if args.first().is_some_and(|arg| arg == "scenario") {
+        return run_scenario(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "benchmark") {
         return run_benchmark_command(&args[1..]).await;
     }
@@ -169,6 +172,7 @@ async fn run(args: Vec<String>) -> Result<(), EvalError> {
             }
             "--verbose" => verbose = true,
             "--help" => {
+                println!("cargo eval scenario approval-v1 [--seed <u64>] [--attempts <1..16>]");
                 println!("cargo eval --fixture <path> --case <id> --mode {{static|deterministic}} --verbose");
                 return Ok(());
             }
@@ -453,6 +457,58 @@ async fn run_benchmark_command(args: &[String]) -> Result<(), EvalError> {
             .map_err(|e| EvalError::Io(path.display().to_string(), e.to_string()))?;
     }
     println!("{json}");
+    check_benchmark(&report)
+}
+
+fn run_scenario(args: &[String]) -> Result<(), EvalError> {
+    use evohime_core::tool_simulation_runtime::scenario::pack::run_approval_pack;
+
+    if args.first().map(String::as_str) != Some("approval-v1") {
+        return Err(EvalError::Args("scenario_pack_unknown".into()));
+    }
+    let mut seed = None;
+    let mut attempts = None;
+    for pair in args[1..].chunks(2) {
+        let [name, value] = pair else {
+            return Err(EvalError::Args("scenario_value_missing".into()));
+        };
+        match name.as_str() {
+            "--seed" if seed.is_none() => {
+                seed = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| EvalError::Args("scenario_seed_invalid".into()))?,
+                )
+            }
+            "--attempts" if attempts.is_none() => {
+                attempts = Some(
+                    value
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|n| (1..=16).contains(n))
+                        .ok_or_else(|| EvalError::Args("scenario_attempts_invalid".into()))?,
+                )
+            }
+            _ => return Err(EvalError::Args("scenario_option_invalid".into())),
+        }
+    }
+    let report = run_approval_pack(
+        seed.unwrap_or(1),
+        attempts.unwrap_or(1),
+        option_env!("GITHUB_SHA").unwrap_or("local"),
+    )
+    .map_err(|_| EvalError::Args("scenario_execution_failed".into()))?;
+    println!(
+        "{}",
+        serde_json::to_string(&report)
+            .map_err(|_| EvalError::Serialize("scenario_report_invalid".into()))?
+    );
+    check_benchmark(&report.matrix)
+}
+
+fn check_benchmark(
+    report: &evohime_core::agent_benchmark_matrix::BenchmarkReport,
+) -> Result<(), EvalError> {
     let attempt_failed = report.attempts.iter().any(|attempt| {
         !matches!(
             attempt.outcome,
@@ -732,6 +788,18 @@ mod tests {
     use evohime_service_contract::execution_trace_evaluation::{
         TraceAssertion, TraceAssertionRule, TraceEventKind, TraceEventOutcome, TraceTerminalState,
     };
+
+    #[test]
+    fn scenario_rejects_live_mode_and_invalid_repeats() {
+        for args in [
+            ["approval-v1", "--attempts", "0"],
+            ["approval-v1", "--attempts", "17"],
+            ["approval-v1", "--mode", "real"],
+            ["other", "--seed", "1"],
+        ] {
+            assert!(run_scenario(&args.map(String::from)).is_err());
+        }
+    }
 
     fn fixture() -> Fixture {
         Fixture {

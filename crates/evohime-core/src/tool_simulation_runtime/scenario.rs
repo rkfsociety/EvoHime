@@ -13,6 +13,8 @@ use std::collections::BTreeSet;
 
 /// Durable synthetic turn reservation and evidence binding.
 pub mod journal;
+/// Versioned offline acceptance packs for the evaluation CLI.
+pub mod pack;
 
 /// Version of the scenario and snapshot contract.
 pub const SCENARIO_VERSION: u32 = 1;

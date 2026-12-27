@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'crates/evohime-eval/**'
+      - 'crates/evohime-core/src/tool_simulation_runtime/scenario/**'
+      - 'crates/evohime-core/src/tool_simulation_runtime/scenario.rs'
       - 'crates/evohime-workflow/src/agent_benchmark_matrix.rs'
       - 'crates/evohime-core/src/agent_benchmark_matrix.rs'
       - 'crates/evohime-core/src/receipt_trace.rs'
@@ -20,6 +22,8 @@ on:
   pull_request:
     paths:
       - 'crates/evohime-eval/**'
+      - 'crates/evohime-core/src/tool_simulation_runtime/scenario/**'
+      - 'crates/evohime-core/src/tool_simulation_runtime/scenario.rs'
       - 'crates/evohime-workflow/src/agent_benchmark_matrix.rs'
       - 'crates/evohime-core/src/agent_benchmark_matrix.rs'
       - 'crates/evohime-core/src/receipt_trace.rs'
@@ -62,6 +66,23 @@ jobs:
       - name: Run evaluation CLI tests
         shell: pwsh
         run: cargo test --locked -p evohime-eval --all-targets
+      - name: Verify deterministic synthetic scenario
+        shell: pwsh
+        run: |
+          $results = foreach ($pass in 1..2) {
+            $line = cargo run --locked --quiet -p evohime-eval -- scenario approval-v1 --seed 7 --attempts 2
+            if ($LASTEXITCODE -ne 0) { throw 'scenario_execution_failed' }
+            $report = $line | ConvertFrom-Json
+            if ($report.turns -ne 8 -or $report.scripted_output_tokens -ne 28 -or $report.matrix.attempts.Count -ne 2) {
+              throw 'scenario_metrics_invalid'
+            }
+            $digests = @($report.matrix.attempts.output_digest)
+            if ($digests.Count -ne 2 -or $digests[0] -eq $digests[1] -or ($digests -notmatch '^[a-f0-9]{64}$')) {
+              throw 'scenario_identity_invalid'
+            }
+            $digests -join ','
+          }
+          if ($results[0] -ne $results[1]) { throw 'scenario_nondeterministic' }
       - name: Run fixture observed-trace gate
         shell: pwsh
         run: ./scripts/eval-gate.tests.ps1
