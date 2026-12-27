@@ -303,61 +303,135 @@ mod tests {
         assert!(status_err.starts_with("observation_unavailable"));
     }
 
+    // Each disposable mock serves exactly one typed request and the real
+    // response type of that request. An unexpected or legacy command fails
+    // the test rather than receiving a successful observation snapshot.
     #[cfg(windows)]
-    #[tokio::test]
-    async fn forwards_observation_status_over_named_pipe() {
+    fn mock_observation_request(
+        expected: HiveObservationControlRequest,
+        response: &impl serde::Serialize,
+    ) -> (ExternalHiveObservationProxy, tokio::task::JoinHandle<()>) {
         use tokio::net::windows::named_pipe::ServerOptions;
 
         let pipe_name = format!(
             r"\\.\pipe\evohime-hive-observation-test-{}",
             uuid::Uuid::new_v4()
         );
-        let server_pipe = pipe_name.clone();
+        let mut server = ServerOptions::new()
+            .create(&pipe_name)
+            .expect("create test named pipe");
+        let resp_bytes = serde_json::to_vec(response).expect("encode typed response");
         let server_task = tokio::spawn(async move {
-            let mut server = ServerOptions::new()
-                .create(&server_pipe)
-                .expect("create test named pipe");
             server.connect().await.expect("accept client");
             let req_bytes = transport::read_frame(&mut server)
                 .await
                 .expect("read request frame");
             let req: HiveObservationControlRequest =
                 serde_json::from_slice(&req_bytes).expect("decode request");
-            let snapshot = match req {
-                HiveObservationControlRequest::GetObservationStatus
-                | HiveObservationControlRequest::GetHiveStateSnapshot
-                | HiveObservationControlRequest::NotifySettingsChanged
-                | HiveObservationControlRequest::GetCityMap
-                | HiveObservationControlRequest::GetHoneycombWorld
-                | HiveObservationControlRequest::GetHoneycombDelta { .. }
-                | HiveObservationControlRequest::DispatchAgentTask { .. }
-                | HiveObservationControlRequest::PollTripArrival { .. }
-                | HiveObservationControlRequest::CompleteAgentTask { .. }
-                | HiveObservationControlRequest::AgentFileAccess { .. } => {
-                    HiveObservationSnapshot {
-                        schema_version: 1,
-                        owner: "hive_observation".to_owned(),
-                        status: "observing".to_owned(),
-                        reason: String::new(),
-                        enabled: true,
-                        next_wake_at_ms: Some(12345),
-                    }
-                }
-            };
-            let resp_bytes = serde_json::to_vec(&snapshot).expect("encode snapshot");
+            assert_eq!(req, expected, "exact observation request");
             transport::write_frame(&mut server, &resp_bytes)
                 .await
                 .expect("write response frame");
         });
+        (
+            ExternalHiveObservationProxy::with_endpoint(pipe_name),
+            server_task,
+        )
+    }
 
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let proxy = ExternalHiveObservationProxy::with_endpoint(pipe_name);
-
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn forwards_observation_status_over_named_pipe() {
+        let expected = HiveObservationSnapshot {
+            schema_version: 1,
+            owner: "hive_observation".to_owned(),
+            status: "observing".to_owned(),
+            reason: String::new(),
+            enabled: true,
+            next_wake_at_ms: Some(12345),
+        };
+        let (proxy, server_task) = mock_observation_request(
+            HiveObservationControlRequest::GetObservationStatus,
+            &expected,
+        );
         let status = proxy.snapshot().await.expect("get observation status");
         assert!(status.enabled);
         assert_eq!(status.status, "observing");
         assert_eq!(status.next_wake_at_ms, Some(12345));
-
         server_task.await.expect("server task completes");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn forwards_exact_scoped_dispatch_file_and_return_over_named_pipe() {
+        use evohime_hive_contract::honeycomb::HoneycombTripStatus;
+
+        let project_id = "registered-project-B";
+        let task_id = "queen:role-researcher-11111111-1111-4111-8111-111111111111";
+        let role = "researcher";
+        let topic = "shared topic";
+        let trip = |id: &str| HoneycombTripStatus {
+            trip_id: id.to_owned(),
+            agent_id: "agent-project-B".to_owned(),
+            arrived: false,
+            eta_ms: 123,
+        };
+
+        let expected = trip("dispatch-B");
+        let (proxy, server_task) = mock_observation_request(
+            HiveObservationControlRequest::DispatchProjectAgentTask {
+                project_id: project_id.to_owned(),
+                task_id: task_id.to_owned(),
+                role: role.to_owned(),
+                topic: topic.to_owned(),
+            },
+            &expected,
+        );
+        assert_eq!(
+            proxy
+                .dispatch_project_agent_task(project_id, task_id, role, topic)
+                .await
+                .expect("scoped dispatch"),
+            expected
+        );
+        server_task.await.expect("dispatch server completes");
+
+        let expected = trip("file-B");
+        let (proxy, server_task) = mock_observation_request(
+            HiveObservationControlRequest::ProjectAgentFileAccess {
+                project_id: project_id.to_owned(),
+                task_id: task_id.to_owned(),
+                role: role.to_owned(),
+                file_path: "src/lib.rs".to_owned(),
+                access_kind: "read".to_owned(),
+            },
+            &expected,
+        );
+        assert_eq!(
+            proxy
+                .project_agent_file_access(project_id, task_id, role, r".\src\lib.rs", "read")
+                .await
+                .expect("scoped normalized file access"),
+            expected
+        );
+        server_task.await.expect("file server completes");
+
+        let expected = trip("return-B");
+        let (proxy, server_task) = mock_observation_request(
+            HiveObservationControlRequest::CompleteProjectAgentTask {
+                project_id: project_id.to_owned(),
+                task_id: task_id.to_owned(),
+                role: role.to_owned(),
+            },
+            &expected,
+        );
+        assert_eq!(
+            proxy
+                .complete_project_agent_task(project_id, task_id, role)
+                .await
+                .expect("scoped return"),
+            expected
+        );
+        server_task.await.expect("return server completes");
     }
 }
