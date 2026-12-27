@@ -5,7 +5,8 @@
  * с HMR без Electron и без пересборки Евы.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createStudioSceneProfile, STUDIO_SCENE_WARMUP, STUDIO_SCENE_SAMPLES, type StudioSceneTargets } from './components/hive/pulse-studio-diagnostics'
 
 import { BrandLotus } from './BrandLotus'
 import { HiveDashboard } from './OperationsPanel'
@@ -75,6 +76,25 @@ export function StudioApp(): React.JSX.Element {
       }),
     [scenario, step, betweenEvents, stage, paused, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
   )
+
+  // Только синтетическая страница и раздельные опции: диагностический
+  // профиль не смешивается со снимком крупного плана или обычным rAF-тестом.
+  const profileEnabled = new URLSearchParams(window.location.search).get('sceneProfile') === '1'
+  const captureEnabled = !profileEnabled && new URLSearchParams(window.location.search).get('sceneCapture') === '1'
+  const profileOutput = useRef<HTMLOutputElement>(null)
+  const targetOutput = useRef<HTMLOutputElement>(null)
+  const sceneProfile = useMemo(() => profileEnabled && scenario === 'max-projection'
+    ? createStudioSceneProfile(result => {
+        if (profileOutput.current) profileOutput.current.textContent = JSON.stringify(result)
+      }) : undefined, [profileEnabled, scenario, world, timeScale])
+  useEffect(() => {
+    if (profileOutput.current) profileOutput.current.textContent = JSON.stringify(sceneProfile
+      ? { status: 'pending', warmupFrames: STUDIO_SCENE_WARMUP, sampleCount: STUDIO_SCENE_SAMPLES }
+      : { status: 'invalid', reason: 'select_max_projection' })
+  }, [sceneProfile])
+  const writeTargets = useCallback((targets: StudioSceneTargets): void => {
+    if (targetOutput.current) targetOutput.current.textContent = JSON.stringify(targets)
+  }, [])
 
   const primaryCity = world.cities[0]
   const primaryAgents = primaryCity?.sectors.flatMap((sector) => sector.agents) ?? []
@@ -207,6 +227,8 @@ export function StudioApp(): React.JSX.Element {
 
   return (
     <div className="shell shell--sidebar-collapsed shell--hive hive-studio">
+      {profileEnabled ? <output hidden ref={profileOutput} data-testid="studio-scene-profile" /> : null}
+      {captureEnabled ? <output hidden ref={targetOutput} data-testid="studio-scene-targets" /> : null}
       <aside className="sidebar" aria-hidden="true" inert>
         <div className="sidebar__brand">
           <span className="sidebar__brand-toggle"><span className="sidebar__logo"><BrandLotus size={20} /></span></span>
@@ -253,7 +275,8 @@ export function StudioApp(): React.JSX.Element {
           <div className="main__body">
             <div className="main__scroll">
               <ProviderStateProvider>
-                <HiveDashboard connection="connected" events={events} simulation={{ world, timeScale, singlePass: Boolean(timeline) }} />
+                <HiveDashboard connection="connected" events={events} simulation={{ world, timeScale, singlePass: Boolean(timeline),
+                  sceneProfile, sceneCapture: captureEnabled ? writeTargets : undefined }} />
               </ProviderStateProvider>
             </div>
           </div>

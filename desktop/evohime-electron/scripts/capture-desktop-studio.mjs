@@ -17,7 +17,7 @@ let stage = 'starting'
 const timeout = setTimeout(() => {
   console.error('Desktop Studio visual capture timed out at ' + stage)
   process.exit(1)
-}, 180_000)
+}, 240_000)
 
 async function changeScenario(page, scenario, expectedAgents, expectedSectors = null, expectedProjectSectors = null) {
   stage = 'scenario ' + scenario
@@ -233,6 +233,133 @@ async function zoomHive(page, name, width, height) {
   await captureHive(page, name, width, height)
 }
 
+// Deliberately separate from the seven comparable cadence captures: profiling
+// makes performance.now calls on the renderer's main thread.
+async function captureDensePhaseProfile(page, origin) {
+  stage = 'dense64 scene phase profile'
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(origin + '/hive-studio.html?sceneProfile=1', { waitUntil: 'domcontentloaded' })
+  await changeScenario(page, 'max-projection', 64, 24)
+  await page.getByTestId('hive-city-canvas').waitFor({ state: 'visible' })
+  const phases = ['layoutPose', 'routeBuild', 'journeyStep', 'backdropAndGuides',
+    'shipPlacement', 'scenePaint', 'labelPaint', 'total']
+  try {
+    await page.waitForFunction(() => {
+      try {
+        const result = JSON.parse(document.querySelector('[data-testid="studio-scene-profile"]')?.textContent ?? '')
+        return result.status === 'ready' || (result.status === 'invalid' && result.reason === 'invalid_frame')
+      } catch { return false }
+    }, undefined, { timeout: 25_000 })
+    const result = JSON.parse(await page.getByTestId('studio-scene-profile').textContent())
+    const finite = value => Number.isFinite(value) && value >= 0
+    const validRange = range => range && Number.isSafeInteger(range.min) && Number.isSafeInteger(range.max)
+      && range.min >= 0 && range.max >= range.min
+    const valid = result.status === 'ready' && result.warmupFrames === 20 && result.sampleCount === 120 &&
+      phases.every(name => {
+        const value = result.phases?.[name]
+        return value && finite(value.p50Ms) && finite(value.p95Ms) && finite(value.maxMs)
+          && value.p50Ms <= value.p95Ms && value.p95Ms <= value.maxMs
+      }) && ['agents', 'dispatches', 'journeys'].every(name => validRange(result.activity?.[name])) &&
+      result.activity.agents.min === 64 && result.activity.agents.max === 64
+    // Store only the known bounded counters; never a raw arbitrary DOM report.
+    if (!valid) return { status: 'unavailable', reason: result.status === 'invalid' ? 'renderer_profile_invalid' : 'profile_schema_invalid' }
+    return {
+      status: 'ready', fixture: 'dense64-of-256', warmupFrames: result.warmupFrames, sampleCount: result.sampleCount,
+      zoom: await page.getByTestId('hive-camera-zoom').textContent(),
+      phases: Object.fromEntries(phases.map(name => [name, {
+        p50Ms: result.phases[name].p50Ms, p95Ms: result.phases[name].p95Ms, maxMs: result.phases[name].maxMs
+      }])),
+      activity: Object.fromEntries(['agents', 'dispatches', 'journeys'].map(name => [name,
+        { min: result.activity[name].min, max: result.activity[name].max }]))
+    }
+  } catch {
+    return { status: 'unavailable', reason: 'profile_not_ready_within_25s' }
+  }
+}
+
+// Coordinates come from the opt-in actual paint, not a fabricated map or
+// private camera mutation. Only ordinary wheel and middle-button pan change it.
+async function captureFocusedObject(page, origin, kind) {
+  stage = 'close-up ' + kind
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(origin + '/hive-studio.html?sceneCapture=1', { waitUntil: 'domcontentloaded' })
+  await changeScenario(page, 'standard', 5)
+  const canvas = page.getByTestId('hive-city-canvas')
+  await canvas.waitFor({ state: 'visible' })
+  const readTargets = async () => {
+    const report = JSON.parse(await page.getByTestId('studio-scene-targets').textContent())
+    if (!Number.isFinite(report.width) || !Number.isFinite(report.height) || !Number.isFinite(report.zoom)
+      || report.width < 100 || report.height < 100 || report.zoom <= 0
+      || !Array.isArray(report.targets) || report.targets.length > 256) throw new Error('Invalid painted target report')
+    return report
+  }
+  const visible = (report, item) => item && Number.isFinite(item.x) && Number.isFinite(item.y)
+    && Number.isFinite(item.radius) && item.radius > 0 && item.x - item.radius >= 0
+    && item.x + item.radius <= report.width && item.y - item.radius >= 0 && item.y + item.radius <= report.height
+  await page.waitForFunction(expected => {
+    try {
+      const result = JSON.parse(document.querySelector('[data-testid="studio-scene-targets"]')?.textContent ?? '')
+      return result.targets?.some(target => target.kind === expected && target.radius > 0 &&
+        target.x - target.radius >= 0 && target.x + target.radius <= result.width &&
+        target.y - target.radius >= 0 && target.y + target.radius <= result.height)
+    } catch { return false }
+  }, kind)
+  const initial = await readTargets()
+  const candidates = initial.targets.filter(item => item.kind === kind && typeof item.id === 'string' && visible(initial, item)
+    // At 150% avoid choosing a body too large to fit in the viewport.
+    && item.radius / initial.zoom * 1.5 < Math.min(initial.width, initial.height) / 2 - 12)
+  const target = candidates.sort((a, b) => b.radius - a.radius)[0]
+  if (!target) throw new Error('No visible painted ' + kind + ' fits close-up')
+  const point = async () => {
+    const report = await readTargets()
+    const item = report.targets.find(t => t.id === target.id && t.kind === kind)
+    const bounds = await canvas.boundingBox()
+    if (!bounds || !item || ![item.x, item.y, item.radius].every(Number.isFinite)) throw new Error('Painted target lost')
+    return { report, item, bounds, dx: report.width / 2 - item.x, dy: report.height / 2 - item.y }
+  }
+  const center = async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const { report, bounds, dx, dy } = await point()
+      if (Math.hypot(dx, dy) < 20) return
+      const x = bounds.x + report.width / 2, y = bounds.y + report.height / 2
+      const sx = Math.max(-120, Math.min(120, dx)), sy = Math.max(-120, Math.min(120, dy))
+      await page.mouse.move(x, y)
+      await page.mouse.down({ button: 'middle' })
+      try { await page.mouse.move(x + sx, y + sy, { steps: 2 }) }
+      finally { await page.mouse.up({ button: 'middle' }) }
+      await page.waitForTimeout(85)
+    }
+    throw new Error('Could not center actual painted ' + kind)
+  }
+  for (let step = 0; step < 30; step += 1) {
+    await center()
+    const { report, bounds } = await point()
+    if (report.zoom >= 1.1) break
+    await page.mouse.move(bounds.x + report.width / 2, bounds.y + report.height / 2)
+    await page.mouse.wheel(0, -120)
+    await page.waitForTimeout(90)
+  }
+  await center()
+  await page.mouse.move(2, 2)
+  const final = await point()
+  const zoomHud = parseInt(await page.getByTestId('hive-camera-zoom').textContent(), 10)
+  if (!Number.isFinite(zoomHud) || final.report.zoom < 1 || final.report.zoom > 1.5 || Math.abs(zoomHud - final.report.zoom * 100) > 2 ||
+      !visible(final.report, final.item) || Math.hypot(final.dx, final.dy) > 50) {
+    throw new Error('Unexpected actual close-up geometry: ' + JSON.stringify({ zoom: final.report.zoom, zoomHud, dx: final.dx, dy: final.dy, body: final.item }))
+  }
+  const name = kind === 'queen' ? 'hive-star-close-up' : 'hive-planet-close-up'
+  await snapshot(page, name, 1440, 900)
+  // Verify the target stayed in frame while the actual PNG was encoded.
+  const after = await point()
+  if (!visible(after.report, after.item) || Math.hypot(after.dx, after.dy) > 80) throw new Error('Close-up target drifted out of frame')
+  return {
+    file: name + '.png', kind, targetId: target.id, zoomPercent: zoomHud,
+    viewport: { width: 1440, height: 900 }, canvas: { width: final.report.width, height: final.report.height },
+    target: { x: final.item.x, y: final.item.y, radius: final.item.radius },
+    afterCapture: { x: after.item.x, y: after.item.y, radius: after.item.radius }
+  }
+}
+
 // Settings are evaluated as an actual layout, not merely a React snapshot:
 // changing tabs must never move the dialog or the navigation on screen.
 async function captureHiveSettings(page, width, height) {
@@ -409,7 +536,16 @@ try {
   await captureSceneEvidence(page, 'hive-64-of-256-agents-wide')
   await zoomHive(page, 'hive-64-of-256-agents-zoom', 1440, 900)
   await captureSceneEvidence(page, 'hive-64-of-256-agents-zoom')
-  await writeFile(resolve(output, 'hive-scene-performance.json'), JSON.stringify(sceneEvidence, null, 2) + '\n')
+  const phaseProfile = await captureDensePhaseProfile(page, origin)
+  console.info('Hive Studio phase profile: ' + JSON.stringify(phaseProfile))
+  const closeUps = []
+  for (const kind of ['queen', 'cluster']) {
+    const receipt = await captureFocusedObject(page, origin, kind)
+    closeUps.push(receipt)
+    console.info('Hive Studio close-up: ' + JSON.stringify(receipt))
+  }
+  await writeFile(resolve(output, 'hive-scene-performance.json'), JSON.stringify({ ...sceneEvidence,
+    phaseProfile, closeUps }, null, 2) + '\n')
   await captureGeneralSettings(page, origin, 1440, 900)
   await captureGeneralSettings(page, origin, 900, 720)
 

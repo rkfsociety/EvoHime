@@ -21,7 +21,7 @@ import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simul
 import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames, overviewScenePadding } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles } from '../src/renderer/src/components/hive/cosmic-art'
-import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, compactOrbitLabel, orbitLabelOverlaps, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
+import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, cachedOrbitLabelVariant, ORBIT_LABEL_VARIANT_CACHE_LIMIT, compactOrbitLabel, orbitLabelOverlaps, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
 
@@ -1091,5 +1091,45 @@ describe('плотная космическая карта: admission подпи
     expect(overviewScenePadding(2560, 1440)).toBe(32)
     expect(overviewScenePadding(250, 200)).toBe(14)
     expect(overviewScenePadding(0, 0)).toBe(28)
+  })
+})
+
+describe('ограниченный кеш размеров подписей', () => {
+  it('повторные кадры 48 секторов не измеряют тот же текст заново', () => {
+    const cache = new Map<string, { width: number }>()
+    let measures = 0
+    const read = (name: string, detail = '', compact = true, width = 208) =>
+      cachedOrbitLabelVariant(cache, name, detail, compact, width, () => ({ width: ++measures }))
+    const first = Array.from({ length: 48 }, (_, index) => read(`Сектор ${index}`))
+    const next = Array.from({ length: 48 }, (_, index) => read(`Сектор ${index}`))
+    expect(next).toEqual(first)
+    expect(measures).toBe(48)
+    read('Сектор 0', '', true, 140)
+    read('Сектор 0', '', false)
+    read('Сектор 0', '2 модуля', false)
+    expect(measures).toBe(51)
+    cache.clear()
+    read('Сектор 0')
+    expect(measures).toBe(52)
+  })
+  it('ограничивает кеш и сохраняет недавно использованные и пустые результаты', () => {
+    const cache = new Map<string, number | null>()
+    let calls = 0
+    const read = (name: string) => cachedOrbitLabelVariant(cache, name, '', true, 208, () => {
+      calls += 1
+      return name === 'empty' ? null : calls
+    })
+    expect(read('empty')).toBeNull()
+    expect(read('empty')).toBeNull()
+    expect(calls).toBe(1)
+    for (let index = 0; index < ORBIT_LABEL_VARIANT_CACHE_LIMIT - 1; index++) read(String(index))
+    read('empty')
+    read('new')
+    expect(cache.size).toBe(ORBIT_LABEL_VARIANT_CACHE_LIMIT)
+    const before = calls
+    expect(read('empty')).toBeNull()
+    expect(calls).toBe(before)
+    read('0')
+    expect(calls).toBe(before + 1)
   })
 })

@@ -26,6 +26,7 @@ import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
 import { HivePulseScene } from './components/hive'
+import type { StudioSceneProfile, StudioSceneTargets } from './components/hive/pulse-studio-diagnostics'
 import { formatHiveTimestamp, HiveCurrentGoal, HiveTaskPanel, readHiveTaskRuns, selectHiveTaskRun } from './HiveTaskPanel'
 import type { HiveTaskRun } from './HiveTaskPanel'
 import { HIVE_PULSE_COLORS } from './components/hive/pulse-effects'
@@ -55,6 +56,8 @@ interface HiveDashboardProps extends Pick<Props, 'connection' | 'events' | 'reso
     readonly singlePass?: boolean
     readonly world: import('@shared/hive-city-map').HoneycombWorldState
     readonly timeScale: number
+    readonly sceneProfile?: StudioSceneProfile | undefined
+    readonly sceneCapture?: ((targets: StudioSceneTargets) => void) | undefined
   }
   readonly onChatOpened?: (chatId: string) => void
   readonly onChatTouched?: () => void
@@ -5323,6 +5326,8 @@ export function HiveDashboard({
             mapUnavailableReason={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap.reason : null}
             oneShotDispatches={!simulation || simulation.singlePass === true}
             timeScale={simulation?.timeScale}
+            studioProfile={simulation?.sceneProfile}
+            studioCapture={simulation?.sceneCapture}
             mapAvailability={simulation ? 'available' : cityMapAvailability}
             queenWorking={queenWorking}
             activeAgents={selectedHiveActiveAgents}

@@ -24,8 +24,8 @@
         "en": "Hive: current objective and task checklist"
       },
       "summary": {
-        "ru": "План 218: начальная реализация карточки текущей цели, отдельной вкладки задачи и подтверждённых прямых поручений, с привязкой к точному запуску. Неполные и неподтверждённые записи не считаются завершёнными; процент без доказанного состава плана отсутствует. Первая поставка UI 551 и все 10 CI успешны; новая компактная компоновка и живая приёмка ожидаются.",
-        "en": "Plan 218: initial implementation of the current objective card, a dedicated Task tab and verified direct assignments bound to an exact run. Incomplete or unverified records are not counted as completed; no percentage without a proven plan manifest. Initial UI 551 and all ten CI workflows passed; compact layout iteration and live acceptance remain pending."
+        "ru": "План 218: начальная реализация карточки текущей цели, отдельной вкладки задачи и подтверждённых прямых поручений, с привязкой к точному запуску. Неполные и неподтверждённые записи не считаются завершёнными; процент без доказанного состава плана отсутствует. Первая поставка UI 551 и все 10 CI успешны; UI 552 подтвердил компактную компоновку и доступ на узком экране; живая приёмка ожидается.",
+        "en": "Plan 218: initial implementation of the current objective card, a dedicated Task tab and verified direct assignments bound to an exact run. Incomplete or unverified records are not counted as completed; no percentage without a proven plan manifest. Initial UI 551 and all ten CI workflows passed; UI 552 verified compact layout and narrow-screen access; live acceptance remains pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/218-0-hive-current-goal-and-task-checklist.md"
     },
@@ -38,8 +38,8 @@
         "en": "Hive: cinematic cosmic map"
       },
       "summary": {
-        "ru": "Первая поставка UI 551: 1446 тестов прошли, пять синтетических сценариев, включая 48 секторов; медиана rAF 16,7 мс в коротком браузерном замере. Реальные PNG показали мелкие тела и наложения подписей. UI 552 — новая компоновка и допуск подписей, сценарий 64 детальных представителей из синтетического агрегата 256; CI и живая приёмка ожидаются.",
-        "en": "Initial UI 551: 1,446 tests passed, five synthetic fixtures including 48 sectors; short browser rAF median 16.7 ms. Actual PNGs showed small bodies and overlapping labels. UI 552 introduces compact layout and label admission, with a fixture showing 64 detailed agents from a synthetic aggregate of 256; CI and live acceptance are pending."
+        "ru": "UI 551 и 552 опубликованы; 1455 тестов UI 552, семь синтетических сценариев. Карта стала на 25,65% выше, компактные подписи плотной карты не перекрываются. При 64 детальных записях из синтетических 256 p95 короткого rAF-замера 33,4 мс (прочие 16,7–16,8 мс). UI 553 уменьшает повторные вычисления; фазовая диагностика и CI ожидаются.",
+        "en": "UI 551 and 552 published; UI 552 passed 1,455 tests and seven synthetic fixtures. Map height increased 25.65%; compact dense labels do not overlap. At 64 detailed records from synthetic 256, short rAF p95 was 33.4 ms (other cases 16.7–16.8 ms). UI 553 reduces repeated calculations; phase diagnostics and CI pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-studio-2026-12-27.md"
     },

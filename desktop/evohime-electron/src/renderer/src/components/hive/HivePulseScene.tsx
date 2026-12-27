@@ -1,4 +1,5 @@
 import { UiIcon } from '../../UiIcon'
+import type { StudioSceneProfile, StudioSceneTargets } from './pulse-studio-diagnostics'
 import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, type PlanetDetailCandidate } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -7,7 +8,7 @@ import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
 import { hiveAgentDisplayName, translate } from '../../i18n'
 import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@shared/hive-pulse-palette'
-import { admitOrbitLabels, compactOrbitLabel, wrapPulseLabel, type LabelBox, type OrbitLabelCandidate, type OrbitLabelSlot } from './pulse-label-layout'
+import { admitOrbitLabels, cachedOrbitLabelVariant, compactOrbitLabel, wrapPulseLabel, type LabelBox, type OrbitLabelCandidate, type OrbitLabelSlot } from './pulse-label-layout'
 import {
   buildPulseLayout,
   agentOrbitRole,
@@ -255,6 +256,9 @@ export interface HiveCitySceneProps {
   readonly overview?: boolean | undefined
   readonly selectedAgentId?: string | null | undefined
   readonly onAgentSelectionChange?: ((id: string | null) => void) | undefined
+  /** Только явная синтетическая сессия Hive Studio. */
+  readonly studioProfile?: StudioSceneProfile | undefined
+  readonly studioCapture?: ((targets: StudioSceneTargets) => void) | undefined
 }
 
 type SelectedTarget =
@@ -953,7 +957,7 @@ function drawOrbitLabels(
   ctx: CanvasRenderingContext2D, cities: readonly PulseCityLayout[], poses: ReadonlyMap<string, AnimatedPose>,
   camera: PulseCamera, canvas: { readonly width: number; readonly height: number },
   selected: SelectedTarget | null, hovered: SelectedTarget | null, palette: PulsePalette,
-  previous: ReadonlyMap<string, OrbitLabelSlot>
+  previous: ReadonlyMap<string, OrbitLabelSlot>, variantCache: Map<string, SceneLabelVariant | null>
 ): Map<string, OrbitLabelSlot> {
   const { width, height } = canvas
   const viewport = { x: 8, y: 8, width: width - 16, height: height - 16 }
@@ -971,18 +975,20 @@ function drawOrbitLabels(
   }
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
   function makeVariant(text: string, detail: string, compact: boolean): SceneLabelVariant | null {
-    const fontSize = compact ? 11 : 12, lineHeight = compact ? 13 : 14
-    ctx.font = screenFont(fontSize, 1, 600)
-    const measure = (value: string): number => ctx.measureText(value).width
-    const limit = Math.min(compact ? 108 : 180, maxTextWidth)
-    const lines = compact ? [compactOrbitLabel(text, limit, measure)].filter(Boolean) : wrapPulseLabel(text, limit, measure)
-    if (!lines.length) return null
-    const nameWidth = Math.max(...lines.map(measure))
-    ctx.font = screenFont(10, 1)
-    const detailText = !compact && detail ? compactOrbitLabel(detail, maxTextWidth, measure) : ''
-    return { lines, detail: detailText, fontSize, lineHeight,
-      width: Math.max(nameWidth, detailText ? measure(detailText) : 0) + 22,
-      height: lines.length * lineHeight + (detailText ? 12 : 0) + 6 }
+    return cachedOrbitLabelVariant(variantCache, text, detail, compact, maxTextWidth, () => {
+      const fontSize = compact ? 11 : 12, lineHeight = compact ? 13 : 14
+      ctx.font = screenFont(fontSize, 1, 600)
+      const measure = (value: string): number => ctx.measureText(value).width
+      const limit = Math.min(compact ? 108 : 180, maxTextWidth)
+      const lines = compact ? [compactOrbitLabel(text, limit, measure)].filter(Boolean) : wrapPulseLabel(text, limit, measure)
+      if (!lines.length) return null
+      const nameWidth = Math.max(...lines.map(measure))
+      ctx.font = screenFont(10, 1)
+      const detailText = !compact && detail ? compactOrbitLabel(detail, maxTextWidth, measure) : ''
+      return { lines, detail: detailText, fontSize, lineHeight,
+        width: Math.max(nameWidth, detailText ? measure(detailText) : 0) + 22,
+        height: lines.length * lineHeight + (detailText ? 12 : 0) + 6 }
+    })
   }
   function add(id: string, anchor: { x: number; y: number; radius: number }, outward: { x: number; y: number },
     text: string, detail: string, priority: number, color: string, active: boolean, opacity: number): void {
@@ -1122,7 +1128,9 @@ export function HivePulseScene({
   activeAgentsOnly = false,
   overview = false,
   selectedAgentId,
-  onAgentSelectionChange
+  onAgentSelectionChange,
+  studioProfile,
+  studioCapture
 }: HiveCitySceneProps): React.JSX.Element {
   const normalizedStatus = status.trim() || 'idle'
   const requestedMapAvailability = mapAvailabilityProp ?? (worldProp ? 'available' : 'loading')
@@ -1387,6 +1395,7 @@ export function HivePulseScene({
     const stellarSprites = new Map<string, HTMLCanvasElement>()
     const stationSprites = new Map<string, HTMLCanvasElement>()
     let previousLabelSlots = new Map<string, OrbitLabelSlot>()
+    const labelVariantCache = new Map<string, SceneLabelVariant | null>()
     let previousFlightRoutes: ClusterAccessRoutes | undefined
     const shipVisuals = new Map<string, { pose: SpaceFlightPose; trail: { x: number; y: number; at: number }[]; visible: boolean }>()
     let lastTs: number | null = null
@@ -1400,6 +1409,8 @@ export function HivePulseScene({
     let previousCity = ''
     let time = 0
     const renderFrame = (now: number): boolean => {
+      const measure = studioProfile?.active() === true
+      const frameStart = measure ? performance.now() : 0
       // A stopped or hidden canvas resumes without replaying unseen time.
       const dtSec = lastTs === null ? 0.001 : Math.min(0.12, Math.max(0.001, (now - lastTs) / 1000))
       lastTs = now
@@ -1420,6 +1431,7 @@ export function HivePulseScene({
         planetRasterFailures.clear()
         lastAgents.clear()
         previousLabelSlots.clear()
+        labelVariantCache.clear()
         previousFlightRoutes = undefined
         shipVisuals.clear()
         travellingAgentsRef.current.clear()
@@ -1460,8 +1472,10 @@ export function HivePulseScene({
       const poses = clusterPosesRef.current
       const agentPoses = agentPosesRef.current
       const allBase = [currentLayout.primary, ...currentLayout.secondary]
+      const currentClusterIds = new Set<string>(), currentAgentIds = new Set<string>()
       for (const cityLayout of allBase) {
         for (const cluster of cityLayout.clusters) {
+          currentClusterIds.add(cluster.id)
           const existing = poses.get(cluster.id)
           if (!existing) {
             poses.set(cluster.id, { x: cluster.x, y: cluster.y, scale: 1 })
@@ -1473,6 +1487,7 @@ export function HivePulseScene({
           }
         }
         for (const agent of cityLayout.agents) {
+          currentAgentIds.add(agent.id)
           const existing = agentPoses.get(agent.id)
           if (!existing) {
             agentPoses.set(agent.id, { x: agent.x, y: agent.y, scale: 1 })
@@ -1491,12 +1506,10 @@ export function HivePulseScene({
         }
       }
       for (const id of poses.keys()) {
-        const stillExists = allBase.some((c) => c.clusters.some((cluster) => cluster.id === id))
-        if (!stillExists) poses.delete(id)
+        if (!currentClusterIds.has(id)) poses.delete(id)
       }
       for (const id of agentPoses.keys()) {
-        const stillExists = allBase.some((c) => c.agents.some((agent) => agent.id === id))
-        if (!stillExists) agentPoses.delete(id)
+        if (!currentAgentIds.has(id)) agentPoses.delete(id)
       }
 
       // Эффективная раскладка кадра: узлы в анимированных позициях.
@@ -1517,6 +1530,7 @@ export function HivePulseScene({
       const effectivePrimary = withPoses(currentLayout.primary)
       const effectiveSecondary = currentLayout.secondary.map(withPoses)
       effectiveRef.current = { primary: effectivePrimary, secondary: effectiveSecondary }
+      const poseEnd = measure ? performance.now() : 0
 
       // Direct visual beams follow the current animated endpoints. No orbital
       // alignment, obstacle search, or delayed start is necessary for information.
@@ -1530,6 +1544,7 @@ export function HivePulseScene({
       }
       const activeRoutes: ClusterAccessRoutes = { byDispatch, byAgent, spaceSpeed: 360 }
       previousFlightRoutes = activeRoutes
+      const routeEnd = measure ? performance.now() : 0
       const journeyState = journeysRef.current
       const arrivals = stepPulseJourneys(
         journeysRef.current,
@@ -1565,6 +1580,7 @@ export function HivePulseScene({
       }
       for (const [id, touch] of heat) if (!heatOpacity(time - touch.at)) heat.delete(id)
       if (reduceMotion && journeyState.journeys.size === 0) heat.clear()
+      const journeyEnd = measure ? performance.now() : 0
 
       const dpr = window.devicePixelRatio || 1
       const width = canvas.clientWidth || 800
@@ -1808,6 +1824,7 @@ export function HivePulseScene({
       const journeyColor = (journey: { dispatchId: string; role: string }): string =>
         pulseColor(visual.dispatches.get(journey.dispatchId), agentColor(journey.role))
       // Separate visible spacecraft at crossings/docks, without altering backend events.
+      const guideEnd = measure ? performance.now() : 0
       const flightObstacles = allCities.flatMap(spaceFlightObstacles)
       const occupiedShips: { x: number; y: number }[] = []
       const visibleShips = new Map<string, SpaceFlightPose>()
@@ -1843,6 +1860,7 @@ export function HivePulseScene({
         occupiedShips.push(point)
         if (journey.pulseKind === 'file_access' && !travelling.has(journey.agentId)) travelling.set(journey.agentId, point)
       }
+      const placementEnd = measure ? performance.now() : 0
       for (const journey of journeys.values()) {
         if (!activeRoutes.byDispatch.get(journey.dispatchId)?.length) continue
         if (pulsePathPresentation(overview, focus === journey.agentId, reduceMotion, activeTraffic) === 'guide') {
@@ -2351,12 +2369,38 @@ export function HivePulseScene({
 
       ctx.globalAlpha = 1
       ctx.restore()
+      const paintEnd = measure ? performance.now() : 0
 
       ctx.save()
       ctx.scale(dpr, dpr)
       previousLabelSlots = drawOrbitLabels(ctx, allCities, poses, cam, { width, height },
-        selectedRef.current, hoveredRef.current, palette, previousLabelSlots)
+        selectedRef.current, hoveredRef.current, palette, previousLabelSlots, labelVariantCache)
       ctx.restore()
+
+      if (measure && studioProfile) {
+        const labelEnd = performance.now()
+        studioProfile.record({ phases: {
+          layoutPose: poseEnd - frameStart, routeBuild: routeEnd - poseEnd,
+          journeyStep: journeyEnd - routeEnd, backdropAndGuides: guideEnd - journeyEnd,
+          shipPlacement: placementEnd - guideEnd, scenePaint: paintEnd - placementEnd,
+          labelPaint: labelEnd - paintEnd, total: labelEnd - frameStart
+        }, activity: {
+          agents: allCities.reduce((count, city) => count + city.agents.length, 0),
+          dispatches: currentWorld.activeDispatches.length, journeys: journeyState.journeys.size
+        } })
+      }
+      if (studioCapture) {
+        const project = (x: number, y: number, radius: number) => ({
+          x: width / 2 + (x - cam.x) * cam.zoom,
+          y: height / 2 + (y - cam.y) * cam.zoom, radius: radius * cam.zoom
+        })
+        studioCapture({ width, height, zoom: cam.zoom, targets: allCities.flatMap(city => [
+          ...(city.city.hasQueenCitadel ? [{ kind: 'queen' as const, id: city.city.id,
+            ...project(city.centerX, city.centerY, stellarBodyRadius(city.queenRadius)) }] : []),
+          ...city.clusters.map(cluster => ({ kind: 'cluster' as const, id: cluster.id,
+            ...project(cluster.x, cluster.y, planetBodyRadius(cosmicPlanetRadius(cluster)) * (poses.get(cluster.id)?.scale ?? 1)) }))
+        ]) })
+      }
 
       const continuous = pulseNeedsContinuousFrames(paused, reduceMotion, journeyState.journeys.size)
       if (!continuous) lastTs = null
@@ -2371,14 +2415,23 @@ export function HivePulseScene({
       lastTs = null
       scheduler.visibilityChanged()
     }
+    const fontsChanged = (): void => {
+      labelVariantCache.clear()
+      scheduler.invalidate()
+    }
+    const fonts = document.fonts
+    fonts?.addEventListener('loadingdone', fontsChanged)
+    fonts?.addEventListener('loadingerror', fontsChanged)
     document.addEventListener('visibilitychange', onVisibilityChange)
     scheduler.invalidate()
     return () => {
       scheduler.dispose()
+      fonts?.removeEventListener('loadingdone', fontsChanged)
+      fonts?.removeEventListener('loadingerror', fontsChanged)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       invalidateFrameRef.current = () => {}
     }
-  }, [overview])
+  }, [overview, studioProfile, studioCapture])
 
   // A static canvas is repainted when its inputs change, not on a timer.
   useEffect(() => {

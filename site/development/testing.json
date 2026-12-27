@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-studio-ui552-max-projection-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.0552",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-hive-studio-2026-12-27.md",
+      "note": {
+        "ru": "Синтетический Chromium Hive Studio, не живой запуск: 1455 тестов прошли, 10 пропущено; 7 сценариев, 64 подробных записи из синтетических 256. Поле карты выше на 25,65%, плотные подписи не пересекаются; 64 агента p95 rAF 33,4 мс, max 50 мс (широкий), прочие p95 16,7–16,8 мс. Это отдельный короткий браузерный замер, не FPS установленной программы, причина задержек не установлена.",
+        "en": "Synthetic Chromium Hive Studio, not a live run: 1,455 tests passed, ten skipped; seven cases, 64 detailed records out of synthetic 256. Map height increased 25.65%, dense label boxes do not overlap; 64-agent rAF p95 33.4 ms, max 50 ms wide, other cases p95 16.7–16.8 ms. Short browser measurement, not installed-app FPS; cause of frame delays unproven."
+      }
+    },
+    {
       "id": "windows-hive-studio-ui551-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",

@@ -247,3 +247,27 @@ export function admitOrbitLabels(
   }
   return placements
 }
+
+/** Только размеры неизменного текста; положение, приоритет и допуск пересчитываются каждый кадр. */
+export const ORBIT_LABEL_VARIANT_CACHE_LIMIT = 256
+
+export function cachedOrbitLabelVariant<T>(
+  cache: Map<string, T>, text: string, detail: string, compact: boolean, maxWidth: number,
+  create: () => T
+): T {
+  const key = JSON.stringify([text, detail, compact, maxWidth])
+  if (cache.has(key)) {
+    const value = cache.get(key)!
+    cache.delete(key)
+    cache.set(key, value)
+    return value
+  }
+  const value = create()
+  cache.set(key, value)
+  while (cache.size > ORBIT_LABEL_VARIANT_CACHE_LIMIT) {
+    const oldest = cache.keys().next()
+    if (oldest.done) break
+    cache.delete(oldest.value)
+  }
+  return value
+}
