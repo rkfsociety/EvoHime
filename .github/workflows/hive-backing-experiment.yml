@@ -1,4 +1,4 @@
-name: Hive Studio backing experiment
+name: Hive Studio native station culling experiment
 
 on:
   workflow_dispatch:
@@ -13,13 +13,13 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BACKING_EXPERIMENT_COMMIT: 5fadb1bac75bf9c2b3a8d4905ad5d8a11372a729
-  BACKING_EXPERIMENT_TREE: 6c8227447f9d15c68f655e82fb38cd2a0604ecea
-  BACKING_EXPERIMENT_PARENT: 6f15894f7a154b83dd7eca1b14a7873cf327d2e6
+  STATION_EXPERIMENT_COMMIT: 188ba4b8c578a4d000d3359e0a4e4d22c3baed5d
+  STATION_EXPERIMENT_TREE: 181111ff329468a570e16881fd56978c69499d8e
+  STATION_EXPERIMENT_PARENT: bdcefbf259cbd257c7f49c31c03c8074936eef99
 
 jobs:
   experiment:
-    name: Hive Studio backing — Vitest ${{ matrix.shard }}/2
+    name: Hive Studio station culling — Vitest ${{ matrix.shard }}/2
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     timeout-minutes: 12
     strategy:
@@ -32,20 +32,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.BACKING_EXPERIMENT_COMMIT }}
+          ref: ${{ env.STATION_EXPERIMENT_COMMIT }}
           fetch-depth: 2
           persist-credentials: false
       - name: Verify the exact reviewed candidate before execution
         shell: pwsh
         run: |
           $head = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $head -cne $env:BACKING_EXPERIMENT_COMMIT) { throw 'Incorrect experiment commit.' }
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:STATION_EXPERIMENT_COMMIT) { throw 'Incorrect experiment commit.' }
           $tree = git rev-parse 'HEAD^{tree}'
-          if ($LASTEXITCODE -ne 0 -or $tree -cne $env:BACKING_EXPERIMENT_TREE) { throw 'Incorrect experiment tree.' }
+          if ($LASTEXITCODE -ne 0 -or $tree -cne $env:STATION_EXPERIMENT_TREE) { throw 'Incorrect experiment tree.' }
           $line = git rev-list --parents -n 1 HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Cannot verify experiment parent.' }
           $parents = @($line -split '\s+' | Where-Object { $_ })
-          if ($parents.Count -ne 2 -or $parents[0] -cne $head -or $parents[1] -cne $env:BACKING_EXPERIMENT_PARENT) {
+          if ($parents.Count -ne 2 -or $parents[0] -cne $head -or $parents[1] -cne $env:STATION_EXPERIMENT_PARENT) {
             throw 'Incorrect experiment parent.'
           }
           $tracked = @(git status --porcelain --untracked-files=no)
@@ -66,7 +66,7 @@ jobs:
         if: matrix.shard == 2
         shell: pwsh
         env:
-          DESKTOP_STUDIO_BACKING_AB: '1'
+          EVOHIME_STUDIO_STATION_CULL_AB: '1'
         run: |
           $browserDir = Join-Path $env:RUNNER_TEMP 'desktop-studio-browser'
           npm install --prefix $browserDir --no-save --ignore-scripts playwright@1.55.0
@@ -84,14 +84,14 @@ jobs:
           EXPERIMENT_SHARD: ${{ matrix.shard }}
         run: |
           $head = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $head -cne $env:BACKING_EXPERIMENT_COMMIT) { throw 'Experiment commit changed.' }
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:STATION_EXPERIMENT_COMMIT) { throw 'Experiment commit changed.' }
           $tree = git rev-parse 'HEAD^{tree}'
-          if ($LASTEXITCODE -ne 0 -or $tree -cne $env:BACKING_EXPERIMENT_TREE) { throw 'Experiment tree changed.' }
+          if ($LASTEXITCODE -ne 0 -or $tree -cne $env:STATION_EXPERIMENT_TREE) { throw 'Experiment tree changed.' }
           $tracked = @(git status --porcelain --untracked-files=no)
           if ($LASTEXITCODE -ne 0 -or $tracked.Count -ne 0) { throw 'Experiment modified tracked source.' }
           if ($env:EXPERIMENT_SHARD -eq '2') {
             $dir = 'desktop-studio-artifacts'
-            $evidencePath = Join-Path $dir 'hive-scene-performance.json'
+            $evidencePath = Join-Path $dir 'hive-station-culling-ab.json'
             if (-not (Test-Path -LiteralPath $evidencePath -PathType Leaf)) { throw 'Missing synthetic comparison evidence.' }
             $evidence = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
             $receipt = [ordered]@{
@@ -99,90 +99,137 @@ jobs:
               synthetic_only = $true
               source_commit = $head
               source_tree = $tree
-              source_parent = $env:BACKING_EXPERIMENT_PARENT
+              source_parent = $env:STATION_EXPERIMENT_PARENT
               workflow_commit = $env:GITHUB_SHA
               workflow_ref = $env:GITHUB_REF
               run_id = $env:GITHUB_RUN_ID
               run_attempt = $env:GITHUB_RUN_ATTEMPT
               shard = $env:EXPERIMENT_SHARD
               evidence_sha256 = (Get-FileHash -LiteralPath $evidencePath -Algorithm SHA256).Hash.ToLowerInvariant()
-              comparison_status = $evidence.highDpiComparison.status
+              comparison_status = $evidence.status
             }
-            $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir 'backing-experiment-source.json') -Encoding utf8
+            $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir 'station-culling-experiment-source.json') -Encoding utf8
           }
       - uses: actions/upload-artifact@v7
         if: matrix.shard == 2
         with:
-          name: hive-backing-5fadb1bac75bf9c2b3a8d4905ad5d8a11372a729
+          name: hive-native-station-culling-188ba4b8c578a4d000d3359e0a4e4d22c3baed5d
           path: |
-            desktop/evohime-electron/desktop-studio-artifacts/hive-scene-performance.json
-            desktop/evohime-electron/desktop-studio-artifacts/hive-dense64-dpr2-capped-label-crop.png
-            desktop/evohime-electron/desktop-studio-artifacts/hive-dense64-dpr2-uncapped-label-crop.png
-            desktop/evohime-electron/desktop-studio-artifacts/backing-experiment-source.json
+            desktop/evohime-electron/desktop-studio-artifacts/hive-station-culling-ab.json
+            desktop/evohime-electron/desktop-studio-artifacts/hive-native-station-*.png
+            desktop/evohime-electron/desktop-studio-artifacts/station-culling-experiment-source.json
           retention-days: 7
           if-no-files-found: error
-      - name: Require comparable active measurements and matched static native crops
+      - name: Require comparable native DPR2 measurements and verified images
         if: matrix.shard == 2
         shell: pwsh
         run: |
-          $evidence = Get-Content -LiteralPath 'desktop-studio-artifacts/hive-scene-performance.json' -Raw | ConvertFrom-Json
-          if ($evidence.highDpiComparison.status -cne 'comparable' -or
-              $evidence.highDpi.backingMode -cne 'capped' -or $evidence.highDpiUncapped.backingMode -cne 'uncapped' -or
-              $evidence.highDpi.labelCrop.status -cne 'ready' -or $evidence.highDpiUncapped.labelCrop.status -cne 'ready') {
-            throw 'Synthetic DPR2 A/B or native crops not confirmed; inspect evidence artifact.'
+          $evidence = Get-Content -LiteralPath 'desktop-studio-artifacts/hive-station-culling-ab.json' -Raw | ConvertFrom-Json
+          if ($evidence.status -cne 'comparable' -or $evidence.rendererErrorCount -ne 0 -or
+              $evidence.dpr -ne 2 -or $evidence.viewportCssPx.width -ne 1920 -or $evidence.viewportCssPx.height -ne 1080 -or
+              @($evidence.cases).Count -ne 2) { throw 'Native A/B unavailable; inspect evidence artifact.' }
+          function Eq-Json($Left, $Right) {
+            return (($Left | ConvertTo-Json -Depth 20 -Compress) -ceq ($Right | ConvertTo-Json -Depth 20 -Compress))
           }
-          $capped = $evidence.highDpi
-          $native = $evidence.highDpiUncapped
-          if ($capped.cadenceBackingBefore.budget -ne 2400000 -or
-              $capped.cadenceBackingBefore.backingPixels -gt 2400000 -or
-              $capped.cadenceBackingBefore.backingPixels -ge $native.cadenceBackingBefore.backingPixels -or
-              $native.cadenceBackingBefore.backingPixels -ne $native.cadenceBackingBefore.nativePixels) {
-            throw '2.4M backing budget/native control not confirmed.'
+          function Assert-Metric($Value) {
+            if ($null -eq $Value -or $Value -is [string] -or $Value -is [bool] -or
+                -not [double]::IsFinite([double]$Value) -or [double]$Value -lt 0) { throw 'Invalid actual metric.' }
           }
-          foreach ($case in @($capped, $native)) {
-            if ($case.stableBacking -ne $true -or $case.comparableFixture -ne $true -or
-                $case.phaseProfile.warmupFrames -ne 20 -or $case.phaseProfile.sampleCount -ne 120 -or
-                $case.cadence.timedOut -ne $false -or $case.cadence.intervalCount -le 0 -or
-                $case.labelCrop.reducedMotion -ne $true -or
-                $case.labelCrop.backingBefore.confirmed -ne $true -or $case.labelCrop.backingAfter.confirmed -ne $true -or
-                $case.labelCrop.backingBefore.backingPixels -ne $case.cadenceBackingBefore.backingPixels -or
-                $case.labelCrop.backingAfter.backingPixels -ne $case.cadenceBackingBefore.backingPixels -or
-                @($case.labelCrop.geometry.targets | Where-Object { $_.kind -ceq 'station' }).Count -ne 64) {
-              throw 'Active measurements or static quality receipt not confirmed.'
+          function Assert-Backing($Backing) {
+            if ($Backing.confirmed -ne $true -or $Backing.dpr -ne 2 -or
+                $Backing.canvasCssClientPx.width -le 100 -or $Backing.canvasCssClientPx.height -le 100 -or
+                $Backing.canvasBackingPx.width -ne (2*$Backing.canvasCssClientPx.width) -or
+                $Backing.canvasBackingPx.height -ne (2*$Backing.canvasCssClientPx.height) -or
+                $Backing.backingPixels -ne ($Backing.canvasBackingPx.width*$Backing.canvasBackingPx.height)) {
+              throw 'Native backing not confirmed on both axes.'
             }
-            foreach ($activity in @('agents', 'dispatches', 'journeys')) {
-              if ($case.phaseProfile.activity.$activity.min -ne 64 -or $case.phaseProfile.activity.$activity.max -ne 64) {
-                throw 'Experiment activity projection changed.'
+          }
+          function Assert-Png($Receipt, [string]$ExpectedName, [int]$Width, [int]$Height) {
+            if ($Receipt.file -cne $ExpectedName -or [string]$Receipt.sha256 -cnotmatch '^[0-9a-f]{64}$') {
+              throw "Invalid image receipt: $ExpectedName"
+            }
+            $path = Join-Path 'desktop-studio-artifacts' $ExpectedName
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing native image: $ExpectedName" }
+            $item = Get-Item -LiteralPath $path
+            if ($item.Length -lt 20000 -or $item.Length -gt 40MB) { throw "Unexpected native image length: $ExpectedName" }
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Receipt.sha256) {
+              throw "Native image SHA256 mismatch: $ExpectedName"
+            }
+            $stream = [IO.File]::OpenRead($item.FullName)
+            try {
+              $bytes = [byte[]]::new(24)
+              if ($stream.Read($bytes, 0, 24) -ne 24) { throw "PNG header unavailable: $ExpectedName" }
+            } finally { $stream.Dispose() }
+            if ([Convert]::ToHexString([byte[]]$bytes[0..7]) -cne '89504E470D0A1A0A' -or
+                [System.Text.Encoding]::ASCII.GetString($bytes, 12, 4) -cne 'IHDR') { throw "Not PNG: $ExpectedName" }
+            $w = ([uint32]$bytes[16] -shl 24) -bor ([uint32]$bytes[17] -shl 16) -bor ([uint32]$bytes[18] -shl 8) -bor [uint32]$bytes[19]
+            $h = ([uint32]$bytes[20] -shl 24) -bor ([uint32]$bytes[21] -shl 16) -bor ([uint32]$bytes[22] -shl 8) -bor [uint32]$bytes[23]
+            if ($w -ne $Width -or $h -ne $Height) { throw "PNG dimensions mismatch: $ExpectedName" }
+          }
+          foreach ($fixture in @('sectors48', 'dense64-of-256')) {
+            $cases = @($evidence.cases | Where-Object { $_.fixture.name -ceq $fixture })
+            if ($cases.Count -ne 1 -or $cases[0].status -cne 'comparable' -or @($cases[0].rounds).Count -ne 2) {
+              throw "Missing comparable fixture: $fixture"
+            }
+            $case = $cases[0]
+            $agents = if ($fixture -ceq 'sectors48') { 24 } else { 64 }
+            $agentSectors = if ($fixture -ceq 'sectors48') { 8 } else { 24 }
+            if ($case.fixture.agents -ne $agents -or $case.fixture.agentSectors -ne $agentSectors) {
+              throw "Unexpected synthetic fixture: $fixture"
+            }
+            for ($i=0; $i -lt 2; $i++) {
+              $round = $case.rounds[$i]
+              $order = if ($i -eq 0) { 'zoom-control,zoom-culling' } else { 'zoom-culling,zoom-control' }
+              if ($round.repetition -ne $i -or ($round.order -join ',') -cne $order -or $round.status -cne 'comparable') {
+                throw "Missing counterbalanced comparative data: $fixture round $i"
+              }
+              $control = $round.'zoom-control'
+              $culling = $round.'zoom-culling'
+              foreach ($mode in @('zoom-control', 'zoom-culling')) {
+                $sample = $round.$mode
+                Assert-Backing $sample.backing
+                Assert-Backing $sample.backingAfter
+                Assert-Backing $sample.visualBacking
+                if (-not (Eq-Json $sample.backing $sample.backingAfter) -or
+                    -not (Eq-Json $sample.backing $sample.visualBacking) -or $sample.profile.status -cne 'ready' -or
+                    $sample.profile.fixture -cne $fixture -or $sample.profile.warmupFrames -ne 20 -or
+                    $sample.profile.sampleCount -ne 120 -or [string]$sample.profile.zoom -cnotmatch '^(24[0-9]|25[0-9]|260)%$' -or
+                    $sample.visualZoom -cne $sample.profile.zoom -or $sample.cadence.zoom -cne $sample.profile.zoom -or
+                    $sample.cadence.timedOut -ne $false -or $sample.cadence.intervalCount -le 0 -or
+                    $sample.observedProjectSectors -le 0 -or
+                    ($fixture -ceq 'sectors48' -and $sample.observedProjectSectors -ne 48)) {
+                  throw "Invalid actual projection/backing/zoom: $fixture $mode"
+                }
+                foreach ($activity in @('agents', 'dispatches', 'journeys')) {
+                  if ($sample.profile.activity.$activity.min -ne $agents -or $sample.profile.activity.$activity.max -ne $agents) {
+                    throw "Active fixture changed: $fixture $activity"
+                  }
+                }
+                Assert-Metric $sample.profile.phases.stationPaint.p50Ms
+                Assert-Metric $sample.profile.phases.stationPaint.p95Ms
+                Assert-Metric $sample.profile.phases.total.p95Ms
+                Assert-Metric $sample.cadence.pageTaskMs
+                Assert-Metric $sample.cadence.pageScriptMs
+                Assert-Metric $sample.cadence.rafIntervalMs.p95
+                $name = "$fixture-$i-$mode"
+                if ($sample.crop.clipCssPx.width -ne 480 -or $sample.crop.clipCssPx.height -ne 280 -or
+                    $sample.crop.devicePx.width -ne 960 -or $sample.crop.devicePx.height -ne 560) { throw 'Invalid edge crop.' }
+                Assert-Png $sample.crop "hive-native-station-$name.png" 960 560
+                if ($i -eq 0) { Assert-Png $sample.full "hive-native-station-full-$name.png" 3840 2160 }
+              }
+              if ($control.profile.zoom -cne $culling.profile.zoom -or
+                  $control.observedProjectSectors -ne $culling.observedProjectSectors -or
+                  -not (Eq-Json $control.backing $culling.backing) -or
+                  -not (Eq-Json $control.crop.clipCssPx $culling.crop.clipCssPx) -or
+                  -not (Eq-Json $control.profile.activity.stationOffscreen $culling.profile.activity.stationOffscreen) -or
+                  -not (Eq-Json $culling.profile.activity.stationOffscreen $culling.profile.activity.stationCulled) -or
+                  $culling.profile.activity.stationOffscreen.min -le 0 -or
+                  $control.profile.activity.stationCulled.max -ne 0) {
+                throw "Offscreen culling or matched native geometry not demonstrated: $fixture round $i"
               }
             }
           }
-          $cappedGeometry = $capped.labelCrop.geometry | ConvertTo-Json -Depth 20 -Compress
-          $nativeGeometry = $native.labelCrop.geometry | ConvertTo-Json -Depth 20 -Compress
-          $cappedClip = $capped.labelCrop.clipCssPx | ConvertTo-Json -Depth 5 -Compress
-          $nativeClip = $native.labelCrop.clipCssPx | ConvertTo-Json -Depth 5 -Compress
-          if ($cappedGeometry -cne $nativeGeometry -or $cappedClip -cne $nativeClip) {
-            throw 'Native crops do not share the same static camera/target geometry.'
+          if (@(Get-ChildItem -LiteralPath 'desktop-studio-artifacts' -Filter 'hive-native-station-*.png' -File).Count -ne 12) {
+            throw 'Unexpected native A/B image count.'
           }
-          function Assert-NativeCrop($Crop, [string]$ExpectedName) {
-            if ($Crop.file -cne $ExpectedName -or [string]$Crop.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
-                $Crop.clipCssPx.width -ne 480 -or $Crop.clipCssPx.height -ne 280 -or
-                $Crop.devicePx.width -ne 960 -or $Crop.devicePx.height -ne 560) {
-              throw "Invalid native crop receipt: $ExpectedName"
-            }
-            $path = Join-Path 'desktop-studio-artifacts' $ExpectedName
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing native crop: $ExpectedName" }
-            $item = Get-Item -LiteralPath $path
-            if ($item.Length -lt 24 -or $item.Length -gt 4MB) { throw "Unexpected native crop length: $ExpectedName" }
-            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($digest -cne $Crop.sha256) { throw "Native crop SHA256 mismatch: $ExpectedName" }
-            $bytes = [IO.File]::ReadAllBytes($item.FullName)
-            if ([Convert]::ToHexString([byte[]]$bytes[0..7]) -cne '89504E470D0A1A0A' -or
-                [System.Text.Encoding]::ASCII.GetString($bytes, 12, 4) -cne 'IHDR') {
-              throw "Native crop is not a PNG: $ExpectedName"
-            }
-            $width = ([uint32]$bytes[16] -shl 24) -bor ([uint32]$bytes[17] -shl 16) -bor ([uint32]$bytes[18] -shl 8) -bor [uint32]$bytes[19]
-            $height = ([uint32]$bytes[20] -shl 24) -bor ([uint32]$bytes[21] -shl 16) -bor ([uint32]$bytes[22] -shl 8) -bor [uint32]$bytes[23]
-            if ($width -ne 960 -or $height -ne 560) { throw "Native crop PNG dimensions mismatch: $ExpectedName" }
-          }
-          Assert-NativeCrop $evidence.highDpi.labelCrop 'hive-dense64-dpr2-capped-label-crop.png'
-          Assert-NativeCrop $evidence.highDpiUncapped.labelCrop 'hive-dense64-dpr2-uncapped-label-crop.png'
+          Write-Host 'Comparable synthetic A/B receipts verified. Review actual timings and images; no performance gain claimed by this gate.'
