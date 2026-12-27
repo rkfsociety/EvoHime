@@ -1,0 +1,196 @@
+name: Android delegation detached validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-delegation-detached-validation
+  cancel-in-progress: false
+
+env:
+  CANDIDATE_SHA: 26ce1e63e62ee0bd3c8f938bba9f0b4fc4fd6693
+  CANDIDATE_TREE: d7f19756134c276f401db6d898442dd3686a60aa
+  CANDIDATE_PARENT: a8ec461767f6749c06c2084aca9d97fca4aa7203
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  RUST_MIN_STACK: '33554432'
+  CANDIDATE_PATHS: |
+    android/native/src/mobile_background.rs
+    android/native/src/mobile_team.rs
+    crates/evohime-core/src/portable_agent.rs
+    crates/evohime-core/src/portable_background.rs
+    crates/evohime-core/src/portable_read_coverage.rs
+    docs/android-hive-scheduled-delegation.md
+
+jobs:
+  validate:
+    name: Format and validate exact detached delegation candidate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable checkout and source scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          test "$(git rev-list --parents -n1 HEAD)" = "$CANDIDATE_SHA $CANDIDATE_PARENT"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python3 - <<'PY'
+          import os, subprocess
+          expected = set(os.environ["CANDIDATE_PATHS"].splitlines())
+          actual = set(subprocess.check_output(
+              ["git", "diff", "--name-only", "-z", os.environ["CANDIDATE_PARENT"], "HEAD"]
+          ).decode().rstrip("\0").split("\0"))
+          assert actual == expected, (sorted(actual), sorted(expected))
+          for path in expected:
+              mode = subprocess.check_output(["git", "ls-tree", "HEAD", "--", path]).split(maxsplit=1)[0]
+              assert mode == b"100644", (path, mode)
+          PY
+          git diff --check "$CANDIDATE_PARENT" HEAD
+          printf 'EVOHIME_DATA_DIR=%s/evohime-detached-test-data\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Set up exact Android Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          rustc +1.100.1 --version
+          rustfmt +1.100.1 --version
+      - name: Format reviewed source only and record exact resulting tree
+        id: format
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 fmt --all
+          for path in android/native/src/{mobile_background,mobile_team}.rs; do
+            rustfmt +1.100.1 --edition 2021 --config skip_children=true "$path"
+            rustfmt +1.100.1 --edition 2021 --config skip_children=true --check "$path"
+          done
+          cargo +1.100.1 fmt --all -- --check
+          git diff --check HEAD
+          mkdir -p "$RUNNER_TEMP/format-review"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def paths(raw):
+              return set(raw.decode().rstrip("\0").split("\0")) if raw else set()
+          permitted = {p for p in os.environ["CANDIDATE_PATHS"].splitlines() if p.endswith(".rs")}
+          changed = paths(git("diff", "--name-only", "-z", "HEAD"))
+          assert changed <= permitted, sorted(changed - permitted)
+          assert not git("ls-files", "--others", "--exclude-standard", "-z")
+          assert not git("diff", "--cached", "--name-only", "-z")
+          files = []
+          for path in sorted(permitted):
+              old = git("show", "HEAD:" + path)
+              new = pathlib.Path(path).read_bytes()
+              assert b"\0" not in old and b"\0" not in new
+              files.append({
+                  "path": path,
+                  "candidate_git_blob": git("rev-parse", "HEAD:" + path).decode().strip(),
+                  "candidate_sha256": hashlib.sha256(old).hexdigest(),
+                  "formatted_git_blob": git("hash-object", "--", path).decode().strip(),
+                  "formatted_sha256": hashlib.sha256(new).hexdigest(),
+              })
+          patch = git("diff", "--no-ext-diff", "--no-textconv", "--full-index", "HEAD", "--", *sorted(permitted))
+          assert len(patch) <= 512 * 1024, "Formatting patch exceeds review bound"
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "format-review"
+          (out / "format-review.patch").write_bytes(patch)
+          if changed:
+              subprocess.check_call(["git", "add", "--", *sorted(changed)])
+          tree = git("write-tree").decode().strip()
+          assert not git("diff", "--name-only", "-z")
+          manifest = {
+              "candidate_sha": os.environ["CANDIDATE_SHA"],
+              "candidate_tree": os.environ["CANDIDATE_TREE"],
+              "candidate_parent": os.environ["CANDIDATE_PARENT"],
+              "formatted_tree": tree,
+              "rustfmt": subprocess.check_output(["rustfmt", "+1.100.1", "--version"], text=True).strip(),
+              "changed_paths": sorted(changed),
+              "patch_bytes": len(patch),
+              "patch_sha256": hashlib.sha256(patch).hexdigest(),
+              "files": files,
+          }
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              print(f"tree={tree}", file=outputs)
+          print(f"Formatted tree {tree}; {len(changed)} source files; {len(patch)} patch bytes")
+          PY
+      - name: Upload bounded source review evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-delegation-format-review
+          path: |
+            ${{ runner.temp }}/format-review/format-review.patch
+            ${{ runner.temp }}/format-review/manifest.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Discover and execute required portable Core regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --locked --lib -p evohime-core portable_ -- --list > "$RUNNER_TEMP/portable-tests.txt"
+          for test in \
+            portable_agent::tests::auxiliary_reservation_charges_failed_admission_and_preserves_pending_calls \
+            portable_agent::tests::auxiliary_rejection_never_dispatches_host_io \
+            portable_agent::tests::scheduled_specialist_tool_free_analysis_never_dispatches_hallucinated_tool \
+            portable_agent::read_coverage::tests::auxiliary_scope_detects_any_exact_range_overlap \
+            portable_agent::tests::legacy_parent_file_read_and_search_exclude_delegated_file_without_reconstruction \
+            portable_agent::read_coverage::tests::opaque_file_observation_excludes_same_revision_without_claiming_coverage \
+            portable_agent::tests::observed_or_queued_parent_file_blocks_delegate_before_host_dispatch \
+            portable_background::tests::run_activity_keeps_reserved_admitted_and_actual_specialist_counts_separate \
+            portable_background::tests::run_activity_keeps_only_safe_provider_rate_limit_evidence
+          do
+            grep -Fx "$test: test" "$RUNNER_TEMP/portable-tests.txt"
+          done
+          cargo +1.100.1 test --locked --lib -p evohime-core portable_ -- --show-output
+      - name: Test full local storage library
+        run: cargo +1.100.1 test --locked --lib -p evohime-local-storage
+      - name: Discover and execute Android native host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --manifest-path android/native/Cargo.toml --locked -- --list > "$RUNNER_TEMP/android-native-tests.txt"
+          python3 - <<'PY'
+          import os, pathlib
+          names = {
+              line.removesuffix(": test").rsplit("::", 1)[-1]
+              for line in (pathlib.Path(os.environ["RUNNER_TEMP"]) / "android-native-tests.txt").read_text().splitlines()
+              if line.endswith(": test")
+          }
+          required = {
+              "scheduled_ranges_are_unique_and_strictly_scoped",
+              "specialist_rejects_foreign_or_malformed_range_before_analysis",
+              "leader_preferred_tools_fit_the_portable_loadout",
+          }
+          assert required <= names, sorted(required - names)
+          print("Required Android native host regressions discovered:", len(required))
+          PY
+          cargo +1.100.1 test --manifest-path android/native/Cargo.toml --locked
+      - name: Check Android native arm64 target without APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android --toolchain 1.100.1
+          cargo +1.100.1 install cargo-ndk --version 4.1.2 --locked
+          cargo +1.100.1 ndk -t arm64-v8a --platform 29 check --manifest-path android/native/Cargo.toml --locked
+      - name: Verify tests preserved the formatted source tree
+        if: always() && steps.format.outcome == 'success'
+        shell: bash
+        env:
+          FORMATTED_TREE: ${{ steps.format.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git write-tree)" = "$FORMATTED_TREE"
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
