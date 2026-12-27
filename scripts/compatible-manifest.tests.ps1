@@ -74,4 +74,36 @@ Assert-Throws { Assert-ExpectedCompatibleSet -Manifest $fixture -ExpectedVersion
 if ([regex]::Matches($workflow, "if: steps.generate.outputs.ready == 'true'").Count -ne 3) {
     throw 'Deferred generation must skip all three validation/publication steps.'
 }
+
+# Validation-only UI success is not a publication receipt.
+$uiEvent = [PSCustomObject]@{ id = 42; run_attempt = 2; workflow_id = 71; name = 'ui-bundle module'; head_sha = $sha; status = 'completed'; conclusion = 'success' }
+$uiWorkflow = [PSCustomObject]@{ id = 71; name = 'ui-bundle module'; path = '.github/workflows/ui-bundle.yml' }
+$uiAttempt = [PSCustomObject]@{ id = 42; run_attempt = 2; workflow_id = 71; name = 'ui-bundle module'; path = '.github/workflows/ui-bundle.yml'; head_sha = $sha; status = 'completed'; conclusion = 'success' }
+$uiReleaseJob = [PSCustomObject]@{ name = 'UI bundle — release'; run_id = 42; run_attempt = 2; head_sha = $sha; status = 'completed'; conclusion = 'success' }
+$uiJobs = [PSCustomObject]@{ total_count = 1; jobs = @($uiReleaseJob) }
+if (-not (Test-UiBundleReleaseEvidence $uiEvent $uiWorkflow $uiAttempt $uiJobs)) { throw 'Confirmed UI release must allow manifest publication.' }
+$uiReleaseJob.conclusion = 'skipped'
+if (Test-UiBundleReleaseEvidence $uiEvent $uiWorkflow $uiAttempt $uiJobs) { throw 'Validation-only UI must not publish the compatibility manifest.' }
+$uiReleaseJob.conclusion = 'success'
+$uiReleaseJob.run_attempt = 1
+Assert-Throws { Test-UiBundleReleaseEvidence $uiEvent $uiWorkflow $uiAttempt $uiJobs } 'wrong release job attempt'
+$uiReleaseJob.run_attempt = 2
+$uiAttempt.head_sha = 'b' * 40
+Assert-Throws { Test-UiBundleReleaseEvidence $uiEvent $uiWorkflow $uiAttempt $uiJobs } 'wrong triggering SHA'
+$uiAttempt.head_sha = $sha
+$uiWorkflow.id = 72
+Assert-Throws { Test-UiBundleReleaseEvidence $uiEvent $uiWorkflow $uiAttempt $uiJobs } 'wrong workflow ID'
+$uiWorkflow.id = 71
+$uiJobs.total_count = 2
+Assert-Throws { Test-UiBundleReleaseEvidence $uiEvent $uiWorkflow $uiAttempt $uiJobs } 'incomplete attempt jobs'
+$uiJobs.jobs = @($uiReleaseJob, $uiReleaseJob)
+Assert-Throws { Test-UiBundleReleaseEvidence $uiEvent $uiWorkflow $uiAttempt $uiJobs } 'duplicate UI release job'
+$uiJobs.total_count = 1
+$uiJobs.jobs = @($uiReleaseJob)
+$uiReleaseJob.conclusion = 'failure'
+Assert-Throws { Test-UiBundleReleaseEvidence $uiEvent $uiWorkflow $uiAttempt $uiJobs } 'unexpected terminal failure'
+if (-not $workflow.Contains('steps.ui_release.outputs.allowed == ''true''') -or -not $workflow.Contains('Test-UiBundleReleaseEvidence') -or
+    -not $workflow.Contains('/attempts/$($event.run_attempt)') -or -not $workflow.Contains('$attemptPath/jobs?per_page=100')) {
+    throw 'Automatic UI manifest generation must require exact release-job evidence.'
+}
 Write-Output 'compatible manifest smoke: PASS'

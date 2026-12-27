@@ -62,3 +62,40 @@ function Assert-ExpectedCompatibleSet {
         }
     }
 }
+
+# UI validation-only runs are successful too. Only an independently confirmed
+# successful release job in the exact triggering attempt authorizes regeneration.
+function Test-UiBundleReleaseEvidence {
+    param(
+        [Parameter(Mandatory)] $Event,
+        [Parameter(Mandatory)] $Workflow,
+        [Parameter(Mandatory)] $Attempt,
+        [Parameter(Mandatory)] $Jobs
+    )
+    $name = 'ui-bundle module'
+    $path = '.github/workflows/ui-bundle.yml'
+    if ([string]$Event.id -notmatch '^[1-9][0-9]*$' -or [string]$Event.run_attempt -notmatch '^[1-9][0-9]*$' -or
+        [string]$Event.head_sha -cnotmatch '^[0-9a-f]{40}$' -or [string]$Event.workflow_id -notmatch '^[1-9][0-9]*$' -or
+        $Event.name -cne $name -or $Event.status -cne 'completed' -or $Event.conclusion -cne 'success' -or
+        $Workflow.name -cne $name -or $Workflow.path -cne $path -or [string]$Workflow.id -cne [string]$Event.workflow_id -or
+        [string]$Attempt.id -cne [string]$Event.id -or [string]$Attempt.run_attempt -cne [string]$Event.run_attempt -or
+        [string]$Attempt.workflow_id -cne [string]$Event.workflow_id -or $Attempt.name -cne $name -or $Attempt.path -cne $path -or
+        $Attempt.head_sha -cne $Event.head_sha -or $Attempt.status -cne 'completed' -or $Attempt.conclusion -cne 'success') {
+        throw 'UI release workflow or triggering attempt identity mismatch.'
+    }
+    $allJobs = @($Jobs.jobs)
+    if ([string]$Jobs.total_count -notmatch '^[1-9][0-9]*$' -or $Jobs.total_count -gt 100 -or
+        $allJobs.Count -ne $Jobs.total_count) {
+        throw 'Incomplete UI release attempt job evidence.'
+    }
+    $releases = @($allJobs | Where-Object { $_.name -ceq 'UI bundle — release' })
+    if ($releases.Count -ne 1) { throw 'Expected exactly one UI release job in the triggering attempt.' }
+    $release = $releases[0]
+    if ([string]$release.run_id -cne [string]$Event.id -or [string]$release.run_attempt -cne [string]$Event.run_attempt -or
+        $release.head_sha -cne $Event.head_sha -or $release.status -cne 'completed') {
+        throw 'UI release job belongs to another attempt or commit.'
+    }
+    if ($release.conclusion -ceq 'success') { return $true }
+    if ($release.conclusion -ceq 'skipped') { return $false }
+    throw 'UI release job has an unexpected terminal result.'
+}

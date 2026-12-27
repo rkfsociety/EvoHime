@@ -37,6 +37,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   publish:
@@ -45,8 +46,34 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Verify UI release job for automatic manifest publication
+        id: ui_release
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'ui-bundle module'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . ./scripts/compatible-manifest-contract.ps1
+          $event = (Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json).workflow_run
+          if ([string]$event.id -notmatch '^[1-9][0-9]*$' -or [string]$event.run_attempt -notmatch '^[1-9][0-9]*$') {
+            throw 'Invalid triggering UI run identity.'
+          }
+          function Read-GitHubJson([string]$Endpoint) {
+            $raw = gh api $Endpoint
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to verify exact triggering UI release job.' }
+            return ($raw | Out-String | ConvertFrom-Json)
+          }
+          $repo = $env:GITHUB_REPOSITORY
+          $workflow = Read-GitHubJson "repos/$repo/actions/workflows/ui-bundle.yml"
+          $attemptPath = "repos/$repo/actions/runs/$($event.id)/attempts/$($event.run_attempt)"
+          $attempt = Read-GitHubJson $attemptPath
+          $jobs = Read-GitHubJson "$attemptPath/jobs?per_page=100"
+          $allowed = Test-UiBundleReleaseEvidence -Event $event -Workflow $workflow -Attempt $attempt -Jobs $jobs
+          "allowed=$($allowed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if (-not $allowed) { Write-Host 'UI release skipped; compatible manifest remains unchanged.' }
       - name: Generate compatible manifest
         id: generate
+        if: github.event_name != 'workflow_run' || github.event.workflow_run.name != 'ui-bundle module' || steps.ui_release.outputs.allowed == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

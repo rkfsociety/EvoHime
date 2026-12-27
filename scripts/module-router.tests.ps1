@@ -51,6 +51,10 @@ if ($uiBuild -notmatch 'shard: \[1, 2\]' -or -not $uiBuild.Contains('npm test --
 if ((Get-WorkflowJob $uiWorkflow 'publish') -notmatch '(?m)^    needs: build\s*$') {
     throw 'UI publication must wait for the complete build matrix.'
 }
+if ($uiWorkflow -notmatch '(?ms)workflow_dispatch:\s+inputs:\s+validation_only:.*?type: boolean\s+required: false\s+default: false' -or
+    -not (Get-WorkflowJob $uiWorkflow 'publish').Contains("!(github.event_name == 'workflow_dispatch' && inputs.validation_only)")) {
+    throw 'UI validation-only dispatch must preserve the default release path and explicitly skip publication.'
+}
 if ($uiBuild -notmatch 'uses: actions/upload-artifact@\S+\s+if: matrix\.shard == 2\s') {
     throw 'Only the second UI shard may upload the bundle.'
 }

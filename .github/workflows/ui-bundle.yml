@@ -3,6 +3,12 @@ name: ui-bundle module
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      validation_only:
+        description: 'Проверить UI и синтетический Studio без публикации релиза'
+        type: boolean
+        required: false
+        default: false
   pull_request:
     paths:
       - 'desktop/evohime-electron/src/renderer/**'
@@ -89,7 +95,7 @@ jobs:
   publish:
     name: UI bundle — release
     needs: build
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.validation_only)
     runs-on: windows-latest
     permissions:
       contents: write
