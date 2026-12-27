@@ -289,6 +289,14 @@ async function captureFocusedObject(page, origin, kind, role = null) {
   await changeScenario(page, 'standard', 5)
   const canvas = page.getByTestId('hive-city-canvas')
   await canvas.waitFor({ state: 'visible' })
+  // Studio applies the real appearance preference as this dataset; OS media
+  // emulation alone does not reach the canvas. Freeze only station material
+  // portraits, using the same reduced-motion render path as the live UI.
+  if (role !== null) {
+    await page.evaluate(() => { document.documentElement.dataset.reduceMotion = 'true' })
+    await page.getByRole('button', { name: 'Вписать карту' }).click()
+    await page.waitForTimeout(250)
+  }
   const readTargets = async () => {
     const report = JSON.parse(await page.getByTestId('studio-scene-targets').textContent())
     if (!Number.isFinite(report.width) || !Number.isFinite(report.height) || !Number.isFinite(report.zoom)
@@ -308,6 +316,17 @@ async function captureFocusedObject(page, origin, kind, role = null) {
     } catch { return false }
   }, { expected: kind, role })
   const initial = await readTargets()
+  if (role !== null) {
+    // Confirm the actual painted station positions are stable, rather than
+    // treating the requested preference itself as a capture receipt.
+    await page.waitForTimeout(200)
+    const settled = await readTargets()
+    const stations = initial.targets.filter(item => item.kind === 'station')
+    if (!stations.length || settled.zoom !== initial.zoom || stations.some(item => {
+      const current = settled.targets.find(t => t.kind === 'station' && t.id === item.id && t.role === item.role)
+      return !current || Math.hypot(current.x - item.x, current.y - item.y) > 0.05
+    })) throw new Error('Station material portrait motion did not settle')
+  }
   const candidates = initial.targets.filter(item => item.kind === kind && (role === null || item.role === role) && typeof item.id === 'string' && visible(initial, item)
     // Avoid choosing a body too large to fit at the intended close-up scale.
     && item.radius / initial.zoom * maximumZoom < Math.min(initial.width, initial.height) / 2 - 12)
@@ -358,7 +377,7 @@ async function captureFocusedObject(page, origin, kind, role = null) {
   if (!visible(after.report, after.item) || Math.hypot(after.dx, after.dy) > 80) throw new Error('Close-up target drifted out of frame')
   return {
     file: name + '.png', kind, targetId: target.id, zoomPercent: zoomHud,
-    ...(role ? { role, radiusMeaning: final.item.radiusMeaning } : {}),
+    ...(role ? { role, radiusMeaning: final.item.radiusMeaning, motion: 'reduced' } : {}),
     viewport: { width: 1440, height: 900 }, canvas: { width: final.report.width, height: final.report.height },
     target: { x: final.item.x, y: final.item.y, radius: final.item.radius },
     afterCapture: { x: after.item.x, y: after.item.y, radius: after.item.radius }
@@ -550,9 +569,15 @@ try {
     console.info('Hive Studio close-up: ' + JSON.stringify(receipt))
   }
   for (const role of ['executor', 'analyst', 'strategist', 'decision_coordinator']) {
-    const receipt = await captureFocusedObject(page, origin, 'station', role)
-    closeUps.push(receipt)
-    console.info('Hive Studio close-up: ' + JSON.stringify(receipt))
+    try {
+      const receipt = await captureFocusedObject(page, origin, 'station', role)
+      closeUps.push(receipt)
+      console.info('Hive Studio close-up: ' + JSON.stringify(receipt))
+    } finally {
+      // The synthetic page is replaced on the next capture; restore its
+      // default preference explicitly before visiting any settings studio.
+      await page.evaluate(() => { document.documentElement.dataset.reduceMotion = 'false' })
+    }
   }
   await writeFile(resolve(output, 'hive-scene-performance.json'), JSON.stringify({ ...sceneEvidence,
     phaseProfile, closeUps }, null, 2) + '\n')
