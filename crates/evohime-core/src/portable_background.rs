@@ -532,6 +532,7 @@ pub struct ScheduledPreflightBasis {
 
 const MAX_UNCHANGED_ATTEMPTS: usize = 2;
 
+/// Outcome of evaluating the durable scheduled preflight before model admission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreflightAdmission {
