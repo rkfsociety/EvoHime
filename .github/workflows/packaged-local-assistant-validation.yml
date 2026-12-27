@@ -1,0 +1,151 @@
+name: Packaged local assistant bridge hosted validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evohime-packaged-local-assistant-validation
+  cancel-in-progress: false
+
+# Fixed reviewed detached source including hosted-only tests. No arbitrary
+# workflow input, release publication, signing, installer or user machine.
+env:
+  BRIDGE_PACKAGED_COMMIT: 8e74ebc8d45de929c172f3ebc46187faf299845f
+  BRIDGE_PACKAGED_TREE: 6d41c5fefb99d11de976d15a3d1abb25a6fd42bf
+  BRIDGE_PACKAGED_PARENT: 776656d4ffd17b7b8b8ea0e98f863e5908d6f4c0
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  packaged-owner:
+    name: Packaged Shell → supervisor → Core — offline visible consent
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRIDGE_PACKAGED_COMMIT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact candidate before compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_PACKAGED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_PACKAGED_TREE"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$BRIDGE_PACKAGED_COMMIT $BRIDGE_PACKAGED_PARENT"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "Verified packaged validation source $BRIDGE_PACKAGED_COMMIT tree $BRIDGE_PACKAGED_TREE"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Build actual native siblings
+        run: cargo build --locked -p evohime-core -p evohime-supervisor -p evohime-cli --bin evohime-core --bin evohime-supervisor --bin eva
+      - name: Build normal Electron shell and independent UI bundle
+        working-directory: desktop/evohime-electron
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
+          node scripts/postinstall-allowlist.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Approved postinstall failed.' }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Electron build failed.' }
+          npm run package:from-build
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned unpacked shell package failed.' }
+
+      - name: Isolated real UI ownership and signed CLI smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows') { throw 'Hosted Windows fixture required.' }
+          $root = Join-Path $env:RUNNER_TEMP ("eva-bridge-packaged-" + [Guid]::NewGuid().ToString('N'))
+          $install = Join-Path $root 'install'
+          New-Item -ItemType Directory -Path $install | Out-Null
+          $shell = Join-Path $env:GITHUB_WORKSPACE 'desktop\evohime-electron\release\win-unpacked'
+          $ui = Join-Path $env:GITHUB_WORKSPACE 'desktop\evohime-electron\out\ui-bundle'
+          if (-not (Test-Path -LiteralPath (Join-Path $shell 'EvoHime.exe') -PathType Leaf) -or
+              -not (Test-Path -LiteralPath (Join-Path $shell 'resources\app.asar') -PathType Leaf) -or
+              -not (Test-Path -LiteralPath (Join-Path $ui 'index.html') -PathType Leaf)) { throw 'Actual shell/UI output absent.' }
+          Copy-Item -Path (Join-Path $shell '*') -Destination $install -Recurse
+          $version = (Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'release-versions\ui-bundle.txt') -Raw).Trim()
+          if ($version -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Invalid actual UI module version.' }
+          $bundle = Join-Path (Join-Path $install 'ui-bundles') $version
+          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+          Copy-Item -Path (Join-Path $ui '*') -Destination $bundle -Recurse
+          @{version=$version} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $install 'ui-active.json') -Encoding utf8NoBOM
+          @{components=@(@{id='ui-bundle';version=$version})} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $install 'evohime.components.json') -Encoding utf8NoBOM
+          foreach ($image in @('evohime-core.exe','evohime-supervisor.exe','eva.exe')) {
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "target\debug\$image") -Destination (Join-Path $install $image)
+          }
+          $programs = @('EvoHime.exe','evohime-supervisor.exe','evohime-core.exe','eva.exe') | ForEach-Object {
+            (Get-Item -LiteralPath (Join-Path $install $_)).FullName
+          }
+          # No global policy changes. Before any fixture launch, require active
+          # Windows Firewall and exact outbound block rules for all fixture images.
+          if ((Get-Service MpsSvc).Status -ne 'Running' -or @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { "$($_.Enabled)" -cne 'True' }).Count -ne 0) {
+            throw 'Cannot prove hosted firewall active; refusing app launch.'
+          }
+          $created = [System.Collections.Generic.List[string]]::new()
+          function OwnedProcesses {
+            @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $programs -contains $_.ExecutablePath })
+          }
+          try {
+            foreach ($program in $programs) {
+              $name = "EvoHimeBridgeFixture-" + [Guid]::NewGuid().ToString('N')
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block -Enabled True -Profile Any -Program $program | Out-Null
+              $created.Add($name)
+              $rule = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $name)
+              if ($rule.Count -ne 1 -or "$($rule[0].Enabled)" -cne 'True' -or "$($rule[0].Action)" -cne 'Block' -or "$($rule[0].Direction)" -cne 'Outbound') {
+                throw 'Fixture firewall effective rule unverified.'
+              }
+              $appFilter = @($rule[0] | Get-NetFirewallApplicationFilter)
+              if ($appFilter.Count -ne 1 -or $appFilter[0].Program -ne $program) { throw 'Fixture firewall application identity unverified.' }
+            }
+            if ($created.Count -ne $programs.Count) { throw 'Incomplete fixture isolation.' }
+            $env:EVOHIME_REQUIRE_PACKAGED_BRIDGE_E2E = '1'
+            $env:EVOHIME_BRIDGE_PACKAGED_FIXTURE_ROOT = $root
+            Push-Location (Join-Path $env:GITHUB_WORKSPACE 'desktop\evohime-electron')
+            try {
+              npm test -- tests/e2e/packaged-local-assistant.e2e.test.ts
+              if ($LASTEXITCODE -ne 0) { throw 'Actual packaged visible owner smoke failed.' }
+            } finally { Pop-Location }
+          } finally {
+            # Terminate only exact images in the unique runner-owned unpacked
+            # fixture, with PID/creation/path recheck; no kill by generic name.
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            do {
+              $owned = @(OwnedProcesses)
+              foreach ($process in $owned) {
+                $current = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.ProcessId)" -ErrorAction SilentlyContinue
+                if ($null -ne $current -and $current.ExecutablePath -eq $process.ExecutablePath -and $current.CreationDate -eq $process.CreationDate) {
+                  Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+                }
+              }
+              if ($owned.Count -eq 0) { break }
+              Start-Sleep -Milliseconds 250
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (@(OwnedProcesses).Count -ne 0) { throw 'Owned fixture process still live; retaining isolation until hosted runner teardown.' }
+            foreach ($name in $created) {
+              Remove-NetFirewallRule -Name $name
+              if (Get-NetFirewallRule -PolicyStore ActiveStore -Name $name -ErrorAction SilentlyContinue) { throw 'Fixture firewall rule cleanup unconfirmed.' }
+            }
+          }
+      - name: Verify source unchanged
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_PACKAGED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_PACKAGED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
