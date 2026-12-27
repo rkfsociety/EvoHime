@@ -2,16 +2,30 @@
   "updated": "2026-12-27",
   "items": [
     {
-      "id": "hive-worktree-isolation-live-2026-12-27",
+      "id": "hive-qwen-live-command-validation-2026-12-27",
       "kind": "analysis",
       "status": "progress",
+      "title": {
+        "ru": "Улей: буквальные аргументы команд и проверка целей",
+        "en": "Hive: literal command arguments and goal validation"
+      },
+      "summary": {
+        "ru": "В живом автономном цикле Qwen 4 35B провайдер вернул 101 успешный ответ без ошибок. Обнаружен разбор кавычек по пробелам в legacy-команде: точные структурированные аргументы сработали. Инструмент проверки чат-цели был недоступен автономному циклу. Core982 исправляет разбор и фильтрацию целей; локальный тест проекта разрешён его правилами. Повторный живой тест и CI ожидаются.",
+        "en": "In a live Qwen 4 35B autonomous cycle, the provider returned 101 successful responses without errors. A legacy command split quoted arguments on whitespace; exact structured arguments worked. The chat goal verification tool was unavailable to the autonomous cycle. Core982 fixes parsing and goal filtering; the project rules allow local tests. CI and live replay remain pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-qwen-command-validation-2026-12-27.md"
+    },
+    {
+      "id": "hive-worktree-isolation-live-2026-12-27",
+      "kind": "analysis",
+      "status": "partial",
       "title": {
         "ru": "Улей: отказ подготовки изолированной копии",
         "en": "Hive: isolated worktree preparation failure"
       },
       "summary": {
-        "ru": "Продолжение живого Core979 выявило 9 повторов ошибки изоляции до запуска модели. Репозиторий доступен, HEAD и исключение служебной папки корректны; на томе около 40 МиБ свободно. Недостаток места вероятен, точной ошибки Git нет. Заблокированные данные сохранены. Нужны точная диагностика и проектная задержка повторов. В Hive187 добавлены типизированные этапы ошибки и ограниченная проектная задержка; точное распознавание ENOSPC требует файловой операции Git. Другие проекты и рабочие копии не затрагиваются. Проверки CI и живой повтор ещё не завершены.",
-        "en": "Continuation of live Core979 revealed nine isolation failures before model start. Repository accessible, HEAD and ignore rule valid; around 40 MiB free on the volume. Low space likely, exact Git error absent. Retained worktree data preserved. Need precise diagnostics and project-specific retry delay. Hive187 adds typed isolation stages and bounded per-project retry delay; ENOSPC requires a Git filesystem-operation diagnostic. Other projects and retained worktrees are unaffected. CI and live replay remain pending."
+        "ru": "Продолжение живого Core979 выявило 9 повторов ошибки изоляции до запуска модели. Репозиторий доступен, HEAD и исключение служебной папки корректны; на томе около 40 МиБ свободно. Недостаток места вероятен, точной ошибки Git нет. Заблокированные данные сохранены. Нужны точная диагностика и проектная задержка повторов. В Hive187 добавлены типизированные этапы ошибки и ограниченная проектная задержка; точное распознавание ENOSPC требует файловой операции Git. Другие проекты и рабочие копии не затрагиваются. CI и публикация Hive187 подтверждены; живой повтор изоляции требует отдельной проверки.",
+        "en": "Continuation of live Core979 revealed nine isolation failures before model start. Repository accessible, HEAD and ignore rule valid; around 40 MiB free on the volume. Low space likely, exact Git error absent. Retained worktree data preserved. Need precise diagnostics and project-specific retry delay. Hive187 adds typed isolation stages and bounded per-project retry delay; ENOSPC requires a Git filesystem-operation diagnostic. Other projects and retained worktrees are unaffected. Hive187 CI and publication are confirmed; live isolation replay still requires separate verification."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-followup-2026-12-27.md"
     },

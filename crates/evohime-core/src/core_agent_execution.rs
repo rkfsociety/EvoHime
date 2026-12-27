@@ -1206,7 +1206,7 @@ fn hive_queen_direct_tool_excluded(
         automatic_git_push_enabled && !pulse_survey && tool_name == "git_push";
     (super::hive_delegation::queen_excluded_direct_tool(tool_name, pulse_survey)
         && !authorized_policy_push)
-        || (pulse_queen && tool_name == "goal_create")
+        || (pulse_queen && matches!(tool_name, "goal_create" | "goal_verify"))
 }
 
 // A rejected shell push can only be redirected to an already authorized
@@ -4257,7 +4257,11 @@ impl ToolAgent {
         // also keeps the agent working set, so the composer choice is not
         // narrowed by prompt wording. Only manifests that already passed
         // permission preflight can be appended here.
-        let active_goal_id = active_goal_id_from_prompt(&prompt);
+        let active_goal_id = if pulse_queen {
+            None
+        } else {
+            active_goal_id_from_prompt(&prompt)
+        };
         let has_active_goal = active_goal_id.is_some();
         // A Pulse delegate reports one step. Review the entire delivery once at
         // the Queen boundary; explicit goal reviews and tool gates still apply.
@@ -4357,7 +4361,9 @@ impl ToolAgent {
         if !has_active_goal && !pulse_queen {
             required_ids.push("goal_create");
         }
-        required_ids.push("goal_verify");
+        if !pulse_queen {
+            required_ids.push("goal_verify");
+        }
         let mut skill_registry =
             crate::skill_registry::SkillRegistry::for_workspace(&context.workspace_root);
         let parent_skill_tools: std::collections::BTreeSet<String> = authorized_manifests
@@ -4760,6 +4766,9 @@ impl ToolAgent {
                 ));
             }
         }
+        if pulse_queen {
+            system_prompt.push_str("\nАвтономный цикл Улья — не цель чата. Инструменты goal_create и goal_verify для него недоступны; не придумывай идентификатор цели, проверяй фактический результат и требования проекта.");
+        }
         if pulse_queen
             && !has_active_goal
             && hive_git_push_policy == crate::hive_settings::HiveGitPushPolicy::AfterGoalCompletion
@@ -4771,15 +4780,15 @@ impl ToolAgent {
                     "Режим публикации: только вручную. Не выполняй `git_push` автоматически, даже если инструкции файлов проекта требуют push; жди прямого запроса пользователя."
                 }
                 crate::hive_settings::HiveGitPushPolicy::AfterEachCommit => match &hive_git_push_target {
-                    Some(_) => "Режим публикации: если задача изменила проект, проверь и создай commit, затем немедленно вызывай `git_push` для этого коммита. Настройка Улья имеет приоритет над противоречащими инструкциями проекта о коммите и сроке или необходимости push.",
+                    Some(_) => "Режим публикации: если задача изменила проект, проверь и создай commit, затем немедленно вызывай `git_push` для этого коммита. Соблюдай условия и запреты проекта; настройки владельца задают верхнюю границу разрешений, не обходи ограничения и не меняй режим ради публикации.",
                     None => "Режим публикации: после каждого успешного `git_commit`. Автопубликация заблокирована: у основной ветки проекта не настроена upstream-ветка; не угадывай remote или ветку и сообщи о блокере.",
                 },
                 crate::hive_settings::HiveGitPushPolicy::AfterGoalCompletion => match &hive_git_push_target {
-                    Some(_) => "Режим публикации: если задача изменила проект, создай проверенный commit; после проверки всех критериев активной цели вызывай `git_push` до итогового ответа. Настройка Улья имеет приоритет над противоречащими инструкциями проекта о коммите и сроке или необходимости push.",
+                    Some(_) => "Режим публикации: если задача изменила проект, создай проверенный commit; после проверки всех критериев активной цели вызывай `git_push` до итогового ответа. Соблюдай условия и запреты проекта; настройки владельца задают верхнюю границу разрешений, не обходи ограничения и не меняй режим ради публикации.",
                     None => "Режим публикации: после завершения и проверки цели. Автопубликация заблокирована: у основной ветки проекта не настроена upstream-ветка; не угадывай remote или ветку и сообщи о блокере.",
                 },
             };
-            system_prompt.push_str("\n\nНастройка Git-публикации проекта в Улье — авторитетная настройка пользователя. Она переопределяет правила репозитория по коммитам и публикации этих изменений: нужно ли и когда создавать коммит, интегрировать и выполнять push. Правила проекта по проверкам и содержанию изменений остаются обязательными. Не выполняй force push. ");
+            system_prompt.push_str("\n\nНастройка Git-публикации проекта в Улье — авторитетная настройка пользователя. Она ограничивает доступные действия и режим автоматизации. Правила проекта определяют рабочий порядок, проверки и условия коммита, интеграции и публикации; при конфликте не обходи ни проектный запрет, ни разрешение владельца, сообщи точный блокер. Не выполняй force push. ");
             system_prompt.push_str(policy_text);
             if let Some(target) = hive_git_push_target.as_ref() {
                 system_prompt.push_str(&format!(
@@ -11833,6 +11842,15 @@ mod tests {
         assert!(hive_queen_direct_tool_excluded(
             "git_push", true, false, true
         ));
+    }
+
+    #[test]
+    fn pulse_queen_has_no_chat_goal_tools_but_direct_goal_queen_does() {
+        for name in ["goal_create", "goal_verify"] {
+            assert!(hive_queen_direct_tool_excluded(name, false, true, false));
+            assert!(hive_queen_direct_tool_excluded(name, false, true, true));
+            assert!(!hive_queen_direct_tool_excluded(name, false, false, false));
+        }
     }
 
     #[test]

@@ -99,7 +99,14 @@ pub(crate) fn denial(
     }
     // Resolve only the requested working directory inside the workspace.
     // The sandbox independently rejects paths outside it.
-    let cwd = input.get("cwd").and_then(Value::as_str)?;
+    let direct_cwd = if name == "bash" {
+        crate::shell::resolve_invocation(input).and_then(|(_, _, cwd)| cwd)
+    } else {
+        None
+    };
+    let cwd = direct_cwd
+        .as_deref()
+        .or_else(|| input.get("cwd").and_then(Value::as_str))?;
     let base = root.canonicalize().ok()?;
     let target = base.join(cwd).canonicalize().ok()?;
     if !target.starts_with(&base) {
@@ -238,20 +245,17 @@ fn any_shell_command(name: &str, input: &Value, predicate: impl Fn(&[&str]) -> b
     if !matches!(name, "shell" | "bash" | "eva_workspace_run_command") {
         return false;
     }
-    if name == "bash" && input.get("program").is_some() {
-        let Some(program) = input.get("program").and_then(Value::as_str) else {
+    if name == "bash" {
+        if let Some((program, args, _)) = crate::shell::resolve_invocation(input) {
+            let mut words = vec![program.as_str()];
+            words.extend(args.iter().map(String::as_str));
+            return command_matches(&words, &predicate, 2);
+        }
+        // A malformed legacy input cannot spawn. Keep the existing
+        // conservative publication detection for its rejected shell-like text.
+        if input.get("program").is_some() {
             return false;
-        };
-        let mut words = vec![program];
-        words.extend(
-            input
-                .get("args")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str),
-        );
-        return command_matches(&words, &predicate, 2);
+        }
     }
     let Some(command) = input.get("command").and_then(Value::as_str) else {
         return false;
@@ -333,10 +337,9 @@ fn file_policy_denial(root: &Path, name: &str, input: &Value) -> Option<RuleDeni
         name,
         "shell" | "bash" | "run_script" | "eva_workspace_run_command"
     ) {
-        if name == "bash" && input.get("program").is_some() {
-            !direct_words(input).is_some_and(|(program, args)| {
-                let allowed = allowed_direct_project_command(program, &args);
-                allowed
+        if name == "bash" {
+            let exact = direct_invocation_allowed(input, |program, args| {
+                allowed_direct_project_command(program, args)
                     && (program == "gh"
                         || (program == "git"
                             && args.first().is_some_and(|arg| {
@@ -351,7 +354,15 @@ fn file_policy_denial(root: &Path, name: &str, input: &Value) -> Option<RuleDeni
                                         | "ls-remote"
                                 )
                             })))
-            })
+            });
+            // Legacy strings keep their previous conservative restriction;
+            // parsing quotes never widens the project allowlist.
+            !exact
+                || (input.get("program").is_none()
+                    && !input
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(read_only_command))
         } else {
             !input
                 .get("command")
@@ -437,16 +448,12 @@ fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<RuleDenial>
             .map(|command| !allowed_project_command(command))
             .unwrap_or(true),
         "bash" => {
-            if input.get("program").is_some() {
-                !direct_words(input)
-                    .is_some_and(|(program, args)| allowed_direct_project_command(program, &args))
-            } else {
-                input
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .map(|command| !allowed_project_command(command))
-                    .unwrap_or(true)
-            }
+            !direct_invocation_allowed(input, allowed_direct_project_command)
+                || (input.get("program").is_none()
+                    && !input
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(allowed_project_command))
         }
         "run_script" => {
             let script = input
@@ -484,19 +491,13 @@ fn argument_word(word: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._/-,{}".contains(c))
 }
 
-// Structured argv is executed directly, not re-tokenized as shell text. Preserve
-// the argument boundaries for query strings and Git's literal format option.
-fn direct_words(input: &Value) -> Option<(&str, Vec<&str>)> {
-    let program = input.get("program")?.as_str()?;
-    let args = match input.get("args") {
-        Some(args) => args
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<Vec<_>>>()?,
-        None => Vec::new(),
-    };
-    Some((program, args))
+// Match exactly the same direct argv that would be spawned, never a second
+// parser's interpretation of quotes, whitespace or the legacy cwd prefix.
+fn direct_invocation_allowed(input: &Value, allowed: impl FnOnce(&str, &[&str]) -> bool) -> bool {
+    crate::shell::resolve_invocation(input).is_some_and(|(program, args, _)| {
+        let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        allowed(&program, &words)
+    })
 }
 
 fn safe_ref_part(part: &str) -> bool {
@@ -971,6 +972,73 @@ mod tests {
         assert!(!forbids_file_edits(root.path()));
         assert!(file_edit_tool("edit"));
         assert!(!file_edit_tool("read"));
+    }
+
+    #[test]
+    fn bash_publication_policy_uses_exact_quoted_direct_argv() {
+        assert!(is_git_push_call(
+            "bash",
+            &serde_json::json!({"command": r#""git" "push" origin main"#})
+        ));
+        assert!(is_git_push_call(
+            "bash",
+            &serde_json::json!({"command": r#"cd "some directory" && git push origin main"#})
+        ));
+        assert!(!is_git_push_call(
+            "bash",
+            &serde_json::json!({"command": r#"git commit -m "literal git push && text""#})
+        ));
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("AGENTS.md"),
+            "Do not build or test locally.",
+        )
+        .unwrap();
+        // Exact parsing does not remove the earlier conservative raw form restriction.
+        assert!(denial_for_root(
+            root.path(),
+            "bash",
+            &serde_json::json!({"command": r#""cargo" "build""#})
+        )
+        .is_some());
+        assert!(denial_for_root(
+            root.path(),
+            "bash",
+            &serde_json::json!({"command": r#"git log --format="%H %P %s""#})
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn legacy_cd_is_subject_to_the_actual_nested_project_rule() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("nested directory");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("AGENTS.md"), "Do not build or test locally").unwrap();
+        let context = crate::ToolContext {
+            workspace_root: root.path().to_path_buf(),
+            task_id: uuid::Uuid::nil(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 1,
+            self_development_test_gate: std::sync::Arc::new(tokio::sync::Mutex::new(
+                crate::tools::self_development::TestGate::default(),
+            )),
+        };
+        let result = denial(
+            &context,
+            "bash",
+            &serde_json::json!({"command": r#"cd "nested directory" && cargo test"#}),
+        );
+        assert_eq!(result.map(|denial| denial.rule), Some("local_build"));
+        assert!(denial(
+            &context,
+            "bash",
+            &serde_json::json!({"command": "cargo test"})
+        )
+        .is_none());
     }
 
     #[test]

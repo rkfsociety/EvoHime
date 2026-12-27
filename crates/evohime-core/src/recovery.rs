@@ -80,10 +80,12 @@ pub fn recovery_hint(
         ),
         ToolFailureKind::InvalidInput => {
             if tool_name == crate::TOOL_BASH {
-                use evohime_tool_runtime::shell::{DIRECT_PROGRAM_REQUIRED_CODE, INVOCATION_REQUIRED_CODE};
+                use evohime_tool_runtime::shell::{DIRECT_PROGRAM_REQUIRED_CODE, INVOCATION_REQUIRED_CODE, LEGACY_COMMAND_INVALID_CODE};
                 let correction = match structured.get("error_code").and_then(Value::as_str) {
                     Some(DIRECT_PROGRAM_REQUIRED_CODE) =>
                         "bash отклонил пустое имя, интерпретатор или путь к executable до запуска. Не повторяй тот же вызов и не меняй оболочку для обхода ограничения.",
+                    Some(LEGACY_COMMAND_INVALID_CODE) =>
+                        "bash отклонил неоднозначную legacy-команду до запуска. Передай program отдельной строкой и args массивом точных аргументов (например сообщение коммита — один элемент, без дополнительных кавычек). Не передавай конвейер, перенаправление или вложенную оболочку.",
                     Some(INVOCATION_REQUIRED_CODE) =>
                         "bash не получил program или command. Если нужна разрешённая прямая команда, передай program (строка) и необязательный args (массив), либо command (строка); args/timeout_ms без program или command недостаточно.",
                     _ =>

@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 /// Registry identifier for direct program execution.
 pub const NAME: &str = "bash";
 /// Short user-facing summary shown in tool catalogs.
-pub const DESCRIPTION: &str = "Execute one permitted direct executable inside the workspace. Supply program + args (preferred) or command; args/timeout alone are invalid. No shell/script interpreters or inline code. Use run_script only for an existing approved workspace-relative Node/Python/PowerShell script or test; never as a bypass. Prefer typed cargo_* / git_* tools.";
+pub const DESCRIPTION: &str = "Execute one permitted direct executable inside the workspace. Supply program + args (preferred, exact tokens) or a legacy single command with balanced quotes; args/timeout alone are invalid. No shell/script interpreters or inline code. No shell expansion, pipelines or redirection. Use run_script only for an existing approved workspace-relative Node/Python/PowerShell script or test; never as a bypass. Prefer typed cargo_* / git_* tools.";
 /// Permission required before a process may be started.
 pub const PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
 /// Maximum execution deadline accepted by the registry for `bash`.
@@ -35,6 +35,10 @@ pub const INVOCATION_REQUIRED_MESSAGE: &str =
 pub const INVOCATION_REQUIRED_CODE: &str = "bash_invocation_required";
 /// Stable recovery code for a rejected interpreter or path-bearing executable.
 pub const DIRECT_PROGRAM_REQUIRED_CODE: &str = "bash_direct_program_required";
+/// Stable rejection for malformed legacy command syntax.
+pub const LEGACY_COMMAND_INVALID_CODE: &str = "bash_legacy_command_invalid";
+const LEGACY_COMMAND_INVALID_MESSAGE: &str =
+    "legacy command must describe one direct executable with balanced quotes and no shell pipeline/redirection; use program and args for exact arguments";
 
 /// Detects missing invocation fields after registry argument normalization.
 pub(crate) fn missing_invocation(value: &Value) -> bool {
@@ -48,6 +52,8 @@ pub(crate) fn missing_invocation(value: &Value) -> bool {
 pub fn input_recovery_code(message: &str) -> Option<&'static str> {
     if message == INVOCATION_REQUIRED_MESSAGE {
         Some(INVOCATION_REQUIRED_CODE)
+    } else if message == LEGACY_COMMAND_INVALID_MESSAGE {
+        Some(LEGACY_COMMAND_INVALID_CODE)
     } else if message.strip_prefix("invalid execution profile: ")
         == Some(crate::execution_policy_profiles::DIRECT_PROGRAM_REQUIRED_MESSAGE)
     {
@@ -90,7 +96,16 @@ pub async fn execute(
     let (program, args, cwd) =
         resolve_invocation_from_input(&input).ok_or_else(|| ToolError::InvalidInput {
             tool: NAME.into(),
-            message: INVOCATION_REQUIRED_MESSAGE.into(),
+            message: if input.program.is_none()
+                && input
+                    .command
+                    .as_deref()
+                    .is_some_and(|command| !command.trim().is_empty())
+            {
+                LEGACY_COMMAND_INVALID_MESSAGE.into()
+            } else {
+                INVOCATION_REQUIRED_MESSAGE.into()
+            },
         })?;
     let resolved =
         ExecutionPolicyProfile::resolve(NAME).map_err(|error| ToolError::InvalidInput {
@@ -293,21 +308,98 @@ fn resolve_invocation_from_input(input: &Input) -> Option<(String, Vec<String>, 
             input.cwd.clone(),
         ));
     }
-    let command = input.command.as_deref()?;
-    let (cwd, command) = if let Some((prefix, rest)) = command.split_once("&&") {
-        let prefix = prefix.trim();
-        if let Some(path) = prefix.strip_prefix("cd ") {
-            (Some(path.trim().trim_matches('"').to_string()), rest.trim())
-        } else {
-            (None, command)
+    let parts = legacy_command_tokens(input.command.as_deref()?)?;
+    // The historical cd prefix is one constrained cwd, not a second process.
+    // Only an unquoted standalone && in that exact position is accepted.
+    let (cwd, command) = if parts.len() >= 4
+        && parts[0].value == "cd"
+        && !parts[0].quoted
+        && parts[2].is_cd_separator()
+    {
+        if parts[1].value.is_empty() || parts[1].unquoted_operator {
+            return None;
         }
+        (Some(parts[1].value.clone()), &parts[3..])
     } else {
-        (None, command)
+        (None, parts.as_slice())
     };
-    let mut parts = command.split_whitespace();
-    let program = parts.next()?.to_string();
-    let args = parts.map(ToString::to_string).collect::<Vec<_>>();
+    if cwd
+        .as_ref()
+        .zip(input.cwd.as_ref())
+        .is_some_and(|(legacy, explicit)| legacy != explicit)
+    {
+        return None;
+    }
+    let cwd = cwd.or_else(|| input.cwd.clone());
+    if command.iter().any(|token| token.unquoted_operator) {
+        return None;
+    }
+    let program = command.first()?.value.clone();
+    if program.is_empty() {
+        return None;
+    }
+    let args = command[1..]
+        .iter()
+        .map(|token| token.value.clone())
+        .collect();
     Some((program.clone(), inject_codex_model(&program, args), cwd))
+}
+
+#[derive(Default)]
+struct LegacyToken {
+    value: String,
+    quoted: bool,
+    unquoted_operator: bool,
+}
+
+impl LegacyToken {
+    fn is_cd_separator(&self) -> bool {
+        !self.quoted && self.unquoted_operator && self.value == "&&"
+    }
+}
+
+// A deliberately small, platform-independent argument grammar, not a shell:
+// balanced single/double quotes group literal text (including empty args),
+// backslashes remain literal Windows path characters, and nothing expands.
+// Unquoted shell operators are rejected even inside a mixed/attached token.
+// For literal quote characters or exact arguments use program + args.
+fn legacy_command_tokens(command: &str) -> Option<Vec<LegacyToken>> {
+    let mut tokens = Vec::new();
+    let mut token = LegacyToken::default();
+    let mut started = false;
+    let mut quote = None;
+    for ch in command.chars() {
+        if ch.is_control() && ch != '\t' {
+            return None;
+        }
+        if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            } else {
+                token.value.push(ch);
+            }
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            token.quoted = true;
+            started = true;
+        } else if ch.is_whitespace() {
+            if started {
+                tokens.push(std::mem::take(&mut token));
+                started = false;
+            }
+        } else {
+            token.unquoted_operator |= matches!(ch, '&' | '|' | ';' | '<' | '>');
+            token.value.push(ch);
+            started = true;
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if started {
+        tokens.push(token);
+    }
+    Some(tokens)
 }
 
 fn inject_codex_model(program: &str, mut args: Vec<String>) -> Vec<String> {
@@ -570,6 +662,148 @@ mod tests {
                 Some("src".to_string())
             ))
         );
+    }
+
+    #[test]
+    fn legacy_command_preserves_quoted_messages_and_embedded_format_arguments() {
+        assert_eq!(
+            resolve_invocation(&json!({
+                "command": r#"git commit -m "docs: add AGENTS.md rules and ROADMAP.md roadmap""#
+            })),
+            Some((
+                "git".to_owned(),
+                vec![
+                    "commit".to_owned(),
+                    "-m".to_owned(),
+                    "docs: add AGENTS.md rules and ROADMAP.md roadmap".to_owned()
+                ],
+                None
+            ))
+        );
+        assert_eq!(
+            resolve_invocation(&json!({"command": r#"git log -3 --format="%H %P %s""#})),
+            Some((
+                "git".to_owned(),
+                vec![
+                    "log".to_owned(),
+                    "-3".to_owned(),
+                    "--format=%H %P %s".to_owned()
+                ],
+                None
+            ))
+        );
+        assert_eq!(
+            resolve_invocation(&json!({"command": r#"git log -3 --format="%H|%P|%s""#})),
+            Some((
+                "git".to_owned(),
+                vec![
+                    "log".to_owned(),
+                    "-3".to_owned(),
+                    "--format=%H|%P|%s".to_owned()
+                ],
+                None
+            ))
+        );
+        assert_eq!(
+            resolve_invocation(&json!({"command": r#"git log -3 --format="%H>%P;%s&x<y""#})),
+            Some((
+                "git".to_owned(),
+                vec![
+                    "log".to_owned(),
+                    "-3".to_owned(),
+                    "--format=%H>%P;%s&x<y".to_owned()
+                ],
+                None
+            ))
+        );
+    }
+
+    #[test]
+    fn legacy_command_is_literal_not_a_shell_and_preserves_windows_paths() {
+        assert_eq!(
+            resolve_invocation(&json!({"command": r#"git add "src\some directory\file.cs""#})),
+            Some((
+                "git".to_owned(),
+                vec!["add".to_owned(), r"src\some directory\file.cs".to_owned()],
+                None
+            ))
+        );
+        assert_eq!(
+            resolve_invocation(&json!({"command": r#"git commit -m 'A && B $HOME *.rs' -- "" "#})),
+            Some((
+                "git".to_owned(),
+                vec![
+                    "commit".to_owned(),
+                    "-m".to_owned(),
+                    "A && B $HOME *.rs".to_owned(),
+                    "--".to_owned(),
+                    "".to_owned()
+                ],
+                None
+            ))
+        );
+        assert_eq!(
+            resolve_invocation(&json!({"command": r#"cd "src\some directory" && git status"#})),
+            Some((
+                "git".to_owned(),
+                vec!["status".to_owned()],
+                Some(r"src\some directory".to_owned())
+            ))
+        );
+        for command in [
+            "git status && git push",
+            "git status | git push",
+            "git status > file",
+            "git status&&git push",
+            "git status>out",
+            "git status|more",
+            r#"git commit -m "message";git status"#,
+            "git status 2>out",
+            "git log --format=%H|%P|%s",
+            r#"git log --format="%H"|"more""#,
+            "cd src&& git status",
+            "cd src &&git status",
+            r#"cd src "&"& git status"#,
+            r#"cd src && "git">out"#,
+            "cd src && git status && git push",
+            "git commit -m \"unclosed",
+            "git status\ngit push",
+        ] {
+            assert!(
+                resolve_invocation(&json!({"command": command})).is_none(),
+                "{command:?}"
+            );
+        }
+        assert!(
+            resolve_invocation(&json!({"command":"cd src && git status","cwd":"other"})).is_none()
+        );
+        assert_eq!(
+            resolve_invocation(&json!({"command":"git status","cwd":"src"})),
+            Some((
+                "git".to_owned(),
+                vec!["status".to_owned()],
+                Some("src".to_owned())
+            ))
+        );
+        // Direct JSON args remain byte-for-byte literal, including quotes.
+        let args = vec!["commit", "-m", "message with \"quotes\" && literal | ; > <"];
+        assert_eq!(
+            resolve_invocation(&json!({"program": "git", "args": args})),
+            Some((
+                "git".to_owned(),
+                args.into_iter().map(str::to_owned).collect(),
+                None
+            ))
+        );
+    }
+
+    #[test]
+    fn malformed_legacy_command_has_stable_recovery_code() {
+        assert_eq!(
+            input_recovery_code(LEGACY_COMMAND_INVALID_MESSAGE),
+            Some(LEGACY_COMMAND_INVALID_CODE)
+        );
+        assert_eq!(input_recovery_code("arbitrary invalid command"), None);
     }
 
     #[test]
