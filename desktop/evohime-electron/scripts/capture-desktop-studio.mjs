@@ -14,6 +14,7 @@ const { chromium } = createRequire(import.meta.url)(resolve(playwrightPath))
 let server
 let browser
 let stage = 'starting'
+const captureStarted = performance.now()
 const timeout = setTimeout(() => {
   console.error('Desktop Studio visual capture timed out at ' + stage)
   process.exit(1)
@@ -126,7 +127,7 @@ async function verifyNarrowHiveTaskAccess(page) {
 // rAF cadence is the browser's presentation opportunity, not GPU FPS or a
 // direct measure of individual scene primitives. CDP metrics are page-level.
 const sceneEvidence = { schema: 1, fixture: 'synthetic-hive-studio', browser: null, cases: [] }
-async function captureSceneEvidence(page, name, recordFrames = false) {
+async function captureSceneEvidence(page, name, recordFrames = false, appendCase = true) {
   stage = 'measure ' + name
   const canvas = page.getByTestId('hive-city-canvas')
   const bounds = await canvas.boundingBox()
@@ -209,8 +210,9 @@ async function captureSceneEvidence(page, name, recordFrames = false) {
       })
     }
   }
-  sceneEvidence.cases.push(evidence)
+  if (appendCase) sceneEvidence.cases.push(evidence)
   console.info('Hive Studio evidence: ' + JSON.stringify(evidence))
+  return evidence
 }
 
 async function zoomHive(page, name, width, height) {
@@ -235,9 +237,9 @@ async function zoomHive(page, name, width, height) {
 
 // Deliberately separate from the seven comparable cadence captures: profiling
 // makes performance.now calls on the renderer's main thread.
-async function captureDensePhaseProfile(page, origin) {
-  stage = 'dense64 scene phase profile'
-  await page.setViewportSize({ width: 1440, height: 900 })
+async function captureDensePhaseProfile(page, origin, viewport = { width: 1440, height: 900 }) {
+  stage = 'dense64 scene phase profile ' + viewport.width + 'x' + viewport.height
+  await page.setViewportSize(viewport)
   await page.goto(origin + '/hive-studio.html?sceneProfile=1', { waitUntil: 'domcontentloaded' })
   await changeScenario(page, 'max-projection', 64, 24)
   await page.getByTestId('hive-city-canvas').waitFor({ state: 'visible' })
@@ -279,6 +281,116 @@ async function captureDensePhaseProfile(page, origin) {
 
 // Coordinates come from the opt-in actual paint, not a fabricated map or
 // private camera mutation. Only ordinary wheel and middle-button pan change it.
+
+const HIGH_DPI_VIEWPORT = { width: 1920, height: 1080 }
+const HIGH_DPI_DPR = 2
+
+// Actual backing dimensions, not an estimate from the viewport or a PNG.
+// clientWidth/clientHeight are exactly the inputs used by the renderer.
+async function readHighDpiBacking(page) {
+  const selector = '[data-testid="hive-city-canvas"]'
+  let settled = true
+  try {
+    await page.waitForFunction(({ selector, dpr }) => {
+      const canvas = document.querySelector(selector)
+      return canvas instanceof HTMLCanvasElement && window.devicePixelRatio === dpr &&
+        canvas.clientWidth > 100 && canvas.clientHeight > 100 &&
+        canvas.width === Math.round(canvas.clientWidth * dpr) &&
+        canvas.height === Math.round(canvas.clientHeight * dpr)
+    }, { selector, dpr: HIGH_DPI_DPR }, { timeout: 8000 })
+  } catch {
+    // Preserve the actual mismatched receipt instead of assuming emulation worked.
+    settled = false
+  }
+  const geometry = await page.locator(selector).evaluate(canvas => {
+    const rect = canvas.getBoundingClientRect()
+    return {
+      dpr: window.devicePixelRatio,
+      canvasCssClientPx: { width: canvas.clientWidth, height: canvas.clientHeight },
+      canvasCssRectPx: { width: rect.width, height: rect.height },
+      canvasBackingPx: { width: canvas.width, height: canvas.height },
+      backingPixels: canvas.width * canvas.height,
+      backingPerCssClientPx: {
+        x: canvas.clientWidth > 0 ? canvas.width / canvas.clientWidth : null,
+        y: canvas.clientHeight > 0 ? canvas.height / canvas.clientHeight : null
+      }
+    }
+  })
+  return { ...geometry, settled, confirmed: settled && geometry.dpr === HIGH_DPI_DPR &&
+    geometry.canvasCssClientPx.width > 100 && geometry.canvasCssClientPx.height > 100 &&
+    geometry.backingPerCssClientPx.x === HIGH_DPI_DPR && geometry.backingPerCssClientPx.y === HIGH_DPI_DPR }
+}
+
+// One additional independent, bounded case after the original studio suite.
+// No DPR2 screenshot, animation frames, full-canvas pixel readback, production
+// instrumentation or GPU claims. Fresh document for cadence and phase profile.
+async function captureHighDpiDenseCase(browser, origin, baselineProfile, errors) {
+  const fixture = 'dense64-of-256'
+  const result = {
+    status: 'unavailable', fixture, viewportCssPx: HIGH_DPI_VIEWPORT, expectedDpr: HIGH_DPI_DPR,
+    note: 'Synthetic headless Chromium; cadence is rAF, phases synchronous JS/Canvas API, not GPU or installed performance.'
+  }
+  // Keep the existing 300s watchdog authoritative and leave time for teardown.
+  if (performance.now() - captureStarted > 225_000) {
+    return { ...result, reason: 'insufficient_watchdog_budget' }
+  }
+  stage = 'high-DPI context'
+  let context, cutoff, exceeded = false, step = 'context'
+  try {
+    context = await browser.newContext({ viewport: HIGH_DPI_VIEWPORT, deviceScaleFactor: HIGH_DPI_DPR })
+    cutoff = setTimeout(() => {
+      exceeded = true
+      void context.close().catch(() => {})
+    }, 60_000)
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url())
+      return url.pathname.startsWith('/hive-studio-api/') || (url.origin !== origin && !['data:', 'blob:'].includes(url.protocol))
+        ? route.abort() : route.continue()
+    })
+    const page = await context.newPage()
+    page.setDefaultTimeout(8000)
+    page.on('pageerror', error => errors.push('DPR2 synthetic fixture: ' + error.message))
+    await page.bringToFront()
+    step = 'cold_document_and_backing'
+    const started = performance.now()
+    await page.goto(origin + '/hive-studio.html', { waitUntil: 'domcontentloaded' })
+    await changeScenario(page, 'max-projection', 64, 24)
+    await page.waitForFunction(() => document.querySelector('[data-testid="hive-agent-projection-count"]')?.textContent?.trim() === 'Показано 64 из 256')
+    result.cadenceBackingBefore = await readHighDpiBacking(page)
+    result.navigationAndFixtureToBackingMs = performance.now() - started
+    if (!result.cadenceBackingBefore.confirmed) {
+      return { ...result, reason: 'high_dpi_backing_not_confirmed' }
+    }
+    // Navigation, fixture controls and valid backing readiness, NOT pure raster-build time.
+    await page.waitForTimeout(850)
+    step = 'cadence'
+    result.cadence = await captureSceneEvidence(page, 'hive-dense64-dpr2', false, false)
+    result.cadenceBackingAfter = await readHighDpiBacking(page)
+    step = 'phase_profile'
+    result.phaseProfile = await captureDensePhaseProfile(page, origin, HIGH_DPI_VIEWPORT)
+    result.profileBackingAfter = await readHighDpiBacking(page)
+    const sameBacking = (a, b) => a.confirmed && b.confirmed &&
+      a.canvasBackingPx.width === b.canvasBackingPx.width &&
+      a.canvasBackingPx.height === b.canvasBackingPx.height && a.dpr === b.dpr
+    const exactFixture = profile => profile?.status === 'ready' &&
+      ['agents', 'dispatches', 'journeys'].every(name =>
+        profile.activity?.[name]?.min === 64 && profile.activity[name].max === 64)
+    result.comparableFixture = exactFixture(baselineProfile) && exactFixture(result.phaseProfile)
+    result.stableBacking = sameBacking(result.cadenceBackingBefore, result.cadenceBackingAfter) &&
+      sameBacking(result.cadenceBackingAfter, result.profileBackingAfter)
+    const ready = result.comparableFixture && result.stableBacking &&
+      !result.cadence.timedOut && result.cadence.intervalCount > 0
+    return { ...result, status: ready ? 'ready' : 'partial',
+      ...(ready ? {} : { reason: 'cadence_profile_or_geometry_not_confirmed' }) }
+  } catch {
+    return { ...result, status: result.cadence ? 'partial' : 'unavailable',
+      reason: exceeded ? 'high_dpi_60s_budget' : 'high_dpi_' + step + '_not_confirmed' }
+  } finally {
+    clearTimeout(cutoff)
+    if (context) await context.close().catch(() => {})
+  }
+}
+
 async function captureFocusedObject(page, origin, kind, role = null) {
   stage = 'close-up ' + kind + (role ? ':' + role : '')
   const desiredZoom = role ? 2.2 : 1.1
@@ -598,6 +710,10 @@ try {
     await page.waitForTimeout(300)
     await snapshot(page, 'updater-six-modules-' + theme, 1240, 540)
   }
+  const highDpi = await captureHighDpiDenseCase(browser, origin, phaseProfile, errors)
+  console.info('Hive Studio high-DPI evidence: ' + JSON.stringify(highDpi))
+  await writeFile(resolve(output, 'hive-scene-performance.json'), JSON.stringify({ ...sceneEvidence,
+    phaseProfile, closeUps, highDpi }, null, 2) + '\n')
   if (errors.length) throw new Error('Renderer error: ' + errors.join('; '))
 } catch (error) {
   console.error('Desktop Studio failed at ' + stage, error)
