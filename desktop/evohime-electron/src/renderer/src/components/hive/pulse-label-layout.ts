@@ -182,7 +182,7 @@ export interface OrbitLabelCandidate {
   readonly priority: number
   readonly variants: readonly { readonly width: number; readonly height: number }[]
 }
-export interface OrbitLabelSlot { readonly variant: number; readonly slot: number }
+export interface OrbitLabelSlot { readonly variant: number; readonly slot: number; readonly priority?: number }
 export interface OrbitLabelPlacement extends OrbitLabelSlot { readonly id: string; readonly box: LabelBox }
 
 export function orbitLabelOverlaps(a: LabelBox, b: LabelBox, gap = 3): boolean {
@@ -202,6 +202,11 @@ export function compactOrbitLabel(text: string, width: number, measure: (text: s
     if (measure(candidate) <= width) return candidate
   }
   return '…'
+}
+
+/** File access changes the live dot and route, not the label admission order. */
+export function planetLabelPriority(selected: boolean, hovered: boolean): number {
+  return selected ? 7 : hovered ? 6 : 0
 }
 
 /** Единый admission: при конфликте подпись не рисуется, а не просвечивает. */
@@ -224,10 +229,19 @@ export function admitOrbitLabels(
       ? Math.atan2(candidate.outward.y, candidate.outward.x) : -Math.PI / 2
     const maxSlots = candidate.priority >= 3 ? 16 : 8
     let accepted: OrbitLabelPlacement | null = null
-    for (const [variant, size] of candidate.variants.entries()) {
+    const prior = previous.get(candidate.id)
+    const variants = candidate.variants.map((_, index) => index)
+    // Keep an admitted compact label until it genuinely conflicts, rather
+    // than expanding it into newly free space and displacing neighbors.
+    // Explicit selection/hover may upgrade a label to its detailed variant.
+    const priorityUpgraded = candidate.priority >= 6 && prior?.priority !== undefined && candidate.priority > prior.priority
+    if (prior && !priorityUpgraded && variants.includes(prior.variant)) {
+      variants.splice(variants.indexOf(prior.variant), 1); variants.unshift(prior.variant)
+    }
+    for (const variant of variants) {
+      const size = candidate.variants[variant]!
       if (![size.width, size.height].every(Number.isFinite) || size.width <= 0 || size.height <= 0 ||
           size.width > viewport.width || size.height > viewport.height) continue
-      const prior = previous.get(candidate.id)
       const slots = Array.from({ length: maxSlots }, (_, slot) => slot)
       if (prior?.variant === variant && slots.includes(prior.slot)) {
         slots.splice(slots.indexOf(prior.slot), 1); slots.unshift(prior.slot)

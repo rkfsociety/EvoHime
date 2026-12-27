@@ -4,13 +4,15 @@ import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
-import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
+import { activeHoneycombDispatches, applyCityIslandToHoneycombCity, cityWorkspaceKey } from '@shared/hive-city-map'
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
 import { hiveAgentDisplayName, translate } from '../../i18n'
 import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@shared/hive-pulse-palette'
-import { admitOrbitLabels, cachedOrbitLabelVariant, compactOrbitLabel, wrapPulseLabel, type LabelBox, type OrbitLabelCandidate, type OrbitLabelSlot } from './pulse-label-layout'
+import { admitOrbitLabels, cachedOrbitLabelVariant, compactOrbitLabel, planetLabelPriority, wrapPulseLabel, type LabelBox, type OrbitLabelCandidate, type OrbitLabelSlot } from './pulse-label-layout'
 import {
   buildPulseLayout,
+  planetAgentEnvelopes,
+  pulseOverviewFitKey,
   agentOrbitRole,
   easeCosmicAgentPosition,
   clusterModuleOffset,
@@ -241,6 +243,8 @@ export interface HiveCitySceneProps {
   readonly world?: HoneycombWorldState | undefined
   readonly projectMap?: CityIsland | null | undefined
   readonly projectName?: string | undefined
+  /** Selected configured workspace, stable through fallback/Survey polling. */
+  readonly projectPath?: string | undefined
   readonly mapUnavailableReason?: CityIslandUnavailableReason | null | undefined
   readonly mapAvailability?: HiveMapAvailability | undefined
   readonly queenWorking?: boolean | undefined
@@ -338,7 +342,7 @@ function relayRoleKey(role: string): string {
  * backend node id is drawn twice — as the highlighted node and an extra
  * snapshot node with the same name.
  */
-function addActiveAgentHints(
+export function addActiveAgentHints(
   world: HoneycombWorldState,
   activeAgents: readonly HiveCityAgentHint[] | undefined
 ): { world: HoneycombWorldState; liveIds: ReadonlyMap<string, string> } {
@@ -348,13 +352,26 @@ function addActiveAgentHints(
   if (cityIndex < 0) return { world, liveIds: liveIdsByNode }
   const city = world.cities[cityIndex]!
   const hints = [...new Map(activeAgents.map((agent, index) => [agent.id || `#${index}`, agent] as const)).values()]
+  // The shared filter with no working agents admits only current authoritative
+  // backend returns. A task may already be completed while its return is en route.
+  const returnKeys = new Set(activeHoneycombDispatches(world, []).map((dispatch) =>
+    JSON.stringify([dispatch.cityId, dispatch.agentId, dispatch.role, dispatch.id])
+  ))
   const idleNodeKeys = new Set<string>()
+  const returningHints = new Map<string, HiveCityAgentHint>()
   for (const [sectorIndex, sector] of city.sectors.entries()) {
     for (const [agentIndex, agent] of sector.agents.entries()) {
-      if (hints.some((hint) =>
+      const completed = hints.find((hint) =>
         normalizeHintText(hint.currentAction) === 'completed' && hint.id === agent.id
-      )) {
-        idleNodeKeys.add(`${sectorIndex}:${agentIndex}`)
+      )
+      if (completed) {
+        const key = `${sectorIndex}:${agentIndex}`
+        // Reserve the node against unrelated live hints even during its return.
+        idleNodeKeys.add(key)
+        if (relayRoleKey(completed.role) === agent.role &&
+            returnKeys.has(JSON.stringify([city.id, agent.id, agent.role, agent.activeTripId]))) {
+          returningHints.set(key, completed)
+        }
       }
     }
   }
@@ -421,6 +438,12 @@ function addActiveAgentHints(
         liveIdsByNode.set(agent.id, hint.id)
         const name = hint.displayName?.trim() || agent.name
         return agent.busy && agent.name === name ? agent : { ...agent, name, busy: true }
+      }
+      const returning = returningHints.get(key)
+      if (returning) {
+        liveIdsByNode.set(agent.id, returning.id)
+        const name = returning.displayName?.trim() || agent.name
+        return agent.name === name ? agent : { ...agent, name }
       }
       if (idleNodeKeys.has(key) && (agent.busy || agent.activeTripId !== null)) {
         return { ...agent, busy: false, activeTripId: null }
@@ -1032,7 +1055,7 @@ function drawOrbitLabels(
       const detail = camera.zoom > .32 || isSelected || isHovered
         ? `${cluster.modules.length} ${translate('мод.')} · ${cluster.fileCount} ${translate('файлов')}` : ''
       add(`cluster:${cluster.id}`, { ...position, radius }, { x: pose.x - city.centerX, y: pose.y - city.centerY },
-        cluster.label, detail, isSelected ? 7 : isHovered ? 6 : active ? 2 : 0,
+        cluster.label, detail, planetLabelPriority(isSelected, isHovered),
         districtTint(cluster.accentHue, 1), active, selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1)
     }
   }
@@ -1058,7 +1081,7 @@ function drawOrbitLabels(
     const label = byId.get(item.id), variant = label?.variants[item.variant]
     if (!label || !variant) continue
     const { box } = item
-    next.set(item.id, { variant: item.variant, slot: item.slot })
+    next.set(item.id, { variant: item.variant, slot: item.slot, priority: label.candidate.priority })
     ctx.globalAlpha = label.opacity
     roundedRectPath(ctx, box.x, box.y, box.width, box.height, 4)
     ctx.fillStyle = palette.label; ctx.fill()
@@ -1110,11 +1133,28 @@ export function pulseNeedsContinuousFrames(paused: boolean, reduced: boolean, jo
   return !paused && (!reduced || journeyCount > 0)
 }
 
+/** Project-local presentation identity, never an identity for agents or files.
+ * The legacy fallback reuses city-eva across workspaces; prefer the exact
+ * workspace path/key over that placeholder or a mutable project display name. */
+export function pulseSceneProjectIdentity(
+  world: HoneycombWorldState, projectMap: CityIsland | null | undefined, projectName: string | undefined,
+  projectPath?: string
+): string {
+  const city = world.cities.find(item => item.id === world.primaryCityId)
+  const path = projectPath?.trim() || city?.projectPath?.trim()
+  if (path) return `workspace:${cityWorkspaceKey(path)}`
+  const key = projectMap?.workspace_key?.trim()
+  if (key) return `workspace:${key}`
+  const name = projectName?.trim() || projectMap?.name.trim() || city?.projectName.trim() || ''
+  return JSON.stringify(['legacy-project', city?.id ?? world.primaryCityId, name])
+}
+
 export function HivePulseScene({
   status,
   world: worldProp,
   projectMap,
   projectName,
+  projectPath,
   mapUnavailableReason,
   mapAvailability: mapAvailabilityProp,
   queenOverlay,
@@ -1153,12 +1193,20 @@ export function HivePulseScene({
     return addActiveAgentHints(next, activeAgents)
   }, [worldProp, projectMap, projectName, activeAgents])
 
+  const sceneIdentity = pulseSceneProjectIdentity(world, projectMap, projectName, projectPath)
+  const canRetainEnvelope = hasAvailableWorld && (worldProp !== undefined ||
+    (projectMap != null && projectMap.status !== 'unavailable'))
   const [viewportAspect, setViewportAspect] = useState(1)
-  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly, overview, true, viewportAspect, true), [world, activeAgentsOnly, overview, viewportAspect])
-  const autoFitLayout = overview
-    ? [...layout.primary.clusters.map((c) => `${Math.round(c.x)},${Math.round(c.y)},${c.radius}`),
-      ...layout.primary.agents.map((a) => `${Math.round(a.x)},${Math.round(a.y)}`)].join(';')
-    : layout
+  const planetEnvelope = useRef<{ identity: string; values: ReadonlyMap<string, number> }>({ identity: '', values: new Map() })
+  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly, overview, true, viewportAspect, true,
+    canRetainEnvelope && planetEnvelope.current.identity === sceneIdentity ? planetEnvelope.current.values : undefined
+  ), [world, activeAgentsOnly, overview, viewportAspect, canRetainEnvelope, sceneIdentity])
+  useEffect(() => {
+    // A loading/unavailable pseudo-world neither contributes a floor nor
+    // consumes the last confirmed one for the same actual workspace.
+    if (canRetainEnvelope) planetEnvelope.current = { identity: sceneIdentity, values: planetAgentEnvelopes(layout) }
+  }, [layout, canRetainEnvelope, sceneIdentity])
+  const autoFitLayout = overview ? pulseOverviewFitKey(layout) : layout
   const visuals = useMemo(() => ({
     liveIds, approvalIds, outcomes,
     actions: new Map(activeAgents?.map((agent) => [agent.id, agent.currentAction] as const)),
@@ -1204,7 +1252,8 @@ export function HivePulseScene({
   const cameraUserAdjustedRef = useRef(false)
   const cameraTarget = useRef<PulseCamera | null>(null)
   const fitted = useRef(false)
-  const cameraCityIdRef = useRef(world.primaryCityId)
+  const cameraProjectIdentityRef = useRef(sceneIdentity)
+  const sceneIdentityRef = useRef(sceneIdentity)
   const panDragRef = useRef({ active: false, lastX: 0, lastY: 0 })
   const clusterPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
   const agentPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
@@ -1220,6 +1269,7 @@ export function HivePulseScene({
   const selectedRef = useRef<SelectedTarget | null>(null)
 
   worldRef.current = world
+  sceneIdentityRef.current = sceneIdentity
   layoutRef.current = layout
   timeScaleRef.current = timeScale
   onDispatchArrivedRef.current = onDispatchArrived
@@ -1270,12 +1320,12 @@ export function HivePulseScene({
   }, [overview])
 
   useEffect(() => {
-    if (cameraCityIdRef.current === world.primaryCityId) return
-    cameraCityIdRef.current = world.primaryCityId
+    if (!canRetainEnvelope || cameraProjectIdentityRef.current === sceneIdentity) return
+    cameraProjectIdentityRef.current = sceneIdentity
     cameraUserAdjustedRef.current = false
     setMapSelection(null)
     fitCamera(!overview)
-  }, [fitCamera, overview, world.primaryCityId])
+  }, [fitCamera, overview, canRetainEnvelope, sceneIdentity])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -1285,7 +1335,9 @@ export function HivePulseScene({
         const measured = Math.round(Math.max(0.45, Math.min(2.4, canvas.clientWidth / canvas.clientHeight)) * 10) / 10
         setViewportAspect((current) => current === measured ? current : measured)
       }
-      fitCamera(false)
+      // Keep the last camera while a known project's map is temporarily
+      // unavailable; the initial fallback may still fit its real visible agents.
+      if (canRetainEnvelope || !fitted.current) fitCamera(false)
       invalidateFrameRef.current()
     }
     fitWhenPristine()
@@ -1296,7 +1348,7 @@ export function HivePulseScene({
       resizeObserver?.disconnect()
       window.removeEventListener('resize', fitWhenPristine)
     }
-  }, [fitCamera, autoFitLayout, hasAvailableWorld, layout.primary.clusters.length])
+  }, [fitCamera, autoFitLayout, hasAvailableWorld, canRetainEnvelope, layout.primary.clusters.length])
 
   const applyZoom = useCallback(
     (nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): void => {
@@ -1426,8 +1478,11 @@ export function HivePulseScene({
       const visual = visualRef.current
       const focus = selectedRef.current?.kind === 'agent' ? selectedRef.current.id : null
       const alphaFor = (id: string): number => focus && id !== focus ? 0.22 : 1
-      if (previousCity !== currentWorld.primaryCityId) {
-        previousCity = currentWorld.primaryCityId
+      const renderedCityIdentity = JSON.stringify([sceneIdentityRef.current, currentWorld.primaryCityId])
+      if (previousCity !== renderedCityIdentity) {
+        previousCity = renderedCityIdentity
+        clusterPosesRef.current.clear()
+        agentPosesRef.current.clear()
         previousPlanetDetail.clear()
         planetRasterFailures.clear()
         lastAgents.clear()

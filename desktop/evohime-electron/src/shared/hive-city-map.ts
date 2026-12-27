@@ -976,7 +976,7 @@ export function applyCityIslandToHoneycombCity(
 }
 
 /** Matches Rust's FNV-1a 128-bit hash of the exact configured workspace reference. */
-function cityWorkspaceKey(path: string): string {
+export function cityWorkspaceKey(path: string): string {
   let hash = 0x6c62272e07bb014262b821756295c58dn
   for (const byte of new TextEncoder().encode(path.trim())) {
     hash = BigInt.asUintN(128, (hash ^ BigInt(byte)) * 0x0000010000000000000000000000013bn)
@@ -1015,30 +1015,55 @@ function relayRoleForSlug(role: string): HoneycombAgentRole {
   return role.trim().toLowerCase() || 'agent'
 }
 
-/** Keeps at most one current Honeycomb pulse per active Hive agent. */
+/** True only for a backend-issued, same-city return still tied to its agent. */
+function isAuthoritativeReturn(dispatch: HoneycombPulseDispatch, cityId: string, agent: HoneycombAgent): boolean {
+  return agent.busy && agent.activeTripId === dispatch.id &&
+    dispatch.agentId === agent.id && dispatch.role === agent.role &&
+    dispatch.cityId === cityId && dispatch.fromNodeId === agent.sectorId &&
+    dispatch.toNodeId === `${cityId}:citadel` && dispatch.pulseKind !== 'file_access'
+}
+
+/** Keeps at most one current Honeycomb pulse per active Hive agent.
+ * An authoritative return can outlive the separate task snapshot's completion.
+ */
 export function activeHoneycombDispatches(
   world: HoneycombWorldState,
   activeAgents: readonly ActiveHiveAgentReference[]
 ): readonly HoneycombPulseDispatch[] {
-  if (activeAgents.length === 0) return []
-  const agentsById = new Map(
-    world.cities.flatMap((city) => city.sectors.flatMap((sector) => sector.agents))
-      .map((agent) => [agent.id, agent] as const)
-  )
-  const newestByAgent = new Map<string, HoneycombPulseDispatch>()
+  if (world.paused) return []
+  const tripCounts = new Map<string, number>()
   for (const dispatch of world.activeDispatches) {
-    const agent = agentsById.get(dispatch.agentId)
-    if (!agent?.busy || agent.activeTripId !== dispatch.id) continue
+    tripCounts.set(dispatch.id, (tripCounts.get(dispatch.id) ?? 0) + 1)
+  }
+  const agentNodes = new Map<string, { cityId: string; agent: HoneycombAgent }[]>()
+  for (const city of world.cities) for (const sector of city.sectors) for (const agent of sector.agents) {
+    const key = JSON.stringify([city.id, agent.id])
+    const nodes = agentNodes.get(key) ?? []
+    nodes.push({ cityId: city.id, agent })
+    agentNodes.set(key, nodes)
+  }
+  const newestByAgent = new Map<string, HoneycombPulseDispatch>()
+  const returns = new Map<string, HoneycombPulseDispatch>()
+  for (const dispatch of world.activeDispatches) {
+    if (tripCounts.get(dispatch.id) !== 1) continue
+    const matches = agentNodes.get(JSON.stringify([dispatch.cityId, dispatch.agentId]))
+    if (matches?.length !== 1) continue
+    const node = matches[0]!
+    if (!node.agent.busy || node.agent.activeTripId !== dispatch.id || node.agent.role !== dispatch.role) continue
+    if (isAuthoritativeReturn(dispatch, node.cityId, node.agent)) {
+      returns.set(dispatch.agentId, dispatch)
+      continue
+    }
     const previous = newestByAgent.get(dispatch.agentId)
     if (!previous || dispatch.startedAtMs > previous.startedAtMs) {
       newestByAgent.set(dispatch.agentId, dispatch)
     }
   }
-  return [...newestByAgent.values()]
+  const active = [...newestByAgent.values()]
     .sort((left, right) => right.startedAtMs - left.startedAtMs)
     .slice(0, activeAgents.length)
+  return [...active, ...returns.values()]
 }
-
 /**
  * Synchronizes live Hive activity into Honeycomb agent highlights. Pulse
  * dispatches remain sourced from the backend, so an active agent without an
@@ -1074,7 +1099,10 @@ export function syncLiveHiveWorld(
     (agent) => (agent.currentAction ?? '').trim().toLowerCase() !== 'completed'
   )
 
-  if (workingAgents.length === 0 && !options.queenWorking) {
+  const returnKeys = new Set(activeHoneycombDispatches(world, []).map((dispatch) =>
+    JSON.stringify([dispatch.cityId, dispatch.agentId, dispatch.id])
+  ))
+  if (workingAgents.length === 0 && !options.queenWorking && returnKeys.size === 0) {
     return {
       ...world,
       paused: false,
@@ -1115,14 +1143,17 @@ export function syncLiveHiveWorld(
   const unmatchedAgents: { agent: ActiveHiveAgentReference; index: number }[] = []
   for (const [index, liveAgent] of workingAgents.entries()) {
     const label = (liveAgent.displayName ?? '').trim().toLowerCase()
-    let match = label
-      ? allNodes.find(
+    const exact = liveAgent.id ? allNodes.filter(
+      ({ agent }) => agent.id === liveAgent.id && agent.role === relayRoleForSlug(liveAgent.role)
+    ) : []
+    let match = exact.length === 1 && !matchedNodeKeys.has(nodeKey(exact[0]!.cityId, exact[0]!.sectorId, exact[0]!.index))
+      ? exact[0] : undefined
+    if (!match && label) match = allNodes.find(
           ({ cityId, sectorId, index: agentIndex, agent }) =>
             !matchedNodeKeys.has(nodeKey(cityId, sectorId, agentIndex)) &&
             (agent.topic.trim().toLowerCase() === label ||
               agent.name.trim().toLowerCase() === label)
         )
-      : undefined
     // Fallback by role only when liveAgent has no explicit displayName;
     // otherwise we would light up an unrelated idle worker with a different name.
     if (!match && !label) {
@@ -1146,6 +1177,7 @@ export function syncLiveHiveWorld(
       ...sector,
       agents: sector.agents.map((agent, index) => {
         const busy = matchedNodeKeys.has(nodeKey(city.id, sector.id, index))
+          || returnKeys.has(JSON.stringify([city.id, agent.id, agent.activeTripId]))
         const nextActiveTripId = busy ? agent.activeTripId : null
         if (busy) cityHasBusyAgent = true
         return busy === agent.busy && nextActiveTripId === agent.activeTripId

@@ -2,6 +2,65 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-dpr2-backing-2p4m-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "activeAgents": 64
+      },
+      "source": "docs/audit-hive-visual-stability-2026-12-27.md",
+      "note": {
+        "ru": "Синтетический A/B 52132974640, 64 станции, DPR2, одинаковые геометрия и камера; 1467 тестов, 10 пропущено. Размер холста −38,2%, p95 scenePaint 76,3→48,1 мс, p95 rAF 116,7→116,6 мс. Реальные PNG показали размытие: выигрыш плавности не подтверждён, ограничение 2,4 млн пикселей отклонено.",
+        "en": "Synthetic A/B 52132974640, 64 stations, DPR2, matched geometry/camera; 1467 tests and 10 skipped. Backing pixels −38.2%, scenePaint p95 76.3→48.1 ms, rAF p95 116.7→116.6 ms. Actual PNGs showed softening; no verified cadence gain, 2.4M cap rejected."
+      }
+    },
+    {
+      "id": "windows-hive-ui556-visual-stability-live-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.0556",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-hive-visual-stability-2026-12-27.md",
+      "note": {
+        "ru": "Живой отзыв: рывки карты при изменении состава работающих агентов, скачки подписей планет и отсутствие видимых кораблей. Измерений FPS нет. Исходники показали перепостроение планет от текущей границы орбит агентов, повторный auto-fit из-за временных позиций и смену приоритета подписи при обращении к файлу. Кандидат UI557 стабилизирует геометрию, проектную идентичность и подтверждённые обратные маршруты. CI и живой повтор ожидаются.",
+        "en": "Live feedback: map jerks when active workers change, planet labels jump and ships are not visible. No FPS measurement. Source ties planet layout to current agent-ring extent, auto-fit to transient positions and label priority to file access. UI557 candidate stabilizes geometry, workspace identity and verified return trips. CI and live replay pending."
+      }
+    },
+    {
+      "id": "windows-hive-core979-followup-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.000186",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "toolCalls": 132,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-core979-followup-2026-12-27.md",
+      "note": {
+        "ru": "Продолжение живого Core979 после исходного окна: 4 новых цикла, 2 partial и 2 budget_exhausted, 26 дочерних назначений (21 приняты, 5 пересмотр), 132 инструмента (122 успешны). 162 наблюдаемых результата шагов, 21 запуск финального ответа read-only. Коммиты/пуш не подтверждены. Затем 9 отказов подготовки отдельной рабочей копии до начала модели; на томе репозитория было около 40 МиБ свободно, точная причина Git не установлена.",
+        "en": "Continuation of live Core979 after the earlier window: four new cycles, two partial/two budget_exhausted, 26 child assignments (21 accepted, five revision), 132 tools (122 successful). 162 observed step results, 21 read-only finalizer starts. No commit/push verified. Nine subsequent isolation-preparation failures before model launch; repository volume had about 40 MiB free, exact Git failure reason unverified."
+      }
+    },
+    {
       "id": "windows-hive-core979-live-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",
@@ -3665,6 +3724,50 @@
     }
   ],
   "issues": [
+    {
+      "id": "hive-layout-live-visual-stability-2026-12-27",
+      "area": "ui",
+      "status": "partial",
+      "title": {
+        "ru": "Рывки карты Улья и исчезающие маршруты",
+        "en": "Hive map churn and missing trips"
+      },
+      "note": {
+        "ru": "Причины скачков планет и подписей локализованы в layout/auto-fit и приоритете активности. Кандидат UI557 стабилизирует проектную геометрию, подписи и сохраняет подтверждённый настоящий обратный маршрут. Ошибка адресации Core/Hive и живое подтверждение ещё открыты.",
+        "en": "Planet and label jumps localized to layout/auto-fit and activity priority. UI557 candidate stabilizes project geometry and labels and preserves a verified real return trip. Backend routing and live replay remain open."
+      },
+      "source": "docs/audit-hive-visual-stability-2026-12-27.md",
+      "history": [
+        {
+          "date": "2026-12-27",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-27",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "hive-worktree-isolation-retry-2026-12-27",
+      "area": "hive",
+      "status": "open",
+      "title": {
+        "ru": "Повтор отказа подготовки изолированной копии",
+        "en": "Repeated isolated worktree preparation failure"
+      },
+      "note": {
+        "ru": "9 повторов до запуска модели; свободное место было около 40 МиБ на томе репозитория, причина Git не доказана. Нужны точные причины и ограниченная повторная попытка только проблемного проекта без удаления данных.",
+        "en": "Nine retries before model launch; about 40 MiB was free on repository volume, exact Git cause unproven. Need precise reasons and bounded project-specific retry without deleting data."
+      },
+      "source": "docs/audit-hive-core979-followup-2026-12-27.md",
+      "history": [
+        {
+          "date": "2026-12-27",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "hive-autonomous-delivery-budget-2026-12-27",
       "area": "hive",

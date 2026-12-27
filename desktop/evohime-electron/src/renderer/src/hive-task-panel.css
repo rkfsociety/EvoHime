@@ -48,8 +48,21 @@
   align-items: center;
   flex-wrap: wrap;
 }
+.hive-current-goal--status-only {
+  background: var(--hive-hud-bg);
+  justify-content: flex-start;
+  gap: 6px 12px;
+}
+.hive-current-goal--status-only .hive-current-goal__main { flex: 0 1 auto; }
+.hive-current-goal--link-only { display: none; }
 .hive-current-goal__open-task { display: none; }
 @container hive-dashboard (max-width: 760px) {
+  .hive-current-goal--link-only {
+    display: flex;
+    justify-content: flex-end;
+    padding: 2px 8px;
+    background: var(--hive-hud-bg);
+  }
   .hive-current-goal__open-task { display: inline-flex; flex: none; align-items: center; min-height: 30px; }
 }
 .hive-task-badge {

@@ -112,6 +112,8 @@ export interface PulseCityLayout {
   readonly orbitStretch?: { readonly x: number; readonly y: number }
   /** Present only in the cosmic layout; no rings for absent roles. */
   readonly agentOrbits?: readonly PulseAgentOrbit[]
+  /** Minimum normalized planet clearance retained for the current project view. */
+  readonly planetAgentEnvelope?: number
   readonly agents: readonly PulseAgentNode[]
   readonly clusters: readonly PulseClusterNode[]
 }
@@ -275,7 +277,9 @@ export function groupModulesIntoClusters(city: HoneycombCity): readonly ClusterG
     string,
     { readonly label: string; readonly accentHue: number; readonly modules: HoneycombModuleNode[] }
   >()
-  for (const module of city.modules) {
+  // The same observed module IDs keep their satellite slots even when a full
+  // snapshot contains the rows in a different order than an earlier delta.
+  for (const module of [...city.modules].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
     const rawSectorId = typeof module.sectorId === 'string' ? module.sectorId.trim() : ''
     const sectorId = rawSectorId || `module:${module.id}`
     const current = groups.get(sectorId)
@@ -396,6 +400,24 @@ function roleStartAngle(role: string): number {
   return -Math.PI / 2 + (hash / 4294967296) * Math.PI * 2
 }
 
+function cosmicAgentRingRadius(outerRadius: number, count: number): number {
+  const chordRadius = count > 1 ? COSMIC_STATION_CLEARANCE / (2 * Math.sin(Math.PI / count)) : 0
+  return Math.max(COSMIC_AGENT_HOME_RADIUS, outerRadius + COSMIC_STATION_CLEARANCE, chordRadius)
+}
+
+/** The true retained agents reserve clearance even when hidden by the active
+ * view. No extra agents or empty role orbits are rendered. */
+function retainedCosmicAgentEnvelope(city: HoneycombCity): number {
+  const counts = new Map<string, number>()
+  for (const sector of city.sectors) for (const agent of sector.agents) {
+    const role = agentOrbitRole(agent.role)
+    counts.set(role, (counts.get(role) ?? 0) + 1)
+  }
+  let outer = COSMIC_AGENT_HOME_RADIUS - COSMIC_STATION_CLEARANCE
+  for (const role of [...counts.keys()].sort(roleOrder)) outer = cosmicAgentRingRadius(outer, counts.get(role)!)
+  return Math.max(COSMIC_AGENT_HOME_RADIUS, outer)
+}
+
 /** Compact concentric stations. Distances are guaranteed in normalized
  * coordinates; ellipse stretching only increases them. The visible agents
  * determine how many rings actually exist, not the total number of roles.
@@ -417,8 +439,7 @@ export function buildCosmicAgentOrbits(
     const group = byRole.get(role)!.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     // Chord length between adjacent stations is at least the station obstacle
     // diameters plus a docking gap. Separate rings have the same radial gap.
-    const chordRadius = group.length > 1 ? COSMIC_STATION_CLEARANCE / (2 * Math.sin(Math.PI / group.length)) : 0
-    const radius = Math.max(COSMIC_AGENT_HOME_RADIUS, outerRadius + COSMIC_STATION_CLEARANCE, chordRadius)
+    const radius = cosmicAgentRingRadius(outerRadius, group.length)
     orbits.push({ role, radius })
     const start = roleStartAngle(role), step = Math.PI * 2 / group.length
     group.forEach((agent, index) => {
@@ -440,7 +461,8 @@ export function buildPrimaryPulseLayout(
   spreadAgents = false,
   cityBlocks = false,
   viewportAspect = 1,
-  cosmicOrbits = false
+  cosmicOrbits = false,
+  minimumPlanetAgentEnvelope = 0
 ): PulseCityLayout {
   const flatAgents = city.sectors.flatMap((sector) =>
     sector.agents.filter((agent) => !activeAgentsOnly || agent.busy).map((agent) => ({ agent, sectorLabel: sector.label }))
@@ -554,7 +576,13 @@ export function buildPrimaryPulseLayout(
       return Math.SQRT2 * halfGrid
     }
     const cityClusters: PulseClusterNode[] = []
-    let previousOuter = (cosmicHomes?.outerRadius ?? homeRadius) + 36
+    // Agent activity is ephemeral; expansion may be necessary for clearance,
+    // but contraction must not move every planet when a worker finishes.
+    const actualAgentEnvelope = cosmicHomes
+      ? Math.max(cosmicHomes.outerRadius, retainedCosmicAgentEnvelope(city)) : homeRadius
+    const planetAgentEnvelope = Math.max(actualAgentEnvelope,
+      Number.isFinite(minimumPlanetAgentEnvelope) ? Math.max(0, minimumPlanetAgentEnvelope) : 0)
+    let previousOuter = planetAgentEnvelope + 36
     let offset = 0
     let layer = 0
     while (offset < sortedGroups.length) {
@@ -586,7 +614,7 @@ export function buildPrimaryPulseLayout(
       offset += chunk.length
       layer += 1
     }
-    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, ...(cosmicHomes ? { agentOrbits: cosmicHomes.orbits } : {}), agents: homes, clusters: cityClusters }
+    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, ...(cosmicHomes ? { agentOrbits: cosmicHomes.orbits } : {}), planetAgentEnvelope, agents: homes, clusters: cityClusters }
   }
 
   const pulseNodeById = new Map(agents.map((node) => [node.id, node] as const))
@@ -795,7 +823,8 @@ export function buildPulseLayout(
   spreadAgents = false,
   cityBlocks = false,
   viewportAspect = 1,
-  cosmicOrbits = false
+  cosmicOrbits = false,
+  minimumPlanetAgentEnvelopes: ReadonlyMap<string, number> = new Map()
 ): PulseLayout {
   if (world.cities.length === 0) {
     return {
@@ -829,7 +858,7 @@ export function buildPulseLayout(
     return 0
   })
 
-  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents, cityBlocks, viewportAspect, cosmicOrbits))
+  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents, cityBlocks, viewportAspect, cosmicOrbits, minimumPlanetAgentEnvelopes.get(city.id) ?? 0))
   if (localLayouts.length === 1) {
     return {
       primary: localLayouts[0]!,
@@ -854,6 +883,29 @@ export function buildPulseLayout(
     primary: placed[0]!,
     secondary: placed.slice(1)
   }
+}
+
+/** Retain only current cities' actual clearance floors; never keep old
+ * project geometry or allocate phantom station nodes to fill empty rings. */
+export function planetAgentEnvelopes(layout: PulseLayout): ReadonlyMap<string, number> {
+  const values = new Map<string, number>()
+  for (const city of [layout.primary, ...layout.secondary]) {
+    const radius = city.planetAgentEnvelope
+    if (radius !== undefined && Number.isFinite(radius) && radius > 0) values.set(city.city.id, radius)
+  }
+  return values
+}
+
+/** Camera fitting tracks the stable planet boundary rather than individual
+ * stations' transient positions. With no planets, the real stations still
+ * participate in fit whenever their outer ring changes. */
+export function pulseOverviewFitKey(layout: PulseLayout): string {
+  return JSON.stringify([layout.primary, ...layout.secondary].map(city => [
+    city.city.id, city.centerX, city.centerY, city.queenRadius, city.planetAgentEnvelope,
+    city.orbitStretch?.x, city.orbitStretch?.y,
+    city.clusters.map(cluster => [cluster.id, cluster.x, cluster.y, cluster.radius]),
+    city.clusters.length === 0 ? city.agents.map(agent => [agent.id, agent.x, agent.y]) : []
+  ]))
 }
 
 /** Rigid rotation in normalized orbit coordinates. Agent homes and module-cell

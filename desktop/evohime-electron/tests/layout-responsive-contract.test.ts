@@ -222,7 +222,7 @@ describe('responsive shell layout contract', () => {
   it('keeps the active-agent strip geometry independent of transient dispatch text and team count', () => {
     const overview = stylesheet.slice(stylesheet.indexOf('/* Hive overview: map-first workspace'),
       stylesheet.indexOf('/* Project summary gives task outcomes'))
-    expect(overview).toContain('--hive-agent-card-height: 68px;')
+    expect(overview).toContain('--hive-agent-card-height: 54px;')
     expect(overview).toContain('--hive-agent-scroll-space: 7px;')
     const strip = overview.match(/\.hive-hud-agents \.hive-agent-list \{([^}]*)\}/)?.[1]
     expect(strip).toContain('block-size: calc(var(--hive-agent-card-height) + var(--hive-agent-scroll-space));')
@@ -230,9 +230,12 @@ describe('responsive shell layout contract', () => {
     expect(strip).toContain('overflow-x: auto;')
     const empty = overview.match(/\.hive-stage--dashboard \.hive-hud-agents__empty \{([^}]*)\}/)?.[1]
     expect(empty).toContain('block-size: calc(var(--hive-agent-card-height) + var(--hive-agent-scroll-space));')
-    expect(overview).toMatch(/\.hive-agent-button__label \{[^}]*grid-template-rows: 28px 13px 13px;/)
+    expect(overview).toMatch(/\.hive-agent-button__label \{[^}]*grid-template-rows: 14px 13px 13px;/)
     expect(overview).toMatch(/\.hive-agent-button__activity \{[^}]*flex: 0 0 14px;/)
-    expect(overview).toMatch(/\.hive-agent-button__label strong \{[^}]*-webkit-line-clamp: 2;/)
+    expect(overview).toMatch(/\.hive-agent-button__label strong \{[^}]*white-space: nowrap;[^}]*text-overflow: ellipsis;/)
+    const toolbar = overview.match(/\.hive-stage--dashboard \.hive-hud-agents \{([^}]*)\}/)?.[1]
+    expect(toolbar).toContain('background: transparent;')
+    expect(toolbar).toContain('border: 0;')
   })
 
   it('keeps hive activity cards at full content height when the list scrolls', () => {

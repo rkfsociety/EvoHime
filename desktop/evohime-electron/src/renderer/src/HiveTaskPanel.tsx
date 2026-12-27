@@ -131,16 +131,22 @@ interface TaskViewProps {
   readonly waiting: boolean
 }
 
-export function HiveCurrentGoal({ data, run, selectedId, title, connected, waiting, onOpenTask }: TaskViewProps & { readonly onOpenTask?: () => void }) {
+export function HiveCurrentGoal({ data, run, selectedId, title, connected, waiting, onOpenTask, summaryMirrorsTask = false }: TaskViewProps & {
+  readonly onOpenTask?: () => void
+  /** The visible task panel already explains the same missing title or run. */
+  readonly summaryMirrorsTask?: boolean
+}) {
   const stale = isStale(data, connected)
   const duration = data && run ? durationLabel(run, data, stale) : null
   const accepted = run?.children.filter((child) => child.receiptVerified && child.status === 'accepted').length ?? 0
-  return <section className="hive-current-goal" aria-label={translate('Текущая цель')}>
-    <div className="hive-current-goal__main">
-      <span className="hive-task-kicker">{translate(run && run.status !== 'running' ? 'Последняя задача' : 'Текущая цель')}</span>
-      <strong title={title ?? undefined}>{run ? title ?? translate(run.status === 'running' && run.children.length === 0 ? 'Цель формируется' : 'Цель недоступна') : emptyLabel(data, connected, selectedId)}</strong>
-      {run && <span className="hive-current-goal__scope">{translate('Полный план не подтверждён')}</span>}
-    </div>
+  const duplicateMissing = summaryMirrorsTask && title === null
+  const linkOnly = duplicateMissing && !run
+  return <section className={`hive-current-goal${linkOnly ? ' hive-current-goal--link-only' : duplicateMissing ? ' hive-current-goal--status-only' : ''}`} aria-label={translate('Текущая цель')}>
+    {!linkOnly && <div className="hive-current-goal__main">
+      <span className="hive-task-kicker">{translate(run && run.status !== 'running' ? 'Последняя задача' : duplicateMissing ? 'Задача' : 'Текущая цель')}</span>
+      {!duplicateMissing && <strong title={title ?? undefined}>{run ? title ?? translate(run.status === 'running' && run.children.length === 0 ? 'Цель формируется' : 'Цель недоступна') : emptyLabel(data, connected, selectedId)}</strong>}
+      {run && !duplicateMissing && <span className="hive-current-goal__scope">{translate('Полный план не подтверждён')}</span>}
+    </div>}
     {run && <div className="hive-current-goal__status">
       <span className="hive-task-badge" data-status={stale && run.status === 'running' ? 'unknown' : waiting && run.status === 'running' ? 'blocked' : run.status}>{statusLabel(run, waiting, stale)}</span>
       {duration !== null && <span>{duration}</span>}

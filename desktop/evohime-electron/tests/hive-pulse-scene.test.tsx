@@ -18,12 +18,12 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames, overviewScenePadding } from '../src/renderer/src/components/hive/HivePulseScene'
-import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
+import { addActiveAgentHints, interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames, overviewScenePadding, pulseSceneProjectIdentity } from '../src/renderer/src/components/hive/HivePulseScene'
+import { rotatePulseCity, planetAgentEnvelopes, pulseOverviewFitKey } from '../src/renderer/src/components/hive/pulse-layout'
 import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles, stationHullVertices } from '../src/renderer/src/components/hive/cosmic-art'
-import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, cachedOrbitLabelVariant, ORBIT_LABEL_VARIANT_CACHE_LIMIT, compactOrbitLabel, orbitLabelOverlaps, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
-import type { HoneycombWorldState } from '../src/shared/hive-city-map'
-import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
+import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, cachedOrbitLabelVariant, ORBIT_LABEL_VARIANT_CACHE_LIMIT, compactOrbitLabel, orbitLabelOverlaps, planetLabelPriority, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
+import type { HoneycombWorldState, CityIsland } from '../src/shared/hive-city-map'
+import { cityWorkspaceKey, syncLiveHiveWorld } from '../src/shared/hive-city-map'
 
 function stepForSec(
   state: PulseJourneyState,
@@ -41,6 +41,61 @@ function stepForSec(
   }
   return arrivals
 }
+
+describe('completed Hive agent return projection', () => {
+  it('keeps only an exact authoritative return visible until arrival', () => {
+    const base = buildHoneycombStudioWorld({ scenario: 'files', stage: 'pipeline', paused: false,
+      primaryProjectConfigured: true, projectCount: 1, agentCount: 3, remodelSeed: 0 })
+    const city = base.cities[0]!
+    const agent = city.sectors.flatMap(sector => sector.agents)[0]!
+    const trip = { id: 'real-return', cityId: city.id, agentId: agent.id, role: agent.role,
+      pulseKind: 'report' as const, fromNodeId: agent.sectorId, toNodeId: `${city.id}:citadel`, startedAtMs: 42 }
+    const world: HoneycombWorldState = {
+      ...base,
+      cities: [{ ...city, sectors: city.sectors.map(sector => ({ ...sector,
+        agents: sector.agents.map(item => ({ ...item, busy: item.id === agent.id,
+          activeTripId: item.id === agent.id ? trip.id : null }))
+      })) }],
+      activeDispatches: [trip]
+    }
+    const completed = { id: agent.id, role: agent.role, displayName: 'Completed worker', currentAction: 'completed' }
+    const synced = syncLiveHiveWorld(world, [completed], { paused: false, queenWorking: false })
+    const projected = addActiveAgentHints(synced, [completed])
+    const visible = buildPulseLayout(projected.world, true).primary.agents
+    expect(visible.map(item => item.id)).toEqual([agent.id])
+    expect(projected.world.cities[0]!.sectors.flatMap(sector => sector.agents)
+      .find(item => item.id === agent.id)).toMatchObject({ busy: true, activeTripId: trip.id, name: completed.displayName })
+    expect(projected.liveIds.get(agent.id)).toBe(agent.id)
+    expect(projected.world.activeDispatches).toEqual([trip])
+    expect(completed.currentAction).toBe('completed')
+
+    const invalid: HoneycombWorldState[] = [
+      { ...world, paused: true },
+      { ...world, activeDispatches: [] },
+      { ...world, activeDispatches: [trip, trip] },
+      { ...world, cities: world.cities.map(item => ({ ...item, sectors: item.sectors.map(sector => ({
+        ...sector, agents: sector.agents.flatMap(worker => worker.id === agent.id ? [worker, worker] : [worker])
+      })) })) },
+      { ...world, cities: world.cities.map(item => ({ ...item, sectors: item.sectors.map(sector => ({
+        ...sector, agents: sector.agents.map(worker => ({ ...worker, busy: false }))
+      })) })) },
+      { ...world, activeDispatches: [{ ...trip, id: 'stale' }] },
+      { ...world, activeDispatches: [{ ...trip, agentId: 'other-agent' }] },
+      { ...world, activeDispatches: [{ ...trip, role: 'wrong-role' }] },
+      { ...world, activeDispatches: [{ ...trip, cityId: 'other-city' }] },
+      { ...world, activeDispatches: [{ ...trip, fromNodeId: 'other-sector' }] },
+      { ...world, activeDispatches: [{ ...trip, toNodeId: 'other-target' }] },
+      { ...world, activeDispatches: [{ ...trip, pulseKind: 'file_access' }] }
+    ]
+    for (const stale of invalid) {
+      const result = addActiveAgentHints(stale, [completed])
+      expect(buildPulseLayout(result.world, true).primary.agents).toHaveLength(0)
+      expect(result.liveIds.has(agent.id)).toBe(false)
+    }
+    const wrongRole = addActiveAgentHints(world, [{ ...completed, role: 'wrong-role' }])
+    expect(buildPulseLayout(wrongRole.world, true).primary.agents).toHaveLength(0)
+  })
+})
 
 describe('pulse frame scheduler', () => {
   it('coalesces repaint requests, stops when static, and cancels while hidden', () => {
@@ -327,6 +382,83 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(screen.getByTestId('hive-city-scene').className).not.toContain('hive-city-scene--panning')
   })
 
+  it('retains user zoom across a new live snapshot and permits explicit refitting', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 16, remodelSeed: 0
+    })
+    const { rerender } = render(<HivePulseScene status="active" world={world} overview activeAgentsOnly />)
+    const canvas = screen.getByTestId('hive-city-canvas')
+    Object.defineProperties(canvas, { clientWidth: { configurable: true, value: 1004 }, clientHeight: { configurable: true, value: 476 } })
+    const zoomLabel = screen.getByTestId('hive-camera-zoom')
+    fireEvent.click(screen.getByRole('button', { name: 'Вписать карту' }))
+    for (let i = 0; i < 10; i += 1) fireEvent.wheel(canvas, { deltaY: -100, clientX: 200, clientY: 200 })
+    const manualZoom = zoomLabel.textContent
+    const city = world.cities[0]!
+    const added = { ...city.modules[0]!, id: 'real-added-module', relativePath: 'new-module', name: 'New module' }
+    const updated = { ...world, revision: world.revision + 1,
+      cities: [{ ...city, modules: [...city.modules, added] }] }
+    rerender(<HivePulseScene status="active" world={updated} overview activeAgentsOnly />)
+    expect(zoomLabel.textContent).toBe(manualZoom)
+    fireEvent.click(screen.getByRole('button', { name: 'Вписать карту' }))
+    expect(zoomLabel.textContent).not.toBe(manualZoom)
+  })
+
+  it('does not retain an unavailable fallback envelope or share it between workspace keys with the same city id', () => {
+    const map = (workspaceKey: string): CityIsland => ({
+      id: 'capital-evohime', name: 'same-name', role: 'capital', source: 'live_workspace',
+      workspace_key: workspaceKey, status: 'ready', reason: null, ecosystem: 'rust',
+      structure_hash: 'a', revision_hash: 'b', accent_hue: 200,
+      districts: [{ id: 'core', label: 'Core', kind: 'core' }],
+      buildings: [{ id: 'crate', name: 'crate', district_id: 'core', kind: 'library',
+        relative_path: 'crate', file_count: 0, line_count: 0, height_weight_bp: 150, language: 'rust' }],
+      edges: [], total_files: 0, total_lines: 0
+    })
+    const mapA = map('a'.repeat(32)), mapB = map('b'.repeat(32))
+    const busy = Array.from({ length: 64 }, (_, n) => ({
+      id: 'live-worker-' + n, role: 'executor', currentAction: 'executing'
+    }))
+    const { rerender } = render(<HivePulseScene status="active" projectName="same-name" projectMap={mapA}
+      mapAvailability="loading" activeAgents={busy} overview activeAgentsOnly />)
+    const canvas = screen.getByTestId('hive-city-canvas')
+    Object.defineProperties(canvas, { clientWidth: { configurable: true, value: 1004 }, clientHeight: { configurable: true, value: 476 } })
+    fireEvent(window, new Event('resize'))
+    const zoomLabel = screen.getByTestId('hive-camera-zoom')
+    const fit = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Вписать карту' }))
+      return Number.parseInt(zoomLabel.textContent ?? '0', 10)
+    }
+    rerender(<HivePulseScene status="active" projectName="same-name" projectMap={mapA}
+      mapAvailability="available" activeAgents={[]} overview activeAgentsOnly />)
+    const firstConfirmed = fit()
+    rerender(<HivePulseScene status="active" projectName="same-name" projectMap={mapA}
+      mapAvailability="available" activeAgents={busy} overview activeAgentsOnly />)
+    const expanded = fit()
+    expect(expanded).toBeLessThan(firstConfirmed)
+    rerender(<HivePulseScene status="active" projectName="same-name" projectMap={mapA}
+      mapAvailability="available" activeAgents={[]} overview activeAgentsOnly />)
+    expect(fit()).toBe(expanded)
+    rerender(<HivePulseScene status="active" projectName="same-name" projectMap={mapB}
+      mapAvailability="available" activeAgents={[]} overview activeAgentsOnly />)
+    expect(fit()).toBe(firstConfirmed)
+
+    const fixture = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 1, remodelSeed: 0
+    })
+    const city = { ...fixture.cities[0]!, id: 'city-eva', projectName: 'same-name' }
+    const fallback = { ...fixture, primaryCityId: 'city-eva', cities: [city] }
+    expect(pulseSceneProjectIdentity(fallback, mapA, 'same-name')).not.toBe(pulseSceneProjectIdentity(fallback, mapB, 'same-name'))
+    const path = 'C:\\Projects\\SameName'
+    const authoritative = { ...fallback, cities: [{ ...city, projectPath: path }] }
+    expect(pulseSceneProjectIdentity(authoritative, null, 'renamed')).toBe(
+      pulseSceneProjectIdentity(fallback, map(cityWorkspaceKey(path)), 'same-name'))
+    // The configured selection remains authoritative even if a later
+    // authoritative Survey snapshot causes the scan prop to disappear.
+    expect(pulseSceneProjectIdentity(fallback, map(cityWorkspaceKey(path)), 'same-name', path)).toBe(
+      pulseSceneProjectIdentity(fallback, null, 'same-name', path))
+  })
+
   it('fits the complete layout to the available viewport', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
@@ -449,6 +581,47 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
         const separation = half + other.radius / Math.SQRT2
         expect(Math.max(Math.abs(district.x - other.x), Math.abs(district.y - other.y))).toBeGreaterThan(separation)
       }
+    }
+  })
+
+  it('keeps the planet envelope and satellite identities across worker churn and reordered polls', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 16, remodelSeed: 0
+    })
+    const build = (state: HoneycombWorldState, floors?: ReadonlyMap<string, number>) =>
+      buildPulseLayout(state, true, true, true, 1, true, floors)
+    const initial = build(world)
+    const geometry = (layout: ReturnType<typeof build>) => layout.primary.clusters.map(cluster => ({
+      id: cluster.id, x: cluster.x, y: cluster.y, radius: cluster.radius,
+      modules: cluster.modules.map(module => module.id)
+    }))
+    const idle = { ...world, activeDispatches: [], revision: world.revision + 1,
+      cities: world.cities.map(city => ({ ...city,
+        modules: [...city.modules].reverse(),
+        sectors: city.sectors.map(sector => ({ ...sector, agents: sector.agents.map(agent => ({ ...agent, busy: false, activeTripId: null })) }))
+      })) }
+    const quiet = build(idle)
+    expect(quiet.primary.agents).toHaveLength(0)
+    // Retained inactive agents reserve only clearance, not fake visible homes.
+    expect(geometry(quiet)).toEqual(geometry(initial))
+    expect(pulseOverviewFitKey(quiet)).toBe(pulseOverviewFitKey(initial))
+    const retired = { ...idle, cities: idle.cities.map(city => ({ ...city, sectors: [] })) }
+    const afterRetirement = build(retired, planetAgentEnvelopes(quiet))
+    expect(geometry(afterRetirement)).toEqual(geometry(initial))
+    expect(pulseOverviewFitKey(afterRetirement)).toBe(pulseOverviewFitKey(initial))
+    const restarted = build({ ...world, revision: world.revision + 2 }, planetAgentEnvelopes(afterRetirement))
+    expect(geometry(restarted)).toEqual(geometry(initial))
+    expect(restarted.primary.agents).toHaveLength(initial.primary.agents.length)
+    for (const planet of restarted.primary.clusters) for (const agent of restarted.primary.agents) {
+      expect(Math.hypot(planet.x - agent.x, planet.y - agent.y)).toBeGreaterThan(planet.radius + 20)
+    }
+    const city = world.cities[0]!
+    const added = { ...city.modules[0]!, id: 'real-added-module', relativePath: 'new-module', name: 'New module' }
+    const changed = build({ ...world, cities: [{ ...city, modules: [...city.modules, added] }] }, planetAgentEnvelopes(restarted))
+    expect(changed.primary.clusters.flatMap(cluster => cluster.modules).some(module => module.id === added.id)).toBe(true)
+    for (const [index, planet] of changed.primary.clusters.entries()) for (const other of changed.primary.clusters.slice(index + 1)) {
+      expect(Math.hypot(planet.x - other.x, planet.y - other.y)).toBeGreaterThan(planet.radius + other.radius)
     }
   })
 
@@ -1097,6 +1270,21 @@ describe('плотная космическая карта: admission подпи
     expect(admitOrbitLabels([{ ...one, variants: [{ width: 1000, height: 20 }, { width: 50, height: 16 }] }],
       viewport, [], new Map(), 2)[0]?.variant).toBe(1)
     expect(compactOrbitLabel('Модуль документации', 8, value => value.length)).toBe('Модуль…')
+  })
+  it('keeps a previously compact planet label without upgrading until explicit inspection', () => {
+    const one = candidates()[0]!
+    const previous = new Map([[one.id, { variant: 1, slot: 2, priority: 0 }]])
+    const stable = admitOrbitLabels([one], viewport, [], previous, 2)[0]!
+    expect(stable.variant).toBe(1)
+    expect(stable.slot).toBe(2)
+    expect(planetLabelPriority(false, false)).toBe(0)
+    expect(planetLabelPriority(false, true)).toBe(6)
+    expect(planetLabelPriority(true, false)).toBe(7)
+    const hovered = admitOrbitLabels([{ ...one, priority: planetLabelPriority(false, true) }], viewport, [], previous, 2)[0]!
+    expect(hovered.variant).toBe(0)
+    const conflict = admitOrbitLabels([one], viewport, [stable.box], previous, 2)[0]!
+    expect(conflict.box).not.toEqual(stable.box)
+    expect(orbitLabelOverlaps(conflict.box, stable.box)).toBe(false)
   })
   it('адаптивный отступ увеличивает полезное поле и остаётся ограниченным', () => {
     expect(overviewScenePadding(968, 380)).toBe(17)

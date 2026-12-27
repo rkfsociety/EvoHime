@@ -392,6 +392,54 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     )
     expect(liveReading.activeDispatches.map((dispatch) => dispatch.id)).toEqual(['file-32'])
 
+    // The scoped daemon uses the actual task ID as its node ID. A changed
+    // display label cannot suppress that real dispatch.
+    const renamed = syncLiveHiveWorld(
+      reading,
+      [{ id: agentWhileReading!.id, displayName: 'Новое имя из снимка', role: 'executor', currentAction: 'reading' }],
+      { paused: false, queenWorking: true }
+    )
+    expect(renamed.activeDispatches.map((dispatch) => dispatch.id)).toEqual(['file-32'])
+
+    // The separate task snapshot may already show completed while the daemon
+    // still has a real same-city return in flight; never manufacture one from
+    // a task status alone, and do not retain it after the backend arrival.
+    const file = reading.activeDispatches[0]!
+    const returnWorld = {
+      ...reading,
+      activeDispatches: [{
+        ...file,
+        pulseKind: 'report' as const,
+        fromNodeId: agentWhileReading!.sectorId,
+        toNodeId: `${reading.primaryCityId}:citadel`
+      }]
+    }
+    const returning = syncLiveHiveWorld(returnWorld, [], { paused: false, queenWorking: false })
+    expect(returning.activeDispatches.map((dispatch) => dispatch.id)).toEqual(['file-32'])
+    const wrongCity = {
+      ...returnWorld,
+      activeDispatches: returnWorld.activeDispatches.map((dispatch) => ({ ...dispatch, cityId: 'other-city' }))
+    }
+    expect(syncLiveHiveWorld(wrongCity, [], { paused: false, queenWorking: false }).activeDispatches).toHaveLength(0)
+    expect(syncLiveHiveWorld({ ...returnWorld, activeDispatches: [] }, [], { paused: false, queenWorking: false }).activeDispatches).toHaveLength(0)
+    expect(syncLiveHiveWorld(returnWorld, [], { paused: true, queenWorking: false }).activeDispatches).toHaveLength(0)
+
+    // Even an exact matching return cannot legitimize another backend row
+    // with the same trip identifier and conflicting endpoints or kind.
+    const realReturn = returnWorld.activeDispatches[0]!
+    for (const conflicting of [
+      { ...realReturn, toNodeId: 'unrelated-module' },
+      { ...realReturn, pulseKind: 'file_access' as const },
+      { ...realReturn, cityId: 'other-city' }
+    ]) {
+      const duplicate = { ...returnWorld, activeDispatches: [realReturn, conflicting] }
+      expect(activeHoneycombDispatches(duplicate, [{ id: realReturn.agentId, role: realReturn.role }])).toHaveLength(0)
+      expect(syncLiveHiveWorld(duplicate, [], { paused: false, queenWorking: false }).activeDispatches).toHaveLength(0)
+    }
+    const wrongRole = { ...returnWorld, activeDispatches: [{ ...realReturn, role: 'reviewer' }] }
+    expect(activeHoneycombDispatches(wrongRole, [])).toHaveLength(0)
+    expect(activeHoneycombDispatches({ ...returnWorld, paused: true }, [])).toHaveLength(0)
+
     const arrivedDelta = parseHoneycombWorldDelta({
       schemaVersion: 3,
       fromRevision: reading.revision,

@@ -11,7 +11,7 @@ import type {
   HoneycombWorldOutcome
 } from '../src/shared/hive-city-map'
 import { HiveDashboard, formatHiveLogDiagnostics, formatHiveLogsMarkdown, hiveLogLevel } from '../src/renderer/src/OperationsPanel'
-import { formatHiveTimestamp, readHiveTaskRuns, selectHiveTaskRun } from '../src/renderer/src/HiveTaskPanel'
+import { formatHiveTimestamp, HiveCurrentGoal, HiveTaskPanel, readHiveTaskRuns, selectHiveTaskRun, type HiveTaskRun, type HiveTaskRuns } from '../src/renderer/src/HiveTaskPanel'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 import { PROVIDER_PROFILE_LABELS } from '../src/renderer/src/provider-labels'
@@ -3582,6 +3582,47 @@ describe('Hive diagnostic export', () => {
     rendered.rerender(<HiveDashboard connection="fatal" events={full} />)
     expect(screen.getByRole('region', { name: 'Текущая цель' }).textContent).toContain('Данные задачи недоступны')
     expect(calls.some(({ command }) => command === 'core.startTask')).toBe(false)
+  })
+
+  it('keeps one honest missing-goal message while the same task panel is visible', () => {
+    const onOpenTask = vi.fn()
+    const base = { data: null, run: null, selectedId: null, title: null,
+      connected: false, waiting: false }
+    const renderViews = (props: {
+      data: HiveTaskRuns | null; run: HiveTaskRun | null; selectedId: string | null;
+      title: string | null; connected: boolean; waiting: boolean
+    }, mirrors: boolean) => <>
+      <HiveCurrentGoal {...props} summaryMirrorsTask={mirrors} onOpenTask={onOpenTask} />
+      <HiveTaskPanel {...props} onSelect={() => {}} onJournal={() => {}} nameForChild={() => null} />
+    </>
+    const view = render(renderViews(base, true))
+    const summary = () => view.container.querySelector('.hive-current-goal')!
+    expect(summary().className).toContain('hive-current-goal--link-only')
+    expect(summary().textContent).not.toContain('Данные задачи недоступны')
+    expect(screen.getAllByText('Данные задачи недоступны')).toHaveLength(1)
+    // Keep the keyboard-accessible compact navigation used by narrow layouts.
+    const action = summary().querySelector('button')!
+    expect(action.textContent).toBe('Открыть задачу')
+    expect(action.getAttribute('aria-controls')).toBe('hive-work-panel')
+    fireEvent.click(action)
+    expect(onOpenTask).toHaveBeenCalledTimes(1)
+
+    const now = Date.now()
+    const run: HiveTaskRun = { id: 'real-run', status: 'running', startedAtMs: now - 60_000,
+      endedAtMs: null, childrenTruncated: false, children: [
+        { id: 'real-child', role: 'researcher', status: 'accepted', receiptVerified: true, updatedAtMs: now }
+      ] }
+    const data: HiveTaskRuns = { projectId: 'p', observedAtMs: now, liveAvailable: true, truncated: false, runs: [run] }
+    const active = { ...base, data, run, connected: true }
+    view.rerender(renderViews(active, true))
+    expect(summary().className).toContain('hive-current-goal--status-only')
+    expect(screen.getAllByText('Цель недоступна')).toHaveLength(1)
+    expect(summary().textContent).toContain('В работе')
+    expect(summary().textContent).toContain('Принято отчётов')
+    view.rerender(renderViews(active, false))
+    expect(summary().textContent).toContain('Цель недоступна')
+    view.rerender(renderViews({ ...active, title: 'Проверенная цель' }, true))
+    expect(summary().textContent).toContain('Проверенная цель')
   })
 
   it('formats compact Hive timestamps using the selected application locale', () => {

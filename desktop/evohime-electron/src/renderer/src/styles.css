@@ -11730,7 +11730,7 @@ body {
 }
 
 .hive-stage--dashboard .hive-hud-agents {
-  --hive-agent-card-height: 68px;
+  --hive-agent-card-height: 54px;
   --hive-agent-scroll-space: 7px;
   display: grid;
   grid-template-columns: minmax(80px, 100px) minmax(0, 1fr);
@@ -11740,11 +11740,13 @@ body {
   min-height: 0;
   max-height: none;
   margin-bottom: 6px;
-  padding: 5px 7px;
+  padding: 4px 2px;
   gap: 8px;
-  border: 1px solid var(--hive-hud-border);
-  background: var(--hive-hud-bg);
-  border-radius: var(--hive-panel-radius);
+  /* The cards are the surfaces; the unused remainder of the horizontal
+     strip should not look like a large empty panel. */
+  border: 0;
+  background: transparent;
+  border-radius: 0;
   box-shadow: none;
   backdrop-filter: none;
 }
@@ -11868,7 +11870,7 @@ body {
   display: grid;
   flex: 1 1 0;
   min-width: 0;
-  grid-template-rows: 28px 13px 13px;
+  grid-template-rows: 14px 13px 13px;
   gap: 1px;
   overflow-wrap: anywhere;
 }
@@ -11898,10 +11900,9 @@ body {
   font-size: 12px;
   line-height: 14px;
   font-weight: 650;
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
+  display: block;
+  text-overflow: ellipsis;
   overflow: hidden;
 }
 

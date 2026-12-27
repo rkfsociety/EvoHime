@@ -2,6 +2,34 @@
   "updated": "2026-12-27",
   "items": [
     {
+      "id": "hive-worktree-isolation-live-2026-12-27",
+      "kind": "analysis",
+      "status": "progress",
+      "title": {
+        "ru": "Улей: отказ подготовки изолированной копии",
+        "en": "Hive: isolated worktree preparation failure"
+      },
+      "summary": {
+        "ru": "Продолжение живого Core979 выявило 9 повторов ошибки изоляции до запуска модели. Репозиторий доступен, HEAD и исключение служебной папки корректны; на томе около 40 МиБ свободно. Недостаток места вероятен, точной ошибки Git нет. Заблокированные данные сохранены. Нужны точная диагностика и проектная задержка повторов.",
+        "en": "Continuation of live Core979 revealed nine isolation failures before model start. Repository accessible, HEAD and ignore rule valid; around 40 MiB free on the volume. Low space likely, exact Git error absent. Retained worktree data preserved. Need precise diagnostics and project-specific retry delay."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-followup-2026-12-27.md"
+    },
+    {
+      "id": "hive-live-visual-stability-2026-12-27",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: стабильные планеты, подписи и компактная рабочая область",
+        "en": "Hive: stable planets, labels and compact workspace"
+      },
+      "summary": {
+        "ru": "Кандидат UI557 удерживает реальные границы орбит в пределах текущего проекта, не перестраивает карту от временных агентов и не сбрасывает ручную камеру. Подписи не пересортировываются при каждом обращении к файлу; панели компактнее, неизвестная цель не дублируется. Настоящие обратные маршруты сохраняются по точному ID; исправление серверной адресации ещё готовится. CI и живой повтор ожидаются.",
+        "en": "UI557 candidate retains real orbit clearance for the current workspace, avoids transient-worker map churn and preserves manual camera. Labels no longer reorder on every file access; panels are compact and unknown goal is not duplicated. Actual return trips retained by exact ID; backend addressing remains in preparation. CI and live replay pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-visual-stability-2026-12-27.md"
+    },
+    {
       "id": "hive-core979-live-autonomous-budget-2026-12-27",
       "kind": "analysis",
       "status": "progress",
@@ -80,10 +108,10 @@
         "en": "Hive: adaptive scene backing"
       },
       "summary": {
-        "ru": "На точном синтетическом A/B 64 агента медиана интервала кадров 100→50 мс, число пикселей −61,4%. Снимки показали размытие; ограничение не опубликовано, нужна более чёткая настройка.",
-        "en": "Exact synthetic 64-agent A/B: median frame interval 100→50 ms, backing pixels −61.4%. Crops show softening; cap not shipped, sharper compromise pending."
+        "ru": "Два синтетических A/B подтвердили уменьшение затрат отрисовки, но 1,5 млн и 2,4 млн пикселей ухудшают чёткость. При 2,4 млн p95 scenePaint 76,3→48,1 мс, p95 rAF почти неизменен. Оба ограничения отклонены для production; сохраняется нативное разрешение. Следующая оптимизация — реальная отрисовка невидимых объектов без изменения качества.",
+        "en": "Two synthetic A/B runs reduced synchronous paint cost, but 1.5M and 2.4M pixels reduced sharpness. At 2.4M p95 scenePaint 76.3→48.1 ms, rAF p95 nearly unchanged. Both caps rejected for production; native resolution retained. Next optimize actual painting of invisible objects without quality loss."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-session-and-dpr2-2026-12-27.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-visual-stability-2026-12-27.md"
     },
     {
       "id": "hive-codex-singleton-routing-2026-12-27",

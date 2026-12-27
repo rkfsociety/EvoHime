@@ -5298,7 +5298,8 @@ export function HiveDashboard({
         </section>
         <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
           <HiveCurrentGoal data={taskRuns} run={currentRun} selectedId={null} title={goalForRun(currentRun)}
-            connected={connected} waiting={waitingForRun(currentRun)} onOpenTask={openCurrentTaskPanel} />
+            connected={connected} waiting={waitingForRun(currentRun)} onOpenTask={openCurrentTaskPanel}
+            summaryMirrorsTask={hivePanel === 'task' && (currentRun ? selectedRun?.id === currentRun.id : selectedRunId === null && selectedRun === null)} />
           <header className="hive-map-heading">
             <h3><UiIcon name="workflow" size={16} />{translate('Карта проекта')}</h3>
             <ul className="hive-map-legend" aria-label={translate('Цвета пульсов')}>
@@ -5323,6 +5324,7 @@ export function HiveDashboard({
             world={sceneWorld}
             projectMap={liveProjectMap}
             projectName={selectedHiveProject?.name}
+            projectPath={selectedHiveProject?.path}
             mapUnavailableReason={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap.reason : null}
             oneShotDispatches={!simulation || simulation.singlePass === true}
             timeScale={simulation?.timeScale}
