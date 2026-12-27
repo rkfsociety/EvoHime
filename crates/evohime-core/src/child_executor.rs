@@ -1858,7 +1858,9 @@ mod tests {
                 backoff_ms: 0,
                 retryable_errors: Vec::new(),
             },
-            timeout_ms: 5_000,
+            // Functional fan-in fixture, not a deadline test. Leave a bounded
+            // allowance for the real local child and SQLite on loaded CI runners.
+            timeout_ms: 30_000,
             cancellation: CancellationPolicy::Cooperative,
             approval: ApprovalPolicy {
                 required: false,
@@ -1922,9 +1924,22 @@ mod tests {
             .await
             .expect("start");
         let outcome = runtime.drive("run-e2e").await.expect("drive");
+        let node_diagnostics =
+            if outcome.state == evohime_local_storage::workflow_store::RunState::Completed {
+                Vec::new()
+            } else {
+                journal
+                    .workflow_run_nodes("run-e2e")
+                    .await
+                    .expect("query failed fixture nodes")
+                    .into_iter()
+                    .map(|node| (node.node_id, node.state, node.error_code))
+                    .collect::<Vec<_>>()
+            };
         assert_eq!(
             outcome.state,
-            evohime_local_storage::workflow_store::RunState::Completed
+            evohime_local_storage::workflow_store::RunState::Completed,
+            "fixture node diagnostics: {node_diagnostics:?}"
         );
         let checkpoint = journal
             .get_coordinator_checkpoint("run-e2e:worker")
