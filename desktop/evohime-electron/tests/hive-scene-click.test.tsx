@@ -87,3 +87,34 @@ describe('клики по сцене', () => {
     expect(screen.queryByTestId('hive-scene-details')).toBeNull()
   })
 })
+
+
+it('клавиатура открывает точные детали узлов без видимой подписи', () => {
+  render(<StudioApp />)
+  const canvas = screen.getByTestId('hive-city-canvas')
+  expect(canvas.getAttribute('tabindex')).toBe('0')
+  fireEvent.keyDown(canvas, { key: 'Home' })
+  expect(screen.getByTestId('hive-scene-details').querySelector('h3')?.textContent).toContain('Королева')
+  fireEvent.keyDown(canvas, { key: 'End' })
+  expect(screen.getByTestId('hive-scene-details').querySelector('h3')?.textContent).not.toContain('Королева')
+  fireEvent.keyDown(canvas, { key: 'Escape' })
+  expect(screen.queryByTestId('hive-scene-details')).toBeNull()
+})
+
+
+it('при недоступной карте клавиатура выбирает реальных агентов, а не техническую Королеву', () => {
+  render(<HivePulseScene status="active" mapAvailability="loading"
+    activeAgents={[{ id: 'real-agent', displayName: 'Проверенный агент', role: 'executor', currentAction: 'executing' }]} />)
+  fireEvent.keyDown(screen.getByTestId('hive-city-canvas'), { key: 'Home' })
+  expect(screen.getByTestId('hive-scene-details').querySelector('h3')?.textContent).toContain('Проверенный агент')
+})
+
+it('не добавляет Королеву клавиатурным выбором в город без цитадели', () => {
+  const original = buildHoneycombStudioWorld({
+    stage: 'pipeline', paused: false, primaryProjectConfigured: true, projectCount: 1, agentCount: 1, remodelSeed: 0
+  })
+  const world = { ...original, cities: original.cities.map(city => ({ ...city, hasQueenCitadel: false })) }
+  render(<HivePulseScene status="active" world={world} />)
+  fireEvent.keyDown(screen.getByTestId('hive-city-canvas'), { key: 'Home' })
+  expect(screen.getByTestId('hive-scene-details').querySelector('h3')?.textContent).not.toContain('Королева')
+})

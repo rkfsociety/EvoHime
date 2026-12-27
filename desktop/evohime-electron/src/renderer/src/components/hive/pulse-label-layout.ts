@@ -174,3 +174,76 @@ export function anchorOrbitLabel(
     ...size
   }
 }
+
+export interface OrbitLabelCandidate {
+  readonly id: string
+  readonly anchor: { readonly x: number; readonly y: number; readonly radius: number }
+  readonly outward: { readonly x: number; readonly y: number }
+  readonly priority: number
+  readonly variants: readonly { readonly width: number; readonly height: number }[]
+}
+export interface OrbitLabelSlot { readonly variant: number; readonly slot: number }
+export interface OrbitLabelPlacement extends OrbitLabelSlot { readonly id: string; readonly box: LabelBox }
+
+export function orbitLabelOverlaps(a: LabelBox, b: LabelBox, gap = 3): boolean {
+  return a.x < b.x + b.width + gap && a.x + a.width + gap > b.x &&
+    a.y < b.y + b.height + gap && a.y + a.height + gap > b.y
+}
+
+/** Однострочный LOD; полное имя остаётся в детали объекта. */
+export function compactOrbitLabel(text: string, width: number, measure: (text: string) => number): string {
+  const clean = text.trim()
+  if (measure(clean) <= width) return clean
+  if (measure('…') > width) return ''
+  const chars = Array.from(clean)
+  while (chars.length > 0) {
+    chars.pop()
+    const candidate = `${chars.join('').trimEnd()}…`
+    if (measure(candidate) <= width) return candidate
+  }
+  return '…'
+}
+
+/** Единый admission: при конфликте подпись не рисуется, а не просвечивает. */
+export function admitOrbitLabels(
+  candidates: readonly OrbitLabelCandidate[], viewport: LabelBox, reserved: readonly LabelBox[],
+  previous: ReadonlyMap<string, OrbitLabelSlot>, maxLabels: number
+): OrbitLabelPlacement[] {
+  const occupied = [...reserved], placements: OrbitLabelPlacement[] = []
+  if (!Number.isFinite(maxLabels) || maxLabels < 1 || viewport.width <= 0 || viewport.height <= 0) return placements
+  const offsets = [0, -Math.PI / 4, Math.PI / 4, -Math.PI / 2, Math.PI / 2, -Math.PI * .75, Math.PI * .75, Math.PI]
+  const seen = new Set<string>()
+  const ordered = [...candidates].sort((a, b) => b.priority - a.priority ||
+    Number(previous.has(b.id)) - Number(previous.has(a.id)) || b.anchor.radius - a.anchor.radius ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  for (const candidate of ordered) {
+    if (placements.length >= Math.floor(maxLabels)) break
+    if (seen.has(candidate.id) || ![candidate.anchor.x, candidate.anchor.y, candidate.anchor.radius,
+      candidate.outward.x, candidate.outward.y, candidate.priority].every(Number.isFinite)) continue
+    const direction = Math.hypot(candidate.outward.x, candidate.outward.y) > 1e-6
+      ? Math.atan2(candidate.outward.y, candidate.outward.x) : -Math.PI / 2
+    const maxSlots = candidate.priority >= 3 ? 16 : 8
+    let accepted: OrbitLabelPlacement | null = null
+    for (const [variant, size] of candidate.variants.entries()) {
+      if (![size.width, size.height].every(Number.isFinite) || size.width <= 0 || size.height <= 0 ||
+          size.width > viewport.width || size.height > viewport.height) continue
+      const prior = previous.get(candidate.id)
+      const slots = Array.from({ length: maxSlots }, (_, slot) => slot)
+      if (prior?.variant === variant && slots.includes(prior.slot)) {
+        slots.splice(slots.indexOf(prior.slot), 1); slots.unshift(prior.slot)
+      }
+      for (const slot of slots) {
+        const angle = direction + offsets[slot % offsets.length]!
+        const anchor = { ...candidate.anchor, radius: candidate.anchor.radius + (slot >= offsets.length ? 14 : 0) }
+        const box = anchorOrbitLabel(anchor, size, viewport, { x: Math.cos(angle), y: Math.sin(angle) })
+        if (occupied.some(other => orbitLabelOverlaps(box, other))) continue
+        accepted = { id: candidate.id, box, variant, slot }
+        break
+      }
+      if (accepted) break
+    }
+    if (!accepted) continue
+    seen.add(accepted.id); occupied.push(accepted.box); placements.push(accepted)
+  }
+  return placements
+}

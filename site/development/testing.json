@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-studio-ui551-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.0551",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-hive-studio-2026-12-27.md",
+      "note": {
+        "ru": "Синтетический Chromium Hive Studio на Windows CI, не живой Улей: 1446 тестов прошли, 10 пропущено. Пять сценариев, включая 48 секторов; медиана rAF 16,7 мс, p95 16,7–16,8 мс в ~2 с, 12 уникальных кадров. Реальные PNG показали слишком малые тела и перекрытия подписей; визуальная приёмка частичная. Сопоставимой телеметрии UI 550 нет.",
+        "en": "Synthetic Chromium Hive Studio on Windows CI, not a live Hive: 1,446 tests passed, ten skipped. Five cases including 48 sectors; median rAF 16.7 ms, p95 16.7–16.8 ms over ~2 s, 12 distinct frames. Actual PNGs showed small bodies and label overlap; visual acceptance partial. No comparable UI 550 telemetry."
+      }
+    },
+    {
       "id": "windows-hive-survey-singleton-routing-0025-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",

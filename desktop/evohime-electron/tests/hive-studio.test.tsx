@@ -14,7 +14,7 @@ import {
   syncLiveHiveWorld
 } from '../src/shared/hive-city-map'
 import { StudioApp } from '../src/renderer/src/hive-studio-app'
-import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
+import { buildHoneycombStudioWorld, STUDIO_ACTIVE_AGENT_PROJECTION_LIMIT, STUDIO_PROJECT_PARALLEL_CEILING } from '../src/renderer/src/hive-studio-simulation'
 import { groupModulesIntoClusters } from '../src/renderer/src/components/hive/pulse-layout'
 
 describe('buildHoneycombStudioWorld (пульсы)', () => {
@@ -108,6 +108,19 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(world.activeDispatches).toHaveLength(1)
     expect(world.cities[1]!.sectors).toHaveLength(0)
     expect(buildHoneycombStudioWorld({ ...options, stage: 'zero' }).cities[0]!.modules).toHaveLength(0)
+  })
+
+  it('uses the actual 64-record projection ceiling without creating 256 visible agent records', () => {
+    const world = buildHoneycombStudioWorld({
+      scenario: 'max-projection', stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 2, agentCount: STUDIO_ACTIVE_AGENT_PROJECTION_LIMIT, remodelSeed: 0
+    })
+    const agents = world.cities[0]!.sectors.flatMap(sector => sector.agents)
+    expect(agents).toHaveLength(64)
+    expect(new Set(agents.map(agent => agent.id)).size).toBe(64)
+    expect(world.cities[0]!.sectors).toHaveLength(24)
+    expect(STUDIO_PROJECT_PARALLEL_CEILING).toBe(256)
+    expect(world.activeDispatches).toHaveLength(64)
   })
 
   it('falls back primary citadel to the first added project when Eva sources are not configured', () => {

@@ -75,6 +75,53 @@ async function captureHive(page, name, width, height) {
   await snapshot(page, name, width, height)
 }
 
+// Real responsive geometry from the synthetic browser fixture.
+async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16) {
+  stage = 'Hive overview layout ' + width + 'x' + height
+  const layout = await page.locator('.hive-stage--dashboard').evaluate(element => {
+    const bounds = selector => {
+      const r = element.querySelector(selector).getBoundingClientRect()
+      return { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom }
+    }
+    const list = element.querySelector('.hive-agent-list')
+    const buttons = Array.from(list.querySelectorAll('.hive-agent-button'))
+    const labelFits = buttons.every(button => {
+      const card = button.getBoundingClientRect()
+      const label = button.querySelector('.hive-agent-button__label').getBoundingClientRect()
+      return label.top >= card.top - 1 && label.bottom <= card.bottom + 1
+    })
+    return {
+      strip: bounds('.hive-hud-agents'), canvas: bounds('[data-testid="hive-city-canvas"]'),
+      tabs: bounds('.hive-work-panel__tabs'), work: bounds('.hive-work-panel'),
+      buttonCount: buttons.length, labelFits, listWidth: list.clientWidth, listScrollWidth: list.scrollWidth
+    }
+  })
+  if (layout.buttonCount !== expectedAgents || !layout.labelFits || layout.listScrollWidth <= layout.listWidth ||
+      layout.strip.height > 108 || layout.tabs.bottom > height + 1 || layout.work.x <= layout.canvas.x ||
+      layout.canvas.height < (width >= 1200 ? 410 : 220)) {
+    throw new Error('Hive overview should keep a compact scrollable agent strip, map and visible work tabs: ' + JSON.stringify(layout))
+  }
+  console.info('Hive overview layout: ' + JSON.stringify(layout))
+}
+
+async function verifyNarrowHiveTaskAccess(page) {
+  stage = 'narrow Hive task access'
+  await page.setViewportSize({ width: 640, height: 720 })
+  const openTask = page.getByRole('button', { name: 'Открыть задачу', exact: true })
+  await openTask.waitFor({ state: 'visible' })
+  await openTask.click()
+  const selected = page.locator('[data-hive-panel-tab="task"][aria-pressed="true"]')
+  await selected.waitFor({ state: 'visible' })
+  await page.waitForFunction(() => {
+    const tab = document.querySelector('[data-hive-panel-tab="task"]')
+    const r = tab?.getBoundingClientRect()
+    return document.activeElement === tab && r && r.top >= 0 && r.bottom <= innerHeight
+  })
+  await snapshot(page, 'hive-16-agents-narrow-task', 640, 720)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.locator('.hive-stage--dashboard').evaluate(element => { element.scrollTop = 0 })
+}
+
 // Measure the visible synthetic renderer, independently of PNG encoding.
 // rAF cadence is the browser's presentation opportunity, not GPU FPS or a
 // direct measure of individual scene primitives. CDP metrics are page-level.
@@ -333,11 +380,14 @@ try {
   await page.goto(origin + '/hive-studio.html', { waitUntil: 'domcontentloaded' })
   await changeScenario(page, 'files', 16)
   await captureHive(page, 'hive-16-agents-wide', 1440, 900)
+  await verifyHiveOverviewLayout(page, 1440, 900)
   await captureSceneEvidence(page, 'hive-16-agents-wide', true)
   await zoomHive(page, 'hive-16-agents-zoom', 1440, 900)
   await captureSceneEvidence(page, 'hive-16-agents-zoom', true)
   await page.getByRole('button', { name: 'Вписать карту' }).click()
   await captureHive(page, 'hive-16-agents-compact', 900, 720)
+  await verifyHiveOverviewLayout(page, 900, 720)
+  await verifyNarrowHiveTaskAccess(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await changeScenario(page, 'large', 5)
   await captureHive(page, 'hive-240-modules-wide', 1440, 900)
@@ -352,6 +402,13 @@ try {
   await changeScenario(page, 'many-sectors', 1, 1, 48)
   await captureHive(page, 'hive-48-sectors-wide', 1440, 900)
   await captureSceneEvidence(page, 'hive-48-sectors-wide')
+  await changeScenario(page, 'max-projection', 64, 24)
+  await captureHive(page, 'hive-64-of-256-agents-wide', 1440, 900)
+  await page.waitForFunction(() => document.querySelector('[data-testid="hive-agent-projection-count"]')?.textContent?.trim() === 'Показано 64 из 256')
+  await verifyHiveOverviewLayout(page, 1440, 900, 64)
+  await captureSceneEvidence(page, 'hive-64-of-256-agents-wide')
+  await zoomHive(page, 'hive-64-of-256-agents-zoom', 1440, 900)
+  await captureSceneEvidence(page, 'hive-64-of-256-agents-zoom')
   await writeFile(resolve(output, 'hive-scene-performance.json'), JSON.stringify(sceneEvidence, null, 2) + '\n')
   await captureGeneralSettings(page, origin, 1440, 900)
   await captureGeneralSettings(page, origin, 900, 720)

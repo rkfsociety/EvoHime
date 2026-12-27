@@ -1,5 +1,5 @@
 import { UiIcon } from '../../UiIcon'
-import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, paintStellarCorona, paintStellarSurface, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, type PlanetDetailCandidate } from './cosmic-art'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, type PlanetDetailCandidate } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -7,7 +7,7 @@ import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
 import { hiveAgentDisplayName, translate } from '../../i18n'
 import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@shared/hive-pulse-palette'
-import { anchorOrbitLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
+import { admitOrbitLabels, compactOrbitLabel, wrapPulseLabel, type LabelBox, type OrbitLabelCandidate, type OrbitLabelSlot } from './pulse-label-layout'
 import {
   buildPulseLayout,
   agentOrbitRole,
@@ -106,6 +106,12 @@ export function fitPulseLayoutCamera(
     y,
     zoom: stableOrbit ? Math.max(MIN_CAMERA_ZOOM, Math.floor(zoom * 100) / 100) : Number(zoom.toFixed(2))
   }
+}
+
+/** Подписи помещаются внутри viewport, без большой пустой рамки. */
+export function overviewScenePadding(width: number, height: number): number {
+  const edge = Math.min(width, height)
+  return Number.isFinite(edge) && edge > 0 ? Math.max(14, Math.min(32, Math.round(edge * .045))) : 28
 }
 
 /** Keeps real curved routes inside an automatic viewport without moving its center. */
@@ -620,56 +626,6 @@ function roundedRectPath(
   ctx.closePath()
 }
 
-function drawAgentLabel(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  value: string,
-  zoom: number,
-  color: string,
-  kind: 'name' | 'role',
-  palette: PulsePalette
-): void {
-  const scale = Math.max(0.05, zoom)
-  const hasRoleDot = kind === 'role'
-  const fontSize = hasRoleDot ? 10 : 11
-  const height = (hasRoleDot ? 17 : 19) / scale
-  const paddingX = 8 / scale
-  const dotSpace = hasRoleDot ? 8 / scale : 0
-  const maxWidth = 176 / scale
-  const maxTextWidth = maxWidth - paddingX * 2 - dotSpace
-
-  ctx.save()
-  ctx.font = screenFont(fontSize, scale, kind === 'name' ? 600 : 400)
-  let text = value.trim()
-  while (ctx.measureText(text).width > maxTextWidth && text.length > 1) {
-    text = `${text.slice(0, -2).trimEnd()}…`
-  }
-
-  const textWidth = Math.min(ctx.measureText(text).width, maxTextWidth)
-  const width = Math.min(maxWidth, textWidth + paddingX * 2 + dotSpace)
-  roundedRectPath(ctx, x - width / 2, y - height / 2, width, height, 3 / scale)
-  ctx.fillStyle = palette.label
-  ctx.fill()
-  ctx.lineWidth = 1 / scale
-  ctx.strokeStyle = `${color}${hasRoleDot ? '99' : '66'}`
-  ctx.stroke()
-
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillStyle = kind === 'name' ? palette.text : palette.muted
-  ctx.fillText(text, x + dotSpace / 2, y + 0.5 / scale, maxTextWidth)
-
-  if (hasRoleDot) {
-    ctx.beginPath()
-    ctx.arc(x - width / 2 + paddingX + 2.5 / scale, y, 2.2 / scale, 0, Math.PI * 2)
-    ctx.fillStyle = color
-    ctx.fill()
-  }
-  ctx.restore()
-}
-
-/** Screen-space silhouettes use the existing node bounds, not a second map geometry. */
 function districtTint(hue: number, opacity: number): string {
   return `hsla(${hue}, 72%, 69%, ${opacity})`
 }
@@ -689,7 +645,7 @@ function drawDistrictPlatform(
   layer: 'base' | 'surface' | 'shade' | 'front'
 ): void {
   const dark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
-  const planet = radius * 0.80
+  const planet = planetBodyRadius(radius)
   let hash = 2166136261
   for (const char of identity) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
   const terrain = hash % 3
@@ -703,7 +659,7 @@ function drawDistrictPlatform(
     // Декоративные кольца не являются маршрутами. Тонкие неоднородные
     // полосы, промежутки и полупрозрачные края читаются как один материал.
     for (const [factor, width, opacity] of [
-      [1.12, 3.2, .19], [1.18, 1.1, .30], [1.24, 2.0, .38], [1.30, .7, .23], [1.34, .6, .18]
+      [1.015, 1.45, .19], [1.04, .8, .30], [1.065, 1.2, .38], [1.09, .6, .23], [PLANET_RING_OUTER_FACTOR, .55, .18]
     ] as const) {
       ctx.beginPath()
       ctx.ellipse(0, 0, planet * factor, planet * factor * .32, 0, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
@@ -755,7 +711,7 @@ function drawDistrictPlatform(
 
 /** Реальная привязка агента: дешёвый локальный overlay, не новый растр. */
 function drawPlanetAccessHalo(ctx: CanvasRenderingContext2D, radius: number, hue: number): void {
-  const planet = radius * .80
+  const planet = planetBodyRadius(radius)
   const glow = ctx.createRadialGradient(0, 0, planet * .88, 0, 0, radius * 1.08)
   glow.addColorStop(0, districtTint(hue, 0))
   glow.addColorStop(.23, districtTint(hue, .26))
@@ -773,7 +729,7 @@ function drawCompactPlanet(
   dark: boolean,
   sunAngle: number
 ): void {
-  const planet = radius * .80
+  const planet = planetBodyRadius(radius)
   let hash = 2166136261
   for (const char of identity) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
   const ringed = hash % 3 === 0 || radius > 75
@@ -781,7 +737,7 @@ function drawCompactPlanet(
   const ring = (front: boolean): void => {
     if (!ringed) return
     ctx.beginPath()
-    ctx.ellipse(0, 0, planet * 1.24, planet * 1.24 * .32, tilt, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
+    ctx.ellipse(0, 0, planet * 1.08, planet * 1.08 * .32, tilt, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
     ctx.strokeStyle = districtTint(hue, front ? .34 : .20)
     ctx.lineWidth = 1.2
     ctx.stroke()
@@ -832,8 +788,8 @@ function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, heigh
     const extent = span * (.075 + random() * .16)
     const tint = i % 4 === 0 ? '#934cbb' : i % 3 === 0 ? '#2d6ca7' : '#55326f'
     const cloud = ctx.createRadialGradient(x, y, 0, x, y, extent)
-    cloud.addColorStop(0, tint + (i % 3 === 0 ? '32' : '22'))
-    cloud.addColorStop(.42, tint + '11')
+    cloud.addColorStop(0, tint + (i % 3 === 0 ? '23' : '16'))
+    cloud.addColorStop(.42, tint + '0b')
     cloud.addColorStop(1, 'transparent')
     ctx.fillStyle = cloud
     ctx.fillRect(x - extent, y - extent, extent * 2, extent * 2)
@@ -878,7 +834,7 @@ function drawModuleGlyph(ctx: CanvasRenderingContext2D, x: number, y: number, ki
 /** Eva at the center: a warm stellar photosphere with the existing lotus identity. */
 function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: PulsePalette): void {
   const color = palette.working
-  const starRadius = radius * 1.22
+  const starRadius = stellarBodyRadius(radius)
   const strength = .82
   const corona = ctx.createRadialGradient(0, 0, starRadius * .78, 0, 0, radius * 2.75)
   corona.addColorStop(0, '#fff1beec')
@@ -976,168 +932,143 @@ function screenFont(sizePx: number, worldScale: number, weight: 400 | 600 = 400)
   return `${weight} ${sizePx / scale}px "Segoe UI", sans-serif`
 }
 
-function drawOverviewLabels(
-  ctx: CanvasRenderingContext2D,
-  cities: readonly PulseCityLayout[],
-  poses: ReadonlyMap<string, AnimatedPose>,
-  camera: PulseCamera,
-  canvas: { readonly width: number; readonly height: number },
-  selected: SelectedTarget | null,
-  hovered: SelectedTarget | null,
-  palette: PulsePalette, labelOpacity: Map<string, number>, dtSec: number, settleImmediately: boolean
-): void {
+interface SceneLabelVariant {
+  readonly lines: readonly string[]
+  readonly detail: string
+  readonly fontSize: number
+  readonly lineHeight: number
+  readonly width: number
+  readonly height: number
+}
+interface SceneLabel {
+  readonly candidate: OrbitLabelCandidate
+  readonly variants: readonly SceneLabelVariant[]
+  readonly color: string
+  readonly active: boolean
+  readonly opacity: number
+}
+
+/** Все надписи проходят единый collision admission в экранном пространстве. */
+function drawOrbitLabels(
+  ctx: CanvasRenderingContext2D, cities: readonly PulseCityLayout[], poses: ReadonlyMap<string, AnimatedPose>,
+  camera: PulseCamera, canvas: { readonly width: number; readonly height: number },
+  selected: SelectedTarget | null, hovered: SelectedTarget | null, palette: PulsePalette,
+  previous: ReadonlyMap<string, OrbitLabelSlot>
+): Map<string, OrbitLabelSlot> {
   const { width, height } = canvas
-  const viewport = { x: 8, y: 12, width: width - 16, height: height - 24 }
-  const maxTextWidth = Math.min(264, viewport.width - 16)
-  if (maxTextWidth < 32 || viewport.height < 26) return
-
-  const point = (x: number, y: number): { x: number; y: number } => ({
-    x: width / 2 + (x - camera.x) * camera.zoom,
-    y: height / 2 + (y - camera.y) * camera.zoom
+  const viewport = { x: 8, y: 8, width: width - 16, height: height - 16 }
+  const maxTextWidth = Math.min(208, viewport.width - 22)
+  if (maxTextWidth < 32 || viewport.height < 26) return new Map()
+  const dense = cities.reduce((sum, city) => sum + city.clusters.length, 0) > 18 || camera.zoom < .26
+  const point = (x: number, y: number) => ({
+    x: width / 2 + (x - camera.x) * camera.zoom, y: height / 2 + (y - camera.y) * camera.zoom
   })
-  const occupiedLabels: LabelBox[] = []
-  const reserveText = (text: string, x: number, baseline: number, size: number, weight: 400 | 600): void => {
-    ctx.font = screenFont(size, 1, weight)
-    const textWidth = ctx.measureText(text).width
-    occupiedLabels.push({ x: x - textWidth / 2, y: baseline - size, width: textWidth, height: size + 3 })
+  const visible = (x: number, y: number, r: number): boolean =>
+    x + r >= 0 && x - r <= width && y + r >= 0 && y - r <= height
+  const reserved: LabelBox[] = [], labels: SceneLabel[] = []
+  const reserve = (x: number, y: number, r: number): void => {
+    if (r > 0 && visible(x, y, r)) reserved.push({ x: x - r, y: y - r, width: r * 2, height: r * 2 })
   }
-
-  const agents = cities.flatMap((city) => city.agents.flatMap((agent) => {
-    const isSelected = selected?.kind === 'agent' && selected.id === agent.id
-    const isHovered = hovered?.kind === 'agent' && hovered.id === agent.id
-    if (!agentNameVisible(isHovered, isSelected)) return []
-    // Stable label clearance is independent of pulse animation and busy state.
-    const radius = Math.max(12, 21 * camera.zoom)
-    return [{ agent, ...point(agent.x, agent.y), radius,
-      outward: { x: agent.x - city.centerX, y: agent.y - city.centerY },
-      priority: isSelected ? 2 : 1 }]
-  })).filter(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height)
-  const moduleAnchors: Array<{
-    readonly x: number; readonly y: number; readonly radius: number; readonly id: string;
-    readonly label: string; readonly fileCount: number; readonly moduleCount: number;
-    readonly accentHue: number; readonly active: boolean;
-    readonly accessAgentIds: readonly string[]; readonly priority: number;
-    readonly outward: { x: number; y: number }
-  }> = []
-
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+  function makeVariant(text: string, detail: string, compact: boolean): SceneLabelVariant | null {
+    const fontSize = compact ? 11 : 12, lineHeight = compact ? 13 : 14
+    ctx.font = screenFont(fontSize, 1, 600)
+    const measure = (value: string): number => ctx.measureText(value).width
+    const limit = Math.min(compact ? 108 : 180, maxTextWidth)
+    const lines = compact ? [compactOrbitLabel(text, limit, measure)].filter(Boolean) : wrapPulseLabel(text, limit, measure)
+    if (!lines.length) return null
+    const nameWidth = Math.max(...lines.map(measure))
+    ctx.font = screenFont(10, 1)
+    const detailText = !compact && detail ? compactOrbitLabel(detail, maxTextWidth, measure) : ''
+    return { lines, detail: detailText, fontSize, lineHeight,
+      width: Math.max(nameWidth, detailText ? measure(detailText) : 0) + 22,
+      height: lines.length * lineHeight + (detailText ? 12 : 0) + 6 }
+  }
+  function add(id: string, anchor: { x: number; y: number; radius: number }, outward: { x: number; y: number },
+    text: string, detail: string, priority: number, color: string, active: boolean, opacity: number): void {
+    const compact = makeVariant(text, '', true)
+    const variants = (dense && priority < 4 ? [compact] : [makeVariant(text, detail, false), compact])
+      .filter((variant): variant is SceneLabelVariant => variant !== null)
+    if (variants.length) labels.push({ candidate: { id, anchor, outward, priority, variants }, variants, color, active, opacity })
+  }
   for (const city of cities) {
     const center = point(city.centerX, city.centerY)
-    const radius = city.queenRadius * camera.zoom
-    const compactQueen = camera.zoom < 0.5 && (width < 1000 || height < 450)
-    const queenLabel = cities.length > 1
-      ? compactQueen ? city.city.projectName : `Королева · ${city.city.projectName}`
-      : compactQueen ? translate('Ева') : 'ЕВА · УПРАВЛЕНИЕ'
-    reserveText(city.city.hasQueenCitadel ? queenLabel : city.city.projectName, center.x, center.y - radius * 1.24 - 10, 13, 600)
+    const radius = (city.city.hasQueenCitadel ? stellarBodyRadius(city.queenRadius) : city.queenRadius) * camera.zoom
+    reserve(center.x, center.y, Math.max(3, radius))
+    if (visible(center.x, center.y, radius)) {
+      const queenSelected = selected?.kind === 'queen' && selected.cityId === city.city.id
+      const queenHovered = hovered?.kind === 'queen' && hovered.cityId === city.city.id
+      const queenLabel = city.city.hasQueenCitadel && cities.length === 1 ? translate('Ева') : city.city.projectName
+      add(`queen:${city.city.id}`, { ...center, radius: Math.max(5, radius) }, { x: 0, y: -1 }, queenLabel, '',
+        queenSelected ? 7 : queenHovered ? 6 : 4, palette.working, false, 1)
+    }
+    for (const agent of city.agents) {
+      const position = point(agent.x, agent.y), radius = Math.max(5, 24 * camera.zoom)
+      reserve(position.x, position.y, radius)
+      const isSelected = selected?.kind === 'agent' && selected.id === agent.id
+      const isHovered = hovered?.kind === 'agent' && hovered.id === agent.id
+      if (!agentNameVisible(isHovered, isSelected) || !visible(position.x, position.y, radius)) continue
+      add(`agent:${agent.id}`, { ...position, radius: Math.max(9, radius) },
+        { x: agent.x - city.centerX, y: agent.y - city.centerY }, hiveAgentDisplayName(agent.name), '',
+        isSelected ? 7 : 6, agentColor(agent.role), agent.busy,
+        selected?.kind === 'agent' && selected.id !== agent.id ? .36 : 1)
+    }
     for (const cluster of city.clusters) {
       const pose = poses.get(cluster.id)
       if (!pose) continue
-      const center = point(pose.x, pose.y)
-      const radius = cluster.radius * 1.03 * pose.scale * camera.zoom
-      if (center.x + radius < 0 || center.x - radius > width || center.y + radius < 0 || center.y - radius - 34 > height) continue
-        moduleAnchors.push({ ...center, radius, id: cluster.id, label: cluster.label, fileCount: cluster.fileCount, moduleCount: cluster.modules.length,
-        accentHue: cluster.accentHue, active: cluster.accessAgentIds.length > 0, accessAgentIds: cluster.accessAgentIds,
-        outward: { x: pose.x - city.centerX, y: pose.y - city.centerY },
-        priority: selected?.kind === 'cluster' && selected.id === cluster.id ? 2 : hovered?.kind === 'cluster' && hovered.id === cluster.id ? 1 : 0 })
+      const position = point(pose.x, pose.y), radius = Math.max(4, cluster.radius * 1.03 * pose.scale * camera.zoom)
+      reserve(position.x, position.y, radius)
+      if (!visible(position.x, position.y, radius)) continue
+      const owns = (target: SelectedTarget | null): boolean =>
+        (target?.kind === 'cluster' && target.id === cluster.id) ||
+        (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
+      const isSelected = owns(selected), isHovered = owns(hovered), active = cluster.accessAgentIds.length > 0
+      const detail = camera.zoom > .32 || isSelected || isHovered
+        ? `${cluster.modules.length} ${translate('мод.')} · ${cluster.fileCount} ${translate('файлов')}` : ''
+      add(`cluster:${cluster.id}`, { ...position, radius }, { x: pose.x - city.centerX, y: pose.y - city.centerY },
+        cluster.label, detail, isSelected ? 7 : isHovered ? 6 : active ? 2 : 0,
+        districtTint(cluster.accentHue, 1), active, selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1)
     }
   }
-
-  const lineHeight = 14
-  ctx.font = screenFont(11, 1, 600)
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  const measure = (text: string): number => ctx.measureText(text).width
-  const overlaps = (a: LabelBox, b: LabelBox): boolean =>
-    a.x < b.x + b.width + 3 && a.x + a.width + 3 > b.x &&
-    a.y < b.y + b.height + 3 && a.y + a.height + 3 > b.y
-  const fade = (id: string, box: LabelBox, priority: number): number => {
-    const target = priority > 0 || !occupiedLabels.some(other => overlaps(box, other)) ? 1 : .76
-    const previous = labelOpacity.get(id) ?? target
-    const alpha = settleImmediately ? target : previous + (target - previous) * (1 - Math.exp(-dtSec * 9))
-    labelOpacity.set(id, alpha)
-    occupiedLabels.push(box)
-    return alpha
-  }
-  const labels = agents.sort((a, b) => b.priority - a.priority).flatMap(anchor => {
-    const name = hiveAgentDisplayName(anchor.agent.name)
-    const lines = wrapPulseLabel(name, Math.min(160, maxTextWidth), measure)
-    if (lines.length === 0) return []
-    const size = { width: Math.max(...lines.map(measure)) + 18, height: lines.length * lineHeight + 5 }
-    // Fixed radial attachment moves continuously as the agent orbits.
-    const box = anchorOrbitLabel(anchor, size, viewport, anchor.outward)
-    return [{ anchor, box, lines, color: agentColor(anchor.agent.role), alpha: fade(anchor.agent.id, box, anchor.priority) }]
-  })
-
-  const moduleLabels = moduleAnchors.sort((a, b) => b.priority - a.priority).flatMap(anchor => {
-    ctx.font = screenFont(12, 1, 600)
-    const lines = wrapPulseLabel(anchor.label, Math.min(180, maxTextWidth), measure)
-    if (lines.length === 0) return []
-    const nameWidth = Math.max(...lines.map(measure))
-    const detail = camera.zoom > 0.32 ? `${anchor.moduleCount} ${translate('мод.')} · ${anchor.fileCount} ${translate('файлов')}` : ''
-    ctx.font = screenFont(10, 1)
-    const detailWidth = detail ? measure(detail) : 0
-    const size = { width: Math.max(nameWidth, detailWidth) + 12, height: lines.length * 14 + (detail ? 12 : 0) + 6 }
-    // The sector label follows its outward radial vector continuously.
-    const box = anchorOrbitLabel(anchor, size, viewport, anchor.outward)
-    return [{ anchor, box, lines, detail, alpha: fade(anchor.id, box, anchor.priority) }]
-  })
-  for (const { anchor, box, lines, detail, alpha } of moduleLabels) {
-    ctx.globalAlpha = alpha * (selected?.kind === 'agent' && !anchor.accessAgentIds.includes(selected.id) ? 0.36 : 1)
-    const x = Math.max(box.x, Math.min(box.x + box.width, anchor.x))
-    const y = Math.max(box.y, Math.min(box.y + box.height, anchor.y))
+  const budget = dense ? Math.max(8, Math.min(24, Math.floor(viewport.width * viewport.height / 18_000))) : 32
+  const placed = admitOrbitLabels(labels.map(label => label.candidate), viewport, reserved, previous, budget)
+  const byId = new Map(labels.map(label => [label.candidate.id, label] as const))
+  const next = new Map<string, OrbitLabelSlot>()
+  // Лидеры под карточками, короткие и только по реальному якорю.
+  for (const item of placed) {
+    const label = byId.get(item.id)
+    if (!label) continue
+    const { anchor } = label.candidate
+    const x = Math.max(item.box.x, Math.min(item.box.x + item.box.width, anchor.x))
+    const y = Math.max(item.box.y, Math.min(item.box.y + item.box.height, anchor.y))
     const distance = Math.hypot(x - anchor.x, y - anchor.y)
-    if (distance > anchor.radius + 7) {
+    ctx.globalAlpha = label.opacity * .78
+    if (distance > anchor.radius + 6) {
       const start = anchor.radius / distance
-      drawLine(ctx, anchor.x + (x - anchor.x) * start, anchor.y + (y - anchor.y) * start, x, y, palette.line, 1)
-    }
-    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 3)
-    ctx.fillStyle = palette.label
-    ctx.fill()
-    ctx.beginPath()
-    ctx.moveTo(box.x, box.y + 1)
-    ctx.lineTo(box.x, box.y + box.height - 1)
-    ctx.moveTo(box.x + box.width, box.y + 1)
-    ctx.lineTo(box.x + box.width, box.y + box.height - 1)
-    ctx.strokeStyle = districtTint(anchor.accentHue, anchor.active ? 0.95 : 0.72)
-    ctx.lineWidth = 1.4
-    ctx.stroke()
-    ctx.font = screenFont(12, 1, 600)
-    ctx.fillStyle = districtInk(anchor.accentHue, palette)
-    lines.forEach((line, index) => ctx.fillText(line, box.x + box.width / 2, box.y + 3 + 14 * (index + 0.5)))
-    if (detail) {
-      ctx.font = screenFont(10, 1)
-      ctx.fillStyle = palette.muted
-      ctx.fillText(detail, box.x + box.width / 2, box.y + 3 + lines.length * 14 + 6)
+      drawLine(ctx, anchor.x + (x - anchor.x) * start, anchor.y + (y - anchor.y) * start, x, y, palette.line, .9)
     }
   }
-
-  ctx.font = screenFont(12, 1, 600)
-  for (const { anchor, box, color, alpha } of labels) {
-    ctx.globalAlpha = alpha * (selected?.kind === 'agent' && selected.id !== anchor.agent.id ? 0.36 : 1)
-    const x = Math.max(box.x, Math.min(box.x + box.width, anchor.x))
-    const y = Math.max(box.y, Math.min(box.y + box.height, anchor.y))
-    const distance = Math.hypot(x - anchor.x, y - anchor.y)
-    if (distance > anchor.radius + 7) {
-      const start = anchor.radius / distance
-      drawLine(ctx, anchor.x + (x - anchor.x) * start, anchor.y + (y - anchor.y) * start, x, y, `${color}99`, 1)
+  for (const item of placed) {
+    const label = byId.get(item.id), variant = label?.variants[item.variant]
+    if (!label || !variant) continue
+    const { box } = item
+    next.set(item.id, { variant: item.variant, slot: item.slot })
+    ctx.globalAlpha = label.opacity
+    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 4)
+    ctx.fillStyle = palette.label; ctx.fill()
+    if (label.candidate.priority >= 6) { ctx.strokeStyle = label.color; ctx.lineWidth = 1; ctx.stroke() }
+    ctx.beginPath(); ctx.arc(box.x + 7, box.y + 3 + variant.lineHeight / 2, label.active ? 2.8 : 2.2, 0, Math.PI * 2)
+    ctx.fillStyle = label.color; ctx.fill()
+    ctx.font = screenFont(variant.fontSize, 1, 600); ctx.fillStyle = palette.text
+    variant.lines.forEach((line, index) =>
+      ctx.fillText(line, box.x + box.width / 2 + 5, box.y + 3 + variant.lineHeight * (index + .5)))
+    if (variant.detail) {
+      ctx.font = screenFont(10, 1); ctx.fillStyle = palette.muted
+      ctx.fillText(variant.detail, box.x + box.width / 2 + 5, box.y + 3 + variant.lines.length * variant.lineHeight + 6)
     }
   }
-  for (const { anchor, box, lines, color, alpha } of labels) {
-    ctx.globalAlpha = alpha * (selected?.kind === 'agent' && selected.id !== anchor.agent.id ? 0.36 : 1)
-    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 3)
-    ctx.fillStyle = palette.label
-    ctx.fill()
-    ctx.fillStyle = color
-    ctx.fillRect(box.x, box.y + 3, 2, Math.max(1, box.height - 6))
-    if (anchor.priority > 0) {
-      ctx.strokeStyle = `${color}c0`
-      ctx.lineWidth = 1
-      ctx.stroke()
-    }
-    ctx.font = screenFont(11, 1, 600)
-    ctx.fillStyle = palette.text
-    lines.forEach((line, index) =>
-      ctx.fillText(line, box.x + box.width / 2 + 1, box.y + 2.5 + lineHeight * (index + 0.5)))
-  }
+  ctx.globalAlpha = 1
+  return next
 }
 
 /** Keep at most one frame pending; hidden documents never enqueue a frame. */
@@ -1317,7 +1248,7 @@ export function HivePulseScene({
     const current = overview ? layoutRef.current :
       rendered?.primary.city.id === worldRef.current.primaryCityId &&
       rendered.primary.city.modules === layoutRef.current.primary.city.modules ? rendered : layoutRef.current
-    const next = fitPulseLayoutCamera(current, width, height, overview ? 38 : 64, undefined, overview, overview)
+    const next = fitPulseLayoutCamera(current, width, height, overview ? overviewScenePadding(width, height) : 64, undefined, overview, overview)
     if (!force && fitted.current && overview && next.zoom >= cameraRef.current.zoom &&
         document.documentElement.dataset['reduceMotion'] !== 'true') {
       cameraTarget.current = next
@@ -1455,7 +1386,7 @@ export function HivePulseScene({
     const planetRasterFailures = new Set<string>()
     const stellarSprites = new Map<string, HTMLCanvasElement>()
     const stationSprites = new Map<string, HTMLCanvasElement>()
-    const labelOpacity = new Map<string, number>()
+    let previousLabelSlots = new Map<string, OrbitLabelSlot>()
     let previousFlightRoutes: ClusterAccessRoutes | undefined
     const shipVisuals = new Map<string, { pose: SpaceFlightPose; trail: { x: number; y: number; at: number }[]; visible: boolean }>()
     let lastTs: number | null = null
@@ -1488,7 +1419,7 @@ export function HivePulseScene({
         previousPlanetDetail.clear()
         planetRasterFailures.clear()
         lastAgents.clear()
-        labelOpacity.clear()
+        previousLabelSlots.clear()
         previousFlightRoutes = undefined
         shipVisuals.clear()
         travellingAgentsRef.current.clear()
@@ -1582,9 +1513,7 @@ export function HivePulseScene({
             modulePattern: 'orbital' as const, moduleRotation: cluster.moduleRotation + moonPhase }
         })
       })
-      for (const id of labelOpacity.keys()) {
-        if (!agentPoses.has(id) && !poses.has(id)) labelOpacity.delete(id)
-      }
+
       const effectivePrimary = withPoses(currentLayout.primary)
       const effectiveSecondary = currentLayout.secondary.map(withPoses)
       effectiveRef.current = { primary: effectivePrimary, secondary: effectiveSecondary }
@@ -1725,7 +1654,7 @@ export function HivePulseScene({
         // Genuine routes may extend past the ring when detouring. Widen immediately,
         // never recenter or zoom back in after every pulse, and honor manual zoom.
         const paths = [...activeRoutes.byDispatch.values(), ...Array.from(journeyState.journeys.values(), (j) => j.path)]
-        const safeZoom = limitPulseCameraToPaths(cam, width, height, paths)
+        const safeZoom = limitPulseCameraToPaths(cam, width, height, paths, overviewScenePadding(width, height))
         if (safeZoom < cam.zoom - .002) {
           cam.zoom = Math.max(MIN_CAMERA_ZOOM, Math.floor(safeZoom * 1000) / 1000)
           if (cameraTarget.current && cameraTarget.current.zoom > cam.zoom) {
@@ -1764,7 +1693,7 @@ export function HivePulseScene({
           (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
         const x = (pose.x - cam.x) * cam.zoom + width / 2
         const y = (pose.y - cam.y) * cam.zoom + height / 2
-        const projectedRadius = radius * .80 * pose.scale * cam.zoom
+        const projectedRadius = planetBodyRadius(radius) * pose.scale * cam.zoom
         const projectedExtent = extent * pose.scale * cam.zoom
         const visible = x + projectedExtent >= 0 && x - projectedExtent <= width &&
           y + projectedExtent >= 0 && y - projectedExtent <= height
@@ -2065,13 +1994,6 @@ export function HivePulseScene({
             ctx.stroke()
             if (animateActivity && state !== 'wait') drawWave(ctx, agent, 21, time % 1600 / 1600, color)
           }
-          const showLabels = agentNameVisible(
-            hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id,
-            selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id
-          )
-          if (!overview && showLabels) {
-            drawAgentLabel(ctx, agent.x, agent.y - Math.max(25 / cam.zoom, 23 + 12 / cam.zoom), hiveAgentDisplayName(agent.name), cam.zoom, color, 'name', palette)
-          }
           ctx.globalAlpha = dim
         }
 
@@ -2099,14 +2021,6 @@ export function HivePulseScene({
           if (star) ctx.drawImage(star, -extent, -extent, extent * 2, extent * 2)
           else drawQueen(ctx, cityLayout.queenRadius, palette)
           ctx.restore()
-          ctx.font = screenFont(13, cam.zoom, 600)
-          ctx.textAlign = 'center'
-          ctx.fillStyle = palette.text
-          const compactQueen = overview && cam.zoom < 0.5 && (width < 1000 || height < 450)
-          const label = allCities.length > 1
-            ? compactQueen ? cityLayout.city.projectName : `Королева · ${cityLayout.city.projectName}`
-            : compactQueen ? translate('Ева') : 'ЕВА · УПРАВЛЕНИЕ'
-          ctx.fillText(label, q.x, q.y - cityLayout.queenRadius * 1.24 - 10 / cam.zoom)
         } else {
           ctx.beginPath()
           ctx.arc(cityLayout.centerX, cityLayout.centerY, cityLayout.queenRadius, 0, Math.PI * 2)
@@ -2115,14 +2029,6 @@ export function HivePulseScene({
           ctx.lineWidth = 2.5
           ctx.strokeStyle = palette.line
           ctx.stroke()
-          ctx.font = screenFont(12, cam.zoom, 600)
-          ctx.textAlign = 'center'
-          ctx.fillStyle = palette.text
-          ctx.fillText(
-            cityLayout.city.projectName,
-            cityLayout.centerX,
-            cityLayout.centerY - cityLayout.queenRadius - 10 / cam.zoom
-          )
         }
 
         // Кластеры.
@@ -2156,7 +2062,6 @@ export function HivePulseScene({
           if (focus && !cluster.accessAgentIds.includes(focus)) ctx.globalAlpha *= 0.32
           ctx.translate(cx, cy)
           ctx.scale(scale, scale)
-          const half = cluster.radius / Math.SQRT2
           const hue = cluster.accentHue
           const tint = (alpha: number): string => districtTint(hue, alpha)
           // An orbital group of actual module satellites, not a sector box.
@@ -2188,7 +2093,7 @@ export function HivePulseScene({
             // не меняя световой терминатор или художественный материал.
             if (anchored) {
               ctx.beginPath()
-              ctx.arc(0, 0, platformRadius * .80, 0, Math.PI * 2)
+              ctx.arc(0, 0, planetBodyRadius(platformRadius), 0, Math.PI * 2)
               ctx.strokeStyle = tint(.67)
               ctx.lineWidth = 1
               ctx.stroke()
@@ -2320,18 +2225,6 @@ export function HivePulseScene({
             ctx.fillStyle = districtInk(hue, palette)
             ctx.fillText(String(cluster.fileCount), 0, 0)
           }
-          if (!overview) {
-            const labelZoom = cam.zoom * scale
-            ctx.font = screenFont(12, labelZoom, 600)
-            ctx.textAlign = 'center'
-            ctx.fillStyle = anchored ? palette.text : palette.muted
-            ctx.fillText(cluster.label, 0, -half - 8 / labelZoom)
-            if (cam.zoom > 0.32) {
-              ctx.font = screenFont(10, labelZoom)
-              ctx.fillStyle = palette.muted
-              ctx.fillText(`${cluster.fileCount} файлов`, 0, -half - 22 / labelZoom)
-            }
-          }
           ctx.restore()
         }
       }
@@ -2459,12 +2352,11 @@ export function HivePulseScene({
       ctx.globalAlpha = 1
       ctx.restore()
 
-      if (overview) {
-        ctx.save()
-        ctx.scale(dpr, dpr)
-        drawOverviewLabels(ctx, allCities, poses, cam, { width, height }, selectedRef.current, hoveredRef.current, palette, labelOpacity, dtSec, settleImmediately)
-        ctx.restore()
-      }
+      ctx.save()
+      ctx.scale(dpr, dpr)
+      previousLabelSlots = drawOrbitLabels(ctx, allCities, poses, cam, { width, height },
+        selectedRef.current, hoveredRef.current, palette, previousLabelSlots)
+      ctx.restore()
 
       const continuous = pulseNeedsContinuousFrames(paused, reduceMotion, journeyState.journeys.size)
       if (!continuous) lastTs = null
@@ -2503,6 +2395,39 @@ export function HivePulseScene({
     },
     [applyZoom]
   )
+
+  // Клавиатурный выбор тех же узлов: скрытие тесной надписи не
+  // делает имя, детали или идентичность недоступными.
+  const keyboardTargets = useMemo<SelectedTarget[]>(() =>
+    [layout.primary, ...layout.secondary].flatMap(city => [
+      ...(hasAvailableWorld && city.city.hasQueenCitadel ? [{ kind: 'queen', cityId: city.city.id } as const] : []),
+      ...city.agents.map(agent => ({ kind: 'agent', id: agent.id } as const)),
+      ...city.clusters.flatMap(cluster => [
+        { kind: 'cluster', id: cluster.id } as const,
+        ...cluster.modules.map(module => ({ kind: 'module', id: module.id } as const))
+      ])
+    ]), [layout, hasAvailableWorld])
+  const handleMapKey = (event: React.KeyboardEvent<HTMLCanvasElement>): void => {
+    const key = event.key
+    if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End', 'Escape'].includes(key)) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    event.preventDefault()
+    if (key === 'Escape') {
+      setMapSelection(null); onAgentSelectionChange?.(null); return
+    }
+    const count = keyboardTargets.length
+    if (!count) return
+    const index = keyboardTargets.findIndex(target => selected &&
+      (target.kind === 'queen' && selected.kind === 'queen' ? target.cityId === selected.cityId :
+        target.kind !== 'queen' && selected.kind !== 'queen' && target.kind === selected.kind && target.id === selected.id))
+    const backward = key === 'ArrowLeft' || key === 'ArrowUp'
+    const next = key === 'Home' ? 0 : key === 'End' ? count - 1 :
+      index < 0 ? (backward ? count - 1 : 0) : (index + (backward ? count - 1 : 1)) % count
+    const target = keyboardTargets[next]
+    if (!target) return
+    setMapSelection(target)
+    onAgentSelectionChange?.(target.kind === 'agent' ? liveIds.get(target.id) ?? null : null)
+  }
 
   const selectedDetails = useMemo(() => {
     if (!selected) return null
@@ -2589,6 +2514,10 @@ export function HivePulseScene({
         ref={canvasRef}
         data-testid="hive-city-canvas"
         className="hive-city-scene__canvas"
+        tabIndex={0}
+        aria-label={translate('Карта проекта')}
+        aria-keyshortcuts="ArrowRight ArrowDown ArrowLeft ArrowUp Home End Escape"
+        onKeyDown={handleMapKey}
         onWheel={handleWheel}
         onPointerDown={(event) => {
           if (event.button === 1) {
@@ -2699,7 +2628,7 @@ export function HivePulseScene({
       {selectedDetails ? (
         <aside className="hive-city-scene__details" data-testid="hive-scene-details">
           <header>
-            <h3>{selectedDetails.title}</h3>
+            <h3 aria-live="polite">{selectedDetails.title}</h3>
             <button type="button" aria-label="Закрыть" onClick={() => {
               setMapSelection(null)
               if (selected?.kind === 'agent') onAgentSelectionChange?.(null)

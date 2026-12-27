@@ -13,7 +13,7 @@ import { translate } from './i18n'
 import { ProviderStateProvider } from './provider-state'
 import {
   buildHoneycombStudioWorld,
-  STUDIO_SCENARIOS, STUDIO_STEPS, type StudioScenario,
+  STUDIO_SCENARIOS, STUDIO_STEPS, STUDIO_ACTIVE_AGENT_PROJECTION_LIMIT, STUDIO_PROJECT_PARALLEL_CEILING, type StudioScenario,
   type StudioGrowthStage
 } from './hive-studio-simulation'
 import './styles.css'
@@ -54,7 +54,7 @@ export function StudioApp(): React.JSX.Element {
     setPaused(false)
     setBetweenEvents(next === 'solo')
     setStage('pipeline')
-    setAgentCount(next === 'files' || next === 'team' ? 16 : next === 'standard' || next === 'large' ? 5 : 1)
+    setAgentCount(next === 'max-projection' ? STUDIO_ACTIVE_AGENT_PROJECTION_LIMIT : next === 'files' || next === 'team' ? 16 : next === 'standard' || next === 'large' ? 5 : 1)
   }
   useEffect(() => {
     if (!timeline || paused || hold || betweenEvents || stage === 'zero') return
@@ -85,6 +85,10 @@ export function StudioApp(): React.JSX.Element {
     const activeCount = phase === 'completed' || phase === 'failed' ? 0 : agents.length
     // Synthetic presentation fixture only: no shell API, repository, credential
     // or persistent configuration is touched by the studio page.
+    // Only the aggregate is synthesized for the omitted 192 agents.
+    // Actual detail records and scene nodes remain capped to the Core projection.
+    const atProjectionLimit = scenario === 'max-projection' && activeCount === STUDIO_ACTIVE_AGENT_PROJECTION_LIMIT
+    const aggregateActiveCount = atProjectionLimit ? STUDIO_PROJECT_PARALLEL_CEILING : activeCount
     const demoProjects = world.cities.map((project, index) => ({
       project_id: project.id,
       name: project.projectName,
@@ -96,7 +100,8 @@ export function StudioApp(): React.JSX.Element {
         allow_self_tools: index === 0, allow_autonomous_pulse: index === 0
       },
       queen: { status: index > 0 || paused ? 'paused' : 'active' },
-      active_agents_count: project.id === city.id ? agents.length : 0
+      active_agents_count: project.id === city.id ? (scenario === 'max-projection' ? aggregateActiveCount : agents.length) : 0,
+      ...(scenario === 'max-projection' && index === 0 ? { max_parallel_subagents: STUDIO_PROJECT_PARALLEL_CEILING } : {})
     }))
 
     const phaseEvents = agents.flatMap((agent, index) => history.flatMap((action, position) => {
@@ -135,7 +140,7 @@ export function StudioApp(): React.JSX.Element {
             id: taskFixtureId, status: taskFixtureStatus,
             started_at_ms: taskFixtureAt - 24 * 60_000,
             ended_at_ms: phase === 'completed' || phase === 'failed' ? taskFixtureAt : null,
-            plan_complete: false, children_truncated: false,
+            plan_complete: false, children_truncated: atProjectionLimit,
             children: agents.slice(0, 64).map((agent, childIndex) => ({
               id: `eva-pulse-studio-${agent.id}`,
               role: ['researcher', 'architect', 'implementer', 'reviewer'][childIndex % 4],
@@ -156,8 +161,8 @@ export function StudioApp(): React.JSX.Element {
       executionEvent: null,
       payload: JSON.stringify({
         schema_version: 9,
-        metrics: { total_agents_online: agents.length, active_tasks: activeCount },
-        limits: { max_subagents_per_worker: 16 },
+        metrics: { total_agents_online: scenario === 'max-projection' ? aggregateActiveCount : agents.length, active_tasks: aggregateActiveCount },
+        limits: { max_subagents_per_worker: 16, ...(scenario === 'max-projection' ? { max_parallel_subagents: STUDIO_PROJECT_PARALLEL_CEILING, parallel_subagents_scope: 'project' } : {}) },
         queen: { status: paused ? 'paused' : 'active', name: 'EvoHime' },
         proactive_evolution_enabled: !paused,
         pulse_status: paused ? 'paused' : 'active',
@@ -338,7 +343,7 @@ export function StudioApp(): React.JSX.Element {
               </span>
               <button
                 type="button"
-                onClick={() => setAgentCount((v) => Math.min(16, v + 1))}
+                onClick={() => setAgentCount((v) => Math.min(scenario === 'max-projection' ? STUDIO_ACTIVE_AGENT_PROJECTION_LIMIT : 16, v + 1))}
                 aria-label="Добавить агента"
               >
                 + агент

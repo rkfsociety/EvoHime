@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
-import { translate, formatNumber } from './i18n'
+import { translate, formatNumber, useAppLocale } from './i18n'
+import type { AppLocale } from './appearance'
 import './hive-task-panel.css'
 
 type RunStatus = 'running' | 'successful' | 'partial' | 'budget_exhausted' | 'failed' | 'stopped' | 'completed_unverified' | 'unknown'
@@ -106,9 +107,12 @@ function emptyLabel(data: HiveTaskRuns | null, connected: boolean, selectedId: s
   if (isStale(data, connected)) return translate('Данные задачи недоступны')
   return translate('Нет активной задачи')
 }
-function timeLabel(value: number | null): string {
+/** Compact date/time in the selected application locale, not the OS locale. */
+export function formatHiveTimestamp(value: number | null, locale: AppLocale): string {
   if (value === null) return '—'
-  return new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'ru-RU', {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: locale === 'en'
+  }).format(value)
 }
 function durationLabel(run: HiveTaskRun, data: HiveTaskRuns, stale: boolean): string | null {
   if (run.startedAtMs === null) return null
@@ -127,7 +131,7 @@ interface TaskViewProps {
   readonly waiting: boolean
 }
 
-export function HiveCurrentGoal({ data, run, selectedId, title, connected, waiting }: TaskViewProps) {
+export function HiveCurrentGoal({ data, run, selectedId, title, connected, waiting, onOpenTask }: TaskViewProps & { readonly onOpenTask?: () => void }) {
   const stale = isStale(data, connected)
   const duration = data && run ? durationLabel(run, data, stale) : null
   const accepted = run?.children.filter((child) => child.receiptVerified && child.status === 'accepted').length ?? 0
@@ -143,6 +147,8 @@ export function HiveCurrentGoal({ data, run, selectedId, title, connected, waiti
       {accepted > 0 && <span>{translate('Принято отчётов')}: {formatNumber(accepted)}</span>}
       {stale && <span>{translate('Последний сохранённый снимок')}</span>}
     </div>}
+    {onOpenTask && <button type="button" className="hive-current-goal__open-task hive-link-button"
+      aria-controls="hive-work-panel" onClick={onOpenTask}>{translate('Открыть задачу')}</button>}
   </section>
 }
 
@@ -153,6 +159,7 @@ interface TaskPanelProps extends TaskViewProps {
 }
 export function HiveTaskPanel({ data, run, selectedId, title, connected, waiting, onSelect, onJournal, nameForChild }: TaskPanelProps) {
   const stale = isStale(data, connected)
+  const locale = useAppLocale()
   const counts = useMemo(() => ({
     accepted: run?.children.filter((child) => child.receiptVerified && child.status === 'accepted').length ?? 0,
     working: !stale && run?.status === 'running' ? run.children.filter((child) => child.receiptVerified && child.status === 'running').length : 0
@@ -168,7 +175,7 @@ export function HiveTaskPanel({ data, run, selectedId, title, connected, waiting
       <select value={selectedId ?? ''} onChange={(event) => onSelect(event.target.value || null)}>
         <option value="">{translate('Текущий или последний запуск')}</option>
         {selectedId !== null && !data.runs.some((entry) => entry.id === selectedId) && <option value={selectedId}>{translate('Выбранный запуск недоступен')}</option>}
-        {data.runs.map((entry) => <option key={entry.id} value={entry.id}>{translate(RUN_LABELS[entry.status])} · {timeLabel(entry.startedAtMs ?? entry.endedAtMs)}</option>)}
+        {data.runs.map((entry) => <option key={entry.id} value={entry.id}>{translate(RUN_LABELS[entry.status])} · {formatHiveTimestamp(entry.startedAtMs ?? entry.endedAtMs, locale)}</option>)}
       </select>
     </label>}
     {run && <>
@@ -190,7 +197,7 @@ export function HiveTaskPanel({ data, run, selectedId, title, connected, waiting
               return <li key={child.id} data-status={childStatus}>
                 <span className="hive-task-checklist__mark" aria-hidden="true">{childStatus === 'accepted' ? '✓' : childStatus === 'failed' ? '!' : childStatus === 'reported' ? '↗' : '·'}</span>
                 <div><strong title={name}>{name}</strong><span>{translate(child.receiptVerified ? CHILD_LABELS[childStatus] : 'Запись не подтверждена')}</span></div>
-                <time>{timeLabel(child.updatedAtMs)}</time>
+                <time>{formatHiveTimestamp(child.updatedAtMs, locale)}</time>
               </li>
             })}
           </ol>}
@@ -198,7 +205,7 @@ export function HiveTaskPanel({ data, run, selectedId, title, connected, waiting
         {run.childrenTruncated && <p>{translate('Показана только доступная часть истории.')}</p>}
       </section>
       <div className="hive-task-panel__foot">
-        <span>{translate('Последний сохранённый снимок')}: {timeLabel(data?.observedAtMs ?? null)}</span>
+        <span>{translate('Последний сохранённый снимок')}: {formatHiveTimestamp(data?.observedAtMs ?? null, locale)}</span>
         <button type="button" className="hive-link-button" onClick={() => onJournal(run)}>{translate('Показать журнал запуска')}</button>
       </div>
     </>}

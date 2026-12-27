@@ -160,6 +160,13 @@ export function paintCosmicStars(ctx: CanvasRenderingContext2D, width: number, h
   ctx.restore()
 }
 
+/** Тело остаётся внутри исходного физического радиуса маршрутов. */
+export const PLANET_BODY_SCALE = .96
+export const PLANET_RING_OUTER_FACTOR = 1.11
+export function planetBodyRadius(platformRadius: number): number { return platformRadius * PLANET_BODY_SCALE }
+/** Тело звезды не выходит за исходный hit radius + 10. */
+export function stellarBodyRadius(queenRadius: number): number { return Math.min(queenRadius * 1.26, queenRadius + 9) }
+
 const MAX_PLANET_TERRAIN_TEXTURES = 64
 
 function rasterizePlanetTerrain(hue: number, seed: number, terrain: number): HTMLCanvasElement | null {
@@ -383,7 +390,7 @@ export function selectPlanetDetail(
         item.projectedRadius <= 0 || item.spritePixels <= 0) return []
     const retained = previous.has(item.key)
     const margin = retained ? 24 : 0
-    const radius = item.projectedRadius * 1.4
+    const radius = item.projectedRadius * (1.12 / PLANET_BODY_SCALE)
     if (item.priority <= 0 && item.projectedRadius < (retained ? 6 : 8)) return []
     if (item.x + radius < -margin || item.x - radius > width + margin ||
         item.y + radius < -margin || item.y - radius > height + margin) return []

@@ -24,6 +24,12 @@ import {
 
 export type StudioGrowthStage = 'zero' | 'scouting' | 'pipeline' | 'remodeled'
 
+// Core ipc_bridge_hive_state.rs publishes at most 64 active agent details;
+// hive-contract settings.rs validates explicit project parallel caps through 256.
+// These are synthetic presentation limits, not a provider concurrency promise.
+export const STUDIO_ACTIVE_AGENT_PROJECTION_LIMIT = 64
+export const STUDIO_PROJECT_PARALLEL_CEILING = 256
+
 export const STUDIO_SCENARIOS = {
   standard: 'Свободная настройка',
   solo: 'Один агент',
@@ -32,7 +38,8 @@ export const STUDIO_SCENARIOS = {
   retry: 'Ошибка и повторная попытка',
   cycle: 'От поручения до отчёта',
   large: 'Большой проект · 240 модулей',
-  'many-sectors': 'Стресс-сценарий · 48 секторов проекта'
+  'many-sectors': 'Стресс-сценарий · 48 секторов проекта',
+  'max-projection': 'Стресс-сценарий · 64 из 256 агентов (снимок)'
 } as const
 
 export type StudioScenario = keyof typeof STUDIO_SCENARIOS
@@ -327,6 +334,15 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
     ...ROLE_SEQUENCE.map((role) => ({ label: SECTOR_LABEL_BY_ROLE[role], role, indices: [] as number[] })),
     ...EXTRA_UNIQUE_SECTOR_SPECS.map((spec) => ({ label: spec.label, role: spec.role, indices: [] as number[] }))
   ]
+
+  // Extend only this stress fixture. Keep ordinary studio growth and names.
+  if (scenario === 'max-projection') {
+    const slotCount = Math.ceil(effectiveAgentCount / (ROLE_SEQUENCE.length * HONEYCOMB_SECTOR_CAPACITY)) * ROLE_SEQUENCE.length
+    for (let i = sectorSlots.length; i < slotCount; i += 1) {
+      const role = ROLE_SEQUENCE[i % ROLE_SEQUENCE.length]!
+      sectorSlots.push({ label: `Группа стенда ${i + 1}`, role, indices: [] })
+    }
+  }
 
   for (let i = 0; i < effectiveAgentCount; i += 1) {
     const tier = Math.floor(i / (ROLE_SEQUENCE.length * HONEYCOMB_SECTOR_CAPACITY))

@@ -11609,7 +11609,7 @@ body {
 .hive-stage--dashboard {
   --hive-panel-radius: 12px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(270px, min(32%, 350px));
+  grid-template-columns: minmax(0, 1fr) minmax(248px, min(31%, 320px));
   grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
   grid-template-areas:
     "toolbar toolbar"
@@ -11618,8 +11618,8 @@ body {
     "agents work"
     "map work"
     "provider provider";
-  column-gap: 10px;
-  padding: 10px;
+  column-gap: 8px;
+  padding: 8px;
   background: var(--bg);
   box-shadow: none;
   backdrop-filter: none;
@@ -11641,7 +11641,7 @@ body {
 
 .hive-toolbar {
   grid-area: toolbar;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 
 .hive-toolbar .hive-console__controls {
@@ -11730,15 +11730,18 @@ body {
 }
 
 .hive-stage--dashboard .hive-hud-agents {
-  --hive-agent-card-height: 84px;
-  --hive-agent-scroll-space: 10px;
+  --hive-agent-card-height: 68px;
+  --hive-agent-scroll-space: 7px;
+  display: grid;
+  grid-template-columns: minmax(80px, 100px) minmax(0, 1fr);
+  align-items: center;
   grid-area: agents;
   width: auto;
   min-height: 0;
   max-height: none;
-  margin-bottom: 10px;
-  padding: 9px 10px 8px;
-  gap: 7px;
+  margin-bottom: 6px;
+  padding: 5px 7px;
+  gap: 8px;
   border: 1px solid var(--hive-hud-border);
   background: var(--hive-hud-bg);
   border-radius: var(--hive-panel-radius);
@@ -11747,9 +11750,19 @@ body {
 }
 
 .hive-stage--dashboard .hive-hud-agents h3 {
-  font-size: 14px;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
   text-transform: none;
   letter-spacing: normal;
+}
+
+.hive-hud-agents__scope {
+  display: block;
+  color: var(--fg-muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.25;
 }
 
 .hive-stage--dashboard .hive-hud-agents .hive-agent-list {
@@ -11762,14 +11775,15 @@ body {
   min-block-size: calc(var(--hive-agent-card-height) + var(--hive-agent-scroll-space));
   grid-auto-flow: column;
   grid-template-rows: var(--hive-agent-card-height);
-  grid-auto-columns: clamp(190px, 19vw, 212px);
+  grid-auto-columns: clamp(218px, 20vw, 260px);
   align-content: start;
   align-items: stretch;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
-  padding: 0 0 3px;
+  padding: 0 0 2px;
   max-width: 100%;
+  min-width: 0;
 }
 
 .hive-stage--dashboard .hive-hud-agents .hive-agent-list::-webkit-scrollbar {
@@ -11791,6 +11805,7 @@ body {
   block-size: var(--hive-agent-card-height);
   min-height: 0;
   min-width: 0;
+  align-items: stretch;
   padding: 0;
   border-color: var(--border);
   background: var(--bg-sunken);
@@ -11820,8 +11835,8 @@ body {
   width: 100%;
   height: 100%;
   min-height: 0;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 7px;
+  padding: 4px 8px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
@@ -11837,9 +11852,9 @@ body {
 
 .hive-agent-button__avatar {
   display: grid;
-  flex: 0 0 32px;
-  width: 32px;
-  height: 32px;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
   place-items: center;
   border: 1px solid color-mix(in srgb, var(--hive-agent-color) 45%, var(--border));
   border-radius: 9px;
@@ -11853,8 +11868,8 @@ body {
   display: grid;
   flex: 1 1 0;
   min-width: 0;
-  grid-template-rows: 32px 14px 13px;
-  gap: 2px;
+  grid-template-rows: 28px 13px 13px;
+  gap: 1px;
   overflow-wrap: anywhere;
 }
 
@@ -11880,8 +11895,8 @@ body {
 
 .hive-agent-button__label strong {
   font: inherit;
-  font-size: 13px;
-  line-height: 16px;
+  font-size: 12px;
+  line-height: 14px;
   font-weight: 650;
   white-space: normal;
   display: -webkit-box;
@@ -11925,7 +11940,7 @@ body {
   flex-wrap: wrap;
   gap: 7px 16px;
   min-width: 0;
-  padding: 10px 12px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--hive-hud-border);
   background: var(--hive-hud-bg);
 }
@@ -11971,6 +11986,11 @@ body {
   border-radius: 50%;
 }
 
+.hive-stage--dashboard .hive-city-scene__canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
 .hive-stage--dashboard .hive-city-scene {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
@@ -11987,7 +12007,7 @@ body {
   flex-wrap: wrap;
   gap: 5px 16px;
   min-width: 0;
-  padding: 6px 10px;
+  padding: 4px 8px;
   border-top: 1px solid var(--hive-hud-border);
   background: var(--hive-map-label);
 }
@@ -12028,10 +12048,10 @@ body {
   grid-area: work;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
   min-width: 0;
   min-height: 0;
-  padding: 10px;
+  padding: 8px;
   border: 1px solid var(--hive-hud-border);
   border-radius: var(--hive-panel-radius);
   background: var(--hive-hud-bg);
@@ -12203,7 +12223,7 @@ body {
   position: relative;
   grid-area: provider;
   padding-inline: var(--hive-provider-inline-inset);
-  margin-top: 10px;
+  margin-top: 6px;
   font-size: 12px;
 }
 
@@ -12295,45 +12315,31 @@ body {
 .main__scroll:has(.hive-stage--dashboard) { container-name: hive-dashboard; }
 
 @container hive-dashboard (max-width: 980px) {
-  .hive-stage--dashboard {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: max-content max-content max-content max-content minmax(clamp(390px, 64vh, 560px), 1fr) minmax(350px, max-content) max-content;
-    grid-template-areas: "toolbar" "alerts" "notices" "agents" "map" "work" "provider";
-    overflow-y: auto;
-  }
-
-  /* Keep the map central in a narrow desktop window; every agent remains selectable. */
+  /* Keep the work rail alongside the map at 900px; no hidden activity details. */
   .hive-stage--dashboard .hive-hud-agents {
-    --hive-agent-card-height: 48px;
-    min-height: max-content;
-    padding: 6px 8px 5px;
-    gap: 5px;
-    margin-bottom: 8px;
+    --hive-agent-card-height: 52px;
+    grid-template-columns: minmax(72px, 86px) minmax(0, 1fr);
+    padding: 4px 6px;
+    gap: 6px;
+    margin-bottom: 6px;
   }
-
-  .hive-stage--dashboard .hive-hud-agents h3 { font-size: 12px; }
-
+  .hive-stage--dashboard .hive-hud-agents h3 { font-size: 11px; }
   .hive-stage--dashboard .hive-hud-agents .hive-agent-list {
-    flex: 0 0 auto;
-    grid-auto-columns: clamp(168px, 25vw, 198px);
+    grid-auto-columns: clamp(204px, 28vw, 232px);
     gap: 5px;
-    padding-bottom: 2px;
   }
-
   .hive-stage--dashboard .hive-agent-button {
     gap: 6px;
-    padding: 5px 7px;
+    padding: 3px 6px;
   }
-
   .hive-stage--dashboard .hive-agent-button__avatar {
-    flex-basis: 26px;
-    width: 26px;
-    height: 26px;
+    flex-basis: 25px;
+    width: 25px;
+    height: 25px;
     font-size: 10px;
     border-radius: 7px;
   }
-
-  .hive-stage--dashboard .hive-agent-button__label { grid-template-rows: 14px 13px; gap: 1px; }
+  .hive-stage--dashboard .hive-agent-button__label { grid-template-rows: 14px 13px 13px; gap: 1px; }
   .hive-stage--dashboard .hive-agent-button__label strong {
     display: block;
     font-size: 12px;
@@ -12342,15 +12348,7 @@ body {
     text-overflow: ellipsis;
   }
   .hive-stage--dashboard .hive-agent-button__label small { font-size: 10px; line-height: 13px; }
-  /* The compact card always has two lines. Details remain reachable via the
-     button's full label/tooltip instead of reserving a third line. */
-  .hive-stage--dashboard .hive-agent-button__detail { display: none; }
-
-  .hive-work-panel {
-    margin-top: 10px;
-    max-height: min(460px, 75vh);
-  }
-
+  .hive-stage--dashboard .hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hive-toolbar { gap: 5px 8px; padding: 6px 8px; }
   .hive-toolbar__status { gap: 5px 7px; font-size: 11px; }
   .hive-toolbar .hive-toolbar__autonomy { padding: 3px 6px; gap: 6px; font-size: 11px; }
@@ -12358,7 +12356,19 @@ body {
     margin-left: auto;
     justify-content: flex-start;
   }
-
+}
+@container hive-dashboard (max-width: 760px) {
+  .hive-stage--dashboard {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: max-content max-content max-content max-content minmax(clamp(390px, 64vh, 560px), 1fr) minmax(350px, max-content) max-content;
+    grid-template-areas: "toolbar" "alerts" "notices" "agents" "map" "work" "provider";
+    overflow-y: auto;
+  }
+  .hive-work-panel {
+    margin-top: 8px;
+    max-height: min(460px, 75vh);
+  }
+  .hive-stage--dashboard .hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 @media (max-height: 600px) {
@@ -12367,7 +12377,7 @@ body {
   }
 }
 
-@container (min-width: 981px) {
+@container hive-dashboard (min-width: 761px) {
   @media (max-height: 600px) {
     .hive-stage--dashboard {
       grid-template-rows: auto auto auto auto minmax(290px, 1fr) auto;

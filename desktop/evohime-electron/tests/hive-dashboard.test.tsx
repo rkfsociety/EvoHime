@@ -11,7 +11,7 @@ import type {
   HoneycombWorldOutcome
 } from '../src/shared/hive-city-map'
 import { HiveDashboard, formatHiveLogDiagnostics, formatHiveLogsMarkdown, hiveLogLevel } from '../src/renderer/src/OperationsPanel'
-import { readHiveTaskRuns, selectHiveTaskRun } from '../src/renderer/src/HiveTaskPanel'
+import { formatHiveTimestamp, readHiveTaskRuns, selectHiveTaskRun } from '../src/renderer/src/HiveTaskPanel'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 import { PROVIDER_PROFILE_LABELS } from '../src/renderer/src/provider-labels'
@@ -3564,7 +3564,10 @@ describe('Hive diagnostic export', () => {
     expect(within(goal).getByText('Проверить структуру проекта')).toBeTruthy()
     expect(goal.textContent).toContain('Полный план не подтверждён')
     expect(goal.textContent).not.toContain('2 из 5')
-    await userEvent.click(screen.getByRole('button', { name: 'Задача', exact: true }))
+    fireEvent.click(within(goal).getByText('Открыть задачу', { selector: 'button' }))
+    const taskTab = screen.getByRole('button', { name: 'Задача', exact: true })
+    expect(taskTab.getAttribute('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(taskTab)
     const assignments = screen.getByRole('region', { name: 'Назначения агентов' })
     expect(within(assignments).getAllByText('Отчёт принят')).toHaveLength(2)
     expect(within(assignments).getAllByText('В работе')).toHaveLength(3)
@@ -3579,6 +3582,18 @@ describe('Hive diagnostic export', () => {
     rendered.rerender(<HiveDashboard connection="fatal" events={full} />)
     expect(screen.getByRole('region', { name: 'Текущая цель' }).textContent).toContain('Данные задачи недоступны')
     expect(calls.some(({ command }) => command === 'core.startTask')).toBe(false)
+  })
+
+  it('formats compact Hive timestamps using the selected application locale', () => {
+    const value = new Date(2026, 11, 26, 18, 5).getTime()
+    const ru = formatHiveTimestamp(value, 'ru')
+    const en = formatHiveTimestamp(value, 'en')
+    expect(ru).toMatch(/дек/i)
+    expect(ru).toContain('18:05')
+    expect(ru).not.toMatch(/AM|PM/i)
+    expect(en).toMatch(/Dec/i)
+    expect(en).toMatch(/06:05\s*PM/i)
+    expect(formatHiveTimestamp(null, 'ru')).toBe('—')
   })
 
   it('rejects malformed, cross-project and duplicate run receipts without fabricating a plan', () => {

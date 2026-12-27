@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
-import { createPlanetTerrainPainter, getCosmicSprite, planetLightAt, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, MAX_DETAILED_PLANETS, MAX_PLANET_CACHE_PIXELS, MAX_PLANET_SPRITES, MAX_PLANET_WARMUPS_PER_FRAME, type PlanetDetailCandidate } from '../src/renderer/src/components/hive/cosmic-art'
+import { createPlanetTerrainPainter, getCosmicSprite, planetLightAt, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, MAX_DETAILED_PLANETS, MAX_PLANET_CACHE_PIXELS, MAX_PLANET_SPRITES, MAX_PLANET_WARMUPS_PER_FRAME, type PlanetDetailCandidate, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR } from '../src/renderer/src/components/hive/cosmic-art'
 
 function fakeContext(): { ctx: CanvasRenderingContext2D; drawImage: ReturnType<typeof vi.fn> } {
   const drawImage = vi.fn()
@@ -236,5 +236,21 @@ describe('dense constellation material budget', () => {
     const cache = new Map([['a', MAX_PLANET_CACHE_PIXELS - 1]])
     expect(rememberBoundedPlanetSprite(cache, 'b', 2, new Set(['a', 'b']), n => n)).toBe(false)
     expect([...cache.entries()]).toEqual([['a', MAX_PLANET_CACHE_PIXELS - 1]])
+  })
+})
+
+
+describe('видимые габариты внутри существующих препятствий', () => {
+  it('увеличивает поверхность планеты, но не кольцо за старый габарит и не физический радиус', () => {
+    for (const r of [12, 38, 90, 180]) {
+      expect(planetBodyRadius(r)).toBeGreaterThan(r * .80)
+      expect(planetBodyRadius(r)).toBeLessThanOrEqual(r)
+      expect(planetBodyRadius(r) * PLANET_RING_OUTER_FACTOR).toBeLessThanOrEqual(r * .80 * 1.34)
+    }
+    for (const r of [30, 37.5]) {
+      expect(stellarBodyRadius(r)).toBeGreaterThan(r * 1.22)
+      expect(stellarBodyRadius(r)).toBeLessThan(r + 10)
+      expect(stellarBodyRadius(r)).toBeLessThan(r * 1.22 + 10)
+    }
   })
 })

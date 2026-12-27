@@ -18,10 +18,10 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames } from '../src/renderer/src/components/hive/HivePulseScene'
+import { interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames, overviewScenePadding } from '../src/renderer/src/components/hive/HivePulseScene'
 import { rotatePulseCity } from '../src/renderer/src/components/hive/pulse-layout'
 import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles } from '../src/renderer/src/components/hive/cosmic-art'
-import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
+import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, compactOrbitLabel, orbitLabelOverlaps, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
 
@@ -1044,4 +1044,52 @@ it('зафиксированный радиальный якорь подпис�
   const first = anchorOrbitLabel({ x: 300, y: 250, radius: 20 }, size, viewport, { x: 1, y: .1 })
   const next = anchorOrbitLabel({ x: 301, y: 251, radius: 20 }, size, viewport, { x: 1, y: .12 })
   expect(Math.hypot(first.x - next.x, first.y - next.y)).toBeLessThan(5)
+})
+
+describe('плотная космическая карта: admission подписей', () => {
+  const viewport = { x: 8, y: 8, width: 900, height: 360 }
+  function candidates(): OrbitLabelCandidate[] {
+    return Array.from({ length: 48 }, (_, n) => {
+      const angle = n * Math.PI * 2 / 48
+      return { id: `sector-${String(n).padStart(2, '0')}`,
+        anchor: { x: 458 + Math.cos(angle) * 295, y: 188 + Math.sin(angle) * 125, radius: 5 },
+        outward: { x: Math.cos(angle), y: Math.sin(angle) }, priority: n === 47 ? 7 : 0,
+        variants: [{ width: 110, height: 30 }, { width: 70, height: 18 }] }
+    })
+  }
+  it('при 48 секторах сохраняет приоритет, не пересекает подписи или тела и скрывает тесные', () => {
+    const all = candidates()
+    const reserved = all.map(({ anchor }) => ({ x: anchor.x - 5, y: anchor.y - 5, width: 10, height: 10 }))
+    const placed = admitOrbitLabels(all, viewport, reserved, new Map(), 20)
+    expect(placed[0]?.id).toBe('sector-47')
+    expect(placed.length).toBeGreaterThan(5)
+    expect(placed.length).toBeLessThan(48)
+    for (const [i, item] of placed.entries()) {
+      expect(item.box.x).toBeGreaterThanOrEqual(viewport.x)
+      expect(item.box.y).toBeGreaterThanOrEqual(viewport.y)
+      expect(item.box.x + item.box.width).toBeLessThanOrEqual(viewport.x + viewport.width)
+      expect(item.box.y + item.box.height).toBeLessThanOrEqual(viewport.y + viewport.height)
+      expect(placed.slice(i + 1).some(other => orbitLabelOverlaps(item.box, other.box))).toBe(false)
+      expect(reserved.some(box => orbitLabelOverlaps(item.box, box))).toBe(false)
+    }
+    expect(admitOrbitLabels([...all].reverse(), viewport, reserved, new Map(), 20)).toEqual(placed)
+  })
+  it('удерживает свободный прежний слот при движении и использует компактный размер при необходимости', () => {
+    const one = candidates()[0]!
+    const placed = admitOrbitLabels([one], viewport, [], new Map(), 2)[0]!
+    const previous = new Map([[one.id, { variant: placed.variant, slot: placed.slot }]])
+    const moved = { ...one, anchor: { ...one.anchor, x: one.anchor.x + 1, y: one.anchor.y + 1 } }
+    const next = admitOrbitLabels([moved], viewport, [], previous, 2)[0]!
+    expect(next.slot).toBe(placed.slot)
+    expect(next.variant).toBe(placed.variant)
+    expect(admitOrbitLabels([{ ...one, variants: [{ width: 1000, height: 20 }, { width: 50, height: 16 }] }],
+      viewport, [], new Map(), 2)[0]?.variant).toBe(1)
+    expect(compactOrbitLabel('Модуль документации', 8, value => value.length)).toBe('Модуль…')
+  })
+  it('адаптивный отступ увеличивает полезное поле и остаётся ограниченным', () => {
+    expect(overviewScenePadding(968, 380)).toBe(17)
+    expect(overviewScenePadding(2560, 1440)).toBe(32)
+    expect(overviewScenePadding(250, 200)).toBe(14)
+    expect(overviewScenePadding(0, 0)).toBe(28)
+  })
 })

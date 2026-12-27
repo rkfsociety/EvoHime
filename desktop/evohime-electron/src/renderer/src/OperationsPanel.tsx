@@ -1,4 +1,4 @@
-import { formatNumber, hiveAgentDisplayName, translate } from './i18n'
+import { formatNumber, hiveAgentDisplayName, translate, useAppLocale } from './i18n'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -26,7 +26,7 @@ import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
 import { HivePulseScene } from './components/hive'
-import { HiveCurrentGoal, HiveTaskPanel, readHiveTaskRuns, selectHiveTaskRun } from './HiveTaskPanel'
+import { formatHiveTimestamp, HiveCurrentGoal, HiveTaskPanel, readHiveTaskRuns, selectHiveTaskRun } from './HiveTaskPanel'
 import type { HiveTaskRun } from './HiveTaskPanel'
 import { HIVE_PULSE_COLORS } from './components/hive/pulse-effects'
 import { catalogErrorMessage, safeCatalogErrorCode } from './catalog-error'
@@ -580,6 +580,7 @@ function HiveSummaryFailures({ title, count, rows }: {
   readonly count: number | null
   readonly rows: readonly HiveSummaryFailureView[] | null
 }) {
+  const locale = useAppLocale()
   return (
     <details className="hive-summary-failure-list" aria-label={title}>
       <summary><span>{title}</span><strong>{count ?? '—'}</strong></summary>
@@ -591,7 +592,7 @@ function HiveSummaryFailures({ title, count, rows }: {
                 <div className="hive-summary-failure-list__heading">
                   <strong>{translate(row.state === 'rejected' ? 'Отклонено' : row.state === 'timed_out' ? 'Истекло время ожидания' : 'С ошибкой')}</strong>
                   {row.timestamp_ms == null ? <span>—</span> : <time dateTime={new Date(row.timestamp_ms).toISOString()}>
-                    {new Date(row.timestamp_ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                    {formatHiveTimestamp(row.timestamp_ms, locale)}
                   </time>}
                 </div>
                 {row.role ? <span>{translate(HIVE_ROLE_AGENT_LABELS[row.role] ?? (row.role === 'queen' ? 'Королева Ева' : 'Агент'))}</span> : null}
@@ -2747,6 +2748,7 @@ export function HiveDashboard({
   const [allLogs, setAllLogs] = useState(false)
   const [hivePanel, setHivePanel] = useState<'task' | 'activity' | 'summary' | 'settings'>('activity')
   const taskTabChosen = useRef(false)
+  const hiveWorkPanelRef = useRef<HTMLElement>(null)
   const [selectedTaskRun, setSelectedTaskRun] = useState<{ projectId: string; id: string } | null>(null)
   const [activityRunFilter, setActivityRunFilter] = useState<{ projectId: string; ids: readonly string[] } | null>(null)
   const [activityAgentId, setActivityAgentId] = useState('')
@@ -5018,6 +5020,15 @@ export function HiveDashboard({
     setSelectedTaskRun(null)
     setActivityRunFilter(null)
   }, [selectedProjectIdForDetail])
+  const openCurrentTaskPanel = (): void => {
+    taskTabChosen.current = true
+    setSelectedTaskRun(null)
+    setHivePanel('task')
+    const panel = hiveWorkPanelRef.current
+    panel?.querySelector<HTMLButtonElement>('[data-hive-panel-tab="task"]')?.focus({ preventScroll: true })
+    // User-initiated navigation only: live task updates never move the viewport.
+    panel?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
   const openRunJournal = (run: HiveTaskRun): void => {
     if (!selectedProjectIdForDetail) return
     setActivityAgentId('')
@@ -5212,7 +5223,9 @@ export function HiveDashboard({
                 className={`hive-hud-agents__dot${selectedHiveActiveAgents.length > 0 ? ' is-online' : ''}`}
                 aria-hidden="true"
               />
-              <h3>{translate('Активные агенты')} ({selectedHiveActiveAgents.length})</h3>
+              <h3>{translate('Активные агенты')} ({selectedHiveActiveAgents.length}){connected && selectedHiveProject?.activeAgentsCount != null
+                && selectedHiveProject.activeAgentsCount > selectedHiveActiveAgents.length
+                ? <small className="hive-hud-agents__scope" data-testid="hive-agent-projection-count">{translate('Показано')} {selectedHiveActiveAgents.length} {translate('из')} {selectedHiveProject.activeAgentsCount}</small> : null}</h3>
             </div>
           </div>
           {hiveLoading ? (
@@ -5282,7 +5295,7 @@ export function HiveDashboard({
         </section>
         <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
           <HiveCurrentGoal data={taskRuns} run={currentRun} selectedId={null} title={goalForRun(currentRun)}
-            connected={connected} waiting={waitingForRun(currentRun)} />
+            connected={connected} waiting={waitingForRun(currentRun)} onOpenTask={openCurrentTaskPanel} />
           <header className="hive-map-heading">
             <h3><UiIcon name="workflow" size={16} />{translate('Карта проекта')}</h3>
             <ul className="hive-map-legend" aria-label={translate('Цвета пульсов')}>
@@ -5319,10 +5332,10 @@ export function HiveDashboard({
           />
         </section>
 
-        <aside className="hive-work-panel">
+        <aside className="hive-work-panel" id="hive-work-panel" ref={hiveWorkPanelRef}>
           <div className="hive-work-panel__tabs" role="group" aria-label={translate('Панель Улья')}>
             {([['task', 'Задача'], ['activity', 'Активность'], ['summary', 'Сводка'], ['settings', 'Настройки']] as const).map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={hivePanel === id} onClick={() => {
+              <button key={id} type="button" data-hive-panel-tab={id} aria-pressed={hivePanel === id} onClick={() => {
                 taskTabChosen.current = true
                 setHivePanel(id)
               }}>

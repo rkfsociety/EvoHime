@@ -4,6 +4,8 @@ import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
   "Текущая цель": "Current goal",
+  "Открыть задачу": "Open task",
+  "Показано": "Shown",
   "Последняя задача": "Last task",
   "Цель формируется": "Defining the goal",
   "Цель недоступна": "Goal unavailable",
