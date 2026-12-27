@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BACKING_EXPERIMENT_COMMIT: ff5665731718874189eabf425cd153cbbded5c4d
-  BACKING_EXPERIMENT_TREE: 4bc59d606d1c05c8ba9d58486ec579218a538979
-  BACKING_EXPERIMENT_PARENT: 31b7d0bea61682d0b780a2377586a3d1e7ce809f
+  BACKING_EXPERIMENT_COMMIT: 5fadb1bac75bf9c2b3a8d4905ad5d8a11372a729
+  BACKING_EXPERIMENT_TREE: 6c8227447f9d15c68f655e82fb38cd2a0604ecea
+  BACKING_EXPERIMENT_PARENT: 6f15894f7a154b83dd7eca1b14a7873cf327d2e6
 
 jobs:
   experiment:
@@ -113,7 +113,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: matrix.shard == 2
         with:
-          name: hive-backing-ff5665731718874189eabf425cd153cbbded5c4d
+          name: hive-backing-5fadb1bac75bf9c2b3a8d4905ad5d8a11372a729
           path: |
             desktop/evohime-electron/desktop-studio-artifacts/hive-scene-performance.json
             desktop/evohime-electron/desktop-studio-artifacts/hive-dense64-dpr2-capped-label-crop.png
@@ -121,7 +121,7 @@ jobs:
             desktop/evohime-electron/desktop-studio-artifacts/backing-experiment-source.json
           retention-days: 7
           if-no-files-found: error
-      - name: Require a comparable experiment and both native crops
+      - name: Require comparable active measurements and matched static native crops
         if: matrix.shard == 2
         shell: pwsh
         run: |
@@ -130,6 +130,38 @@ jobs:
               $evidence.highDpi.backingMode -cne 'capped' -or $evidence.highDpiUncapped.backingMode -cne 'uncapped' -or
               $evidence.highDpi.labelCrop.status -cne 'ready' -or $evidence.highDpiUncapped.labelCrop.status -cne 'ready') {
             throw 'Synthetic DPR2 A/B or native crops not confirmed; inspect evidence artifact.'
+          }
+          $capped = $evidence.highDpi
+          $native = $evidence.highDpiUncapped
+          if ($capped.cadenceBackingBefore.budget -ne 2400000 -or
+              $capped.cadenceBackingBefore.backingPixels -gt 2400000 -or
+              $capped.cadenceBackingBefore.backingPixels -ge $native.cadenceBackingBefore.backingPixels -or
+              $native.cadenceBackingBefore.backingPixels -ne $native.cadenceBackingBefore.nativePixels) {
+            throw '2.4M backing budget/native control not confirmed.'
+          }
+          foreach ($case in @($capped, $native)) {
+            if ($case.stableBacking -ne $true -or $case.comparableFixture -ne $true -or
+                $case.phaseProfile.warmupFrames -ne 20 -or $case.phaseProfile.sampleCount -ne 120 -or
+                $case.cadence.timedOut -ne $false -or $case.cadence.intervalCount -le 0 -or
+                $case.labelCrop.reducedMotion -ne $true -or
+                $case.labelCrop.backingBefore.confirmed -ne $true -or $case.labelCrop.backingAfter.confirmed -ne $true -or
+                $case.labelCrop.backingBefore.backingPixels -ne $case.cadenceBackingBefore.backingPixels -or
+                $case.labelCrop.backingAfter.backingPixels -ne $case.cadenceBackingBefore.backingPixels -or
+                @($case.labelCrop.geometry.targets | Where-Object { $_.kind -ceq 'station' }).Count -ne 64) {
+              throw 'Active measurements or static quality receipt not confirmed.'
+            }
+            foreach ($activity in @('agents', 'dispatches', 'journeys')) {
+              if ($case.phaseProfile.activity.$activity.min -ne 64 -or $case.phaseProfile.activity.$activity.max -ne 64) {
+                throw 'Experiment activity projection changed.'
+              }
+            }
+          }
+          $cappedGeometry = $capped.labelCrop.geometry | ConvertTo-Json -Depth 20 -Compress
+          $nativeGeometry = $native.labelCrop.geometry | ConvertTo-Json -Depth 20 -Compress
+          $cappedClip = $capped.labelCrop.clipCssPx | ConvertTo-Json -Depth 5 -Compress
+          $nativeClip = $native.labelCrop.clipCssPx | ConvertTo-Json -Depth 5 -Compress
+          if ($cappedGeometry -cne $nativeGeometry -or $cappedClip -cne $nativeClip) {
+            throw 'Native crops do not share the same static camera/target geometry.'
           }
           function Assert-NativeCrop($Crop, [string]$ExpectedName) {
             if ($Crop.file -cne $ExpectedName -or [string]$Crop.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
