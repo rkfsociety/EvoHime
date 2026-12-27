@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex};
 
 #[path = "hive_delegation/direct_admission.rs"]
 mod direct_admission;
-pub(super) use direct_admission::DirectPermit;
+pub(super) use direct_admission::{Capacity, DirectPermit};
 
 /// Tools of delegated Hive child agents that emit best-effort visual pulses.
 /// Presentation events never authorize or delay workspace operations.
@@ -1354,6 +1354,21 @@ impl ToolAgent {
         ))
     }
 
+    /// One authoritative snapshot from the same resolver used by reservations.
+    pub(super) async fn hive_direct_capacity_snapshot(
+        &self,
+        delivery: &HiveDelivery,
+        project_id: Option<&str>,
+        project_root: Option<&std::path::Path>,
+        workspace_root: &std::path::Path,
+    ) -> Option<Capacity> {
+        let limits = self
+            .direct_hive_limits(delivery, project_id, project_root, workspace_root)
+            .await
+            .ok()?;
+        delivery.direct_admission.available(&limits)
+    }
+
     pub(super) async fn hive_direct_capacity(
         &self,
         delivery: &HiveDelivery,
@@ -1361,12 +1376,8 @@ impl ToolAgent {
         project_root: Option<&std::path::Path>,
         workspace_root: &std::path::Path,
     ) -> usize {
-        let limits = self
-            .direct_hive_limits(delivery, project_id, project_root, workspace_root)
-            .await;
-        limits
-            .ok()
-            .and_then(|limits| delivery.direct_admission.available(&limits))
+        self.hive_direct_capacity_snapshot(delivery, project_id, project_root, workspace_root)
+            .await
             .map_or(0, |capacity| capacity.available)
     }
 
@@ -1397,6 +1408,8 @@ impl ToolAgent {
                     "global_active": cap.global_active,
                     "global_direct_hard_limit": cap.global_limit,
                     "run_remaining": cap.run_remaining,
+                    "backend_batch_ceiling": cap.backend_limit,
+                    "static_batch_ceiling": cap.static_batch_limit,
                     "available_now": cap.available,
                 }),
             );

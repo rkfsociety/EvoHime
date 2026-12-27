@@ -4550,9 +4550,44 @@ impl ToolAgent {
                         request_limits.rpm, request_limits.rph, request_limits.rp4h, request_limits.rpd,
                     )
                 };
+                let selected_ceiling =
+                    settings.project_parallel_ceiling(resolved_project_id.as_deref());
+                let capacity = if project_read_allowed {
+                    self.hive_direct_capacity_snapshot(
+                        &hive_delivery,
+                        resolved_project_id.as_deref(),
+                        hive_project_root.as_deref(),
+                        &context.workspace_root,
+                    )
+                    .await
+                } else {
+                    None
+                };
+                let capacity_guidance = capacity.map_or_else(
+                    || "Текущая доступность слотов не подтверждена; конфигурация сама по себе не разрешает запуск.".to_owned(),
+                    |cap| {
+                        let transport_limit = if codex_selection.is_some() {
+                            cap.static_batch_limit
+                                .min(crate::hive_codex_session::MAX_BATCH_ASSIGNMENTS)
+                        } else {
+                            cap.static_batch_limit
+                        };
+                        format!(
+                            "Подтверждённый потолок проекта: {}; статический потолок backend: {}; потолок независимой партии с учётом текущего контракта транспорта и бюджета цикла: {}; сейчас свободно слотов Core: {} (активно в проекте {}; всего {} из {}; оставшиеся назначения цикла {}). Это снимок на момент подготовки, не гарантия provider quota.",
+                            cap.project_limit, cap.backend_limit, transport_limit,
+                            cap.available.min(transport_limit), cap.project_active,
+                            cap.global_active, cap.global_limit, cap.run_remaining,
+                        )
+                    },
+                );
+                let batch_guidance = if codex_selection.is_some() {
+                    "Передавай две или более готовые независимые задачи одним eva_delegate_batch в пределах схемы, остаток следующей волной."
+                } else {
+                    "Передавай две или более готовые независимые задачи одним ответом модели: только однородные вызовы hive_delegate_agent без сторонних инструментов."
+                };
                 system_prompt.push_str(&format!(
-                    "\n\nВыбирай число параллельных агентов по сложности задачи и числу независимых частей; указанные значения — только потолки, а не план заполнения. Пользовательский максимум: {} (0 означает автоматический выбор). {provider_guidance} Запускай независимые делегирования вместе, если это оправдано задачей и укладывается в эти лимиты. Параллельные implementer допускаются только для непересекающихся workspace-relative scope: каждому Core ограничивает файлы его каталога, выдаёт отдельную роль-сессию и убирает команды и Git. Передавай scope явно; пересекающиеся или неизвестные области выполняй последовательно.",
-                    settings.max_parallel_subagents,
+                    "\n\nСначала определи все готовые независимые части задачи по подтверждённым фактам. Делегируй их продуктивными параллельными волнами, не создавая лишних или дублирующих агентов ради заполнения потолка. Выбранный пользовательский максимум проекта: {selected_ceiling} (0 означает автоматический выбор). Общий предел назначений цикла: {}. {capacity_guidance} {provider_guidance} {batch_guidance} Если партия превышает доступность, пересмотри размер готовой волны; зависимые задачи выполняй после получения нужных результатов. Параллельные implementer допускаются только для непересекающихся workspace-relative scope: каждому Core ограничивает файлы его каталога, выдаёт отдельную роль-сессию и убирает команды и Git. Передавай scope явно; пересекающиеся или неизвестные области, а также партии, смешивающие исследование с изменениями, выполняй последовательно. Соблюдай границы роли и разрешений; исследователям и архитекторам не поручай коммит/тесты, проверку и публикацию планируй отдельными этапами.",
+                    settings.effective_worker_ceiling(),
                 ));
             }
         }
@@ -5925,15 +5960,21 @@ impl ToolAgent {
                     let journal = self.journal.clone().ok_or_else(|| {
                         AgentRunError::Internal("hive_codex_storage_error".into())
                     })?;
-                    let advertised_capacity = if is_hive_queen {
-                        self.hive_direct_capacity(
+                    // The Codex schema is immutable for this role session. Its
+                    // ceiling must not be reduced by transient occupancy of an
+                    // otherwise valid project; each invocation still uses fresh
+                    // capacity and an atomic reservation before dispatch.
+                    let advertised_capacity = if is_hive_queen && project_read_allowed {
+                        self.hive_direct_capacity_snapshot(
                             &hive_delivery,
                             resolved_project_id.as_deref(),
                             hive_project_root.as_deref(),
                             &context.workspace_root,
                         )
                         .await
-                        .min(hive_direct_initial_capacity)
+                        .map_or(0, |capacity| {
+                            capacity.static_batch_limit.min(hive_parallel_limit)
+                        })
                     } else {
                         0
                     };
@@ -7472,7 +7513,17 @@ impl ToolAgent {
                             // This was an independent set. An oversize or busy
                             // project reservation is all-or-refused on both backends.
                             // Never execute the remaining children serially.
-                            direct_batch_refusal = Some(error.to_string());
+                            let current_available = self
+                                .hive_direct_capacity(
+                                    &hive_delivery,
+                                    resolved_project_id.as_deref(),
+                                    hive_project_root.as_deref(),
+                                    &context.workspace_root,
+                                )
+                                .await;
+                            direct_batch_refusal = Some(format!(
+                                "{error}; сейчас доступно слотов Core: {current_available}. Ни одна задача из партии не запущена; пересмотри размер готовой независимой волны."
+                            ));
                         }
                     }
                 }

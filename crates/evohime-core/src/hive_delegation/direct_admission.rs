@@ -80,6 +80,10 @@ pub(crate) struct Capacity {
     pub(crate) global_active: usize,
     pub(crate) project_limit: usize,
     pub(crate) run_remaining: usize,
+    /// Serialized backend policy ceiling, not actual provider quota.
+    pub(crate) backend_limit: usize,
+    /// Stable schema ceiling, excluding temporary occupancy and spent claims.
+    pub(crate) static_batch_limit: usize,
     pub(crate) global_limit: usize,
 }
 
@@ -98,6 +102,12 @@ fn capacity(state: &SlotState, claimed: usize, limits: &DirectLimits) -> Capacit
         global_active: state.total,
         project_limit: limits.project_limit,
         run_remaining,
+        backend_limit: limits.backend_limit.min(global_limit),
+        static_batch_limit: limits
+            .project_limit
+            .min(limits.backend_limit)
+            .min(limits.run_limit)
+            .min(global_limit),
         global_limit,
     }
 }
@@ -236,8 +246,16 @@ mod tests {
         let q = limits("project-b", 3, 16, 64);
         let first = a.reserve(&p, 2).unwrap();
         assert_eq!(b.available(&p).unwrap().available, 1);
+        assert_eq!(b.available(&p).unwrap().static_batch_limit, 3);
         assert!(b.reserve(&p, 2).is_err());
         assert_eq!(b.available(&p).unwrap().project_active, 2);
+        // All project slots can temporarily be busy when the immutable
+        // Codex schema is first advertised; the live capacity remains zero,
+        // but the static schema must still allow a later independent wave.
+        let last = b.reserve(&p, 1).unwrap();
+        assert_eq!(b.available(&p).unwrap().available, 0);
+        assert_eq!(b.available(&p).unwrap().static_batch_limit, 3);
+        drop(last);
         let other = c.reserve(&q, 3).unwrap();
         assert_eq!(c.available(&q).unwrap().project_active, 3);
         assert_eq!(b.available(&p).unwrap().global_active, 5);
@@ -260,6 +278,7 @@ mod tests {
         let capacity = run.available(&policy).unwrap();
         assert_eq!(capacity.global_active, 0);
         assert_eq!(capacity.run_remaining, 11);
+        assert_eq!(capacity.static_batch_limit, 16);
         assert_eq!(capacity.available, 11);
         assert!(run.reserve(&policy, 12).is_err());
     }
@@ -303,6 +322,8 @@ mod tests {
             ProjectKey::Registered("p".into()),
         );
         assert_eq!(run.available(&gate).unwrap().available, 9);
+        assert_eq!(run.available(&gate).unwrap().static_batch_limit, 9);
+        assert_eq!(run.available(&codex).unwrap().static_batch_limit, 16);
         assert_eq!(run.available(&codex).unwrap().available, 16);
         let unregistered = DirectLimits::from_settings(
             &settings,
