@@ -27,6 +27,7 @@
     "src/preload/**/*.ts",
     "src/shared/**/*.ts",
     "tests/**/*.ts",
+    "src/renderer/src/components/hive/pulse-studio-diagnostics.ts",
     "electron.vite.config.ts",
     "vite.studio.config.ts",
     "vitest.config.ts"
