@@ -2,6 +2,27 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-core979-live-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.000186",
+      "model": "gpt-6-luna",
+      "provider": "codex_cli",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "toolCalls": 72,
+        "activeAgents": 2
+      },
+      "source": "docs/audit-hive-core979-live-2026-12-27.md",
+      "note": {
+        "ru": "Живой повтор на подтверждённых по SHA-256 Core 979/Hive 186: первичная карта сохранена, в общей базе все 9 ID секторов уникальны. 97 наблюдаемых шагов Codex/97 результатов, не подтверждённое число запросов к модели; метаданные токенов отсутствовали. 15 дочерних назначений: 10 приняты, 5 требуют пересмотра; пик 2 из 8. 72 инструмента: 67 успешны, 5 отказов invalid_input. Семь финализаций read-only ролей без наблюдаемого обрыва общего транспорта. Два автономных цикла остановлены по required_mutation_idle на шаге 6 из 32; ни одна реализация не подтверждена. Исходная задача Survey имеет partial, несмотря на сохранённую карту. Сравнимость с прежним запуском не подтверждена.",
+        "en": "Live replay with SHA-256-confirmed Core 979/Hive 186: initial map persisted; all 9 sector IDs in the database unique. 97 observed Codex steps/97 results, not a confirmed model-request count; token usage metadata unavailable. Fifteen child assignments: 10 accepted, 5 need revision; peak 2 of 8. 72 tools: 67 successful, 5 invalid_input failures. Seven read-only finalizations without observed shared-transport failure. Two autonomous cycles stopped at required_mutation_idle, step 6 of 32; no implementation delivered. Survey task remained partial despite durable map. Comparability with the earlier run is unverified."
+      }
+    },
+    {
       "id": "windows-hive-survey-sector-persistence-live-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",
@@ -3645,18 +3666,38 @@
   ],
   "issues": [
     {
+      "id": "hive-autonomous-delivery-budget-2026-12-27",
+      "area": "hive",
+      "status": "open",
+      "title": {
+        "ru": "Автономная реализация останавливается после подготовки",
+        "en": "Autonomous implementation stops after preparation"
+      },
+      "note": {
+        "ru": "Два живых цикла Core 979 завершились required_mutation_idle на шаге 6 из 32 при реальной подготовительной работе. Исполнители получали недостаточные бюджеты; три назначения требуют пересмотра. Диагностическое имя duplicate_loop не соответствует подтверждённой причине. Исправление и повтор ожидаются.",
+        "en": "Two live Core 979 cycles stopped at required_mutation_idle, step 6 of 32, despite actual preparatory work. Implementers received insufficient budgets; three assignments need revision. The duplicate_loop diagnostic name does not match the confirmed reason. Fix and replay remain pending."
+      },
+      "source": "docs/audit-hive-core979-live-2026-12-27.md",
+      "history": [
+        {
+          "date": "2026-12-27",
+          "status": "open"
+        }
+      ]
+    },
+    {
       "id": "hive-survey-sector-persistence-2026-12-27",
       "area": "hive",
-      "status": "partial",
+      "status": "resolved",
       "title": {
         "ru": "Улей: конфликт идентификатора сектора после перезапуска",
         "en": "Hive: sector identifier conflict after restart"
       },
       "note": {
-        "ru": "27 декабря, 16:26–16:37: три начальных Survey отклонены (нет открывающего тега карты, конфликт hive_sectors.id, survey_not_completed). Восемь дочерних назначений, пик 2 из 8; 42 вызова, 38 успешны. Версия сеанса и токены не подтверждены. Кандидат Hive 185 устраняет повтор числового ID после перезапуска и публикует карту в памяти только после успешной записи. CI и живой повтор ожидаются; остальные отказы открыты.",
-        "en": "December 27, 16:26–16:37: three initial Surveys rejected (missing opening map tag, hive_sectors.id conflict, survey_not_completed). Eight child assignments, peak 2 of 8; 42 tool calls, 38 successful. Session version and token usage unverified. Hive 185 candidate fixes reused numeric IDs after restart and publishes the in-memory map only after durable save. CI and live replay pending; other failures remain open."
+        "ru": "Hive 185 исправил повтор ID после перезапуска, Core 979/Hive 186 в живом повторе сохранили карту нового проекта: 9 уникальных секторов в общей базе, ревизия Survey 1. CI и живое подтверждение специфического дефекта есть; полноценная автономная реализация остаётся отдельной проблемой.",
+        "en": "Hive 185 fixed ID reuse after restart. A live Core 979/Hive 186 replay persisted a new project map: 9 unique sectors, Survey revision 1. CI and live evidence cover this specific defect; full autonomous implementation remains a separate issue."
       },
-      "source": "docs/audit-hive-survey-sector-persistence-2026-12-27.md",
+      "source": "docs/audit-hive-core979-live-2026-12-27.md",
       "history": [
         {
           "date": "2026-12-27",
@@ -3665,6 +3706,10 @@
         {
           "date": "2026-12-27",
           "status": "partial"
+        },
+        {
+          "date": "2026-12-27",
+          "status": "resolved"
         }
       ]
     },

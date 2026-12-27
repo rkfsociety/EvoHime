@@ -40,6 +40,7 @@ pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
 const HIVE_CHILD_OUTPUT_BYTES: usize = 24 * 1024;
 const HIVE_CHILD_DEFAULT_STEPS: usize = 16;
 const HIVE_ARCHITECT_MIN_STEPS: usize = 8;
+const HIVE_IMPLEMENTER_MIN_STEPS: usize = 8;
 const MAX_AGENT_DISPLAY_NAME_CHARS: usize = 128;
 static ACTIVE_AGENT_DISPLAY_NAMES: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -87,11 +88,19 @@ fn git_head(workspace_root: &std::path::Path) -> Option<String> {
 
 fn effective_hive_child_max_steps(role: &str, requested: Option<usize>) -> usize {
     let requested = requested.unwrap_or(HIVE_CHILD_DEFAULT_STEPS).max(1);
-    if role == "architect" {
-        requested.max(HIVE_ARCHITECT_MIN_STEPS)
-    } else {
-        requested
+    match role {
+        "architect" => requested.max(HIVE_ARCHITECT_MIN_STEPS),
+        // A Queen-generated tiny budget must still leave a bounded worker
+        // room to inspect, edit and recover from one rejected operation.
+        "implementer" => requested.max(HIVE_IMPLEMENTER_MIN_STEPS),
+        _ => requested,
     }
+}
+
+fn effective_scoped_implementer_steps(requested: Option<usize>) -> usize {
+    requested
+        .unwrap_or(HIVE_IMPLEMENTER_MIN_STEPS)
+        .clamp(HIVE_IMPLEMENTER_MIN_STEPS, 12)
 }
 
 /// Returns `true` when `tool_name` is a direct tool that the Hive Queen must
@@ -655,7 +664,7 @@ pub(super) struct StoredSurveyArtifact {
     attestation: SurveyArtifactAttestation,
 }
 
-fn survey_architect_artifact(
+pub(super) fn survey_architect_artifact(
     survey: bool,
     role: &str,
     summary: &str,
@@ -1729,7 +1738,7 @@ impl ToolAgent {
         let _plan_summary = parsed.plan_summary.as_deref();
 
         let max_steps = if scoped_implementer.is_some() {
-            parsed.max_steps.unwrap_or(8).clamp(1, 12)
+            effective_scoped_implementer_steps(parsed.max_steps)
         } else {
             effective_hive_child_max_steps(&role, parsed.max_steps)
         };
@@ -2958,6 +2967,15 @@ mod tests {
         assert_eq!(effective_hive_child_max_steps("architect", Some(12)), 12);
         assert_eq!(effective_hive_child_max_steps("researcher", Some(2)), 2);
         assert_eq!(effective_hive_child_max_steps("architect", None), 16);
+        assert_eq!(effective_hive_child_max_steps("implementer", Some(1)), 8);
+        assert_eq!(effective_hive_child_max_steps("implementer", Some(4)), 8);
+        assert_eq!(effective_hive_child_max_steps("implementer", None), 16);
+        assert_eq!(effective_hive_child_max_steps("implementer", Some(12)), 12);
+        assert_eq!(effective_hive_child_max_steps("reviewer", Some(4)), 4);
+        assert_eq!(effective_scoped_implementer_steps(Some(4)), 8);
+        assert_eq!(effective_scoped_implementer_steps(None), 8);
+        assert_eq!(effective_scoped_implementer_steps(Some(12)), 12);
+        assert_eq!(effective_scoped_implementer_steps(Some(32)), 12);
     }
 
     #[test]

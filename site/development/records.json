@@ -2,6 +2,20 @@
   "updated": "2026-12-27",
   "items": [
     {
+      "id": "hive-core979-live-autonomous-budget-2026-12-27",
+      "kind": "analysis",
+      "status": "progress",
+      "title": {
+        "ru": "Улей: живой повтор и недостаточный бюджет реализации",
+        "en": "Hive: live replay and insufficient implementation budget"
+      },
+      "summary": {
+        "ru": "После сохранения Survey два цикла остановились на шаге 6 из 32 по required_mutation_idle. 15 назначений (10 приняты, 5 пересмотр), 72 инструмента (67 успешны), пик 2 из 8. Реальная причина в долговечном журнале отличается от диагностического имени duplicate_loop. Нужна ограниченная корректировка бюджета и подтверждённой подготовки, без ослабления требований к изменениям, проверке и коммиту.",
+        "en": "After Survey persistence, two cycles stopped at step 6 of 32 for required_mutation_idle. 15 assignments (10 accepted, 5 revision), 72 tools (67 successful), peak 2 of 8. The durable reason differs from the duplicate_loop diagnostic label. Bounded budget and confirmed preparatory progress need adjustment without weakening mutation, verification or commit requirements."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-live-2026-12-27.md"
+    },
+    {
       "id": "hive-codex-readonly-final-report-2026-12-27",
       "kind": "decision",
       "status": "partial",
@@ -10,10 +24,10 @@
         "en": "Hive: final reports without replaying tools"
       },
       "summary": {
-        "ru": "27 декабря в 16:36:45 два исследователя завершились hive_codex_invalid_tool_catalog/hive_codex_recovery_required после финального шага; Survey не завершён. Версия и число отказов неизвестны. Кандидат Core 979 для доверенных read-only ролей требует точного терминала исходной сессии и при необходимости формирует отдельный отчёт с пустым каталогом; неоднозначный исход не разрешает повтор. Три mock-регрессии транспорта и SQLite, полный turn/start финализатора ещё не проверен. CI и живой повтор ожидаются.",
-        "en": "On December 27 at 16:36:45 two researchers failed with hive_codex_invalid_tool_catalog/hive_codex_recovery_required after the final step; Survey remained incomplete. Session version and refusal count are unknown. Core 979 candidate for trusted read-only roles requires the original session's exact terminal and, if needed, a separate report with an empty tool catalog; ambiguity does not authorize replay. Three mocked transport and SQLite regressions; full finalizer turn/start not yet covered. CI and live replay pending."
+        "ru": "Core 979 опубликован, CI зелёный. Живой повтор на подтверждённой версии: 7 финализаций read-only ролей, 6 приняты, 1 требует пересмотра; прежних отказов каталога и обрыва общего транспорта не наблюдалось. Это не гарантия при любом обрыве связи; полный mock turn/start не охвачен.",
+        "en": "Core 979 is published, CI green. Live replay on the verified version: 7 read-only finalizations, 6 accepted, 1 needs revision; earlier catalog failures and shared-transport loss were not observed. This does not guarantee survival of every connection failure; complete turn/start mock coverage remains outstanding."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-live-2026-12-27.md"
     },
     {
       "id": "hive-survey-artifact-reference-2026-12-27",
@@ -24,24 +38,24 @@
         "en": "Hive: explicit selection of a verified project map"
       },
       "summary": {
-        "ru": "Кандидат Core 978/Hive 186 сохраняет ограниченный проверенный артефакт архитектора в текущей задаче и позволяет Королеве явно выбрать его по точной ссылке вместо повторного копирования JSON. Неполные карты остаются неполными; неизвестные и конфликтующие ссылки отклоняются. Формат долговечной записи, проверки Git и разрешения не меняются. Добавлены регрессии; CI и живой повтор ожидаются.",
-        "en": "Core 978/Hive 186 candidate retains a bounded verified architect artifact within the current task and allows the Queen to explicitly select it by exact reference instead of copying JSON again. Partial maps remain partial; unknown and conflicting references are rejected. Durable record format, Git checks and permissions are unchanged. Regressions added; CI and live replay pending."
+        "ru": "Core 978/Hive 186 опубликованы и прошли CI. На живом Core 979/Hive 186 два пригодных артефакта архитектора подтверждены, итоговая карта сохранена. Задание осталось partial после общей проверки отчёта, а способ окончательного выбора карты (точная ссылка или блок) отдельно не подтверждён. Неполные карты и неизвестные ссылки не принимаются автоматически.",
+        "en": "Core 978/Hive 186 are published with green CI. Live Core 979/Hive 186 confirmed two usable architect artifacts and persisted the final map. The task remained partial after generic report review, and the precise final selection method (reference or block) was not separately verified. Partial maps and unknown references are not automatically accepted."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-live-2026-12-27.md"
     },
     {
       "id": "hive-survey-sector-persistence-2026-12-27",
       "kind": "analysis",
-      "status": "partial",
+      "status": "done",
       "title": {
         "ru": "Улей: отказ сохранения карты второго проекта",
         "en": "Hive: second project survey persistence failure"
       },
       "summary": {
-        "ru": "27 декабря, 16:26–16:37: три начальных Survey отклонены (нет открывающего тега карты, конфликт hive_sectors.id, survey_not_completed). Восемь дочерних назначений, пик 2 из 8; 42 вызова, 38 успешны. Версия сеанса и токены не подтверждены. Кандидат Hive 185 устраняет повтор числового ID после перезапуска и публикует карту в памяти только после успешной записи. CI и живой повтор ожидаются; остальные отказы открыты.",
-        "en": "December 27, 16:26–16:37: three initial Surveys rejected (missing opening map tag, hive_sectors.id conflict, survey_not_completed). Eight child assignments, peak 2 of 8; 42 tool calls, 38 successful. Session version and token usage unverified. Hive 185 candidate fixes reused numeric IDs after restart and publishes the in-memory map only after durable save. CI and live replay pending; other failures remain open."
+        "ru": "Hive 185 устранил повтор числового ID после перезапуска, все CI зелёные. Живой Core 979/Hive 186 сохранил Survey ревизии 1 нового проекта; в общей базе 9 уникальных секторов, повторного конфликта не было. Это подтверждает конкретное исправление сохранения; полнота отчёта и автономное развитие проверяются отдельно.",
+        "en": "Hive 185 fixed numeric ID reuse after restart, all CI green. Live Core 979/Hive 186 persisted Survey revision 1 for a new project; all 9 sector IDs in the database are unique, conflict did not recur. This verifies the specific persistence fix; report completeness and autonomous development remain separate."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-survey-sector-persistence-2026-12-27.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-live-2026-12-27.md"
     },
     {
       "id": "hive-live-recovery-role-audit-2026-12-27",
