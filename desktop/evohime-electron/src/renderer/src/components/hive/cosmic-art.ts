@@ -525,6 +525,36 @@ export function paintStellarSurface(ctx: CanvasRenderingContext2D, radius: numbe
   material.putImageData(image, 0, 0)
   ctx.drawImage(canvas, -radius, -radius, radius * 2, radius * 2)
 }
+/**
+ * One neutral 48 px moon material for close-up module markers.
+ * A moon represents the existing module, not an individual file or activity.
+ * Its illumination faces +x and the scene turns it toward Eva.
+ */
+export function createModuleMoonMaterial(): HTMLCanvasElement | null {
+  const size = 48
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const material = canvas.getContext('2d')
+  if (!material) return null
+  const image = material.createImageData(size, size)
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const nx = (x + .5 - size / 2) / (size / 2), ny = (y + .5 - size / 2) / (size / 2)
+    const rr = nx * nx + ny * ny
+    if (rr >= 1) continue
+    const z = Math.sqrt(1 - rr)
+    const illumination = .16 + .84 * smooth(clamp((nx * .83 + z * .56 + .09) / .86))
+    const rock = fbm(nx * 5.2, ny * 5.2, 2937, 3)
+    const relief = .70 + .30 * rock
+    const i = (y * size + x) * 4
+    image.data[i] = Math.round(14 + 108 * illumination * relief)
+    image.data[i + 1] = Math.round(17 + 106 * illumination * relief)
+    image.data[i + 2] = Math.round(27 + 113 * illumination * relief)
+    image.data[i + 3] = Math.round(clamp((1 - rr) * 22) * 255)
+  }
+  material.putImageData(image, 0, 0)
+  return canvas
+}
+
 /** Стабильная геометрия станции роли; не зависит от задачи или кадров. */
 export function stationArmAngles(role: string): readonly number[] {
   const count = role === 'analyst' ? 3 : role === 'strategist' ? 4 : role === 'decision_coordinator' ? 5 : 2

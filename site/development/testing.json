@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-hive-studio-ui554-route-comparison-2026-12-27",
+      "date": "2026-12-27",
+      "platform": "Windows",
+      "version": "0.0.0554",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-hive-studio-2026-12-27.md",
+      "note": {
+        "ru": "Синтетический Chromium Hive Studio, комплект 1317: все семь workflow успешны, 1461 тест прошёл, 10 пропущено, семь неинструментированных сценариев, крупные планы звезды и планеты 117%, артефакт CI 17973778056. В отдельных 20+120 кадров плотного сценария число агентов/dispatch/journeys осталось 64/64/64. UI 553→554 p50/p95/max расчёта маршрутов 4,4/10,3/14→2,1/4,6/7,1 мс; общее 11,3/18,8/24,1→7,8/11,4/13,9 мс. Неинструментированный rAF плотного широкого кадра p95/max 33,4/49,9→33,3/33,4 мс; приближение 50/66,7→33,4/33,4, 67→96 интервалов за ~2 с. Разные хосты Windows CI, не живой FPS и не контролируемое измерение универсального прироста; живая приёмка ожидается.",
+        "en": "Synthetic Chromium Hive Studio, compatibility 1317: all seven workflows succeeded, 1,461 tests passed, ten skipped; seven uninstrumented cases, 117% star and planet close-ups, CI artifact 17973778056. Separate 20+120 dense frames retained exactly 64 agents/dispatches/journeys each. UI 553→554 route calculation p50/p95/max 4.4/10.3/14→2.1/4.6/7.1 ms; total 11.3/18.8/24.1→7.8/11.4/13.9 ms. Uninstrumented dense wide rAF p95/max 33.4/49.9→33.3/33.4 ms; zoom 50/66.7→33.4/33.4, 67→96 intervals over ~2 s. Different Windows CI hosts, not live FPS or a controlled estimate of universal speedup; live acceptance pending."
+      }
+    },
+    {
       "id": "windows-hive-studio-ui553-dense-phases-2026-12-27",
       "date": "2026-12-27",
       "platform": "Windows",

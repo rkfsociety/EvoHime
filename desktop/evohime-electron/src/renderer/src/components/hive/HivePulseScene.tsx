@@ -1,6 +1,6 @@
 import { UiIcon } from '../../UiIcon'
 import type { StudioSceneProfile, StudioSceneTargets } from './pulse-studio-diagnostics'
-import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, type PlanetDetailCandidate } from './cosmic-art'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, createModuleMoonMaterial, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, type PlanetDetailCandidate } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -1394,6 +1394,7 @@ export function HivePulseScene({
     const planetRasterFailures = new Set<string>()
     const stellarSprites = new Map<string, HTMLCanvasElement>()
     const stationSprites = new Map<string, HTMLCanvasElement>()
+    let moduleMoonMaterial: HTMLCanvasElement | null | undefined
     let previousLabelSlots = new Map<string, OrbitLabelSlot>()
     const labelVariantCache = new Map<string, SceneLabelVariant | null>()
     let previousFlightRoutes: ClusterAccessRoutes | undefined
@@ -2088,9 +2089,9 @@ export function HivePulseScene({
           const planetKey = planetKeyFor(cluster.id, platformRadius, hue)
           // За пределами холста culling касается только материала;
           // спутники, маршруты, выбор и подписи остаются в общей проекции.
+          const sunAngle = Math.atan2(cityLayout.centerY - cy, cityLayout.centerX - cx)
           if (planetMaterials.get(planetKey)?.visible !== false) {
             const planetSprite = activeDetails.has(planetKey) ? getCosmicSprite(planetSprites, planetKey) : undefined
-            const sunAngle = Math.atan2(cityLayout.centerY - cy, cityLayout.centerX - cx)
             if (anchored) drawPlanetAccessHalo(ctx, platformRadius, hue)
             if (planetSprite) {
               const extent = platformRadius * 1.12
@@ -2174,6 +2175,19 @@ export function HivePulseScene({
             ctx.arc(mx, my, satelliteRadius, 0, Math.PI * 2)
             ctx.fillStyle = palette.background + 'e8'
             ctx.fill()
+            // At inspection zoom give modules a material, not more data.
+            // Overview and dense-map glyphs retain the inexpensive original path.
+            if (cam.zoom * scale > 1.15 && moduleMoonMaterial === undefined) {
+              moduleMoonMaterial = createModuleMoonMaterial()
+            }
+            const moon = cam.zoom * scale > 1.15 ? moduleMoonMaterial : null
+            if (moon) {
+              ctx.save()
+              ctx.translate(mx, my)
+              ctx.rotate(sunAngle)
+              ctx.drawImage(moon, -satelliteRadius, -satelliteRadius, satelliteRadius * 2, satelliteRadius * 2)
+              ctx.restore()
+            }
             ctx.strokeStyle = tint(related ? .98 : .69)
             ctx.lineWidth = related ? 2 : 1.2
             ctx.stroke()
@@ -2182,7 +2196,7 @@ export function HivePulseScene({
               ctx.font = screenFont(text.length > 2 ? 9 : 11, cam.zoom * scale, 600)
               ctx.textAlign = 'center'
               ctx.textBaseline = 'middle'
-              ctx.fillStyle = palette.text
+              ctx.fillStyle = moon ? '#f8f6ff' : palette.text
               ctx.fillText(text, mx, my)
               ctx.textBaseline = 'alphabetic'
             } else if (cam.zoom * scale > 0.38) {

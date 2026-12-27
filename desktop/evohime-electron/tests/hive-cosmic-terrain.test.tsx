@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
-import { createPlanetTerrainPainter, getCosmicSprite, planetLightAt, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, MAX_DETAILED_PLANETS, MAX_PLANET_CACHE_PIXELS, MAX_PLANET_SPRITES, MAX_PLANET_WARMUPS_PER_FRAME, type PlanetDetailCandidate, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR } from '../src/renderer/src/components/hive/cosmic-art'
+import { createModuleMoonMaterial, createPlanetTerrainPainter, getCosmicSprite, planetLightAt, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, MAX_DETAILED_PLANETS, MAX_PLANET_CACHE_PIXELS, MAX_PLANET_SPRITES, MAX_PLANET_WARMUPS_PER_FRAME, type PlanetDetailCandidate, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR } from '../src/renderer/src/components/hive/cosmic-art'
 
 function fakeContext(): { ctx: CanvasRenderingContext2D; drawImage: ReturnType<typeof vi.fn> } {
   const drawImage = vi.fn()
@@ -251,6 +251,29 @@ describe('видимые габариты внутри существующих 
       expect(stellarBodyRadius(r)).toBeGreaterThan(r * 1.22)
       expect(stellarBodyRadius(r)).toBeLessThan(r + 10)
       expect(stellarBodyRadius(r)).toBeLessThan(r * 1.22 + 10)
+    }
+  })
+})
+
+describe('close-up module moon material', () => {
+  it('keeps the fixed-size raster transparent outside its sphere and brighter towards the sun', () => {
+    const pixels = new Uint8ClampedArray(48 * 48 * 4)
+    const putImageData = vi.fn()
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      createImageData: vi.fn(() => ({ data: pixels })),
+      putImageData
+    } as never)
+    try {
+      const moon = createModuleMoonMaterial()
+      expect(moon?.width).toBe(48)
+      expect(moon?.height).toBe(48)
+      expect(putImageData).toHaveBeenCalledTimes(1)
+      const pixel = (x: number, y: number, channel: number): number => pixels[(y * 48 + x) * 4 + channel]!
+      expect(pixel(0, 0, 3)).toBe(0)
+      expect(pixel(24, 24, 3)).toBe(255)
+      expect(pixel(40, 24, 0)).toBeGreaterThan(pixel(7, 24, 0))
+    } finally {
+      getContext.mockRestore()
     }
   })
 })
