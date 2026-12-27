@@ -13,9 +13,9 @@ concurrency:
 # Fixed reviewed detached source including hosted-only tests. No arbitrary
 # workflow input, release publication, signing, installer or user machine.
 env:
-  BRIDGE_PACKAGED_COMMIT: 8e74ebc8d45de929c172f3ebc46187faf299845f
-  BRIDGE_PACKAGED_TREE: 6d41c5fefb99d11de976d15a3d1abb25a6fd42bf
-  BRIDGE_PACKAGED_PARENT: 776656d4ffd17b7b8b8ea0e98f863e5908d6f4c0
+  BRIDGE_PACKAGED_COMMIT: e5ef14495ac7276f9a33bd181bddbd21d17c7748
+  BRIDGE_PACKAGED_TREE: 4b4cda8f63804fc363d3906ffcfaa6e23c60a6ef
+  BRIDGE_PACKAGED_PARENT: 8e74ebc8d45de929c172f3ebc46187faf299845f
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
@@ -42,6 +42,22 @@ jobs:
           test "$(git rev-list --parents -n 1 HEAD)" = "$BRIDGE_PACKAGED_COMMIT $BRIDGE_PACKAGED_PARENT"
           test -z "$(git status --porcelain --untracked-files=no)"
           echo "Verified packaged validation source $BRIDGE_PACKAGED_COMMIT tree $BRIDGE_PACKAGED_TREE"
+      - name: Parse UIA script with Windows PowerShell 5 before building
+        shell: pwsh
+        run: |
+          $env:EVOHIME_UIA_PARSE_PATH = Join-Path $env:GITHUB_WORKSPACE 'desktop\evohime-electron\tests\e2e\packaged-local-assistant-uia.ps1'
+          $windowsPS = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $windowsPS -NoProfile -NonInteractive -Mta -Command '
+            if ($PSVersionTable.PSVersion.Major -ne 5) { throw "Windows PowerShell 5 required." }
+            $bytes = [IO.File]::ReadAllBytes($env:EVOHIME_UIA_PARSE_PATH)
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 239 -or $bytes[1] -ne 187 -or $bytes[2] -ne 191) { throw "Required UTF-8 BOM missing." }
+            $tokens = $null
+            $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:EVOHIME_UIA_PARSE_PATH, [ref]$tokens, [ref]$errors)
+            if ($null -eq $ast -or ($null -ne $errors -and $errors.Count -ne 0)) { throw "Windows PowerShell 5 fixture parse failed." }
+            Write-Output "Windows PowerShell 5 fixture parser passed."
+          '
+          if ($LASTEXITCODE -ne 0) { throw 'UIA parser preflight failed.' }
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable-x86_64-pc-windows-msvc
