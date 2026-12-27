@@ -11640,6 +11640,8 @@ mod tests {
 
     #[test]
     fn codex_finalizer_applies_only_to_read_only_delegated_report_roles() {
+        use super::{codex_read_only_final_step, HiveChildDeliveryContract};
+
         for role in [
             HiveChildDeliveryContract::Research,
             HiveChildDeliveryContract::Review,
