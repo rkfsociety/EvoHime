@@ -1,0 +1,205 @@
+name: Local assistant bridge candidate validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evohime-local-assistant-bridge-validation
+  cancel-in-progress: false
+
+# Fixed reviewed detached source, not a workflow input. No release, installer,
+# update manifest, signing secret, public listener or user installation involved.
+env:
+  BRIDGE_CANDIDATE_COMMIT: 1efbd4f1225e8cb632306cfd41a4a657a7964a1e
+  BRIDGE_CANDIDATE_TREE: 9bcb6cc4ad1970b4e5e646c2213d5da23785df34
+  BRIDGE_CANDIDATE_PARENT: 9565d72a0e24c5b6759ee88281bc825c52bd5e3d
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  formatting:
+    name: Bridge candidate — Rust formatting
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRIDGE_CANDIDATE_COMMIT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify reviewed detached candidate before execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_CANDIDATE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_CANDIDATE_TREE"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$BRIDGE_CANDIDATE_COMMIT $BRIDGE_CANDIDATE_PARENT"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "Verified source $BRIDGE_CANDIDATE_COMMIT tree $BRIDGE_CANDIDATE_TREE"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+      - name: Confirm exact source remained unchanged
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_CANDIDATE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_CANDIDATE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+
+  windows-core:
+    name: Bridge candidate — Windows OS owner attestation and grant storage
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RUST_MIN_STACK: 33554432
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRIDGE_CANDIDATE_COMMIT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify reviewed detached candidate before execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_CANDIDATE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_CANDIDATE_TREE"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$BRIDGE_CANDIDATE_COMMIT $BRIDGE_CANDIDATE_PARENT"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "Verified source $BRIDGE_CANDIDATE_COMMIT tree $BRIDGE_CANDIDATE_TREE"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - name: Core real OS fixture and read-only grant regressions
+        shell: pwsh
+        run: |
+          function Invoke-LibTest([string]$Package,[string]$Filter,[string]$Expected) {
+            $safeFilter = $Filter -replace '[^a-zA-Z0-9_-]', '_'
+            $log = Join-Path $env:RUNNER_TEMP "$Package-$safeFilter.log"
+            cargo test --locked -p $Package --lib $Filter -- --nocapture 2>&1 | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw "Cargo test failed: $Package/$Filter" }
+            $output = Get-Content -LiteralPath $log -Raw
+            if ($output -notmatch '(?m)^test result: ok\. [1-9][0-9]* passed;' -or
+                -not $output.Contains($Expected)) { throw "Test did not execute: $Package/$Filter" }
+          }
+          Invoke-LibTest 'evohime-core' 'installed_shape_owner_accepts_only_original_shell_generation' 'installed_shape_owner_accepts_only_original_shell_generation'
+          Invoke-LibTest 'evohime-core' 'real_pipe_peer_must_match_pinned_process_even_with_valid_shell_hmac' 'real_pipe_peer_must_match_pinned_process_even_with_valid_shell_hmac'
+          Invoke-LibTest 'evohime-core' 'local_assistant::tests' 'actual_owner_approval_is_atomic_fenced_and_never_exposes_public_key_as_principal'
+          Invoke-LibTest 'evohime-local-storage' 'local_assistant_namespace_listing_is_binary_exact' 'local_assistant_namespace_listing_is_binary_exact'
+          Invoke-LibTest 'evohime-desktop-ipc' 'actual_process_identity_does_not_accept_recycled_generation_or_wrong_image' 'actual_process_identity_does_not_accept_recycled_generation_or_wrong_image'
+          Invoke-LibTest 'evohime-cli-protocol' 'local_assistant_status_signs_exact_challenge_without_transmitting_private_key' 'local_assistant_status_signs_exact_challenge_without_transmitting_private_key'
+      - run: cargo check --locked -p evohime-cli --bin eva
+      - name: Confirm exact source remained unchanged
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_CANDIDATE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_CANDIDATE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+
+  linux-client:
+    name: Bridge candidate — Linux refusal and stdio MCP
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRIDGE_CANDIDATE_COMMIT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify reviewed detached candidate before execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_CANDIDATE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_CANDIDATE_TREE"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$BRIDGE_CANDIDATE_COMMIT $BRIDGE_CANDIDATE_PARENT"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "Verified source $BRIDGE_CANDIDATE_COMMIT tree $BRIDGE_CANDIDATE_TREE"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: cargo test --locked -p evohime-cli -p evohime-cli-protocol
+      - run: cargo build --locked -p evohime-cli
+      - name: Verify Linux bridge cannot initialize provider settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          config=$(mktemp -d "$RUNNER_TEMP/local-assistant-linux-config.XXXXXX")
+          export XDG_CONFIG_HOME="$config"
+          for op in request status; do
+            args=(bridge "$op")
+            if [[ "$op" = status ]]; then args+=(local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa); fi
+            set +e
+            ./target/debug/eva "${args[@]}" </dev/null >"$config/stdout" 2>"$RUNNER_TEMP/bridge-refusal-stderr.log"
+            code=$?
+            set -e
+            test "$code" -ne 0
+            test ! -s "$config/stdout"
+            rm "$config/stdout"
+            grep -qx 'local_assistant_unavailable: paired bridge requires a verified Windows owner session' "$RUNNER_TEMP/bridge-refusal-stderr.log"
+            test -z "$(find "$config" -mindepth 1 -print -quit)"
+          done
+      - run: node --test scripts/local-assistant-mcp.test.mjs
+      - name: Confirm exact source remained unchanged
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_CANDIDATE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_CANDIDATE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+
+  desktop-ui:
+    name: Bridge candidate — Electron owner consent route and UI
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: desktop/evohime-electron
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRIDGE_CANDIDATE_COMMIT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify reviewed detached candidate before execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_CANDIDATE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_CANDIDATE_TREE"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$BRIDGE_CANDIDATE_COMMIT $BRIDGE_CANDIDATE_PARENT"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "Verified source $BRIDGE_CANDIDATE_COMMIT tree $BRIDGE_CANDIDATE_TREE"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: node scripts/postinstall-allowlist.mjs
+      - run: npm test -- tests/shell-bridge.test.ts tests/local-assistant-access.test.tsx
+      - run: npm run typecheck
+      - run: npm run check:protocol
+      - name: Confirm exact source remained unchanged
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRIDGE_CANDIDATE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BRIDGE_CANDIDATE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
