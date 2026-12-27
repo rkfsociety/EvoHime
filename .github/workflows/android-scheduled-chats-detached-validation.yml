@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CANDIDATE_SHA: d2aee69488e34c325167d6a79f9387248226196d
-  CANDIDATE_TREE: 9955d731a8cb0ee8d3d6db1504ce5804b4f4ae93
+  CANDIDATE_SHA: 2452c1291559aa746bc510c8201ce8716cb8f79d
+  CANDIDATE_TREE: 5a1d72bc7728021acd55d395d0f082630cee35c0
   CANDIDATE_PARENT: 77d07941f0706671bc295b3b7f3bf3992538b1af
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -48,8 +48,8 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' &&
-      github.event.before == '77d07941f0706671bc295b3b7f3bf3992538b1af' &&
-      github.event.head_commit.message == 'ci: validate exact scheduled chats and CI repair [once-d2aee694-77d07941]'))
+      github.event.before == 'd829bcb6b30fc5fbb03d3e2b5ba8f4cf35cf4dd0' &&
+      github.event.head_commit.message == 'ci: validate corrected scheduled chats and CI repair [once-2452c129-d829bcb6]'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
