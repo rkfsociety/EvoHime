@@ -2386,6 +2386,79 @@ impl HoneycombRuntime {
         guard.dispatch_for_delegation(role, topic, now_ms).ok()
     }
 
+    fn scoped_city_id(
+        world: &evohime_hive_contract::honeycomb::HoneycombWorldState,
+        project_path: &str,
+    ) -> Option<String> {
+        let target = scoped_visual_path_identity(project_path)?;
+        let mut cities = world.cities.iter().filter(|city| {
+            scoped_visual_path_identity(&city.project_path).as_ref() == Some(&target)
+        });
+        let city = cities.next()?;
+        cities.next().is_none().then(|| city.id.clone())
+    }
+
+    fn dispatch_scoped_delegation(
+        &self,
+        project_id: &str,
+        project_path: &str,
+        task_id: &str,
+        role: &str,
+        topic: &str,
+        now_ms: i64,
+    ) -> Option<evohime_hive_contract::honeycomb::HoneycombTripStatus> {
+        let mut guard = self.engine.lock().ok()?;
+        let city = Self::scoped_city_id(guard.world(), project_path)?;
+        guard
+            .dispatch_scoped_delegation(project_id, &city, task_id, role, topic, now_ms)
+            .ok()
+    }
+
+    fn complete_scoped_delegation(
+        &self,
+        project_id: &str,
+        project_path: &str,
+        task_id: &str,
+        role: &str,
+        now_ms: i64,
+    ) -> Option<evohime_hive_contract::honeycomb::HoneycombTripStatus> {
+        let mut guard = self.engine.lock().ok()?;
+        let city = Self::scoped_city_id(guard.world(), project_path)?;
+        guard
+            .complete_scoped_delegation(project_id, &city, task_id, role, now_ms)
+            .ok()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_scoped_file_access(
+        &self,
+        project_id: &str,
+        project_path: &str,
+        task_id: &str,
+        role: &str,
+        file_path: &str,
+        access_kind: &str,
+        now_ms: i64,
+    ) -> Option<evohime_hive_contract::honeycomb::HoneycombTripStatus> {
+        let file_path = evohime_hive_contract::control::normalized_scoped_visual_file_path(
+            file_path,
+            access_kind,
+        )?;
+        let mut guard = self.engine.lock().ok()?;
+        let city = Self::scoped_city_id(guard.world(), project_path)?;
+        guard
+            .dispatch_scoped_file_access(
+                project_id,
+                &city,
+                task_id,
+                role,
+                &file_path,
+                access_kind,
+                now_ms,
+            )
+            .ok()
+    }
+
     fn poll_trip_arrival(
         &self,
         trip_id: &str,
@@ -2451,18 +2524,17 @@ impl HoneycombRuntime {
                 PathBuf::from(trimmed),
             ));
         }
-        let mut project_id_to_city: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        for project in settings.projects() {
-            if let Some((city_id, _)) = project_paths.iter().find(|(_, path)| {
-                evohime_hive::settings::paths_refer_to_same_repo(
-                    &path.to_string_lossy(),
-                    &project.path,
-                )
-            }) {
-                project_id_to_city.insert(project.project_id.clone(), city_id.clone());
-            }
-        }
+        // Modern visual scope uses the same canonical registered project
+        // resolution as the scoped IPC path, never a repository list index.
+        let project_id_to_city: std::collections::HashMap<String, String> = settings
+            .projects()
+            .iter()
+            .filter_map(|project| {
+                let path = scoped_visual_project_path_from_settings(settings, &project.project_id)?;
+                let city = Self::scoped_city_id(guard.world(), &path)?;
+                Some((project.project_id.clone(), city))
+            })
+            .collect();
         for (city_id, path) in &project_paths {
             let project_id = settings.projects().iter().find(|project| {
                 evohime_hive::settings::paths_refer_to_same_repo(
@@ -2501,58 +2573,74 @@ impl HoneycombRuntime {
                 let _ = guard.set_cities_queen_working(&active_city_ids);
             }
 
-            if !state.active_agents.is_empty() {
-                for agent in &state.active_agents {
-                    let stage =
-                        evohime_hive::honeycomb_engine::relay_stage_for_role_slug(&agent.role);
-                    let topic = agent
-                        .display_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(agent.role.as_str());
-                    let target_city = agent
-                        .project_id
-                        .as_deref()
-                        .and_then(|pid| project_id_to_city.get(pid))
-                        .map(String::as_str)
-                        .unwrap_or(guard.world().primary_city_id.as_str())
-                        .to_owned();
-                    if !guard.has_agent_in_city(&target_city, &agent.role, topic) {
-                        let _ = guard.dispatch_relay_step_for_role_in_city(
-                            &target_city,
-                            &agent.role,
-                            stage,
-                            topic,
-                            None,
-                            now_ms,
-                        );
+            let mut scoped_keep = std::collections::BTreeSet::new();
+            let mut legacy_primary_keep = Vec::new();
+            let primary = guard.world().primary_city_id.clone();
+            for agent in &state.active_agents {
+                if agent
+                    .current_action
+                    .trim()
+                    .eq_ignore_ascii_case("completed")
+                {
+                    continue;
+                }
+                let target = match agent.project_id.as_deref() {
+                    Some(project_id) => project_id_to_city.get(project_id).cloned(),
+                    None => None,
+                };
+                if evohime_hive::honeycomb_engine::is_modern_visual_task_id(&agent.id)
+                    || agent.id.chars().count() >= 128
+                {
+                    // This is a task snapshot, not evidence of a dispatched
+                    // vehicle. A modern child is shown by the UI snapshot even
+                    // if its scoped IPC was lost. Never synthesize a legacy
+                    // relay or primary fallback on maintenance. A full-size
+                    // bounded snapshot ID may itself be a clipped modern ID;
+                    // retain it only as snapshot data, never legacy synthesis.
+                    if let Some(city_id) = target {
+                        scoped_keep.insert((city_id, agent.id.clone()));
                     }
+                    continue;
+                }
+
+                // Preserve explicit unscoped legacy behavior; a declared but
+                // unresolved project must never create a primary-city route.
+                let Some(target_city) =
+                    target.or_else(|| agent.project_id.is_none().then(|| primary.clone()))
+                else {
+                    continue;
+                };
+                let stage = evohime_hive::honeycomb_engine::relay_stage_for_role_slug(&agent.role);
+                let topic = agent
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(agent.role.as_str());
+                if !guard.has_legacy_agent_in_city(&target_city, &agent.role, topic) {
+                    let _ = guard.dispatch_relay_step_for_role_in_city(
+                        &target_city,
+                        &agent.role,
+                        stage,
+                        topic,
+                        None,
+                        now_ms,
+                    );
+                }
+                if target_city == primary {
+                    legacy_primary_keep.push((agent.role.clone(), topic.to_owned()));
                 }
             }
 
-            // Удаляем только реально устаревших и неиспользуемых агентов,
-            // чей контекст давно не обновлялся (по истечении TTL простоя).
-            // Недавно работавшие агенты остаются на сцене для переиспользования.
-            let keep_pairs: Vec<(String, String)> = state
-                .active_agents
-                .iter()
-                .map(|agent| {
-                    let topic = agent
-                        .display_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(agent.role.as_str())
-                        .to_string();
-                    (agent.role.clone(), topic)
-                })
-                .collect();
-            for agent_id in guard.stale_idle_agent_ids(
-                &keep_pairs,
-                now_ms,
-                evohime_hive::honeycomb_engine::AGENT_IDLE_RETIRE_TTL_MS,
-            ) {
+            // Modern nodes retire by exact task/city and actual trip; legacy
+            // primary retirement keeps only explicit legacy primary matches.
+            let ttl = evohime_hive::honeycomb_engine::AGENT_IDLE_RETIRE_TTL_MS;
+            if let Ok(stale) = guard.stale_scoped_idle_agent_ids(&scoped_keep, now_ms, ttl) {
+                for agent_id in stale {
+                    let _ = guard.retire_agent(&agent_id, now_ms);
+                }
+            }
+            for agent_id in guard.stale_idle_agent_ids(&legacy_primary_keep, now_ms, ttl) {
                 let _ = guard.retire_agent(&agent_id, now_ms);
             }
         }
@@ -2853,6 +2941,47 @@ async fn build_hive_state_snapshot_in_daemon(
     ))
 }
 
+/// Existing physical directory identity. Unlike the legacy path normalizer,
+/// this never merges case-distinct Linux repositories or accepts missing paths.
+fn scoped_visual_path_identity(raw: &str) -> Option<PathBuf> {
+    evohime_hive::honeycomb_engine::scoped_visual_path_identity(raw)
+}
+
+/// Resolve a modern visual request through fresh registered project settings.
+async fn scoped_visual_project_path(
+    journal: &dyn HiveJournalProvider,
+    project_id: &str,
+) -> Option<String> {
+    let value = journal.load_hive_settings_json().await.ok()??;
+    let settings = serde_json::from_value::<HiveSettings>(value).ok()?;
+    scoped_visual_project_path_from_settings(&settings, project_id)
+}
+
+fn scoped_visual_project_path_from_settings(
+    settings: &HiveSettings,
+    project_id: &str,
+) -> Option<String> {
+    let mut projects = settings
+        .projects()
+        .iter()
+        .filter(|project| project.project_id == project_id);
+    let project = projects.next()?;
+    let identity = scoped_visual_path_identity(&project.path)?;
+    if projects.next().is_some()
+        || settings
+            .projects()
+            .iter()
+            .filter(|candidate| {
+                scoped_visual_path_identity(&candidate.path).as_ref() == Some(&identity)
+            })
+            .count()
+            != 1
+    {
+        return None;
+    }
+    Some(project.path.clone())
+}
+
 async fn handle_observation_control_connection<S>(mut stream: S, ctx: ControlServerContext)
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -2968,6 +3097,93 @@ where
                     tracing::error!(error = %error, "failed to serialize HoneycombTripStatus");
                     return;
                 }
+            };
+            let _ = tokio::time::timeout(
+                OBSERVATION_CONTROL_WRITE_TIMEOUT,
+                transport::write_frame(&mut stream, &response_bytes),
+            )
+            .await;
+        }
+        HiveObservationControlRequest::DispatchProjectAgentTask {
+            project_id,
+            task_id,
+            role,
+            topic,
+        } => {
+            let Some(path) = scoped_visual_project_path(ctx.journal.as_ref(), &project_id).await
+            else {
+                return;
+            };
+            let Some(status) = honeycomb.dispatch_scoped_delegation(
+                &project_id,
+                &path,
+                &task_id,
+                &role,
+                &topic,
+                unix_now_ms(),
+            ) else {
+                return;
+            };
+            let Ok(response_bytes) = serde_json::to_vec(&status) else {
+                return;
+            };
+            let _ = tokio::time::timeout(
+                OBSERVATION_CONTROL_WRITE_TIMEOUT,
+                transport::write_frame(&mut stream, &response_bytes),
+            )
+            .await;
+        }
+        HiveObservationControlRequest::CompleteProjectAgentTask {
+            project_id,
+            task_id,
+            role,
+        } => {
+            let Some(path) = scoped_visual_project_path(ctx.journal.as_ref(), &project_id).await
+            else {
+                return;
+            };
+            let Some(status) = honeycomb.complete_scoped_delegation(
+                &project_id,
+                &path,
+                &task_id,
+                &role,
+                unix_now_ms(),
+            ) else {
+                return;
+            };
+            let Ok(response_bytes) = serde_json::to_vec(&status) else {
+                return;
+            };
+            let _ = tokio::time::timeout(
+                OBSERVATION_CONTROL_WRITE_TIMEOUT,
+                transport::write_frame(&mut stream, &response_bytes),
+            )
+            .await;
+        }
+        HiveObservationControlRequest::ProjectAgentFileAccess {
+            project_id,
+            task_id,
+            role,
+            file_path,
+            access_kind,
+        } => {
+            let Some(path) = scoped_visual_project_path(ctx.journal.as_ref(), &project_id).await
+            else {
+                return;
+            };
+            let Some(status) = honeycomb.dispatch_scoped_file_access(
+                &project_id,
+                &path,
+                &task_id,
+                &role,
+                &file_path,
+                &access_kind,
+                unix_now_ms(),
+            ) else {
+                return;
+            };
+            let Ok(response_bytes) = serde_json::to_vec(&status) else {
+                return;
             };
             let _ = tokio::time::timeout(
                 OBSERVATION_CONTROL_WRITE_TIMEOUT,
@@ -3221,6 +3437,59 @@ mod tests {
                 .project_id,
             "current"
         );
+    }
+
+    #[test]
+    fn scoped_visual_path_identity_requires_existing_directories_and_platform_case() {
+        let root = tempfile::tempdir().expect("root");
+        let upper = root.path().join("Repo");
+        std::fs::create_dir(&upper).expect("upper");
+        let lower = root.path().join("repo");
+        #[cfg(not(windows))]
+        {
+            std::fs::create_dir(&lower).expect("lower");
+            assert_ne!(
+                scoped_visual_path_identity(upper.to_str().expect("utf8")),
+                scoped_visual_path_identity(lower.to_str().expect("utf8"))
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                scoped_visual_path_identity(upper.to_str().expect("utf8")),
+                scoped_visual_path_identity(lower.to_str().expect("utf8"))
+            );
+        }
+        assert!(scoped_visual_path_identity("relative-path").is_none());
+        assert!(
+            scoped_visual_path_identity(root.path().join("missing").to_str().expect("utf8"))
+                .is_none()
+        );
+        let file = root.path().join("file");
+        std::fs::write(&file, "fixture").expect("file");
+        assert!(scoped_visual_path_identity(file.to_str().expect("utf8")).is_none());
+    }
+
+    #[test]
+    fn scoped_visual_city_resolution_requires_unique_registered_path() {
+        let a = tempfile::tempdir().expect("project a");
+        let b = tempfile::tempdir().expect("project b");
+        let a_path = a.path().to_string_lossy().into_owned();
+        let b_path = b.path().to_string_lossy().into_owned();
+        let runtime = HoneycombRuntime::in_memory(&[a_path.clone(), b_path.clone()]);
+        let mut world = runtime.snapshot_world(false).expect("world");
+        let a_city = HoneycombRuntime::scoped_city_id(&world, &a_path).expect("a");
+        let b_city = HoneycombRuntime::scoped_city_id(&world, &b_path).expect("b");
+        assert_ne!(a_city, b_city);
+        assert!(HoneycombRuntime::scoped_city_id(&world, "").is_none());
+        world
+            .cities
+            .iter_mut()
+            .find(|city| city.id == b_city)
+            .expect("b")
+            .project_path = a_path.clone();
+        assert!(HoneycombRuntime::scoped_city_id(&world, &a_path).is_none());
+        assert!(HoneycombRuntime::scoped_city_id(&world, &b_path).is_none());
     }
 
     #[test]
@@ -3881,6 +4150,84 @@ mod tests {
         assert!(!world.queen_working);
         assert!(world.active_dispatches.is_empty());
         assert!(world.cities[0].sectors.is_empty());
+    }
+
+    #[test]
+    fn maintenance_never_synthesizes_modern_worker_trips_from_active_snapshot() {
+        let a = tempfile::tempdir().expect("project a");
+        let b = tempfile::tempdir().expect("project b");
+        let mut settings = HiveSettings::default();
+        let a_id = settings
+            .register_project(
+                a.path().to_str().expect("path"),
+                Some("A"),
+                Default::default(),
+            )
+            .expect("a")
+            .project_id
+            .clone();
+        let b_project = settings
+            .register_project(
+                b.path().to_str().expect("path"),
+                Some("B"),
+                Default::default(),
+            )
+            .expect("b");
+        let b_id = b_project.project_id.clone();
+        let b_path = b_project.path.clone();
+        let runtime = HoneycombRuntime::in_memory(&settings.watched_repositories);
+        let mut state = HiveStateSnapshot::empty(&settings);
+        state.proactive_evolution_enabled = true;
+        state.observation_status =
+            evohime_hive::state::HIVE_OBSERVATION_WAITING_FOR_TASKS.to_string();
+        state.queen.status = evohime_hive::state::HIVE_QUEEN_ACTIVE.to_string();
+        let task = "parent:role-researcher-77777777-7777-4777-8777-777777777777";
+        for (id, project_id) in [
+            (task, Some(b_id.clone())),
+            ("parent:role-researcher-invalid", Some(a_id)),
+            ("parent:role-researcher-88888888-8888-4888-8888-888888888888", None),
+            ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd", None),
+        ] {
+            state.active_agents.push(evohime_hive::state::HiveActiveAgent {
+                id: id.into(),
+                display_name: Some("Same topic".into()),
+                role: "researcher".into(),
+                current_action: "reading".into(),
+                depth: 1,
+                spawned_subagents: 0,
+                ceiling: 4,
+                session: None,
+                project_id,
+            });
+        }
+        // Snapshot arrives before the real scoped visual event.
+        runtime.sync_maintenance(&state, &settings, 1_000);
+        let world = runtime.snapshot_world(false).expect("snapshot");
+        assert!(world.active_dispatches.is_empty());
+        assert!(world
+            .cities
+            .iter()
+            .all(|city| city.sectors.iter().all(|sector| sector.agents.is_empty())));
+        let actual = runtime
+            .dispatch_scoped_delegation(&b_id, &b_path, task, "researcher", "Same topic", 1_001)
+            .expect("actual scoped dispatch");
+        assert_eq!(actual.agent_id, task);
+        runtime.sync_maintenance(&state, &settings, 1_002);
+        let world = runtime.snapshot_world(false).expect("snapshot");
+        let city_id = HoneycombRuntime::scoped_city_id(&world, &b_path).expect("b city");
+        let nodes: Vec<_> = world
+            .cities
+            .iter()
+            .flat_map(|city| {
+                city.sectors.iter().flat_map(move |sector| {
+                    sector.agents.iter().map(move |agent| (&city.id, &agent.id))
+                })
+            })
+            .collect();
+        assert_eq!(nodes, vec![(&city_id, &actual.agent_id)]);
+        assert_eq!(world.active_dispatches.len(), 1);
+        assert_eq!(world.active_dispatches[0].city_id, city_id);
+        assert_eq!(world.active_dispatches[0].agent_id, task);
     }
 
     #[test]

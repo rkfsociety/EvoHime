@@ -112,6 +112,72 @@ impl ExternalHiveObservationProxy {
         .await
     }
 
+    /// Send only the scoped variant; an older daemon declines rather than
+    /// routing a modern project's activity through the legacy primary city.
+    pub async fn dispatch_project_agent_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        role: &str,
+        topic: &str,
+    ) -> Result<evohime_hive_contract::honeycomb::HoneycombTripStatus, String> {
+        if !evohime_hive_contract::control::scoped_visual_task_id_fits_projection(task_id) {
+            return Err("scoped visual identity exceeds exact projection".into());
+        }
+        self.send_json_request(HiveObservationControlRequest::DispatchProjectAgentTask {
+            project_id: project_id.to_owned(),
+            task_id: task_id.to_owned(),
+            role: role.to_owned(),
+            topic: topic.to_owned(),
+        })
+        .await
+    }
+
+    /// Return the exact scoped task's vehicle.
+    pub async fn complete_project_agent_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        role: &str,
+    ) -> Result<evohime_hive_contract::honeycomb::HoneycombTripStatus, String> {
+        if !evohime_hive_contract::control::scoped_visual_task_id_fits_projection(task_id) {
+            return Err("scoped visual identity exceeds exact projection".into());
+        }
+        self.send_json_request(HiveObservationControlRequest::CompleteProjectAgentTask {
+            project_id: project_id.to_owned(),
+            task_id: task_id.to_owned(),
+            role: role.to_owned(),
+        })
+        .await
+    }
+
+    /// Present a file access by the exact scoped task.
+    pub async fn project_agent_file_access(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        role: &str,
+        file_path: &str,
+        access_kind: &str,
+    ) -> Result<evohime_hive_contract::honeycomb::HoneycombTripStatus, String> {
+        if !evohime_hive_contract::control::scoped_visual_task_id_fits_projection(task_id) {
+            return Err("scoped visual identity exceeds exact projection".into());
+        }
+        let file_path = evohime_hive_contract::control::normalized_scoped_visual_file_path(
+            file_path,
+            access_kind,
+        )
+        .ok_or("invalid scoped visual file target")?;
+        self.send_json_request(HiveObservationControlRequest::ProjectAgentFileAccess {
+            project_id: project_id.to_owned(),
+            task_id: task_id.to_owned(),
+            role: role.to_owned(),
+            file_path,
+            access_kind: access_kind.to_owned(),
+        })
+        .await
+    }
+
     async fn send_request(
         &self,
         request: HiveObservationControlRequest,

@@ -333,6 +333,57 @@ pub(crate) fn sync_failure_reason(error: &str) -> Option<&'static str> {
     }
 }
 
+/// Stable isolation failures, distinct from provider limits and Git sync.
+pub(crate) fn isolation_failure_reason(error: &str) -> Option<&'static str> {
+    let code = error
+        .strip_prefix("hive dependency unavailable: ")
+        .unwrap_or(error);
+    match code {
+        "hive_worktree_isolation_unavailable" => Some("hive_worktree_isolation_unavailable"),
+        "hive_worktree_existing_lease_requires_reconciliation" => {
+            Some("hive_worktree_existing_lease_requires_reconciliation")
+        }
+        "hive_worktree_metadata_unavailable" => Some("hive_worktree_metadata_unavailable"),
+        "hive_worktree_ref_probe_unavailable" => Some("hive_worktree_ref_probe_unavailable"),
+        "hive_worktree_head_unavailable" => Some("hive_worktree_head_unavailable"),
+        "hive_worktree_head_changed" => Some("hive_worktree_head_changed"),
+        "hive_worktree_exclude_unavailable" => Some("hive_worktree_exclude_unavailable"),
+        "hive_worktree_parent_unavailable" => Some("hive_worktree_parent_unavailable"),
+        "hive_worktree_add_unavailable" => Some("hive_worktree_add_unavailable"),
+        "hive_worktree_add_failed" => Some("hive_worktree_add_failed"),
+        "hive_worktree_disk_space_exhausted" => Some("hive_worktree_disk_space_exhausted"),
+        _ => None,
+    }
+}
+
+// Git add failure is not proof of disk exhaustion. Recognize only the
+// standard operating-system error suffix on an actual Git error line.
+fn worktree_add_failure_reason(stderr: &[u8]) -> &'static str {
+    let stderr = String::from_utf8_lossy(stderr);
+    if stderr.lines().any(|line| {
+        let line = line.trim();
+        // Restrict to Git's filesystem-operation diagnostics. An unrelated
+        // invalid ref/path merely ending with the same words is not evidence.
+        [
+            "error: unable to write file ",
+            "error: unable to create file ",
+            "fatal: cannot create directory ",
+            "fatal: cannot create directory at ",
+            "fatal: unable to create file ",
+            "fatal: unable to write file ",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(*prefix))
+            && (line.ends_with(": No space left on device")
+                || line.ends_with(": There is not enough space on the disk.")
+                || line.ends_with(": Not enough space on the disk."))
+    }) {
+        "hive_worktree_disk_space_exhausted"
+    } else {
+        "hive_worktree_add_failed"
+    }
+}
+
 /// Prepares a repository before Hive starts work in an isolated task worktree.
 ///
 /// Only a verified tracked branch permits online autonomous work. A clean
@@ -618,26 +669,24 @@ pub async fn prepare_for_task(
     match tokio::fs::symlink_metadata(&worktree_root).await {
         Ok(_) => return Err("hive_worktree_existing_lease_requires_reconciliation".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("hive_worktree_isolation_unavailable".into()),
+        Err(_) => return Err("hive_worktree_metadata_unavailable".into()),
     }
     let reference = format!("refs/heads/{}", worktree_branch_name(&worktree_id));
     let branch = run_git(base_root, &["show-ref", "--verify", "--quiet", &reference])
         .await
-        .ok_or_else(|| "hive_worktree_isolation_unavailable".to_owned())?;
+        .ok_or_else(|| "hive_worktree_ref_probe_unavailable".to_owned())?;
     if branch.status.success() {
         return Err("hive_worktree_existing_lease_requires_reconciliation".into());
     }
     if branch.status.code() != Some(1) {
-        return Err("hive_worktree_isolation_unavailable".into());
+        return Err("hive_worktree_ref_probe_unavailable".into());
     }
     let base_commit = synchronized_base_commit(base_root)
         .await?
-        .ok_or_else(|| "hive_worktree_isolation_unavailable".to_owned())?;
+        .ok_or_else(|| "hive_worktree_head_unavailable".to_owned())?;
     // A competing creation is refused by create-only -b. The verified SHA
     // remains pinned even if another local process changes a moving ref.
-    prepare_for_task_in_at(journal, task_id, base_root, None, Some(&base_commit))
-        .await
-        .ok_or_else(|| "hive_worktree_isolation_unavailable".to_owned())
+    prepare_for_task_in_at(journal, task_id, base_root, None, Some(&base_commit)).await
 }
 
 #[cfg(test)]
@@ -647,7 +696,9 @@ async fn prepare_for_task_in(
     base_root: &Path,
     worktree_base_dir: Option<&Path>,
 ) -> Option<HiveWorktreeLease> {
-    prepare_for_task_in_at(journal, task_id, base_root, worktree_base_dir, None).await
+    prepare_for_task_in_at(journal, task_id, base_root, worktree_base_dir, None)
+        .await
+        .ok()
 }
 
 async fn prepare_for_task_in_at(
@@ -656,18 +707,21 @@ async fn prepare_for_task_in_at(
     base_root: &Path,
     worktree_base_dir: Option<&Path>,
     expected_commit: Option<&str>,
-) -> Option<HiveWorktreeLease> {
-    let head_output = run_git(base_root, &["rev-parse", "--verify", "HEAD"]).await?;
+) -> Result<HiveWorktreeLease, String> {
+    let head_output = run_git(base_root, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .ok_or_else(|| "hive_worktree_head_unavailable".to_owned())?;
     if !head_output.status.success() {
-        return None;
+        return Err("hive_worktree_head_unavailable".into());
     }
     let base_commit = String::from_utf8_lossy(&head_output.stdout)
         .trim()
         .to_owned();
-    if base_commit.is_empty()
-        || expected_commit.is_some_and(|expected| expected != base_commit.as_str())
-    {
-        return None;
+    if base_commit.is_empty() {
+        return Err("hive_worktree_head_unavailable".into());
+    }
+    if expected_commit.is_some_and(|expected| expected != base_commit.as_str()) {
+        return Err("hive_worktree_head_changed".into());
     }
 
     let worktree_id = sanitize_worktree_id(task_id);
@@ -678,25 +732,21 @@ async fn prepare_for_task_in_at(
     let worktree_root = worktree_parent.join(&worktree_id);
 
     if worktree_base_dir.is_none() {
-        let safe_path = ensure_project_worktree_excluded(base_root).await
-            && ensure_project_worktree_parent(base_root, &worktree_parent, &worktree_root).await;
-        if !safe_path {
-            tracing::warn!(
-                task_id = %task_id,
-                worktree_parent = %worktree_parent.display(),
-                "project worktree directory is unavailable or escapes the project"
-            );
-            return None;
+        if !ensure_project_worktree_excluded(base_root).await {
+            return Err("hive_worktree_exclude_unavailable".into());
+        }
+        if !ensure_project_worktree_parent(base_root, &worktree_parent, &worktree_root).await {
+            return Err("hive_worktree_parent_unavailable".into());
         }
     }
 
     if worktree_root.exists() {
         // A retry must reconcile its prior lease rather than reset or reuse
         // a possibly dirty/unrelated directory under the same sanitized ID.
-        return None;
+        return Err("hive_worktree_existing_lease_requires_reconciliation".into());
     }
     if worktree_base_dir.is_some() && tokio::fs::create_dir_all(&worktree_parent).await.is_err() {
-        return None;
+        return Err("hive_worktree_parent_unavailable".into());
     }
     let worktree_str = worktree_root.to_string_lossy().into_owned();
     let add_output = run_git(
@@ -710,14 +760,12 @@ async fn prepare_for_task_in_at(
             &base_commit,
         ],
     )
-    .await?;
+    .await
+    .ok_or_else(|| "hive_worktree_add_unavailable".to_owned())?;
     if !add_output.status.success() {
-        tracing::warn!(
-            task_id = %task_id,
-            stderr = %String::from_utf8_lossy(&add_output.stderr).trim(),
-            "failed to create isolated hive worktree"
-        );
-        return None;
+        let reason = worktree_add_failure_reason(&add_output.stderr);
+        tracing::warn!(task_id = %task_id, reason, "failed to create isolated hive worktree");
+        return Err(reason.into());
     }
 
     if let Some(journal) = journal {
@@ -733,7 +781,7 @@ async fn prepare_for_task_in_at(
             .await;
     }
 
-    Some(HiveWorktreeLease {
+    Ok(HiveWorktreeLease {
         base_root: base_root.to_path_buf(),
         worktree_root,
         worktree_id,
@@ -1206,6 +1254,46 @@ mod tests {
     }
 
     #[test]
+    fn worktree_isolation_reason_is_specific_and_disk_requires_actual_error() {
+        assert_eq!(
+            isolation_failure_reason(
+                "hive dependency unavailable: hive_worktree_parent_unavailable"
+            ),
+            Some("hive_worktree_parent_unavailable")
+        );
+        assert_eq!(isolation_failure_reason("hive_git_sync_fetch_failed"), None);
+        assert_eq!(
+            isolation_failure_reason("stderr: hive_worktree_disk_space_exhausted"),
+            None
+        );
+        assert_eq!(
+            worktree_add_failure_reason(
+                b"error: unable to write file README.md: No space left on device\n"
+            ),
+            "hive_worktree_disk_space_exhausted"
+        );
+        assert_eq!(
+            worktree_add_failure_reason(
+                b"fatal: cannot create directory fixture: There is not enough space on the disk.\n"
+            ),
+            "hive_worktree_disk_space_exhausted"
+        );
+        for stderr in [
+            b"fatal: invalid reference".as_slice(),
+            b"fatal: invalid reference: No space left on device".as_slice(),
+            b"error: bad revision: There is not enough space on the disk.".as_slice(),
+            b"path called No space left on device".as_slice(),
+            b"error: unrelated path: No space left on device was the file name".as_slice(),
+            b"".as_slice(),
+        ] {
+            assert_eq!(
+                worktree_add_failure_reason(stderr),
+                "hive_worktree_add_failed"
+            );
+        }
+    }
+
+    #[test]
     fn sanitize_worktree_id_strips_unsafe_characters() {
         assert_eq!(
             sanitize_worktree_id("hive-123/abc:xyz"),
@@ -1343,7 +1431,10 @@ mod tests {
         std::fs::write(repo.path().join(".evohime"), "not a directory").expect("blocked root");
         let before = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
         let result = prepare_for_task(None, "blocked", repo.path()).await;
-        assert_eq!(result.unwrap_err(), "hive_worktree_isolation_unavailable");
+        assert!(matches!(
+            result.unwrap_err().as_str(),
+            "hive_worktree_metadata_unavailable" | "hive_worktree_parent_unavailable"
+        ));
         assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, before);
         assert_eq!(
             std::fs::read_to_string(repo.path().join(".evohime")).unwrap(),
@@ -1627,7 +1718,7 @@ mod tests {
         assert!(
             prepare_for_task_in_at(None, "changed", repo.path(), None, Some(&verified))
                 .await
-                .is_none()
+                .is_err()
         );
         assert!(!repo.path().join(".evohime/worktrees/hive").exists());
     }

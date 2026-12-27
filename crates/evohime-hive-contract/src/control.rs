@@ -60,6 +60,40 @@ pub enum HiveObservationControlRequest {
         /// Short task topic used to match or spawn the target agent.
         topic: String,
     },
+    /// Scoped presentation dispatch. Distinct from legacy so old daemons reject
+    /// unknown commands instead of silently routing to their primary project.
+    DispatchProjectAgentTask {
+        /// Registered project identifier.
+        project_id: String,
+        /// Actual child execution identity.
+        task_id: String,
+        /// Delegated role.
+        role: String,
+        /// Human-readable topic, not an identity key.
+        topic: String,
+    },
+    /// Scoped presentation return for the exact accepted child.
+    CompleteProjectAgentTask {
+        /// Registered project identifier.
+        project_id: String,
+        /// Actual child execution identity.
+        task_id: String,
+        /// Delegated role.
+        role: String,
+    },
+    /// Scoped presentation of an attempted file operation by the exact child.
+    ProjectAgentFileAccess {
+        /// Registered project identifier.
+        project_id: String,
+        /// Actual child execution identity.
+        task_id: String,
+        /// Delegated role.
+        role: String,
+        /// Workspace-relative file path.
+        file_path: String,
+        /// Presentation kind of access.
+        access_kind: String,
+    },
     /// Polls whether a previously dispatched vehicle trip has arrived at its cell.
     PollTripArrival {
         /// Dispatched vehicle trip identifier returned by `DispatchAgentTask`.
@@ -88,9 +122,131 @@ pub enum HiveObservationControlRequest {
     },
 }
 
+/// Max UTF-8 bytes accepted for scoped visual task IDs. The active-agent
+/// snapshot bounds identity at 128 characters; this conservative byte bound
+/// guarantees that the full modern identity survives that projection.
+pub const MAX_SCOPED_VISUAL_TASK_ID_BYTES: usize = 128;
+
+/// Only an exact, untruncated task identity may bind a vehicle.
+pub fn scoped_visual_task_id_fits_projection(task_id: &str) -> bool {
+    !task_id.is_empty()
+        && task_id.len() <= MAX_SCOPED_VISUAL_TASK_ID_BYTES
+        && !task_id.chars().any(char::is_control)
+}
+
+/// Normalize only bounded workspace-relative presentation paths. This does
+/// not resolve/read the file or attest tool success. The exact workspace
+/// sentinel represents operations without a file target.
+pub fn normalized_scoped_visual_file_path(raw: &str, access_kind: &str) -> Option<String> {
+    if !matches!(access_kind, "read" | "write" | "exec")
+        || raw.is_empty()
+        || raw.len() > 1024
+        || raw.trim() != raw
+        || raw.chars().any(char::is_control)
+        || raw.contains(':')
+    {
+        return None;
+    }
+    let normalized = raw.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return None;
+    }
+    if normalized == "workspace" {
+        return Some(normalized);
+    }
+    let mut parts = Vec::new();
+    for component in normalized.split('/') {
+        match component {
+            "" | "." => continue,
+            ".." => return None,
+            // Windows can normalize trailing dots/spaces in path components.
+            // Suppress ambiguous presentation paths on every platform.
+            _ if component.trim() != component || component.ends_with('.') => return None,
+            _ => parts.push(component),
+        }
+    }
+    let relative = parts.join("/");
+    (!relative.is_empty() && relative != "workspace").then_some(relative)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_visual_identity_never_depends_on_truncated_snapshot_id() {
+        assert!(scoped_visual_task_id_fits_projection(&"a".repeat(128)));
+        assert!(!scoped_visual_task_id_fits_projection(&"a".repeat(129)));
+        assert!(!scoped_visual_task_id_fits_projection(&"я".repeat(65)));
+        assert!(!scoped_visual_task_id_fits_projection("task\nname"));
+    }
+
+    #[test]
+    fn scoped_visual_path_rejects_private_or_unbounded_targets_and_unknown_kind() {
+        for kind in ["read", "write", "exec"] {
+            assert_eq!(
+                normalized_scoped_visual_file_path("workspace", kind).as_deref(),
+                Some("workspace")
+            );
+            assert_eq!(
+                normalized_scoped_visual_file_path(r".\src\lib.rs", kind).as_deref(),
+                Some("src/lib.rs")
+            );
+        }
+        for path in [
+            "/home/private/file",
+            r"C:\Users\Private\file",
+            r"\\server\share\file",
+            "../file",
+            "src/../file",
+            r"src\..\file",
+            "src/file:stream",
+            "src/\nfile",
+            "src/.. /file",
+            "src/..../file",
+            " src/file ",
+            "",
+            ".",
+            "////",
+            "./workspace",
+            "workspace/",
+        ] {
+            assert!(
+                normalized_scoped_visual_file_path(path, "read").is_none(),
+                "{path:?}"
+            );
+        }
+        assert!(normalized_scoped_visual_file_path(&"x".repeat(1025), "read").is_none());
+        assert!(normalized_scoped_visual_file_path("src/lib.rs", "unknown").is_none());
+    }
+
+    #[test]
+    fn scoped_visual_commands_cannot_be_mistaken_for_legacy_unscoped_requests() {
+        let old =
+            serde_json::json!({"command":"dispatch_agent_task","role":"researcher","topic":"Same"});
+        assert!(matches!(
+            serde_json::from_value::<HiveObservationControlRequest>(old).expect("old"),
+            HiveObservationControlRequest::DispatchAgentTask { .. }
+        ));
+        let scoped = HiveObservationControlRequest::DispatchProjectAgentTask {
+            project_id: "p".into(),
+            task_id: "task".into(),
+            role: "researcher".into(),
+            topic: "Same".into(),
+        };
+        let encoded = serde_json::to_value(&scoped).expect("encode");
+        assert_eq!(encoded["command"], "dispatch_project_agent_task");
+        assert_eq!(
+            serde_json::from_value::<HiveObservationControlRequest>(encoded).expect("decode"),
+            scoped
+        );
+        assert!(
+            serde_json::from_value::<HiveObservationControlRequest>(serde_json::json!({
+                "command":"dispatch_project_agent_task","role":"researcher","topic":"Same"
+            }))
+            .is_err()
+        );
+    }
 
     #[test]
     fn observation_reason_is_additive_for_older_daemons() {

@@ -302,18 +302,22 @@ const HIVE_VISUAL_MAX_QUEUE_AGE: std::time::Duration = std::time::Duration::from
 #[derive(Debug)]
 enum HiveVisualPulse {
     Dispatch {
+        project_id: String,
+        task_id: String,
         role: String,
         topic: String,
     },
     FileAccess {
+        project_id: String,
+        task_id: String,
         role: String,
-        topic: String,
         file_path: String,
         access_kind: String,
     },
     Return {
+        project_id: String,
+        task_id: String,
         role: String,
-        topic: String,
     },
 }
 
@@ -369,23 +373,45 @@ async fn deliver_hive_visual_pulses(
         // The proxy already bounds IPC. Do not poll trip arrival or retry
         // presentation events: the daemon expires its own dispatches.
         let (kind, result) = match queued.pulse {
-            HiveVisualPulse::Dispatch { role, topic } => {
-                ("dispatch", proxy.dispatch_agent_task(&role, &topic).await)
-            }
-            HiveVisualPulse::FileAccess {
+            HiveVisualPulse::Dispatch {
+                project_id,
+                task_id,
                 role,
                 topic,
+            } => (
+                "dispatch",
+                proxy
+                    .dispatch_project_agent_task(&project_id, &task_id, &role, &topic)
+                    .await,
+            ),
+            HiveVisualPulse::FileAccess {
+                project_id,
+                task_id,
+                role,
                 file_path,
                 access_kind,
             } => (
                 "file_access",
                 proxy
-                    .agent_file_access(&role, &topic, &file_path, &access_kind)
+                    .project_agent_file_access(
+                        &project_id,
+                        &task_id,
+                        &role,
+                        &file_path,
+                        &access_kind,
+                    )
                     .await,
             ),
-            HiveVisualPulse::Return { role, topic } => {
-                ("return", proxy.complete_agent_task(&role, &topic).await)
-            }
+            HiveVisualPulse::Return {
+                project_id,
+                task_id,
+                role,
+            } => (
+                "return",
+                proxy
+                    .complete_project_agent_task(&project_id, &task_id, &role)
+                    .await,
+            ),
         };
         tracing::debug!(
             kind,
@@ -400,8 +426,7 @@ async fn deliver_hive_visual_pulses(
 /// an execution gate; the actual tool and approval paths remain in Core.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HiveChildPulseGate {
-    role: Arc<std::sync::RwLock<Option<String>>>,
-    topic: Arc<std::sync::RwLock<Option<String>>>,
+    scope: Arc<std::sync::RwLock<Option<(String, String, String)>>>,
 }
 
 impl HiveChildPulseGate {
@@ -410,29 +435,36 @@ impl HiveChildPulseGate {
         Self::default()
     }
 
-    /// Binds the notification source to a delegated role and topic.
-    pub fn bind(&self, role: &str, topic: &str) {
-        if let Ok(mut slot) = self.role.write() {
-            *slot = Some(role.to_owned());
+    /// Bind one exact registered project/task/role; missing project sends no
+    /// modern visual pulse and never falls back to the primary city.
+    pub fn bind(&self, project_id: &str, task_id: &str, role: &str) {
+        if !evohime_hive_contract::control::scoped_visual_task_id_fits_projection(task_id) {
+            return;
         }
-        if let Ok(mut slot) = self.topic.write() {
-            *slot = Some(topic.to_owned());
+        if let Ok(mut slot) = self.scope.write() {
+            *slot = Some((project_id.to_owned(), task_id.to_owned(), role.to_owned()));
         }
     }
 
-    fn bound(&self) -> Option<(String, String)> {
-        let role = self.role.read().ok()?.clone()?;
-        let topic = self.topic.read().ok()?.clone()?;
-        Some((role, topic))
+    fn bound(&self) -> Option<(String, String, String)> {
+        self.scope.read().ok()?.clone()
     }
 
-    /// Enqueues a file-access pulse without waiting for the daemon or animation.
+    /// Enqueues a safe attempted file-operation pulse without waiting for the
+    /// daemon or animation. It is not evidence that the actual tool succeeds.
     pub fn notify_file_access(&self, file_path: &str, access_kind: &str) {
-        if let Some((role, topic)) = self.bound() {
+        let Some(file_path) = evohime_hive_contract::control::normalized_scoped_visual_file_path(
+            file_path,
+            access_kind,
+        ) else {
+            return;
+        };
+        if let Some((project_id, task_id, role)) = self.bound() {
             notify_hive_visual_pulse(HiveVisualPulse::FileAccess {
+                project_id,
+                task_id,
                 role,
-                topic,
-                file_path: file_path.to_owned(),
+                file_path,
                 access_kind: access_kind.to_owned(),
             });
         }
@@ -1940,11 +1972,17 @@ impl ToolAgent {
         }
         // Each child has its own binding; visualization is best-effort and
         // must never delay admission or grant additional tool permissions.
-        child_file_gate.bind(&role, &display_name);
-        notify_hive_visual_pulse(HiveVisualPulse::Dispatch {
-            role: role.clone(),
-            topic: display_name.clone(),
-        });
+        if let Some(project_id) = project_id.filter(|_| {
+            evohime_hive_contract::control::scoped_visual_task_id_fits_projection(&child_task_id)
+        }) {
+            child_file_gate.bind(project_id, &child_task_id, &role);
+            notify_hive_visual_pulse(HiveVisualPulse::Dispatch {
+                project_id: project_id.to_owned(),
+                task_id: child_task_id.clone(),
+                role: role.clone(),
+                topic: display_name.clone(),
+            });
+        }
 
         let commit_head_before = if role == "releaser" {
             git_head(&context.workspace_root)
@@ -2113,10 +2151,17 @@ impl ToolAgent {
                     ),
                 )
                 .await;
-                notify_hive_visual_pulse(HiveVisualPulse::Return {
-                    role: role.clone(),
-                    topic: display_name.clone(),
-                });
+                if let Some(project_id) = project_id.filter(|_| {
+                    evohime_hive_contract::control::scoped_visual_task_id_fits_projection(
+                        &child_task_id,
+                    )
+                }) {
+                    notify_hive_visual_pulse(HiveVisualPulse::Return {
+                        project_id: project_id.to_owned(),
+                        task_id: child_task_id.clone(),
+                        role: role.clone(),
+                    });
+                }
                 let researched = {
                     let state = delivery.state.lock().await;
                     HiveEvidence::research_satisfied(state.content, state.overview, state.search)
@@ -2585,6 +2630,8 @@ mod tests {
     fn stalled_visual_consumer_cannot_block_or_grow_the_queue() {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         let dispatch = || HiveVisualPulse::Dispatch {
+            project_id: "fixture-project".into(),
+            task_id: "fixture-task".into(),
             role: "researcher".into(),
             topic: "fixture".into(),
         };

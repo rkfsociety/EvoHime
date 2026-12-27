@@ -199,6 +199,8 @@ pub struct ObservationCycleReport {
     pub project_root: Option<String>,
     /// Stable project world identifier selected for this observation cycle.
     pub active_project_id: Option<String>,
+    /// Stable worktree isolation reason when no eligible project can be selected.
+    pub worktree_isolation_reason: Option<&'static str>,
     /// Whether proactive evolution is enabled in `HiveSettings`.
     pub proactive_evolution_enabled: bool,
     /// New autonomous admissions paused without cancelling in-flight tasks.
@@ -330,6 +332,19 @@ pub trait ObservationProbe: Send + Sync {
         _fingerprint: Option<&str>,
     ) {
     }
+
+    /// Defers only this project after a confirmed worktree admission failure.
+    fn mark_worktree_isolation_failed(
+        &self,
+        _project_id: &str,
+        _reason: &'static str,
+        _now_ms: i64,
+    ) -> Option<i64> {
+        None
+    }
+
+    /// Clears the worktree admission cooldown after same-project dispatch succeeds.
+    fn mark_worktree_isolation_succeeded(&self, _project_id: &str) {}
 
     /// Returns task IDs of currently tracked in-flight proactive evolution tasks.
     fn pending_evolution_task_ids(&self) -> Vec<String> {
@@ -841,6 +856,7 @@ impl Inner {
                                 &contexts,
                                 &failed_workers,
                                 report.project_root.as_deref(),
+                                report.active_project_id.as_deref(),
                                 fallback_provider,
                                 local_interval,
                             )
@@ -871,6 +887,7 @@ impl Inner {
                                 &contexts,
                                 &failed_workers,
                                 report.project_root.as_deref(),
+                                report.active_project_id.as_deref(),
                                 fallback_provider,
                                 local_interval,
                             )
@@ -904,6 +921,7 @@ impl Inner {
                     .await
                 {
                     Ok(task_id) => {
+                        self.clear_worktree_isolation_backoff(report.active_project_id.as_deref());
                         self.mark_llm_dispatched();
                         self.probe
                             .mark_recovery_dispatched(&task_id, &failed_workers);
@@ -928,6 +946,7 @@ impl Inner {
                                         &contexts,
                                         &failed_workers,
                                         report.project_root.as_deref(),
+                                        report.active_project_id.as_deref(),
                                         fallback_provider,
                                         local_interval,
                                     )
@@ -953,7 +972,12 @@ impl Inner {
                         }
                     }
                     Err(error) => {
-                        let sync_blocked = self.publish_git_sync_blocked(&error, local_interval);
+                        let sync_blocked = self.publish_worktree_isolation_blocked(
+                            &error,
+                            report.active_project_id.as_deref(),
+                            local_interval,
+                        ) || self
+                            .publish_git_sync_blocked(&error, local_interval);
                         self.log(
                             "warning",
                             "hive.recovery_failed",
@@ -998,6 +1022,7 @@ impl Inner {
                     .await
                 {
                     Ok(task_id) => {
+                        self.clear_worktree_isolation_backoff(report.active_project_id.as_deref());
                         self.mark_llm_dispatched();
                         self.probe.mark_initial_survey_dispatched(
                             &task_id,
@@ -1033,7 +1058,12 @@ impl Inner {
                         return local_interval;
                     }
                     Err(error) => {
-                        let sync_blocked = self.publish_git_sync_blocked(&error, local_interval);
+                        let sync_blocked = self.publish_worktree_isolation_blocked(
+                            &error,
+                            report.active_project_id.as_deref(),
+                            local_interval,
+                        ) || self
+                            .publish_git_sync_blocked(&error, local_interval);
                         self.log(
                             "warning",
                             "hive.initial_survey_failed",
@@ -1074,6 +1104,7 @@ impl Inner {
                     .await
                 {
                     Ok(task_id) => {
+                        self.clear_worktree_isolation_backoff(report.active_project_id.as_deref());
                         self.mark_llm_dispatched();
                         self.probe.mark_evolution_dispatched(
                             &task_id,
@@ -1111,7 +1142,12 @@ impl Inner {
                         return local_interval;
                     }
                     Err(error) => {
-                        let sync_blocked = self.publish_git_sync_blocked(&error, local_interval);
+                        let sync_blocked = self.publish_worktree_isolation_blocked(
+                            &error,
+                            report.active_project_id.as_deref(),
+                            local_interval,
+                        ) || self
+                            .publish_git_sync_blocked(&error, local_interval);
                         self.log(
                             "warning",
                             "hive.evolution_failed",
@@ -1151,12 +1187,49 @@ impl Inner {
                         HIVE_OBSERVATION_WAITING_FOR_TASKS,
                         "autonomous_admission_paused",
                     )
+                } else if let Some(reason) = report.worktree_isolation_reason {
+                    worktree_isolation_status(report.evolution_in_flight, reason)
                 } else {
                     (HIVE_OBSERVATION_OBSERVING, "")
                 };
                 self.publish(status, next_wake_at(local_interval), reason);
                 local_interval
             }
+        }
+    }
+
+    // A worktree admission failure occurs before a model request. Preserve
+    // fail-closed isolation and defer only the affected registered project.
+    fn publish_worktree_isolation_blocked(
+        &self,
+        error: &str,
+        project_id: Option<&str>,
+        interval: Duration,
+    ) -> bool {
+        let Some(reason) = crate::worktree::isolation_failure_reason(error) else {
+            return false;
+        };
+        let retry_at_ms = project_id.and_then(|id| {
+            self.probe
+                .mark_worktree_isolation_failed(id, reason, now_millis())
+        });
+        self.log(
+            "warning",
+            "hive.worktree_admission_blocked",
+            serde_json::json!({"project_id": project_id, "reason": reason, "retry_at_ms": retry_at_ms}),
+        );
+        // The selected project failed before dispatch, but another one may
+        // still be doing real work. Do not mark the entire observer sleeping.
+        let in_flight = !self.probe.pending_evolution_task_ids().is_empty()
+            || !self.probe.pending_recovery_task_ids().is_empty();
+        let (status, visible_reason) = worktree_isolation_status(in_flight, reason);
+        self.publish(status, next_wake_at(interval), visible_reason);
+        true
+    }
+
+    fn clear_worktree_isolation_backoff(&self, project_id: Option<&str>) {
+        if let Some(id) = project_id {
+            self.probe.mark_worktree_isolation_succeeded(id);
         }
     }
 
@@ -1241,6 +1314,7 @@ impl Inner {
         contexts: &[FailedWorkerContext],
         failed_workers: &[String],
         project_root: Option<&str>,
+        project_id: Option<&str>,
         fallback_provider: evohime_model_gateway::providers::ProviderKind,
         local_interval: Duration,
     ) -> bool {
@@ -1250,6 +1324,7 @@ impl Inner {
             .await
         {
             Ok(task_id) => {
+                self.clear_worktree_isolation_backoff(project_id);
                 self.probe
                     .mark_recovery_dispatched(&task_id, failed_workers);
                 self.log(
@@ -1265,7 +1340,9 @@ impl Inner {
                 false
             }
             Err(error) => {
-                let blocked = self.publish_git_sync_blocked(&error, local_interval);
+                let blocked =
+                    self.publish_worktree_isolation_blocked(&error, project_id, local_interval)
+                        || self.publish_git_sync_blocked(&error, local_interval);
                 self.log(
                     "warning",
                     "hive.recovery_failed",
@@ -1277,6 +1354,17 @@ impl Inner {
                 blocked
             }
         }
+    }
+}
+
+fn worktree_isolation_status(
+    in_flight: bool,
+    isolation_reason: &'static str,
+) -> (&'static str, &'static str) {
+    if in_flight {
+        (HIVE_OBSERVATION_OBSERVING, "")
+    } else {
+        (HIVE_OBSERVATION_SLEEPING, isolation_reason)
     }
 }
 
@@ -1637,7 +1725,39 @@ pub(crate) struct JournalObservationProbe {
     first_scan: AtomicBool,
     observation_cursor: std::sync::atomic::AtomicUsize,
     project_backoffs: std::sync::Mutex<HashMap<String, (u32, i64)>>,
+    isolation_backoffs: std::sync::Mutex<HashMap<String, IsolationBackoff>>,
     survey_backoffs: std::sync::Mutex<HashMap<String, SurveyBackoff>>,
+}
+
+#[derive(Clone, Copy)]
+struct IsolationBackoff {
+    failures: u32,
+    retry_at_ms: i64,
+    reason: &'static str,
+}
+
+fn defer_isolation(
+    backoffs: &mut HashMap<String, IsolationBackoff>,
+    project_id: &str,
+    reason: &'static str,
+    now_ms: i64,
+) -> i64 {
+    let failures = backoffs
+        .get(project_id)
+        .map_or(1, |entry| entry.failures.saturating_add(1));
+    let delay_secs = 60_i64
+        .saturating_mul(1_i64 << failures.saturating_sub(1).min(6))
+        .min(3_600);
+    let retry_at_ms = now_ms.saturating_add(delay_secs * 1_000);
+    backoffs.insert(
+        project_id.to_owned(),
+        IsolationBackoff {
+            failures,
+            retry_at_ms,
+            reason,
+        },
+    );
+    retry_at_ms
 }
 
 fn defer_project(backoffs: &mut HashMap<String, (u32, i64)>, key: &str, now_ms: i64) {
@@ -1676,6 +1796,7 @@ impl JournalObservationProbe {
             first_scan: AtomicBool::new(true),
             observation_cursor: std::sync::atomic::AtomicUsize::new(0),
             project_backoffs: std::sync::Mutex::new(HashMap::new()),
+            isolation_backoffs: std::sync::Mutex::new(HashMap::new()),
             survey_backoffs: std::sync::Mutex::new(HashMap::new()),
         }
     }
@@ -1833,6 +1954,16 @@ impl JournalObservationProbe {
         settings: &HiveSettings,
         now_ms: i64,
     ) -> Option<evohime_hive_contract::settings::HiveProject> {
+        let mut isolation = self
+            .isolation_backoffs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        isolation.retain(|id, _| {
+            settings
+                .projects()
+                .iter()
+                .any(|project| project.project_id == *id)
+        });
         let candidates: Vec<&evohime_hive_contract::settings::HiveProject> = settings
             .projects()
             .iter()
@@ -1868,7 +1999,11 @@ impl JournalObservationProbe {
                 entry.project_id.as_deref() == Some(project.project_id.as_str())
                     || entry.workspace.as_deref() == Some(project.path.as_str())
             });
-            if busy {
+            if busy
+                || isolation
+                    .get(&project.project_id)
+                    .is_some_and(|entry| now_ms < entry.retry_at_ms)
+            {
                 continue;
             }
             if let Some((_, retry_after_ms)) = backoffs.get(&project.project_id) {
@@ -1894,6 +2029,24 @@ impl JournalObservationProbe {
             return Some(project.clone());
         }
         None
+    }
+
+    fn isolation_wait_reason(&self, settings: &HiveSettings, now_ms: i64) -> Option<&'static str> {
+        let backoffs = self
+            .isolation_backoffs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        settings
+            .projects()
+            .iter()
+            .filter(|project| {
+                project.permissions.allow_autonomous_pulse
+                    && !settings.is_project_paused(&project.project_id)
+            })
+            .filter_map(|project| backoffs.get(&project.project_id))
+            .filter(|entry| now_ms < entry.retry_at_ms)
+            .min_by_key(|entry| entry.retry_at_ms)
+            .map(|entry| entry.reason)
     }
 
     fn collect_roadmap_items_for_project(
@@ -2160,6 +2313,30 @@ impl ObservationProbe for JournalObservationProbe {
         });
     }
 
+    fn mark_worktree_isolation_failed(
+        &self,
+        project_id: &str,
+        reason: &'static str,
+        now_ms: i64,
+    ) -> Option<i64> {
+        Some(defer_isolation(
+            &mut self
+                .isolation_backoffs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            project_id,
+            reason,
+            now_ms,
+        ))
+    }
+
+    fn mark_worktree_isolation_succeeded(&self, project_id: &str) {
+        self.isolation_backoffs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(project_id);
+    }
+
     fn pending_evolution_task_ids(&self) -> Vec<String> {
         self.pending_evolutions
             .lock()
@@ -2393,6 +2570,14 @@ impl ObservationProbe for JournalObservationProbe {
             } else {
                 self.select_next_autonomous_project(&settings, now_ms)
             };
+            let worktree_isolation_reason = if selected_project.is_none()
+                && !recovery_in_flight
+                && !settings.autonomous_admission_paused
+            {
+                self.isolation_wait_reason(&settings, now_ms)
+            } else {
+                None
+            };
             if let Some(project) = selected_project.as_ref() {
                 failed_workers.retain(|id| {
                     projections.iter().any(|projection| {
@@ -2564,6 +2749,7 @@ impl ObservationProbe for JournalObservationProbe {
                 route_is_primary,
                 project_root,
                 active_project_id,
+                worktree_isolation_reason,
                 proactive_evolution_enabled: settings.proactive_evolution_enabled,
                 autonomous_admission_paused: settings.autonomous_admission_paused,
                 project_fingerprint,
@@ -4073,6 +4259,7 @@ mod tests {
             route_is_primary: true,
             project_root: None,
             active_project_id: None,
+            worktree_isolation_reason: None,
             proactive_evolution_enabled: false,
             autonomous_admission_paused: false,
             project_fingerprint: None,
@@ -5458,6 +5645,111 @@ mod tests {
                 .unwrap()
                 .project_id,
             a
+        );
+    }
+
+    #[test]
+    fn isolation_wait_does_not_mark_another_active_project_sleeping() {
+        let reason = "hive_worktree_add_failed";
+        assert_eq!(
+            worktree_isolation_status(true, reason),
+            (HIVE_OBSERVATION_OBSERVING, "")
+        );
+        assert_eq!(
+            worktree_isolation_status(false, reason),
+            (HIVE_OBSERVATION_SLEEPING, reason)
+        );
+    }
+
+    #[test]
+    fn isolation_backoff_is_project_scoped_bounded_and_clears_only_on_dispatch() {
+        let first = tempfile::tempdir().expect("failed project");
+        let second = tempfile::tempdir().expect("healthy project");
+        let mut settings = HiveSettings::default();
+        let rights = HiveProjectPermissions {
+            allow_autonomous_pulse: true,
+            ..HiveProjectPermissions::default()
+        };
+        let a = settings
+            .register_project(&first.path().to_string_lossy(), Some("a"), rights)
+            .unwrap()
+            .project_id
+            .clone();
+        let b = settings
+            .register_project(&second.path().to_string_lossy(), Some("b"), rights)
+            .unwrap()
+            .project_id
+            .clone();
+        let probe = JournalObservationProbe::new(
+            Arc::new(MockJournal::default()),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        );
+        let reason = "hive_worktree_add_failed";
+        assert_eq!(
+            probe.mark_worktree_isolation_failed(&a, reason, 1_000),
+            Some(61_000)
+        );
+        assert_eq!(
+            probe
+                .select_next_autonomous_project(&settings, 1_001)
+                .unwrap()
+                .project_id,
+            b
+        );
+        assert_eq!(
+            probe
+                .select_next_autonomous_project(&settings, 60_999)
+                .unwrap()
+                .project_id,
+            b
+        );
+        probe.mark_worktree_isolation_succeeded(&b);
+        settings.set_project_paused(&b, true).unwrap();
+        assert!(probe
+            .select_next_autonomous_project(&settings, 60_999)
+            .is_none());
+        assert_eq!(probe.isolation_wait_reason(&settings, 60_999), Some(reason));
+        assert_eq!(
+            probe
+                .select_next_autonomous_project(&settings, 61_000)
+                .unwrap()
+                .project_id,
+            a
+        );
+        // Existing directory and merely reaching the retry deadline do not reset.
+        assert_eq!(
+            probe.mark_worktree_isolation_failed(&a, reason, 61_000),
+            Some(181_000)
+        );
+        assert_eq!(
+            probe.mark_worktree_isolation_failed(&a, reason, 181_000),
+            Some(421_000)
+        );
+        let mut now = 421_000;
+        for _ in 0..10 {
+            let at = probe
+                .mark_worktree_isolation_failed(&a, reason, now)
+                .unwrap();
+            assert!(at - now <= 3_600_000);
+            now = at;
+        }
+        assert_eq!(
+            probe.mark_worktree_isolation_failed(&a, reason, now),
+            Some(now + 3_600_000)
+        );
+        probe.mark_worktree_isolation_succeeded(&a);
+        assert!(probe.isolation_wait_reason(&settings, now).is_none());
+        assert_eq!(
+            probe
+                .select_next_autonomous_project(&settings, now)
+                .unwrap()
+                .project_id,
+            a
+        );
+        assert_eq!(
+            probe.mark_worktree_isolation_failed(&a, reason, now),
+            Some(now + 60_000)
         );
     }
 
