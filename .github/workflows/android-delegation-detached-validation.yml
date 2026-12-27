@@ -2,6 +2,10 @@ name: Android delegation detached validation
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-delegation-detached-validation.yml'
 
 permissions:
   contents: read
@@ -11,8 +15,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CANDIDATE_SHA: 26ce1e63e62ee0bd3c8f938bba9f0b4fc4fd6693
-  CANDIDATE_TREE: d7f19756134c276f401db6d898442dd3686a60aa
+  CANDIDATE_SHA: 9696da0a6a554936518e6e9570c8c0a2dc86bf61
+  CANDIDATE_TREE: af3547442f1dff3519199d79cb7584be7c2d20b5
   CANDIDATE_PARENT: a8ec461767f6749c06c2084aca9d97fca4aa7203
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -28,7 +32,12 @@ env:
 jobs:
   validate:
     name: Format and validate exact detached delegation candidate
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+      github.event.before == '99a86e84645b25274c34163903d38ebf5e0aeb21' &&
+      github.event.head_commit.message == 'ci: validate corrected detached delegation [once-9696da0a-99a86e84]'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
