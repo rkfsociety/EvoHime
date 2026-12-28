@@ -447,7 +447,7 @@ mod provider_error_diagnostic_tests {
         let error = config_error(
             "resolve_strategy",
             "task-1",
-            std::io::Error::new(std::io::ErrorKind::Other, "ledger hash mismatch"),
+            std::io::Error::other("ledger hash mismatch"),
         );
         assert_eq!(error.failure_code(), "provider_configuration");
         let message = error.to_string();
@@ -461,10 +461,7 @@ mod provider_error_diagnostic_tests {
         let leaky = config_error(
             "route_snapshot_hash",
             "task-1",
-            std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "failed https://provider.test/v1?token=leak",
-            ),
+            std::io::Error::other("failed https://provider.test/v1?token=leak"),
         );
         let serialized = provider_config_detail_for_trace(&leaky).to_string();
         assert!(serialized.contains("detail"));
