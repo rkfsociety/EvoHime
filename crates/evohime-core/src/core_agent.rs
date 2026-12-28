@@ -1522,6 +1522,15 @@ impl TaskExecutor for ToolAgent {
         cancellation: CancellationToken,
         events: EventSink,
     ) -> BoxFuture<'static, Result<String, AgentRunError>> {
+        if crate::local_assistant_read_only::is_task(&task_id)
+            && context.preferred_route_hint.as_deref() != Some("cloud")
+        {
+            return Box::pin(async {
+                Err(AgentRunError::Internal(
+                    "local_assistant_read_only_boundary".into(),
+                ))
+            });
+        }
         if context.preferred_route_hint.as_deref() == Some("codex_cli") {
             let prompt = conversation_prompt_for_cli(&context.history, &prompt);
             return Box::pin(run_codex_cli(

@@ -2386,3 +2386,144 @@ fn managed_browser_has_one_typed_permission_gated_core_route() {
         );
     }
 }
+
+#[test]
+fn local_assistant_ceiling_denies_even_global_and_path_grants_and_durable_approval() {
+    run_async_test_with_large_stack(async {
+        use evohime_permissions::PermissionMode;
+        let registry = ToolRegistry::bootstrap();
+        registry
+            .permissions()
+            .set_all_modes(PermissionMode::Allow)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("inside.txt"), "unchanged").unwrap();
+        std::fs::write(external.path().join("outside.txt"), "unrelated").unwrap();
+        let session = Uuid::new_v4();
+        registry
+            .permissions()
+            .set_path_grant(
+                Permission::FilesystemWrite,
+                dir.path().to_string_lossy(),
+                PermissionMode::Allow,
+                None,
+                None,
+            )
+            .await;
+        let context = ToolContext {
+            workspace_root: dir.path().to_path_buf(),
+            task_id: Uuid::new_v4(),
+            session_id: Some(session),
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 0,
+            self_development_test_gate: Default::default(),
+        };
+        let ceiling = registry
+            .install_local_assistant_read_only_ceiling(session, dir.path())
+            .unwrap();
+        assert!(registry
+            .install_local_assistant_read_only_ceiling(session, dir.path())
+            .is_err());
+        let other = ToolContext {
+            session_id: Some(Uuid::new_v4()),
+            ..context.clone()
+        };
+        let cloned = registry.clone();
+        let write = serde_json::json!({"path":"inside.txt","content":"changed"});
+        for name in [
+            "write",
+            "edit",
+            "file_delete",
+            "bash",
+            "shell",
+            "run_script",
+            "git_commit",
+            "git_push",
+            "mcp_call",
+            "memory_search",
+            "memory_write",
+            "agent_run",
+            "run_agent",
+            "workflow_start",
+            "app_control",
+            "browser_session",
+            "sqlite_query",
+            "archive_read",
+            "tool_search",
+            "unknown_tool",
+        ] {
+            assert!(
+                matches!(
+                    cloned
+                        .preflight(&context, name, &serde_json::json!({}))
+                        .await,
+                    Ok(ToolPreflightDecision::Denied(_))
+                ),
+                "{name}"
+            );
+            assert!(
+                matches!(
+                    cloned.execute(&context, name, serde_json::json!({})).await,
+                    Err(ToolError::PermissionDenied(_))
+                ),
+                "{name}"
+            );
+            assert!(
+                matches!(
+                    cloned
+                        .execute_after_durable_approval(
+                            &context,
+                            name,
+                            serde_json::json!({}),
+                            CancellationToken::new()
+                        )
+                        .await,
+                    Err(ToolError::PermissionDenied(_))
+                ),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            cloned.execute(&context, "write", write.clone()).await,
+            Err(ToolError::PermissionDenied(_))
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("inside.txt")).unwrap(),
+            "unchanged"
+        );
+        let read = cloned
+            .execute(&context, "read", serde_json::json!({"path":"inside.txt"}))
+            .await
+            .unwrap();
+        assert!(read.output.contains("unchanged"));
+        assert!(cloned
+            .execute(
+                &context,
+                "read",
+                serde_json::json!({"path":external.path().join("outside.txt")})
+            )
+            .await
+            .is_err());
+        let changed_root = ToolContext {
+            workspace_root: external.path().to_path_buf(),
+            ..context.clone()
+        };
+        assert!(matches!(
+            cloned
+                .execute(
+                    &changed_root,
+                    "read",
+                    serde_json::json!({"path":"outside.txt"})
+                )
+                .await,
+            Err(ToolError::PermissionDenied(_))
+        ));
+        // The ceiling is exact to the fresh session, not a global permission change.
+        assert!(!registry.local_assistant_read_only(&other).unwrap());
+        drop(ceiling);
+        assert!(!registry.local_assistant_read_only(&context).unwrap());
+    });
+}

@@ -25,6 +25,9 @@ use std::{
 #[path = "update_agent_artifacts.rs"]
 mod artifacts;
 use artifacts::*;
+#[path = "update_agent_pinned.rs"]
+mod pinned;
+use pinned::{PinMode, VerifiedCompatibility};
 
 // This is the module release version, not the crate package version. It is
 // compiled into the worker and cannot be changed by an installer marker/cache.
@@ -41,6 +44,10 @@ type DownloadCandidateFn<'a> =
 
 fn main() -> ExitCode {
     let args = env::args().collect::<Vec<_>>();
+    let pin_mode = match pinned::pin_mode(&args) {
+        Ok(mode) => mode,
+        Err(error) => return fail(error),
+    };
     if args.iter().any(|arg| arg == "--self-test") {
         return self_test(&args);
     }
@@ -51,7 +58,7 @@ fn main() -> ExitCode {
         .iter()
         .any(|arg| arg == "--check" || arg == "--stage" || arg == "--apply")
     {
-        return control_update(&args);
+        return control_update(&args, &pin_mode);
     }
     let Some(path) = argument_value(&args, "--manifest") else {
         eprintln!("usage: evohime-updater --manifest <installed-manifest.json> --available <manifest.json>");
@@ -93,7 +100,8 @@ fn acquire_apply_lock(data_dir: &Path, timeout: Duration) -> Result<UpdaterLock,
     }
 }
 
-fn control_update(args: &[String]) -> ExitCode {
+fn control_update(args: &[String], pin_mode: &PinMode) -> ExitCode {
+    let pinned_mode = !matches!(pin_mode, PinMode::Ordinary);
     let is_check = args.iter().any(|arg| arg == "--check");
     let is_stage = args.iter().any(|arg| arg == "--stage");
     let verify_bootstrap = args.iter().any(|arg| arg == "--verify-bootstrap");
@@ -115,6 +123,11 @@ fn control_update(args: &[String]) -> ExitCode {
         match UpdaterLock::try_acquire(&data_dir) {
             Ok(Some(lock)) => lock,
             Ok(None) => {
+                // A pinned observation or stage must never reuse another
+                // worker's status as confirmation, even with no handoff.
+                if pinned_mode {
+                    return ExitCode::from(APPLY_LOCK_BUSY_EXIT_CODE);
+                }
                 // A check skipped during handoff is not a successful verification.
                 if !matches!(
                     bootstrap_path_metadata(
@@ -138,6 +151,11 @@ fn control_update(args: &[String]) -> ExitCode {
             Err(exit) => return exit,
         }
     };
+    if pinned_mode {
+        if let Err(error) = pinned::prepare_receipt(&data_dir, pin_mode) {
+            return fail(error);
+        }
+    }
     // Detached bootstrap failure is durable across the old UI/worker restart.
     // Only the explicit Retry button may acknowledge it, never a periodic check.
     let bootstrap_state = data_dir.join("update-state");
@@ -147,6 +165,9 @@ fn control_update(args: &[String]) -> ExitCode {
         Ok(metadata) => metadata.is_some(),
         Err(error) => return fail(error),
     };
+    if pinned_mode && pending_present {
+        return fail("updater: pinned plan недоступен во время незавершённого самообновления");
+    }
     if verify_bootstrap {
         let Some(expected_size) =
             argument_value(args, "--bootstrap-size").and_then(|value| value.parse::<u64>().ok())
@@ -175,7 +196,7 @@ fn control_update(args: &[String]) -> ExitCode {
                 // a fully swapped, verified legacy transaction as a read-only
                 // verification; never let it reach the ordinary check/stage
                 // code that writes status, refreshes fallback or touches cache.
-                if legacy_bootstrap_check_args(args) {
+                if !pinned_mode && legacy_bootstrap_check_args(args) {
                     if let Ok(executable) = env::current_exe() {
                         match verify_legacy_bootstrap_installation(
                             &bootstrap_state,
@@ -201,6 +222,9 @@ fn control_update(args: &[String]) -> ExitCode {
             Err(error) => return fail(error),
         }
     };
+    if pinned_mode && unresolved_backups {
+        return fail("updater: pinned plan недоступен до восстановления обычной транзакции");
+    }
     if unresolved_backups {
         // A live detached owner may legitimately have backups during its
         // verification. Other workers must not overwrite that owner's status.
@@ -221,6 +245,9 @@ fn control_update(args: &[String]) -> ExitCode {
         Ok(metadata) => metadata.is_some(),
         Err(error) => return fail(error),
     };
+    if pinned_mode && failed_bootstrap {
+        return fail("updater: pinned plan недоступен до подтверждённого восстановления updater");
+    }
     if failed_bootstrap
         && (!retry_bootstrap
             || pending_present
@@ -237,13 +264,23 @@ fn control_update(args: &[String]) -> ExitCode {
     };
     let relaunch = argument_value(args, "--relaunch").map(PathBuf::from);
     let health_file = argument_value(args, "--health-file").map(PathBuf::from);
-    let _ = ensure_fallback(&install_dir, &data_dir);
-    if !is_stage {
-        write_recovery_phase(&data_dir, "prepared", None);
+    if !pinned_mode {
+        let _ = ensure_fallback(&install_dir, &data_dir);
+        if !is_stage {
+            write_recovery_phase(&data_dir, "prepared", None);
+        }
     }
-    let updates = match remote_updates(&data_dir, &install_dir) {
-        Ok(updates) => updates,
+    let ResolvedUpdates {
+        updates,
+        pinned_plan,
+    } = match remote_updates(&data_dir, &install_dir, pinned_mode) {
+        Ok(result) => result,
         Err(error) => {
+            if pinned_mode {
+                // Do not change the ordinary status/recovery journal. The
+                // strict invocation has no valid receipt and exits nonzero.
+                return fail(error);
+            }
             if is_stage {
                 return fail(error);
             }
@@ -252,6 +289,37 @@ fn control_update(args: &[String]) -> ExitCode {
             return fail(error);
         }
     };
+    if let PinMode::Stage { expected, .. } = pin_mode {
+        if let Err(error) = pinned::verify_expected_plan(pinned_plan.as_ref(), expected) {
+            return fail(error);
+        }
+    }
+    // A strict check, including no updates, must publish the exact request
+    // generation's fallible receipt; ordinary updater.json is not evidence.
+    if matches!(pin_mode, PinMode::Check { .. }) {
+        return match pinned::write_receipt(&data_dir, pin_mode, pinned_plan.as_ref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error),
+        };
+    }
+    if matches!(pin_mode, PinMode::Stage { .. }) {
+        let Some(mut plan) = pinned_plan else {
+            return fail("updater: отсутствует точный совместимый комплект");
+        };
+        // A separate strict receipt is the authoritative result. The ordinary
+        // updater status remains owned by the normal update procedure.
+        let result = stage_pinned_updates_into_cache(&data_dir, &updates, &|_, _, _| {});
+        return match result {
+            Ok(()) => {
+                plan.stage_verified = true;
+                match pinned::write_receipt(&data_dir, pin_mode, Some(&plan)) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => fail(error),
+                }
+            }
+            Err(error) => fail(error),
+        };
+    }
     if is_check {
         if failed_bootstrap {
             if let Err(error) = fs::remove_file(&bootstrap_failure) {
@@ -1463,11 +1531,19 @@ fn optional_process_id(args: &[String], name: &str) -> Result<Option<u32>, Strin
 struct Release {
     tag_name: String,
     assets: Vec<ReleaseAsset>,
+    #[serde(default)]
+    id: Option<u64>,
 }
 #[derive(serde::Deserialize)]
 struct ReleaseAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    id: Option<u64>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    digest: Option<String>,
 }
 #[derive(serde::Deserialize, serde::Serialize)]
 struct CompatibleManifest {
@@ -1776,7 +1852,16 @@ fn compatible_update_modules(
     Ok(plan)
 }
 
-fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandidate>, String> {
+struct ResolvedUpdates {
+    updates: Vec<UpdateCandidate>,
+    pinned_plan: Option<evohime_update_agent::PinnedPlanStatus>,
+}
+
+fn remote_updates(
+    data_dir: &Path,
+    install_dir: &Path,
+    require_pin: bool,
+) -> Result<ResolvedUpdates, String> {
     let config = read_update_config(&data_dir.join("update.json"))?;
     let repository = config
         .get("repositoryUrl")
@@ -1793,12 +1878,28 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
     if let Some(runtime) = read_runtime_version(data_dir)? {
         installed_manifest.components.push(runtime);
     }
-    let compatibility = read_compatible_manifest(&client, repository, data_dir)?;
-    enforce_running_updater_floor(
-        &mut installed_manifest,
-        &compatibility,
-        RUNNING_UPDATER_VERSION.trim(),
-    )?;
+    let (compatibility, verified): (CompatibleManifest, Option<VerifiedCompatibility>) =
+        if require_pin {
+            let (manifest, evidence) =
+                pinned::read_verified_compatible_manifest(&client, repository)?;
+            (manifest, Some(evidence))
+        } else {
+            (
+                read_compatible_manifest(&client, repository, data_dir)?,
+                None,
+            )
+        };
+    if require_pin {
+        let running = RUNNING_UPDATER_VERSION.trim();
+        pinned::validate_recorded_updater(&installed_manifest, running)?;
+        check_running_updater_floor(&compatibility, running)?;
+    } else {
+        enforce_running_updater_floor(
+            &mut installed_manifest,
+            &compatibility,
+            RUNNING_UPDATER_VERSION.trim(),
+        )?;
+    }
     let installed = installed_manifest
         .components
         .iter()
@@ -1822,10 +1923,37 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
             "updater: совместимый комплект требует обновления updater{suffix}"
         ));
     }
+    if require_pin
+        && installed_manifest.components.iter().any(|installed| {
+            compatibility
+                .components
+                .iter()
+                .find(|component| component.id == installed.id)
+                .is_none_or(|component| {
+                    compare_semver(&installed.version, &component.version).is_gt()
+                })
+        })
+    {
+        return Err("updater: установленный набор не соответствует pinned compatible manifest (неизвестный или более новый компонент)".into());
+    }
     let plan = compatible_update_modules(&installed_manifest, &compatibility)?;
     if plan.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ResolvedUpdates {
+            updates: Vec::new(),
+            pinned_plan: None,
+        });
     }
+    if require_pin
+        && plan
+            .iter()
+            .any(|id| matches!(id.as_str(), "updater" | "listener-runtime"))
+    {
+        return Err(
+            "updater: pinned plan требует отдельного подтверждения самообновления или runtime"
+                .into(),
+        );
+    }
+    let selected_count = plan.len();
     // A current installation needs only the exact compatibility release and
     // its manifest. For a small update, resolve exact tags directly; a large
     // update uses the release list to avoid one request per component.
@@ -1868,6 +1996,24 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
                 component.id
             ));
         }
+        if require_pin
+            && (release
+                .assets
+                .iter()
+                .filter(|asset| asset.name == component.manifest_asset)
+                .count()
+                != 1
+                || component.artifact.as_ref().is_some_and(|name| {
+                    release
+                        .assets
+                        .iter()
+                        .filter(|asset| asset.name.as_str() == name.as_str())
+                        .count()
+                        != 1
+                }))
+        {
+            return Err("updater: неоднозначная идентичность artifact в pinned release".into());
+        }
         let manifest_asset = release
             .assets
             .iter()
@@ -1891,7 +2037,15 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
                 .ok_or_else(|| format!("updater: artifact отсутствует для {}", component.id))?;
             (artifact, download_url)
         };
-        if !is_github_release_asset_url(&download_url) {
+        if !is_github_release_asset_url(&download_url)
+            || (require_pin
+                && !pinned::is_pinned_release_asset_url(
+                    &download_url,
+                    repository,
+                    &component.release_tag,
+                    &artifact,
+                ))
+        {
             return Err(format!(
                 "updater: URL release asset недопустим для {}",
                 component.id
@@ -1930,12 +2084,24 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
             })
         })
         .collect();
-    updater_first_if_required(
+    let updates = updater_first_if_required(
         updates,
         installed_updater,
         &compatibility.updater.minimum_version,
         compatibility.updater.update_first,
-    )
+    )?;
+    let pinned_plan = if let Some(verified) = verified.as_ref() {
+        if updates.len() != selected_count {
+            return Err("updater: выбранный pinned набор компонентов изменился или неполон".into());
+        }
+        pinned::build_pinned_plan(verified, &installed_manifest, &updates)?
+    } else {
+        None
+    };
+    Ok(ResolvedUpdates {
+        updates,
+        pinned_plan,
+    })
 }
 
 /// The installer writes this local JSON file. Accept a UTF-8 BOM so clients
@@ -2238,8 +2404,7 @@ fn parse_json_body<T: DeserializeOwned>(body: &str, purpose: &str) -> Result<T, 
 /// A bootstrap may ship the worker before its full updater.zip/inventory exists.
 /// Reinstalling the *same* release materializes that package transactionally.
 /// A stale compatible set, however, must never authorize an older worker.
-fn enforce_running_updater_floor(
-    installed: &mut InstalledManifest,
+fn check_running_updater_floor(
     compatibility: &CompatibleManifest,
     running: &str,
 ) -> Result<(), String> {
@@ -2257,6 +2422,15 @@ fn enforce_running_updater_floor(
             published.version
         ));
     }
+    Ok(())
+}
+
+fn enforce_running_updater_floor(
+    installed: &mut InstalledManifest,
+    compatibility: &CompatibleManifest,
+    running: &str,
+) -> Result<(), String> {
+    check_running_updater_floor(compatibility, running)?;
     // A previous transaction may have written a version greater than that of
     // the currently executing worker before rollback. Do not trust that claim.
     for component in &mut installed.components {
@@ -2670,11 +2844,91 @@ fn stage_updates_into_cache(
     )
 }
 
+// Rebuild archive extraction from the authenticated source bytes even if an
+// old cache still has the expected archive and a sentinel file. Do not treat
+// a stale extracted directory as proof. Exact binary artifacts retain the
+// existing size/SHA-256 check; no caller-provided paths or network URLs.
+fn stage_pinned_updates_into_cache(
+    data_dir: &Path,
+    updates: &[UpdateCandidate],
+    progress: ProgressCallback<'_>,
+) -> Result<(), String> {
+    let staging = data_dir.join("update-staging");
+    let _ = bootstrap_path_metadata(&staging, true)?;
+    let _ = bootstrap_path_metadata(&staging.join(STAGED_CACHE_FILE), false)?;
+    let work = staging.join(format!(".tmp-{}", std::process::id()));
+    if bootstrap_path_metadata(&work, true)?.is_some() {
+        return Err("updater: временная папка pinned staging уже существует".into());
+    }
+    for update in updates {
+        let (file, tree) = match update.module.as_str() {
+            "shell-host" => ("shell-host.zip", Some("shell-host")),
+            "ui-bundle" => ("ui-bundle.zip", Some("ui-bundle")),
+            "core-assets" => ("core-assets.zip", Some("core-assets")),
+            "updater" | "listener-runtime" => {
+                return Err("updater: неподдерживаемый модуль pinned staging".into())
+            }
+            _ => (update.artifact.as_str(), None),
+        };
+        let _ = bootstrap_path_metadata(&staging.join(file), false)?;
+        if let Some(tree) = tree {
+            let _ = bootstrap_path_metadata(&staging.join(tree), true)?;
+        }
+    }
+    let mut client = None;
+    stage_updates_into_cache_with_options(
+        data_dir,
+        updates,
+        progress,
+        &mut |update, destination, on_progress| {
+            // Reuse only independently matching archive bytes copied into the
+            // isolated work directory and rechecked before extraction.
+            let name = match update.module.as_str() {
+                "shell-host" => "shell-host.zip",
+                "ui-bundle" => "ui-bundle.zip",
+                "core-assets" => "core-assets.zip",
+                _ => update.artifact.as_str(),
+            };
+            let cached = staging.join(name);
+            if bootstrap_path_metadata(&cached, false)?.is_some()
+                && verify_file_matches_candidate(&cached, update)
+                && fs::copy(&cached, destination).is_ok()
+                && verify_file_matches_candidate(destination, update)
+            {
+                return Ok(());
+            }
+            let _ = fs::remove_file(destination);
+            let http = match client.as_ref() {
+                Some(existing) => existing,
+                None => client.insert(updater_http_client(resolve_github_token(
+                    &read_update_config(&data_dir.join("update.json"))?,
+                ))?),
+            };
+            download_verified_file(http, update, destination, on_progress)
+        },
+        true,
+    )?;
+    if !all_updates_already_staged(&staging, updates) {
+        return Err("updater: результат pinned staging не совпал с точным набором".into());
+    }
+    Ok(())
+}
+
 fn stage_updates_into_cache_with(
     data_dir: &Path,
     updates: &[UpdateCandidate],
     progress: ProgressCallback<'_>,
     download: DownloadCandidateFn<'_>,
+) -> Result<(), String> {
+    stage_updates_into_cache_with_options(data_dir, updates, progress, download, false)
+}
+
+fn stage_updates_into_cache_with_options(
+    data_dir: &Path,
+    updates: &[UpdateCandidate],
+    progress: ProgressCallback<'_>,
+    download: DownloadCandidateFn<'_>,
+    rebuild_archives: bool,
 ) -> Result<(), String> {
     let staging = data_dir.join("update-staging");
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
@@ -2685,7 +2939,13 @@ fn stage_updates_into_cache_with(
             .modules
             .iter()
             .find(|item| item.module == update.module);
-        if !is_module_staged_and_valid(&staging, entry, update) {
+        if (rebuild_archives
+            && matches!(
+                update.module.as_str(),
+                "shell-host" | "ui-bundle" | "core-assets"
+            ))
+            || !is_module_staged_and_valid(&staging, entry, update)
+        {
             missing.push(update);
         }
     }

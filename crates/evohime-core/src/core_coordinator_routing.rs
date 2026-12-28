@@ -85,6 +85,7 @@ pub(super) async fn handle(
         } => {
             // IPC validates the reserved system conversation, and the trusted
             // in-process Hive entry can supply the owner independently of route.
+            let local_assistant_read_only = crate::local_assistant_read_only::is_task(&task_id);
             let dispatch_traffic_scope = dispatch_scope_for_start(owner, conversation.as_ref());
             // The IPC bridge grants this wrapper only to the authenticated
             // standalone daemon's system chat. In-process Hive tasks use
@@ -116,6 +117,30 @@ pub(super) async fn handle(
             );
             let events = state_guard.events.clone();
             let executor = state_guard.executor.clone();
+            if local_assistant_read_only
+                && (preferred_route_hint.as_deref() != Some("cloud")
+                    || goal_id.is_some()
+                    || hive_project_id.is_some()
+                    || hive_project_root.is_some()
+                    || !crate::local_assistant_read_only::binding_allowed(session_binding.as_ref())
+                    || !crate::local_assistant_read_only::exact_conversation(
+                        &task_id,
+                        conversation
+                            .as_ref()
+                            .map(|value| value.conversation_id.as_str()),
+                    ))
+            {
+                state_guard.tasks.remove(&task_id);
+                drop(state_guard);
+                emit_task_failed(
+                    &events,
+                    task_id,
+                    "local_assistant_read_only_boundary".into(),
+                    false,
+                )
+                .await;
+                return;
+            }
             let hive_route = matches!(
                 preferred_route_hint.as_deref(),
                 Some("hive" | "hive_fallback")
@@ -695,18 +720,23 @@ pub(super) async fn handle(
                 if let Some(journal) = &journal {
                     let checkpoint_runtime =
                         crate::task_checkpoint::TaskCheckpointRuntime::new(journal.clone());
-                    file_resume_evidence = crate::file_effect_recovery::claimed_mutation_matches(
-                        journal,
-                        &task_id,
-                        &workspace_root,
-                        &prompt,
-                        session_binding.as_ref(),
-                        resume_conversation_context.as_ref(),
-                        goal_id.as_deref(),
-                    )
-                    .await
-                    .unwrap_or(None);
-                    let claimed_resume = if file_resume_evidence.is_some() {
+                    if !local_assistant_read_only {
+                        file_resume_evidence =
+                            crate::file_effect_recovery::claimed_mutation_matches(
+                                journal,
+                                &task_id,
+                                &workspace_root,
+                                &prompt,
+                                session_binding.as_ref(),
+                                resume_conversation_context.as_ref(),
+                                goal_id.as_deref(),
+                            )
+                            .await
+                            .unwrap_or(None);
+                    }
+                    let claimed_resume = if local_assistant_read_only {
+                        false
+                    } else if file_resume_evidence.is_some() {
                         true
                     } else {
                         let database = journal.database().lock().await;
@@ -899,17 +929,20 @@ pub(super) async fn handle(
                 // keep their own lifecycles, goal tasks use the goal policy,
                 // and standalone chats close with the answer. Only these
                 // eligible tasks hand the typed status over to this loop.
-                let allow_budget_continuation = budget_continuation_eligible(
-                    journal.is_some(),
-                    queen_task,
-                    hive_route,
-                    goal_id.is_some(),
-                    standalone_chat,
-                );
+                let allow_budget_continuation = !local_assistant_read_only
+                    && budget_continuation_eligible(
+                        journal.is_some(),
+                        queen_task,
+                        hive_route,
+                        goal_id.is_some(),
+                        standalone_chat,
+                    );
                 if let (Some(journal), Some(gid)) = (&journal, goal_id.as_deref()) {
                     ensure_goal_continuation_run(journal, &task_id, &workspace_root, gid).await;
                 }
-                let mut continuation_context = if let Some(journal) = &journal {
+                let mut continuation_context = if let Some(journal) =
+                    journal.as_ref().filter(|_| !local_assistant_read_only)
+                {
                     load_continuation_context(journal, &task_id).await
                 } else {
                     None

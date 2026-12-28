@@ -371,6 +371,41 @@ pub struct UpdaterStatus {
     pub completed_modules: Vec<String>,
 }
 
+/// Exact manifest and selected component observation for a pinned update.
+/// This is not authorization to apply, nor a claim of an installed version.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PinnedPlanStatus {
+    /// Digest of the full exact installed snapshot and selected artifact plan.
+    pub plan_id: String,
+    /// SHA-256 of the freshly fetched compatible release manifest bytes.
+    pub compatible_manifest_sha256: String,
+    /// GitHub release identity as reported by the trusted API.
+    pub release_id: u64,
+    /// GitHub manifest asset identity as reported by the trusted API.
+    pub asset_id: u64,
+    /// Exact selected module artifacts in validated dependency order.
+    pub components: Vec<PinnedComponentStatus>,
+    /// True only when the explicit pinned stage completed verification.
+    pub stage_verified: bool,
+}
+
+/// Safe artifact identity of one selected compatible component.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PinnedComponentStatus {
+    /// Module ID.
+    pub module: String,
+    /// Previously observed installed version.
+    pub installed: String,
+    /// Exact published target version.
+    pub available: String,
+    /// Published artifact name.
+    pub artifact: String,
+    /// Expected artifact byte count.
+    pub size: u64,
+    /// Expected artifact SHA-256.
+    pub sha256: String,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }

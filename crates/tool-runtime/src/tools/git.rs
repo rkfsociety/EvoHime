@@ -1317,9 +1317,180 @@ fn validate_remote_url(raw: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
+// Ordinary API reads never accept arbitrary Git arguments. These options
+// disable inherited execution helpers, remote transport and optional index
+// writes. Native project roots must match Git's actual top-level directory.
+fn local_assistant_git_command(ctx: &ToolContext) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(&ctx.workspace_root).args([
+        "--no-pager",
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "-c",
+        "submodule.recurse=false",
+        "-c",
+        "log.showSignature=false",
+        "-c",
+        "diff.external=",
+    ]);
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+    ] {
+        command.env_remove(name);
+    }
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    command
+}
+
+/// Only the restricted registry session calls this adapter. Git's content
+/// filters are commands too: while an executable filter is configured, do
+/// not inspect worktree status/diff. Returning a fake unfiltered diff would
+/// be incorrect evidence. The fixed history query remains available.
+pub(crate) async fn local_assistant_read_only(
+    ctx: &ToolContext,
+    name: &str,
+    input: Value,
+) -> Result<ToolResult, ToolError> {
+    let mut root_query = local_assistant_git_command(ctx);
+    root_query.args(["rev-parse", "--show-toplevel"]);
+    let root = run_bounded_git(&mut root_query)
+        .await
+        .map_err(|_| ToolError::Execution("local_assistant_git_root_unavailable".into()))?;
+    let actual = std::str::from_utf8(&root.stdout)
+        .ok()
+        .and_then(|path| std::fs::canonicalize(path.trim_end_matches(['\r', '\n'])).ok());
+    if !root.status.success()
+        || actual.is_none()
+        || actual != std::fs::canonicalize(&ctx.workspace_root).ok()
+    {
+        return Err(ToolError::PermissionDenied(Permission::GitRead));
+    }
+
+    if matches!(name, STATUS_NAME | DIFF_NAME | CHANGED_FILES_NAME) {
+        let mut query = local_assistant_git_command(ctx);
+        query.args([
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\..*\.(clean|process)$",
+        ]);
+        let filters = run_bounded_git(&mut query).await.map_err(|_| {
+            ToolError::Execution("local_assistant_git_filter_policy_unavailable".into())
+        })?;
+        if filters.status.code() != Some(1)
+            || !filters.stdout.is_empty()
+            || !filters.stderr.is_empty()
+        {
+            return Err(ToolError::Execution(
+                "local_assistant_git_external_filter: inspect files and local history instead"
+                    .into(),
+            ));
+        }
+    }
+
+    let mut args: Vec<&str>;
+    // These locals own data borrowed by args; no refspec, external program,
+    // revision expression or caller-provided command can enter the adapter.
+    let diff_input;
+    let log_input;
+    let count;
+    match name {
+        STATUS_NAME => {
+            ensure_no_input(input)?;
+            args = vec!["status", "--short", "--branch", "--ignore-submodules=all"];
+        }
+        CHANGED_FILES_NAME => {
+            ensure_no_input_for(input, CHANGED_FILES_NAME)?;
+            args = vec![
+                "status",
+                "--short",
+                "--untracked-files=all",
+                "--ignore-submodules=all",
+            ];
+        }
+        DIFF_NAME => {
+            diff_input = parse_optional_input::<DiffInput>(&input, DIFF_NAME)?;
+            args = vec![
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                "--unified=3",
+            ];
+            if diff_input.staged {
+                args.push("--cached");
+            }
+            if let Some(path) = diff_input.path.as_deref() {
+                validate_git_path(ctx, path, DIFF_NAME)?;
+                args.extend(["--", path]);
+            }
+        }
+        LOG_NAME => {
+            log_input =
+                serde_json::from_value::<LogInput>(input).map_err(|_| ToolError::InvalidInput {
+                    tool: LOG_NAME.into(),
+                    message: "invalid bounded log input".into(),
+                })?;
+            if !(1..=100).contains(&log_input.max_count) {
+                return Err(ToolError::InvalidInput {
+                    tool: LOG_NAME.into(),
+                    message: "max_count must be between 1 and 100".into(),
+                });
+            }
+            count = format!("-{}", log_input.max_count);
+            args = vec![
+                "log",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-show-signature",
+                "--date=iso-strict",
+                "--format=fuller",
+                count.as_str(),
+            ];
+            if let Some(path) = log_input.path.as_deref() {
+                validate_git_path(ctx, path, LOG_NAME)?;
+                args.extend(["--", path]);
+            }
+        }
+        _ => return Err(ToolError::PermissionDenied(Permission::GitWrite)),
+    }
+    run_git_with_command(ctx, &args, local_assistant_git_command(ctx)).await
+}
+
 async fn run_git(ctx: &ToolContext, args: &[&str]) -> Result<ToolResult, ToolError> {
     let mut command = Command::new("git");
     command.arg("-C").arg(&ctx.workspace_root);
+    run_git_with_command(ctx, args, command).await
+}
+
+async fn run_git_with_command(
+    ctx: &ToolContext,
+    args: &[&str],
+    mut command: Command,
+) -> Result<ToolResult, ToolError> {
     for arg in args {
         command.arg(arg);
     }
@@ -1486,6 +1657,48 @@ mod tests {
     };
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn local_assistant_git_blocks_executable_filter_and_parent_repo_but_keeps_history_read() {
+        let (directory, context, _head) = init_repo();
+        std_fs::write(directory.path().join("inside.txt"), "initial").unwrap();
+        run(directory.path(), &["git", "add", "inside.txt"]);
+        run(directory.path(), &["git", "commit", "-m", "initial"]);
+        // This is a deliberately nonexistent filter, not an actual script.
+        // Status/diff must reject its configuration before any execution.
+        run(
+            directory.path(),
+            &[
+                "git",
+                "config",
+                "filter.ceiling-test.clean",
+                "evohime-test-nonexistent-filter",
+            ],
+        );
+        for name in [STATUS_NAME, DIFF_NAME, CHANGED_FILES_NAME] {
+            let error = local_assistant_read_only(&context, name, json!({}))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error,ToolError::Execution(message) if message.contains("local_assistant_git_external_filter"))
+            );
+        }
+        // History uses a fixed local command and never runs clean filters.
+        let result = local_assistant_read_only(&context, LOG_NAME, json!({"max_count":1}))
+            .await
+            .unwrap();
+        assert_eq!(result.structured["status_code"], 0);
+        let nested = directory.path().join("nested");
+        std_fs::create_dir(&nested).unwrap();
+        let nested_context = ToolContext {
+            workspace_root: nested,
+            ..context.clone()
+        };
+        assert!(matches!(
+            local_assistant_read_only(&nested_context, LOG_NAME, json!({"max_count":1})).await,
+            Err(ToolError::PermissionDenied(Permission::GitRead))
+        ));
+    }
 
     fn policy_env_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();

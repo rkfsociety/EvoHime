@@ -129,6 +129,9 @@ impl ToolAgent {
         primary_model_refs: Option<(&str, &str)>,
         events: &crate::EventSink,
     ) -> Option<PreparedMemoryExtractionSource> {
+        if crate::local_assistant_read_only::is_task(context.task_id) {
+            return None;
+        }
         use crate::memory_extraction as extraction;
 
         let journal = self.journal.as_ref()?;
@@ -376,6 +379,19 @@ impl ToolAgent {
             .await;
         }
         for source in sources {
+            if crate::local_assistant_read_only::is_task(&source.source_ref_id) {
+                // Older builds may have captured the source before applying
+                // the API ceiling. Mark it terminal without extracting or
+                // recalling any content; never retry it after restart.
+                self.finish_recovered_memory_source(
+                    &source,
+                    evohime_local_storage::domains::memory::MemoryExtractionSourceState::Failed,
+                    "local_assistant_read_only",
+                    events,
+                )
+                .await;
+                continue;
+            }
             if source.depth != 0 || source.root_execution_id != source.source_ref_id {
                 self.finish_recovered_memory_source(
                     &source,
@@ -620,6 +636,9 @@ impl ToolAgent {
         workspace_root: &std::path::Path,
         hive: bool,
     ) {
+        if crate::local_assistant_read_only::is_task(task_id) {
+            return;
+        }
         let Some(journal) = &self.journal else {
             return;
         };
@@ -649,6 +668,9 @@ impl ToolAgent {
         source: Option<PreparedMemoryExtractionSource>,
         events: &crate::EventSink,
     ) {
+        if crate::local_assistant_read_only::is_task(task_id) {
+            return;
+        }
         use crate::memory_extraction as extraction;
 
         let Some(_lease) =
@@ -706,6 +728,9 @@ impl ToolAgent {
         source: Option<PreparedMemoryExtractionSource>,
         events: &crate::EventSink,
     ) {
+        if crate::local_assistant_read_only::is_task(task_id) {
+            return;
+        }
         use crate::memory_extraction as extraction;
 
         let Some(journal) = &self.journal else {
@@ -3762,6 +3787,59 @@ mod tests {
             self.calls.fetch_add(1, Ordering::Relaxed);
             Box::pin(async { Ok(ChatResult::default()) })
         }
+    }
+
+    #[tokio::test]
+    async fn local_assistant_read_only_never_captures_or_extracts_memory_even_on_explicit_trigger()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(directory.path().join("core.db")).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gateway = Arc::new(ModelGateway::from_provider(Arc::new(CountingProvider {
+            calls: Arc::clone(&calls),
+        })));
+        let agent = ToolAgent::new(gateway, Arc::new(ToolRegistry::bootstrap()))
+            .with_journal(journal.clone());
+        let (sender, _receiver) = tokio::sync::mpsc::channel(16);
+        let events = EventSink::new(sender);
+        let task_id = "local-assistant-task-12345678-1234-4234-8234-123456789abc";
+        let prompt = "запомни: проверь эту запись";
+        let source = agent
+            .capture_dialog_memory_source(
+                DialogMemorySourceContext {
+                    task_id,
+                    workspace_root: directory.path(),
+                    hive: false,
+                },
+                prompt,
+                "Нельзя сохранять",
+                None,
+                &events,
+            )
+            .await;
+        assert!(source.is_none());
+        agent
+            .run_memory_extraction(
+                task_id,
+                Some(directory.path()),
+                prompt,
+                "Нельзя сохранять",
+                source,
+                &events,
+            )
+            .await;
+        agent.persist_lesson(task_id, directory.path(), false).await;
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(
+            journal
+                .list_recoverable_memory_extraction_sources(
+                    crate::task_memory::now_millis() as i64,
+                    10,
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

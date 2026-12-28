@@ -100,7 +100,15 @@ impl WorkspaceSandbox {
         while !directory.exists() && directory != self.root {
             directory = directory.parent().unwrap_or(&self.root);
         }
-        let mut entries = std::fs::read_dir(directory)
+        // A missing file beneath an external symlink or absolute path must
+        // not disclose directory entries outside the workspace in its hint.
+        let Ok(directory) = directory.canonicalize() else {
+            return "Use a path inside the workspace".to_owned();
+        };
+        if !directory.starts_with(&self.root) {
+            return "Use a path inside the workspace".to_owned();
+        }
+        let mut entries = std::fs::read_dir(&directory)
             .ok()
             .into_iter()
             .flatten()
@@ -133,6 +141,12 @@ impl WorkspaceSandbox {
         let mut pending = vec![self.root.clone()];
         let mut matches = Vec::new();
         while let Some(directory) = pending.pop() {
+            let Ok(canonical) = directory.canonicalize() else {
+                continue;
+            };
+            if !canonical.starts_with(&self.root) {
+                continue;
+            }
             let Ok(entries) = std::fs::read_dir(directory) else {
                 continue;
             };
@@ -209,6 +223,25 @@ mod tests {
         assert!(message.contains("list_dir"));
         assert!(message.contains("docs"));
         assert!(message.contains("plan.md"));
+    }
+
+    #[test]
+    fn missing_external_path_does_not_expose_directory_entries() {
+        let parent = tempdir().unwrap();
+        let root = parent.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            parent.path().join("private-neighbour-marker.txt"),
+            "not workspace data",
+        )
+        .unwrap();
+        let sandbox = WorkspaceSandbox::new(&root).unwrap();
+        let missing = parent.path().join("absent.txt");
+        let error = sandbox
+            .resolve_existing(missing.to_str().unwrap())
+            .unwrap_err();
+        assert!(!error.to_string().contains("private-neighbour-marker.txt"));
+        assert!(error.to_string().contains("inside the workspace"));
     }
 
     #[test]

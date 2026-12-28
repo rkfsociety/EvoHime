@@ -1,6 +1,11 @@
 use evohime_permissions::{ApprovalPreview, Permission, PermissionDecision, PermissionEngine};
 use serde_json::Value;
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -868,6 +873,41 @@ fn dry_run_preview(name: &str, input: &Value) -> ToolResult {
 type ReadUi = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send>>;
 type AppInspector = std::sync::Arc<dyn Fn(Value) -> ReadUi + Send + Sync>;
 
+/// Bounded local evidence tools available to an externally requested ordinary
+/// project read-only task. No helper, workflow, remote service, archive,
+/// database, memory, approval or mutation tool may widen this fixed set.
+pub const LOCAL_ASSISTANT_READ_ONLY_TOOL_IDS: &[&str] = &[
+    "read",
+    "read_many",
+    "glob",
+    "list_dir",
+    "grep",
+    "file_stat",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_list_changed_files",
+];
+
+/// Whether a canonical tool id is inside the ordinary API read-only ceiling.
+pub fn local_assistant_read_only_tool_allowed(name: &str) -> bool {
+    LOCAL_ASSISTANT_READ_ONLY_TOOL_IDS.contains(&name)
+}
+
+/// Scope guard that only narrows one fresh Core-owned permission session.
+/// A clone of the registry shares the ceiling; dropping the task releases it.
+pub struct LocalAssistantReadOnlyGuard {
+    sessions: Arc<RwLock<HashMap<Uuid, PathBuf>>>,
+    session: Uuid,
+}
+impl Drop for LocalAssistantReadOnlyGuard {
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = self.sessions.write() {
+            sessions.remove(&self.session);
+        }
+    }
+}
+
 /// Registry for builtin tools, policy checks, approvals, and dispatch.
 #[derive(Clone)]
 pub struct ToolRegistry {
@@ -877,6 +917,7 @@ pub struct ToolRegistry {
     /// it to prove that every declaration has a unique id.
     registration_count: usize,
     permissions: PermissionEngine,
+    local_assistant_read_only_sessions: Arc<RwLock<HashMap<Uuid, PathBuf>>>,
     app_inspector: Option<AppInspector>,
     /// Optional Core-owned kernel host. Absent means the declared kernel tool
     /// fails closed with `analysis_kernel_unavailable`; there is no in-process
@@ -1540,6 +1581,7 @@ impl ToolRegistry {
             manifest_cache: HashMap::new(),
             registration_count: 0,
             permissions,
+            local_assistant_read_only_sessions: Default::default(),
             app_inspector: None,
             kernel_host: None,
             mcp_servers: crate::mcp_server_registry::McpServerRegistry::default(),
@@ -1667,6 +1709,46 @@ impl ToolRegistry {
         self.manifest_cache.get(name).cloned()
     }
 
+    /// Install a non-overridable read-only ceiling on a fresh Core permission
+    /// session. Existing path grants and approvals are still checked, but can
+    /// never make a tool outside this ceiling available.
+    pub fn install_local_assistant_read_only_ceiling(
+        &self,
+        session: Uuid,
+        workspace: &std::path::Path,
+    ) -> Result<LocalAssistantReadOnlyGuard, ToolError> {
+        let root = std::fs::canonicalize(workspace)
+            .map_err(|_| ToolError::PermissionDenied(Permission::FilesystemRead))?;
+        if !root.is_dir() {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemRead));
+        }
+        let sessions = Arc::clone(&self.local_assistant_read_only_sessions);
+        {
+            let mut active = sessions
+                .write()
+                .map_err(|_| ToolError::PermissionDenied(Permission::ShellExecute))?;
+            if active.contains_key(&session) {
+                return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+            }
+            active.insert(session, root);
+        }
+        Ok(LocalAssistantReadOnlyGuard { sessions, session })
+    }
+
+    fn local_assistant_read_only(&self, ctx: &ToolContext) -> Result<bool, ToolError> {
+        let sessions = self
+            .local_assistant_read_only_sessions
+            .read()
+            .map_err(|_| ToolError::PermissionDenied(Permission::ShellExecute))?;
+        let Some(root) = ctx.session_id.and_then(|id| sessions.get(&id)) else {
+            return Ok(false);
+        };
+        if std::fs::canonicalize(&ctx.workspace_root).ok().as_ref() != Some(root) {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemRead));
+        }
+        Ok(true)
+    }
+
     /// Performs the exact policy/scope check without creating an in-memory
     /// approval and without dispatching a tool. Core uses this boundary to
     /// append a durable pre receipt before any effect.
@@ -1677,6 +1759,9 @@ impl ToolRegistry {
         input: &Value,
     ) -> Result<ToolPreflightDecision, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
+        if self.local_assistant_read_only(ctx)? && !local_assistant_read_only_tool_allowed(name) {
+            return Ok(ToolPreflightDecision::Denied(Permission::ShellExecute));
+        }
         if name.starts_with(tools::self_development::TOOL_PREFIX)
             && !tools::self_development::profile_permitted(
                 ctx.self_development_profile.as_deref().unwrap_or_default(),
@@ -1818,6 +1903,9 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
+        if self.local_assistant_read_only(ctx)? && !local_assistant_read_only_tool_allowed(name) {
+            return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+        }
         if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
             return Err(ToolError::ProjectRuleDenied {
                 rule: denial.rule.into(),
@@ -1924,6 +2012,20 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let input = without_dry_run(&input);
+        if self.local_assistant_read_only(ctx)? {
+            if !local_assistant_read_only_tool_allowed(name) {
+                return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+            }
+            if matches!(
+                name,
+                tools::git::STATUS_NAME
+                    | tools::git::DIFF_NAME
+                    | tools::git::LOG_NAME
+                    | tools::git::CHANGED_FILES_NAME
+            ) {
+                return tools::git::local_assistant_read_only(ctx, name, input).await;
+            }
+        }
         match name {
             name if name.starts_with(tools::self_development::TOOL_PREFIX) => {
                 let mut gate = ctx.self_development_test_gate.lock().await;
@@ -2135,6 +2237,9 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
+        if self.local_assistant_read_only(ctx)? && !local_assistant_read_only_tool_allowed(name) {
+            return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+        }
         if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
             return Err(ToolError::ProjectRuleDenied {
                 rule: denial.rule.into(),
@@ -2235,6 +2340,9 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
+        if self.local_assistant_read_only(ctx)? && !local_assistant_read_only_tool_allowed(name) {
+            return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+        }
         if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
             return Err(ToolError::ProjectRuleDenied {
                 rule: denial.rule.into(),

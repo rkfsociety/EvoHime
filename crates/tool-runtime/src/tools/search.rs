@@ -195,6 +195,7 @@ async fn ripgrep_search(
     }
     let mut command = Command::new("rg");
     command.args([
+        "--no-config",
         "--json",
         "--no-heading",
         "--color",

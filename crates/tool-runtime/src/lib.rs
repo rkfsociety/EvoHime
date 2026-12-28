@@ -75,8 +75,10 @@ pub use manifest::{
 };
 /// Registry, tool context, preflight, and result contracts.
 pub use registry::{
-    ApprovalRequired, ToolContext, ToolDefinition, ToolError, ToolPreflightDecision, ToolProgress,
-    ToolRegistry, ToolResult, BUILTIN_TOOL_COUNT, BUILTIN_TOOL_VERSION, DEFAULT_TOOL_RESULT_BYTES,
+    local_assistant_read_only_tool_allowed, ApprovalRequired, LocalAssistantReadOnlyGuard,
+    ToolContext, ToolDefinition, ToolError, ToolPreflightDecision, ToolProgress, ToolRegistry,
+    ToolResult, BUILTIN_TOOL_COUNT, BUILTIN_TOOL_VERSION, DEFAULT_TOOL_RESULT_BYTES,
+    LOCAL_ASSISTANT_READ_ONLY_TOOL_IDS,
 };
 /// Tool risk classification API.
 pub use risk::{classify_call_risk, ToolRiskLevel};

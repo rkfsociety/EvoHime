@@ -3668,6 +3668,43 @@ impl ToolAgent {
         mut execution_context: ConversationExecutionContext,
     ) -> Result<String, AgentRunError> {
         let task_id = task_id.into();
+        let local_assistant_read_only = crate::local_assistant_read_only::is_task(&task_id);
+        let workspace_root: std::path::PathBuf = workspace_root.into();
+        if local_assistant_read_only {
+            // The namespace is a restriction, not a credential. Do not recover
+            // an API task as an ordinary writable/remote/child executor.
+            if execution_context.agent_depth != 0
+                || execution_context.child_role.is_some()
+                || execution_context.inherited_permission_session_id.is_some()
+                || execution_context.preferred_route_hint.as_deref() != Some("cloud")
+                || execution_context.continuation_attempt.is_some()
+                || execution_context.benchmark_attempt.is_some()
+                || !crate::local_assistant_read_only::binding_allowed(
+                    execution_context.session_binding.as_ref(),
+                )
+            {
+                return Err(AgentRunError::Internal(
+                    "local_assistant_read_only_boundary".into(),
+                ));
+            }
+            let journal = self.journal.as_ref().ok_or_else(|| {
+                AgentRunError::Internal("local_assistant_admission_missing".into())
+            })?;
+            let chat = execution_context
+                .conversation_id
+                .as_deref()
+                .ok_or_else(|| {
+                    AgentRunError::Internal("local_assistant_admission_missing".into())
+                })?;
+            if !crate::local_assistant_read_only::admitted(journal, &task_id, chat, &workspace_root)
+                .await
+            {
+                return Err(AgentRunError::Internal(
+                    "local_assistant_admission_missing".into(),
+                ));
+            }
+            execution_context.read_only_subagent = true;
+        }
         let metrics_started = Instant::now();
         let mut task_metrics = crate::portable_agent::EfficiencyMetrics::default();
         let benchmark_max_steps = execution_context.benchmark_max_steps;
@@ -3675,7 +3712,6 @@ impl ToolAgent {
             execution_context.preferred_route_hint.as_deref(),
             Some("hive" | "hive_fallback")
         );
-        let workspace_root = workspace_root.into();
         let permission_root = execution_context
             .hive_project_root
             .as_ref()
@@ -3891,6 +3927,21 @@ impl ToolAgent {
                 }
                 Some(session_id)
             };
+        // A separate registry ceiling applies before all tool preflights and
+        // dispatch, even if a persisted path grant says Allow. RAII releases
+        // only this unique permission session when the attempt exits.
+        let _local_assistant_ceiling = if local_assistant_read_only {
+            let session_id = run_permission_session_id.ok_or_else(|| {
+                AgentRunError::Internal("local_assistant_permission_session_missing".into())
+            })?;
+            Some(
+                self.tools
+                    .install_local_assistant_read_only_ceiling(session_id, &workspace_root)
+                    .map_err(|error| AgentRunError::Internal(error.to_string()))?,
+            )
+        } else {
+            None
+        };
         // The inner loop owns the terminal event, but the outer audit must retain
         // its typed delivery status as well. Otherwise partial and exhausted
         // runs are reported as an ordinary returned result. Direct `run_once`
@@ -4046,6 +4097,7 @@ impl ToolAgent {
         let is_scoped_implementer =
             child_scope.is_some() && child_role.as_deref() == Some("implementer");
         let task_id = task_id.into();
+        let local_assistant_read_only = crate::local_assistant_read_only::is_task(&task_id);
         let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
         let prompt = prompt.into();
         let pulse_task = hive_world
@@ -4345,6 +4397,11 @@ impl ToolAgent {
             .unwrap_or_default();
         let project_review_only = task_intent.is_workspace_review();
         for tool in self.tools.list() {
+            if local_assistant_read_only
+                && !evohime_tool_runtime::local_assistant_read_only_tool_allowed(tool.name)
+            {
+                continue;
+            }
             if !task_intent.allows_tool(tool.name) {
                 continue;
             }
@@ -4933,6 +4990,13 @@ impl ToolAgent {
             // remain gated by the existing approval flow.
             required_ids.extend_from_slice(SELF_DEVELOPMENT_TOOL_IDS);
         }
+        if local_assistant_read_only {
+            required_ids.extend(
+                evohime_tool_runtime::LOCAL_ASSISTANT_READ_ONLY_TOOL_IDS
+                    .iter()
+                    .copied(),
+            );
+        }
         for required in required_ids {
             if selected.iter().any(|manifest| manifest.tool_id == required) {
                 continue;
@@ -5356,6 +5420,9 @@ impl ToolAgent {
                 system_prompt.push_str(" При необходимости используй grep по значимому имени или фразе. Поиск также подтверждает содержимое.");
             }
         }
+        if local_assistant_read_only {
+            system_prompt.push_str("\nЭтот запрос доверенного локального ассистента допускает только чтение зарегистрированного проекта. Используй объявленные инструменты файлов и локального Git. Не запускай подзадачи, команды, проверки или публикацию, не сохраняй память. Если цель требует изменений, сообщи, что необходим отдельный режим.");
+        }
         if (inherited.0 || inherited.1)
             && hive_child_contract != Some(HiveChildDeliveryContract::Test)
         {
@@ -5404,7 +5471,7 @@ impl ToolAgent {
             &context.workspace_root,
         );
         let task_class = classify_routing_task(&user_prompt, &specs);
-        let preselected_strategy = if codex_selection.is_some() {
+        let preselected_strategy = if local_assistant_read_only || codex_selection.is_some() {
             None
         } else if let Some(journal) = &self.journal {
             let database = journal.database().lock().await;
@@ -5483,7 +5550,7 @@ impl ToolAgent {
         let rag_query = bounded_workspace_rag_query(&user_prompt, child_role.as_deref());
         let rag_prompt_chars = user_prompt.chars().count();
         let rag_query_chars = rag_query.chars().count();
-        if let Some(journal) = &self.journal {
+        if let Some(journal) = self.journal.as_ref().filter(|_| !local_assistant_read_only) {
             // Local Agentic RAG is best-effort and offline. A failed or stale
             // index never blocks the task and never weakens tool permissions;
             // it only withholds unvalidated evidence from the model.
@@ -6245,7 +6312,8 @@ impl ToolAgent {
             let action_recovery_due = action_stalled
                 && credited_action_idle >= ACTION_RECOVERY_IDLE_STEPS
                 && !action_recovery_sent;
-            if agent_depth == 0
+            if !local_assistant_read_only
+                && agent_depth == 0
                 && !standalone_text_visual
                 && !desktop_gui_only
                 && authorized_manifests
@@ -8503,7 +8571,7 @@ impl ToolAgent {
                 }
                 // Extraction runs after the answer has already been sent, so
                 // it adds nothing to the turn's latency and cannot fail it.
-                if codex_selection.is_none() {
+                if !local_assistant_read_only && codex_selection.is_none() {
                     self.run_memory_extraction(
                         &task_id,
                         Some(&context.workspace_root),
@@ -8557,7 +8625,8 @@ impl ToolAgent {
             let codex_explicit_batch = codex_session
                 .as_ref()
                 .is_some_and(|session| session.has_pending_batch());
-            let delegate_allowed_for_batch = is_hive_queen
+            let delegate_allowed_for_batch = !local_assistant_read_only
+                && is_hive_queen
                 && (!codex_explicit_batch
                     || codex_session.as_ref().is_some_and(|session| {
                         session.pending_batch_matches(&tool_calls)
@@ -8921,7 +8990,8 @@ impl ToolAgent {
                         &observed_file_revisions,
                     );
                 }
-                let check_revision = if self.hive_delivery.is_some()
+                let check_revision = if !local_assistant_read_only
+                    && self.hive_delivery.is_some()
                     && matches!(
                         call.name.as_str(),
                         TOOL_BASH
@@ -8937,7 +9007,9 @@ impl ToolAgent {
                 } else {
                     None
                 };
-                let commit_block_message = if call.name == "git_commit" {
+                let commit_block_message = if !local_assistant_read_only
+                    && call.name == "git_commit"
+                {
                     if let Some(delivery) = &self.hive_delivery {
                         (verification_test_passed, diff_check_passed) =
                             delivery.current(&context.workspace_root).await;
@@ -9158,7 +9230,17 @@ impl ToolAgent {
                 if focus_exact_read {
                     ci_focus_reads = ci_focus_reads.saturating_add(1);
                 }
-                let outcome = if ci_focus && !focus_exact_read {
+                let outcome = if local_assistant_read_only
+                    && !evohime_tool_runtime::local_assistant_read_only_tool_allowed(&call.name)
+                {
+                    // Name-dispatched Core tools (agents, workflows, memory,
+                    // browser, goals, skills) never reach their special adapters.
+                    recovery::ToolOutcome::from_error(
+                        evohime_tool_runtime::ToolError::PermissionDenied(
+                            evohime_permissions::Permission::ShellExecute,
+                        ),
+                    )
+                } else if ci_focus && !focus_exact_read {
                     // This is a local refusal, not a failed remote CI observation.
                     // Give exact arguments instead of asking the model to guess.
                     let (output, structured) = publication_receipt.as_ref().map_or_else(
