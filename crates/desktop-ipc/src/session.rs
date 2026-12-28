@@ -793,3 +793,32 @@ mod tests {
         );
     }
 }
+
+/// Domain-separated challenge message for one approved local assistant
+/// status request. Callers must validate the identifiers and nonce first.
+pub fn local_assistant_status_challenge_message(
+    connection_id: &str,
+    client_id: &str,
+    revision: u64,
+    request_id: &str,
+    nonce: &str,
+) -> Vec<u8> {
+    format!("evohime-local-assistant-status-v1\0{connection_id}\0{client_id}\0{revision}\0{request_id}\0{nonce}").into_bytes()
+}
+
+/// Domain-separated message for one signed local assistant proposal operation.
+/// Core validates each identifier before verification. The UTF-8 goal digest
+/// is required for submit; other operations use an empty digest.
+#[allow(clippy::too_many_arguments)] // Every signed field is intentionally explicit.
+pub fn local_assistant_proposal_challenge_message(
+    connection_id: &str,
+    client_id: &str,
+    revision: u64,
+    request_id: &str,
+    nonce: &str,
+    operation: &str,
+    proposal_id: &str,
+    goal_sha256: &str,
+) -> Vec<u8> {
+    format!("evohime-local-assistant-proposal-v1\0{connection_id}\0{client_id}\0{revision}\0{request_id}\0{nonce}\0{operation}\0{proposal_id}\0{goal_sha256}").into_bytes()
+}

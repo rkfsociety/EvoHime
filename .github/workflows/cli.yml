@@ -10,6 +10,7 @@ on:
       - 'crates/desktop-ipc/**'
       - 'crates/evohime-core/**'
       - 'release-versions/cli.txt'
+      - 'scripts/local-assistant-mcp*.mjs'
       - '.github/workflows/cli.yml'
       - '.github/workflows/module-native.yml'
 
@@ -27,6 +28,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: node --test scripts/local-assistant-mcp.test.mjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -41,6 +46,38 @@ jobs:
       # CLI-only checks need an executable, but do not need another release
       # build of the shared Core graph.
       - run: cargo build --locked -p evohime-cli
+      - name: Verify paired bridge cannot load Linux provider config
+        shell: bash
+        run: |
+          config="$RUNNER_TEMP/bridge-linux-provider-fixture"
+          mkdir "$config"
+          export XDG_CONFIG_HOME="$config"
+          set +e
+          ./target/debug/eva bridge request </dev/null >bridge-stdout.log 2>bridge-stderr.log
+          status=$?
+          set -e
+          test "$status" -ne 0
+          grep -qx 'local_assistant_unavailable: paired bridge requires a verified Windows owner session' bridge-stderr.log
+          test ! -s bridge-stdout.log
+          test -z "$(find "$config" -mindepth 1 -print -quit)"
+          set +e
+          ./target/debug/eva bridge status local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa </dev/null >bridge-stdout.log 2>bridge-stderr.log
+          status=$?
+          set -e
+          test "$status" -ne 0
+          grep -qx 'local_assistant_unavailable: paired bridge requires a verified Windows owner session' bridge-stderr.log
+          test ! -s bridge-stdout.log
+          test -z "$(find "$config" -mindepth 1 -print -quit)"
+          for operation in submit-proposal proposal-status cancel-proposal; do
+            set +e
+            ./target/debug/eva bridge "$operation" local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb </dev/null >bridge-stdout.log 2>bridge-stderr.log
+            status=$?
+            set -e
+            test "$status" -ne 0
+            grep -qx 'local_assistant_unavailable: paired bridge requires a verified Windows owner session' bridge-stderr.log
+            test ! -s bridge-stdout.log
+            test -z "$(find "$config" -mindepth 1 -print -quit)"
+          done
       - name: Verify invalid invocation is bounded
         shell: bash
         run: |

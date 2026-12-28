@@ -87,7 +87,7 @@ pub const SHOW_TIMEOUT: Duration = Duration::from_secs(10);
 /// Stable registry identifier for line ownership reads.
 pub const BLAME_NAME: &str = "git_blame";
 /// User-facing description of the line ownership tool.
-pub const BLAME_DESCRIPTION: &str = "Show line ownership for a workspace file range";
+pub const BLAME_DESCRIPTION: &str = "Show line ownership for at most 100 lines per page. Specify start_line/end_line, or start with the first page; use next_start_line and file identity to continue";
 /// Permission required to inspect repository line history.
 pub const BLAME_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a line ownership read.
@@ -102,6 +102,9 @@ pub const CHANGED_FILES_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a changed-file listing.
 pub const CHANGED_FILES_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
+const BLAME_PAGE_LINES: u32 = 100;
+const BLAME_PAGE_BYTES: usize = 12 * 1024;
+const BLAME_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -697,6 +700,18 @@ async fn single_remote_url(
     ))
 }
 
+// Только чтение конфигурации origin, без сетевого запроса и без вывода URL.
+pub(crate) async fn github_origin_repository(ctx: &ToolContext) -> Result<String, ToolError> {
+    let url = single_remote_url(ctx, "origin", false).await?;
+    let identity = publication_repository(&url)?;
+    identity
+        .strip_prefix("github.com/")
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            ToolError::Execution("CI job logs require one configured github.com origin".into())
+        })
+}
+
 fn publication_repository(raw: &str) -> Result<String, ToolError> {
     #[cfg(test)]
     if std::path::Path::new(raw).is_absolute() {
@@ -785,18 +800,17 @@ pub async fn blame(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolEr
             message: error.to_string(),
         })?;
     let path = input.path.trim();
-    if path.is_empty() || path.starts_with('-') {
+    if path.is_empty() || path.starts_with('-') || std::path::Path::new(path).is_absolute() {
         return Err(ToolError::InvalidInput {
             tool: BLAME_NAME.into(),
             message: "path must be a non-empty workspace-relative path".into(),
         });
     }
-    validate_git_path(ctx, path, BLAME_NAME)?;
-    let range = match (input.start_line, input.end_line) {
-        (Some(start), Some(end)) if start >= 1 && end >= start && end - start < 500 => {
-            Some(format!("{start},{end}"))
-        }
-        (None, None) => None,
+    let resolved = ctx.sandbox()?.resolve_existing_for_tool(path, BLAME_NAME)?;
+    let (total, file_sha256) = blame_file_identity(&resolved)?;
+    let (start, requested_end) = match (input.start_line, input.end_line) {
+        (Some(start), Some(end)) if start >= 1 && end >= start && end - start < 500 => (start, end),
+        (None, None) => (1, total),
         _ => {
             return Err(ToolError::InvalidInput {
                 tool: BLAME_NAME.into(),
@@ -804,11 +818,149 @@ pub async fn blame(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolEr
             })
         }
     };
-    let mut args = vec!["blame", "--", path];
-    if let Some(range) = range.as_deref() {
-        args = vec!["blame", "-L", range, "--", path];
+    if total == 0 || start > total || requested_end > total {
+        return Err(ToolError::InvalidInput {
+            tool: BLAME_NAME.into(),
+            message: format!("requested line range is outside the file ({total} lines)"),
+        });
     }
-    run_git(ctx, &args).await
+    let revision = local_commit_revision(ctx, "HEAD")
+        .await
+        .ok_or_else(|| ToolError::Execution("git blame requires a committed HEAD".into()))?;
+    let end = requested_end.min(start.saturating_add(BLAME_PAGE_LINES - 1));
+    let range = format!("{start},{end}");
+    let mut command = Command::new("git");
+    command.arg("-C").arg(&ctx.workspace_root).args([
+        "blame",
+        "--no-textconv",
+        "-L",
+        &range,
+        "--",
+        path,
+    ]);
+    let observed = run_bounded_git(&mut command)
+        .await
+        .map_err(|error| ToolError::Execution(format!("failed to run git blame: {error}")))?;
+    if !observed.status.success() {
+        let (stderr, _) = bounded_output(&observed.stderr);
+        return Err(ToolError::Execution(format!(
+            "git blame failed: {}",
+            stderr.chars().take(512).collect::<String>()
+        )));
+    }
+    // Не выдаём страницы из разных состояний файла как единый результат.
+    if blame_file_identity(&resolved)? != (total, file_sha256.clone())
+        || local_commit_revision(ctx, "HEAD").await.as_deref() != Some(revision.as_str())
+    {
+        return Err(ToolError::Execution(
+            "file or HEAD changed during git blame; restart pagination".into(),
+        ));
+    }
+    let (output, returned, line_truncated) = blame_page_output(&observed.stdout, end - start + 1);
+    if returned == 0 {
+        return Err(ToolError::Execution(
+            "git blame returned no complete or partial lines for the requested range".into(),
+        ));
+    }
+    let last = start + returned - 1;
+    let next = if last < total { Some(last + 1) } else { None };
+    let page_limit = if last < requested_end {
+        requested_end
+    } else {
+        total
+    };
+    let next_end = next.map(|line| page_limit.min(line.saturating_add(BLAME_PAGE_LINES - 1)));
+    let continuation = match (next, next_end) {
+        (Some(first), Some(end)) => format!("; next_start_line={first}; next_end_line={end}"),
+        _ => String::new(),
+    };
+    // Текст страницы только один раз: не дублируем код в structured.stdout.
+    // Модели видят компактный заголовок даже при выводе только текстовой оболочки.
+    let output = format!("git blame: lines {start}-{last} of {total}; head={revision}; file_sha256={file_sha256}{continuation}\n{output}");
+    Ok(ToolResult {
+        output,
+        structured: json!({
+            "path": path, "head_revision": revision, "file_sha256": file_sha256,
+            "start_line": start, "end_line": last, "requested_end_line": requested_end,
+            "total_lines": total, "next_start_line": next,
+            "next_end_line": next_end,
+            "truncated": line_truncated || last < requested_end, "line_truncated": line_truncated,
+            "status_code": observed.status.code(),
+        }),
+    })
+}
+
+fn blame_file_identity(path: &std::path::Path) -> Result<(u32, String), ToolError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|_| ToolError::Execution("git blame file is unavailable".into()))?;
+    if !file
+        .metadata()
+        .map_err(|_| ToolError::Execution("git blame metadata unavailable".into()))?
+        .is_file()
+    {
+        return Err(ToolError::InvalidInput {
+            tool: BLAME_NAME.into(),
+            message: "git blame requires a regular file".into(),
+        });
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 8192];
+    let mut size = 0usize;
+    let mut lines = 0u32;
+    let mut last = b'\n';
+    loop {
+        let n = file
+            .read(&mut buffer)
+            .map_err(|_| ToolError::Execution("git blame file cannot be read".into()))?;
+        if n == 0 {
+            break;
+        }
+        size += n;
+        if size > BLAME_FILE_BYTES {
+            return Err(ToolError::InvalidInput {
+                tool: BLAME_NAME.into(),
+                message: "git blame is limited to files up to 16 MiB".into(),
+            });
+        }
+        let bytes = &buffer[..n];
+        hasher.update(bytes);
+        lines += bytes.iter().filter(|byte| **byte == b'\n').count() as u32;
+        last = bytes[n - 1];
+    }
+    if size != 0 && last != b'\n' {
+        lines += 1;
+    }
+    Ok((lines, hex::encode(hasher.finalize())))
+}
+
+fn blame_page_output(stdout: &[u8], max_lines: u32) -> (String, u32, bool) {
+    let bounded = String::from_utf8_lossy(&stdout[..stdout.len().min(MAX_GIT_OUTPUT_BYTES)]);
+    let mut output = String::new();
+    let mut count = 0;
+    let mut clipped = false;
+    for line in bounded.lines().take(max_lines as usize) {
+        let remaining = BLAME_PAGE_BYTES.saturating_sub(output.len());
+        if line.len() + 1 > remaining {
+            if count == 0 {
+                // Одна огромная строка не должна блокировать переход к следующей.
+                let mut end = remaining.saturating_sub(32).min(line.len());
+                while !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                output.push_str(&line[..end]);
+                output.push_str("\n… line truncated\n");
+                count += 1;
+                clipped = true;
+            }
+            break;
+        }
+        output.push_str(line);
+        output.push('\n');
+        count += 1;
+    }
+    (output, count, clipped)
 }
 
 /// Lists changed workspace files with their repository status.
@@ -1551,6 +1703,20 @@ mod tests {
         )
         .await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn blame_page_is_byte_bounded_and_progresses_past_long_utf8_line() {
+        let large = "я".repeat(BLAME_PAGE_BYTES);
+        let (output, count, clipped) = blame_page_output(large.as_bytes(), 100);
+        assert_eq!(count, 1);
+        assert!(clipped);
+        assert!(output.len() <= BLAME_PAGE_BYTES);
+        let source = "short\n".repeat(500);
+        let (output, count, clipped) = blame_page_output(source.as_bytes(), BLAME_PAGE_LINES);
+        assert_eq!(count, BLAME_PAGE_LINES);
+        assert!(!clipped);
+        assert_eq!(output.lines().count(), BLAME_PAGE_LINES as usize);
     }
 
     #[test]

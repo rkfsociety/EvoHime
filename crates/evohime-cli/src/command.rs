@@ -42,11 +42,53 @@ pub enum Command {
         /// Emit structured JSON events.
         json: bool,
     },
+    /// Requests local assistant pairing; public key arrives only via stdin.
+    BridgeRequest,
+    /// Reads the paired project's status with a private key supplied via stdin.
+    BridgeStatus {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+    },
+    /// Submits one bounded proposal as owner-reviewed data only. Credential and goal arrive via stdin.
+    BridgeSubmitProposal {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Stable caller-generated proposal identifier.
+        proposal_id: String,
+    },
+    /// Reads the status of an own proposal, with the credential supplied via stdin.
+    BridgeProposalStatus {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Previously submitted proposal identifier.
+        proposal_id: String,
+    },
+    /// Cancels an own pending proposal, with the credential supplied via stdin.
+    BridgeCancelProposal {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Previously submitted proposal identifier.
+        proposal_id: String,
+    },
     /// Reports local Core/client diagnostics.
     Doctor {
         /// Emit structured JSON output.
         json: bool,
     },
+}
+
+impl Command {
+    /// Identifies the narrow Windows-only local assistant bridge operations.
+    pub fn is_local_bridge(&self) -> bool {
+        matches!(
+            self,
+            Self::BridgeRequest
+                | Self::BridgeStatus { .. }
+                | Self::BridgeSubmitProposal { .. }
+                | Self::BridgeProposalStatus { .. }
+                | Self::BridgeCancelProposal { .. }
+        )
+    }
 }
 
 /// Argument parsing failures safe to show as CLI usage diagnostics.

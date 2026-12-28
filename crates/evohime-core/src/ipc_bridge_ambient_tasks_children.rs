@@ -1277,6 +1277,7 @@ mod start_task_route_tests {
     #[test]
     fn hive_chat_requires_the_authenticated_shell_role() {
         let client = |client_role: &str| super::super::AuthenticatedIpcClient {
+            owner_shell_verified: false,
             client_id: "electron-shell".into(),
             client_role: client_role.into(),
             client_capabilities: Vec::new(),
@@ -1290,6 +1291,7 @@ mod start_task_route_tests {
     #[test]
     fn daemon_lease_route_requires_authenticated_daemon_connection() {
         let daemon = super::super::AuthenticatedIpcClient {
+            owner_shell_verified: false,
             client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
             client_role: "shell".into(),
             client_capabilities: vec!["hive-daemon".into()],
@@ -1297,6 +1299,7 @@ mod start_task_route_tests {
         assert!(super::is_trusted_hive_daemon(Some(&daemon)));
         assert!(!super::is_trusted_hive_daemon(Some(
             &super::super::AuthenticatedIpcClient {
+                owner_shell_verified: false,
                 client_id: "electron-shell".into(),
                 ..daemon.clone()
             }
@@ -1318,11 +1321,13 @@ mod start_task_route_tests {
     #[test]
     fn survey_basis_and_core_scope_cannot_be_forged_by_generic_audit() {
         let daemon = super::super::AuthenticatedIpcClient {
+            owner_shell_verified: false,
             client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
             client_role: "shell".into(),
             client_capabilities: vec!["hive-daemon".into()],
         };
         let shell = super::super::AuthenticatedIpcClient {
+            owner_shell_verified: false,
             client_id: "electron-shell".into(),
             client_capabilities: Vec::new(),
             ..daemon.clone()
@@ -1378,11 +1383,13 @@ mod start_task_route_tests {
     #[test]
     fn generic_child_audit_only_allows_authenticated_daemon_aborted_reconciliation() {
         let daemon = super::super::AuthenticatedIpcClient {
+            owner_shell_verified: false,
             client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
             client_role: "shell".into(),
             client_capabilities: vec!["hive-daemon".into()],
         };
         let shell = super::super::AuthenticatedIpcClient {
+            owner_shell_verified: false,
             client_id: "electron-shell".into(),
             client_capabilities: Vec::new(),
             ..daemon.clone()

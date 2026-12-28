@@ -13,6 +13,13 @@ pub const MAX_QUEUE: usize = 128;
 pub const MAX_ATTACHMENT_BYTES: usize = 8 * 1024 * 1024;
 /// Pairing code lifetime in milliseconds.
 pub const PAIRING_TTL_MS: i64 = 5 * 60 * 1000;
+/// Reserved owner-approved local assistant namespace; legacy generic channel
+/// management cannot create, alter, inspect or activate these records.
+pub const LOCAL_ASSISTANT_PREFIX: &str = "local-assistant-";
+/// Maximum retained local assistant grant records for one installation.
+pub const MAX_LOCAL_ASSISTANT_GRANTS: usize = 64;
+/// Fixed lifetime of an explicitly approved local read-only grant.
+pub const LOCAL_ASSISTANT_GRANT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Remote service adapter type for a conversation channel.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

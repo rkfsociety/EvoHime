@@ -8,14 +8,95 @@ use crate::windows_run::run_task;
 use crate::windows_watch::{approval_mode, watch_events};
 
 pub async fn run(command: Command) -> ExitCode {
-    let mut client = match connect(0).await {
+    // The local bridge must never fall back to another transport or begin a
+    // model/provider setup. Its established session handshake is time-bounded.
+    let bridge = command.is_local_bridge();
+    let connected = if bridge {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), connect(0)).await {
+            Ok(result) => result,
+            Err(_) => Err("local_bridge_unavailable".to_owned()),
+        }
+    } else {
+        connect(0).await
+    };
+    let mut client = match connected {
         Ok(client) => client,
         Err(error) => {
-            eprintln!("{error}");
+            if bridge {
+                eprintln!("local_bridge_unavailable");
+            } else {
+                eprintln!("{error}");
+            }
             return ExitCode::CoreUnavailable;
         }
     };
     match command {
+        Command::BridgeRequest => match read_bridge_stdin(64) {
+            Ok(key) => bridge_result(client.local_bridge_request(&key).await),
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeStatus { connection_id } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client.local_bridge_status(&connection_id, &key).await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeSubmitProposal {
+            connection_id,
+            proposal_id,
+        } => match read_bridge_stdin(16 * 1024) {
+            Ok(input) => {
+                let parsed = serde_json::from_str::<SubmitInput>(&input);
+                input.into_bytes().fill(0);
+                match parsed {
+                    Ok(input) => {
+                        let result = client
+                            .local_bridge_submit_proposal(
+                                &connection_id,
+                                &input.private_key_pkcs8_hex,
+                                &proposal_id,
+                                &input.goal,
+                            )
+                            .await;
+                        input.private_key_pkcs8_hex.into_bytes().fill(0);
+                        bridge_result(result)
+                    }
+                    Err(_) => {
+                        eprintln!("invalid_local_bridge_stdin");
+                        ExitCode::InvalidInvocation
+                    }
+                }
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeProposalStatus {
+            connection_id,
+            proposal_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_get_proposal_status(&connection_id, &key, &proposal_id)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeCancelProposal {
+            connection_id,
+            proposal_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_cancel_proposal(&connection_id, &key, &proposal_id)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::Doctor { json } => windows_output::print_doctor(json),
         Command::Run {
             prompt,
@@ -36,5 +117,79 @@ pub async fn run(command: Command) -> ExitCode {
         Command::Resume { task_id, json } => {
             watch_events(&mut client, &task_id, json, approval_mode()).await
         }
+    }
+}
+
+// No workspace/project/command/approval fields are accepted here. The project
+// is derived from the signed grant by Core, never selected by the caller.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitInput {
+    private_key_pkcs8_hex: String,
+    goal: String,
+}
+
+fn read_bridge_stdin(max_bytes: usize) -> Result<String, ()> {
+    use std::io::Read;
+    let mut buffer = String::new();
+    if std::io::stdin()
+        .lock()
+        .take((max_bytes + 3) as u64)
+        .read_to_string(&mut buffer)
+        .is_err()
+        || buffer.len() > max_bytes + 2
+        || buffer.trim_end_matches(['\r', '\n']).len() > max_bytes
+        || buffer.trim_end_matches(['\r', '\n']).is_empty()
+    {
+        buffer.into_bytes().fill(0);
+        eprintln!("invalid_local_bridge_stdin");
+        return Err(());
+    }
+    let content_length = buffer.trim_end_matches(['\r', '\n']).len();
+    buffer.truncate(content_length);
+    Ok(buffer)
+}
+
+fn bridge_result(result: Result<serde_json::Value, String>) -> ExitCode {
+    match result {
+        Ok(value) => {
+            println!("{value}");
+            ExitCode::Completed
+        }
+        Err(code) => {
+            // Low-level I/O diagnostics are not bridge output.
+            if !code.is_empty()
+                && code.len() <= 80
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            {
+                eprintln!("{code}");
+            } else {
+                eprintln!("local_bridge_rejected_or_unavailable");
+            }
+            ExitCode::CoreUnavailable
+        }
+    }
+}
+
+#[cfg(test)]
+mod bridge_input_tests {
+    use super::*;
+
+    #[test]
+    fn proposal_stdin_rejects_target_and_command_fields() {
+        assert!(serde_json::from_str::<SubmitInput>(
+            r#"{"private_key_pkcs8_hex":"key","goal":"data"}"#
+        )
+        .is_ok());
+        assert!(serde_json::from_str::<SubmitInput>(
+            r#"{"private_key_pkcs8_hex":"key","goal":"data","project_id":"other"}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<SubmitInput>(
+            r#"{"private_key_pkcs8_hex":"key","goal":"data","command":"run"}"#
+        )
+        .is_err());
     }
 }

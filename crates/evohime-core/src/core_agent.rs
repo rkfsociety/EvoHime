@@ -174,6 +174,7 @@ pub(crate) struct DeliveryCheckpoint {
     pub release_required: bool,
     pub ci_confirmed: bool,
     pub ci_failed: bool,
+    pub ci_observed_pending: bool,
     pub ci_stability: Option<CiStability>,
     pub release_confirmed: bool,
 }

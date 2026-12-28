@@ -13,11 +13,11 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::RawHandle;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -28,12 +28,126 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+    GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, OpenProcessToken,
+    OpenThreadToken, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 use crate::session::PeerIdentity;
+
+/// OS-observed identity of a running Windows process. Creation time prevents
+/// a recycled PID from gaining authority. Never project the image path to UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    /// Actual OS process ID.
+    pub pid: u32,
+    /// Process creation FILETIME (100ns units since Windows epoch).
+    pub creation_filetime: u64,
+    image_path: std::path::PathBuf,
+}
+
+fn same_image(left: &std::path::Path, right: &std::path::Path) -> bool {
+    left == right
+}
+
+impl ProcessIdentity {
+    /// Requires exact canonical installed executable identity.
+    pub fn matches_image(&self, image: &std::path::Path) -> bool {
+        std::fs::canonicalize(image)
+            .ok()
+            .is_some_and(|canonical| same_image(&self.image_path, &canonical))
+    }
+
+    /// Requires the same actual process generation and image, not just its name.
+    pub fn matches_generation(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && self.creation_filetime == other.creation_filetime
+            && same_image(&self.image_path, &other.image_path)
+    }
+}
+
+/// Queries a process without granting debug, terminate or write access.
+pub fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
+    if pid == 0 {
+        return Err(io::Error::other("invalid process identity"));
+    }
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let handle = OwnedHandle(raw);
+    let mut created: FILETIME = unsafe { std::mem::zeroed() };
+    let mut exited: FILETIME = unsafe { std::mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    let mut user: FILETIME = unsafe { std::mem::zeroed() };
+    if unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let creation_filetime =
+        (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    if creation_filetime == 0 {
+        return Err(io::Error::other("invalid process creation time"));
+    }
+    let mut buf = vec![0_u16; 32768];
+    let mut len = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(handle.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let image = std::path::PathBuf::from(std::ffi::OsString::from_wide(
+        buf.get(..len as usize)
+            .ok_or_else(|| io::Error::other("invalid process image"))?,
+    ));
+    let image_path = std::fs::canonicalize(image)?;
+    Ok(ProcessIdentity {
+        pid,
+        creation_filetime,
+        image_path,
+    })
+}
+
+/// Returns the OS parent of the observed process, rejecting PID recycling and an
+/// unexpected installed executable. No caller-supplied parent ID is trusted.
+pub fn trusted_process_parent(
+    pid: u32,
+    expected_image: &std::path::Path,
+) -> io::Result<ProcessIdentity> {
+    let process = process_identity(pid)?;
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = OwnedHandle(raw);
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    while found != 0 {
+        if entry.th32ProcessID == process.pid {
+            let parent = process_identity(entry.th32ParentProcessID)?;
+            if parent.creation_filetime > process.creation_filetime
+                || !parent.matches_image(expected_image)
+            {
+                return Err(io::Error::other("parent process identity mismatch"));
+            }
+            return Ok(parent);
+        }
+        found = unsafe { Process32NextW(snapshot.0, &mut entry) };
+    }
+    Err(io::Error::other("parent process unavailable"))
+}
+
+/// OS attestation for the process owning the connected named-pipe endpoint.
+pub fn named_pipe_client_process_identity(pipe: RawHandle) -> io::Result<ProcessIdentity> {
+    let mut pid = 0_u32;
+    if unsafe { GetNamedPipeClientProcessId(pipe as HANDLE, &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    process_identity(pid)
+}
 
 /// Owns a security descriptor built from SDDL together with the
 /// `SECURITY_ATTRIBUTES` that point at it. Both must outlive the pipe creation
@@ -448,6 +562,23 @@ unsafe fn wide_to_string(pointer: *const u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actual_process_identity_does_not_accept_recycled_generation_or_wrong_image() {
+        let identity = process_identity(std::process::id()).expect("current actual process");
+        let exe = std::env::current_exe().expect("current image");
+        assert!(identity.matches_image(&exe));
+        assert!(identity.matches_generation(&process_identity(identity.pid).expect("same process")));
+        let mut changed = identity.clone();
+        changed.creation_filetime = changed.creation_filetime.saturating_add(1);
+        assert!(!changed.matches_generation(&identity));
+        assert!(!identity.matches_image(&exe.with_file_name("nonexistent-evohime-owner-test.exe")));
+        assert!(trusted_process_parent(
+            identity.pid,
+            &exe.with_file_name("nonexistent-evohime-owner-test.exe")
+        )
+        .is_err());
+    }
 
     #[test]
     fn reports_the_current_user_and_logon_session() {

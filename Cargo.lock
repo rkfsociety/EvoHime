@@ -799,7 +799,10 @@ name = "evohime-cli-protocol"
 version = "0.1.0"
 dependencies = [
  "evohime-desktop-ipc",
+ "hex",
  "prost",
+ "ring",
+ "serde_json",
  "tokio",
  "uuid",
 ]

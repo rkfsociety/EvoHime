@@ -2,16 +2,44 @@
   "updated": "2026-12-28",
   "items": [
     {
-      "id": "core-continuation-delivery-2026-12-28",
+      "id": "local-assistant-bridge-2026-12-28",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Локальный защищённый мост ассистентов",
+        "en": "Secure local assistant bridge"
+      },
+      "summary": {
+        "ru": "Исходный кандидат: подписанная привязка CLI/MCP к одному проекту с явным разрешением владельца, чтение состояния и отдельный opt-in на ограниченные предложения. Предложения хранятся и дедуплицируются в Core; просмотр, отзыв или отмена не запускают задачу. CI, опубликованный комплект и проверка установленной Windows ещё необходимы; прямой облачный Dot не подтверждён.",
+        "en": "Source candidate: signed CLI/MCP pairing to one owner-approved project, read-only status and separate opt-in for bounded proposals. Core persists and deduplicates proposals; review, revocation and cancellation never start a task. CI, the published compatible set and installed Windows verification remain necessary; direct cloud Dot connectivity is not established."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/local-assistant-bridge.md"
+    },
+    {
+      "id": "core990-live-delivery-2026-12-28",
       "kind": "analysis",
       "status": "progress",
+      "title": {
+        "ru": "Повторная проверка доставки Core990: подтверждение push и неполное ожидание CI",
+        "en": "Core990 live delivery retest: push verified, CI waiting incomplete"
+      },
+      "summary": {
+        "ru": "Core990 опубликован, при живом повторе точный push 77003f08 и квитанция публикации подтверждены. Однако Core завершил задачу как успешную при ещё выполняющемся CI: обязательность CI ошибочно не распознана. Затем CI не прошёл форматирование; выпуск Core991 не состоялся. Попытка исправления была прервана после частичной правки, а новый прогон успешно отправил 03bedd0d с явным требованием CI, но после продолжения интерфейс показал красный итог. На 16:28 UTC+2 CI оставался в работе. Точные внутренние флаги второго красного итога в этом срезе не установлены. Независимая проверка после прогона: 03bedd0d, восемь связанных CI зелёные; Core991 и комплект 1360 опубликованы. Отдельно выявлена непродуктивная работа дочернего агента с git blame (более 2,27 млн входящих токенов, ноль подтверждённых наблюдений) и отказ политики в чтении журналов CI. Во втором продолжении повторные запросы исчерпали бюджет инструментов, а интервал ожидания 30 секунд не удалось обеспечить из-за политики shell; все четыре запуска CI ожидались. Pre-push check успешен.",
+        "en": "Core990 shipped; live replay verified exact push 77003f08 and its publication receipt. However Core completed successfully with CI still pending because the CI obligation was not recognized. CI subsequently failed formatting, so Core991 did not ship from that revision. The correction attempt was paused after a partial edit; a new run successfully pushed 03bedd0d with an explicit CI requirement, but continuation ended with a red UI response. As of 16:28 UTC+2 CI remained active. Exact internal flags of the second red result are not established in this snapshot. Independent post-run verification: 03bedd0d, all eight linked CI runs succeeded; Core991 and compatibility set 1360 shipped. Separate findings: unproductive child git blame usage (over 2.27M input tokens, zero verified observations) and policy rejection of CI log reads. In the second continuation repeated queries exhausted the tool budget; project shell policy prevented ensuring a 30-second interval; all four CI runs were pending. Pre-push check passed."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-core990-live-delivery-2026-12-28.md"
+    },
+    {
+      "id": "core-continuation-delivery-2026-12-28",
+      "kind": "analysis",
+      "status": "partial",
       "title": {
         "ru": "Продолжение теряет или неверно наследует подтверждения доставки",
         "en": "Continuation loses or incorrectly inherits delivery evidence"
       },
       "summary": {
-        "ru": "Два живых прогона: первый действительно опубликовал исправление RAG и прошёл CI, но продолжение завершилось красным required_mutation_idle при отсутствии pushed_revision. Во втором первая попытка исчерпала бюджет без правок; продолжение создало локальный коммит и завершилось после пяти ошибок инструментов, публикация не подтверждена. Проверка исходников выявила, что безусловное наследование свидетельств способно ошибочно зачесть доставку другой задачи или ревизии. Требуются привязка свидетельств к задаче и точному удалённому SHA, проверка незавершённых этапов без повторных изменений и корректное ожидание CI. Исправление финализации, выпуск и повторный живой тест не подтверждены.",
-        "en": "Two live runs: the first actually published a RAG fix and passed CI, but continuation ended red with required_mutation_idle and missing pushed_revision. The second exhausted its initial budget without edits; continuation created a local commit and ended after five tool errors, with publication unverified. Source review showed unconditional evidence inheritance could incorrectly credit delivery for another task or revision. Evidence must be bound to the task and exact remote SHA, incomplete stages checked without repeating edits, and CI waiting handled correctly. Finalization correction, release and live replay are not yet verified."
+        "ru": "Два живых прогона: первый действительно опубликовал исправление RAG и прошёл CI, но продолжение завершилось красным required_mutation_idle при отсутствии pushed_revision. Во втором первая попытка исчерпала бюджет без правок; продолжение создало локальный коммит и завершилось после пяти ошибок инструментов, публикация не подтверждена. Проверка исходников выявила, что безусловное наследование свидетельств способно ошибочно зачесть доставку другой задачи или ревизии. Требуются привязка свидетельств к задаче и точному удалённому SHA, проверка незавершённых этапов без повторных изменений и корректное ожидание CI. Исправление финализации, выпуск и повторный живой тест не подтверждены. Последующее подтверждение: Core990 опубликован, точная квитанция проверена, ожидание CI ещё не принято; см. новый анализ.",
+        "en": "Two live runs: the first actually published a RAG fix and passed CI, but continuation ended red with required_mutation_idle and missing pushed_revision. The second exhausted its initial budget without edits; continuation created a local commit and ended after five tool errors, with publication unverified. Source review showed unconditional evidence inheritance could incorrectly credit delivery for another task or revision. Evidence must be bound to the task and exact remote SHA, incomplete stages checked without repeating edits, and CI waiting handled correctly. Finalization correction, release and live replay are not yet verified. Subsequent evidence: Core990 shipped, exact receipt verified, CI waiting remains unaccepted; see new analysis."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-core-continuation-delivery-2026-12-28.md"
     },

@@ -39,6 +39,14 @@ async fn main() {
     };
 
     #[cfg(target_os = "linux")]
+    if command.is_local_bridge() {
+        eprintln!(
+            "local_assistant_unavailable: paired bridge requires a verified Windows owner session"
+        );
+        std::process::exit(ExitCode::CoreUnavailable as i32);
+    }
+
+    #[cfg(target_os = "linux")]
     if let Err(error) = linux_provider_config::load() {
         eprintln!("{error}");
         std::process::exit(ExitCode::InvalidInvocation as i32);

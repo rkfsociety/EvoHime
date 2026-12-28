@@ -288,6 +288,7 @@ where
                 serde_json::json!({"role": verified.client_role}),
             );
             Some(crate::ipc_bridge::AuthenticatedIpcClient {
+                owner_shell_verified: false,
                 client_id: verified.client_id,
                 client_role: verified.client_role,
                 client_capabilities: verified.capabilities,

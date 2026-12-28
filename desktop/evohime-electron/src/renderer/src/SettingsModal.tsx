@@ -16,6 +16,7 @@ import { PromptStrategyPanel } from './PromptStrategyPanel'
 import { ImageGenerationSettingsPanel } from './ImageGenerationSettingsPanel'
 
 import type { ConnectionState, CoreEvent } from '@shared/api'
+import { LocalAssistantAccessPanel } from './LocalAssistantAccessPanel'
 import type { UpdateStatus } from '@shared/update'
 import { AppearanceSettingsPanel } from './AppearanceSettingsPanel'
 import { UiIcon, type UiIconName } from './UiIcon'
@@ -244,7 +245,7 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
                   <PromptStrategyPanel events={events} />
                 </details>
               </> : null}
-              {translate(tab === 'integrations' ? <IntegrationProviderPanel /> : null)}
+              {tab === 'integrations' ? <>{translate(<IntegrationProviderPanel />)}<LocalAssistantAccessPanel connection={connection} events={events} /></> : null}
               {translate(tab === 'triggers' ? <EventTriggerRuntimePanel workspace={workspace} /> : null)}
               {translate(tab === 'speech' ? <ListenerRuntimeSection /> : null)}
               {translate(tab === 'skills' ? <SkillCatalogPanel workspace={workspace} connection={connection} events={events} /> : null)}

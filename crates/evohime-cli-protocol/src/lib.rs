@@ -12,6 +12,7 @@
 mod auth;
 mod client;
 mod event_stream;
+mod local_assistant;
 mod snapshot;
 mod task_commands;
 mod workflow_commands;

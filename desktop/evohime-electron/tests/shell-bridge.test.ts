@@ -388,6 +388,29 @@ beforeEach(() => {
 })
 
 describe('renderer command surface', () => {
+  it('forwards only bounded owner bridge operations with exact request correlation', () => {
+    const idempotencyKey='00000000-0000-4000-8000-000000000001'
+    const connectionId='local-assistant-00000000-0000-4000-8000-000000000002'
+    for(const operation of ['local_bridge.owner_list','local_bridge.owner_proposals','local_bridge.revoke']) {
+      const target=(operation.endsWith('owner_list') || operation.endsWith('owner_proposals'))?'local-assistant-list':connectionId
+      expect(invoke('core.remoteConversationChannels',{operation,connectionId:target,payload:'',expectedVersion:2,idempotencyKey})).toMatchObject({ok:true})
+      expect(sent.at(-1)).toMatchObject({requestId:idempotencyKey,remoteConversationChannels:{operation,connectionId:target,payload:Buffer.alloc(0),expectedVersion:2,idempotencyKey}})
+    }
+    const payload=JSON.stringify({fingerprint:'a'.repeat(64),project_id:'project-a'})
+    expect(invoke('core.remoteConversationChannels',{operation:'local_bridge.approve',connectionId,payload,expectedVersion:1,idempotencyKey})).toMatchObject({ok:true})
+    expect(sent.at(-1)).toMatchObject({requestId:idempotencyKey,remoteConversationChannels:{operation:'local_bridge.approve',payload:Buffer.from(payload)}})
+    const proposalPayload=JSON.stringify({proposal_id:'00000000-0000-4000-8000-000000000003'})
+    for(const operation of ['local_bridge.owner_review_proposal','local_bridge.owner_dismiss_proposal']) {
+      expect(invoke('core.remoteConversationChannels',{operation,connectionId,payload:proposalPayload,expectedVersion:2,idempotencyKey})).toMatchObject({ok:true})
+      expect(sent.at(-1)).toMatchObject({requestId:idempotencyKey,remoteConversationChannels:{operation,connectionId,payload:Buffer.from(proposalPayload),expectedVersion:2,idempotencyKey}})
+    }
+    const count=sent.length
+    for(const operation of ['local_bridge.request','local_bridge.challenge','local_bridge.status','local_bridge.submit_proposal','local_bridge.get_proposal_status','local_bridge.cancel_proposal','local_bridge.approve']) {
+      expect(invoke('core.remoteConversationChannels',{operation,connectionId,payload:'',idempotencyKey})).toMatchObject({ok:false,code:'invalid-payload'})
+    }
+    expect(sent).toHaveLength(count)
+  })
+
   it('принимает пустой workspace для независимого repair-run', async () => {
     const start = vi.fn(async () => ({
       phase: 'preparing', repairId: 'repair-1', workspacePath: 'C:\\repair\\repair-1',

@@ -1311,6 +1311,7 @@ async fn hive_conversation_accepts_the_authenticated_shell_role() {
         .await
         .expect("shell command writes");
     let shell = AuthenticatedIpcClient {
+        owner_shell_verified: false,
         client_id: "electron-shell".into(),
         client_role: "shell".into(),
         client_capabilities: Vec::new(),
@@ -1428,6 +1429,7 @@ async fn ordinary_chat_reference_binding_requires_shell_and_pins_exact_set() {
     assert_eq!(rejection.error_code, "forbidden");
 
     let shell = AuthenticatedIpcClient {
+        owner_shell_verified: false,
         client_id: "electron-shell".into(),
         client_role: "shell".into(),
         client_capabilities: Vec::new(),
@@ -1525,6 +1527,7 @@ async fn hive_system_chat_accepts_tasks_across_different_workspaces() {
     let (mut client, server) = duplex(64 * 1024);
     let (mut server_reader, mut server_writer) = tokio::io::split(server);
     let shell = AuthenticatedIpcClient {
+        owner_shell_verified: false,
         client_id: "hive-daemon".into(),
         client_role: "shell".into(),
         client_capabilities: Vec::new(),

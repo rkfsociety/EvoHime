@@ -77,3 +77,73 @@ fn rejects_stdin_for_workflows_until_inputs_are_supported() {
         .collect::<Vec<_>>();
     assert_eq!(parse_args(&args), Err(ParseError::InvalidValue));
 }
+
+#[test]
+fn local_assistant_cli_never_accepts_credentials_in_arguments() {
+    let strings = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| (*item).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        parse_args(&strings(&["bridge", "request"])).unwrap(),
+        Command::BridgeRequest
+    );
+    assert!(
+        matches!(parse_args(&strings(&["bridge","status","local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"])).unwrap(),
+        Command::BridgeStatus { connection_id } if connection_id=="local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    );
+    assert!(parse_args(&strings(&["bridge", "request", "secret"])).is_err());
+    assert!(parse_args(&strings(&[
+        "bridge",
+        "status",
+        "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "secret"
+    ]))
+    .is_err());
+}
+
+#[test]
+fn local_proposal_cli_only_accepts_canonical_public_identifiers() {
+    let id = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let proposal = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let args = |operation: &str, connection: &str, proposal: &str| {
+        ["bridge", operation, connection, proposal]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        parse_args(&args("submit-proposal", id, proposal)).unwrap(),
+        Command::BridgeSubmitProposal {
+            connection_id: id.into(),
+            proposal_id: proposal.into()
+        }
+    );
+    assert_eq!(
+        parse_args(&args("proposal-status", id, proposal)).unwrap(),
+        Command::BridgeProposalStatus {
+            connection_id: id.into(),
+            proposal_id: proposal.into()
+        }
+    );
+    assert_eq!(
+        parse_args(&args("cancel-proposal", id, proposal)).unwrap(),
+        Command::BridgeCancelProposal {
+            connection_id: id.into(),
+            proposal_id: proposal.into()
+        }
+    );
+    assert!(parse_args(&args("approve", id, proposal)).is_err());
+    assert!(parse_args(&args("submit-proposal", id, "raw goal")).is_err());
+    assert!(parse_args(&args(
+        "submit-proposal",
+        id,
+        "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB"
+    ))
+    .is_err());
+    let mut secret_arg = args("submit-proposal", id, proposal);
+    secret_arg.push("secret".into());
+    assert!(parse_args(&secret_arg).is_err());
+}

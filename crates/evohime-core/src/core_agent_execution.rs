@@ -1814,18 +1814,19 @@ fn requested_publication_checks(prompt: &str) -> (bool, bool) {
         if line.contains('?') {
             continue;
         }
-        ci |= [
-            "проверь ci",
-            "проверить ci",
-            "дождись ci",
-            "check ci",
-            "verify ci",
-            "wait for ci",
-            "проверь github actions",
-            "проверь фактический результат ci",
-        ]
-        .iter()
-        .any(|prefix| line.starts_with(prefix));
+        ci |= ci_delivery_clause(line)
+            || [
+                "проверь ci",
+                "проверить ci",
+                "дождись ci",
+                "check ci",
+                "verify ci",
+                "wait for ci",
+                "проверь github actions",
+                "проверь фактический результат ci",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix));
         release |= [
             "проверь релиз",
             "проверь публикацию релиза",
@@ -1837,6 +1838,134 @@ fn requested_publication_checks(prompt: &str) -> (bool, bool) {
         .any(|prefix| line.starts_with(prefix));
     }
     (ci, release)
+}
+
+// A conditional instruction (e.g. "если CI ещё выполняется, ожидай")
+// still defines a publication check. Merely mentioning CI does not.
+fn ci_delivery_clause(line: &str) -> bool {
+    let words: Vec<_> = line
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mentions_ci = words
+        .iter()
+        .any(|word| matches!(*word, "ci" | "actions" | "workflow" | "воркфлоу"));
+    let negated = words.windows(2).any(|pair| {
+        matches!(pair[0], "не" | "not" | "без" | "without")
+            && (pair[1].starts_with("провер")
+                || pair[1].starts_with("ожид")
+                || pair[1].starts_with("жд")
+                || matches!(pair[1], "check" | "wait" | "verify"))
+    });
+    mentions_ci
+        && !negated
+        && words.iter().any(|word| {
+            word.starts_with("дожд")
+                || word.starts_with("ожида")
+                || matches!(*word, "жди" | "wait")
+                || matches!(*word, "проверь" | "проверить" | "check" | "verify")
+        })
+}
+
+// A project instruction only adds this gate after an actual verified push.
+// A generic mention of CI (or a rule about pre-push checks) is insufficient.
+fn project_post_push_ci_required(instructions: &str) -> bool {
+    instructions.to_lowercase().lines().any(|line| {
+        (line.contains("после `push`")
+            || line.contains("после push")
+            || line.contains("after push")
+            || line.contains("after `push`"))
+            && ci_delivery_clause(line)
+    })
+}
+
+// Exact read-only query accepted for the current typed publication receipt;
+// no extra filters, command composition, other working directory or repository.
+fn exact_ci_read(input: &serde_json::Value, receipt: &ConfirmedPublication) -> bool {
+    let Some((program, args, cwd)) = evohime_tool_runtime::shell::resolve_invocation(input) else {
+        return false;
+    };
+    if cwd.is_some()
+        || !matches!(program.as_str(), "gh" | "gh.exe")
+        || args.len() != 10
+        || args[0] != "run"
+        || args[1] != "list"
+    {
+        return false;
+    }
+    let mut commit = false;
+    let mut limit = false;
+    let mut repo = false;
+    let mut fields = false;
+    for pair in args[2..].chunks_exact(2) {
+        match pair[0].as_str() {
+            "--commit" if !commit && pair[1] == receipt.revision => commit = true,
+            "--limit" if !limit && pair[1] == "1000" => limit = true,
+            "--repo"
+                if !repo
+                    && (pair[1] == receipt.repository
+                        || receipt.repository.strip_prefix("github.com/")
+                            == Some(pair[1].as_str())) =>
+            {
+                repo = true
+            }
+            "--json" if !fields => {
+                let requested: Vec<_> = pair[1].split(',').collect();
+                // Additional fields are harmless; these are all required to establish status.
+                fields = ["headSha", "status", "conclusion"]
+                    .iter()
+                    .all(|field| requested.contains(field));
+                if !fields {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    commit && limit && repo && fields
+}
+
+// A genuine pending observation requires matching SHA for every returned run,
+// at least one queued/in-progress run, and no unknown or failed run.
+fn observed_publication_ci_pending(value: &serde_json::Value, sha: &str) -> bool {
+    value.as_array().is_some_and(|runs| {
+        !runs.is_empty()
+            && runs.iter().all(|run| {
+                run["headSha"].as_str() == Some(sha)
+                    && match run["status"].as_str() {
+                        Some("queued" | "in_progress") => run
+                            .get("conclusion")
+                            .is_some_and(|value| value.is_null() || value.as_str() == Some("")),
+                        Some("completed") => run["conclusion"].as_str() == Some("success"),
+                        _ => false,
+                    }
+            })
+            && runs
+                .iter()
+                .any(|run| matches!(run["status"].as_str(), Some("queued" | "in_progress")))
+    })
+}
+
+// Keep the typed CI gate separate from semantic review of completed delivery.
+#[allow(clippy::too_many_arguments)]
+fn sole_publication_ci_gap(
+    hive: bool,
+    receipt: bool,
+    required: bool,
+    confirmed: bool,
+    failed: bool,
+    observed_pending: bool,
+    push_pending: bool,
+    missing: &[&str],
+) -> bool {
+    !hive
+        && receipt
+        && required
+        && !confirmed
+        && !failed
+        && observed_pending
+        && !push_pending
+        && missing == ["подтвердить успешный CI отправленного коммита"]
 }
 
 // Accept structured provider output only for the exact pushed revision.
@@ -4535,8 +4664,14 @@ impl ToolAgent {
                         || delivery_requirements.mutation
                         || delivery_requirements.verification
                         || delivery_requirements.commit)));
+        let project_post_push_ci = project_post_push_ci_required(&project_instruction_context);
         let mut appended_tool_ids = Vec::new();
         let mut required_ids = delivery_required_tool_ids(delivery_requirements);
+        if requested_publication_checks(&prompt).0
+            || (project_post_push_ci && task_intent.desktop_push_requested)
+        {
+            required_ids.push(TOOL_BASH);
+        }
         // Справочная папка объявляется только после проверки привязки и разрешений.
         // Сохраняем read в каталоге, но не расширяем авторизованные инструменты.
         if !reference_prompt_roots.is_empty() {
@@ -5618,6 +5753,7 @@ impl ToolAgent {
         let (mut ci_required, mut release_required) = requested_publication_checks(&user_prompt);
         let mut ci_confirmed = false;
         let mut ci_failed = false;
+        let mut ci_observed_pending = false;
         let mut ci_stability: Option<CiStability> = None;
         let mut confirmed_ci_query: Option<(String, String)> = None;
         let mut release_confirmed = false;
@@ -5669,6 +5805,7 @@ impl ToolAgent {
                 release_required |= checkpoint.release_required;
                 ci_confirmed = checkpoint.ci_confirmed;
                 ci_failed = checkpoint.ci_failed;
+                ci_observed_pending = checkpoint.ci_observed_pending;
                 ci_stability = checkpoint.ci_stability;
                 release_confirmed = checkpoint.release_confirmed;
                 publication_workspace_revision = Some(checkpoint.workspace_revision.clone());
@@ -6118,6 +6255,31 @@ impl ToolAgent {
                     || iteration + 1 < self.max_iterations
                     || hive_auto_push_extension_until
                         .is_some_and(|until| iteration.saturating_add(1) <= until));
+            let ci_focus = !hive_world
+                && publication_receipt.is_some()
+                && ci_required
+                && !ci_confirmed
+                && !ci_failed
+                && !push_pending
+                && (!release_required || release_confirmed)
+                && !has_active_goal
+                && created_goal_id_in_run.is_none()
+                && delivery_requirements
+                    .missing(
+                        research_delivery_done(
+                            delivery_requirements.research,
+                            false,
+                            research_observations,
+                            research_has_overview,
+                            research_has_content,
+                            research_has_search,
+                            "Подтверждённые наблюдения",
+                        ),
+                        mutation_done,
+                        verification_done,
+                        commit_done,
+                    )
+                    .is_empty();
             specs = iteration_tool_specs(
                 session_specs.clone(),
                 &discovered_specs,
@@ -6126,6 +6288,12 @@ impl ToolAgent {
                 action_search_withheld,
                 &escalation_remaining,
             );
+            if ci_focus {
+                // The normal assembler may still reject an unavailable schema;
+                // do not bypass preflight or the budget. A single authorized
+                // bash schema avoids starving this exact read with unrelated tools.
+                specs.retain(|spec| spec.function.name == TOOL_BASH);
+            }
             if final_iteration {
                 // Дополнительный tool-free шаг сверх лимита: инструменты
                 // убираются из запроса, а модель обязана превратить уже
@@ -6264,8 +6432,8 @@ impl ToolAgent {
                     iteration,
                     messages: &messages,
                     specs: &specs,
-                    intent_prompt: &user_prompt,
-                    mutation_authorized,
+                    intent_prompt: if ci_focus { "Проверь CI точного опубликованного SHA командой bash gh run list. Только чтение, без изменений." } else { &user_prompt },
+                    mutation_authorized: mutation_authorized && !ci_focus,
                     selected_model: pinned_selected_model.as_deref(),
                     route_provider: Some(route_provider_name),
                     route_default_model: Some(route_default_model),
@@ -6396,6 +6564,9 @@ impl ToolAgent {
                 action_search_withheld,
                 &escalation_remaining,
             );
+            if ci_focus {
+                specs.retain(|spec| spec.function.name == TOOL_BASH);
+            }
             tool_names = specs
                 .iter()
                 .map(|spec| spec.function.name.clone())
@@ -7469,7 +7640,34 @@ impl ToolAgent {
                         result.as_ref().ok().map(|(attestation, _)| *attestation)
                     }),
                 );
-                if !codex_finalizer_report_missing
+                let only_ci_pending = sole_publication_ci_gap(
+                    hive_world,
+                    publication_receipt.is_some(),
+                    ci_required,
+                    ci_confirmed,
+                    ci_failed,
+                    ci_observed_pending,
+                    push_pending,
+                    &unmet_delivery_requirements,
+                );
+                let review_deferred_for_ci = only_ci_pending
+                    && !has_active_goal
+                    && created_goal_id_in_run.is_none()
+                    && !standalone_text_visual
+                    && !desktop_gui_only
+                    && !delivery_review_unavailable
+                    && delivery_review_missing.is_empty()
+                    && source_report_evidence
+                        .gaps(source_report, &final_message)
+                        .is_empty();
+                if review_deferred_for_ci {
+                    write_model_trace(
+                        "task.delivery_review_deferred_for_ci",
+                        serde_json::json!({"task_id":task_id}),
+                    );
+                }
+                if !review_deferred_for_ci
+                    && !codex_finalizer_report_missing
                     && survey_final_error.is_none()
                     && !survey_final_partial
                     && blocked_child_requirements.is_empty()
@@ -7786,14 +7984,6 @@ impl ToolAgent {
                     &delivery_review_missing,
                     delivery_review_unavailable,
                 );
-                let only_ci_pending = !hive_world
-                    && publication_receipt.is_some()
-                    && !ci_failed
-                    && ci_required
-                    && !ci_confirmed
-                    && !push_pending
-                    && unmet_delivery_requirements.as_slice()
-                        == ["подтвердить успешный CI отправленного коммита"];
                 if !only_ci_pending {
                     append_incomplete_delivery_notice(
                         &mut final_message,
@@ -7898,7 +8088,8 @@ impl ToolAgent {
                     || delivery_review_unavailable
                     || !delivery_review_missing.is_empty()
                     || ((delivery_review_required || created_goal_id_in_run.is_some())
-                        && !delivery_review_complete_in_run)
+                        && !delivery_review_complete_in_run
+                        && !review_deferred_for_ci)
                     || pending_goal
                         .as_ref()
                         .is_some_and(|remaining| !remaining.is_empty());
@@ -7928,7 +8119,7 @@ impl ToolAgent {
                     final_message.push_str("\n\nCore остановил повторяющиеся шаги без подтверждённого прогресса. Результат может быть неполным.");
                 }
                 let terminal_status = if ci_waiting {
-                    final_message.push_str("\n\nCore: публикация подтверждена. Результат CI пока не подтверждён; проверка не завершена. Для подтверждения необходим стабильный набор видимых успешных запусков; ещё не запущенные workflow не проверены.");
+                    final_message = format!("Core: публикация подтверждена. Последний подтверждённый снимок CI содержит ожидающие или выполняющиеся запуски; итоговая проверка доставки ещё не выполнена. Для подтверждения необходим стабильный набор видимых успешных запусков; ещё не запущенные workflow не проверены.\n\n{final_message}");
                     if defer_budget_exhausted_completion
                         && continuation_attempt.is_none()
                         && handoff_slot.is_some()
@@ -7982,6 +8173,7 @@ impl ToolAgent {
                                 release_required,
                                 ci_confirmed,
                                 ci_failed,
+                                ci_observed_pending,
                                 ci_stability: ci_stability.clone(),
                                 release_confirmed,
                             });
@@ -8031,6 +8223,7 @@ impl ToolAgent {
                         "publication_receipt_verified": publication_receipt.is_some(),
                         "ci_failed": ci_failed,
                         "ci_required": ci_required,
+                        "ci_observed_pending": ci_observed_pending,
                         "ci_confirmed": ci_confirmed,
                         "release_required": release_required,
                         "release_confirmed": release_confirmed,
@@ -8714,7 +8907,19 @@ impl ToolAgent {
                 // Set only by the actual local gate, never by a tool's
                 // untrusted structured response or by an unrelated predicate.
                 let mut boundary_deferred = false;
-                let outcome = if !task_intent.allows_tool(&call.name) {
+                let outcome = if ci_focus
+                    && (call.name != TOOL_BASH
+                        || !publication_receipt
+                            .as_ref()
+                            .is_some_and(|receipt| exact_ci_read(&input, receipt)))
+                {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::InvalidInput),
+                        output: "Core: публикация уже подтверждена; сейчас разрешена только проверка CI точного SHA и репозитория. Не повторяй изменения, commit или push.".into(),
+                        structured: serde_json::json!({"error_code":"publication_ci_read_only"}),
+                    }
+                } else if !task_intent.allows_tool(&call.name) {
                     recovery::ToolOutcome {
                         ok: false,
                         kind: Some(recovery::ToolFailureKind::InvalidInput),
@@ -10364,6 +10569,7 @@ impl ToolAgent {
                         publication_workspace_revision = None;
                         ci_confirmed = false;
                         ci_failed = false;
+                        ci_observed_pending = false;
                         ci_stability = None;
                         release_confirmed = false;
                         confirmed_ci_query = None;
@@ -10402,6 +10608,7 @@ impl ToolAgent {
                         publication_workspace_revision = None;
                         ci_confirmed = false;
                         ci_failed = false;
+                        ci_observed_pending = false;
                         ci_stability = None;
                         release_confirmed = false;
                         confirmed_ci_query = None;
@@ -10583,6 +10790,7 @@ impl ToolAgent {
                     pushed_revision = None;
                     ci_confirmed = false;
                     ci_failed = false;
+                    ci_observed_pending = false;
                     ci_stability = None;
                     release_confirmed = false;
                     confirmed_ci_query = None;
@@ -10741,24 +10949,30 @@ impl ToolAgent {
                     pushed_revision = None;
                     ci_confirmed = false;
                     ci_failed = false;
+                    ci_observed_pending = false;
                     ci_stability = None;
                     release_confirmed = false;
                     confirmed_ci_query = None;
                     published_tag = None;
                     annotated_tag = None;
-                } else if call.name == "git_push" && !outcome.ok {
+                } else if call.name == "git_push" && !outcome.ok && !ci_focus {
                     push_pending = true;
                     ci_stability = None;
+                    ci_observed_pending = false;
                     ci_confirmed = false;
                 } else if outcome.ok && call.name == "git_push" {
                     ci_confirmed = false;
                     ci_failed = false;
+                    ci_observed_pending = false;
                     ci_stability = None;
                     confirmed_ci_query = None;
                     release_confirmed = false;
                     published_tag = None;
                     annotated_tag = None;
                     publication_receipt = confirmed_publication(&outcome.structured);
+                    if publication_receipt.is_some() {
+                        ci_required |= project_post_push_ci;
+                    }
                     pushed_revision = publication_receipt
                         .as_ref()
                         .map(|receipt| receipt.revision.clone());
@@ -10782,6 +10996,17 @@ impl ToolAgent {
                     } else {
                         None
                     };
+                }
+                if call.name == TOOL_BASH
+                    && publication_receipt.as_ref().is_some_and(|receipt| {
+                        serde_json::from_str::<serde_json::Value>(&call.arguments)
+                            .ok()
+                            .is_some_and(|input| exact_ci_read(&input, receipt))
+                    })
+                    && outcome.ok
+                {
+                    // A fresh exact query invalidates old pending status until its response is classified.
+                    ci_observed_pending = false;
                 }
                 if publication_receipt.is_some() && call.name == TOOL_BASH && outcome.ok {
                     if let Some(sha) = pushed_revision.as_deref() {
@@ -10825,18 +11050,17 @@ impl ToolAgent {
                                             && !args.iter().any(|arg| {
                                                 matches!(*arg, "--jq" | "-q" | "--template" | "-t")
                                             });
-                                        if args.len() == 10
-                                            && args.starts_with(&[
-                                                "run", "list", "--commit", sha, "--limit", "1000",
-                                                "--json",
-                                            ])
-                                            && exact_repo
-                                            && unfiltered_json
-                                            && args[7].split(',').all(|field| !field.is_empty())
-                                            && value
-                                                .as_array()
-                                                .is_some_and(|runs| runs.len() < 1000)
+                                        if publication_receipt.as_ref().is_some_and(|receipt| {
+                                            input
+                                                .as_ref()
+                                                .is_some_and(|input| exact_ci_read(input, receipt))
+                                        }) && value
+                                            .as_array()
+                                            .is_some_and(|runs| runs.len() < 1000)
                                         {
+                                            // Real exact CI check after this task's verified push is a
+                                            // typed publication obligation, not a model-text heuristic.
+                                            ci_required = true;
                                             let now = std::time::Instant::now();
                                             (ci_confirmed, ci_failed) = observe_publication_ci(
                                                 &value,
@@ -10845,6 +11069,8 @@ impl ToolAgent {
                                                 &mut ci_stability,
                                                 now,
                                             );
+                                            ci_observed_pending =
+                                                observed_publication_ci_pending(&value, sha);
                                             if !ci_confirmed
                                                 && !ci_failed
                                                 && ci_required
@@ -12879,6 +13105,7 @@ mod tests {
             release_required: false,
             ci_confirmed: false,
             ci_failed: false,
+            ci_observed_pending: false,
             ci_stability: None,
             release_confirmed: false,
         };
@@ -12955,7 +13182,7 @@ mod tests {
                         publication:receipt, research_observations:3, research_has_overview:true,
                         research_has_content:true,research_has_search:true, mutation_done:true, commit_done:true, verification_done:true,
                         verification_test_passed:true,diff_check_passed:true,ci_required:true,release_required:false,
-                        ci_confirmed:false,ci_failed:false,ci_stability:None,release_confirmed:false,
+                        ci_confirmed:false,ci_failed:false,ci_observed_pending:false,ci_stability:None,release_confirmed:false,
                     };
                     let slot = Arc::new(std::sync::Mutex::new(Some(checkpoint.clone())));
                     assert!(super::take_delivery_checkpoint(&slot,None,"resume-test","resume-test",Some("chat"),project.path()).await.is_none());
@@ -12983,6 +13210,27 @@ mod tests {
                     assert_eq!(super::observe_publication_ci(&success,&sha,false,&mut stability,t),(false,false));
                     assert_eq!(super::observe_publication_ci(&success,&sha,false,&mut stability,t+super::CI_STABILITY_INTERVAL),(true,false));
                     checkpoint.ci_stability = stability;
+                    // Exercise the real completion path with authoritative exact pending evidence,
+                    // independently of the actual remote boundary (which is a synthetic receipt).
+                    let pending_checkpoint = super::DeliveryCheckpoint { ci_confirmed:false, ci_observed_pending:super::observed_publication_ci_pending(&pending,&sha), ci_stability:None, ..checkpoint.clone() };
+                    *slot.lock().expect("slot") = Some(pending_checkpoint);
+                    let pending_permissions = PermissionEngine::new();
+                    pending_permissions.set_all_modes(PermissionMode::Allow).await;
+                    let state = tempfile::tempdir().expect("journal state");
+                    let journal = crate::EventJournal::open(state.path().join("events.db")).expect("journal");
+                    let pending_agent = ToolAgent::new(Arc::new(ModelGateway::from_provider(Arc::new(MockProvider::new("mock", vec!["Изменения внесены, проверены, отправлены. CI ещё выполняется.".into()])))), Arc::new(ToolRegistry::bootstrap_with_permissions(pending_permissions))).with_journal(journal);
+                    let (pending_tx, mut pending_rx) = tokio::sync::mpsc::channel(512);
+                    let pending_sink = crate::EventSink::new(pending_tx);
+                    let pending_status = Arc::new(std::sync::OnceLock::new());
+                    pending_agent.run_once_with_cancellation("resume-test", "Выполни commit и push в main. Если CI ещё выполняется, ожидай.", project.path(), &pending_sink, tokio_util::sync::CancellationToken::new(), crate::ConversationExecutionContext { continuation_attempt:Some(2),delivery_checkpoint:Some(slot.clone()),completion_status:Some(pending_status.clone()),conversation_id:Some("chat".into()), ..Default::default() }).await.expect("pending answer");
+                    assert_eq!(pending_status.get().copied().flatten(),Some(crate::core_protocol::TASK_TERMINAL_WAITING_FOR_CI));
+                    let mut pending_terminals = 0;
+                    while let Ok(event) = pending_rx.try_recv() { match event {
+                        crate::CoreEvent::TaskCompleted {terminal_status, ..} => {assert_eq!(terminal_status,Some(crate::core_protocol::TASK_TERMINAL_WAITING_FOR_CI)); pending_terminals += 1;},
+                        crate::CoreEvent::ToolOutput {tool_name, ..} => assert!(!matches!(tool_name.as_str(),"git_commit"|"git_push"|"edit"|"write")),
+                        _ => {}
+                    }}
+                    assert_eq!(pending_terminals,1);
                     // This represents the next attempt after the exact CI observation.
                     checkpoint.ci_confirmed = true;
                     *slot.lock().expect("slot") = Some(checkpoint.clone());
@@ -13076,6 +13324,101 @@ mod tests {
         assert!(!super::desktop_push_requested("Не выполняй commit и push"));
         let cancelled = format!("{request}\nНе делай push");
         assert!(!super::desktop_push_requested(&cancelled));
+    }
+
+    #[test]
+    fn publication_ci_requires_conditional_request_or_explicit_after_push_rule() {
+        assert_eq!(
+            super::requested_publication_checks(
+                "Выполни commit и push. Если CI ещё выполняется, ожидай."
+            ),
+            (true, false)
+        );
+        assert_eq!(
+            super::requested_publication_checks("Расскажи о CI."),
+            (false, false)
+        );
+        assert_eq!(
+            super::requested_publication_checks("Не проверяй CI."),
+            (false, false)
+        );
+        assert!(super::project_post_push_ci_required(
+            "После `push`: обязательно дождись зелёного CI всех workflow."
+        ));
+        assert!(!super::project_post_push_ci_required(
+            "До push: проверь CI."
+        ));
+    }
+
+    #[test]
+    fn pending_verified_publication_defers_only_ci_and_limits_exact_read() {
+        let receipt = super::ConfirmedPublication {
+            remote: "origin".into(),
+            repository: "github.com/example/project".into(),
+            reference: "refs/heads/main".into(),
+            revision: "a".repeat(40),
+        };
+        let input = serde_json::json!({"program":"gh","args":["run","list","--repo","example/project","--commit",receipt.revision,"--json","headSha,status,conclusion,databaseId,workflowName,updatedAt","--limit","1000"]});
+        assert!(super::exact_ci_read(&input, &receipt));
+        let mut wrong = input.clone();
+        wrong["args"][3] = serde_json::json!("other/project");
+        assert!(!super::exact_ci_read(&wrong, &receipt));
+        wrong = input.clone();
+        wrong["args"][5] = serde_json::json!("b".repeat(40));
+        assert!(!super::exact_ci_read(&wrong, &receipt));
+        assert!(!super::exact_ci_read(
+            &serde_json::json!({"program":"git","args":["push","origin","main"]}),
+            &receipt
+        ));
+        let gap = ["подтвердить успешный CI отправленного коммита"];
+        let pending =
+            serde_json::json!([{"headSha":receipt.revision,"status":"queued","conclusion":null}]);
+        let failed = serde_json::json!([{"headSha":receipt.revision,"status":"completed","conclusion":"failure"}]);
+        assert!(super::observed_publication_ci_pending(
+            &pending,
+            &receipt.revision
+        ));
+        assert!(!super::observed_publication_ci_pending(
+            &pending,
+            &"b".repeat(40)
+        ));
+        assert!(!super::observed_publication_ci_pending(
+            &failed,
+            &receipt.revision
+        ));
+        assert!(!super::observed_publication_ci_pending(
+            &serde_json::json!([]),
+            &receipt.revision
+        ));
+        assert!(!super::observed_publication_ci_pending(
+            &serde_json::json!([pending[0].clone(), failed[0].clone()]),
+            &receipt.revision
+        ));
+        assert!(super::sole_publication_ci_gap(
+            false, true, true, false, false, true, false, &gap
+        ));
+        assert!(!super::sole_publication_ci_gap(
+            false, true, true, false, true, true, false, &gap
+        ));
+        assert!(!super::sole_publication_ci_gap(
+            false, true, true, false, false, false, false, &gap
+        ));
+        assert!(!super::sole_publication_ci_gap(
+            false, false, true, false, false, true, false, &gap
+        ));
+        assert!(!super::sole_publication_ci_gap(
+            false,
+            true,
+            true,
+            false,
+            false,
+            true,
+            false,
+            &[gap[0], "создать commit"]
+        ));
+        assert!(!super::sole_publication_ci_gap(
+            true, true, true, false, false, true, false, &gap
+        ));
     }
 
     #[test]

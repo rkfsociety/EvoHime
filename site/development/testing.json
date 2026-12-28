@@ -2,6 +2,198 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core990-live-delivery-2026-12-28-c2",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Продолжение: красный итог после фактического push. Все четыре запуска CI ещё выполнялись, повторные запросы исчерпали бюджет инструментов; обеспечить интервал 30 секунд не удалось из-за политики shell. Точные флаги, счётчики и причина красной финализации не восстановлены. Проверенный diff только форматирования, локальный pre-push check успешен. После красного ответа независимая проверка подтвердила 8/8 CI и выпуск Core991.",
+        "en": "Continuation: red UI result after actual push. All four CI runs were pending, repeated queries exhausted the tool budget; project shell policy prevented ensuring a 30-second interval. Exact flags, counters and reason for red finalization unavailable. Verified formatting-only diff; local pre-push check succeeded. Independent post-response check confirmed all eight CI runs and Core991 release."
+      }
+    },
+    {
+      "id": "core990-live-delivery-2026-12-28-c1",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 385279,
+        "outputTokens": 7402,
+        "totalTokens": 392681,
+        "cachedTokens": 278528,
+        "durationSeconds": 130.878,
+        "modelRequests": 16,
+        "toolCalls": 17
+      },
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Основной агент: исправлено форматирование, точная публикация 03bedd0d подтверждена; ci_required=true, CI ещё выполнялся, бюджет попытки исчерпан. Метрики агента, без проверяющего; финальная доставка не подтверждена.",
+        "en": "Main agent: formatting corrected, exact push 03bedd0d verified; ci_required=true, CI pending, attempt budget exhausted. Main-agent metrics exclude reviewer; final delivery not confirmed."
+      }
+    },
+    {
+      "id": "core990-live-delivery-2026-12-28-b1",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Отдельная задача исправления CI остановлена пользователем после частичной правки. Два пути получения журнала CI отклонены политикой; подтверждённая частичная правка сохранена. Метрики полного прогона не восстановлены.",
+        "en": "Separate CI correction task paused by user after partial edit. Two CI log access routes rejected by policy; confirmed partial edit preserved. Complete run counters unavailable."
+      }
+    },
+    {
+      "id": "core990-live-delivery-2026-12-28-a2",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 705922,
+        "outputTokens": 24266,
+        "totalTokens": 730188,
+        "cachedTokens": 395200,
+        "durationSeconds": 267.402,
+        "modelRequests": 18,
+        "toolCalls": 25
+      },
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Основной агент, продолжение: изменение, commit и точный push 77003f08 подтверждены, publication_receipt_verified=true. Core сообщил completed/success при ci_required=false, пока CI ещё выполнялся. Затем CI остановился на форматировании; выпуска Core991 из этой ревизии нет. Метрики основного агента, без дочерних и проверяющего.",
+        "en": "Main agent continuation: edits, commit and exact push 77003f08 verified, publication_receipt_verified=true. Core reported completed/success with ci_required=false while CI was pending. CI later failed on formatting; no Core991 release from this revision. Main-agent metrics only, children and reviewer excluded."
+      }
+    },
+    {
+      "id": "core990-live-delivery-2026-12-28-a2-child1",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "agents",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 128521,
+        "outputTokens": 6872,
+        "totalTokens": 135393,
+        "cachedTokens": 89984,
+        "durationSeconds": 45.725,
+        "modelRequests": 7,
+        "toolCalls": 7
+      },
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Отдельный дочерний прогон продолжения: частичный результат. Не входит в показатели основного агента.",
+        "en": "Separate continuation child run: partial outcome. Not included in main-agent counters."
+      }
+    },
+    {
+      "id": "core990-live-delivery-2026-12-28-a1-child2",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "agents",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 2270250,
+        "outputTokens": 11843,
+        "totalTokens": 2282093,
+        "cachedTokens": 46080,
+        "durationSeconds": 250.053,
+        "modelRequests": 15,
+        "toolCalls": 18
+      },
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Отдельный дочерний прогон: iteration_limit, подтверждённых наблюдений исследования нет; многократное обращение к git blame. Формально отмечен успешным, но полезный результат не подтверждён. Не входит в показатели основного агента.",
+        "en": "Separate child run: iteration_limit, zero confirmed research observations, many git blame calls. Marked successful internally but useful result not verified; not included in main-agent counters."
+      }
+    },
+    {
+      "id": "core990-live-delivery-2026-12-28-a1-child1",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "agents",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 137468,
+        "outputTokens": 4959,
+        "totalTokens": 142427,
+        "cachedTokens": 92416,
+        "durationSeconds": 65.533,
+        "modelRequests": 7,
+        "toolCalls": 9
+      },
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Отдельный дочерний прогон первой попытки, частичное завершение. Не входит в показатели основного агента.",
+        "en": "Separate child run in first attempt, partial outcome. Not included in main-agent counters."
+      }
+    },
+    {
+      "id": "core990-live-delivery-2026-12-28-a1",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 278808,
+        "outputTokens": 8506,
+        "totalTokens": 287314,
+        "cachedTokens": 90240,
+        "durationSeconds": 399.806,
+        "modelRequests": 10,
+        "toolCalls": 14
+      },
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Основной агент, первая попытка: budget_exhausted / required_mutation_idle, правки и публикация не подтверждены. Метрики дочерних агентов и проверяющего исключены.",
+        "en": "Main agent, first attempt: budget_exhausted / required_mutation_idle; no edits or publication confirmed. Child and reviewer metrics excluded."
+      }
+    },
+    {
       "id": "core-continuation-delivery-2026-12-28-b2",
       "date": "2026-12-28",
       "platform": "Windows",
@@ -4103,22 +4295,46 @@
   ],
   "issues": [
     {
-      "id": "core-continuation-delivery-2026-12-28",
+      "id": "core990-live-delivery-2026-12-28",
       "area": "core",
       "status": "open",
+      "title": {
+        "ru": "Повторная проверка доставки Core990: подтверждение push и неполное ожидание CI",
+        "en": "Core990 live delivery retest: push verified, CI waiting incomplete"
+      },
+      "note": {
+        "ru": "Core990 опубликован, при живом повторе точный push 77003f08 и квитанция публикации подтверждены. Однако Core завершил задачу как успешную при ещё выполняющемся CI: обязательность CI ошибочно не распознана. Затем CI не прошёл форматирование; выпуск Core991 не состоялся. Попытка исправления была прервана после частичной правки, а новый прогон успешно отправил 03bedd0d с явным требованием CI, но после продолжения интерфейс показал красный итог. На 16:28 UTC+2 CI оставался в работе. Точные внутренние флаги второго красного итога в этом срезе не установлены. Независимая проверка после прогона: 03bedd0d, восемь связанных CI зелёные; Core991 и комплект 1360 опубликованы. Отдельно выявлена непродуктивная работа дочернего агента с git blame (более 2,27 млн входящих токенов, ноль подтверждённых наблюдений) и отказ политики в чтении журналов CI. Во втором продолжении повторные запросы исчерпали бюджет инструментов, а интервал ожидания 30 секунд не удалось обеспечить из-за политики shell; все четыре запуска CI ожидались. Pre-push check успешен.",
+        "en": "Core990 shipped; live replay verified exact push 77003f08 and its publication receipt. However Core completed successfully with CI still pending because the CI obligation was not recognized. CI subsequently failed formatting, so Core991 did not ship from that revision. The correction attempt was paused after a partial edit; a new run successfully pushed 03bedd0d with an explicit CI requirement, but continuation ended with a red UI response. As of 16:28 UTC+2 CI remained active. Exact internal flags of the second red result are not established in this snapshot. Independent post-run verification: 03bedd0d, all eight linked CI runs succeeded; Core991 and compatibility set 1360 shipped. Separate findings: unproductive child git blame usage (over 2.27M input tokens, zero verified observations) and policy rejection of CI log reads. In the second continuation repeated queries exhausted the tool budget; project shell policy prevented ensuring a 30-second interval; all four CI runs were pending. Pre-push check passed."
+      },
+      "source": "docs/audit-core990-live-delivery-2026-12-28.md",
+      "history": [
+        {
+          "date": "2026-12-28",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "core-continuation-delivery-2026-12-28",
+      "area": "core",
+      "status": "partial",
       "title": {
         "ru": "Продолжение теряет или неверно наследует подтверждения доставки",
         "en": "Continuation loses or incorrectly inherits delivery evidence"
       },
       "note": {
-        "ru": "Два живых прогона: первый действительно опубликовал исправление RAG и прошёл CI, но продолжение завершилось красным required_mutation_idle при отсутствии pushed_revision. Во втором первая попытка исчерпала бюджет без правок; продолжение создало локальный коммит и завершилось после пяти ошибок инструментов, публикация не подтверждена. Проверка исходников выявила, что безусловное наследование свидетельств способно ошибочно зачесть доставку другой задачи или ревизии. Требуются привязка свидетельств к задаче и точному удалённому SHA, проверка незавершённых этапов без повторных изменений и корректное ожидание CI. Исправление финализации, выпуск и повторный живой тест не подтверждены.",
-        "en": "Two live runs: the first actually published a RAG fix and passed CI, but continuation ended red with required_mutation_idle and missing pushed_revision. The second exhausted its initial budget without edits; continuation created a local commit and ended after five tool errors, with publication unverified. Source review showed unconditional evidence inheritance could incorrectly credit delivery for another task or revision. Evidence must be bound to the task and exact remote SHA, incomplete stages checked without repeating edits, and CI waiting handled correctly. Finalization correction, release and live replay are not yet verified."
+        "ru": "Два живых прогона: первый действительно опубликовал исправление RAG и прошёл CI, но продолжение завершилось красным required_mutation_idle при отсутствии pushed_revision. Во втором первая попытка исчерпала бюджет без правок; продолжение создало локальный коммит и завершилось после пяти ошибок инструментов, публикация не подтверждена. Проверка исходников выявила, что безусловное наследование свидетельств способно ошибочно зачесть доставку другой задачи или ревизии. Требуются привязка свидетельств к задаче и точному удалённому SHA, проверка незавершённых этапов без повторных изменений и корректное ожидание CI. Исправление финализации, выпуск и повторный живой тест не подтверждены. Core990 опубликован; повтор подтвердил точный push и квитанцию. Обязанность CI не распознана в первом повторе, во втором при явном требовании CI отображён красный итог. Подробности: docs/audit-core990-live-delivery-2026-12-28.md. Проблема не закрыта.",
+        "en": "Two live runs: the first actually published a RAG fix and passed CI, but continuation ended red with required_mutation_idle and missing pushed_revision. The second exhausted its initial budget without edits; continuation created a local commit and ended after five tool errors, with publication unverified. Source review showed unconditional evidence inheritance could incorrectly credit delivery for another task or revision. Evidence must be bound to the task and exact remote SHA, incomplete stages checked without repeating edits, and CI waiting handled correctly. Finalization correction, release and live replay are not yet verified. Core990 shipped; replay verified exact push and receipt. CI obligation missed in the first replay; red UI result in second despite explicit CI requirement. Details: docs/audit-core990-live-delivery-2026-12-28.md. Issue remains unresolved."
       },
       "source": "docs/audit-core-continuation-delivery-2026-12-28.md",
       "history": [
         {
           "date": "2026-12-28",
           "status": "open"
+        },
+        {
+          "date": "2026-12-28",
+          "status": "partial"
         }
       ]
     },

@@ -422,7 +422,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             &[],
         ),
         "git_blame" => object(
-            serde_json::json!({"path":string("Workspace-relative file path"),"start_line":integer(),"end_line":integer()}),
+            serde_json::json!({"path":string("Workspace-relative file path"),"start_line":{"type":"integer","minimum":1,"description":"First line (with end_line); omit both to start at line 1"},"end_line":{"type":"integer","minimum":1,"description":"Last requested line; results include at most 100 lines and next_start_line/next_end_line when more remain"}}),
             &["path"],
         ),
         "git_fetch" => object(
@@ -550,6 +550,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                 "command": string("Required unless program is supplied. Legacy single direct command string; prefer program + args. No shell/interpreter or inline code"),
                 "args": {"type": "array", "items": {"type": "string"}, "description":"Optional arguments for program; args alone do not form an invocation"},
                 "cwd": string("Working directory"),
+                "expected_ci_sha": string("Full 40-character commit SHA for read-only CI diagnostics; use with program gh and args [api, repos/OWNER/REPO/actions/jobs/JOB_ID/logs], no cwd override"),
                 "timeout_ms": integer()
             },
             "required": [],

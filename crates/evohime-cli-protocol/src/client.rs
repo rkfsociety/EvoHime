@@ -53,7 +53,12 @@ where
                         session_id: client_id,
                         session_epoch: 0,
                         last_event_sequence: after_sequence,
-                        capabilities: vec!["headless-cli".into(), "replay".into(), "resync".into()],
+                        capabilities: vec![
+                            "headless-cli".into(),
+                            "replay".into(),
+                            "resync".into(),
+                            "local-assistant-bridge-v1".into(),
+                        ],
                         client_role: "cli".into(),
                         nonce,
                         proof,

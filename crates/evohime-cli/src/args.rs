@@ -7,6 +7,20 @@ fn bounded(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.bytes().any(|byte| byte.is_ascii_control())
 }
 
+fn valid_bridge_uuid(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).ok().is_some_and(|id| {
+        id.get_version_num() == 4
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.to_string() == value
+    })
+}
+
+fn valid_bridge_connection(value: &str) -> bool {
+    value
+        .strip_prefix("local-assistant-")
+        .is_some_and(valid_bridge_uuid)
+}
+
 /// Parses one command and validates its bounded text arguments.
 ///
 /// The first element is the command name. For `run`, workspace should be passed
@@ -109,6 +123,37 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                 _ => Command::Resume { task_id, json },
             })
         }
+        "bridge" => match args.get(1).map(String::as_str) {
+            Some("request") if args.len() == 2 => Ok(Command::BridgeRequest),
+            Some("status") if args.len() == 3 && valid_bridge_connection(&args[2]) => {
+                Ok(Command::BridgeStatus {
+                    connection_id: args[2].clone(),
+                })
+            }
+            Some(operation @ ("submit-proposal" | "proposal-status" | "cancel-proposal"))
+                if args.len() == 4
+                    && valid_bridge_connection(&args[2])
+                    && valid_bridge_uuid(&args[3]) =>
+            {
+                let connection_id = args[2].clone();
+                let proposal_id = args[3].clone();
+                Ok(match operation {
+                    "submit-proposal" => Command::BridgeSubmitProposal {
+                        connection_id,
+                        proposal_id,
+                    },
+                    "proposal-status" => Command::BridgeProposalStatus {
+                        connection_id,
+                        proposal_id,
+                    },
+                    _ => Command::BridgeCancelProposal {
+                        connection_id,
+                        proposal_id,
+                    },
+                })
+            }
+            _ => Err(ParseError::Usage),
+        },
         "doctor" if args.iter().skip(1).all(|arg| arg == "--json") => Ok(Command::Doctor { json }),
         _ => Err(ParseError::Usage),
     }

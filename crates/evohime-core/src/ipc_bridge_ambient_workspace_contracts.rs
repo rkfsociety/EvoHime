@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "ipc_bridge_local_assistant.rs"]
+mod local_assistant;
+
 /// A declared packet actor or envelope client ID is not a principal. Only
 /// the authenticated local Shell connection controls handoff metadata.
 fn handoff_ipc_principal(
@@ -798,6 +801,15 @@ impl IpcBridge {
                 self.write_response(writer, "model_edit_protocol_registry.result", result)
                     .await?;
             }
+            Some(generated::command_envelope::Command::RemoteConversationChannels(request))
+                if request.operation.starts_with("local_bridge.") =>
+            {
+                let result = self
+                    .local_assistant_bridge(&request_id, &request, authenticated_client)
+                    .await;
+                self.write_response(writer, "local_assistant_bridge.result", result)
+                    .await?;
+            }
             Some(generated::command_envelope::Command::RemoteConversationChannels(request)) => {
                 let operation = if request.operation.is_empty() {
                     "inspect".to_owned()
@@ -1143,6 +1155,7 @@ mod handoff_auth_tests {
     #[test]
     fn only_a_handshake_authenticated_shell_has_a_handoff_principal() {
         let client = |role: &str| AuthenticatedIpcClient {
+            owner_shell_verified: false,
             client_id: "desktop".into(),
             client_role: role.into(),
             client_capabilities: Vec::new(),

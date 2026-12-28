@@ -405,6 +405,12 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                 // transport. Reject pair/admit before any claim or service call:
                 // JSON identity fields cannot authenticate an external caller.
                 v::authorize_local_management(&operation).map_err(|e| e.to_string())?;
+                if connection_id
+                    .get(..v::LOCAL_ASSISTANT_PREFIX.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(v::LOCAL_ASSISTANT_PREFIX))
+                {
+                    return Err("local_assistant_requires_dedicated_authenticated_route".into());
+                }
                 let now_ms = crate::task_memory::now_millis() as i64;
                 let journal = state
                     .lock()

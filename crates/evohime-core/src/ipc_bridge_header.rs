@@ -708,6 +708,8 @@ pub struct IpcBridge {
 /// may gate privileged routes such as the Hive conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AuthenticatedIpcClient {
+    /// Independently OS-attested installed owner Shell process generation.
+    pub(crate) owner_shell_verified: bool,
     /// Verified client identifier from the handshake allowance.
     pub(crate) client_id: String,
     /// Verified client role (`shell`, `listener`, or `cli`).
@@ -830,6 +832,7 @@ mod authenticated_client_capability_tests {
 
     fn client(capabilities: &[&str]) -> AuthenticatedIpcClient {
         AuthenticatedIpcClient {
+            owner_shell_verified: false,
             client_id: "test-client".into(),
             client_role: "shell".into(),
             client_capabilities: capabilities.iter().map(|cap| (*cap).to_string()).collect(),

@@ -16,7 +16,7 @@ pub(crate) struct RuleDenial {
 
 const FILE_EDIT_ALLOWED: &str = "Допустимо: чтение, поиск (grep, glob, list_dir), git status/diff/log и другие операции без изменения файлов. Изменения может внести только человек.";
 const PUBLICATION_ALLOWED: &str = "Допустимо: подготовить коммит локально (git add, git commit) и сообщить хозяину, что публикация готова и ожидает его решения. Просмотр релизов (gh release view) разрешён.";
-const LOCAL_BUILD_ALLOWED: &str = "Допустимо: встроенные read/grep/glob для файлов; отдельные команды git status/diff/log/add/commit, git show HEAD:путь и git ls-remote origin refs/tags/префикс* через структурированные program/args, git ls-remote origin refs/heads/main, gh run list/view, GET gh api repos/{owner}/{repo}/commits?sha=main&per_page=3 через bash с program и args (один элемент массива для endpoint), скрипт pre-push-check. Не объединяй команды в shell. Сборку и тесты выполняет CI после push.";
+const LOCAL_BUILD_ALLOWED: &str = "Допустимо: встроенные read/grep/glob для файлов; отдельные команды git status/diff/log/add/commit, git show HEAD:путь и git ls-remote origin refs/tags/префикс* через структурированные program/args, git ls-remote origin refs/heads/main, gh run list/view, журналы задания CI через bash program gh с args [api, repos/OWNER/REPO/actions/jobs/JOB_ID/logs] и expected_ci_sha (точный SHA), GET gh api repos/{owner}/{repo}/commits?sha=main&per_page=3 через bash с program и args (один элемент массива для endpoint), скрипт pre-push-check. Не объединяй команды в shell. Сборку и тесты выполняет CI после push.";
 
 fn file_edit_denial(scope: &str) -> RuleDenial {
     RuleDenial {
@@ -448,12 +448,13 @@ fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<RuleDenial>
             .map(|command| !allowed_project_command(command))
             .unwrap_or(true),
         "bash" => {
-            !direct_invocation_allowed(input, allowed_direct_project_command)
-                || (input.get("program").is_none()
-                    && !input
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .is_some_and(allowed_project_command))
+            !crate::shell::is_verified_ci_job_log(input)
+                && (!direct_invocation_allowed(input, allowed_direct_project_command)
+                    || (input.get("program").is_none()
+                        && !input
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .is_some_and(allowed_project_command)))
         }
         "run_script" => {
             let script = input
@@ -960,6 +961,37 @@ mod tests {
         ] {
             assert!(!allowed_project_command(command), "{command}");
         }
+    }
+
+    #[test]
+    fn only_structured_verified_ci_job_logs_cross_local_build_gate() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("AGENTS.md"),
+            "ЛОКАЛЬНО НИЧЕГО НЕ СОБИРАЕМ И НЕ ТЕСТИРУЕМ",
+        )
+        .unwrap();
+        let endpoint = "repos/team/project/actions/jobs/123/logs";
+        let sha = "1234567890abcdef1234567890abcdef12345678";
+        assert!(denial_for_root(
+            root.path(),
+            "bash",
+            &serde_json::json!({"program":"gh","args":["api",endpoint],"expected_ci_sha":sha})
+        )
+        .is_none());
+        assert!(denial_for_root(
+            root.path(),
+            "bash",
+            &serde_json::json!({"program":"gh","args":["api",endpoint]})
+        )
+        .is_some());
+        assert!(denial_for_root(root.path(), "bash", &serde_json::json!({"program":"gh","args":["api",endpoint,"--method","POST"],"expected_ci_sha":sha})).is_some());
+        assert!(denial_for_root(
+            root.path(),
+            "shell",
+            &serde_json::json!({"command":format!("gh api {endpoint}")})
+        )
+        .is_some());
     }
 
     #[test]

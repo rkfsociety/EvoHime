@@ -1,0 +1,1737 @@
+//! Owner-approved local assistant transport with optional proposal inbox.
+//! No generic command, task dispatch, approval or raw Hive projection crosses this route.
+
+use super::*;
+use evohime_local_storage::remote_conversation_channels_store as store;
+use evohime_service_contract::remote_conversation_channels as channel;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+const PENDING_SCOPE: &str = "local-assistant-pending";
+const MAX_NONCES: usize = 128;
+const NONCE_TTL_MS: i64 = 30_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantScope {
+    project_id: String,
+    binding_digest: String,
+    #[serde(default)]
+    allow_proposals: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairRequest {
+    public_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveRequest {
+    fingerprint: String,
+    project_id: String,
+    #[serde(default)]
+    allow_proposals: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusRequest {
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitProposalRequest {
+    proposal_id: String,
+    goal: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedProposalRequest {
+    proposal_id: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerProposalRequest {
+    proposal_id: String,
+}
+
+struct Nonce {
+    value: String,
+    grant_version: u64,
+    expires_at_ms: i64,
+}
+
+static NONCES: OnceLock<Mutex<HashMap<(String, String), Nonce>>> = OnceLock::new();
+static LAST_STATUS: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+
+fn nonces() -> &'static Mutex<HashMap<(String, String), Nonce>> {
+    NONCES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix(channel::LOCAL_ASSISTANT_PREFIX)
+        .and_then(|value| uuid::Uuid::parse_str(value).ok())
+        .is_some_and(|uuid| {
+            uuid.get_version_num() == 4
+                && format!("{}{uuid}", channel::LOCAL_ASSISTANT_PREFIX) == id
+        })
+}
+
+fn valid_hex(value: &str, bytes: usize) -> bool {
+    value.len() == bytes * 2
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn public_fingerprint(public_key: &str) -> Result<String, &'static str> {
+    if !valid_hex(public_key, 32) {
+        return Err("invalid_public_key");
+    }
+    let bytes = hex::decode(public_key).map_err(|_| "invalid_public_key")?;
+    Ok(crate::sha256_hex(&bytes))
+}
+
+fn project_scope(
+    settings: &crate::hive_settings::HiveSettings,
+    project_id: &str,
+    allow_proposals: bool,
+) -> Result<GrantScope, &'static str> {
+    if project_id.is_empty() || project_id.len() > 128 || project_id.chars().any(char::is_control) {
+        return Err("project_not_available");
+    }
+    let mut projects = settings
+        .projects()
+        .iter()
+        .filter(|project| project.project_id == project_id);
+    let project = projects.next().ok_or("project_not_available")?;
+    if projects.next().is_some() {
+        return Err("project_not_available");
+    }
+    Ok(GrantScope {
+        project_id: project_id.to_owned(),
+        binding_digest: project_binding_digest(project_id, &project.path)?,
+        allow_proposals,
+    })
+}
+
+fn project_binding_digest(project_id: &str, raw_path: &str) -> Result<String, &'static str> {
+    let path = std::fs::canonicalize(raw_path).map_err(|_| "project_not_available")?;
+    if !path.is_dir() {
+        return Err("project_not_available");
+    }
+    let path = path.to_str().ok_or("project_not_available")?;
+    Ok(canonical_binding_digest(project_id, path))
+}
+
+fn canonical_binding_digest(project_id: &str, path: &str) -> String {
+    crate::sha256_hex(format!("local-assistant-project-v1\0{project_id}\0{path}").as_bytes())
+}
+
+fn load_connection(
+    db: &rusqlite::Connection,
+    id: &str,
+) -> Result<(store::ConnectionRecord, channel::ChannelConnection), &'static str> {
+    if !valid_id(id) {
+        return Err("connection_not_available");
+    }
+    let row = store::load(db, id)
+        .map_err(|_| "storage_failed")?
+        .ok_or("connection_not_available")?;
+    let record: channel::ChannelConnection =
+        serde_json::from_slice(&row.connection_json).map_err(|_| "invalid_grant_record")?;
+    if record.connection_id != id
+        || record.provider != channel::Provider::Generic
+        || record.owner_scope != row.owner_scope
+        || record.revision != row.version
+        || channel::canonical_hash(&record).ok().as_deref() != Some(row.content_hash.as_str())
+        || public_fingerprint(&record.external_identity).is_err()
+        || record.queue_limit != 1
+        || record.attachment_limit_bytes != 0
+    {
+        return Err("invalid_grant_record");
+    }
+    Ok((row, record))
+}
+
+fn load_active_connection(
+    db: &rusqlite::Connection,
+    id: &str,
+    now: i64,
+) -> Result<channel::ChannelConnection, &'static str> {
+    let (_, record) = load_connection(db, id)?;
+    active_scope(&record, now)?;
+    let claim = store::local_assistant_claim(db, id)
+        .map_err(|_| "storage_failed")?
+        .ok_or("grant_not_active")?;
+    if !claim.consumed
+        || claim.external_identity != record.external_identity
+        || claim.fingerprint != public_fingerprint(&record.external_identity)?
+    {
+        return Err("grant_not_active");
+    }
+    Ok(record)
+}
+
+fn save_connection(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+    expected: u64,
+    key: &str,
+    now: i64,
+) -> Result<(), &'static str> {
+    let encoded = serde_json::to_vec(record).map_err(|_| "storage_failed")?;
+    let digest = channel::canonical_hash(record).map_err(|_| "invalid_grant_record")?;
+    if !store::save(
+        db,
+        store::ConnectionInput {
+            id: &record.connection_id,
+            owner_scope: &record.owner_scope,
+            connection_json: &encoded,
+            content_hash: &digest,
+            expected_version: expected,
+            idempotency_key: key,
+            now_ms: now,
+        },
+    )
+    .map_err(|_| "storage_failed")?
+    {
+        return Err("revision_conflict");
+    }
+    Ok(())
+}
+
+fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantScope, &'static str> {
+    if record.state != channel::ConnectionState::Active || record.expires_at_ms <= now {
+        return Err("grant_not_active");
+    }
+    let scope: GrantScope =
+        serde_json::from_str(&record.owner_scope).map_err(|_| "invalid_grant_record")?;
+    if !valid_hex(&scope.binding_digest, 32) {
+        return Err("invalid_grant_record");
+    }
+    Ok(scope)
+}
+
+fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'static str> {
+    let state = if record.expires_at_ms <= now && record.state != channel::ConnectionState::Revoked
+    {
+        channel::ConnectionState::Expired
+    } else {
+        record.state.clone()
+    };
+    let scope = if record.state == channel::ConnectionState::Active
+        || record.state == channel::ConnectionState::Revoked
+    {
+        serde_json::from_str::<GrantScope>(&record.owner_scope).ok()
+    } else {
+        None
+    };
+    let project_id = scope.as_ref().map(|value| &value.project_id);
+    let allow_proposals = scope.as_ref().is_some_and(|value| value.allow_proposals);
+    Ok(json!({
+        "connection_id":record.connection_id, "fingerprint":public_fingerprint(&record.external_identity)?,
+        "state":state, "version":record.revision, "expires_at_ms":record.expires_at_ms,
+        "project_id":project_id,"allow_proposals":allow_proposals,
+    }))
+}
+
+fn public_pairing_projection(
+    record: &channel::ChannelConnection,
+    now: i64,
+) -> Result<Value, &'static str> {
+    let mut value = projection(record, now)?;
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("project_id");
+        fields.remove("allow_proposals");
+    }
+    Ok(value)
+}
+
+fn request_pairing(
+    db: &rusqlite::Connection,
+    public_key: &str,
+    key: &str,
+    now: i64,
+) -> Result<Value, &'static str> {
+    let fingerprint = public_fingerprint(public_key)?;
+    let tx = db.unchecked_transaction().map_err(|_| "storage_failed")?;
+    let ids = store::local_assistant_ids(&tx, channel::MAX_LOCAL_ASSISTANT_GRANTS + 1)
+        .map_err(|_| "storage_failed")?;
+    let mut retained = 0;
+    for id in &ids {
+        let (_, record) = load_connection(&tx, id)?;
+        if record.expires_at_ms <= now {
+            let claim = store::local_assistant_claim(&tx, id)
+                .map_err(|_| "storage_failed")?
+                .ok_or("invalid_grant_record")?;
+            if claim.external_identity != record.external_identity
+                || claim.fingerprint != public_fingerprint(&record.external_identity)?
+            {
+                return Err("invalid_grant_record");
+            }
+            if !store::remove_expired_local_assistant(&tx, id, record.revision)
+                .map_err(|_| "storage_failed")?
+            {
+                return Err("invalid_grant_record");
+            }
+            continue;
+        }
+        retained += 1;
+        if record.external_identity == public_key {
+            if record.state == channel::ConnectionState::Revoked {
+                return Err("fresh_key_required");
+            }
+            let value = public_pairing_projection(&record, now)?;
+            tx.commit().map_err(|_| "storage_failed")?;
+            return Ok(value);
+        }
+    }
+    if retained >= channel::MAX_LOCAL_ASSISTANT_GRANTS {
+        return Err("local_grant_capacity");
+    }
+    let record = channel::ChannelConnection {
+        schema_version: channel::SCHEMA_VERSION,
+        connection_id: format!(
+            "{}{}",
+            channel::LOCAL_ASSISTANT_PREFIX,
+            uuid::Uuid::new_v4()
+        ),
+        owner_scope: PENDING_SCOPE.into(),
+        provider: channel::Provider::Generic,
+        external_identity: public_key.to_owned(),
+        state: channel::ConnectionState::Pairing,
+        revision: 1,
+        queue_limit: 1,
+        attachment_limit_bytes: 0,
+        expires_at_ms: now.saturating_add(channel::PAIRING_TTL_MS),
+    };
+    save_connection(&tx, &record, 0, key, now)?;
+    if !store::save_pairing(
+        &tx,
+        &record.connection_id,
+        &fingerprint,
+        record.expires_at_ms,
+        &record.external_identity,
+    )
+    .map_err(|_| "storage_failed")?
+    {
+        return Err("storage_failed");
+    }
+    tx.commit().map_err(|_| "storage_failed")?;
+    public_pairing_projection(&record, now)
+}
+
+fn approve_pairing(
+    db: &rusqlite::Connection,
+    id: &str,
+    expected: u64,
+    key: &str,
+    fingerprint: &str,
+    scope: &GrantScope,
+    now: i64,
+) -> Result<Value, &'static str> {
+    let tx = db.unchecked_transaction().map_err(|_| "storage_failed")?;
+    let (row, mut record) = load_connection(&tx, id)?;
+    if public_fingerprint(&record.external_identity)? != fingerprint {
+        return Err("fingerprint_mismatch");
+    }
+    if row.idempotency_key == key
+        && expected.checked_add(1) == Some(row.version)
+        && active_scope(&record, now).as_ref() == Ok(scope)
+    {
+        return projection(&record, now);
+    }
+    if row.version != expected
+        || record.state != channel::ConnectionState::Pairing
+        || record.owner_scope != PENDING_SCOPE
+        || record.expires_at_ms <= now
+    {
+        return Err("grant_not_pending");
+    }
+    let mut active = 0;
+    for other in store::local_assistant_ids(&tx, channel::MAX_LOCAL_ASSISTANT_GRANTS)
+        .map_err(|_| "storage_failed")?
+    {
+        let (_, candidate) = load_connection(&tx, &other)?;
+        if candidate.state == channel::ConnectionState::Active && candidate.expires_at_ms > now {
+            active += 1;
+        }
+    }
+    if active >= channel::MAX_CHANNELS {
+        return Err("active_grant_capacity");
+    }
+    let claim = store::local_assistant_claim(&tx, id)
+        .map_err(|_| "storage_failed")?
+        .ok_or("grant_not_pending")?;
+    if claim.consumed
+        || claim.fingerprint != fingerprint
+        || claim.external_identity != record.external_identity
+        || claim.expires_at_ms != record.expires_at_ms
+        || claim.expires_at_ms <= now
+    {
+        return Err("grant_not_pending");
+    }
+    if !store::consume_pairing(&tx, id, fingerprint, &record.external_identity, now)
+        .map_err(|_| "storage_failed")?
+    {
+        return Err("grant_not_pending");
+    }
+    record.owner_scope = serde_json::to_string(scope).map_err(|_| "storage_failed")?;
+    record.state = channel::ConnectionState::Active;
+    record.revision = record.revision.checked_add(1).ok_or("revision_conflict")?;
+    record.expires_at_ms = now.saturating_add(channel::LOCAL_ASSISTANT_GRANT_TTL_MS);
+    save_connection(&tx, &record, expected, key, now)?;
+    tx.commit().map_err(|_| "storage_failed")?;
+    projection(&record, now)
+}
+
+fn revoke_grant(
+    db: &rusqlite::Connection,
+    id: &str,
+    expected: u64,
+    key: &str,
+    now: i64,
+) -> Result<Value, &'static str> {
+    let tx = db.unchecked_transaction().map_err(|_| "storage_failed")?;
+    let (row, mut record) = load_connection(&tx, id)?;
+    if row.idempotency_key == key
+        && expected.checked_add(1) == Some(row.version)
+        && record.state == channel::ConnectionState::Revoked
+    {
+        return projection(&record, now);
+    }
+    if row.version != expected || record.state == channel::ConnectionState::Revoked {
+        return Err("revision_conflict");
+    }
+    record.state = channel::ConnectionState::Revoked;
+    record.revision = record.revision.checked_add(1).ok_or("revision_conflict")?;
+    save_connection(&tx, &record, expected, key, now)?;
+    tx.commit().map_err(|_| "storage_failed")?;
+    projection(&record, now)
+}
+
+fn take_nonce(client_id: &str, id: &str) -> Result<Nonce, &'static str> {
+    nonces()
+        .lock()
+        .map_err(|_| "nonce_unavailable")?
+        .remove(&(client_id.to_owned(), id.to_owned()))
+        .ok_or("proof_rejected")
+}
+
+fn verify_signature(
+    record: &channel::ChannelConnection,
+    client_id: &str,
+    request_id: &str,
+    nonce: &Nonce,
+    signature: &str,
+    now: i64,
+) -> Result<(), &'static str> {
+    if nonce.expires_at_ms <= now
+        || nonce.grant_version != record.revision
+        || !valid_hex(signature, 64)
+    {
+        return Err("proof_rejected");
+    }
+    let public_key = hex::decode(&record.external_identity).map_err(|_| "proof_rejected")?;
+    let signature = hex::decode(signature).map_err(|_| "proof_rejected")?;
+    let message = evohime_desktop_ipc::session::local_assistant_status_challenge_message(
+        &record.connection_id,
+        client_id,
+        record.revision,
+        request_id,
+        &nonce.value,
+    );
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(&message, &signature)
+        .map_err(|_| "proof_rejected")
+}
+
+fn status_admitted(id: &str) -> Result<(), &'static str> {
+    let mut last = LAST_STATUS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| "status_unavailable")?;
+    last.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(1));
+    if last
+        .get(id)
+        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1))
+    {
+        return Err("status_rate_limited");
+    }
+    if !last.contains_key(id) && last.len() >= channel::MAX_LOCAL_ASSISTANT_GRANTS {
+        return Err("status_capacity");
+    }
+    last.insert(id.to_owned(), std::time::Instant::now());
+    Ok(())
+}
+
+fn safe_reason(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 80
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+    .then_some(value)
+}
+
+fn valid_proposal_id(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).ok().is_some_and(|id| {
+        id.get_version_num() == 4
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.to_string() == value
+    })
+}
+
+fn valid_goal(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= store::MAX_LOCAL_PROPOSAL_GOAL_BYTES
+        && !value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
+enum ProposalIntent<'a> {
+    Submit(&'a str),
+    Inspect,
+    Resolve(&'static str),
+}
+
+struct SignedProposal<'a> {
+    operation: &'a str,
+    proposal_id: &'a str,
+    goal_sha256: &'a str,
+    signature: &'a str,
+}
+
+fn verify_proposal_signature(
+    record: &channel::ChannelConnection,
+    client_id: &str,
+    request_id: &str,
+    nonce: &Nonce,
+    proof: &SignedProposal<'_>,
+    now: i64,
+) -> Result<(), &'static str> {
+    if nonce.expires_at_ms <= now
+        || nonce.grant_version != record.revision
+        || !valid_hex(proof.signature, 64)
+    {
+        return Err("proof_rejected");
+    }
+    let public_key = hex::decode(&record.external_identity).map_err(|_| "proof_rejected")?;
+    let signature = hex::decode(proof.signature).map_err(|_| "proof_rejected")?;
+    let message = evohime_desktop_ipc::session::local_assistant_proposal_challenge_message(
+        &record.connection_id,
+        client_id,
+        record.revision,
+        request_id,
+        &nonce.value,
+        proof.operation,
+        proof.proposal_id,
+        proof.goal_sha256,
+    );
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(&message, &signature)
+        .map_err(|_| "proof_rejected")
+}
+
+fn proposal_scope_matches(
+    p: &store::LocalAssistantProposal,
+    record: &channel::ChannelConnection,
+    scope: &GrantScope,
+) -> bool {
+    p.connection_id == record.connection_id
+        && p.project_id == scope.project_id
+        && p.binding_digest == scope.binding_digest
+        && public_fingerprint(&record.external_identity).as_deref() == Ok(p.fingerprint.as_str())
+        && valid_proposal_id(&p.proposal_id)
+        && valid_goal(&p.goal)
+        && crate::sha256_hex(p.goal.as_bytes()) == p.goal_digest
+        && matches!(
+            p.state.as_str(),
+            "pending" | "reviewed" | "dismissed" | "cancelled"
+        )
+}
+
+fn proposal_projection(p: &store::LocalAssistantProposal) -> Value {
+    json!({"proposal_id":p.proposal_id,"project_id":p.project_id,"state":p.state,
+        "created_at_ms":p.created_at_ms,"updated_at_ms":p.updated_at_ms})
+}
+
+fn owner_proposal_projection(p: &store::LocalAssistantProposal, grant_version: u64) -> Value {
+    json!({"connection_id":p.connection_id,"grant_version":grant_version,"proposal_id":p.proposal_id,
+        "project_id":p.project_id,"state":p.state,"goal":p.goal,"created_at_ms":p.created_at_ms,"updated_at_ms":p.updated_at_ms})
+}
+
+fn apply_proposal_intent(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+    scope: &GrantScope,
+    proposal_id: &str,
+    intent: ProposalIntent<'_>,
+    now: i64,
+) -> Result<Value, &'static str> {
+    if !scope.allow_proposals {
+        return Err("permission_denied");
+    }
+    if !valid_proposal_id(proposal_id) {
+        return Err("invalid_request");
+    }
+    let tx = db.unchecked_transaction().map_err(|_| "storage_failed")?;
+    let current = load_active_connection(&tx, &record.connection_id, now)?;
+    if current != *record || active_scope(&current, now)? != *scope {
+        return Err("grant_not_active");
+    }
+    let existing = store::local_assistant_proposal(&tx, &record.connection_id, proposal_id)
+        .map_err(|_| "storage_failed")?;
+    if existing
+        .as_ref()
+        .is_some_and(|p| !proposal_scope_matches(p, record, scope))
+    {
+        return Err("invalid_proposal_record");
+    }
+    let result = match intent {
+        ProposalIntent::Submit(goal) => {
+            if !valid_goal(goal) {
+                return Err("invalid_request");
+            }
+            let digest = crate::sha256_hex(goal.as_bytes());
+            if let Some(p) = existing {
+                if p.goal_digest != digest || p.goal != goal {
+                    return Err("proposal_id_conflict");
+                }
+                proposal_projection(&p)
+            } else {
+                let p = store::LocalAssistantProposal {
+                    connection_id: record.connection_id.clone(),
+                    proposal_id: proposal_id.to_owned(),
+                    project_id: scope.project_id.clone(),
+                    binding_digest: scope.binding_digest.clone(),
+                    fingerprint: public_fingerprint(&record.external_identity)?,
+                    goal_digest: digest,
+                    goal: goal.to_owned(),
+                    state: "pending".to_owned(),
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                };
+                if !store::insert_local_assistant_proposal(&tx, &p).map_err(|_| "storage_failed")? {
+                    return Err("proposal_capacity");
+                }
+                proposal_projection(&p)
+            }
+        }
+        ProposalIntent::Inspect => proposal_projection(&existing.ok_or("proposal_not_available")?),
+        ProposalIntent::Resolve(state) => {
+            let mut p = existing.ok_or("proposal_not_available")?;
+            if p.state != state {
+                if p.state != "pending" {
+                    return Err("proposal_already_resolved");
+                }
+                if !store::resolve_local_assistant_proposal(
+                    &tx,
+                    &record.connection_id,
+                    proposal_id,
+                    state,
+                    now,
+                )
+                .map_err(|_| "storage_failed")?
+                {
+                    return Err("proposal_already_resolved");
+                }
+                p.state = state.to_owned();
+                p.updated_at_ms = now;
+            }
+            proposal_projection(&p)
+        }
+    };
+    tx.commit().map_err(|_| "storage_failed")?;
+    Ok(result)
+}
+
+// Read the authoritative settings DB while its mutex is held. Unlike the
+// general journal getter, this is strictly read-only (no migration write).
+fn read_settings_locked(
+    db: &rusqlite::Connection,
+) -> Result<crate::hive_settings::HiveSettings, &'static str> {
+    match evohime_local_storage::schema_driven_agent_configuration_store::load(
+        db,
+        crate::hive_settings::HIVE_SETTINGS_SCOPE,
+    )
+    .map_err(|_| "storage_failed")?
+    {
+        Some((_schema, snapshot, _revision)) => {
+            crate::hive_settings::HiveSettings::from_json(&snapshot).map_err(|_| "storage_failed")
+        }
+        None => Ok(crate::hive_settings::HiveSettings::default()),
+    }
+}
+
+impl IpcBridge {
+    pub(super) async fn local_assistant_bridge(
+        &self,
+        request_id: &str,
+        request: &generated::RemoteConversationChannelsCommand,
+        client: Option<&AuthenticatedIpcClient>,
+    ) -> Vec<u8> {
+        let outcome = self
+            .local_assistant_bridge_inner(request_id, request, client)
+            .await;
+        serde_json::to_vec(&match outcome {
+            Ok(value) => json!({"request_id":request_id,"accepted":true,"result":value}),
+            Err(code) => json!({"request_id":request_id,"accepted":false,"error_code":code}),
+        })
+        .unwrap_or_default()
+    }
+
+    async fn local_assistant_bridge_inner(
+        &self,
+        request_id: &str,
+        request: &generated::RemoteConversationChannelsCommand,
+        client: Option<&AuthenticatedIpcClient>,
+    ) -> Result<Value, &'static str> {
+        if !cfg!(windows) {
+            return Err("local_assistant_unavailable");
+        }
+        let client = client.ok_or("permission_denied")?;
+        if client.is_hive_daemon()
+            || (client.client_role == "shell" && !client.owner_shell_verified)
+            || (client.client_role == "cli"
+                && !client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local-assistant-bridge-v1"))
+        {
+            return Err("permission_denied");
+        }
+        if request.schema_version != 1
+            || request.payload.len() > 8192
+            || uuid::Uuid::parse_str(request_id).is_err()
+            || uuid::Uuid::parse_str(&request.idempotency_key).is_err()
+        {
+            return Err("invalid_request");
+        }
+        let id = request.connection_id.as_str();
+        let key = request.idempotency_key.as_str();
+        match (client.client_role.as_str(), request.operation.as_str()) {
+            ("cli", "local_bridge.request") => {
+                if !id.is_empty() || request.expected_version != 0 {
+                    return Err("invalid_request");
+                }
+                let input: PairRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                request_pairing(
+                    db.connection(),
+                    &input.public_key,
+                    key,
+                    crate::task_memory::now_millis() as i64,
+                )
+            }
+            ("shell", "local_bridge.owner_list") => {
+                if id != "local-assistant-list" || !request.payload.is_empty() {
+                    return Err("invalid_request");
+                }
+                let settings = self
+                    .journal
+                    .hive_settings()
+                    .await
+                    .map_err(|_| "storage_failed")?;
+                let projects = settings.projects().iter().filter(|project| project_scope(&settings,&project.project_id,false).is_ok())
+                    .take(64).map(|project| json!({"project_id":project.project_id,"label":project.name.chars().take(80).collect::<String>()}))
+                    .collect::<Vec<_>>();
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let ids = store::local_assistant_ids(
+                    db.connection(),
+                    channel::MAX_LOCAL_ASSISTANT_GRANTS,
+                )
+                .map_err(|_| "storage_failed")?;
+                let mut grants = Vec::new();
+                for id in ids {
+                    let (_, record) = load_connection(db.connection(), &id)?;
+                    grants.push(projection(&record, now)?);
+                }
+                Ok(json!({"grants":grants,"projects":projects,"projects_bounded":true}))
+            }
+            ("shell", "local_bridge.approve") => {
+                let input: ApproveRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let scope = project_scope(&settings, &input.project_id, input.allow_proposals)?;
+                let db = self.journal.database().lock().await;
+                approve_pairing(
+                    db.connection(),
+                    id,
+                    request.expected_version,
+                    key,
+                    &input.fingerprint,
+                    &scope,
+                    crate::task_memory::now_millis() as i64,
+                )
+            }
+            ("shell", "local_bridge.revoke") => {
+                if !request.payload.is_empty() {
+                    return Err("invalid_request");
+                }
+                let db = self.journal.database().lock().await;
+                revoke_grant(
+                    db.connection(),
+                    id,
+                    request.expected_version,
+                    key,
+                    crate::task_memory::now_millis() as i64,
+                )
+            }
+            ("shell", "local_bridge.owner_proposals") => {
+                if id != "local-assistant-list"
+                    || request.expected_version != 0
+                    || !request.payload.is_empty()
+                {
+                    return Err("invalid_request");
+                }
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let mut proposals = Vec::new();
+                for grant in
+                    store::local_assistant_ids(db.connection(), channel::MAX_LOCAL_ASSISTANT_GRANTS)
+                        .map_err(|_| "storage_failed")?
+                {
+                    let (_, record) = load_connection(db.connection(), &grant)?;
+                    if record.state != channel::ConnectionState::Active
+                        || record.expires_at_ms <= now
+                    {
+                        continue;
+                    }
+                    let record = load_active_connection(db.connection(), &grant, now)?;
+                    let scope = active_scope(&record, now)?;
+                    if !scope.allow_proposals
+                        || project_scope(&settings, &scope.project_id, true).as_ref() != Ok(&scope)
+                    {
+                        continue;
+                    }
+                    let rows = store::local_assistant_proposals(db.connection(), &grant)
+                        .map_err(|_| "storage_failed")?;
+                    if rows.len() > store::MAX_LOCAL_PROPOSALS_PER_GRANT {
+                        return Err("invalid_proposal_record");
+                    }
+                    for p in rows {
+                        if !proposal_scope_matches(&p, &record, &scope) {
+                            return Err("invalid_proposal_record");
+                        }
+                        proposals.push((p.state != "pending", p.updated_at_ms, p, record.revision));
+                    }
+                }
+                proposals.sort_by(|a, b| {
+                    a.0.cmp(&b.0)
+                        .then_with(|| b.1.cmp(&a.1))
+                        .then_with(|| a.2.connection_id.cmp(&b.2.connection_id))
+                        .then_with(|| a.2.proposal_id.cmp(&b.2.proposal_id))
+                });
+                let proposals = proposals
+                    .into_iter()
+                    .take(64)
+                    .map(|(_, _, p, version)| owner_proposal_projection(&p, version))
+                    .collect::<Vec<_>>();
+                Ok(json!({"proposals":proposals,"bounded":true}))
+            }
+            (
+                "shell",
+                operation @ ("local_bridge.owner_review_proposal"
+                | "local_bridge.owner_dismiss_proposal"),
+            ) => {
+                let input: OwnerProposalRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                let scope = active_scope(&record, now)?;
+                if project_scope(&settings, &scope.project_id, scope.allow_proposals)? != scope {
+                    return Err("project_binding_changed");
+                }
+                apply_proposal_intent(
+                    db.connection(),
+                    &record,
+                    &scope,
+                    &input.proposal_id,
+                    ProposalIntent::Resolve(if operation == "local_bridge.owner_review_proposal" {
+                        "reviewed"
+                    } else {
+                        "dismissed"
+                    }),
+                    now,
+                )
+            }
+            (
+                "cli",
+                operation @ ("local_bridge.submit_proposal"
+                | "local_bridge.get_proposal_status"
+                | "local_bridge.cancel_proposal"),
+            ) => {
+                let (proposal_id, goal, signature) = if operation == "local_bridge.submit_proposal"
+                {
+                    let input: SubmitProposalRequest =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    if !valid_goal(&input.goal) {
+                        return Err("invalid_request");
+                    }
+                    (input.proposal_id, Some(input.goal), input.signature)
+                } else {
+                    let input: SignedProposalRequest =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    (input.proposal_id, None, input.signature)
+                };
+                if !valid_proposal_id(&proposal_id) {
+                    return Err("invalid_request");
+                }
+                let digest = goal
+                    .as_ref()
+                    .map(|g| crate::sha256_hex(g.as_bytes()))
+                    .unwrap_or_default();
+                let nonce = take_nonce(&client.client_id, id)?;
+                // Keep the canonical project settings stable until the proposal
+                // transaction commits; no provider/model/tool call is made.
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.allow_proposals {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation,
+                        proposal_id: &proposal_id,
+                        goal_sha256: &digest,
+                        signature: &signature,
+                    },
+                    now,
+                )?;
+                if project_scope(&settings, &scope.project_id, true)? != scope {
+                    return Err("project_binding_changed");
+                }
+                status_admitted(id)?;
+                let intent = if let Some(goal) = goal.as_deref() {
+                    ProposalIntent::Submit(goal)
+                } else if operation == "local_bridge.cancel_proposal" {
+                    ProposalIntent::Resolve("cancelled")
+                } else {
+                    ProposalIntent::Inspect
+                };
+                apply_proposal_intent(db.connection(), &record, &scope, &proposal_id, intent, now)
+            }
+            ("cli", "local_bridge.challenge") => {
+                if !request.payload.is_empty() || request.expected_version != 0 {
+                    return Err("invalid_request");
+                }
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let scope = active_scope(&record, crate::task_memory::now_millis() as i64)?;
+                let settings = self
+                    .journal
+                    .hive_settings()
+                    .await
+                    .map_err(|_| "storage_failed")?;
+                if project_scope(&settings, &scope.project_id, scope.allow_proposals)? != scope {
+                    return Err("project_binding_changed");
+                }
+                let value = evohime_desktop_ipc::session::SessionSecret::generate()
+                    .map_err(|_| "nonce_unavailable")?
+                    .expose()
+                    .to_owned();
+                let mut pending = nonces().lock().map_err(|_| "nonce_unavailable")?;
+                let now = crate::task_memory::now_millis() as i64;
+                active_scope(&record, now)?;
+                pending.retain(|_, nonce| nonce.expires_at_ms > now);
+                let nonce_key = (client.client_id.clone(), id.to_owned());
+                if !pending.contains_key(&nonce_key) && pending.len() >= MAX_NONCES {
+                    return Err("nonce_capacity");
+                }
+                pending.insert(
+                    nonce_key,
+                    Nonce {
+                        value: value.clone(),
+                        grant_version: record.revision,
+                        expires_at_ms: now.saturating_add(NONCE_TTL_MS),
+                    },
+                );
+                Ok(
+                    json!({"connection_id":id,"version":record.revision,"nonce":value,"expires_at_ms":now.saturating_add(NONCE_TTL_MS)}),
+                )
+            }
+            ("cli", "local_bridge.status") => {
+                let input: StatusRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let scope = active_scope(&record, crate::task_memory::now_millis() as i64)?;
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.signature,
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                status_admitted(id)?;
+                let settings = self
+                    .journal
+                    .hive_settings()
+                    .await
+                    .map_err(|_| "storage_failed")?;
+                if project_scope(&settings, &scope.project_id, scope.allow_proposals)? != scope {
+                    return Err("project_binding_changed");
+                }
+                let snapshot = self
+                    .hive_state_snapshot_with_options(false)
+                    .await
+                    .map_err(|_| "status_unavailable")?;
+                let project = snapshot
+                    .projects
+                    .iter()
+                    .find(|project| project.project_id == scope.project_id)
+                    .ok_or("status_unavailable")?;
+                if project_binding_digest(&scope.project_id, &project.path)? != scope.binding_digest
+                {
+                    return Err("project_binding_changed");
+                }
+                let settings = self
+                    .journal
+                    .hive_settings()
+                    .await
+                    .map_err(|_| "storage_failed")?;
+                if project_scope(&settings, &scope.project_id, scope.allow_proposals)? != scope {
+                    return Err("project_binding_changed");
+                }
+                // Recheck the grant after all awaits; never return stale status
+                // after a concurrent revoke or expired credential.
+                let current = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let observed_at_ms = crate::task_memory::now_millis() as i64;
+                if current != record || active_scope(&current, observed_at_ms)? != scope {
+                    return Err("grant_not_active");
+                }
+                Ok(json!({"schema_version":1,"observed_at_ms":observed_at_ms,
+                    "project_id":scope.project_id,"label":project.name.chars().take(80).collect::<String>(),
+                    "paused":project.paused,"queen_status":safe_reason(&project.queen.status),
+                    "reason_code":safe_reason(&project.queen.reason),"active_agents":project.active_agents_count,
+                    "attention_count":project.attention_count,"survey_stale":project.survey_stale,
+                    "last_scan_ms":project.last_scanned_at_ms,"capabilities":if scope.allow_proposals { vec!["project_status","submit_proposal","get_proposal_status","cancel_proposal"] } else { vec!["project_status"] }}))
+            }
+            _ => Err("permission_denied"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn key() -> Ed25519KeyPair {
+        let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap()
+    }
+    fn scope() -> GrantScope {
+        GrantScope {
+            project_id: "project-a".into(),
+            binding_digest: "a".repeat(64),
+            allow_proposals: false,
+        }
+    }
+    fn db() -> rusqlite::Connection {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        store::install_schema(&db).unwrap();
+        db
+    }
+    #[test]
+    fn canonical_project_paths_preserve_distinct_case_and_project_identity() {
+        assert_ne!(
+            canonical_binding_digest("p", r"C:\\work\\Foo"),
+            canonical_binding_digest("p", r"C:\\work\\foo")
+        );
+        assert_ne!(
+            canonical_binding_digest("p1", r"C:\\work\\Foo"),
+            canonical_binding_digest("p2", r"C:\\work\\Foo")
+        );
+    }
+    #[test]
+    fn actual_owner_approval_is_atomic_fenced_and_never_exposes_public_key_as_principal() {
+        let db = db();
+        let keypair = key();
+        let public = hex::encode(keypair.public_key().as_ref());
+        let pending = request_pairing(&db, &public, "request", 10).unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let expected = pending["version"].as_u64().unwrap();
+        let fingerprint = pending["fingerprint"].as_str().unwrap();
+        assert_ne!(fingerprint, public);
+        assert!(!pending.to_string().contains(&public));
+        assert_eq!(request_pairing(&db, &public, "retry", 11).unwrap(), pending);
+        assert!(load_active_connection(&db, id, 11).is_err());
+        assert_eq!(
+            approve_pairing(&db, id, expected, "wrong", &"0".repeat(64), &scope(), 12),
+            Err("fingerprint_mismatch")
+        );
+        assert!(
+            !store::local_assistant_claim(&db, id)
+                .unwrap()
+                .unwrap()
+                .consumed
+        );
+        db.execute_batch("CREATE TRIGGER reject_activation BEFORE UPDATE ON remote_conversation_channels BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
+        assert!(approve_pairing(&db, id, expected, "approve", fingerprint, &scope(), 12).is_err());
+        assert!(
+            !store::local_assistant_claim(&db, id)
+                .unwrap()
+                .unwrap()
+                .consumed
+        );
+        assert_eq!(
+            load_connection(&db, id).unwrap().1.state,
+            channel::ConnectionState::Pairing
+        );
+        db.execute_batch("DROP TRIGGER reject_activation;").unwrap();
+        let active =
+            approve_pairing(&db, id, expected, "approve", fingerprint, &scope(), 13).unwrap();
+        assert_eq!(active["state"], "active");
+        assert_eq!(active["project_id"], "project-a");
+        let unsigned = request_pairing(&db, &public, "unsigned-retry", 14).unwrap();
+        assert!(unsigned.get("project_id").is_none());
+        assert!(!active.to_string().contains(&public));
+        assert_eq!(
+            approve_pairing(&db, id, expected, "approve", fingerprint, &scope(), 14).unwrap(),
+            active
+        );
+        let mut other = scope();
+        other.project_id = "project-b".into();
+        assert!(approve_pairing(&db, id, expected, "approve", fingerprint, &other, 14).is_err());
+        let record = load_active_connection(&db, id, 14).unwrap();
+        assert_eq!(active_scope(&record, 14).unwrap(), scope());
+        assert!(load_active_connection(&db, id, record.expires_at_ms).is_err());
+        let revoked = revoke_grant(&db, id, record.revision, "revoke", 15).unwrap();
+        assert_eq!(revoked["state"], "revoked");
+        assert!(load_active_connection(&db, id, 16).is_err());
+        assert!(request_pairing(&db, &public, "replay", 16).is_err());
+    }
+    #[test]
+    fn expired_grant_cleanup_keeps_revocation_until_expiry_and_never_reuses_id() {
+        let db = db();
+        let kp = key();
+        let public = hex::encode(kp.public_key().as_ref());
+        let pending = request_pairing(&db, &public, "request", 10).unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let grant = approve_pairing(
+            &db,
+            id,
+            1,
+            "approve",
+            pending["fingerprint"].as_str().unwrap(),
+            &scope(),
+            11,
+        )
+        .unwrap();
+        let expiry = grant["expires_at_ms"].as_i64().unwrap();
+        revoke_grant(&db, id, 2, "revoke", 12).unwrap();
+        assert_eq!(
+            request_pairing(&db, &public, "retry", expiry - 1),
+            Err("fresh_key_required")
+        );
+        let fresh = request_pairing(&db, &public, "new-pairing", expiry).unwrap();
+        assert_ne!(fresh["connection_id"], id);
+        assert!(store::load(&db, id).unwrap().is_none());
+        assert!(store::local_assistant_claim(&db, id).unwrap().is_none());
+        assert!(
+            load_active_connection(&db, fresh["connection_id"].as_str().unwrap(), expiry).is_err()
+        );
+    }
+    #[test]
+    fn expired_pending_claim_cannot_be_approved() {
+        let db = db();
+        let keypair = key();
+        let pending = request_pairing(
+            &db,
+            &hex::encode(keypair.public_key().as_ref()),
+            "request",
+            10,
+        )
+        .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        assert_eq!(
+            approve_pairing(
+                &db,
+                id,
+                1,
+                "approve",
+                pending["fingerprint"].as_str().unwrap(),
+                &scope(),
+                pending["expires_at_ms"].as_i64().unwrap()
+            ),
+            Err("grant_not_pending")
+        );
+        assert!(
+            !store::local_assistant_claim(&db, id)
+                .unwrap()
+                .unwrap()
+                .consumed
+        );
+    }
+    #[test]
+    fn nonce_and_ed25519_proof_bind_actual_session_grant_revision_and_request() {
+        let db = db();
+        let keypair = key();
+        let pending = request_pairing(
+            &db,
+            &hex::encode(keypair.public_key().as_ref()),
+            "request",
+            10,
+        )
+        .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        approve_pairing(
+            &db,
+            id,
+            1,
+            "approve",
+            pending["fingerprint"].as_str().unwrap(),
+            &scope(),
+            11,
+        )
+        .unwrap();
+        let record = load_active_connection(&db, id, 12).unwrap();
+        let nonce = Nonce {
+            value: "b".repeat(64),
+            grant_version: record.revision,
+            expires_at_ms: 30,
+        };
+        let request_id = "request-id";
+        let client_id = "cli-actual";
+        let message = evohime_desktop_ipc::session::local_assistant_status_challenge_message(
+            id,
+            client_id,
+            record.revision,
+            request_id,
+            &nonce.value,
+        );
+        let sig = hex::encode(keypair.sign(&message).as_ref());
+        assert!(verify_signature(&record, client_id, request_id, &nonce, &sig, 12).is_ok());
+        assert!(verify_signature(&record, "cli-other", request_id, &nonce, &sig, 12).is_err());
+        assert!(verify_signature(&record, client_id, "other-request", &nonce, &sig, 12).is_err());
+        assert!(verify_signature(&record, client_id, request_id, &nonce, &sig, 30).is_err());
+        let mut changed = record.clone();
+        changed.revision += 1;
+        assert!(verify_signature(&changed, client_id, request_id, &nonce, &sig, 12).is_err());
+        let wrong = key();
+        assert!(verify_signature(
+            &record,
+            client_id,
+            request_id,
+            &nonce,
+            &hex::encode(wrong.sign(&message).as_ref()),
+            12
+        )
+        .is_err());
+        nonces()
+            .lock()
+            .unwrap()
+            .insert((client_id.into(), id.into()), nonce);
+        assert!(take_nonce("cli-other", id).is_err());
+        assert!(take_nonce(client_id, id).is_ok());
+        assert!(take_nonce(client_id, id).is_err());
+    }
+    #[test]
+    fn proposal_requires_explicit_scope_and_replay_survives_database_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local-proposals.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        store::install_schema(&db).unwrap();
+        let keypair = key();
+        let pending =
+            request_pairing(&db, &hex::encode(keypair.public_key().as_ref()), "pair", 1).unwrap();
+        let connection = pending["connection_id"].as_str().unwrap();
+        let fingerprint = pending["fingerprint"].as_str().unwrap();
+        let mut allowed_scope = scope();
+        allowed_scope.allow_proposals = true;
+        let read_only_pending = request_pairing(
+            &db,
+            &hex::encode(key().public_key().as_ref()),
+            "read-only",
+            1,
+        )
+        .unwrap();
+        let read_only_id = read_only_pending["connection_id"].as_str().unwrap();
+        approve_pairing(
+            &db,
+            read_only_id,
+            1,
+            "approve-read",
+            read_only_pending["fingerprint"].as_str().unwrap(),
+            &scope(),
+            2,
+        )
+        .unwrap();
+        let read_only = load_active_connection(&db, read_only_id, 3).unwrap();
+        let proposal_id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            apply_proposal_intent(
+                &db,
+                &read_only,
+                &scope(),
+                &proposal_id,
+                ProposalIntent::Submit("read-only cannot submit"),
+                3
+            ),
+            Err("permission_denied")
+        );
+        approve_pairing(
+            &db,
+            connection,
+            1,
+            "approve",
+            fingerprint,
+            &allowed_scope,
+            2,
+        )
+        .unwrap();
+        let record = load_active_connection(&db, connection, 3).unwrap();
+        let goal = "Неисполняемое предложение\nдля владельца";
+        let first = apply_proposal_intent(
+            &db,
+            &record,
+            &allowed_scope,
+            &proposal_id,
+            ProposalIntent::Submit(goal),
+            3,
+        )
+        .unwrap();
+        assert_eq!(first["state"], "pending");
+        assert!(first.get("goal").is_none());
+        assert!(!first.to_string().contains(goal));
+        assert_eq!(
+            apply_proposal_intent(
+                &db,
+                &record,
+                &allowed_scope,
+                &proposal_id,
+                ProposalIntent::Submit("изменённый текст"),
+                4
+            ),
+            Err("proposal_id_conflict")
+        );
+        assert_eq!(
+            apply_proposal_intent(
+                &db,
+                &record,
+                &allowed_scope,
+                &uuid::Uuid::new_v4().to_string(),
+                ProposalIntent::Submit("overflow"),
+                4
+            ),
+            Err("proposal_capacity")
+        );
+        assert!(
+            store::local_assistant_proposal(&db, read_only_id, &proposal_id)
+                .unwrap()
+                .is_none()
+        );
+        drop(db);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        store::install_schema(&db).unwrap();
+        let record = load_active_connection(&db, connection, 5).unwrap();
+        assert_eq!(
+            apply_proposal_intent(
+                &db,
+                &record,
+                &allowed_scope,
+                &proposal_id,
+                ProposalIntent::Submit(goal),
+                5
+            )
+            .unwrap(),
+            first
+        );
+        let reviewed = apply_proposal_intent(
+            &db,
+            &record,
+            &allowed_scope,
+            &proposal_id,
+            ProposalIntent::Resolve("reviewed"),
+            6,
+        )
+        .unwrap();
+        assert_eq!(reviewed["state"], "reviewed");
+        assert_eq!(
+            apply_proposal_intent(
+                &db,
+                &record,
+                &allowed_scope,
+                &proposal_id,
+                ProposalIntent::Resolve("reviewed"),
+                7
+            )
+            .unwrap(),
+            reviewed
+        );
+        assert_eq!(
+            apply_proposal_intent(
+                &db,
+                &record,
+                &allowed_scope,
+                &proposal_id,
+                ProposalIntent::Resolve("cancelled"),
+                7
+            ),
+            Err("proposal_already_resolved")
+        );
+        assert_eq!(
+            apply_proposal_intent(
+                &db,
+                &record,
+                &allowed_scope,
+                &proposal_id,
+                ProposalIntent::Submit(goal),
+                7
+            )
+            .unwrap(),
+            reviewed
+        );
+        let another_id = uuid::Uuid::new_v4().to_string();
+        apply_proposal_intent(
+            &db,
+            &record,
+            &allowed_scope,
+            &another_id,
+            ProposalIntent::Submit("another"),
+            8,
+        )
+        .unwrap();
+        assert_eq!(
+            apply_proposal_intent(
+                &db,
+                &record,
+                &allowed_scope,
+                &another_id,
+                ProposalIntent::Resolve("cancelled"),
+                9
+            )
+            .unwrap()["state"],
+            "cancelled"
+        );
+        assert_eq!(
+            store::local_assistant_proposals(&db, connection)
+                .unwrap()
+                .len(),
+            2
+        );
+        revoke_grant(&db, connection, record.revision, "revoke", 10).unwrap();
+        assert!(apply_proposal_intent(
+            &db,
+            &record,
+            &allowed_scope,
+            &proposal_id,
+            ProposalIntent::Inspect,
+            11
+        )
+        .is_err());
+        assert!(!valid_goal("\u{0}command"));
+        assert!(!valid_goal(
+            &"x".repeat(store::MAX_LOCAL_PROPOSAL_GOAL_BYTES + 1)
+        ));
+        assert!(!valid_proposal_id("00000000-0000-4000-0000-000000000000"));
+    }
+
+    #[test]
+    fn proposal_signature_binds_intent_uuid_and_payload_digest() {
+        let db = db();
+        let keypair = key();
+        let pending =
+            request_pairing(&db, &hex::encode(keypair.public_key().as_ref()), "pair", 1).unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let mut scope = scope();
+        scope.allow_proposals = true;
+        approve_pairing(
+            &db,
+            id,
+            1,
+            "approve",
+            pending["fingerprint"].as_str().unwrap(),
+            &scope,
+            2,
+        )
+        .unwrap();
+        let record = load_active_connection(&db, id, 3).unwrap();
+        let proposal_id = uuid::Uuid::new_v4().to_string();
+        let nonce = Nonce {
+            value: "b".repeat(64),
+            grant_version: record.revision,
+            expires_at_ms: 10,
+        };
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let digest = crate::sha256_hex(b"goal");
+        let operation = "local_bridge.submit_proposal";
+        let signed = evohime_desktop_ipc::session::local_assistant_proposal_challenge_message(
+            id,
+            "actual-client",
+            record.revision,
+            &request_id,
+            &nonce.value,
+            operation,
+            &proposal_id,
+            &digest,
+        );
+        let signature = hex::encode(keypair.sign(&signed).as_ref());
+        let proof = SignedProposal {
+            operation,
+            proposal_id: &proposal_id,
+            goal_sha256: &digest,
+            signature: &signature,
+        };
+        assert!(verify_proposal_signature(
+            &record,
+            "actual-client",
+            &request_id,
+            &nonce,
+            &proof,
+            3
+        )
+        .is_ok());
+        assert!(
+            verify_proposal_signature(&record, "other-client", &request_id, &nonce, &proof, 3)
+                .is_err()
+        );
+        assert!(verify_proposal_signature(
+            &record,
+            "actual-client",
+            &request_id,
+            &nonce,
+            &proof,
+            10
+        )
+        .is_err());
+        assert!(verify_proposal_signature(
+            &record,
+            "actual-client",
+            &request_id,
+            &nonce,
+            &SignedProposal {
+                operation: "local_bridge.cancel_proposal",
+                ..proof
+            },
+            3
+        )
+        .is_err());
+        assert!(verify_proposal_signature(
+            &record,
+            "actual-client",
+            &request_id,
+            &nonce,
+            &SignedProposal {
+                proposal_id: "7f6eef8e-f891-4aeb-aaa9-42e86cc42634",
+                ..proof
+            },
+            3
+        )
+        .is_err());
+        assert!(verify_proposal_signature(
+            &record,
+            "actual-client",
+            &request_id,
+            &nonce,
+            &SignedProposal {
+                goal_sha256: "",
+                ..proof
+            },
+            3
+        )
+        .is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn proposal_dispatch_requires_owner_scope_and_never_automatically_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("proposal-wire.db")).unwrap();
+        let mut settings = crate::hive_settings::HiveSettings::default();
+        let project_id = settings
+            .register_project(
+                &dir.path().to_string_lossy(),
+                Some("project"),
+                Default::default(),
+            )
+            .unwrap()
+            .project_id
+            .clone();
+        journal.save_hive_settings(&settings).await.unwrap();
+        let bridge = IpcBridge::new(journal.clone());
+        let cli = AuthenticatedIpcClient {
+            owner_shell_verified: false,
+            client_id: uuid::Uuid::new_v4().to_string(),
+            client_role: "cli".to_owned(),
+            client_capabilities: vec!["local-assistant-bridge-v1".to_owned()],
+        };
+        let owner = AuthenticatedIpcClient {
+            owner_shell_verified: true,
+            client_id: "installed-owner".to_owned(),
+            client_role: "shell".to_owned(),
+            client_capabilities: vec![],
+        };
+        let unverified_owner = AuthenticatedIpcClient {
+            owner_shell_verified: false,
+            ..owner.clone()
+        };
+        let command = |operation: &str, id: &str, expected_version: u64, payload: Vec<u8>| {
+            generated::RemoteConversationChannelsCommand {
+                schema_version: 1,
+                operation: operation.into(),
+                connection_id: id.into(),
+                expected_version,
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+                payload,
+            }
+        };
+        let envelope = || uuid::Uuid::new_v4().to_string();
+        let kp = key();
+        let pair = command(
+            "local_bridge.request",
+            "",
+            0,
+            serde_json::to_vec(&json!({"public_key":hex::encode(kp.public_key().as_ref())}))
+                .unwrap(),
+        );
+        let pending = bridge
+            .local_assistant_bridge_inner(&envelope(), &pair, Some(&cli))
+            .await
+            .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let approve = command("local_bridge.approve",id,1,serde_json::to_vec(&json!({"fingerprint":pending["fingerprint"],"project_id":project_id,"allow_proposals":true})).unwrap());
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&envelope(), &approve, Some(&unverified_owner))
+                .await,
+            Err("permission_denied")
+        );
+        let active = bridge
+            .local_assistant_bridge_inner(&envelope(), &approve, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(active["allow_proposals"], true);
+        let challenge = command("local_bridge.challenge", id, 0, vec![]);
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let version = nonce["version"].as_u64().unwrap();
+        let proposal_id = uuid::Uuid::new_v4().to_string();
+        let request_id = envelope();
+        let goal = "review only: do not run this text";
+        let operation = "local_bridge.submit_proposal";
+        let message = evohime_desktop_ipc::session::local_assistant_proposal_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &request_id,
+            nonce["nonce"].as_str().unwrap(),
+            operation,
+            &proposal_id,
+            &crate::sha256_hex(goal.as_bytes()),
+        );
+        let submit = command(operation,id,version,serde_json::to_vec(&json!({"proposal_id":proposal_id,"goal":goal,"signature":hex::encode(kp.sign(&message).as_ref())})).unwrap());
+        let result = bridge
+            .local_assistant_bridge_inner(&request_id, &submit, Some(&cli))
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "pending");
+        assert!(result.get("goal").is_none());
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&request_id, &submit, Some(&cli))
+                .await,
+            Err("proof_rejected")
+        );
+        let list = command(
+            "local_bridge.owner_proposals",
+            "local-assistant-list",
+            0,
+            vec![],
+        );
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&envelope(), &list, Some(&cli))
+                .await,
+            Err("permission_denied")
+        );
+        let rows = bridge
+            .local_assistant_bridge_inner(&envelope(), &list, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(rows["proposals"][0]["goal"], goal);
+        let dismiss = command(
+            "local_bridge.owner_dismiss_proposal",
+            id,
+            version,
+            serde_json::to_vec(&json!({"proposal_id":proposal_id})).unwrap(),
+        );
+        let result = bridge
+            .local_assistant_bridge_inner(&envelope(), &dismiss, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "dismissed");
+        let db = journal.database().lock().await;
+        assert_eq!(
+            db.connection()
+                .query_row(
+                    "SELECT count(*) FROM events WHERE event_type='task.started'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+}

@@ -150,7 +150,15 @@ async fn authenticates_and_sends_commands_over_duplex_transport() {
         assert_eq!(handshake.client_role, "cli");
         assert_eq!(handshake.client_id, handshake.session_id);
         assert_eq!(handshake.last_event_sequence, 40);
-        assert_eq!(handshake.capabilities, ["headless-cli", "replay", "resync"]);
+        assert_eq!(
+            handshake.capabilities,
+            [
+                "headless-cli",
+                "replay",
+                "resync",
+                "local-assistant-bridge-v1"
+            ]
+        );
         assert_eq!(
             handshake.proof,
             expected_secret.proof("cli", &handshake.client_id, TEST_NONCE)
@@ -354,4 +362,274 @@ async fn rejects_invalid_launch_context_before_transport_use() {
         result.err().as_deref(),
         Some("authentication_failed: invalid launch context")
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn local_assistant_status_signs_exact_challenge_without_transmitting_private_key() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
+    let context = session::LaunchContext::generate(String::new(), String::new(), 1).unwrap();
+    let expected_secret = context.secret.clone();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let private_hex = hex::encode(pkcs8.as_ref());
+    let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let public = keypair.public_key().as_ref().to_vec();
+    let connection = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let (client_stream, server_stream) = duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = tokio::io::split(server_stream);
+        transport::write_frame(&mut writer, &event_with_auth_challenge(1).encode_to_vec())
+            .await
+            .unwrap();
+        let data = transport::read_frame(&mut reader).await.unwrap();
+        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+        let Some(generated::command_envelope::Command::Handshake(handshake)) = envelope.command
+        else {
+            panic!("handshake")
+        };
+        assert_eq!(
+            handshake.proof,
+            expected_secret.proof("cli", &handshake.client_id, TEST_NONCE)
+        );
+        transport::write_frame(&mut writer, &ready_event(2).encode_to_vec())
+            .await
+            .unwrap();
+        let data = transport::read_frame(&mut reader).await.unwrap();
+        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+        let Some(generated::command_envelope::Command::RemoteConversationChannels(challenge)) =
+            envelope.command
+        else {
+            panic!("challenge")
+        };
+        assert_eq!(challenge.operation, "local_bridge.challenge");
+        assert_eq!(challenge.connection_id, connection);
+        assert!(challenge.payload.is_empty());
+        let reply = |request_id: &str, result: serde_json::Value| {
+            let mut event = ready_event(0);
+            event.event_type = "local_assistant_bridge.result".into();
+            event.event = None;
+            event.payload = serde_json::to_vec(
+                &json!({"accepted":true,"request_id":request_id,"result":result}),
+            )
+            .unwrap();
+            event
+        };
+        transport::write_frame(
+            &mut writer,
+            &reply(
+                &envelope.request_id,
+                json!({"connection_id":connection,"version":2,"nonce":TEST_NONCE}),
+            )
+            .encode_to_vec(),
+        )
+        .await
+        .unwrap();
+        let data = transport::read_frame(&mut reader).await.unwrap();
+        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+        let Some(generated::command_envelope::Command::RemoteConversationChannels(status)) =
+            envelope.command
+        else {
+            panic!("status")
+        };
+        assert_eq!(status.operation, "local_bridge.status");
+        assert_eq!(status.connection_id, connection);
+        assert_eq!(status.expected_version, 2);
+        let payload: serde_json::Value = serde_json::from_slice(&status.payload).unwrap();
+        assert_eq!(payload.as_object().unwrap().len(), 1);
+        let signature = hex::decode(payload["signature"].as_str().unwrap()).unwrap();
+        let message = session::local_assistant_status_challenge_message(
+            connection,
+            &handshake.client_id,
+            2,
+            &envelope.request_id,
+            TEST_NONCE,
+        );
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+            .verify(&message, &signature)
+            .unwrap();
+        transport::write_frame(
+            &mut writer,
+            &reply(
+                &envelope.request_id,
+                json!({"schema_version":1,"observed_at_ms":100,"project_id":"allowed","label":"Fixture",
+                    "paused":false,"queen_status":"active","reason_code":null,"active_agents":1,"attention_count":0,
+                    "survey_stale":false,"last_scan_ms":null,"capabilities":["project_status"],"private_path":"secret"}),
+            )
+            .encode_to_vec(),
+        )
+        .await
+        .unwrap();
+    });
+    let mut client = CoreClient::connect(client_stream, &context, 0)
+        .await
+        .unwrap();
+    let actual = client
+        .local_bridge_status(connection, &private_hex)
+        .await
+        .unwrap();
+    assert_eq!(actual["project_id"], "allowed");
+    assert!(actual.get("private_path").is_none());
+    assert_eq!(actual["capabilities"], json!(["project_status"]));
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn proposal_operations_sign_command_id_and_goal_digest_with_fresh_challenges() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
+    let context = session::LaunchContext::generate(String::new(), String::new(), 1).unwrap();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let private_hex = hex::encode(pkcs8.as_ref());
+    let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let public = keypair.public_key().as_ref().to_vec();
+    let connection = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let goal = "Проверить сборку\nwithout executing";
+    let operations = [
+        "local_bridge.submit_proposal",
+        "local_bridge.get_proposal_status",
+        "local_bridge.cancel_proposal",
+    ];
+    let (client_stream, server_stream) = duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = tokio::io::split(server_stream);
+        transport::write_frame(&mut writer, &event_with_auth_challenge(1).encode_to_vec())
+            .await
+            .unwrap();
+        let data = transport::read_frame(&mut reader).await.unwrap();
+        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+        let Some(generated::command_envelope::Command::Handshake(handshake)) = envelope.command
+        else {
+            panic!("handshake")
+        };
+        transport::write_frame(&mut writer, &ready_event(2).encode_to_vec())
+            .await
+            .unwrap();
+        let reply = |request_id: &str, result: serde_json::Value| {
+            let mut event = ready_event(0);
+            event.event_type = "local_assistant_bridge.result".into();
+            event.event = None;
+            event.payload = serde_json::to_vec(
+                &json!({"accepted":true,"request_id":request_id,"result":result}),
+            )
+            .unwrap();
+            event
+        };
+        for (i, operation) in operations.into_iter().enumerate() {
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(challenge)) =
+                envelope.command
+            else {
+                panic!("challenge")
+            };
+            assert_eq!(challenge.operation, "local_bridge.challenge");
+            assert_eq!(challenge.connection_id, connection);
+            assert!(challenge.payload.is_empty());
+            let nonce = hex::encode([u8::try_from(i + 1).unwrap(); 32]);
+            transport::write_frame(
+                &mut writer,
+                &reply(
+                    &envelope.request_id,
+                    json!({"connection_id":connection,"version":2,"nonce":nonce}),
+                )
+                .encode_to_vec(),
+            )
+            .await
+            .unwrap();
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(call)) =
+                envelope.command
+            else {
+                panic!("proposal")
+            };
+            assert_eq!(call.operation, operation);
+            assert_eq!(call.connection_id, connection);
+            assert_eq!(call.expected_version, 2);
+            let payload: serde_json::Value = serde_json::from_slice(&call.payload).unwrap();
+            assert_eq!(payload["proposal_id"], id);
+            assert_eq!(
+                payload.as_object().unwrap().len(),
+                if i == 0 { 3 } else { 2 }
+            );
+            assert!(payload.get("private_key").is_none());
+            assert!(payload.get("project_id").is_none());
+            let digest = if i == 0 {
+                assert_eq!(payload["goal"], goal);
+                hex::encode(ring::digest::digest(&ring::digest::SHA256, goal.as_bytes()).as_ref())
+            } else {
+                assert!(payload.get("goal").is_none());
+                String::new()
+            };
+            let signature = hex::decode(payload["signature"].as_str().unwrap()).unwrap();
+            let message = session::local_assistant_proposal_challenge_message(
+                connection,
+                &handshake.client_id,
+                2,
+                &envelope.request_id,
+                &nonce,
+                operation,
+                id,
+                &digest,
+            );
+            let verifier =
+                ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &public);
+            verifier.verify(&message, &signature).unwrap();
+            let different = session::local_assistant_proposal_challenge_message(
+                connection,
+                &handshake.client_id,
+                2,
+                &envelope.request_id,
+                &nonce,
+                "local_bridge.owner_approve",
+                id,
+                &digest,
+            );
+            assert!(verifier.verify(&different, &signature).is_err());
+            let different = session::local_assistant_proposal_challenge_message(
+                connection,
+                &handshake.client_id,
+                2,
+                &envelope.request_id,
+                &nonce,
+                operation,
+                "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                &digest,
+            );
+            assert!(verifier.verify(&different, &signature).is_err());
+            let different = session::local_assistant_proposal_challenge_message(
+                connection,
+                &handshake.client_id,
+                2,
+                &envelope.request_id,
+                &nonce,
+                operation,
+                id,
+                "different_goal_digest",
+            );
+            assert!(verifier.verify(&different, &signature).is_err());
+            transport::write_frame(&mut writer,&reply(&envelope.request_id,json!({"proposal_id":id,"project_id":"only-granted","state":if i==2 {"cancelled"} else {"pending"},"created_at_ms":5,"updated_at_ms":6,"goal":"DO NOT EXPOSE"})).encode_to_vec()).await.unwrap();
+        }
+    });
+    let mut client = CoreClient::connect(client_stream, &context, 0)
+        .await
+        .unwrap();
+    let submitted = client
+        .local_bridge_submit_proposal(connection, &private_hex, id, goal)
+        .await
+        .unwrap();
+    assert_eq!(submitted["state"], "pending");
+    assert!(submitted.get("goal").is_none());
+    let queried = client
+        .local_bridge_get_proposal_status(connection, &private_hex, id)
+        .await
+        .unwrap();
+    assert_eq!(queried["proposal_id"], id);
+    let cancelled = client
+        .local_bridge_cancel_proposal(connection, &private_hex, id)
+        .await
+        .unwrap();
+    assert_eq!(cancelled["state"], "cancelled");
+    server.await.unwrap();
 }

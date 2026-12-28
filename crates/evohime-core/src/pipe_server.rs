@@ -14,7 +14,10 @@ use evohime_desktop_ipc::session::{
     HandshakeRejection, HandshakeRequest, HandshakeVerifier, LaunchContext, PeerIdentity,
     DEFAULT_NONCE_TTL_MS,
 };
-use evohime_desktop_ipc::windows_security::{current_user_sid, peer_identity, PipeSecurity};
+use evohime_desktop_ipc::windows_security::{
+    current_user_sid, named_pipe_client_process_identity, peer_identity, trusted_process_parent,
+    PipeSecurity, ProcessIdentity,
+};
 use evohime_desktop_ipc::{generated, transport};
 use prost::Message;
 use tokio::io::split;
@@ -70,6 +73,45 @@ impl PipeServerConfig {
     pub fn context(&self) -> &LaunchContext {
         &self.context
     }
+}
+
+struct AuthenticationPolicy {
+    enforce: bool,
+    owner_shell: Option<ProcessIdentity>,
+}
+
+// The normal installed Shell launches its sibling supervisor, which launches
+// Core. The OS process tree, creation times and exact images are independent
+// of the generation HMAC and caller-claimed role. No owner authority in dev,
+// standalone, or a Shell restarted outside the original supervisor ancestry.
+fn owner_shell_peer_verified(
+    role: &str,
+    policy: &AuthenticationPolicy,
+    handle: std::os::windows::io::RawHandle,
+) -> bool {
+    role == "shell"
+        && policy.owner_shell.as_ref().is_some_and(|pinned| {
+            named_pipe_client_process_identity(handle)
+                .ok()
+                .is_some_and(|peer| pinned.matches_generation(&peer))
+        })
+}
+
+fn pin_owner_shell(context: &LaunchContext) -> Option<ProcessIdentity> {
+    if !context.is_authenticated() || std::env::var_os("EVOHIME_DEV_MODE").is_some() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let installed = exe.parent()?;
+    let supervisor = trusted_process_parent(
+        std::process::id(),
+        &installed.join("evohime-supervisor.exe"),
+    )
+    .ok()?;
+    if supervisor.pid != context.supervisor_pid {
+        return None;
+    }
+    trusted_process_parent(supervisor.pid, &installed.join("EvoHime.exe")).ok()
 }
 
 /// Writer that hands frames to the single task owning the pipe's write half.
@@ -149,6 +191,10 @@ pub async fn run_windows_pipe(
     let context = config.context;
     let pipe_name = context.pipe_name.clone();
     let enforce = config.enforce_authentication;
+    let policy = AuthenticationPolicy {
+        enforce,
+        owner_shell: pin_owner_shell(&context),
+    };
     let user_sid = current_user_sid()?;
 
     let _ = logger.write(
@@ -180,7 +226,7 @@ pub async fn run_windows_pipe(
             &bridge,
             &logger,
             handle,
-            enforce,
+            &policy,
             &mut reader,
             &mut writer,
         )
@@ -331,7 +377,7 @@ async fn authenticate<R, W>(
     bridge: &IpcBridge,
     logger: &Arc<StructuredLogger>,
     handle: std::os::windows::io::RawHandle,
-    enforce: bool,
+    policy: &AuthenticationPolicy,
     reader: &mut R,
     writer: &mut W,
 ) -> Result<
@@ -413,14 +459,17 @@ where
                 "ipc.client_authenticated",
                 serde_json::json!({"role": verified.client_role}),
             );
+            let owner_shell_verified =
+                owner_shell_peer_verified(&verified.client_role, policy, handle);
             Some(crate::ipc_bridge::AuthenticatedIpcClient {
+                owner_shell_verified,
                 client_id: verified.client_id,
                 client_role: verified.client_role,
                 client_capabilities: verified.capabilities,
             })
         }
         Err(rejection) => {
-            let unauthenticated_legacy = !enforce
+            let unauthenticated_legacy = !policy.enforce
                 && matches!(
                     rejection,
                     HandshakeRejection::ProofMismatch
@@ -465,6 +514,10 @@ async fn reject<W: tokio::io::AsyncWrite + Unpin>(
 }
 
 #[cfg(test)]
+#[path = "pipe_server_owner_fixture.rs"]
+mod owner_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
@@ -493,6 +546,80 @@ mod tests {
         let mut context = LaunchContext::generate(String::new(), String::new(), 0).unwrap();
         context.pipe_name = "invalid".into();
         assert!(PipeServerConfig::new(context, Some(OsStr::new("1"))).is_err());
+    }
+
+    #[tokio::test]
+    async fn real_pipe_peer_must_match_pinned_process_even_with_valid_shell_hmac() {
+        use evohime_desktop_ipc::windows_security::process_identity;
+        use tokio::net::windows::named_pipe::ClientOptions;
+        let sid = current_user_sid().unwrap();
+        let logon = evohime_desktop_ipc::windows_security::current_logon_session().unwrap();
+        let context = LaunchContext::generate(sid, logon, 0).unwrap();
+        let mut verifier = HandshakeVerifier::new(context.clone(), DEFAULT_NONCE_TTL_MS).unwrap();
+        let nonce = verifier.issue_nonce(1).unwrap();
+        let client_id = "ordinary-cli-claiming-shell";
+        let server = ServerOptions::new().create(&context.pipe_name).unwrap();
+        let mut cli = ClientOptions::new().open(&context.pipe_name).unwrap();
+        server.connect().await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut cli, b"x")
+            .await
+            .unwrap();
+        let mut server = server;
+        let mut byte = [0];
+        tokio::io::AsyncReadExt::read_exact(&mut server, &mut byte)
+            .await
+            .unwrap();
+        let verified = verifier
+            .verify(
+                &HandshakeRequest {
+                    protocol_major: 1,
+                    client_id: client_id.into(),
+                    client_role: "shell".into(),
+                    nonce: nonce.value.clone(),
+                    proof: context.secret.proof("shell", client_id, &nonce.value),
+                    capabilities: vec![],
+                    peer: peer_identity(server.as_raw_handle()).unwrap(),
+                },
+                2,
+            )
+            .unwrap();
+        let actual = process_identity(std::process::id()).unwrap();
+        let pin = AuthenticationPolicy {
+            enforce: true,
+            owner_shell: Some(actual.clone()),
+        };
+        assert!(owner_shell_peer_verified(
+            &verified.client_role,
+            &pin,
+            server.as_raw_handle()
+        ));
+        assert!(!owner_shell_peer_verified(
+            "cli",
+            &pin,
+            server.as_raw_handle()
+        ));
+        let mut old = actual;
+        old.creation_filetime = old.creation_filetime.saturating_sub(1);
+        let replaced = AuthenticationPolicy {
+            enforce: true,
+            owner_shell: Some(old),
+        };
+        assert!(!owner_shell_peer_verified(
+            &verified.client_role,
+            &replaced,
+            server.as_raw_handle()
+        ));
+        let unpinned = AuthenticationPolicy {
+            enforce: true,
+            owner_shell: None,
+        };
+        assert!(!owner_shell_peer_verified(
+            &verified.client_role,
+            &unpinned,
+            server.as_raw_handle()
+        ));
+        // This test executable is not the installed Shell→supervisor→Core chain.
+        assert!(pin_owner_shell(&context).is_none());
     }
 
     #[tokio::test]

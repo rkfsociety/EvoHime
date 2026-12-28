@@ -71,6 +71,252 @@ struct Input {
     args: Vec<String>,
     cwd: Option<String>,
     timeout_ms: Option<u64>,
+    expected_ci_sha: Option<String>,
+}
+
+const CI_LOG_BYTES: usize = 12 * 1024;
+
+struct CiJobLogRequest {
+    repository: String,
+    job_id: u64,
+    expected_sha: String,
+    endpoint: String,
+}
+
+fn ci_job_log_request(input: &Value) -> Option<CiJobLogRequest> {
+    if input.get("program")?.as_str()? != "gh"
+        || input.get("command").is_some_and(|v| !v.is_null())
+        || input.get("cwd").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let args = input.get("args")?.as_array()?;
+    if args.len() != 2 || args[0].as_str()? != "api" {
+        return None;
+    }
+    let endpoint = args[1].as_str()?;
+    let parts: Vec<_> = endpoint.split('/').collect();
+    let ["repos", owner, repo, "actions", "jobs", job, "logs"] = parts.as_slice() else {
+        return None;
+    };
+    let safe_part = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 100
+            && !value.starts_with(['-', '.'])
+            && !value.contains("..")
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    };
+    if !safe_part(owner) || !safe_part(repo) || !job.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let job_id = job.parse::<u64>().ok()?;
+    if job_id == 0 || job_id.to_string() != *job {
+        return None;
+    }
+    let sha = input.get("expected_ci_sha")?.as_str()?;
+    if sha.len() != 40
+        || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+        || sha.bytes().all(|b| b == b'0')
+    {
+        return None;
+    }
+    Some(CiJobLogRequest {
+        repository: format!("{owner}/{repo}"),
+        job_id,
+        expected_sha: sha.to_ascii_lowercase(),
+        endpoint: endpoint.to_owned(),
+    })
+}
+
+/// The exact read-only GitHub job-log invocation supported by project validation.
+pub(crate) fn is_verified_ci_job_log(input: &Value) -> bool {
+    ci_job_log_request(input).is_some()
+}
+
+fn ci_job_metadata_matches(raw: &str, request: &CiJobLogRequest) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    value.get("id").and_then(Value::as_u64) == Some(request.job_id)
+        && value
+            .get("head_sha")
+            .and_then(Value::as_str)
+            .is_some_and(|sha| sha.eq_ignore_ascii_case(&request.expected_sha))
+}
+
+// Сырые журналы не передаются в поток прогресса или контекст модели. Возвращаем
+// только короткие диагностические строки; потенциальные секреты исключаются.
+fn ci_log_excerpt(raw: &str) -> (String, bool) {
+    let mut result = String::new();
+    let mut omitted = false;
+    let mut format_diff_rows = 0u8;
+    let colors = regex::Regex::new(r"\x1b\[[0-9;]*m").ok();
+    for raw_line in raw.lines() {
+        let line = colors
+            .as_ref()
+            .map(|colors| colors.replace_all(raw_line, ""))
+            .unwrap_or(std::borrow::Cow::Borrowed(raw_line));
+        let lower = line.to_ascii_lowercase();
+        // rustfmt reports the actual fix as a short diff without an `error:`
+        // marker. Preserve only its bounded context, never the whole log.
+        let body = line
+            .split_once("Z ")
+            .map_or(line.as_ref(), |(stamp, body)| {
+                if stamp.starts_with("20") && stamp.contains('T') {
+                    body
+                } else {
+                    line.as_ref()
+                }
+            });
+        let format_header = body.starts_with("Diff in ") && body.ends_with(':');
+        let format_row = format_diff_rows > 0 && body.starts_with(['+', '-', ' ']);
+        if format_header {
+            format_diff_rows = 24;
+        } else if format_row {
+            format_diff_rows = format_diff_rows.saturating_sub(1);
+        } else {
+            format_diff_rows = 0;
+        }
+        let diagnostic = format_header
+            || format_row
+            || ["error", "failed", "failure", "fatal", "panic", "warning"]
+                .iter()
+                .any(|marker| lower.contains(marker));
+        let sensitive = [
+            "token",
+            "secret",
+            "password",
+            "authorization",
+            "api_key",
+            "apikey",
+            "credential",
+            "bearer",
+            "private key",
+            "github_pat_",
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "https://",
+            "http://",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+            || lower
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+                .any(|part| part.len() >= 32);
+        if !diagnostic
+            || sensitive
+            || line.len() > 1024
+            || line.chars().any(|ch| ch.is_control() && ch != '\t')
+        {
+            omitted = true;
+            continue;
+        }
+        if result.len() + line.len() + 1 > CI_LOG_BYTES {
+            omitted = true;
+            break;
+        }
+        result.push_str(&line);
+        result.push('\n');
+    }
+    (result, omitted)
+}
+
+async fn read_ci_job_log(
+    ctx: &ToolContext,
+    request: CiJobLogRequest,
+    duration: Duration,
+    cancellation: CancellationToken,
+) -> Result<ToolResult, ToolError> {
+    let origin = crate::tools::git::github_origin_repository(ctx).await?;
+    if !origin.eq_ignore_ascii_case(&request.repository) {
+        return Err(ToolError::Execution(
+            "CI log repository does not match the workspace origin".into(),
+        ));
+    }
+    let resolved = ExecutionPolicyProfile::resolve(NAME)
+        .map_err(|error| ToolError::Execution(error.to_string()))?;
+    let mut quiet = ctx.clone();
+    quiet.progress_tx = None;
+    let cwd = ctx.sandbox()?.root().to_path_buf();
+    let metadata_endpoint = format!(
+        "repos/{}/actions/jobs/{}",
+        request.repository, request.job_id
+    );
+    let metadata_args = vec![
+        "api".into(),
+        "--hostname".into(),
+        "github.com".into(),
+        metadata_endpoint,
+    ];
+    let log_args = vec![
+        "api".into(),
+        "--hostname".into(),
+        "github.com".into(),
+        request.endpoint.clone(),
+    ];
+    for args in [&metadata_args, &log_args] {
+        validate_process_egress("gh", args)
+            .map_err(|error| ToolError::Execution(error.to_string()))?;
+    }
+    let logs = tokio::time::timeout(duration, async {
+        let meta = run_bounded_process(
+            &quiet,
+            "gh",
+            &metadata_args,
+            cwd.clone(),
+            duration,
+            &resolved,
+            cancellation.clone(),
+        )
+        .await
+        .map_err(|_| ToolError::Execution("CI job metadata request failed".into()))?;
+        if meta.exit_code != Some(0) || !ci_job_metadata_matches(&meta.stdout, &request) {
+            return Err(ToolError::Execution(
+                "CI job metadata did not confirm the requested ID and commit SHA".into(),
+            ));
+        }
+        let logs = run_bounded_process(
+            &quiet,
+            "gh",
+            &log_args,
+            cwd,
+            duration,
+            &resolved,
+            cancellation,
+        )
+        .await
+        .map_err(|_| ToolError::Execution("CI job log request failed".into()))?;
+        if logs.exit_code != Some(0) {
+            return Err(ToolError::Execution(
+                "CI job log request returned a failure".into(),
+            ));
+        }
+        Ok::<_, ToolError>(logs)
+    })
+    .await
+    .map_err(|_| ToolError::TimedOut(duration))??;
+    let (excerpt, omitted) = ci_log_excerpt(&logs.stdout);
+    let truncated = omitted || logs.stdout.chars().count() >= resolved.profile.max_output_bytes;
+    let excerpt = if excerpt.is_empty() {
+        "No safe diagnostic lines in the bounded CI job log excerpt".into()
+    } else {
+        excerpt
+    };
+    let output = format!(
+        "CI job {} in {} verified for commit {}; filtered={}, diagnostic excerpt only:\n{}",
+        request.job_id, request.repository, request.expected_sha, truncated, excerpt
+    );
+    Ok(ToolResult {
+        output,
+        structured: json!({"repository": request.repository, "job_id": request.job_id,
+            "revision": request.expected_sha, "verified_job_identity": true, "truncated": truncated,
+            "exit_code": logs.exit_code, "ok": true, "output_kind": "filtered_ci_diagnostic_excerpt"}),
+    })
 }
 
 /// Runs one approved program with bounded output and cooperative cancellation.
@@ -89,10 +335,25 @@ pub async fn execute(
     value: Value,
     cancellation: CancellationToken,
 ) -> Result<ToolResult, ToolError> {
+    let ci = ci_job_log_request(&value);
     let input: Input = serde_json::from_value(value).map_err(|e| ToolError::InvalidInput {
         tool: NAME.into(),
         message: e.to_string(),
     })?;
+    if input.expected_ci_sha.is_some() {
+        let request = ci.ok_or_else(|| ToolError::InvalidInput {
+            tool: NAME.into(), message: "expected_ci_sha requires direct gh API job-log endpoint, numeric job ID, exact 40-character SHA and no cwd override".into(),
+        })?;
+        let resolved = ExecutionPolicyProfile::resolve(NAME)
+            .map_err(|error| ToolError::Execution(error.to_string()))?;
+        return read_ci_job_log(
+            ctx,
+            request,
+            resolved.timeout(Some(input.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS))),
+            cancellation,
+        )
+        .await;
+    }
     let (program, args, cwd) =
         resolve_invocation_from_input(&input).ok_or_else(|| ToolError::InvalidInput {
             tool: NAME.into(),
@@ -461,6 +722,53 @@ where
         }
     }
     collected
+}
+
+#[cfg(test)]
+mod ci_log_tests {
+    use super::*;
+
+    #[test]
+    fn verified_ci_log_shape_and_exact_metadata() {
+        let sha = "1234567890abcdef1234567890abcdef12345678";
+        let request = json!({"program":"gh","args":["api","repos/team/project/actions/jobs/123/logs"],"expected_ci_sha":sha});
+        let parsed = ci_job_log_request(&request).expect("exact job");
+        assert!(ci_job_metadata_matches(
+            &json!({"id":123,"head_sha":sha}).to_string(),
+            &parsed
+        ));
+        assert!(!ci_job_metadata_matches(
+            &json!({"id":124,"head_sha":sha}).to_string(),
+            &parsed
+        ));
+        assert!(!ci_job_metadata_matches(
+            &json!({"id":123,"head_sha":"deadbeef"}).to_string(),
+            &parsed
+        ));
+        for input in [
+            json!({"program":"gh","args":["api","repos/team/project/actions/jobs/123/logs","--method","POST"],"expected_ci_sha":sha}),
+            json!({"program":"gh","args":["api","repos/team/project/actions/jobs/123/logs?x=1"],"expected_ci_sha":sha}),
+            json!({"program":"gh","args":["api","repos/team/project/actions/jobs/123/logs"],"expected_ci_sha":"deadbeef"}),
+            json!({"command":"gh api repos/team/project/actions/jobs/123/logs","expected_ci_sha":sha}),
+        ] {
+            assert!(!is_verified_ci_job_log(&input));
+        }
+    }
+
+    #[test]
+    fn ci_log_excerpt_omits_raw_output_and_potential_credentials() {
+        let (log, omitted) =
+            ci_log_excerpt("ok\nerror[E123]: mismatch\nerror token=private\nfatal password=test\n");
+        assert_eq!(log, "error[E123]: mismatch\n");
+        assert!(omitted);
+        let (log, omitted) = ci_log_excerpt(&"error: fix type\n".repeat(2000));
+        assert!(log.len() <= CI_LOG_BYTES && omitted);
+        let (log, _) = ci_log_excerpt("2026-12-28T14:03:03Z Diff in src/main.rs:18:\n2026-12-28T14:03:03Z -fn f(\n2026-12-28T14:03:03Z +fn f() {\n2026-12-28T14:03:03Z +let token = secret;\n2026-12-28T14:03:03Z finished\n2026-12-28T14:03:03Z +unrelated\n");
+        assert!(log.contains("Diff in src/main.rs:18:"));
+        assert!(log.contains("+fn f() {"));
+        assert!(!log.contains("secret"));
+        assert!(!log.contains("unrelated"));
+    }
 }
 
 #[cfg(test)]
