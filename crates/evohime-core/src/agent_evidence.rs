@@ -61,6 +61,14 @@ pub(crate) fn observation_confirms_progress(tool: &str, novel: bool) -> bool {
     novel && !matches!(tool, "list_dir" | "tool_search" | "tool_describe")
 }
 
+/// Filename discovery can keep the evidence search window productive, but
+/// it is not content evidence for the required-mutation idle credit pool.
+/// In particular a glob followed by reading the same candidate must not
+/// award two mutation credits merely for locating and opening one file.
+pub(crate) fn observation_earns_research_credit(tool: &str, confirms: bool) -> bool {
+    observation_confirms_progress(tool, confirms) && !matches!(tool, "glob" | "github_find_files")
+}
+
 /// Search tools can be withheld during a strategy change while other tools remain available.
 pub(crate) fn is_search(tool: &str) -> bool {
     matches!(
@@ -383,6 +391,15 @@ mod tests {
         let novel = ledger.observe("glob", &glob);
         assert!(novel);
         assert!(observation_confirms_progress("glob", novel));
+        assert!(!observation_earns_research_credit("glob", novel));
+        assert!(!observation_earns_research_credit(
+            "github_find_files",
+            true
+        ));
+        assert!(observation_earns_research_credit("read", true));
+        assert!(observation_earns_research_credit("read_many", true));
+        assert!(observation_earns_research_credit("grep", true));
+        assert!(!observation_earns_research_credit("read", false));
         ledger.finish_round(true);
         assert!(ledger.extend_window());
         assert!(!ledger.extend_window());

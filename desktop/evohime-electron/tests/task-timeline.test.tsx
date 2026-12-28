@@ -1211,7 +1211,7 @@ describe('task timeline', () => {
     await waitFor(() => expect(calls.at(-1)?.command).toBe('core.stopTask'))
   })
 
-  it('shows the Eva journal while retaining streamed reasoning in the chat', async () => {
+  it('shows the Eva journal while retaining collapsed public progress in the chat', async () => {
     const view = render(
       <TaskTimeline
         connection="connected"
@@ -1245,7 +1245,14 @@ describe('task timeline', () => {
 
     expect(screen.queryByRole('status', { name: 'Агент формирует ответ' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Ход выполнения' }).closest('.composer__eva-stage')).toBeTruthy()
-    expect(screen.getByText('Проверяю результаты…').closest('.chat__stream')).toBeTruthy()
+    const workSummary = screen.getByText('Ход работы')
+    const work = workSummary.closest('details') as HTMLDetailsElement
+    expect(work.open).toBe(false)
+    await userEvent.click(workSummary)
+    expect(work.open).toBe(true)
+    const skip = screen.queryByRole('button', { name: 'Показать полностью' })
+    if (skip) await userEvent.click(skip)
+    expect((await screen.findByText('Проверяю результаты…')).closest('.chat__stream')).toBeTruthy()
   })
 
   it('renders streamed output and terminal recovery state', async () => {

@@ -3613,7 +3613,7 @@ mod timeout_tests {
         let dir = tempfile::tempdir().expect("tempdir creates");
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace creates");
-        let journal = EventJournal::open(&dir.path().join("events.db")).expect("journal opens");
+        let journal = EventJournal::open(dir.path().join("events.db")).expect("journal opens");
         let attempts = Arc::new(AtomicU32::new(0));
         let executor = Arc::new(Executor {
             attempts: attempts.clone(),

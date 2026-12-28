@@ -11159,8 +11159,9 @@ impl ToolAgent {
                             )
                             .await;
                     }
-                    if confirms
-                        && !mutated
+                    if crate::agent_evidence::observation_earns_research_credit(
+                        &call.name, confirms,
+                    ) && !mutated
                         && !committed
                         && research_progress_credits.observe(iteration)
                     {
