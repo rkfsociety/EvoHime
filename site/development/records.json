@@ -2,6 +2,34 @@
   "updated": "2026-12-28",
   "items": [
     {
+      "id": "core987-project-memory-fail-closed-candidate-2026-12-28",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Проверяемая память: исходный кандидат Core987",
+        "en": "Verified memory: Core987 source candidate"
+      },
+      "summary": {
+        "ru": "В исходном кандидате Core987 существующий урок с непроверенной provenance возвращается без изменения confirmations, created-at, expiry и confidence; первое сохранение остаётся исходным наблюдением сбоя инструмента, не подтверждением восстановления. Обычный чат больше не получает непроверенный обзор Улья по одному пути: legacy API возвращает отсутствие данных без чтения БД, а собственный проверенный механизм Survey Улья не изменяется. Добавлены детерминированные тесты на replay до/после открытия SQLite, другой неподтверждённый task, истечение TTL и отказ от старого обзора. CI кандидата ещё не запускался. Независимый проверенный источник, durable fence после forget/eviction, trusted scope identity и проверяемый целевой recall остаются открытыми задачами плана 215.1–215.2.",
+        "en": "Core987 source candidate: matching lessons with unverified provenance retain confirmations, creation time, expiry and confidence; first insertion remains a baseline tool-failure observation, not verified recovery. Legacy path-only Survey summaries are not injected into ordinary chat, and the old API returns unavailable without database reads. Deterministic regressions cover replay before and after SQLite reopen, a distinct unverified task, expiration, and fail-closed Survey lookup. Candidate CI has not run. Verified independent reinforcement, a durable forget/eviction replay fence, trusted scope identity and verified goal-oriented recall remain open in plans 215.1–215.2."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/215-1-hive-verified-project-memory.md"
+    },
+    {
+      "id": "core986-android244-production-release-2026-12-28",
+      "kind": "analysis",
+      "status": "progress",
+      "title": {
+        "ru": "Подтверждённый выпуск Core986 и Android244",
+        "en": "Verified Core986 and Android244 release"
+      },
+      "summary": {
+        "ru": "Core986 выпущен из `94afc5c824feaf3de8876cd5898677a7a6316ccc`: [CI 52197296759](https://github.com/rkfsociety/EvoHime/actions/runs/52197296759), 1469/1469 модульных и 110/110 интеграционных тестов, 9 связанных workflow успешны. Подтверждена совместимость №1353 (25 компонентов). Android244 выпущен из `b4f5da2ce0ce0563c603c958c52e69cd34bedd7d`: [CI 52195687578](https://github.com/rkfsociety/EvoHime/actions/runs/52195687578) успешен; 104 native host теста и Gradle, подписанный APK и точный хеш подтверждены. Повторный [Android CI 52197211045](https://github.com/rkfsociety/EvoHime/actions/runs/52197211045) сохранил аттестованный APK без изменения исходного SHA. Фактические загружаемые Core EXE и Android APK совпали с хешами релизов. Проверка на устройстве не проводилась.",
+        "en": "Core986 was published from 94afc5c824feaf3de8876cd5898677a7a6316ccc, CI 52197296759: 1469/1469 unit and 110/110 integration tests, all 9 linked workflows passed, compatibility 1353 (25 components). Android244 was published from b4f5da2ce0ce0563c603c958c52e69cd34bedd7d, CI 52195687578 passed (104 native host tests and Gradle); Android CI 52197211045 retained the attested unchanged APK. Both downloaded release binaries matched published hashes. No on-device test."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/actions/runs/52197296759"
+    },
+    {
       "id": "android243-scheduled-chats-ci-repair-detached-2026-12-28",
       "kind": "analysis",
       "status": "partial",

@@ -239,6 +239,83 @@ fn list_is_scoped_and_hides_archived_unless_requested() {
 }
 
 #[test]
+fn lesson_upsert_without_verified_independent_evidence_preserves_existing_observation() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("memory.db");
+    let connection = Connection::open(&path).expect("sqlite opens");
+    schema(&connection);
+    let mut lesson = record("lesson-task-1", "tool failure recovery");
+    lesson.lesson_key = Some("tool-failure-class".into());
+    lesson.provenance = "task:task-1".into();
+    let original = MemoryStoreSql::upsert_lesson(&connection, &lesson).expect("insert lesson");
+    assert_eq!(original.confirmations, 1);
+
+    let mut replay = lesson.clone();
+    replay.created_at = "2026-09-01T00:00:00Z".into();
+    replay.expires_at = Some("2027-02-01T00:00:00Z".into());
+    assert_eq!(
+        MemoryStoreSql::upsert_lesson(&connection, &replay).expect("same task"),
+        original
+    );
+    drop(connection);
+    let connection = Connection::open(&path).expect("sqlite reopens");
+    assert_eq!(
+        MemoryStoreSql::upsert_lesson(&connection, &replay).expect("replayed after reopen"),
+        original
+    );
+
+    // A different task identifier alone still does not establish an independent result.
+    let mut unverified = replay.clone();
+    unverified.id = "lesson-task-2".into();
+    unverified.provenance = "task:task-2".into();
+    assert_eq!(
+        MemoryStoreSql::upsert_lesson(&connection, &unverified).expect("unverified source"),
+        original
+    );
+    assert_eq!(
+        MemoryStoreSql::search_lessons(
+            &connection,
+            MemoryScope::Project,
+            &original.scope_id,
+            "tool failure",
+            "2026-10-01T00:00:00Z",
+            10,
+        )
+        .expect("search lessons"),
+        vec![original.clone()]
+    );
+
+    // A retry received after the original TTL cannot revive the old observation.
+    unverified.created_at = "2027-01-02T00:00:00Z".into();
+    assert_eq!(
+        MemoryStoreSql::upsert_lesson(&connection, &unverified).expect("expired lesson retry"),
+        original
+    );
+    assert!(MemoryStoreSql::search_lessons(
+        &connection,
+        MemoryScope::Project,
+        &original.scope_id,
+        "tool failure",
+        "2027-01-02T00:00:00Z",
+        10,
+    )
+    .expect("search expired lesson")
+    .is_empty());
+    assert_eq!(
+        MemoryStoreSql::expire_due(&connection, "2027-01-02T00:00:00Z").expect("expire lesson"),
+        1
+    );
+    let expired = MemoryStoreSql::get_by_id(&connection, &original.id)
+        .expect("load expired lesson")
+        .expect("retained expired record");
+    assert_eq!(expired.extraction.confirmation_state, "expired");
+    assert_eq!(
+        MemoryStoreSql::upsert_lesson(&connection, &unverified).expect("expired state retry"),
+        expired
+    );
+}
+
+#[test]
 fn archive_and_forget_remove_memory_from_search_without_deleting_row() {
     let connection = Connection::open_in_memory().expect("sqlite opens");
     schema(&connection);

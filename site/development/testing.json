@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core986-production-release-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Core CI",
+      "version": "0.0.000986",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/current-state.md",
+      "note": {
+        "ru": "Core986 выпущен из `94afc5c824feaf3de8876cd5898677a7a6316ccc`: [CI 52197296759](https://github.com/rkfsociety/EvoHime/actions/runs/52197296759), 1469/1469 модульных и 110/110 интеграционных тестов, 9 связанных workflow успешны. Подтверждена совместимость №1353 (25 компонентов). Android244 выпущен из `b4f5da2ce0ce0563c603c958c52e69cd34bedd7d`: [CI 52195687578](https://github.com/rkfsociety/EvoHime/actions/runs/52195687578) успешен; 104 native host теста и Gradle, подписанный APK и точный хеш подтверждены. Повторный [Android CI 52197211045](https://github.com/rkfsociety/EvoHime/actions/runs/52197211045) сохранил аттестованный APK без изменения исходного SHA. Фактические загружаемые Core EXE и Android APK совпали с хешами релизов. Проверка на устройстве не проводилась.",
+        "en": "Core986 was published from 94afc5c824feaf3de8876cd5898677a7a6316ccc, CI 52197296759: 1469/1469 unit and 110/110 integration tests, all 9 linked workflows passed, compatibility 1353 (25 components). Android244 was published from b4f5da2ce0ce0563c603c958c52e69cd34bedd7d, CI 52195687578 passed (104 native host tests and Gradle); Android CI 52197211045 retained the attested unchanged APK. Both downloaded release binaries matched published hashes. No on-device test."
+      }
+    },
+    {
+      "id": "android244-production-release-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Android CI",
+      "version": "0.0.244",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/current-state.md",
+      "note": {
+        "ru": "Android244 выпущен из b4f5da2ce0ce0563c603c958c52e69cd34bedd7d, CI 52195687578 (104 native host теста и Gradle) и 52197211045 успешны, последний сохранил неизменный аттестованный APK. Сверены фактически скачанные байты. Живой запуск на устройстве не проверялся.",
+        "en": "Android244 published from b4f5da2ce0ce0563c603c958c52e69cd34bedd7d; CI 52195687578 (104 native host tests and Gradle) and 52197211045 succeeded, the latter retained the unchanged attested APK. Downloaded release bytes verified. No live device run."
+      }
+    },
+    {
       "id": "core986-production-test-lint-failure-2026-12-28",
       "date": "2026-12-28",
       "platform": "Core CI",

@@ -518,7 +518,8 @@ impl MemoryStoreSql {
         Ok(())
     }
 
-    /// Inserts a lesson or increments confirmations for the matching scoped lesson key.
+    /// Inserts a baseline lesson or returns the matching scoped lesson unchanged.
+    /// A lesson key alone cannot prove independent evidence or justify renewing its TTL.
     pub fn upsert_lesson(
         connection: &Connection,
         record: &MemoryRecord,
@@ -536,10 +537,8 @@ impl MemoryStoreSql {
             )
             .optional()?;
         if let Some(id) = existing_id {
-            connection.execute(
-                "UPDATE memory_entries SET confirmations = confirmations + 1, created_at = ?2, expires_at = ?3 WHERE id = ?1",
-                params![id, record.created_at, record.expires_at],
-            )?;
+            // The producer has task provenance but no verified independent result receipt.
+            // Retain the authoritative observation until a durable evidence link exists.
             return Self::get_by_id(connection, &id)?
                 .ok_or_else(|| MemoryStoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
         }

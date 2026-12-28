@@ -1,15 +1,12 @@
-use crate::paths::get_data_directory;
 use crate::sha256_hex;
 use evohime_local_storage::domains::memory::{
     MemoryPrivacy, MemoryRecord, MemoryRecordInput, MemoryScope,
 };
 use evohime_local_storage::ToolMetricRecord;
-use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const LESSON_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-const MAX_HIVE_SURVEY_SUMMARY_CHARS: usize = 6_000;
 
 /// Derives a stable memory scope ID from a workspace path.
 ///
@@ -60,11 +57,12 @@ pub fn project_scope_id(workspace_root: &str) -> String {
     sha256_hex(normalized.as_bytes())
 }
 
-/// Builds a private memory lesson from tool failures in a completed task.
+/// Builds a private memory observation from recorded tool failure metrics.
 ///
-/// Returns `None` when no metric contains a failure class. The lesson groups
-/// unique tool names and failure kinds, and is scoped to the supplied project
-/// root so tool recovery lessons are shared across chats and Hive runs.
+/// Returns `None` when no metric contains a failure class. The observation
+/// groups unique tool names and failure kinds; recovery or independent
+/// confirmation is not inferred. The supplied project root defines the
+/// existing shared scope for chats and Hive runs.
 pub fn build_lesson(
     task_id: &str,
     workspace_root: &Path,
@@ -99,7 +97,7 @@ pub fn build_lesson(
         id: format!("lesson-{task_id}-{lesson_key}"),
         scope: MemoryScope::Project,
         scope_id: workspace_scope_id(workspace_root),
-        title: "Подтверждённый урок восстановления инструмента".to_owned(),
+        title: "Наблюдение об ошибке инструмента".to_owned(),
         content,
         provenance: format!("task:{task_id}"),
         privacy: MemoryPrivacy::Private,
@@ -120,85 +118,21 @@ pub fn now_millis() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
-fn normalize_survey_workspace_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let trimmed = raw
-        .strip_prefix("\\\\?\\")
-        .unwrap_or(raw.as_ref())
-        .replace('\\', "/");
-    let without_trailing = trimmed.trim_end_matches('/');
-    if without_trailing.is_empty() && trimmed.starts_with('/') {
-        "/".to_owned()
-    } else {
-        without_trailing.to_lowercase()
-    }
+/// Legacy path-only Survey lookup is unavailable for model context.
+/// The Hive-owned project ID, revision and verified checkout basis are not
+/// provided by this API. Do not recover private or stale summaries using a
+/// normalized path; stored Survey records remain in their owning database.
+pub fn load_hive_project_survey_summary(_workspace_root: &Path) -> Option<String> {
+    None
 }
 
-fn truncate_survey_summary(summary: &str) -> Option<String> {
-    let trimmed = summary.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut chars = trimmed.char_indices();
-    if let Some((byte_idx, _)) = chars.nth(MAX_HIVE_SURVEY_SUMMARY_CHARS) {
-        let prefix = trimmed[..byte_idx].trim_end();
-        Some(format!("{prefix}\n... (сокращено)"))
-    } else {
-        Some(trimmed.to_owned())
-    }
-}
-
-/// Loads the non-archived Hive project survey summary for `workspace_root`
-/// from the default `hive.db` in read-only mode, if present.
-pub fn load_hive_project_survey_summary(workspace_root: &Path) -> Option<String> {
-    let db_path = get_data_directory().join("hive.db");
-    load_hive_project_survey_summary_from_db(&db_path, workspace_root)
-}
-
-/// Loads the non-archived Hive project survey summary for `workspace_root`
-/// from the given `hive.db` path in read-only mode, if present.
+/// Compatibility shim for the old path-only database lookup.
+/// It intentionally does not open or modify the database; a verified,
+/// project-bound read contract is required before Survey facts may be recalled.
 pub fn load_hive_project_survey_summary_from_db(
-    db_path: &Path,
-    workspace_root: &Path,
+    _db_path: &Path,
+    _workspace_root: &Path,
 ) -> Option<String> {
-    if !db_path.is_file() {
-        return None;
-    }
-    let target = normalize_survey_workspace_path(workspace_root);
-    if target.is_empty() {
-        return None;
-    }
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    let _ = conn.busy_timeout(Duration::from_millis(50));
-    let mut stmt = conn
-        .prepare(
-            "SELECT workspace_path, summary
-             FROM hive_project_surveys
-             WHERE archived = 0
-             ORDER BY updated_at_ms DESC",
-        )
-        .ok()?;
-    let rows = stmt
-        .query_map([], |row| {
-            let stored_path: String = row.get(0)?;
-            let summary: String = row.get(1)?;
-            Ok((stored_path, summary))
-        })
-        .ok()?;
-    for row in rows {
-        let Ok((stored_path, summary)) = row else {
-            continue;
-        };
-        if normalize_survey_workspace_path(Path::new(&stored_path)) == target {
-            if let Some(bounded) = truncate_survey_summary(&summary) {
-                return Some(bounded);
-            }
-        }
-    }
     None
 }
 
@@ -328,10 +262,10 @@ mod tests {
     }
 
     #[test]
-    fn test_load_hive_project_survey_from_db_matches_normalized_non_archived() {
+    fn legacy_survey_path_only_lookup_rejects_forged_stale_and_case_alias_rows() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("hive.db");
-        let conn = Connection::open(&db_path).expect("open");
+        let conn = rusqlite::Connection::open(&db_path).expect("open");
         conn.execute_batch(
             "CREATE TABLE hive_project_surveys (
                 project_id TEXT PRIMARY KEY,
@@ -340,63 +274,39 @@ mod tests {
                 summary TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 revision INTEGER NOT NULL,
-                archived INTEGER NOT NULL DEFAULT 0
+                archived INTEGER NOT NULL DEFAULT 0,
+                verified_basis TEXT,
+                verified_basis_revision INTEGER
             );",
         )
         .expect("schema");
         conn.execute(
-            "INSERT INTO hive_project_surveys (project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived)
-             VALUES ('p-old', 'C:\\github\\EvoHime', 'fp1', 'Старая сводка', 100, 1, 1),
-                    ('p-cur', 'C:\\github\\EvoHime', 'fp2', 'Актуальный обзор проекта', 200, 2, 0);",
+            "INSERT INTO hive_project_surveys (project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived, verified_basis, verified_basis_revision)
+             VALUES ('p-archived', '/root/A', 'old', 'archived', 100, 1, 1, NULL, NULL),
+                    ('p-stale', '/root/A', 'old', 'stale', 200, 2, 0, 'old basis', 1),
+                    ('p-forged', '/root/a', 'forged', 'different project', 300, 3, 0, 'forged basis', 3);",
             [],
         )
         .expect("insert");
 
-        let loaded = load_hive_project_survey_summary_from_db(
-            &db_path,
-            Path::new("\\\\?\\c:/github/evohime/"),
-        );
-        assert_eq!(loaded.as_deref(), Some("Актуальный обзор проекта"));
+        for path in ["/root/A", "/root/a", "/root/A/", "/root/other"] {
+            assert!(load_hive_project_survey_summary_from_db(&db_path, Path::new(path)).is_none());
+            assert!(load_hive_project_survey_summary(Path::new(path)).is_none());
+        }
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM hive_project_surveys", [], |row| {
+                row.get(0)
+            })
+            .expect("count");
+        assert_eq!(count, 3);
     }
 
     #[test]
-    fn test_load_hive_project_survey_from_db_missing_file_returns_none() {
+    fn legacy_survey_lookup_does_not_create_missing_database() {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing = dir.path().join("missing-hive.db");
-        assert!(
-            load_hive_project_survey_summary_from_db(&missing, Path::new("C:\\repo")).is_none()
-        );
-    }
-
-    #[test]
-    fn test_load_hive_project_survey_from_db_truncates_long_summary() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db_path = dir.path().join("hive.db");
-        let conn = Connection::open(&db_path).expect("open");
-        conn.execute_batch(
-            "CREATE TABLE hive_project_surveys (
-                project_id TEXT PRIMARY KEY,
-                workspace_path TEXT NOT NULL,
-                fingerprint TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                updated_at_ms INTEGER NOT NULL,
-                revision INTEGER NOT NULL,
-                archived INTEGER NOT NULL DEFAULT 0
-            );",
-        )
-        .expect("schema");
-        let long_text = "я".repeat(MAX_HIVE_SURVEY_SUMMARY_CHARS + 50);
-        conn.execute(
-            "INSERT INTO hive_project_surveys (project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived)
-             VALUES ('p-long', 'C:\\repo', 'fp', ?1, 100, 1, 0);",
-            [long_text],
-        )
-        .expect("insert");
-
-        let loaded = load_hive_project_survey_summary_from_db(&db_path, Path::new("C:\\repo"))
-            .expect("summary");
-        assert!(loaded.ends_with("... (сокращено)"));
-        assert!(loaded.chars().count() < MAX_HIVE_SURVEY_SUMMARY_CHARS + 30);
+        assert!(load_hive_project_survey_summary_from_db(&missing, Path::new("/root/A")).is_none());
+        assert!(!missing.exists());
     }
 
     #[test]
@@ -415,6 +325,8 @@ mod tests {
         }];
         let chat_lesson = build_lesson("t-chat", root, false, &metrics).expect("chat lesson");
         let hive_lesson = build_lesson("t-hive", root, true, &metrics).expect("hive lesson");
+        assert_eq!(chat_lesson.title, "Наблюдение об ошибке инструмента");
+        assert_eq!(hive_lesson.title, chat_lesson.title);
         assert_eq!(chat_lesson.scope_id, hive_lesson.scope_id);
         assert_eq!(chat_lesson.scope_id, workspace_scope_id(root));
     }
