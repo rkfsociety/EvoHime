@@ -14,7 +14,8 @@ import { delegationDraft, PersonalProjectDelegationDialog } from './PersonalProj
 import { ActivityLine } from './ActivityLine'
 import { AgentExecutionDetails } from './AgentExecutionDetails'
 import { buildTranscript } from './transcript'
-import { MarkdownMessage } from './MarkdownMessage'
+import { TypewriterMarkdown } from './TypewriterMarkdown'
+import './chat-work-progress.css'
 import { RecoveryBanner } from './RecoveryBanner'
 import { PermissionModePicker } from './PermissionModePicker'
 import { IsolationModePicker } from './IsolationModePicker'
@@ -86,7 +87,10 @@ interface ComposerAttachment {
   readonly previewUrl?: string
 }
 
+type AgentEntry = Extract<ReturnType<typeof buildTranscript>['entries'][number], { kind: 'agent' }>
+
 type TimelineItemDescriptor =
+  | { readonly key: string; readonly kind: 'progress'; readonly entries: readonly AgentEntry[]; readonly taskId: string }
   | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null; readonly hasJournal: boolean }
   | {
       readonly key: string
@@ -849,25 +853,64 @@ export function TaskTimeline({
   }, [journalScope, selectedJournalTaskId])
 
   const timelineItems = useMemo<TimelineItemDescriptor[]>(() => {
+    const taskItems = (taskEntries: ReturnType<typeof buildTranscript>['entries'], id: string): TimelineItemDescriptor[] => {
+      const progress = taskEntries.filter((entry): entry is AgentEntry => entry.kind === 'agent')
+      const items: TimelineItemDescriptor[] = []
+      let progressInserted = false
+      for (const entry of taskEntries) {
+        if (entry.kind === 'activity' || entry.kind === 'agent') continue
+        if (!progressInserted && progress.length > 0 && (entry.kind === 'result' || entry.kind === 'stopped')) {
+          items.push({ key: `progress-${id}`, kind: 'progress', entries: progress, taskId: id })
+          progressInserted = true
+        }
+        const keySuffix = id
+        items.push({ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript', entry, keySuffix, taskId: id })
+      }
+      if (!progressInserted && progress.length > 0) items.push({ key: `progress-${id}`, kind: 'progress', entries: progress, taskId: id })
+      return items
+    }
     if (conversation.length > 0) {
       return conversation.flatMap(({ message, transcript, delivery }): TimelineItemDescriptor[] => {
         const messageId = `user-${message.taskId}-${message.atMs}`
         return [
           { key: messageId, kind: 'user', message, delivery, hasJournal: transcript.entries.some(entry => entry.kind === 'activity') || (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 },
-          ...transcript.entries.flatMap((entry, index) => {
-            if (entry.kind === 'activity') return []
-            const keySuffix = `${message.taskId}-${index}`
-            return [{ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript' as const, entry, keySuffix, taskId: message.taskId }]
-          })
+          ...taskItems(transcript.entries, message.taskId)
         ]
       })
     }
-    return entries.flatMap((entry, index) => {
-      if (entry.kind === 'activity') return []
-      const keySuffix = String(index)
-      return [{ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript' as const, entry, keySuffix, taskId: activeTaskId ?? undefined }]
-    })
-  }, [conversation, entries, taskEventsByTask, activeTaskId])
+    if (activeTaskId !== null) return taskItems(entries, activeTaskId)
+    return [...taskEventsByTask].reverse().flatMap(([id, scopedEvents]) => taskItems(transcriptForTask(id, scopedEvents).entries, id))
+  }, [conversation, entries, taskEventsByTask, activeTaskId, transcriptForTask])
+
+  // Only newly-received public content may animate. Initial/backfilled history,
+  // reconnects and virtualized remounts never replay a completed animation.
+  const typingScope = JSON.stringify([workspace, chatId])
+  const typingReceipts = useRef<{scope: string; max: number; ready: boolean; starts: Map<number, number>}>({scope: '', max: -1, ready: false, starts: new Map()})
+  const typingStarted = useMemo(() => {
+    const current = typingReceipts.current
+    const max = taskEvents.reduce((highest, event) => Math.max(highest, event.sequenceId), -1)
+    const ready = conversationLog?.historyReady === true || (!projectedConversationEvents.length && taskId !== null)
+    if (current.scope !== typingScope || !current.ready) {
+      typingReceipts.current = {scope: typingScope, max, ready, starts: new Map()}
+      return typingReceipts.current.starts
+    }
+    const starts = new Map(current.starts)
+    const now = Date.now()
+    const liveSequences = new Set(conversationLog?.liveEvents.map(event => event.sequence) ?? [])
+    for (const event of taskEvents) {
+      if (event.sequenceId <= current.max || connection !== 'connected') continue
+      if (event.eventType !== 'agent.message.delta' && event.eventType !== 'task.completed') continue
+      if (liveSequences.has(event.sequenceId) || (!projectedConversationEvents.length && event.taskId === taskId)) {
+        starts.set(event.sequenceId, now)
+      }
+    }
+    for (const [sequence, started] of starts) if (now - started > 1600) starts.delete(sequence)
+    typingReceipts.current = {scope: typingScope, max: Math.max(current.max, max), ready, starts}
+    return starts
+  }, [typingScope, taskEvents, projectedConversationEvents.length, conversationLog?.liveEvents, conversationLog?.historyReady, connection, taskId])
+  const followTyping = useCallback(() => {
+    if (followLiveRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+  }, [])
 
   const timelineItemKeys = useMemo(
     () => timelineItems.map((item) => item.key),
@@ -912,33 +955,31 @@ export function TaskTimeline({
   // action once to the last visible text fragment of that exact completed turn.
   const delegationAnswerAnchors = useMemo(() => {
     const anchors = new Map<string,{key:string;draft:string}>()
-    let fragmentTask:string|null = null, fragmentText = '', overflow = false
     for (const item of timelineItems) {
-      if (item.kind !== 'transcript' || !item.taskId || item.entry.kind !== 'agent' || fragmentTask !== item.taskId) {
-        fragmentTask = null;fragmentText = '';overflow = false
-      }
+
       if (item.kind !== 'transcript' || !item.taskId || !finalizedPersonalAnswers.has(item.taskId)) continue
       if (item.entry.kind === 'result' && !item.entry.failed && (item.entry.terminalStatus === undefined || item.entry.terminalStatus === 'success')) {
         anchors.set(item.taskId,{key:item.key,draft:delegationDraft(item.entry.text)})
-      } else if (item.entry.kind === 'agent') {
-        fragmentTask = item.taskId
-        if (!overflow && fragmentText.length + item.entry.text.length <= 512) fragmentText += item.entry.text
-        else overflow = true
-        // Never seed a truncated or unrelated fragment as the complete answer.
-        anchors.set(item.taskId,{key:item.key,draft:!overflow&&fragmentText===finalizedPersonalAnswers.get(item.taskId)?delegationDraft(fragmentText):''})
       }
     }
     return anchors
   }, [timelineItems,finalizedPersonalAnswers])
   const renderedTimelineItems = useMemo(
-    () => renderedTimelineDescriptors.map((item, index) => {
+    () => renderedTimelineDescriptors.map(item => {
+      if (item.kind === 'progress') return (
+        <li key={item.key} className="message message--work-progress">
+          <details className="chat-work-progress">
+            <summary>{translate('Ход работы')} <span>({item.entries.length})</span></summary>
+            <ul className="chat-work-progress__entries">
+              {item.entries.map(entry => renderTranscriptEntry(
+                entry, item.taskId, entryTimes, copiedMessageId, setCopiedMessageId,
+                undefined, true, undefined, typingStarted.get(Number(entry.id)), followTyping
+              ))}
+            </ul>
+          </details>
+        </li>
+      )
       if (item.kind === 'transcript') {
-        const next = timelineItems[renderedTimelineStart + index + 1]
-        // Only a progress fragment immediately followed by the same task's text
-        // is compact. Final results, user turns and approvals keep their spacing.
-        const compact = item.entry.kind === 'agent' && item.taskId !== undefined &&
-          next?.kind === 'transcript' && item.taskId === next.taskId &&
-          (next.entry.kind === 'agent' || next.entry.kind === 'result')
         return renderTranscriptEntry(
           item.entry,
           item.keySuffix,
@@ -946,10 +987,13 @@ export function TaskTimeline({
           copiedMessageId,
           setCopiedMessageId,
           item.taskId && onReportError ? () => onReportError(item.taskId!) : undefined,
-          compact,
+          false,
           item.taskId && delegationAnswerAnchors.get(item.taskId)?.key===item.key && CONNECTED_STATES.includes(connection)
             ? selected => setDelegationSource({taskId:item.taskId!,objective:selected ? delegationDraft(selected) : delegationAnswerAnchors.get(item.taskId!)?.draft ?? ''})
-            : undefined
+            : undefined,
+          item.entry.kind === 'result' && !item.entry.alreadyStreamed && item.entry.terminalStatus !== 'waiting_for_ci'
+            ? typingStarted.get(Number(item.entry.id)) : undefined,
+          followTyping
         )
       }
       const messageId = item.key
@@ -990,7 +1034,7 @@ export function TaskTimeline({
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError, acceptedPersonalTasks, delegationAnswerAnchors, connection]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError, acceptedPersonalTasks, delegationAnswerAnchors, connection, typingStarted, followTyping]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
@@ -1791,7 +1835,9 @@ function renderTranscriptEntry(
   onCopy: (id: string) => void,
   onReportError?: () => void,
   compact = false,
-  onDelegateAnswer?: (selected?:string) => void
+  onDelegateAnswer?: (selected?:string) => void,
+  typingStartedAt?: number,
+  onTypingFrame?: () => void
 ): React.JSX.Element | null {
   if (entry.kind === 'approval') {
     return (
@@ -1824,6 +1870,8 @@ function renderTranscriptEntry(
       onCopy={onCopy}
       onReportError={onReportError}
       onDelegateAnswer={onDelegateAnswer}
+      typingStartedAt={typingStartedAt}
+      onTypingFrame={onTypingFrame}
     />
   )
 }
@@ -1840,6 +1888,8 @@ interface TranscriptMessageProps {
   readonly onCopy: (id: string) => void
   readonly onReportError?: (() => void) | undefined
   readonly onDelegateAnswer?: ((selected?:string)=>void) | undefined
+  readonly typingStartedAt?: number | undefined
+  readonly onTypingFrame?: (() => void) | undefined
 }
 
 const TranscriptMessage = memo(function TranscriptMessage({
@@ -1853,7 +1903,9 @@ const TranscriptMessage = memo(function TranscriptMessage({
   copied,
   onCopy,
   onReportError,
-  onDelegateAnswer
+  onDelegateAnswer,
+  typingStartedAt,
+  onTypingFrame
 }: TranscriptMessageProps): React.JSX.Element {
   useAppLocale()
   return (
@@ -1864,7 +1916,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
         {terminalStatus === 'partial' ? <strong className="message__note">{translate('Частичный результат')}</strong> : null}
         {terminalStatus === 'waiting_for_ci' ? <strong className="message__note message__note--pending">{translate('Ожидание CI')}</strong> : null}
         {terminalStatus === 'budget_exhausted' ? <strong className="message__note">{translate('Бюджет исчерпан')}</strong> : null}
-        <MarkdownMessage text={text} />
+        <TypewriterMarkdown text={text} startedAt={typingStartedAt} onFrame={onTypingFrame} />
         {!failed && terminalStatus !== 'waiting_for_ci' && onDelegateAnswer ? (
           <button type="button" className="message__journal-link" onMouseDown={event=>event.preventDefault()}
             onClick={event=>{
@@ -1900,6 +1952,8 @@ const TranscriptMessage = memo(function TranscriptMessage({
   && previous.onCopy === next.onCopy
   && previous.onReportError === next.onReportError
   && previous.onDelegateAnswer === next.onDelegateAnswer
+  && previous.typingStartedAt === next.typingStartedAt
+  && previous.onTypingFrame === next.onTypingFrame
 )
 
 function messageTime(times: React.MutableRefObject<Map<string, number>>, id: string): number {

@@ -2,6 +2,72 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": "0.0.000993",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-core993-live-delivery-2026-12-28.md",
+      "outcome": "partial",
+      "id": "core993-live-delivery-2026-12-28-root",
+      "component": "core",
+      "metrics": {
+        "modelRequests": 35,
+        "toolCalls": 48,
+        "errors": 11
+      },
+      "note": {
+        "ru": "Обе попытки основного агента: первая required_mutation_idle на 8/32; вторая выполнила изменение, коммит и точный push 5ae9330. После push пять отказов invalid_input собственной команды проверки CI, итог tool_repeated_failures при активном CI. Ошибки — неудачные вызовы инструментов. Дочерние прогоны не включены. Последующая независимая проверка: CI Core 994 остановился на форматировании; сборка и интеграционные тесты прошли.",
+        "en": "Both main-agent attempts: first required_mutation_idle at 8/32; second edited, committed and verified exact push 5ae9330. Five invalid_input refusals after push for CI checks, resulting in tool_repeated_failures while CI remained active. Errors count failed tool calls. Child runs excluded. Subsequent independent verification: Core 994 CI failed formatting, while release build and integration tests passed."
+      }
+    },
+    {
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": "0.0.000993",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-core993-live-delivery-2026-12-28.md",
+      "outcome": "partial",
+      "id": "core993-live-delivery-2026-12-28-child1",
+      "component": "agents",
+      "metrics": {
+        "modelRequests": 7,
+        "toolCalls": 10,
+        "errors": 0
+      },
+      "note": {
+        "ru": "Первый дочерний исследователь, только чтение; iteration_limit 6/6, шесть кредитов прогресса. Завершённый результат исследования не подтверждён.",
+        "en": "First read-only researcher: iteration_limit at 6/6, six progress credits. Completed research output not verified."
+      }
+    },
+    {
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": "0.0.000993",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout",
+      "phase": "after",
+      "series": null,
+      "source": "docs/audit-core993-live-delivery-2026-12-28.md",
+      "outcome": "partial",
+      "id": "core993-live-delivery-2026-12-28-child2",
+      "component": "agents",
+      "metrics": {
+        "modelRequests": 7,
+        "toolCalls": 8,
+        "errors": 0
+      },
+      "note": {
+        "ru": "Второй дочерний исследователь, только чтение; iteration_limit 6/6, четыре кредита прогресса. Правка родителя выполнена позднее.",
+        "en": "Second read-only researcher: iteration_limit at 6/6, four progress credits. Parent subsequently applied the fix."
+      }
+    },
+    {
       "id": "core990-live-delivery-2026-12-28-c2",
       "date": "2026-12-28",
       "platform": "Windows",
@@ -4294,6 +4360,26 @@
     }
   ],
   "issues": [
+    {
+      "id": "core993-live-delivery-2026-12-28",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Core 993: повторные отказы CI после подтверждённого push",
+        "en": "Core 993: repeated CI check refusals after verified push"
+      },
+      "note": {
+        "ru": "Подтверждён точный push 5ae9330; проверка CI самим агентом заблокирована. Внутренний отчёт незавершённой попытки отображён в чате. Требуются исправления проверки, продолжения и интерфейса, затем живой тест.",
+        "en": "Exact push 5ae9330 verified; the agent’s CI checks were blocked. An internal attempt report appeared in chat before continuation. CI verification, continuation and interface fixes followed by a live retest are required."
+      },
+      "source": "docs/audit-core993-live-delivery-2026-12-28.md",
+      "history": [
+        {
+          "date": "2026-12-28",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "core990-live-delivery-2026-12-28",
       "area": "core",

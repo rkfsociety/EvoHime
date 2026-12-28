@@ -11,7 +11,8 @@ $ErrorActionPreference = 'Stop'
 # - исходники публикуемого модуля изменены -> его версия обязана быть поднята;
 # - поднятая версия требует секции в release-notes/<module>.md;
 # - поднятая версия требует свободного тега module-<module>-v<версия> в origin.
-# Компиляция, тесты, fmt и typecheck перед push не выполняются: их делает CI.
+# Сборка, тесты и typecheck выполняются только в CI.
+# Статический rustfmt --check повторяет CI-format gate, не меняет исходники.
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
@@ -29,6 +30,37 @@ try {
   if ($changedFiles.Count -eq 0) {
     Write-Host "pre-push-check: no outgoing changes against $baseRef."
     exit 0
+  }
+
+  # Проверяем именно отправляемые Rust-исходники и конфигурацию форматтера.
+  # Нельзя подтвердить HEAD по другому состоянию рабочей копии.
+  $rustFormatPaths = '(^|/)(Cargo\.toml|\.?rustfmt\.toml|rust-toolchain(\.toml)?)$|\.rs$|(^|/)\.cargo/(config(\.toml)?)$'
+  if ($changedFiles | Where-Object { $_ -match $rustFormatPaths }) {
+    $dirtyTracked = @(git diff --name-only HEAD)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify committed Rust source against the working tree.' }
+    $untracked = @(git ls-files --others --exclude-standard)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify untracked Rust source before format check.' }
+    $dirtyRust = @($dirtyTracked + $untracked | Where-Object { $_ -match $rustFormatPaths })
+    if ($dirtyRust.Count -gt 0) {
+      throw 'Rust worktree differs from the outgoing commit. Preserve existing changes and verify the exact committed Rust state before push.'
+    }
+    if (-not (Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue)) {
+      throw 'Rust format check unavailable: cargo/rustfmt required. Use an already installed toolchain or report the blocker; do not skip formatting or run a build.'
+    }
+    Write-Host 'pre-push-check: checking Rust formatting (no build/tests)...'
+    # Rustup may otherwise install an absent active toolchain implicitly.
+    # Scope the opt-out to this read-only formatter invocation.
+    $previousAutoInstall = $env:RUSTUP_AUTO_INSTALL
+    try {
+      $env:RUSTUP_AUTO_INSTALL = '0'
+      & cargo fmt --all -- --check
+      if ($LASTEXITCODE -ne 0) {
+        throw 'Rust format check failed or rustfmt is unavailable. Correct the reported formatting, or use an already installed Rust formatter; commit the verified changes before push.'
+      }
+    } finally {
+      $env:RUSTUP_AUTO_INSTALL = $previousAutoInstall
+    }
+    Write-Host 'pre-push-check: Rust formatting passed.'
   }
 
   $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'modules.manifest.json') -Raw | ConvertFrom-Json

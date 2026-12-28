@@ -1,5 +1,5 @@
 #!/bin/sh
-# Git pre-push hook: blocks pushing to main when release metadata checks fail
+# Git pre-push hook: blocks pushing to main when static format or release metadata checks fail
 # (module versions not raised, missing release-notes sections, taken tags).
 # The check itself lives in scripts/pre-push-check.ps1; enable this hook with:
 #   git config core.hooksPath hooks

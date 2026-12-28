@@ -226,7 +226,20 @@ describe('transcript', () => {
 
     expect(finished).toBe(true)
     expect(entries).toHaveLength(1)
-    expect(entries[0]).toMatchObject({ kind: 'agent', text: answer })
+    expect(entries[0]).toMatchObject({ kind: 'result', text: answer, alreadyStreamed: true })
+  })
+
+  it('retains the work narration and a single terminal answer, even with durable duplicate events', () => {
+    const { entries } = buildTranscript(stream(
+      event('AssistantDelta', { content: 'Проверяю файл.' }),
+      event('ToolStarted', { tool_name: 'read' }),
+      event('ToolOutput', { tool_name: 'read', output: 'raw-output' }),
+      event('TaskCompleted', { final_message: 'Готово.' }),
+      event('TaskCompleted', { final_message: 'Готово.', terminal_status: 'waiting_for_ci' }),
+      event('TaskCompleted', { final_message: 'Готово.' })
+    ))
+    expect(entries.map(entry => entry.kind)).toEqual(['agent', 'activity', 'result'])
+    expect(entries.at(-1)).toMatchObject({ kind: 'result', text: 'Готово.', terminalStatus: 'waiting_for_ci' })
   })
 
   it('keeps a completion that was not streamed as the visible answer', () => {
@@ -350,7 +363,7 @@ describe('transcript turn order', () => {
       event('TaskCompleted', { terminal_status: 'waiting_for_ci' })
     ))
     expect(pending.finished).toBe(true)
-    expect(pending.entries).toHaveLength(2)
+    expect(pending.entries).toHaveLength(1)
     expect(pending.entries.at(-1)).toMatchObject({ kind: 'result', terminalStatus: 'waiting_for_ci', failed: false })
   })
 
@@ -397,7 +410,7 @@ describe('transcript turn order', () => {
       event('TaskCompleted', { terminal_status: 'partial' })
     ))
 
-    expect(entries.map((entry) => entry.kind)).toEqual(['agent', 'result'])
-    expect(entries[1]).toMatchObject({ kind: 'result', text: '', terminalStatus: 'partial', failed: true })
+    expect(entries.map((entry) => entry.kind)).toEqual(['result'])
+    expect(entries[0]).toMatchObject({ kind: 'result', text: 'Готово.', terminalStatus: 'partial', failed: true })
   })
 })

@@ -141,6 +141,13 @@ function AppContent(): React.JSX.Element {
   const browserVisible = auxPanel === 'browser'
   const traceOpen = auxPanel === 'context'
   const summaryToggleRef = useRef<HTMLButtonElement>(null)
+  const focusSummaryOverlay = useCallback((node: HTMLDivElement | null) => {
+    node?.focus({ preventScroll: true })
+  }, [])
+  const closeSummary = useCallback(() => {
+    setAuxPanel(null)
+    summaryToggleRef.current?.focus({ preventScroll: true })
+  }, [])
   // Пока Core ни разу не подключился и не завершил синхронизацию + загрузку
   // стартовых данных, холодный запуск показывается одной спокойной фазой «Запуск».
   const [everConnected, setEverConnected] = useState(false)
@@ -296,7 +303,7 @@ function AppContent(): React.JSX.Element {
       : connection
   const personalChatOpen = view === 'chat' && chatId === PERSONAL_CHAT_ID
   const title = personalChatOpen ? t(PERSONAL_CHAT_TITLE) : view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
-  const showSidePanels = summaryVisible || workbenchVisible || browserVisible
+  const showSidePanels = workbenchVisible || browserVisible
 
   const showBootSplash = !everConnected && !bootBypassed
 
@@ -421,7 +428,14 @@ function AppContent(): React.JSX.Element {
               onClick={() => setAuxPanel(current => current === 'summary' ? null : 'summary')}
               title={t('Сводка')}
               aria-expanded={summaryVisible}
+              aria-haspopup="dialog"
               aria-controls={summaryVisible ? 'chat-summary' : undefined}
+              onKeyDown={(event) => {
+                if (summaryVisible && event.key === 'Escape') {
+                  event.stopPropagation()
+                  closeSummary()
+                }
+              }}
             >
               <UiIcon name="list-checks" size={14} />{t('Сводка')}
             </button>
@@ -493,26 +507,37 @@ function AppContent(): React.JSX.Element {
                     onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
                   />
                 </div>
+                {summaryVisible ? (
+                  <div
+                    ref={focusSummaryOverlay}
+                    className="conversation-summary-overlay"
+                    id="chat-summary"
+                    role="dialog"
+                    aria-modal={false}
+                    aria-label={t('Сводка текущего чата')}
+                    tabIndex={-1}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.stopPropagation()
+                        closeSummary()
+                      }
+                    }}
+                  >
+                    <Suspense fallback={null}>
+                      <ChatSummaryPanel
+                        connection={connection}
+                        chatId={chatId}
+                        chatRevision={chatRevision}
+                        telemetry={contextTelemetry}
+                        events={events}
+                        workspace={workspace}
+                        onClose={closeSummary}
+                      />
+                    </Suspense>
+                  </div>
+                ) : null}
                 {showSidePanels ? (
                   <aside className="conversation-side-panels" aria-label={t('Дополнительные панели')}>
-                    {summaryVisible ? (
-                      <div className="conversation-summary-dock" id="chat-summary">
-                        <Suspense fallback={null}>
-                          <ChatSummaryPanel
-                            connection={connection}
-                            chatId={chatId}
-                            chatRevision={chatRevision}
-                            telemetry={contextTelemetry}
-                            events={events}
-                            workspace={workspace}
-                            onClose={() => {
-                              setAuxPanel(null)
-                              summaryToggleRef.current?.focus({ preventScroll: true })
-                            }}
-                          />
-                        </Suspense>
-                      </div>
-                    ) : null}
                     {translate(workbenchVisible ? (
                       <WorkbenchPanel
                         connection={connection}

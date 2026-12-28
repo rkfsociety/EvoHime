@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ConversationEventProjection, CoreEvent } from '../src/shared/api'
@@ -344,7 +347,7 @@ describe('context indicator', () => {
 
 
 describe('context category section headings', () => {
-  it('labels tiny treemap blocks without hover and retains full names in the legend', () => {
+  it('keeps proportional tiles accessible through full names and a legend even when labels cannot fit', () => {
     const analytics = buildContextAnalytics({events: [], taskIds: ['task-1'], conversationEvents: [
       conversationEvent(1, 'usage_snapshot', {model:'kimi', iteration:0,
         estimated_tokens:244022, context_limit_tokens:1000000, context:{categories}})
@@ -353,14 +356,63 @@ describe('context category section headings', () => {
       locale="ru" expandedCategory={null} onToggleCategory={()=>{}} />)
     const tiles = Array.from(container.querySelectorAll('.context-treemap__tile'))
     expect(tiles.length).toBeGreaterThan(2)
-    expect(tiles.every(tile => Boolean(tile.textContent?.trim()) && tile.hasAttribute('aria-label'))).toBe(true)
+    expect(tiles.every(tile => tile.hasAttribute('aria-label') && tile.hasAttribute('title') && tile.querySelector('.context-treemap__content') && tile.querySelector('.context-treemap__compact-label'))).toBe(true)
     const legend = container.querySelector('.context-treemap__legend')
+    expect(legend?.querySelectorAll('button')).toHaveLength(tiles.length)
     expect(legend?.textContent).toContain('Сообщения')
+    // Responsive geometry is determined by real tile size, not JS percentages.
+    const renderer = resolve(dirname(fileURLToPath(import.meta.url)), '../src/renderer/src')
+    const css = readFileSync(resolve(renderer, 'styles.css'), 'utf8')
+    const finalCss = readFileSync(resolve(renderer, 'interface-finish.css'), 'utf8')
+    expect(css).toContain('container: context-tile / size')
+    expect(css).toContain('@container context-tile (min-width: 44px) and (min-height: 18px)')
+    expect(css).toContain('@container context-tile (min-width: 108px) and (min-height: 40px)')
+    expect(css).toContain('@container context-category-table (max-width: 280px)')
+    const column = css.match(/\.context-dynamics__column\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(column).toContain('flex:1 0 14px')
+    expect(column).not.toContain('max-width')
+    expect(finalCss).not.toContain('.context-dynamics__chart { justify-content: flex-start; }')
   })
 
   it('shows unavailable aggregate categories as a dash instead of measured zero', () => {
     render(<TracePanel chatId={null} events={[]} state={null} workspace={null} onClose={()=>{}} />)
     expect(screen.getByRole('heading',{name:'Сессия · —'})).toBeTruthy()
     expect(screen.getByRole('heading',{name:'Настройки и правила · —'})).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Глобальный AGENTS/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Показать пустые категории/ }))
+    const missing = screen.getByRole('button', { name: /Глобальный AGENTS/ }) as HTMLButtonElement
+    expect(missing.disabled).toBe(true)
+    expect(missing.textContent).toContain('——')
+  })
+
+  it('distinguishes actual/cache measurements, estimated breakdown and known zero in English', () => {
+    const analytics = buildContextAnalytics({events: [], taskIds: ['task-1'], conversationEvents: [
+      conversationEvent(1, 'usage_snapshot', {model:'kimi', iteration:0,
+        estimated_tokens:244022, context_limit_tokens:1000000, context:{categories}})
+    ]})
+    const snapshot = { ...analytics.latest!, source: 'actual' as const, usedTokens: 244022,
+      cacheTokens: 0, cachePercent: 0, categories: [...analytics.latest!.categories, { key:'memory', tokens:0, items:0, sources:[] }] }
+    const sample = analytics.history[0]!
+    const history = [null, 0, 100, 200].map((cachedTokens, index) => ({...sample, key:`sample-${index}`, cachedTokens}))
+    const { container } = render(<ContextAnalyticsView analytics={{...analytics, history}} snapshot={snapshot}
+      locale="en" expandedCategory={null} onToggleCategory={()=>{}} />)
+    expect(screen.getByText('Input tokens · actual')).toBeTruthy()
+    expect(screen.getByText(/Estimated breakdown ·/)).toBeTruthy()
+    expect(screen.getByText('0.00%')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Memory/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Show empty categories/ }))
+    const zero = screen.getByRole('button', { name: /^Memory/ }) as HTMLButtonElement
+    expect(zero.disabled).toBe(false)
+    expect(zero.textContent).toContain('00%')
+    const unknown = screen.getByRole('button', { name: /^Global AGENTS/ }) as HTMLButtonElement
+    expect(unknown.disabled).toBe(true)
+    expect(unknown.textContent).toContain('——')
+    fireEvent.click(screen.getByRole('button', { name: /Hide empty categories/ }))
+    expect(screen.queryByRole('button', { name: /^Memory/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cache' }))
+    expect(container.querySelectorAll('.context-dynamics__column')).toHaveLength(4)
+    expect(container.querySelectorAll('.context-dynamics__stack--unknown')).toHaveLength(1)
+    expect(container.querySelectorAll('.context-dynamics__stack--zero')).toHaveLength(1)
+    expect(screen.getByText('Provider cache')).toBeTruthy()
   })
 })

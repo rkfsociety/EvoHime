@@ -41,6 +41,8 @@ export type TranscriptEntry =
       readonly text: string
       readonly failed: boolean
       readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted' | 'waiting_for_ci'
+      /** A legacy streamed answer was already visible before terminal delivery. */
+      readonly alreadyStreamed?: boolean
     }
   | { readonly kind: 'stopped'; readonly id: string }
 
@@ -213,18 +215,35 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
         }
         // Core emits the final answer as a streamed delta and repeats the same
         // text in TaskCompleted. Rendering both showed every answer twice.
-        const alreadyStreamed = streamedAnswerMatches(entries, text)
-        if (!alreadyStreamed || terminalStatus !== 'success') {
-          entries.push({
-            kind: 'result',
-            id,
-            text: alreadyStreamed ? '' : text,
-            failed,
-            terminalStatus
-          })
-          completedResults.set(event.taskId, id)
-          if (terminalStatus === 'waiting_for_ci') pendingResults.set(event.taskId, id)
+        const previousId = completedResults.get(event.taskId)
+        const previousIndex = previousId === undefined ? -1 : entries.findIndex(entry => entry.kind === 'result' && entry.id === previousId)
+        const previousResult = entries[previousIndex]
+        if (previousResult?.kind === 'result' && previousResult.text === text) {
+          // A duplicated untyped assistant-finalized event cannot undo the
+          // authoritative terminal status delivered through task.completed.
+          if (rawStatus !== undefined && rawStatus !== null) {
+            entries[previousIndex] = { ...previousResult, failed, terminalStatus }
+            if (terminalStatus === 'waiting_for_ci') pendingResults.set(event.taskId, previousResult.id)
+          }
+          break
         }
+        const alreadyStreamed = streamedAnswerMatches(entries, text)
+        // The terminal event is the delivery boundary, even for legacy
+        // providers which streamed the exact final answer beforehand. Keep
+        // it outside the public work narration and do not animate it twice.
+        if (alreadyStreamed) {
+          while (entries.at(-1)?.kind === 'agent') entries.pop()
+        }
+        entries.push({
+          kind: 'result',
+          id,
+          text,
+          failed,
+          terminalStatus,
+          ...(alreadyStreamed ? { alreadyStreamed: true } : {})
+        })
+        completedResults.set(event.taskId, id)
+        if (terminalStatus === 'waiting_for_ci') pendingResults.set(event.taskId, id)
         break
       }
 

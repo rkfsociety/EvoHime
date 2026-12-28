@@ -599,7 +599,10 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"test_name":string("Optional test filter"),"package":string("Optional package"),"lib":{"type":"boolean"},"doc":{"type":"boolean"}}),
             &[],
         ),
-        "cargo_fmt" => object(serde_json::json!({"check":{"type":"boolean"}}), &[]),
+        "cargo_fmt" => object(
+            serde_json::json!({"check":{"type":"boolean","default":true,"description":"Check the entire Rust workspace without modifying files (default). False explicitly formats the whole workspace."}}),
+            &[],
+        ),
         "cargo_clippy" => object(
             serde_json::json!({"package":string("Optional package"),"all_targets":{"type":"boolean"}}),
             &[],

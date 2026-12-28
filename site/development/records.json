@@ -2,6 +2,20 @@
   "updated": "2026-12-28",
   "items": [
     {
+      "id": "core993-live-delivery-audit-2026-12-28",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Живой прогон Core 993: публикация подтверждена, CI не завершён агентом",
+        "en": "Core 993 live run: push verified, agent CI verification incomplete"
+      },
+      "summary": {
+        "ru": "Вторая попытка самостоятельно отправила 5ae9330 после остановки первой по бюджету; два дочерних исследования достигли лимита. После push механизм Core отклонил собственную команду проверки CI. Требуются исправление и повторный живой тест.",
+        "en": "Second attempt pushed 5ae9330 after the first stopped on its budget; two researchers reached their limits. Core rejected its own CI check command after push. Fixes and live retesting remain necessary."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-core993-live-delivery-2026-12-28.md"
+    },
+    {
       "id": "local-assistant-bridge-2026-12-28",
       "kind": "decision",
       "status": "partial",

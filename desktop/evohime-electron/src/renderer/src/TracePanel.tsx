@@ -267,28 +267,19 @@ function layoutContextTreemap(categories: readonly ContextCategory[]) {
   return tiles
 }
 
-/** Compact labels preserve proportional tile geometry. Legend carries the full
- * name even for a sliver too small to render text without distorting area. */
-function shortContextLabel(key: string, locale: 'ru' | 'en', tiny: boolean): string {
-  const labels: Readonly<Record<string, readonly [string, string, string, string]>> = {
-    files: ['Файлы', 'Files', 'Ф', 'F'],
-    terminal: ['Терминал', 'Terminal', 'Т', 'T'],
-    reasoning: ['Мысли', 'Reasoning', 'Р', 'R'],
-    messages: ['Сообщения', 'Messages', 'С', 'M'],
-    instructions_tools: ['Инстр. и инст.', 'Instr. & tools', 'ИИ', 'IT'],
-    memory: ['Память', 'Memory', 'П', 'Mem'],
-    compression: ['Сжатие', 'Compression', 'Сж', 'C'],
-    other_tools: ['Результаты', 'Tool results', 'Рез', 'TR'],
-    unallocated: ['Остаток', 'Other', 'О', 'O'],
-    tool_catalog: ['Каталог', 'Tool catalog', 'К', 'TC'],
-    project_agents: ['Проект AGENTS', 'Project AGENTS', 'АП', 'PA'],
-    global_agents: ['Глоб. AGENTS', 'Global AGENTS', 'АГ', 'GA'],
-    system_rules: ['Системные', 'System rules', 'СИ', 'SR'],
-    skills: ['Навыки', 'Skills', 'Н', 'S'],
-    mcp: ['MCP', 'MCP', 'MCP', 'MCP'],
-    persistent_other: ['Прочие', 'Persistent', 'Пр', 'P']
+/** Short tile labels never determine geometry; the legend retains all full names. */
+function shortContextLabel(key: string, locale: 'ru' | 'en'): string {
+  const labels: Readonly<Record<string, readonly [string, string]>> = {
+    files: ['Файлы', 'Files'], terminal: ['Терминал', 'Terminal'],
+    reasoning: ['Мысли', 'Reasoning'], messages: ['Сообщения', 'Messages'],
+    instructions_tools: ['Инстр. и инст.', 'Instr. & tools'], memory: ['Память', 'Memory'],
+    compression: ['Сжатие', 'Compression'], other_tools: ['Результаты', 'Tool results'],
+    unallocated: ['Остаток', 'Other'], tool_catalog: ['Каталог', 'Tool catalog'],
+    project_agents: ['Проект AGENTS', 'Project AGENTS'], global_agents: ['Глоб. AGENTS', 'Global AGENTS'],
+    system_rules: ['Системные', 'System rules'], skills: ['Навыки', 'Skills'],
+    mcp: ['MCP', 'MCP'], persistent_other: ['Прочие', 'Persistent']
   }
-  return labels[key]?.[(tiny ? 2 : 0) + (locale === 'en' ? 1 : 0)] ?? key.slice(0, tiny ? 3 : 12)
+  return labels[key]?.[locale === 'en' ? 1 : 0] ?? key
 }
 
 export function ContextAnalyticsView({
@@ -304,10 +295,10 @@ export function ContextAnalyticsView({
   readonly expandedCategory: string | null
   readonly onToggleCategory: (key: string) => void
 }): React.JSX.Element {
+  const t = (text: string) => translate(text, locale)
   const categories = snapshot?.categories ?? []
   const categoryTotal = categories.reduce((sum, category) => sum + category.tokens, 0)
   const mapTiles = layoutContextTreemap(categories)
-  const compactTiles = mapTiles.filter(({ width, height }) => width < 24 || height < 30)
   const percent = snapshot?.percent ?? null
   const used = snapshot?.usedTokens ?? null
   const limit = snapshot?.limitTokens ?? null
@@ -315,6 +306,7 @@ export function ContextAnalyticsView({
   const ladderLevels = snapshot?.ladderLevels ?? []
   const history = analytics.history
   const [historyMode, setHistoryMode] = useState<'added' | 'total' | 'cache'>('total')
+  const [showEmptyCategories, setShowEmptyCategories] = useState(false)
   const historyBars = history.map((sample, index) => {
     const prior = index > 0 && history[index - 1]?.taskId === sample.taskId && history[index - 1]?.sessionKey === sample.sessionKey && history[index - 1]?.model === sample.model ? history[index - 1] : undefined
     const additions = sample.categories.map(row => ({ ...row, tokens: Math.max(0, row.tokens - (prior?.categories.find(old => old.key === row.key)?.tokens ?? 0)) }))
@@ -325,31 +317,40 @@ export function ContextAnalyticsView({
   const maxHistory = Math.max(1, ...historyBars.map(row => row.value ?? 0))
   const maxGrowth = history.slice(1).reduce((max, row, i) => row.taskId === history[i]?.taskId && row.sessionKey === history[i]?.sessionKey && row.model === history[i]?.model ? Math.max(max, row.tokens - history[i]!.tokens) : max, 0)
   const compressionSourceCount = compression.reduce((sum, entry) => sum + entry.sourceCount, 0)
+  const sessionKeys = ['terminal', 'files', 'reasoning', 'messages', 'memory', 'other_tools', 'compression', 'unallocated']
+  const persistentKeys = ['tool_catalog', 'project_agents', 'system_rules', 'skills', 'global_agents', 'mcp', 'persistent_other', 'instructions_tools']
+  const categoryGroups = [
+    { title: 'Сессия', keys: [...sessionKeys, ...categories.map(row => row.key).filter(key => !sessionKeys.includes(key) && !persistentKeys.includes(key))] },
+    { title: 'Настройки и правила', keys: persistentKeys }
+  ].map(({ title, keys }) => ({ title, rows: keys.map(key => ({ key, category: categories.find(row => row.key === key) })) }))
+  const hiddenCount = categoryGroups.reduce((count, group) => count + group.rows.filter(({ category }) => !category || category.tokens === 0).length, 0)
 
   return (
     <>
-      <section className="context-overview" aria-label={translate('Заполнение контекстного окна')}>
+      <section className="context-overview" aria-label={t('Заполнение контекстного окна')}>
         <div className="context-overview__top">
           <div className="context-overview__usage">
             <strong>{percent !== null ? `${percent}%` : '—'}</strong>
-            <span>
-              {used !== null && limit !== null
-                ? `${formatCompactTokens(used, locale)} / ${formatCompactTokens(limit, locale)}`
-                : translate("Ожидание обращения к модели.")}
-            </span>
+            <div className="context-overview__input">
+              <small>{t(used === null ? 'Входные токены' : snapshot?.source === 'actual' ? 'Входные токены · факт' : 'Входные токены · оценка')}</small>
+              <span title={used !== null ? formatNumber(used) : undefined}>
+                {used !== null ? `${formatCompactTokens(used, locale)} / ${limit !== null ? formatCompactTokens(limit, locale) : '—'}` : t('Ожидание обращения к модели.')}
+              </span>
+            </div>
           </div>
           <div
             className={`context-overview__cache${snapshot?.cachePercent != null ? ' context-overview__cache--known' : ''}`}
-            title={translate('Доля входных токенов, прочитанных из кеша провайдера')}
+            title={t('Доля входных токенов, прочитанных из кеша провайдера')}
           >
-            <span>{translate('Кеш')}</span>
+            <span>{t('Кеш')}</span>
             <strong>{snapshot?.cachePercent != null ? formatCachePercent(snapshot.cachePercent) : '—'}</strong>
+            <small aria-label={t('Входные токены из кеша')} title={snapshot?.cacheTokens != null ? formatNumber(snapshot.cacheTokens) : undefined}>{snapshot?.cacheTokens != null ? formatCompactTokens(snapshot.cacheTokens, locale) : '—'}</small>
           </div>
         </div>
         <div
           className="context-progress"
           role="progressbar"
-          aria-label={translate('Заполнение контекстного окна')}
+          aria-label={t('Заполнение контекстного окна')}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={percent ?? undefined}
@@ -369,12 +370,11 @@ export function ContextAnalyticsView({
           )}
         </div>
         <div className="context-overview__meta">
-          {snapshot ? <span>{translate(snapshot.source === 'actual' ? 'факт' : 'оценка')}</span> : null}
           {analytics.agents.length > 0 ? (
-            <span>{analytics.agents.length} {translate('агентов Улья')}</span>
+            <span>{analytics.agents.length} {t('агентов Улья')}</span>
           ) : null}
           {snapshot?.toolCount != null ? (
-            <span>{snapshot.toolCount} {translate('инструментов')}</span>
+            <span>{snapshot.toolCount} {t('инструментов')}</span>
           ) : null}
         </div>
         {compression.length > 0 || ladderLevels.length > 0 ? (
@@ -382,9 +382,9 @@ export function ContextAnalyticsView({
             <summary>
               <UiIcon name="box" size={14} />
               <span>
-                {translate('Сжатие контекста')}
+                {t('Сжатие контекста')}
                 {compression.length > 0
-                  ? `: ${compression.length} ${translate('сводок')} · ${compressionSourceCount} ${translate('источников')}`
+                  ? `: ${compression.length} ${t('сводок')} · ${compressionSourceCount} ${t('источников')}`
                   : `: ${ladderLevels.join(' · ')}`}
               </span>
             </summary>
@@ -392,9 +392,9 @@ export function ContextAnalyticsView({
               <ul className="context-compression__list">
                 {compression.map((entry, index) => (
                   <li key={`${entry.summaryId}-${index}`}>
-                    <span>{entry.sourceCount} {translate('источников')}</span>
-                    <span>{translate('сжатие')} {Math.round(entry.ratioPermille / 10)}%</span>
-                    {entry.fallback ? <span>{translate('запасной вариант')}</span> : null}
+                    <span>{entry.sourceCount} {t('источников')}</span>
+                    <span>{t('сжатие')} {Math.round(entry.ratioPermille / 10)}%</span>
+                    {entry.fallback ? <span>{t('запасной вариант')}</span> : null}
                   </li>
                 ))}
               </ul>
@@ -403,59 +403,63 @@ export function ContextAnalyticsView({
         ) : null}
       </section>
 
-      {categories.length === 0 ? (
-        <p className="context-empty">{translate('Детализация появится после первого обращения к модели.')}</p>
+      {mapTiles.length === 0 ? (
+        <p className="context-empty">{t(categories.length === 0 ? 'Детализация появится после первого обращения к модели.' : 'Нет активных категорий')}</p>
       ) : (
         <>
-          <section className="context-map" aria-label={translate('Карта контекста')}>
-            <h3>{translate('Карта контекста')}</h3>
-            <div className="context-treemap" aria-label={translate('Карта контекста')}>
+          <section className="context-map" aria-label={t('Карта контекста')}>
+            <div className="context-map__heading"><h3>{t('Карта контекста')}</h3>
+              <span>{t('Оценка распределения')} · {formatCompactTokens(categoryTotal, locale)}</span>
+            </div>
+            <div className="context-treemap" aria-label={t('Карта контекста')}>
               {mapTiles.map(({ row, x, y, width, height }) => {
                 const share = row.tokens / categoryTotal * 100
-                const full = width >= 24 && height >= 30
-                const tiny = width < 8 || height < 10
-                const label = translate(categoryLabelKey(row.key))
-                const short = shortContextLabel(row.key, locale, tiny)
-                const detail = `${label}: ${formatNumber(row.tokens)} · ${formatShare(share)} · ${translate('оценка')}`
-                return <button key={row.key} type="button" className={`context-treemap__tile ${categoryClass(row.key)}${full ? '' : ' context-treemap__tile--compact'}${tiny ? ' context-treemap__tile--tiny' : ''}`}
+                const label = t(categoryLabelKey(row.key))
+                const short = shortContextLabel(row.key, locale)
+                const detail = `${label}: ${formatNumber(row.tokens)} · ${formatShare(share)} · ${t('оценка')}`
+                return <button key={row.key} type="button" className={`context-treemap__tile ${categoryClass(row.key)}`}
                   style={{ left: `${x}%`, top: `${y}%`, width: `${width}%`, height: `${height}%` }}
                   title={detail} aria-label={detail}
                   onClick={() => onToggleCategory(row.key)} aria-expanded={expandedCategory === row.key}
                 >
-                  <span className="context-category-dot" aria-hidden="true" />
-                  <span>{full ? label : short}</span>
-                  {full ? <strong>{formatShare(share)} · {formatCompactTokens(row.tokens, locale)}</strong> : null}
+                  <span className="context-treemap__compact-label" aria-hidden="true">{short}</span>
+                  <span className="context-treemap__content" aria-hidden="true">
+                    <span className="context-treemap__label"><span className="context-category-dot" /><span>{label}</span></span>
+                    <strong>{formatShare(share)} · {formatCompactTokens(row.tokens, locale)}</strong>
+                  </span>
                 </button>
               })}
             </div>
-            {compactTiles.length > 0 ? <div className="context-treemap__legend">
-              {compactTiles.map(({ row }) => <button key={row.key} type="button"
+            {mapTiles.length > 0 ? <div className="context-treemap__legend">
+              {mapTiles.map(({ row }) => <button key={row.key} type="button"
                 className={`context-treemap__legend-item ${categoryClass(row.key)}`}
+                title={`${t(categoryLabelKey(row.key))}: ${formatNumber(row.tokens)} · ${formatShare(row.tokens / categoryTotal * 100)} · ${t('оценка')}`}
                 onClick={() => onToggleCategory(row.key)} aria-expanded={expandedCategory === row.key}>
                 <span className="context-category-dot" aria-hidden="true" />
-                <span>{translate(categoryLabelKey(row.key))}</span>
+                <span>{t(categoryLabelKey(row.key))}</span>
                 <strong>{formatShare(row.tokens / categoryTotal * 100)}</strong>
               </button>)}
             </div> : null}
-            <p className="context-empty">{translate('Доли категорий рассчитаны по оценкам Core, а не измерены провайдером.')}</p>
+            <p className="context-empty">{t('Доли категорий рассчитаны по оценкам Core, а не измерены провайдером.')}</p>
           </section>
         </>
       )}
 
-      <section className="context-dynamics" aria-label={translate('Динамика контекста')}>
-        <div className="context-dynamics__heading"><h3>{translate('Динамика контекста')}</h3>
+      <section className="context-dynamics" aria-label={t('Динамика контекста')}>
+        <div className="context-dynamics__heading"><h3>{t('Динамика контекста')}</h3>
           <div className="context-dynamics__modes">{([['added','Добавлено'],['total','Всего'],['cache','Кеш']] as const).map(([mode,label]) =>
-            <button type="button" key={mode} aria-pressed={historyMode === mode} onClick={() => setHistoryMode(mode)}>{translate(label)}</button>
+            <button type="button" key={mode} aria-pressed={historyMode === mode} onClick={() => setHistoryMode(mode)}>{t(label)}</button>
           )}</div>
         </div>
-        {history.length === 0 ? <p className="context-empty">{translate('Ожидание обращения к модели.')}</p> : <>
-          <p className="context-dynamics__totals">{translate('Начальный')}: {formatCompactTokens(history[0]!.tokens, locale)} · {translate('Текущий')}: {formatCompactTokens(history.at(-1)!.tokens, locale)} · {translate('Макс. прирост')}: {formatCompactTokens(maxGrowth, locale)}</p>
-          <div className="context-dynamics__chart" role="img" aria-label={`${translate('Динамика контекста')}: ${history.length}`}>
+        {history.length === 0 ? <p className="context-empty">{t('Ожидание обращения к модели.')}</p> : <>
+          <p className="context-dynamics__totals">{t('Начальный')}: {formatCompactTokens(history[0]!.tokens, locale)} · {t('Текущий')}: {formatCompactTokens(history.at(-1)!.tokens, locale)} · {t('Макс. прирост')}: {formatCompactTokens(maxGrowth, locale)}</p>
+          <p className="context-dynamics__basis">{t(historyMode === 'cache' ? 'Кеш провайдера' : 'Столбцы: оценка распределения')}</p>
+          <div className="context-dynamics__chart" role="group" aria-label={`${t('Динамика контекста')}: ${history.length}`}>
             {historyBars.map(({sample, prior, value, segments}, index) => <div key={sample.key} className="context-dynamics__column">
-              <button type="button" className={`context-dynamics__stack${sample.compressed ? ' context-dynamics__stack--compressed' : ''}`}
+              <button type="button" className={`context-dynamics__stack${sample.compressed ? ' context-dynamics__stack--compressed' : ''}${value === null ? ' context-dynamics__stack--unknown' : value === 0 ? ' context-dynamics__stack--zero' : ''}`}
                 style={{height: `${value !== null ? Math.max(2, value/maxHistory*100) : 2}%`}}
-                title={`#${sample.iteration === null ? index + 1 : sample.iteration + 1}: ${value === null ? '—' : formatNumber(value)} · ${translate('Всего')}: ${formatNumber(sample.tokens)} · ${translate('Кеш')}: ${sample.cachedTokens === null ? '—' : formatNumber(sample.cachedTokens)} · ${prior ? formatNumber(sample.tokens-prior.tokens) : '—'} · ${translate(sample.source === 'actual' ? 'факт' : 'оценка')}`}
-                aria-label={`${translate('Запрос')} ${index + 1}`}
+                title={`#${sample.iteration === null ? index + 1 : sample.iteration + 1}: ${value === null ? '—' : formatNumber(value)} · ${t('Всего')}: ${formatNumber(sample.tokens)} · ${t('Кеш')}: ${sample.cachedTokens === null ? '—' : formatNumber(sample.cachedTokens)} · ${prior ? formatNumber(sample.tokens-prior.tokens) : '—'} · ${t(sample.source === 'actual' ? 'факт' : 'оценка')}`}
+                aria-label={`${t('Запрос')} ${index + 1}: ${value === null ? '—' : formatNumber(value)} · ${t('Входные токены')}: ${formatNumber(sample.tokens)} · ${t(sample.source === 'actual' ? 'факт' : 'оценка')}`}
               >
                 {value !== null && value > 0 ? segments.map(row => row.tokens > 0 && <span key={row.key} className={`context-dynamics__segment ${categoryClass(row.key)}`} style={{height: `${row.tokens/value*100}%`}} />) : null}
               </button>
@@ -465,19 +469,21 @@ export function ContextAnalyticsView({
         </>}
       </section>
 
-      {[
-        { title: 'Сессия', keys: ['terminal','files','reasoning','messages','memory','other_tools','compression','unallocated', ...categories.map(row => row.key).filter(key => !['terminal','files','reasoning','messages','memory','other_tools','compression','unallocated','tool_catalog','project_agents','system_rules','skills','global_agents','mcp','persistent_other','instructions_tools'].includes(key))] },
-        { title: 'Настройки и правила', keys: ['tool_catalog','project_agents','system_rules','skills','global_agents','mcp','persistent_other','instructions_tools'] }
-      ].map(({title,keys}) => {
-        const rows = keys.map(key => ({ key, category: categories.find(row => row.key === key) }))
+      {hiddenCount > 0 ? <div className="context-categories__controls">
+        <button type="button" className="context-categories__toggle" aria-pressed={showEmptyCategories} onClick={() => setShowEmptyCategories(value => !value)}>
+          {t(showEmptyCategories ? 'Скрыть пустые категории' : 'Показать пустые категории')} ({hiddenCount})
+        </button>
+      </div> : null}
+      {categoryGroups.map(({title, rows}) => {
+        const visibleRows = showEmptyCategories ? rows : rows.filter(({ category }) => category && category.tokens > 0)
         return <section className="context-categories" key={title}>
-          <h3>{translate(title)} · {rows.some(row => row.category !== undefined) ? formatCompactTokens(rows.reduce((sum,row) => sum + (row.category?.tokens ?? 0), 0), locale) : '—'}</h3>
-          <ul className="context-category-list">{rows.map(({key,category}) => {
+          <h3>{t(title)} · {rows.some(row => row.category !== undefined) ? formatCompactTokens(rows.reduce((sum,row) => sum + (row.category?.tokens ?? 0), 0), locale) : '—'}</h3>
+          <ul className="context-category-list">{visibleRows.map(({key,category}) => {
             const expanded = expandedCategory === key
             const share = categoryTotal > 0 && category ? category.tokens/categoryTotal*100 : 0
             return <li key={key}>
               <button type="button" className={`context-category-row context-category-row--compact ${categoryClass(key)}`} aria-expanded={expanded} disabled={!category} onClick={() => onToggleCategory(key)}>
-                <span className="context-card__label"><span className="context-category-dot" aria-hidden="true" />{translate(categoryLabelKey(key))}</span>
+                <span className="context-card__label"><span className="context-category-dot" aria-hidden="true" />{t(categoryLabelKey(key))}</span>
                 <span className="context-row-bar"><span style={{width: `${share}%`}} /></span>
                 <span>{category ? formatCompactTokens(category.tokens, locale) : '—'}</span><span>{category ? formatShare(share) : '—'}</span>
               </button>
@@ -488,14 +494,14 @@ export function ContextAnalyticsView({
       })}
 
       {analytics.agents.length > 0 ? (
-        <section className="context-agents" aria-label={translate('Агенты Улья')}>
-          <h3>{translate('Агенты Улья')}</h3>
+        <section className="context-agents" aria-label={t('Агенты Улья')}>
+          <h3>{t('Агенты Улья')}</h3>
           <ul className="context-agents__list">
             {analytics.agents.map((agent) => (
               <li key={agent.taskId} className="context-agents__row">
                 <div className="context-agents__main">
                   <strong>{agent.displayName ?? agent.role}</strong>
-                  <small>{agent.state ?? translate('неизвестно')}</small>
+                  <small>{agent.state ?? t('неизвестно')}</small>
                 </div>
                 <div className="context-agents__metrics">
                   <span>{agent.latest?.percent != null ? `${agent.latest.percent}%` : '—'}</span>
@@ -505,7 +511,7 @@ export function ContextAnalyticsView({
                     </span>
                   ) : null}
                   <span>
-                    {translate('Кеш')} {agent.cachePercent != null ? formatCachePercent(agent.cachePercent) : '—'}
+                    {t('Кеш')} {agent.cachePercent != null ? formatCachePercent(agent.cachePercent) : '—'}
                   </span>
                 </div>
               </li>

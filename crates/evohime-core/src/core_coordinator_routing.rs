@@ -931,6 +931,7 @@ pub(super) async fn handle(
                 // One private handoff cell belongs to this dispatch only. A new task,
                 // recovered dispatch or child cannot inherit another task's receipts.
                 let delivery_checkpoint = Arc::new(std::sync::Mutex::new(None));
+                let research_checkpoint = Arc::new(std::sync::Mutex::new(None));
                 let mut terminal_status = None;
                 let mut executor_drain_unknown = false;
                 loop {
@@ -1095,6 +1096,7 @@ pub(super) async fn handle(
                                     history: conversation_history.clone(),
                                     continuation_attempt: current_attempt,
                                     delivery_checkpoint: Some(delivery_checkpoint.clone()),
+                                    research_checkpoint: Some(research_checkpoint.clone()),
                                     defer_completion_event: is_continuation_run,
                                     defer_budget_exhausted_completion: allow_budget_continuation,
                                     completion_status: Some(attempt_status.clone()),
@@ -1235,14 +1237,10 @@ pub(super) async fn handle(
                                     );
                                     break;
                                 }
+                                // A continuation report is checkpoint data, not a chat
+                                // answer. Only the dispatcher emits the single terminal result.
                                 if let Ok(output) = &result {
                                     if !output.trim().is_empty() {
-                                        let _ = events
-                                            .send(CoreEvent::AssistantDelta {
-                                                task_id: task_id.clone(),
-                                                content: format!("{output}\n"),
-                                            })
-                                            .await;
                                         last_attempt_output = Some(output.clone());
                                     }
                                 }
@@ -1266,6 +1264,7 @@ pub(super) async fn handle(
                                             "success": attempt_complete,
                                             "terminal_status": terminal_status,
                                             "elapsed_ms": attempt_elapsed_ms,
+                                            "report_preview": attempt_report_preview(&result),
                                             "error": serde_json::Value::Null,
                                         }))
                                         .unwrap_or_default();
@@ -1448,6 +1447,7 @@ pub(super) async fn handle(
                             "terminal_status": terminal_status,
                             "elapsed_ms": attempt_elapsed_ms,
                             "executor_drain_unknown": executor_drain_unknown,
+                            "report_preview": attempt_report_preview(&result),
                             "error": result.as_ref().err().map(ToString::to_string)
                         }))
                         .unwrap_or_default();
@@ -1625,14 +1625,10 @@ pub(super) async fn handle(
                         };
                     }
                     if matches!(decision, crate::continuation::Decision::Continue) {
+                        // Preserve the checkpoint for the next attempt without
+                        // publishing another assistant answer in the running chat.
                         if let Ok(output) = &result {
                             if !output.trim().is_empty() {
-                                let _ = events
-                                    .send(CoreEvent::AssistantDelta {
-                                        task_id: task_id.clone(),
-                                        content: format!("{output}\n"),
-                                    })
-                                    .await;
                                 last_attempt_output = Some(output.clone());
                             }
                         }
@@ -2199,6 +2195,17 @@ pub(crate) async fn ensure_task_continuation_run(
         },
     )
     .is_ok()
+}
+
+/// Keep a bounded, user-facing attempt report in the existing diagnostic
+/// record, never in the conversation stream. This is the returned answer,
+/// not model reasoning or tool output; the next attempt still uses the
+/// in-memory checkpoint.
+fn attempt_report_preview(result: &Result<String, AgentRunError>) -> Option<String> {
+    result
+        .as_ref()
+        .ok()
+        .map(|report| report.trim().chars().take(1_200).collect())
 }
 
 fn format_goal_iteration_prompt(
@@ -2768,6 +2775,15 @@ mod timeout_tests {
             .count();
         assert_eq!(completed_count, 1, "events={observed:?}");
         assert_eq!(failed_count, 0, "events={observed:?}");
+        assert!(
+            !observed.iter().any(|e| matches!(
+                e,
+                CoreEvent::AssistantDelta { content, .. }
+                    if content.contains("attempt 1 before nudge")
+                        || content.contains("attempt 1 after nudge")
+            )),
+            "intermediate report was published: {observed:?}"
+        );
         assert!(observed.iter().any(|e| matches!(
             e,
             CoreEvent::TaskCompleted { final_message, .. }
@@ -3055,6 +3071,15 @@ mod timeout_tests {
         assert_eq!(state, "failed");
         let result: serde_json::Value = serde_json::from_slice(&result).expect("attempt result");
         assert_eq!(result["success"], false);
+        assert_eq!(result["report_preview"], "first attempt partial");
+        assert!(
+            !observed.iter().any(|e| matches!(
+                e,
+                CoreEvent::AssistantDelta { content, .. }
+                    if content.contains("first attempt partial")
+            )),
+            "intermediate report was published: {observed:?}"
+        );
         if hard_budget {
             assert_eq!(
                 result["terminal_status"],
@@ -3321,6 +3346,15 @@ mod timeout_tests {
             "events={observed:?}"
         );
 
+        assert!(
+            !observed.iter().any(|e| matches!(
+                e,
+                CoreEvent::AssistantDelta { content, .. }
+                    if content.contains("attempt 1 created goal")
+            )),
+            "dynamic goal report was published: {observed:?}"
+        );
+
         let db = journal.database().lock().await;
         let request_ids: Vec<String> = db
             .connection()
@@ -3493,6 +3527,176 @@ mod timeout_tests {
         assert!(!prompt.contains("<previous_attempt_summary>"));
         assert!(prompt.starts_with(base));
         assert!(prompt.contains("<task_checkpoint attempt=\"2/2\">"));
+    }
+
+    #[test]
+    fn ordinary_budget_continuation_does_not_publish_attempt_report() {
+        std::thread::Builder::new()
+            .name("ordinary-continuation-report-test".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime builds")
+                    .block_on(ordinary_budget_continuation_does_not_publish_attempt_report_inner());
+            })
+            .expect("test thread starts")
+            .join()
+            .expect("test thread completes");
+    }
+
+    async fn ordinary_budget_continuation_does_not_publish_attempt_report_inner() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        struct Executor {
+            attempts: Arc<AtomicU32>,
+        }
+
+        impl crate::TaskExecutor for Executor {
+            fn execute(
+                &self,
+                _task_id: String,
+                _prompt: String,
+                _cancellation: tokio_util::sync::CancellationToken,
+                _events: crate::EventSink,
+            ) -> futures_util::future::BoxFuture<'static, Result<String, crate::AgentRunError>>
+            {
+                Box::pin(async { unreachable!("conversation route required") })
+            }
+
+            fn execute_in_conversation(
+                &self,
+                task_id: String,
+                prompt: String,
+                _workspace_root: std::path::PathBuf,
+                context: crate::ConversationExecutionContext,
+                _cancellation: tokio_util::sync::CancellationToken,
+                events: crate::EventSink,
+            ) -> futures_util::future::BoxFuture<'static, Result<String, crate::AgentRunError>>
+            {
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                Box::pin(async move {
+                    assert!(context.defer_budget_exhausted_completion);
+                    let status = context
+                        .completion_status
+                        .as_ref()
+                        .expect("attempt observer");
+                    match attempt {
+                        1 => {
+                            assert!(!context.defer_completion_event);
+                            assert_eq!(context.continuation_attempt, None);
+                            let _ = events
+                                .send(CoreEvent::AssistantDelta {
+                                    task_id,
+                                    content: "PUBLIC_STATUS".into(),
+                                })
+                                .await;
+                            status
+                                .set(Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED))
+                                .expect("set outcome");
+                            Ok("INTERMEDIATE_REPORT".into())
+                        }
+                        2 => {
+                            assert!(context.defer_completion_event);
+                            assert_eq!(context.continuation_attempt, Some(2));
+                            assert!(prompt.contains("INTERMEDIATE_REPORT"));
+                            status.set(None).expect("set outcome");
+                            Ok("FINAL_REPORT".into())
+                        }
+                        _ => panic!("unexpected continuation"),
+                    }
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir creates");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace creates");
+        let journal = EventJournal::open(&dir.path().join("events.db")).expect("journal opens");
+        let attempts = Arc::new(AtomicU32::new(0));
+        let executor = Arc::new(Executor {
+            attempts: attempts.clone(),
+        });
+        let (coordinator, mut events) =
+            TaskCoordinator::new_with_journal(8, Some(executor), journal.clone());
+        let task_id = "ordinary-continuation-report";
+        coordinator
+            .dispatch(CoreCommand::StartTask {
+                task_id: task_id.into(),
+                prompt: "Complete the requested project task".into(),
+                workspace_root: Some(workspace),
+                hive_project_root: None,
+                hive_project_id: None,
+                preferred_route_hint: None,
+                conversation: None,
+                goal_id: None,
+                session_binding: None,
+            })
+            .await
+            .expect("task dispatches");
+
+        let mut observed = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout_at(deadline, events.recv()).await {
+                Ok(Ok(event)) => {
+                    let is_terminal = matches!(
+                        event,
+                        CoreEvent::TaskCompleted { .. }
+                            | CoreEvent::TaskFailed { .. }
+                            | CoreEvent::TaskStopped { .. }
+                    );
+                    observed.push(event);
+                    if is_terminal {
+                        break;
+                    }
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) | Err(_) => break,
+            }
+        }
+        while let Ok(event) = events.try_recv() {
+            observed.push(event);
+        }
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        let deltas: Vec<&str> = observed
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::AssistantDelta { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, ["PUBLIC_STATUS"]);
+        let completions: Vec<_> = observed
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::TaskCompleted {
+                    final_message,
+                    terminal_status,
+                    ..
+                } => Some((final_message.as_str(), *terminal_status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completions, [("FINAL_REPORT", None)]);
+        assert!(!observed.iter().any(|event| matches!(
+            event,
+            CoreEvent::TaskFailed { .. } | CoreEvent::TaskStopped { .. }
+        )));
+        let db = journal.database().lock().await;
+        let result: Vec<u8> = db
+            .connection()
+            .query_row(
+                "SELECT result_json FROM continuation_attempts WHERE attempt_index=1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("first attempt recorded");
+        let result: serde_json::Value = serde_json::from_slice(&result).expect("attempt result");
+        assert_eq!(result["report_preview"], "INTERMEDIATE_REPORT");
+        assert_eq!(result["terminal_status"], "budget_exhausted");
     }
 
     #[tokio::test]

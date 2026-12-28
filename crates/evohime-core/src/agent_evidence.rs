@@ -7,7 +7,7 @@ use std::collections::HashSet;
 const MAX_EVIDENCE: usize = 8192;
 
 /// Tracks distinct observations across calls, independent of request spelling.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct EvidenceLedger {
     seen: HashSet<String>,
     idle: usize,
@@ -16,6 +16,7 @@ pub(crate) struct EvidenceLedger {
     window_progress: bool,
 }
 
+#[derive(Debug, Clone)]
 struct FileEvidence {
     revision: String,
     ranges: Vec<(u64, u64)>,
@@ -133,6 +134,30 @@ impl EvidenceLedger {
         // once the per-file accounting capacity is reached.
         entry.ranges = merged;
         true
+    }
+
+    /// Bounded historical evidence for a same-dispatch continuation.
+    /// Idle/window counters start fresh. This deliberately does not grant
+    /// read-coverage or mutation preconditions in the next attempt.
+    pub(crate) fn continuation_snapshot(&self) -> Self {
+        let mut digests: Vec<_> = self.seen.iter().cloned().collect();
+        digests.sort_unstable();
+        let files = self
+            .files
+            .iter()
+            .take(24)
+            .map(|(path, file)| {
+                let mut file = file.clone();
+                file.ranges.truncate(8);
+                (path.clone(), file)
+            })
+            .collect();
+        Self {
+            seen: digests.into_iter().take(512).collect(),
+            files,
+            delegation_attempted: self.delegation_attempted,
+            ..Default::default()
+        }
     }
 
     /// Returns bounded task evidence for context projection and delegation.

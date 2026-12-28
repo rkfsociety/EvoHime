@@ -7764,10 +7764,34 @@ body {
   transition: width 150ms ease;
 }
 
-/* Keep the card to the side of the centered transcript and composer. */
-.conversation-summary-dock {
+/* Сводка перекрывает чат, не занимая место в его сетке и не меняя ширину сообщений. */
+.conversation-summary-overlay {
+  position: absolute;
+  inset: 8px 8px auto auto;
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  width: 100%;
+  width: min(440px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
+  overflow: hidden;
+  border-radius: 14px;
+  box-shadow: var(--surface-shadow);
+}
+
+.conversation-summary-overlay > .summary-widget {
+  min-height: 0;
+}
+
+.conversation-summary-overlay > .summary-widget > * {
+  flex-shrink: 0;
+}
+
+.conversation-summary-overlay .summary-widget__header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-raised);
 }
 .summary-widget {
   display: flex;
@@ -13020,6 +13044,9 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Actual/estimated input totals and provider cache values are distinct metrics. */
+.context-overview__input { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.context-overview__input > small, .context-overview__cache > small { font-size: 10px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
 .context-overview__cache {
   display: inline-flex;
   align-items: baseline;
@@ -13500,22 +13527,65 @@ body {
 .context-cat--skills { --cat-color: #729c9b; }
 .context-cat--mcp { --cat-color: #a48b79; }
 .context-cat--persistent_other { --cat-color: #798b98; }
+/* Each proportional tile decides its own label mode from real pixel space,
+   not from percentage geometry or the desktop viewport. Tiny tiles remain
+   focusable and have full titles/legend entries, but never clip their text. */
 .context-treemap { position: relative; width: 100%; height: 152px; min-height: 152px; overflow: hidden; border-radius: 6px; background: var(--bg-sunken); }
-.context-treemap__tile { position: absolute; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 2px; overflow: hidden; min-width: 0; min-height: 0; text-align: left; color: var(--fg); background: color-mix(in srgb,var(--cat-color,var(--accent)) 30%,var(--bg-sunken)); font-size: 11px; }
-.context-treemap__tile > span:not(.context-category-dot), .context-treemap__tile > strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.context-treemap__tile--compact { flex-direction: row; align-items: center; justify-content: flex-start; gap: 3px; padding: 2px; font-size: 10px; line-height: 1; }
-.context-treemap__tile--compact .context-category-dot { flex-shrink: 0; }
-.context-treemap__tile--tiny { padding: 0 1px; border-radius: 1px; gap: 0; font-size: 9px; justify-content: center; }
-.context-treemap__tile--tiny .context-category-dot { display: none; }
-.context-treemap__legend { display: flex; flex-wrap: wrap; gap: 2px 6px; margin: 4px 0; }
-.context-treemap__legend-item { display: inline-flex; gap: 3px; align-items: center; border: 0; background: transparent; padding: 2px; color: var(--fg-muted); font: inherit; font-size: 10px; text-align: left; }
+.context-treemap__tile {
+  position: absolute;
+  container: context-tile / size;
+  display: grid;
+  align-items: center;
+  justify-items: stretch;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+  text-align: left;
+  color: var(--fg);
+  background: color-mix(in srgb,var(--cat-color,var(--accent)) 30%,var(--bg-sunken));
+  font-size: 11px;
+}
+.context-treemap__compact-label, .context-treemap__content { display: none; min-width: 0; max-width: 100%; }
+.context-treemap__compact-label { margin: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 13px; }
+.context-treemap__content { flex-direction: column; gap: 3px; margin: 3px 5px; line-height: 13px; }
+.context-treemap__label { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.context-treemap__label > span:last-child, .context-treemap__content strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+@container context-tile (min-width: 44px) and (min-height: 18px) {
+  .context-treemap__compact-label { display: block; }
+}
+@container context-tile (min-width: 108px) and (min-height: 40px) {
+  .context-treemap__compact-label { display: none; }
+  .context-treemap__content { display: flex; }
+}
+.context-treemap__tile:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; z-index: 1; }
+.context-map__heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 6px; }
+.context-map__heading > h3 { margin: 0; }
+.context-map__heading > span { font-size: 11px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.context-treemap__legend { display: flex; flex-wrap: wrap; gap: 3px 8px; margin: 5px 0; }
+.context-treemap__legend-item { display: inline-flex; gap: 4px; align-items: center; border: 0; background: transparent; padding: 3px 2px; min-width: 0; max-width: 100%; color: var(--fg-muted); font: inherit; font-size: 10px; line-height: 1.3; text-align: left; }
+.context-treemap__legend-item > span:not(.context-category-dot) { min-width: 0; overflow-wrap: anywhere; }
+.context-treemap__legend-item strong { flex: none; }
 .context-treemap__legend-item strong { color: var(--fg); font-weight: 600; }
 .context-treemap__legend-item[aria-expanded='true'] { color: var(--fg); box-shadow: inset 0 -1px var(--cat-color,var(--accent)); }
 .context-treemap__tile[aria-expanded='true'] { box-shadow: inset 0 0 0 2px var(--fg); }
 .context-treemap__tile:hover { background: color-mix(in srgb,var(--cat-color,var(--accent)) 45%,var(--bg-sunken)); }
+/* Only reveal zero/unknown rows after a deliberate disclosure. */
+.context-categories { container: context-category-table / inline-size; min-width: 0; }
+.context-categories__controls { display: flex; justify-content: flex-end; }
+.context-categories__toggle { border: 1px solid var(--border); border-radius: 5px; color: var(--fg-muted); background: transparent; font-size: 11px; padding: 4px 8px; min-height: 26px; text-align: left; }
+.context-categories__toggle:hover, .context-categories__toggle[aria-pressed='true'] { color: var(--fg); border-color: var(--border-strong); background: var(--bg-hover); }
+.context-categories__toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.context-categories > .context-category-list:empty { display: none; }
 .context-category-row--compact { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(24px,1fr) 46px 34px; min-height: 30px; gap: 5px; padding: 2px 0; font-size: 11px; font-variant-numeric: tabular-nums; }
 .context-category-row--compact > span:last-child, .context-category-row--compact > span:nth-last-child(2) { text-align: right; }
-.context-category-row--compact .context-card__label { min-width: 0; font-size: 11px; gap: 5px; }
+.context-category-row--compact .context-card__label { min-width: 0; font-size: 11px; gap: 5px; overflow-wrap: anywhere; }
+@container context-category-table (max-width: 280px) {
+  .context-category-row--compact { grid-template-columns: minmax(0,1fr) 46px 34px; }
+  .context-category-row--compact .context-row-bar { display: none; }
+}
 .context-row-bar { height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
 .context-row-bar > span { display:block; height:100%; background:var(--cat-color,var(--accent)); }
 .context-dynamics__heading { display:flex; flex-wrap:wrap; gap:4px; align-items:center; justify-content:space-between; }
@@ -13523,10 +13593,14 @@ body {
 .context-dynamics__modes button { font-size:11px; padding: 3px 6px; }
 .context-dynamics__modes button[aria-pressed='true'] { background:var(--bg-hover); border-color:var(--accent); }
 .context-dynamics__totals { margin: 3px 0; font-size: 11px; color: var(--fg-muted); }
-.context-dynamics__column { display:flex; height:100%; flex:1 0 14px; max-width:76px; min-width:14px; flex-direction:column; justify-content:flex-end; align-items:stretch; }
+.context-dynamics__basis { font-size: 10px; color: var(--fg-faint); margin: 2px 0; }
+.context-dynamics__column { display:flex; height:100%; flex:1 0 14px; min-width:14px; flex-direction:column; justify-content:flex-end; align-items:stretch; }
 .context-dynamics__column small { font-size:9px; text-align:center; overflow:hidden; }
 .context-dynamics__stack { display:flex; flex-direction:column; justify-content:flex-end; align-items:stretch; background:var(--accent); min-width:0; min-height:1px; border:0; padding:0; overflow:hidden; border-radius:2px; }
 .context-dynamics__stack--compressed { outline:1px solid var(--fg-muted); }
+.context-dynamics__stack--unknown { background: transparent; border: 1px dashed var(--fg-faint); min-height: 3px; }
+.context-dynamics__stack--zero { background: var(--fg-muted); min-height: 2px; }
+.context-dynamics__stack:focus-visible { outline: 2px solid var(--fg); outline-offset: -1px; }
 .context-dynamics__segment { display:block; background:var(--cat-color,var(--accent)); width:100%; }
 /* Local portrait companion, deliberately separate from the lotus brand. */
 .composer { container: composer-stage / inline-size; }

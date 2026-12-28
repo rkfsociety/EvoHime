@@ -1,0 +1,9 @@
+/* Public task narration is a compact independent block, not tool logs. */
+.chat__stream .message--work-progress { align-self: stretch; min-width: 0; }
+.chat-work-progress { max-width: 100%; color: var(--text-secondary, inherit); }
+.chat-work-progress > summary { cursor: pointer; padding: 6px 10px; font-size: .9em; }
+.chat-work-progress > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.chat-work-progress__entries { list-style: none; padding: 2px 0 0 12px; margin: 0; min-width: 0; }
+.chat-work-progress__entries > li { margin: 0; }
+.chat-typewriter__text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-typewriter__skip { display: block; margin-top: 6px; cursor: pointer; }

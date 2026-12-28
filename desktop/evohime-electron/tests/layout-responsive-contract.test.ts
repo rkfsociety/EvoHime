@@ -271,14 +271,33 @@ describe('responsive shell layout contract', () => {
 
   it('uses one auxiliary pane at a time and keeps it inside the chat workspace', () => {
     expect(appSource).toContain("useState<'summary' | 'workbench' | 'browser' | 'context' | null>(null)")
-    expect(appSource).toContain('const showSidePanels = summaryVisible || workbenchVisible || browserVisible')
-    expect(appSource).toMatch(/<TaskTimeline[\s\S]*?<aside className="conversation-side-panels"[\s\S]*?className="conversation-summary-dock"[\s\S]*?<ChatSummaryPanel/)
+    expect(appSource).toContain('const showSidePanels = workbenchVisible || browserVisible')
+    expect(appSource).toMatch(/<TaskTimeline[\s\S]*?<div[\s\S]*?className="conversation-summary-overlay"[\s\S]*?<ChatSummaryPanel[\s\S]*?<aside className="conversation-side-panels"/)
     for (const panel of ['summary', 'workbench', 'browser', 'context']) {
       expect(appSource).toContain(`current === '${panel}' ? null : '${panel}'`)
     }
-    expect(stylesheet).toMatch(/\.conversation-summary-dock \{[^}]*width: 100%;/)
+    expect(stylesheet).not.toContain('.conversation-summary-dock')
     expect(stylesheet).not.toContain('inset-inline-end: calc(100% - var(--summary-chat-edge)')
     expect(workspaceTheme).not.toContain('.conversation-summary-layer')
+  })
+
+  it('keeps the summary above the existing chat without claiming a grid column at any window width', () => {
+    expect(appSource).toMatch(/conversation-layout\$\{!showSidePanels \? ' conversation-layout--chat-only' : ''\}/)
+    expect(stylesheet).toMatch(/\.conversation-layout \{[^}]*position: relative;/)
+    expect(stylesheet).toMatch(/\.conversation-summary-overlay \{[^}]*position: absolute;[^}]*inset: 8px 8px auto auto;[^}]*width: min\(440px, calc\(100% - 16px\)\);[^}]*max-height: calc\(100% - 16px\);/)
+    expect(stylesheet).toMatch(/\.conversation-summary-overlay > \.summary-widget \{[^}]*min-height: 0;/)
+    expect(stylesheet).toMatch(/\.summary-widget \{[^}]*overflow: auto;/)
+    expect(stylesheet).toMatch(/\.conversation-summary-overlay \.summary-widget__header \{[^}]*position: sticky;/)
+  })
+
+  it('opens the summary as a non-modal, keyboard-accessible dialog and restores toggle focus on close', () => {
+    expect(appSource).toContain('aria-haspopup="dialog"')
+    expect(appSource).toContain("aria-controls={summaryVisible ? 'chat-summary' : undefined}")
+    expect(appSource).toMatch(/ref=\{focusSummaryOverlay\}[\s\S]*?id="chat-summary"[\s\S]*?role="dialog"[\s\S]*?aria-modal=\{false\}[\s\S]*?tabIndex=\{-1\}/)
+    expect(appSource).toContain('node?.focus({ preventScroll: true })')
+    expect(appSource).toContain('summaryToggleRef.current?.focus({ preventScroll: true })')
+    expect(appSource).toMatch(/event.key === 'Escape'\) \{\s*event.stopPropagation\(\)\s*closeSummary\(\)/)
+    expect(appSource).toMatch(/<ChatSummaryPanel[\s\S]*?telemetry=\{contextTelemetry\}[\s\S]*?events=\{events\}[\s\S]*?onClose=\{closeSummary\}/)
   })
 
   it('keeps plain assistant answers frameless while retaining user and error styling', () => {

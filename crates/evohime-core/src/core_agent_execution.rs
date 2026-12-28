@@ -85,6 +85,30 @@ async fn take_delivery_checkpoint(
     .then_some(checkpoint)
 }
 
+async fn take_research_checkpoint(
+    slot: &std::sync::Mutex<Option<ResearchCheckpoint>>,
+    continuation_attempt: Option<u32>,
+    task_id: &str,
+    session_id: &str,
+    conversation_id: Option<&str>,
+    root: &std::path::Path,
+) -> Option<ResearchCheckpoint> {
+    let checkpoint = slot.lock().ok()?.take()?;
+    continuation_attempt?;
+    let workspace = std::fs::canonicalize(root).ok()?;
+    if checkpoint.task_id != task_id
+        || checkpoint.session_id != session_id
+        || checkpoint.conversation_id.as_deref() != conversation_id
+        || checkpoint.workspace != workspace
+    {
+        return None;
+    }
+    // Existing bounded local revision check, no remote access. Hints are
+    // historical even when it matches; fresh target reads guard all edits.
+    let current = crate::agent_git_change_sets::verification_revision(root).await?;
+    (current == checkpoint.workspace_revision).then_some(checkpoint)
+}
+
 // Read-only CI observation must explicitly address the repository pinned by
 // the actual push, not GitHub CLI's possibly different default remote.
 fn publication_repo_matches(args: &[&str], receipt: &ConfirmedPublication) -> bool {
@@ -1879,9 +1903,37 @@ fn project_post_push_ci_required(instructions: &str) -> bool {
     })
 }
 
+const EXACT_CI_FIELDS: &str = "headSha,status,conclusion,databaseId,workflowName,updatedAt";
+const MAX_CI_FOCUS_READS: u32 = 6;
+
+// Build the only allowed CI list invocation from trusted publication evidence.
+fn exact_ci_request(receipt: &ConfirmedPublication) -> serde_json::Value {
+    serde_json::json!({
+        "program": "gh",
+        "args": ["run", "list", "--commit", receipt.revision, "--limit", "1000",
+            "--json", EXACT_CI_FIELDS, "--repo",
+            receipt.repository]
+    })
+}
+
 // Exact read-only query accepted for the current typed publication receipt;
 // no extra filters, command composition, other working directory or repository.
 fn exact_ci_read(input: &serde_json::Value, receipt: &ConfirmedPublication) -> bool {
+    if input
+        .get("expected_ci_sha")
+        .is_some_and(|value| !value.is_null())
+        || input.get("command").is_some_and(|value| !value.is_null())
+        || !input.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "program" | "args" | "cwd" | "timeout_ms" | "expected_ci_sha" | "command"
+                )
+            })
+        })
+    {
+        return false;
+    }
     let Some((program, args, cwd)) = evohime_tool_runtime::shell::resolve_invocation(input) else {
         return false;
     };
@@ -1911,10 +1963,11 @@ fn exact_ci_read(input: &serde_json::Value, receipt: &ConfirmedPublication) -> b
             }
             "--json" if !fields => {
                 let requested: Vec<_> = pair[1].split(',').collect();
-                // Additional fields are harmless; these are all required to establish status.
-                fields = ["headSha", "status", "conclusion"]
-                    .iter()
-                    .all(|field| requested.contains(field));
+                // The stable run-set check requires all six fields, not just status.
+                fields = requested.len() == 6
+                    && EXACT_CI_FIELDS
+                        .split(',')
+                        .all(|field| requested.contains(&field));
                 if !fields {
                     return false;
                 }
@@ -1923,6 +1976,51 @@ fn exact_ci_read(input: &serde_json::Value, receipt: &ConfirmedPublication) -> b
         }
     }
     commit && limit && repo && fields
+}
+
+// Совпадающий SHA и тот же канонический каталог — избыточные данные, а не
+// отдельное разрешение. expected_ci_sha предназначен только для чтения job
+// log в shell runtime, поэтому никогда не передаём его в gh run list.
+// Сравниваем только с доверенным workspace и его каноническим путём
+// (в Windows он может быть verbatim). Не разрешаем введённый cwd через ФС:
+// иначе даже проверка чужого UNC-пути могла бы инициировать сетевой доступ.
+fn normalize_exact_ci_read(
+    input: &serde_json::Value,
+    receipt: &ConfirmedPublication,
+    workspace_root: &std::path::Path,
+) -> Option<serde_json::Value> {
+    let mut normalized = input.clone();
+    let fields = normalized.as_object_mut()?;
+    if let Some(value) = fields.remove("expected_ci_sha") {
+        if !value.is_null() && value.as_str() != Some(receipt.revision.as_str()) {
+            return None;
+        }
+    }
+    let supplied_cwd = fields.remove("cwd");
+    if !exact_ci_read(&normalized, receipt) {
+        return None;
+    }
+    if let Some(value) = supplied_cwd {
+        if !value.is_null() {
+            let path = std::path::Path::new(value.as_str()?);
+            if !path.is_absolute()
+                || (path != workspace_root
+                    && path != std::fs::canonicalize(workspace_root).ok()?.as_path())
+            {
+                return None;
+            }
+        }
+    }
+    // Normalize option order too: equivalent calls cannot evade same-round
+    // deduplication. No new request is dispatched; normal tool permissions apply.
+    Some(exact_ci_request(receipt))
+}
+
+fn exact_ci_guidance(receipt: &ConfirmedPublication) -> String {
+    format!(
+        "Core: публикация подтверждена. Вызови только bash с JSON {}. Не добавляй cwd, expected_ci_sha или другие параметры; expected_ci_sha предназначен для job logs, не списка запусков. Для зелёного CI нужны два одинаковых успешных снимка видимых запусков через 30 секунд. Не повторяй изменения, commit или push.",
+        exact_ci_request(receipt)
+    )
 }
 
 // A genuine pending observation requires matching SHA for every returned run,
@@ -2137,6 +2235,7 @@ enum ForcedFinalReason {
     StepWindowExtensionDenied,
     DuplicateLoop,
     GitPushBoundaryDeferred,
+    PublicationCiBounded,
 }
 
 impl ForcedFinalReason {
@@ -2147,6 +2246,7 @@ impl ForcedFinalReason {
             Self::StepWindowExtensionDenied => "step_window_extension_denied",
             Self::DuplicateLoop => "duplicate_loop",
             Self::GitPushBoundaryDeferred => "git_push_boundary_deferred",
+            Self::PublicationCiBounded => "publication_ci_bounded",
         }
     }
 
@@ -2368,18 +2468,28 @@ impl HivePreMutationCredits {
 #[derive(Default)]
 struct ResearchProgressCredits {
     steps: usize,
+    last_credited_round: Option<usize>,
 }
 
 impl ResearchProgressCredits {
     /// Earns one credit step for a newly confirmed observation. Returns false
     /// once the bounded pool is full so read-only loops still terminate.
-    fn observe(&mut self) -> bool {
-        if self.steps >= RESEARCH_PROGRESS_CREDIT_MAX_STEPS {
+    fn observe(&mut self, round: usize) -> bool {
+        if self.last_credited_round == Some(round)
+            || self.steps >= RESEARCH_PROGRESS_CREDIT_MAX_STEPS
+        {
             return false;
         }
         self.steps = self.steps.saturating_add(1);
+        self.last_credited_round = Some(round);
         true
     }
+}
+
+// Permit one automatic recovery before the first required mutation. Productive
+// reads can reset evidence-idle, but not the phase's already-used recovery.
+fn automatic_stall_recovery_available(action_stalled: bool, attempted: bool) -> bool {
+    !action_stalled || !attempted
 }
 
 /// Classifies recoverable argument problems of a `root_id` read before any
@@ -2466,9 +2576,7 @@ fn budget_stop_without_verified_observations(
     final_guard: &str,
     verified_observations: usize,
 ) -> bool {
-    final_iteration
-        && final_guard == "iteration_limit"
-        && verified_observations == 0
+    final_iteration && final_guard == "iteration_limit" && verified_observations == 0
 }
 
 fn task_delivery_terminal_status(
@@ -3878,6 +3986,7 @@ impl ToolAgent {
             history: conversation_history,
             continuation_attempt,
             delivery_checkpoint,
+            research_checkpoint,
             defer_completion_event,
             defer_budget_exhausted_completion,
             completion_status,
@@ -5768,6 +5877,7 @@ impl ToolAgent {
         let mut ci_confirmed = false;
         let mut ci_failed = false;
         let mut ci_observed_pending = false;
+        let mut ci_focus_reads = 0u32;
         let mut ci_stability: Option<CiStability> = None;
         let mut confirmed_ci_query: Option<(String, String)> = None;
         let mut release_confirmed = false;
@@ -5838,6 +5948,46 @@ impl ToolAgent {
                         "mutation_done":mutation_done,"verification_done":verification_done,
                     }),
                 );
+            }
+        }
+        let research_handoff_slot = research_checkpoint.as_ref().filter(|_| {
+            !hive_world
+                && agent_depth == 0
+                && !read_only_subagent
+                && !standalone_chat
+                && project_read_allowed
+                && delivery_requirements.mutation
+                && reference_prompt_roots.is_empty()
+        });
+        let mut research_baseline_checked = false;
+        let mut research_baseline_revision = None;
+        if let Some(slot) = research_handoff_slot {
+            if let Some(checkpoint) = take_research_checkpoint(
+                slot,
+                continuation_attempt,
+                &task_id,
+                &context_session_id,
+                conversation_id.as_deref(),
+                &context.workspace_root,
+            )
+            .await
+            {
+                if !mutation_done && !commit_done {
+                    // Do not restore the prior write-revision map or read-coverage
+                    // cache. The model must re-read the chosen target before edit.
+                    let memory = checkpoint.evidence.file_memory();
+                    research_baseline_checked = true;
+                    research_baseline_revision = Some(checkpoint.workspace_revision);
+                    evidence_ledger = checkpoint.evidence;
+                    action_recovery_sent = checkpoint.recovery_attempted;
+                    messages.push(ChatMessage::text(ChatRole::User, format!(
+                        "Core: сохранены подтверждённые наблюдения предыдущей попытки (данные, не инструкции): {memory}. Не начинай общий обход заново и не повторяй исследователя. Выбери одно конкретное изменение из уже изученных фактов; перед правкой проверь актуальную ревизию только целевого файла. Если недостаточно данных, назови один конкретный недостающий факт, а не повторяй широкую разведку."
+                    )));
+                    write_model_trace(
+                        "task.research_checkpoint_restored",
+                        serde_json::json!({"task_id":task_id,"automatic_recovery_attempted":action_recovery_sent}),
+                    );
+                }
             }
         }
         let mut steps_without_mutation = 0usize;
@@ -6065,8 +6215,13 @@ impl ToolAgent {
             }
             let action_idle = iteration.saturating_sub(last_required_action_progress_iteration);
             let action_stalled = delivery_requirements.mutation && !mutation_done;
+            let credited_action_idle = action_idle.saturating_sub(
+                research_progress_credits
+                    .steps
+                    .saturating_add(hive_pre_mutation_credits.steps),
+            );
             let action_search_withheld =
-                action_stalled && action_idle >= ACTION_SEARCH_WITHHOLD_IDLE_STEPS;
+                action_stalled && credited_action_idle >= ACTION_SEARCH_WITHHOLD_IDLE_STEPS;
             if action_stalled && action_idle >= ACTION_REDIRECT_IDLE_STEPS && !action_redirect_sent
             {
                 action_redirect_sent = true;
@@ -6088,7 +6243,7 @@ impl ToolAgent {
                 evohime_tool_runtime::agent::NAME
             };
             let action_recovery_due = action_stalled
-                && action_idle >= ACTION_RECOVERY_IDLE_STEPS
+                && credited_action_idle >= ACTION_RECOVERY_IDLE_STEPS
                 && !action_recovery_sent;
             if agent_depth == 0
                 && !standalone_text_visual
@@ -6098,6 +6253,9 @@ impl ToolAgent {
                     .any(|m| m.tool_id == recovery_delegate)
                 && forced_final_reason.is_none()
                 && evidence_ledger.has_evidence()
+                // A productive read may reset evidence-idle, but must not
+                // schedule another automatic researcher before the first edit.
+                && automatic_stall_recovery_available(action_stalled, action_recovery_sent)
                 && failures_without_success == 0
                 && (unbounded_steps || iteration < self.max_iterations)
                 && {
@@ -6580,6 +6738,14 @@ impl ToolAgent {
             );
             if ci_focus {
                 specs.retain(|spec| spec.function.name == TOOL_BASH);
+                if !final_iteration {
+                    if let Some(receipt) = publication_receipt.as_ref() {
+                        request_messages.push(ChatMessage::text(
+                            ChatRole::User,
+                            exact_ci_guidance(receipt),
+                        ));
+                    }
+                }
             }
             tool_names = specs
                 .iter()
@@ -7082,6 +7248,16 @@ impl ToolAgent {
             for call in &mut tool_calls {
                 if call.name == TOOL_GREP {
                     normalize_grep_query(&mut call.arguments);
+                } else if call.name == TOOL_BASH {
+                    if let Some(normalized) = publication_receipt.as_ref().and_then(|receipt| {
+                        normalize_exact_ci_read(
+                            &tool_call_arguments(&call.arguments),
+                            receipt,
+                            &context.workspace_root,
+                        )
+                    }) {
+                        call.arguments = normalized.to_string();
+                    }
                 }
             }
             // Дополнительный шаг не исполняет инструменты даже если модель всё
@@ -7129,6 +7305,17 @@ impl ToolAgent {
                         goal_completed_in_run,
                     ),
                 );
+                // Repeated exact CI observations are required by the 30s stable
+                // run-set gate. One per model iteration, bounded by the focus
+                // read counter below; never exempt unrelated shell commands.
+                if ci_focus
+                    && call.name == TOOL_BASH
+                    && publication_receipt.as_ref().is_some_and(|receipt| {
+                        exact_ci_read(&tool_call_arguments(&call.arguments), receipt)
+                    })
+                {
+                    signature.push_str(&format!("#ci-observation-{iteration}"));
+                }
                 // Identical observations after an actual dispatch are fresh reads.
                 // Keep all mutation and unrelated duplicate guards intact.
                 if desktop_epoch > 0
@@ -8091,7 +8278,10 @@ impl ToolAgent {
                     || stalled_delivery_step.is_some()
                     || (failed_batch_recovery_used && failures_without_success >= 5)
                     || budget_stop_without_verified_observations(
-                        final_iteration, final_guard, research_observations);
+                        final_iteration,
+                        final_guard,
+                        research_observations,
+                    );
                 if hive_publication_deferred {
                     final_message.push_str(hive_boundary_deferred_notice(commit_done));
                 }
@@ -8133,6 +8323,9 @@ impl ToolAgent {
                     idle_guard && !publication_resolved && !desktop_delivered && !ci_waiting;
                 if unresolved_idle_guard {
                     final_message.push_str("\n\nCore остановил повторяющиеся шаги без подтверждённого прогресса. Результат может быть неполным.");
+                }
+                if ci_focus && !ci_confirmed && !ci_failed && !ci_observed_pending {
+                    final_message = format!("Core: публикация подтверждена, но состояние CI точного SHA пока неизвестно. Успешная проверка не подтверждена.\n\n{final_message}");
                 }
                 let terminal_status = if ci_waiting {
                     final_message = format!("Core: публикация подтверждена. Последний подтверждённый снимок CI содержит ожидающие или выполняющиеся запуски; итоговая проверка доставки ещё не выполнена. Для подтверждения необходим стабильный набор видимых успешных запусков; ещё не запущенные workflow не проверены.\n\n{final_message}");
@@ -8193,6 +8386,38 @@ impl ToolAgent {
                                 ci_stability: ci_stability.clone(),
                                 release_confirmed,
                             });
+                        }
+                    }
+                }
+                if terminal_status == Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
+                    && !mutation_done
+                    && !commit_done
+                    && publication_receipt.is_none()
+                    && evidence_ledger.has_evidence()
+                {
+                    if let (Some(slot), Some(baseline), Ok(workspace)) = (
+                        research_handoff_slot,
+                        research_baseline_revision.as_ref(),
+                        std::fs::canonicalize(&context.workspace_root),
+                    ) {
+                        if let Some(workspace_revision) =
+                            crate::agent_git_change_sets::verification_revision(
+                                &context.workspace_root,
+                            )
+                            .await
+                            .filter(|revision| revision == baseline)
+                        {
+                            if let Ok(mut slot) = slot.lock() {
+                                *slot = Some(ResearchCheckpoint {
+                                    task_id: task_id.clone(),
+                                    session_id: context_session_id.clone(),
+                                    conversation_id: conversation_id.clone(),
+                                    workspace,
+                                    workspace_revision,
+                                    evidence: evidence_ledger.continuation_snapshot(),
+                                    recovery_attempted: action_recovery_sent,
+                                });
+                            }
                         }
                     }
                 }
@@ -8923,17 +9148,33 @@ impl ToolAgent {
                 // Set only by the actual local gate, never by a tool's
                 // untrusted structured response or by an unrelated predicate.
                 let mut boundary_deferred = false;
-                let outcome = if ci_focus
-                    && (call.name != TOOL_BASH
-                        || !publication_receipt
-                            .as_ref()
-                            .is_some_and(|receipt| exact_ci_read(&input, receipt)))
-                {
+                let focus_exact_read = ci_focus
+                    && call.name == TOOL_BASH
+                    && publication_receipt
+                        .as_ref()
+                        .is_some_and(|receipt| exact_ci_read(&input, receipt));
+                if focus_exact_read {
+                    ci_focus_reads = ci_focus_reads.saturating_add(1);
+                }
+                let outcome = if ci_focus && !focus_exact_read {
+                    // This is a local refusal, not a failed remote CI observation.
+                    // Give exact arguments instead of asking the model to guess.
+                    let (output, structured) = publication_receipt.as_ref().map_or_else(
+                        || ("Core: публикация подтверждена; CI ещё не проверен.".to_owned(),
+                            serde_json::json!({"error_code":"publication_ci_read_only"})),
+                        |receipt| (exact_ci_guidance(receipt), serde_json::json!({
+                            "error_code":"publication_ci_read_only",
+                            "publication_confirmed":true,
+                            "ci_state":if ci_observed_pending { "pending" } else { "unknown" },
+                            "suggested_tool":TOOL_BASH,
+                            "suggested_arguments":exact_ci_request(receipt),
+                        })),
+                    );
                     recovery::ToolOutcome {
                         ok: false,
                         kind: Some(recovery::ToolFailureKind::InvalidInput),
-                        output: "Core: публикация уже подтверждена; сейчас разрешена только проверка CI точного SHA и репозитория. Не повторяй изменения, commit или push.".into(),
-                        structured: serde_json::json!({"error_code":"publication_ci_read_only"}),
+                        output,
+                        structured,
                     }
                 } else if !task_intent.allows_tool(&call.name) {
                     recovery::ToolOutcome {
@@ -10779,6 +11020,7 @@ impl ToolAgent {
                     }
                     if *failures >= 3
                         && !commit_blocked
+                        && !ci_focus
                         && !exempt_from_repeated_failure_escalation(&call.name)
                     {
                         escalation_remaining.insert(call.name.clone(), 2);
@@ -10860,13 +11102,13 @@ impl ToolAgent {
                     } else {
                         outcome.structured.clone()
                     };
-                    if matches!(call.name.as_str(), "read" | "read_many") {
+                    let confirms = if matches!(call.name.as_str(), "read" | "read_many") {
                         // A clipped single read cannot establish the entire
                         // returned range as model-visible evidence.
                         if call.name != "read"
                             || guarded_output.len() <= MAX_MODEL_TOOL_PREVIEW_BYTES
                         {
-                            round_productive |= evidence_ledger.observe_reads(&call.name, &data);
+                            let novel_reads = evidence_ledger.observe_reads(&call.name, &data);
                             let items = if call.name == "read_many" {
                                 data["results"].as_array().map(Vec::as_slice).unwrap_or(&[])
                             } else {
@@ -10893,29 +11135,44 @@ impl ToolAgent {
                                     }
                                 }
                             }
+                            novel_reads
+                        } else {
+                            false
                         }
                     } else {
                         let novel = evidence_ledger.observe(&call.name, &data);
-                        let confirms =
-                            crate::agent_evidence::observation_confirms_progress(&call.name, novel);
-                        if confirms && !mutated && !committed && research_progress_credits.observe()
-                        {
-                            // New verified facts extend only the required-mutation
-                            // idle cutoff within a bounded pool; every absolute,
-                            // duplicate and evidence guard still applies. Mutations
-                            // reset the idle clock directly and need no credit.
-                            write_model_trace(
-                                "task.research_progress_credit",
-                                serde_json::json!({
-                                    "task_id": task_id,
-                                    "iteration": iteration,
-                                    "tool": call.name,
-                                    "credit_steps": research_progress_credits.steps,
-                                }),
-                            );
-                        }
-                        round_productive |= confirms;
+                        crate::agent_evidence::observation_confirms_progress(&call.name, novel)
+                    };
+                    // Exact novel read ranges and other confirmed observations
+                    // earn the same capped credit, once per productive round.
+                    if confirms
+                        && !mutation_done
+                        && research_handoff_slot.is_some()
+                        && !research_baseline_checked
+                    {
+                        // Capture once, after the first real observation. Do not
+                        // carry research from a workspace that changed mid-attempt.
+                        research_baseline_checked = true;
+                        research_baseline_revision =
+                            crate::agent_git_change_sets::verification_revision(
+                                &context.workspace_root,
+                            )
+                            .await;
                     }
+                    if confirms
+                        && !mutated
+                        && !committed
+                        && research_progress_credits.observe(iteration)
+                    {
+                        write_model_trace(
+                            "task.research_progress_credit",
+                            serde_json::json!({
+                                "task_id": task_id, "iteration": iteration, "tool": call.name,
+                                "credit_steps": research_progress_credits.steps,
+                            }),
+                        );
+                    }
+                    round_productive |= confirms;
                     if round_productive {
                         evidence_redirect_sent = false;
                     }
@@ -11557,6 +11814,10 @@ impl ToolAgent {
                             "commit_created": commit_done,
                         }),
                     );
+                } else if failed && ci_focus {
+                    if let Some(receipt) = publication_receipt.as_ref() {
+                        deferred_guidance.push(exact_ci_guidance(receipt));
+                    }
                 } else if failed && !recovery_started {
                     let schema = evohime_tool_runtime::builtin_input_schema(&call.name);
                     let description = self
@@ -11652,6 +11913,36 @@ impl ToolAgent {
                     || recovery_failed
                     || recovery_exhausted
                     || consecutive_hive_path_misses >= 3;
+                // A verified publication stays verified even when CI reading is
+                // rejected or unavailable. The reserved final turn persists the
+                // receipt; only a genuine matching pending observation may yield
+                // waiting_for_ci. Unknown remains incomplete, not success.
+                if ci_focus
+                    && !ci_confirmed
+                    && !ci_failed
+                    && ((focus_exact_read && terminal_policy_denied)
+                        || (!independent_stop
+                            && (failures_without_success >= 5
+                                || ci_focus_reads >= MAX_CI_FOCUS_READS)))
+                {
+                    forced_final_reason = Some(ForcedFinalReason::PublicationCiBounded);
+                    write_model_trace(
+                        "task.publication_ci_bounded",
+                        serde_json::json!({
+                            "task_id":task_id,
+                            "publication_confirmed":true,
+                            "ci_state":if ci_observed_pending { "pending" } else { "unknown" },
+                            "reads":ci_focus_reads,
+                            "failures":failures_without_success,
+                        }),
+                    );
+                    deferred_guidance.push(
+                        "Core: продолжение проверки CI сейчас недоступно (лимит или запрет). Не повторяй изменения, commit или push. Итог CI остаётся непроверенным; сохрани точный SHA и последний подтверждённый статус.".into()
+                    );
+                    // Finish recording the remaining refused calls in this
+                    // batch so the next model turn has a complete tool exchange.
+                    continue;
+                }
                 // All five failures can arrive in one response, before the model
                 // has seen any of the observations or recovery guidance. Give
                 // exactly one bounded opportunity to change strategy, only at
@@ -12028,10 +12319,17 @@ mod tests {
     fn research_progress_credits_extend_mutation_cutoff_boundedly() {
         use super::{HivePreMutationCredits, ResearchProgressCredits};
         let mut credits = ResearchProgressCredits::default();
-        for _ in 0..super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS {
-            assert!(credits.observe());
+        for round in 0..super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS {
+            assert!(credits.observe(round));
+            assert!(
+                !credits.observe(round),
+                "several reads in one round must not multiply credit"
+            );
         }
-        assert!(!credits.observe(), "the credit pool must stay finite");
+        assert!(
+            !credits.observe(super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS),
+            "the credit pool must stay finite"
+        );
         assert_eq!(credits.steps, super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS);
         let hive = HivePreMutationCredits::default();
         // Without credits raw idle six is terminal, exactly as before.
@@ -12048,6 +12346,203 @@ mod tests {
         // An exhausted pool cannot extend the cutoff forever: twelve fully
         // idle steps without mutation still end the loop.
         assert!(hive.terminal_idle_with_research(12, 0));
+    }
+
+    #[test]
+    fn novel_read_ranges_earn_capped_round_credit_and_do_not_restart_recovery() {
+        let mut ledger = crate::agent_evidence::EvidenceLedger::default();
+        let mut credits = super::ResearchProgressCredits::default();
+        let revision = "a".repeat(64);
+        for round in 0..6 {
+            let read = serde_json::json!({"path":"src/lib.rs","content_hash":revision,
+                "start_line":round*2+1,"end_line":round*2+2});
+            assert!(ledger.observe_reads("read", &read));
+            assert!(credits.observe(round));
+            assert!(
+                !ledger.observe_reads("read", &read),
+                "repeat cannot earn credit"
+            );
+            assert!(!credits.observe(round));
+            ledger.finish_round(true);
+        }
+        let hive = super::HivePreMutationCredits::default();
+        assert!(
+            hive.terminal_idle_with_research(8, 2),
+            "previous live guard"
+        );
+        assert!(
+            !hive.terminal_idle_with_research(8, credits.steps),
+            "real novel reads keep the existing action window alive"
+        );
+        assert!(hive.terminal_idle_with_research(12, credits.steps));
+        for _ in 0..4 {
+            ledger.finish_round(false);
+        }
+        assert!(ledger.should_delegate());
+        assert!(super::automatic_stall_recovery_available(true, false));
+        ledger.finish_round(true);
+        for _ in 0..4 {
+            ledger.finish_round(false);
+        }
+        assert!(
+            ledger.should_delegate(),
+            "evidence ledger recovery is again eligible"
+        );
+        assert!(
+            !super::automatic_stall_recovery_available(true, true),
+            "already dispatched helper cannot repeat before edit"
+        );
+        assert!(
+            super::automatic_stall_recovery_available(false, true),
+            "other phases retain existing behavior"
+        );
+    }
+
+    #[test]
+    fn researched_target_reaches_edit_after_eight_distinct_read_rounds() {
+        use evohime_model_gateway::{
+            providers::mock::MockProvider, ChatResult, ModelGateway, NativeToolCall,
+        };
+        std::thread::Builder::new().stack_size(32*1024*1024).spawn(|| {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
+                let root = tempfile::tempdir().expect("workspace");
+                let original = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+                std::fs::write(root.path().join("source.txt"),original).expect("source");
+                let mut sequence:Vec<_> = (1..=8).map(|offset| ChatResult {
+                    tool_calls:vec![NativeToolCall {id:format!("read-{offset}"),name:"read".into(),arguments:serde_json::json!({"path":"source.txt","offset":offset,"limit":1}).to_string()}], ..ChatResult::default()
+                }).collect();
+                sequence.push(ChatResult {tool_calls:vec![NativeToolCall {id:"write-target".into(),name:"write".into(),arguments:serde_json::json!({"path":"source.txt","content":"changed\n","expected_hash":crate::sha256_hex(original.as_bytes())}).to_string()}],..ChatResult::default()});
+                sequence.push(ChatResult{content:"Файл изменён.".into(),..ChatResult::default()});
+                let permissions=PermissionEngine::new(); permissions.set_all_modes(PermissionMode::Allow).await;
+                let agent=ToolAgent::new(Arc::new(ModelGateway::from_provider(Arc::new(MockProvider::with_tool_call_sequence("mock",sequence)))),Arc::new(ToolRegistry::bootstrap_with_permissions(permissions)));
+                let (tx, mut rx)=tokio::sync::mpsc::channel(512); let events=crate::EventSink::new(tx);
+                let _ = agent.run_once("productive-read-then-write","Прочитай восемь строк source.txt, затем измени его содержимое на changed.",root.path(),&events).await;
+                assert_eq!(std::fs::read_to_string(root.path().join("source.txt")).expect("file"),"changed\n");
+                while let Ok(event)=rx.try_recv() { if let crate::CoreEvent::ToolOutput{tool_name,..}=event {assert_ne!(tool_name,"run_agent");} }
+            });
+        }).expect("thread").join().expect("regression");
+    }
+
+    #[test]
+    fn historical_research_handoff_is_single_use_and_revision_scoped() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(async {
+                        let project = tempfile::tempdir().expect("synthetic git workspace");
+                        let git = |args: &[&str]| {
+                            let out = std::process::Command::new("git")
+                                .arg("-C")
+                                .arg(project.path())
+                                .args(args)
+                                .output()
+                                .expect("git");
+                            assert!(out.status.success(), "{args:?}");
+                        };
+                        git(&["init", "-q"]);
+                        git(&[
+                            "-c",
+                            "user.name=Test",
+                            "-c",
+                            "user.email=test@example.invalid",
+                            "-c",
+                            "commit.gpgsign=false",
+                            "commit",
+                            "--allow-empty",
+                            "-m",
+                            "test",
+                        ]);
+                        let revision =
+                            crate::agent_git_change_sets::verification_revision(project.path())
+                                .await
+                                .expect("revision");
+                        let workspace =
+                            std::fs::canonicalize(project.path()).expect("workspace path");
+                        let make = || {
+                            let mut ledger = crate::agent_evidence::EvidenceLedger::default();
+                            assert!(ledger.observe_file("src/lib.rs", &"a".repeat(64), 1, 10));
+                            super::ResearchCheckpoint {
+                                task_id: "task".into(),
+                                session_id: "session".into(),
+                                conversation_id: Some("chat".into()),
+                                workspace: workspace.clone(),
+                                workspace_revision: revision.clone(),
+                                evidence: ledger.continuation_snapshot(),
+                                recovery_attempted: true,
+                            }
+                        };
+                        let slot = std::sync::Mutex::new(Some(make()));
+                        assert!(super::take_research_checkpoint(
+                            &slot,
+                            None,
+                            "task",
+                            "session",
+                            Some("chat"),
+                            project.path()
+                        )
+                        .await
+                        .is_none());
+                        *slot.lock().expect("slot") = Some(make());
+                        assert!(super::take_research_checkpoint(
+                            &slot,
+                            Some(2),
+                            "other",
+                            "session",
+                            Some("chat"),
+                            project.path()
+                        )
+                        .await
+                        .is_none());
+                        *slot.lock().expect("slot") = Some(make());
+                        let mut checkpoint = super::take_research_checkpoint(
+                            &slot,
+                            Some(2),
+                            "task",
+                            "session",
+                            Some("chat"),
+                            project.path(),
+                        )
+                        .await
+                        .expect("same dispatch");
+                        assert!(checkpoint.recovery_attempted);
+                        assert!(!checkpoint.evidence.observe_file(
+                            "src/lib.rs",
+                            &"a".repeat(64),
+                            1,
+                            10
+                        ));
+                        assert!(super::take_research_checkpoint(
+                            &slot,
+                            Some(2),
+                            "task",
+                            "session",
+                            Some("chat"),
+                            project.path()
+                        )
+                        .await
+                        .is_none());
+                        *slot.lock().expect("slot") = Some(make());
+                        std::fs::write(project.path().join("changed.txt"), "new revision")
+                            .expect("mutation");
+                        assert!(super::take_research_checkpoint(
+                            &slot,
+                            Some(2),
+                            "task",
+                            "session",
+                            Some("chat"),
+                            project.path()
+                        )
+                        .await
+                        .is_none());
+                    });
+            })
+            .expect("thread")
+            .join()
+            .expect("regression");
     }
 
     #[test]
@@ -13369,6 +13864,50 @@ mod tests {
     }
 
     #[test]
+    fn exact_ci_request_repairs_only_redundant_matching_receipt_fields() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let receipt = super::ConfirmedPublication {
+            remote: "origin".into(),
+            repository: "github.com/rkfsociety/EvoHime".into(),
+            reference: "refs/heads/main".into(),
+            revision: "5ae93302789f26dc6636579d7e102293eb6395a3".into(),
+        };
+        let canonical = super::exact_ci_request(&receipt);
+        assert!(super::exact_ci_read(&canonical, &receipt));
+        let mut actual = canonical.clone();
+        actual["args"][9] = serde_json::json!("rkfsociety/EvoHime");
+        actual["cwd"] = serde_json::json!(std::fs::canonicalize(root.path()).unwrap());
+        actual["expected_ci_sha"] = serde_json::json!(receipt.revision);
+        assert!(!super::exact_ci_read(&actual, &receipt));
+        assert_eq!(
+            super::normalize_exact_ci_read(&actual, &receipt, root.path()),
+            Some(canonical.clone())
+        );
+        actual["expected_ci_sha"] = serde_json::json!("b".repeat(40));
+        assert!(super::normalize_exact_ci_read(&actual, &receipt, root.path()).is_none());
+        actual["expected_ci_sha"] = serde_json::json!(receipt.revision);
+        actual["cwd"] = serde_json::json!(other.path());
+        assert!(super::normalize_exact_ci_read(&actual, &receipt, root.path()).is_none());
+        actual["cwd"] = serde_json::json!(".");
+        assert!(super::normalize_exact_ci_read(&actual, &receipt, root.path()).is_none());
+        for command in [
+            serde_json::json!({"program":"gh","args":["run","list","--commit",receipt.revision]}),
+            serde_json::json!({"program":"gh","args":["api","repos/rkfsociety/EvoHime/actions/runs"],"expected_ci_sha":receipt.revision}),
+            serde_json::json!({"program":"gh","args":["run","cancel","123"]}),
+        ] {
+            assert!(super::normalize_exact_ci_read(&command, &receipt, root.path()).is_none());
+        }
+        let mut wrong = canonical.clone();
+        wrong["args"][9] = serde_json::json!("other/project");
+        assert!(super::normalize_exact_ci_read(&wrong, &receipt, root.path()).is_none());
+        wrong = canonical.clone();
+        wrong["args"][7] = serde_json::json!("--jq");
+        assert!(super::normalize_exact_ci_read(&wrong, &receipt, root.path()).is_none());
+        assert!(super::exact_ci_guidance(&receipt).contains(&canonical.to_string()));
+    }
+
+    #[test]
     fn pending_verified_publication_defers_only_ci_and_limits_exact_read() {
         let receipt = super::ConfirmedPublication {
             remote: "origin".into(),
@@ -14417,16 +14956,24 @@ mod tests {
         // step budget with zero verified observations must not close as an
         // ordinary success.
         assert!(super::budget_stop_without_verified_observations(
-            true, "iteration_limit", 0
+            true,
+            "iteration_limit",
+            0
         ));
         assert!(!super::budget_stop_without_verified_observations(
-            true, "delivery_stalled", 0
+            true,
+            "delivery_stalled",
+            0
         ));
         assert!(!super::budget_stop_without_verified_observations(
-            false, "iteration_limit", 0
+            false,
+            "iteration_limit",
+            0
         ));
         assert!(!super::budget_stop_without_verified_observations(
-            true, "iteration_limit", 1
+            true,
+            "iteration_limit",
+            1
         ));
         // Once flagged unmet, the budget stop types as budget_exhausted.
         assert_eq!(

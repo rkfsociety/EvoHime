@@ -171,7 +171,7 @@ pub async fn test(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
 pub const FMT_NAME: &str = "cargo_fmt";
 /// Human-readable description shown for the Cargo formatting action.
 pub const FMT_DESCRIPTION: &str =
-    "Format Rust code (cargo fmt). Use instead of bash with 'cargo fmt'.";
+    "Check Rust workspace formatting (cargo fmt --all -- --check, no build/tests) by default. Set check=false only to explicitly format the entire workspace with write permission. Use instead of bash.";
 /// Permission required because formatting may write workspace files.
 pub const FMT_PERMISSIONS: &[Permission] = &[Permission::FilesystemWrite];
 /// Maximum time allowed for a formatting invocation.
@@ -179,8 +179,20 @@ pub const FMT_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
 struct FmtInput {
-    #[serde(default)]
+    #[serde(default = "default_fmt_check")]
     check: bool,
+}
+
+fn default_fmt_check() -> bool {
+    true
+}
+
+fn fmt_args(check: bool) -> &'static [&'static str] {
+    if check {
+        &["fmt", "--all", "--", "--check"]
+    } else {
+        &["fmt", "--all"]
+    }
 }
 
 /// Runs `cargo fmt` in the task workspace, optionally checking without modifying files.
@@ -193,36 +205,48 @@ pub async fn fmt(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErro
     })?;
 
     let mut cmd = Command::new("cargo");
-    cmd.arg("fmt");
-
-    if opts.check {
-        cmd.arg("--check");
-    }
+    cmd.args(fmt_args(opts.check));
+    // Formatting must not implicitly install a missing rustup toolchain.
+    cmd.env("RUSTUP_AUTO_INSTALL", "0");
 
     cmd.current_dir(&ctx.workspace_root);
     let output = run_bounded_command(&mut cmd)
         .await
         .map_err(|e| ToolError::Execution(format!("cargo fmt failed: {e}")))?;
 
-    let stderr = bounded_text(&output.stderr);
+    fmt_result(
+        opts.check,
+        output.status.success(),
+        &bounded_text(&output.stdout),
+        &bounded_text(&output.stderr),
+    )
+}
 
-    if !output.status.success() && opts.check {
+fn fmt_result(
+    check: bool,
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> Result<ToolResult, ToolError> {
+    if !success {
+        // Rustfmt reports formatting diffs on stdout and missing toolchain or
+        // parse errors on stderr. A nonzero mutation exit is also a failure.
         return Err(ToolError::Execution(format!(
-            "Code formatting issues found:\n{}",
-            stderr
+            "Rust formatting failed or rustfmt is unavailable (no build/tests).\n{stdout}\n{stderr}"
         )));
     }
 
     Ok(ToolResult {
-        output: if opts.check {
+        output: if check {
             "Code is properly formatted".to_string()
         } else {
             "Code formatted".to_string()
         },
         structured: json!({
             "action": "fmt",
-            "check": opts.check,
-            "success": output.status.success()
+            "check": check,
+            "success": true,
+            "exit_code": 0
         }),
     })
 }
@@ -413,6 +437,25 @@ fn bounded_text(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn rustfmt_defaults_to_ci_check_and_never_reports_failed_format_as_success() {
+        let options: FmtInput = serde_json::from_value(json!({})).unwrap();
+        assert!(options.check);
+        assert_eq!(fmt_args(options.check), &["fmt", "--all", "--", "--check"]);
+        let explicit: FmtInput = serde_json::from_value(json!({"check":false})).unwrap();
+        assert!(!explicit.check);
+        assert_eq!(fmt_args(explicit.check), &["fmt", "--all"]);
+        for check in [true, false] {
+            let error = fmt_result(check, false, "format diff", "missing rustfmt").unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("format diff"));
+            assert!(message.contains("missing rustfmt"));
+        }
+        let result = fmt_result(true, true, "", "").unwrap();
+        assert_eq!(result.structured["success"], true);
+        assert_eq!(result.structured["exit_code"], 0);
+    }
 
     #[tokio::test]
     #[ignore]

@@ -142,7 +142,7 @@ describe('task timeline', () => {
     }
   })
 
-  it('compacts only sequential fragments of the same task, preserving final and user actions', async () => {
+  it('groups public fragments by task in collapsed progress, preserving final and user actions', async () => {
     const chat = {
       id: 'chat-1', workspacePath: 'C:\\work\\repo', title: 'Чат', createdMs: 1, updatedMs: 2,
       taskIds: ['task-1', 'task-2'],
@@ -166,10 +166,13 @@ describe('task timeline', () => {
     const second = await screen.findByText('Второй этап.')
     const final = await screen.findByText('Готовый результат.')
     const next = await screen.findByText('Следующий ответ.')
-    expect(first.closest('li')?.classList.contains('message--compact-fragment')).toBe(true)
-    expect(second.closest('li')?.classList.contains('message--compact-fragment')).toBe(true)
-    expect(final.closest('li')?.classList.contains('message--compact-fragment')).toBe(false)
-    expect(next.closest('li')?.classList.contains('message--compact-fragment')).toBe(false)
+    const work = first.closest('details') as HTMLDetailsElement
+    expect(work.open).toBe(false)
+    expect(second.closest('details')).toBe(work)
+    expect(final.closest('details')).toBeNull()
+    expect(next.closest('details')).not.toBe(work)
+    await userEvent.click(work.querySelector('summary')!)
+    expect(work.open).toBe(true)
     expect(first.closest('li')?.querySelector('.message__copy')).toBeTruthy()
     expect(screen.getByText('Первый вопрос').closest('li')?.classList.contains('message--compact-fragment')).toBe(false)
   })
@@ -1363,7 +1366,11 @@ describe('task timeline', () => {
       if (entry.classList.contains('message--user')) return 'user'
       if (entry.classList.contains('message--activity')) return 'actions'
       return 'assistant'
-    })).toEqual(['user', 'assistant', 'assistant', 'assistant'])
+    })).toEqual(['user', 'assistant', 'assistant'])
+    const work = screen.getByText('Начну с изучения папки проекта.').closest('details') as HTMLDetailsElement
+    expect(work.open).toBe(false)
+    expect(screen.getByText('Теперь проверю детали.').closest('details')).toBe(work)
+    expect(screen.getByText('Готово, всё в порядке.').closest('details')).toBeNull()
     const actionGroups = [...document.querySelectorAll('.composer__eva-stage .activity__summary')]
     expect(actionGroups).toHaveLength(1)
     expect(actionGroups[0]?.getAttribute('aria-expanded')).toBe('false')

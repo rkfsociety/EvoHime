@@ -1907,6 +1907,7 @@ impl ToolAgent {
             history: agent_history,
             continuation_attempt: None,
             delivery_checkpoint: None,
+            research_checkpoint: None,
             defer_completion_event: true,
             // Hive children keep their own lifecycle; no budget handoff.
             defer_budget_exhausted_completion: false,

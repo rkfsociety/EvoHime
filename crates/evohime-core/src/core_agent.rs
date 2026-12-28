@@ -77,6 +77,8 @@ pub struct ConversationExecutionContext {
     pub continuation_attempt: Option<u32>,
     /// Core-only handoff between attempts of this dispatch, never supplied by a model.
     pub(crate) delivery_checkpoint: Option<Arc<std::sync::Mutex<Option<DeliveryCheckpoint>>>>,
+    /// Bounded research handoff within this dispatch; not persistent task authority.
+    pub(crate) research_checkpoint: Option<Arc<std::sync::Mutex<Option<ResearchCheckpoint>>>>,
     /// When true, terminal `CoreEvent::TaskCompleted` / `CoreEvent::TaskFailed`
     /// emissions are deferred to the coordinating continuation loop.
     pub defer_completion_event: bool,
@@ -177,6 +179,18 @@ pub(crate) struct DeliveryCheckpoint {
     pub ci_observed_pending: bool,
     pub ci_stability: Option<CiStability>,
     pub release_confirmed: bool,
+}
+
+/// Historical, revision-bound observations, not proof of edits or permissions.
+#[derive(Debug)]
+pub(crate) struct ResearchCheckpoint {
+    pub task_id: String,
+    pub session_id: String,
+    pub conversation_id: Option<String>,
+    pub workspace: std::path::PathBuf,
+    pub workspace_revision: String,
+    pub evidence: crate::agent_evidence::EvidenceLedger,
+    pub recovery_attempted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
