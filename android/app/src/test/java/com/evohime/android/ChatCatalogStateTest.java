@@ -115,4 +115,29 @@ public class ChatCatalogStateTest {
         org.junit.Assert.assertEquals(123L,renamed.githubAccountId);
         org.junit.Assert.assertEquals("",new ChatCatalog.Item("local","Local","").repository);
     }
+    @Test public void scheduledChatsAppearUnderExactProjectAndPreserveUserMetadata() {
+        Map<String,String> values=new HashMap<>();
+        ChatCatalog catalog=new ChatCatalog(memoryPrefs(values));
+        catalog.addProject("SweetColony","owner/repo","main",1);
+        String project=catalog.activeProject().id,ordinary=catalog.chatId();
+        String id="android-chat-00000000-0000-4000-8000-000000000001";
+        HiveTaskHistory.ScheduledChat descriptor=new HiveTaskHistory.ScheduledChat(id,project,"Scheduled task","turn",100);
+        assertTrue(catalog.mergeScheduledChats(Collections.singletonList(descriptor)));
+        assertEquals(ordinary,catalog.chatId());
+        assertEquals(project,catalog.activeProject().id);
+        assertTrue(catalog.scheduledChat(id));assertEquals(project,catalog.projectForChat(id));
+        assertEquals(1L,catalog.chats(project).stream().filter(item->item.id.equals(id)).count());
+        catalog.renameChat(id,"My label");catalog.setArchived(id,true);catalog.removeChat(id);
+        assertFalse(catalog.mergeScheduledChats(Collections.singletonList(descriptor)));
+        ChatCatalog restored=new ChatCatalog(memoryPrefs(values));
+        assertTrue(restored.scheduledChat(id));assertTrue(restored.archivedChat(id));
+        assertEquals("My label",restored.archivedChats(project).get(0).name);
+        assertEquals(ordinary,restored.chatId());
+        assertFalse(restored.mergeScheduledChats(Arrays.asList(
+            new HiveTaskHistory.ScheduledChat(ordinary,project,"Wrong title","turn",200),
+            new HiveTaskHistory.ScheduledChat("android-chat-00000000-0000-4000-8000-000000000002","unknown","Wrong project","turn",200),
+            new HiveTaskHistory.ScheduledChat(ChatCatalog.PERSONAL_CHAT_ID,project,"Personal","turn",200))));
+        assertFalse(restored.scheduledChat(ordinary));
+        assertFalse(restored.hasPersonalChat());
+    }
 }

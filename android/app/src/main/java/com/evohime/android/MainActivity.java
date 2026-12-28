@@ -74,7 +74,12 @@ public final class MainActivity extends Activity {
         RouterProvider provider;
         ChatEffort effort;
         final java.util.EnumMap<RouterProvider,String> models=new java.util.EnumMap<>(RouterProvider.class);
-        int historyGeneration,scrollY;
+        int historyGeneration,scrollY,scheduledHistoryScroll=-1;
+        long scheduledObservedAt;
+        boolean scheduledRunning;
+        String scheduledAnchor="";
+        byte[] scheduledHistoryDigest;
+        final java.util.LinkedHashMap<String,View> historyAnchors=new java.util.LinkedHashMap<>();
         ChatRuntime(String id){
             this.id=id;
             android.content.SharedPreferences prefs=getPreferences(0),routePrefs=chatRoutePreferences();
@@ -97,7 +102,7 @@ public final class MainActivity extends Activity {
     private android.content.SharedPreferences chatRoutePreferences(){return getSharedPreferences("chat_routes",MODE_PRIVATE);}
     private String chatModel(RouterProvider route){return ui.models.getOrDefault(route,"");}
     private void saveChatRoute(){
-        if(ui.id.isEmpty())return;
+        if(ui.id.isEmpty()||catalog.scheduledChat(ui.id))return;
         android.content.SharedPreferences.Editor edit=chatRoutePreferences().edit()
             .putString(ui.id+":provider",ui.provider.id).putString(ui.id+":effort",ui.effort.id);
         for(RouterProvider route:RouterProvider.values())edit.putString(ui.id+":model:"+route.id,chatModel(route));
@@ -120,6 +125,8 @@ public final class MainActivity extends Activity {
     private ScrollView messageScroll;
     private Button jumpToLatest;
     private EditText composer;
+    private LinearLayout composerControls;
+    private TextView scheduledReadOnlyHint;
     private LinearLayout replyBanner;
     private TextView replyBannerText;
     // One geometry scale for the glass shell and its interactive surfaces.
@@ -1215,7 +1222,7 @@ public final class MainActivity extends Activity {
     private ChatPendingDrafts pendingDrafts;
     private void rememberDraft(){
         // The hidden composer may belong to a different or previously selected chat.
-        if(chatPane.getVisibility()==View.VISIBLE)chatDrafts.put(catalog.chatId(),composer.getText().toString());
+        if(chatPane.getVisibility()==View.VISIBLE&&!catalog.scheduledChat(catalog.chatId()))chatDrafts.put(catalog.chatId(),composer.getText().toString());
     }
     private void activateRuntime(){
         String id=catalog.chatId();
@@ -1223,7 +1230,7 @@ public final class MainActivity extends Activity {
         closeActivityJournal();closeComposerMenu();
         if(messageScroll!=null){ui.scrollY=messageScroll.getScrollY();messageScroll.removeAllViews();}
         ui=runtimeFor(id);
-        if(providerSelection.selectChat(ui.provider))invalidateChatCatalog();else refreshComposerOptions();
+        if(!catalog.scheduledChat(id)){if(providerSelection.selectChat(ui.provider))invalidateChatCatalog();else refreshComposerOptions();}
         if(messageScroll!=null){
             messageScroll.addView(ui.messages);
             final ChatRuntime selected=ui;
@@ -1418,6 +1425,9 @@ public final class MainActivity extends Activity {
         cancelQueue=action("Отменить очередь");cancelQueue.setVisibility(View.GONE);
         queueActions.addView(cancelQueue,new LinearLayout.LayoutParams(0,-2,1));cancelQueue.setOnClickListener(v->confirmCancelQueue());chatPane.addView(queueStatusRow);
         LinearLayout composerPanel=vertical();
+        composerControls=vertical();
+        scheduledReadOnlyHint=label(lr("Чат автономной задачи · только просмотр. До 40 последних сообщений; более ранние доступны в экспорте чата.","Scheduled task chat · read-only. Up to 40 recent messages; older messages are available in chat export."),13,MUTED);
+        scheduledReadOnlyHint.setPadding(dp(8),dp(8),dp(8),dp(8));scheduledReadOnlyHint.setVisibility(View.GONE);
         // Non-modal journal is a measured part of the composer, directly above Eva.
         journalBox=vertical();journalBox.setPadding(dp(6),dp(2),dp(6),dp(4));
         journalBox.setBackground(rounded(SURFACE,BORDER_SOFT,ROW_RADIUS));journalBox.setVisibility(View.GONE);
@@ -1441,9 +1451,10 @@ public final class MainActivity extends Activity {
         journalScroll.setFillViewport(false);journalBox.addView(journalScroll,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout.LayoutParams journalParams=new LinearLayout.LayoutParams(-1,-2);journalParams.bottomMargin=dp(SMALL_SPACE);
         composerPanel.addView(journalBox,journalParams);
+        composerPanel.addView(scheduledReadOnlyHint);composerPanel.addView(composerControls);
         // Sibling above the input, never a competing child of the editable row.
         companionStage=new LinearLayout(this);companionStage.setGravity(Gravity.START|Gravity.BOTTOM);
-        companionStage.setVisibility(View.GONE);composerPanel.addView(companionStage,new LinearLayout.LayoutParams(-1,-2));
+        companionStage.setVisibility(View.GONE);composerControls.addView(companionStage,new LinearLayout.LayoutParams(-1,-2));
         evaCompanion=new EvaCompanionView(this);companionStage.addView(evaCompanion,new LinearLayout.LayoutParams(dp(48),dp(56)));
         // One persistent, tappable status while busy; details live in the existing journal.
         companionSpeech=label("",12,TEXT);companionSpeech.setMaxLines(2);
@@ -1466,12 +1477,12 @@ public final class MainActivity extends Activity {
         composerEffort.setOnClickListener(v->chooseComposerEffort());
         optionGroup.addView(options,new LinearLayout.LayoutParams(-1,-2));
         optionGroup.addView(optionsSecond,new LinearLayout.LayoutParams(-1,-2));
-        composerPanel.addView(optionGroup,new LinearLayout.LayoutParams(-1,-2));
+        composerControls.addView(optionGroup,new LinearLayout.LayoutParams(-1,-2));
         chatLiteRouterQuota=label("",11,MUTED);chatLiteRouterQuota.setMaxLines(2);
         chatLiteRouterQuota.setEllipsize(android.text.TextUtils.TruncateAt.END);
         chatLiteRouterQuota.setPadding(dp(8),dp(2),dp(8),dp(2));
         chatLiteRouterQuota.setFocusable(true);chatLiteRouterQuota.setVisibility(View.GONE);
-        composerPanel.addView(chatLiteRouterQuota,new LinearLayout.LayoutParams(-1,-2));
+        composerControls.addView(chatLiteRouterQuota,new LinearLayout.LayoutParams(-1,-2));
         chatLiteRouterQuota.setOnClickListener(v->showChatLiteRouterQuotas());
         optionGroup.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(r<=l)return;
@@ -1492,16 +1503,16 @@ public final class MainActivity extends Activity {
         Button dismissReply=iconAction("×",companionText("Убрать цитату","Remove reply quote"));
         replyBanner.addView(dismissReply,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
         dismissReply.setOnClickListener(v->{replyDrafts.put(catalog.chatId(),"");refreshReplyBanner();});
-        composerPanel.addView(replyBanner,new LinearLayout.LayoutParams(-1,-2));replyBanner.setVisibility(View.GONE);
+        composerControls.addView(replyBanner,new LinearLayout.LayoutParams(-1,-2));replyBanner.setVisibility(View.GONE);
         attachmentScroll=new HorizontalScrollView(this);attachmentScroll.setHorizontalScrollBarEnabled(false);attachmentScroll.setFillViewport(false);
         attachmentRows=new LinearLayout(this);attachmentRows.setGravity(Gravity.CENTER_VERTICAL);
         attachmentScroll.addView(attachmentRows,new android.widget.FrameLayout.LayoutParams(-2,-2));
-        attachmentScroll.setVisibility(View.GONE);composerPanel.addView(attachmentScroll,new LinearLayout.LayoutParams(-1,-2));
+        attachmentScroll.setVisibility(View.GONE);composerControls.addView(attachmentScroll,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(4),dp(4),dp(4),dp(4));
         row.setBackground(rounded(SURFACE,BORDER,18));
         LinearLayout.LayoutParams inputRowParams=new LinearLayout.LayoutParams(-1,-2);inputRowParams.topMargin=dp(6);
-        composerPanel.addView(row,inputRowParams);chatPane.addView(composerPanel);
+        composerControls.addView(row,inputRowParams);chatPane.addView(composerPanel);
         applyCompanionSettings();
         composerAccess=new ImageButton(this);composerAccess.setScaleType(ImageView.ScaleType.CENTER);composerAccess.setPadding(0,0,0,0);
         LinearLayout.LayoutParams accessParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));accessParams.rightMargin=dp(SMALL_SPACE);
@@ -1524,7 +1535,7 @@ public final class MainActivity extends Activity {
                 updateSendAvailability();
             }
         });
-        chatStatus.setOnClickListener(v->{if(ui.sendQueue.isPaused()){ui.sendQueue.resume();startNextMessage();}else if(!ui.historyReady&&!ui.chatBusy)refreshChat();});
+        chatStatus.setOnClickListener(v->{if(ui.sendQueue.isPaused()){ui.sendQueue.resume();startNextMessage();}else if(!ui.historyReady&&!ui.chatBusy)refreshChat(catalog.scheduledChat(ui.id));});
         composer.addTextChangedListener(new TextWatcher(){
             @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             @Override public void onTextChanged(CharSequence s,int start,int before,int count){updateSendAvailability();}
@@ -1537,6 +1548,9 @@ public final class MainActivity extends Activity {
         if(appHeading!=null)appHeading.setVisibility(View.GONE);
         if(appSubtitle!=null)appSubtitle.setVisibility(View.GONE);
         if(mainNavigation!=null)mainNavigation.setVisibility(currentPage==0&&imeVisible?View.GONE:View.VISIBLE);
+        boolean readOnly=catalog!=null&&catalog.scheduledChat(catalog.chatId());
+        if(composerControls!=null)composerControls.setVisibility(readOnly?View.GONE:View.VISIBLE);
+        if(scheduledReadOnlyHint!=null)scheduledReadOnlyHint.setVisibility(readOnly?View.VISIBLE:View.GONE);
         applyCompanionSettings();
         syncChatLiteRouterQuota();
     }
@@ -2090,7 +2104,7 @@ public final class MainActivity extends Activity {
     }
     private void addChatRow(LinearLayout card,ChatCatalog.Item project,ChatCatalog.Item chat,boolean recent){
         String displayName=ChatTitle.display(chat.name);
-        String draftLabel=chatDrafts.hasDraft(chat.id)||attachmentDrafts.has(chat.id)?" · Черновик":"";
+        String draftLabel=chat.scheduled?lr(" · Автозадача"," · Scheduled task"):chatDrafts.hasDraft(chat.id)||attachmentDrafts.has(chat.id)?" · Черновик":"";
         boolean current=!chat.archived&&chat.id.equals(catalog.chatId());
         Button open=action(displayName+draftLabel);styleHomeRow(open);
         open.setSelected(current&&!recent);
@@ -2141,7 +2155,7 @@ public final class MainActivity extends Activity {
         EvaPopupMenu menu=new EvaPopupMenu(anchor);
         menu.getMenu().add(0,1,0,"Переименовать");
         menu.getMenu().add(0,2,1,chat.archived?"Восстановить из архива":"Архивировать");
-        menu.getMenu().add(0,3,2,"Удалить");
+        if(!chat.scheduled)menu.getMenu().add(0,3,2,"Удалить");
         menu.setOnMenuItemClickListener(item->{
             if(!canManageChat(chat.id))return true;
             switch(item.getItemId()){
@@ -2162,13 +2176,13 @@ public final class MainActivity extends Activity {
         menu.show();
     }
     private void confirmDeleteChat(ChatCatalog.Item chat){
-        if(!canManageChat(chat.id))return;
+        if(chat.scheduled||!canManageChat(chat.id))return;
         new EvaDialogBuilder().setTitle("Удалить чат?").setDangerousPositive()
             .setMessage("«"+ChatTitle.display(chat.name)+"» и его история будут удалены. Восстановить чат не получится.")
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteChat(chat)).show();
     }
     private void deleteChat(ChatCatalog.Item chat){
-        if(!canManageChat(chat.id))return;
+        if(chat.scheduled||!canManageChat(chat.id))return;
         if(attachmentPickerChat.equals(chat.id)||attachmentReadingChat.equals(chat.id)||imageDrafts.isImporting(chat.id)){
             Toast.makeText(this,companionText("Дождитесь завершения выбора вложения.","Wait for attachment selection to finish."),Toast.LENGTH_SHORT).show();return;
         }
@@ -2236,15 +2250,15 @@ public final class MainActivity extends Activity {
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
             composer.clearFocus();
         }
-        chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();
+        chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();refreshScheduledChatCatalog();
     }
     private void showSelectedChat(){
         activateRuntime();saveChatRoute();
         if(!ChatCatalog.isPersonalChat(catalog.chatId())){expandedProjects.add(catalog.activeProject().id);persistHomeExpansion();recordHomeChat();}
-        closeHomeSearch();restoreChatAccess();
+        closeHomeSearch();if(!catalog.scheduledChat(catalog.chatId()))restoreChatAccess();
         updateChatTitles();homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);
         deactivateChatInput();updateChatChrome();updateQueueUi(ui);updateExportAvailability();
-        if((!ui.historyReady||AssistantPrompt.CHAT_ID.equals(ui.id))&&!ui.chatBusy&&!ui.githubReview&&ui.sendQueue.isEmpty()
+        if((!ui.historyReady||catalog.scheduledChat(ui.id)||AssistantPrompt.CHAT_ID.equals(ui.id))&&!ui.chatBusy&&!ui.githubReview&&ui.sendQueue.isEmpty()
                 &&(!AssistantPrompt.CHAT_ID.equals(ui.id)||!AssistantConversation.state().busy()))refreshChat();
     }
     private String companionText(String ru,String en){return "en".equals(java.util.Locale.getDefault().getLanguage())?en:ru;}
@@ -2626,7 +2640,7 @@ public final class MainActivity extends Activity {
         }
         send.setContentDescription(stop?(ui.stopRequested?"Останавливаю задачу":"Остановить задачу"):"Отправить сообщение");
         if(stop){send.setEnabled(!ui.stopRequested);return;}
-        send.setEnabled(!ui.id.isEmpty()&&ui.id.equals(catalog.chatId())&&ui.historyReady&&tlsVerifierReady&&!ui.githubReview&&!githubAccountBusy&&!deletingChats.contains(catalog.chatId())&&!ui.sendQueue.isFull()&&!attachmentReadingChat.equals(ui.id)&&!imageDrafts.isImporting(ui.id)&&(!composer.getText().toString().trim().isEmpty()||hasAttachmentDraft()));
+        send.setEnabled(!catalog.scheduledChat(ui.id)&&!ui.id.isEmpty()&&ui.id.equals(catalog.chatId())&&ui.historyReady&&tlsVerifierReady&&!ui.githubReview&&!githubAccountBusy&&!deletingChats.contains(catalog.chatId())&&!ui.sendQueue.isFull()&&!attachmentReadingChat.equals(ui.id)&&!imageDrafts.isImporting(ui.id)&&(!composer.getText().toString().trim().isEmpty()||hasAttachmentDraft()));
     }
     private void scrollToLatest(){
         final ChatRuntime run=ui;
@@ -2648,24 +2662,34 @@ public final class MainActivity extends Activity {
         EvaDialog dialog=new EvaDialogBuilder().setTitle(title).setView(name).setNegativeButton("Отмена",null).setPositiveButton(positive,null).create();
         dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(!available.getAsBoolean())return;save.accept(value);dialog.dismiss();}));dialog.show();
     }
-    private void refreshChat(){
-        if(ui.githubReview||!ui.sendQueue.isEmpty()||ui.chatBusy)return;
-        updateChatTitles();ui.historyReady=false;ui.historyLoading=true;applyCompanionSettings();setChatBusy(true);
+    private void refreshChat(){refreshChat(false);}
+    private void refreshChat(boolean scheduledPoll){
+        if(ui.githubReview||!ui.sendQueue.isEmpty()||ui.chatBusy||ui.historyLoading)return;
+        final boolean managed=catalog.scheduledChat(ui.id);
+        final boolean quiet=scheduledPoll&&managed&&ui.id.equals(ui.renderedChatId)&&ui.messages.getChildCount()>0;
+        updateChatTitles();ui.historyLoading=true;
+        if(!quiet){ui.historyReady=false;applyCompanionSettings();setChatBusy(true);}
         final ChatRuntime run=ui;
         final String id=run.id;final int generation=++run.historyGeneration;
         if(!id.equals(ui.renderedChatId)){resetJournals();ui.messages.removeAllViews();ui.resumeCard=null;ui.interruptedRecovery=null;ui.emptyChat=null;ui.renderedChatId=id;}
-        chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
+        if(!quiet){chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");}
         new Thread(()->{
-            String result;try{
+            String result;byte[] digest=null;try{
                 result=NativeBridge.history(getFilesDir().getAbsolutePath(),id,new JSONArray(pendingDrafts.ids(id)).toString());
+                if(managed&&result!=null&&result.startsWith("OK\n"))
+                    digest=java.security.MessageDigest.getInstance("SHA-256").digest(result.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }catch(Exception|LinkageError e){result=null;}
-            final String reply=result;
+            final String reply=result;final byte[] historyDigest=digest;
             runOnUiThread(()->{
                 if(isDestroyed()||generation!=run.historyGeneration)return;
                 run.historyLoading=false;
-                if(ui!=run){run.historyReady=false;run.chatBusy=false;updateHomeAvailability();return;}
+                if(ui!=run||(quiet&&(!updateForeground||currentPage!=0||chatPane.getVisibility()!=View.VISIBLE))){run.historyReady=false;run.chatBusy=false;updateHomeAvailability();return;}
                 try{
                     if(reply==null||!reply.startsWith("OK\n"))throw new IOException();
+                    HiveTaskHistory.HistoryReuse reuse=HiveTaskHistory.historyReuse(quiet,run.historyReady,
+                        historyDigest!=null&&java.util.Arrays.equals(historyDigest,run.scheduledHistoryDigest),run.scheduledAnchor);
+                    if(reuse==HiveTaskHistory.HistoryReuse.OPEN_ANCHOR){finishScheduledHistoryScroll(run,"",0);return;}
+                    if(reuse==HiveTaskHistory.HistoryReuse.KEEP)return;
                     JSONArray rows=new JSONArray(reply.substring(3));
                     boolean hasSavedPlan=false;
                     HashSet<String> acceptedPending=new HashSet<>();boolean reconciled=false;
@@ -2685,23 +2709,45 @@ public final class MainActivity extends Activity {
                         for(ChatPendingDrafts.Entry entry:recovered)if(!entry.imageDigest.isEmpty())keepImageTurns.add(entry.turn);
                         try{imageDrafts.reconcileChat(id,keepImageTurns);}catch(IOException ignored){}
                     }
-                    resetJournals();ui.messages.removeAllViews();ui.resumeCard=null;ui.interruptedRecovery=null;ui.recoveryResumeButton=null;ui.emptyChat=null;
+                    // Re-evaluate the viewport immediately before replacing rows:
+                    // the person may have scrolled during the asynchronous read.
+                    String visibleTurn="",journalTurn="";int visibleOffset=0,journalOffset=0;
+                    if(quiet&&openJournal!=null){
+                        for(java.util.Map.Entry<String,ChatActivityPanel> entry:run.turnJournals.entrySet())
+                            if(entry.getValue()==openJournal){journalTurn=entry.getKey();break;}
+                        int remaining=Math.max(0,openJournal.getHeight()-journalScroll.getHeight()-journalScroll.getScrollY());
+                        journalOffset=remaining>dp(64)?journalScroll.getScrollY():-1;
+                    }
+                    if(quiet&&run.scheduledAnchor.isEmpty()){
+                        int remaining=Math.max(0,run.messages.getHeight()-messageScroll.getHeight()-messageScroll.getScrollY());
+                        run.scheduledHistoryScroll=remaining>dp(64)?messageScroll.getScrollY():-1;
+                        if(run.scheduledHistoryScroll>=0){
+                            int best=Integer.MIN_VALUE;
+                            for(java.util.Map.Entry<String,View> anchor:run.historyAnchors.entrySet()){
+                                int top=anchor.getValue().getTop();
+                                if(top<=run.scheduledHistoryScroll&&top>best){best=top;visibleTurn=anchor.getKey();visibleOffset=run.scheduledHistoryScroll-top;}
+                            }
+                        }
+                    }
+                    resetJournals();ui.messages.removeAllViews();ui.historyAnchors.clear();ui.resumeCard=null;ui.interruptedRecovery=null;ui.recoveryResumeButton=null;ui.emptyChat=null;
                     for(int i=0;i<rows.length();i++){
                         JSONObject item=rows.getJSONObject(i);
                         if("activity".equals(item.optString("role"))){restoreActivity(item.getJSONObject("data"),hasSavedPlan,item.optString("turn"));continue;}
                         if("github".equals(item.optString("role"))){restoreGithubOutcome(item.getJSONObject("data"),item.optString("turn"));continue;}
-                        if("resume".equals(item.optString("role"))){JSONObject plan=item.getJSONObject("data");showResumeCard(id,plan.optString("repository"),plan.optString("branch"));continue;}
+                        if("resume".equals(item.optString("role"))){if(!catalog.scheduledChat(id)){JSONObject plan=item.getJSONObject("data");showResumeCard(id,plan.optString("repository"),plan.optString("branch"));}continue;}
                         Object body=item.opt("content");
                         if(body instanceof String&&!((String)body).isEmpty()){
                             boolean user=item.optString("role").equalsIgnoreCase("user");
                             if(user)nameChatFromPrompt(id,(String)body);
                             TextView bubble=addBubble(ui.messages,user?(item.optBoolean("image_attached")?companionText("Фото","Photo")+" · ":"")+displayPrompt((String)body):(String)body,user);
-                            ChatActivityPanel journal=ui.turnJournals.get(item.optString("turn"));
+                            String observedTurn=item.optString("turn","");
+                            if(HiveTaskHistory.validTurnId(observedTurn))ui.historyAnchors.putIfAbsent(observedTurn,bubble);
+                            ChatActivityPanel journal=ui.turnJournals.get(observedTurn);
                             if(!user&&journal!=null)ui.messageJournals.put(bubble,journal);
                             if(!user&&item.optBoolean("project_draft_ready",false))addPersonalProjectDraftAction(run,bubble,(String)body);
                         }
                     }
-                    renderRecoveredDrafts(id,recovered);
+                    if(!catalog.scheduledChat(id))renderRecoveredDrafts(id,recovered);
                     if(ui.messages.getChildCount()==0){
                         ui.emptyChat=label(ChatCatalog.isPersonalChat(id)?companionText("Здесь можно общаться с Евой без проекта. История беседы сохраняется.","Talk to Eva without a project. This conversation keeps its history."):companionText("Начните новый разговор с Евой","Start a new conversation with Eva"),15,MUTED);
                         ui.emptyChat.setGravity(android.view.Gravity.CENTER);ui.emptyChat.setPadding(dp(12),dp(32),dp(12),dp(20));
@@ -2709,13 +2755,36 @@ public final class MainActivity extends Activity {
                         if(emblem!=null){emblem.setBounds(0,0,dp(64),dp(64));ui.emptyChat.setCompoundDrawables(null,emblem,null,null);ui.emptyChat.setCompoundDrawablePadding(dp(12));}
                         ui.messages.addView(ui.emptyChat);
                     }
-                    ui.historyReady=true;applyCompanionSettings();chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);setChatBusy(false);scrollToLatest();
+                    ui.historyReady=true;applyCompanionSettings();chatStatus.setText(catalog.scheduledChat(id)||tlsVerifierReady?"":tlsVerifierError);chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);setChatBusy(false);
+                    if(managed)run.scheduledHistoryDigest=historyDigest;
+                    finishScheduledHistoryScroll(run,visibleTurn,visibleOffset);
+                    ChatActivityPanel restoredJournal=run.turnJournals.get(journalTurn);
+                    if(restoredJournal!=null){
+                        showActivityJournal(restoredJournal);final int restoredOffset=journalOffset;
+                        journalScroll.post(()->{if(ui==run&&openJournal==restoredJournal)journalScroll.scrollTo(0,restoredOffset<0?restoredJournal.getHeight():restoredOffset);});
+                    }
                 }catch(Exception e){
                     ui.historyReady=false;
-                    chatStatus.setText("История пока недоступна · нажмите для повтора");chatStatus.setVisibility(View.VISIBLE);setChatBusy(false);
+                    chatStatus.setText(quiet?lr("Не удалось обновить историю · нажмите для повтора","Could not refresh history · tap to retry"):"История пока недоступна · нажмите для повтора");chatStatus.setVisibility(View.VISIBLE);setChatBusy(false);
                 }
             });
         }).start();
+    }
+    private void finishScheduledHistoryScroll(ChatRuntime run,String visibleTurn,int visibleOffset){
+        final String anchor=run.scheduledAnchor;run.scheduledAnchor="";
+        final int preserved=run.scheduledHistoryScroll;run.scheduledHistoryScroll=-1;
+        View target=anchor.isEmpty()?null:run.historyAnchors.get(anchor);
+        if(target!=null){
+            messageScroll.post(()->{if(ui!=run||currentPage!=0||chatPane.getVisibility()!=View.VISIBLE||!run.scheduledAnchor.isEmpty()||target.getParent()!=run.messages)return;messageScroll.scrollTo(0,Math.max(0,target.getTop()-dp(8)));refreshJumpToLatest();});
+        }else if(!anchor.isEmpty()){
+            // Older turns may fall outside the existing bounded chat projection.
+            // Never substitute another turn or pretend an exact anchor opened.
+            chatStatus.setText(lr("Этот запуск не найден в последних 40 сообщениях. Вся сохранённая история доступна в экспорте чата.","This run is not in the latest 40 messages. All retained history is available in chat export."));
+            chatStatus.setVisibility(View.VISIBLE);scrollToLatest();
+        }else if(preserved>=0){
+            View preservedTurn=run.historyAnchors.get(visibleTurn);
+            messageScroll.post(()->{if(ui==run){int y=preservedTurn!=null&&preservedTurn.getParent()==run.messages?preservedTurn.getTop()+visibleOffset:preserved;messageScroll.scrollTo(0,Math.max(0,y));refreshJumpToLatest();}});
+        }else scrollToLatest();
     }
     private void renderRecoveredDrafts(String chat,List<ChatPendingDrafts.Entry> recovered){
         ui.recoveredCards.clear();ui.recoveredQueueHeader=null;ui.recoveredQueueAction=null;
@@ -2781,6 +2850,7 @@ public final class MainActivity extends Activity {
         else if(ui.recoveredQueueAction!=null)ui.recoveredQueueAction.setText("Восстановить очередь ("+count+")");
     }
     private boolean enqueueRecovered(String chat){
+        if(catalog.scheduledChat(chat))return false;
         if(ui.recoveredCards.isEmpty())return true;
         if(!ui.historyReady||!tlsVerifierReady||ui.githubReview||githubAccountBusy||ui.resumeCard!=null||!chat.equals(catalog.chatId())){
             Toast.makeText(this,"Сначала завершите проверку или восстановление текущей задачи.",Toast.LENGTH_LONG).show();return false;
@@ -2828,6 +2898,7 @@ public final class MainActivity extends Activity {
         View last=ui.messages.getChildCount()==0?null:ui.messages.getChildAt(ui.messages.getChildCount()-1);
         ChatActivityPanel panel=new ChatActivityPanel(this,this::beginChatExport);panel.restore(data);
         rememberJournal(turn,panel);
+        if(catalog.scheduledChat(ui.id))return;
         String recover=data.optString("recover_prompt","");
         if(data.optBoolean("recover_image_unavailable")){
             ui.messages.addView(label(companionText("Задача с фото прервана. Повторный платный запрос автоматически не выполняется. При необходимости отправьте фото заново.","Photo task interrupted. No paid request is automatically repeated. Send the photo again if needed."),13,MUTED));
@@ -2878,11 +2949,11 @@ public final class MainActivity extends Activity {
         String error=data.optString("error","");
         if(!error.isEmpty()&&!error.equals("null"))notice+="\n"+GithubPicker.error("ERR\n"+error,error)+"\n"+error;
         TextView status=label(notice,14,state.equals("published")?0xff80dfb4:TEXT);card.addView(status);
-        if(data.optBoolean("recoverable")&&!state.equals("published")&&!state.equals("cancelled")){
+        if(!catalog.scheduledChat(ui.id)&&data.optBoolean("recoverable")&&!state.equals("published")&&!state.equals("cancelled")){
             addGithubRetry(card,catalog.chatId(),turn);
         }
         String url=data.optString("url");if(state.equals("published")&&!url.isEmpty()){TextView link=label(url,13,0xff80dfb4);link.setTextIsSelectable(true);card.addView(link);}
-        if(state.equals("published"))addGithubCi(card,catalog.chatId(),data.optString("repository"),data.optString("branch"),data.optString("sha"),turn,true);
+        if(state.equals("published")&&!catalog.scheduledChat(ui.id))addGithubCi(card,catalog.chatId(),data.optString("repository"),data.optString("branch"),data.optString("sha"),turn,true);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);ui.messages.addView(card,lp);
     }
     private void addGithubCi(LinearLayout card,String chat,String repository,String branch,String sha,String turn,boolean initial){
@@ -3071,6 +3142,7 @@ public final class MainActivity extends Activity {
         return !ChatCatalog.isPersonalChat(chat)&&!AssistantPrompt.CHAT_ID.equals(chat)&&getPreferences(0).getBoolean("use_github_account",false)?githubSession:"";
     }
     private void submitChat(){
+        if(catalog.scheduledChat(catalog.chatId()))return;
         String userPrompt=composer.getText().toString().trim();
         if(attachmentReadingChat.equals(catalog.chatId())||imageDrafts.isImporting(catalog.chatId()))return;
         List<ChatAttachmentDrafts.FileData> files=attachmentDrafts.get(catalog.chatId());
@@ -3083,7 +3155,7 @@ public final class MainActivity extends Activity {
     }
     private void submitChat(String prompt){submitChat(prompt,false,prompt);}
     private boolean submitChat(String prompt,boolean consumeAttachments,String titlePrompt){
-        if(prompt.isEmpty()||ui.id.isEmpty()||!ui.id.equals(catalog.chatId())||!ui.historyReady||!tlsVerifierReady||ui.githubReview||ui.sendQueue.isFull()||deletingChats.contains(ui.id))return false;
+        if(catalog.scheduledChat(ui.id)||prompt.isEmpty()||ui.id.isEmpty()||!ui.id.equals(catalog.chatId())||!ui.historyReady||!tlsVerifierReady||ui.githubReview||ui.sendQueue.isFull()||deletingChats.contains(ui.id))return false;
         if(AssistantPrompt.CHAT_ID.equals(catalog.chatId())&&AssistantConversation.state().busy()){
             composer.setError("Дождитесь ответа голосового помощника");return false;
         }
@@ -3474,7 +3546,9 @@ public final class MainActivity extends Activity {
     private int taskGeneration,taskDetailGeneration,taskScrollY;
     private String selectedTaskRunId;
     private JSONObject taskSnapshot,taskDetailSnapshot;
-    private boolean taskDetailBusy;
+    private boolean taskDetailBusy,scheduledChatSyncBusy,taskListBusy;
+    private final Runnable taskListTick=()->refreshTasks();
+    private String pendingScheduledChat="",pendingScheduledProject="",pendingScheduledTurn="";
     private final Runnable taskDetailTick=()->refreshTaskRunDetail(false);
 
     private boolean taskEnglish(){return "en".equals(java.util.Locale.getDefault().getLanguage());}
@@ -3510,20 +3584,104 @@ public final class MainActivity extends Activity {
         taskRows=vertical();taskListPane.addView(taskRows);
         taskDetailPane=vertical();taskDetailPane.setVisibility(View.GONE);content.addView(taskDetailPane);
     }
+    private void refreshScheduledChatCatalog(){
+        if(scheduledChatSyncBusy||isDestroyed()||isFinishing()||catalog==null)return;
+        scheduledChatSyncBusy=true;
+        fetchScheduledChatPage("",new HashSet<>(),0);
+    }
+    private void fetchScheduledChatPage(String after,HashSet<String> seen,int page){
+        if(page>=100||!seen.add(after)){finishScheduledChatCatalog();return;}
+        try{
+            hiveRequest("scheduled_chats",new JSONObject().put("after",after),data->{
+                applyScheduledChats(data);
+                String next=data.optString("scheduled_chats_next","");
+                if(HiveTaskHistory.validScheduledChatId(next)&&!seen.contains(next))
+                    fetchScheduledChatPage(next,seen,page+1);
+                else finishScheduledChatCatalog();
+            },this::finishScheduledChatCatalog,false);
+        }catch(JSONException invalid){finishScheduledChatCatalog();}
+    }
+    private void finishScheduledChatCatalog(){
+        scheduledChatSyncBusy=false;
+        if(pendingScheduledChat.isEmpty())return;
+        String chat=pendingScheduledChat,project=pendingScheduledProject,turn=pendingScheduledTurn;
+        pendingScheduledChat="";pendingScheduledProject="";pendingScheduledTurn="";
+        if(currentPage!=MobileNavigation.TASKS)return;
+        if(catalog.scheduledChat(chat)&&project.equals(catalog.projectForChat(chat)))openScheduledChat(project,chat,turn);
+        else Toast.makeText(this,lr("Чат этого запуска пока недоступен. Обновите список задач.","The chat for this run is unavailable. Refresh tasks."),Toast.LENGTH_LONG).show();
+    }
+    private void applyScheduledChats(JSONObject snapshot){
+        List<HiveTaskHistory.ScheduledChat> descriptors=HiveTaskHistory.scheduledChats(snapshot);
+        if(descriptors.isEmpty())return;
+        boolean changed=catalog.mergeScheduledChats(descriptors),recentChanged=false,observedChanged=false;
+        List<String> previous=recentHomeIds();
+        java.util.LinkedHashMap<String,Long> times=new java.util.LinkedHashMap<>();
+        android.content.SharedPreferences prefs=getPreferences(0);
+        android.content.SharedPreferences.Editor edit=prefs.edit();
+        for(String id:previous)times.put(id,prefs.getLong("home_recent_at_"+id,0));
+        for(HiveTaskHistory.ScheduledChat chat:descriptors){
+            if(!catalog.scheduledChat(chat.id)||!chat.project.equals(catalog.projectForChat(chat.id)))continue;
+            String observedKey="home_scheduled_at_"+chat.id;
+            if(chat.updatedAt>prefs.getLong(observedKey,0L)){
+                edit.putLong(observedKey,chat.updatedAt);observedChanged=true;
+                if(!catalog.archivedChat(chat.id)&&chat.updatedAt>prefs.getLong("home_recent_at_"+chat.id,0L)){
+                    times.put(chat.id,chat.updatedAt);edit.putLong("home_recent_at_"+chat.id,chat.updatedAt);recentChanged=true;
+                }
+            }
+            ChatRuntime run=runtimeIfPresent(chat.id);
+            if(run==null||run.historyLoading||chat.updatedAt<run.scheduledObservedAt)continue;
+            boolean visible=updateForeground&&ui==run&&currentPage==0&&chatPane.getVisibility()==View.VISIBLE;
+            boolean refresh=chat.shouldRefresh(run.scheduledObservedAt,run.scheduledRunning,visible,run.historyReady);
+            boolean changedHistory=chat.updatedAt>run.scheduledObservedAt||chat.running!=run.scheduledRunning;
+            run.scheduledObservedAt=chat.updatedAt;run.scheduledRunning=chat.running;
+            if(refresh&&!run.working())refreshChat(true);
+            else if(changedHistory&&!visible)run.historyReady=false;
+        }
+        if(recentChanged){
+            List<String> updated=HomeChatIndex.mergeObserved(previous,times);
+            edit.putString("home_recent_chats",new JSONArray(updated).toString());
+            for(String old:times.keySet())if(!updated.contains(old))edit.remove("home_recent_at_"+old);
+        }
+        if(observedChanged||recentChanged)edit.apply();
+        if((changed||recentChanged)&&currentPage==0&&homeScroll!=null&&homeScroll.getVisibility()==View.VISIBLE)renderHome();
+    }
+    private boolean openScheduledChat(String project,String chat,String turn){
+        if(!HiveTaskHistory.validScheduledChatId(chat)||!catalog.scheduledChat(chat)||!project.equals(catalog.projectForChat(chat))){
+            if(HiveTaskHistory.validScheduledChatId(chat)&&catalog.project(project)!=null&&currentPage==MobileNavigation.TASKS){
+                pendingScheduledChat=chat;pendingScheduledProject=project;pendingScheduledTurn=turn;
+                Toast.makeText(this,lr("Загрузка чата…","Loading chat…"),Toast.LENGTH_SHORT).show();refreshScheduledChatCatalog();
+            }else Toast.makeText(this,lr("Чат этого запуска пока недоступен.","The chat for this run is unavailable."),Toast.LENGTH_LONG).show();
+            return false;
+        }
+        if(catalog.archivedChat(chat)){
+            Toast.makeText(this,lr("Чат в архиве. Восстановите его в списке чатов проекта.","The chat is archived. Restore it in the project chat list."),Toast.LENGTH_LONG).show();return false;
+        }
+        if(githubAccountBusy)return false;
+        rememberDraft();catalog.selectProject(project);catalog.selectChat(chat);
+        if(!chat.equals(catalog.chatId()))return false;
+        ChatRuntime target=runtimeFor(chat);
+        target.scheduledAnchor=HiveTaskHistory.validTurnId(turn)?turn:"";
+        target.scheduledHistoryScroll=-1;
+        restoreDraft();selectPage(0);showSelectedChat();return true;
+    }
     private void refreshTasks(){
         if(taskRows==null||currentPage!=MobileNavigation.TASKS)return;
         if(selectedTaskRunId!=null){refreshTaskRunDetail();return;}
+        if(taskListBusy)return;
+        coreHandler.removeCallbacks(taskListTick);taskListBusy=true;
         int generation=++taskGeneration;
         ChatCatalog.Item active=catalog.activeProject();
         taskProject.setText(lr("Проект для новых задач","Project for new tasks")+" · "+(active==null?"—":active.name));
         taskStatus.setText(lr("Обновление…","Refreshing…"));
         hiveRequest("list",new JSONObject(),data->{
+            taskListBusy=false;
             if(generation!=taskGeneration||currentPage!=MobileNavigation.TASKS)return;
             if(data.optJSONArray("schedules")==null||data.optJSONArray("runs")==null){
-                taskStatus.setText(lr("Состояние недоступно","Status unavailable"));return;
+                taskStatus.setText(lr("Состояние недоступно","Status unavailable"));scheduleTaskListRefresh();return;
             }
-            taskSnapshot=data;
-            if(selectedTaskRunId==null){
+            boolean changed=taskSnapshot==null||!taskSnapshot.toString().equals(data.toString());
+            taskSnapshot=data;applyScheduledChats(data);
+            if(selectedTaskRunId==null&&changed){
                 int y=taskScroll.getScrollY();renderTasks(data);
                 taskScroll.post(()->{if(selectedTaskRunId==null)taskScroll.scrollTo(0,y);});
             }
@@ -3531,8 +3689,14 @@ public final class MainActivity extends Activity {
             taskRepairWakeups.setVisibility(needsWakeups?View.VISIBLE:View.GONE);
             taskStatus.setText(needsWakeups?lr("Фоновый запуск не зарегистрирован в Android.","Background scheduling is not registered in Android."):
                 lr("Обновлено","Updated")+" · "+hiveTime(System.currentTimeMillis()));
-        },()->{if(generation==taskGeneration&&currentPage==MobileNavigation.TASKS)
-            taskStatus.setText(lr("Не удалось обновить. Показаны последние доступные данные.","Refresh failed. Showing the last available data."));});
+            scheduleTaskListRefresh();
+        },()->{taskListBusy=false;if(generation==taskGeneration&&currentPage==MobileNavigation.TASKS){
+            taskStatus.setText(lr("Не удалось обновить. Показаны последние доступные данные.","Refresh failed. Showing the last available data."));scheduleTaskListRefresh();
+        }},false);
+    }
+    private void scheduleTaskListRefresh(){
+        coreHandler.removeCallbacks(taskListTick);
+        if(updateForeground&&currentPage==MobileNavigation.TASKS&&selectedTaskRunId==null)coreHandler.postDelayed(taskListTick,10000L);
     }
     private String taskTitle(JSONObject definition){
         String title=definition==null?"":definition.optString("task","").trim();
@@ -3574,28 +3738,25 @@ public final class MainActivity extends Activity {
         if(schedules==null||runs==null)return;
         taskRows.removeAllViews();
         java.util.List<HiveTaskHistory.Group> groups=HiveTaskHistory.groups(schedules,runs);
-        int enabled=0,paused=0,runCount=0;
+        int enabled=0,paused=0;java.util.List<JSONObject> legacyRuns=new ArrayList<>();
         for(HiveTaskHistory.Group group:groups){
             if(group.schedule!=null){
                 if(group.schedule.optBoolean("enabled"))enabled++;else paused++;
             }
-            runCount+=group.runs.size();
+            for(JSONObject run:group.runs)if(HiveTaskHistory.runChatId(run).isEmpty()&&HiveTaskHistory.terminal(run.optString("state","")))legacyRuns.add(run);
         }
         taskMetrics.removeAllViews();
         addHiveMetric(taskMetrics,lr("Включено","Enabled"),enabled);
         addHiveMetric(taskMetrics,lr("На паузе","Paused"),paused);
-        addHiveMetric(taskMetrics,lr("Запуски","Runs"),runCount);
         taskMetrics.setVisibility(View.VISIBLE);
-        if(groups.isEmpty()){
-            TextView hint=label(lr("Здесь появятся задачи и история запусков.","Your scheduled tasks and run history will appear here."),14,0xffb6cadd);
-            hint.setPadding(dp(2),dp(10),dp(2),dp(10));taskRows.addView(hint);return;
-        }
-        addGroupHeading(taskRows,lr("Все проекты","All projects")+" · "+(enabled+paused));
-        boolean historical=false;
+        if(enabled+paused==0){
+            TextView hint=label(lr("Здесь появятся автономные задачи.","Your scheduled tasks will appear here."),14,0xffb6cadd);
+            hint.setPadding(dp(2),dp(10),dp(2),dp(10));taskRows.addView(hint);
+        }else addGroupHeading(taskRows,lr("Все проекты","All projects")+" · "+(enabled+paused));
         for(HiveTaskHistory.Group group:groups){
             JSONObject schedule=group.schedule,definition=group.definition();
-            if(schedule==null&&!historical){historical=true;addGroupHeading(taskRows,lr("История удалённых расписаний","History of removed schedules"));}
-            boolean on=schedule!=null&&schedule.optBoolean("enabled");
+            if(schedule==null)continue; // retained legacy records are diagnostics, not another task list
+            boolean on=schedule.optBoolean("enabled");
             LinearLayout card=section(taskRows,taskTitle(definition),18);
             TextView title=(TextView)card.getChildAt(0);title.setMaxLines(3);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             TextView status=label(schedule==null?lr("Расписание удалено","Schedule removed"):on?lr("Включено","Enabled"):lr("На паузе","Paused"),13,schedule==null?MUTED:on?0xff80dfb4:0xffffd18c);
@@ -3609,15 +3770,49 @@ public final class MainActivity extends Activity {
                 long next=schedule.optLong("next_cycle_at_ms",0);
                 if(next>0)card.addView(label(lr("По расписанию","Scheduled for")+" · "+hiveTime(next),13,0xffdbeafe));
             }
-            if(schedule!=null)addTaskScheduleControls(card,schedule,group.runs.isEmpty()?null:group.runs.get(0));
-            if(group.runs.isEmpty())card.addView(label(lr("Запусков пока нет","No runs yet"),12,MUTED));
+            String mode=HiveTaskHistory.chatMode(definition);
+            card.addView(label(HiveTaskHistory.chatModeLabel(mode,taskEnglish()),12,MUTED));
+            JSONObject latest=group.runs.isEmpty()?null:group.runs.get(0);
+            if(latest==null)card.addView(label(lr("Запусков пока нет","No runs yet"),12,MUTED));
             else{
-                addGroupHeading(card,lr("Запуски","Runs")+" · "+group.runs.size());
-                for(JSONObject run:group.runs)addTaskRunRow(card,run,data);
+                String state=latest.optString("state","");
+                card.addView(label(lr("Последний запуск","Last run")+" · "+HiveTaskHistory.status(state,taskEnglish())+" · "+taskRunTiming(latest),13,taskRunColor(state)));
+                if(HiveTaskHistory.active(state)&&latest.optString("id","").equals(data.optString("active_run",""))){
+                    String phase=HiveTaskHistory.activePhase(data.optString("active_phase",""),taskEnglish());
+                    if(!phase.isEmpty())card.addView(label(phase,12,MUTED));
+                }
+                String reason=HiveTaskHistory.stopReason(latest,taskEnglish());
+                if(reason.isEmpty()&&latest.optJSONObject("outcome")!=null)
+                    reason=HiveTaskHistory.errorDescription(latest.optJSONObject("outcome").optString("error",""),taskEnglish());
+                if(!reason.isEmpty())card.addView(label(reason,12,0xffffd18c));
             }
+            HiveTaskHistory.ChatTarget target=HiveTaskHistory.preferredChat(group);
+            if(target!=null){
+                Button open=action(HiveTaskHistory.SHARED.equals(mode)?lr("Открыть чат задачи","Open task chat"):lr("Открыть последний чат","Open latest chat"));
+                open.setContentDescription(open.getText()+" · "+taskTitle(definition));stylePrimaryButton(open);card.addView(open);
+                open.setOnClickListener(v->openScheduledChat(target.project,target.id,target.turn));
+            }else if(!HiveTaskHistory.HISTORY_ONLY.equals(mode)&&!mode.isEmpty()){
+                card.addView(label(lr("Чат появится после первого запуска в выбранном режиме.","A chat will appear after the first run in the selected mode."),12,MUTED));
+            }
+            addTaskScheduleControls(card,schedule,latest);
             styleSection(card);
         }
-        if(runCount>=40)taskRows.addView(label(lr("Показаны 40 последних доступных запусков.","Showing the latest 40 available runs."),12,MUTED));
+        if(!legacyRuns.isEmpty()){
+            Button diagnostics=action(lr("Диагностика запусков без чатов","Diagnostics for runs without chats"));taskRows.addView(diagnostics);
+            diagnostics.setOnClickListener(v->showLegacyRunDiagnostics(legacyRuns));
+        }
+    }
+    private void showLegacyRunDiagnostics(List<JSONObject> runs){
+        LinearLayout content=vertical();content.setPadding(dp(16),dp(8),dp(16),dp(8));
+        content.addView(label(lr("У этих запусков нет сохранённого чата. Записи доступны только для диагностики.","These runs have no saved chat. Records are available for diagnostics only."),13,MUTED));
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(lr("Диагностика","Diagnostics")).setView(content)
+            .setNegativeButton(lr("Закрыть","Close"),null).create();
+        for(JSONObject run:runs){
+            String id=run.optString("id","");if(id.isEmpty())continue;
+            Button open=action(HiveTaskHistory.titlePreview(taskTitle(run.optJSONObject("definition")))+" · "+HiveTaskHistory.status(run.optString("state",""),taskEnglish())+"\n"+taskRunTiming(run));
+            open.setMaxLines(3);content.addView(open);open.setOnClickListener(v->{dialog.dismiss();openTaskRunDetail(id);});
+        }
+        dialog.show();
     }
     // Observed model-wide limits remain advisory: the projection has no
     // selected credential identity. Show them alongside the scheduled model,
@@ -3640,24 +3835,6 @@ public final class MainActivity extends Activity {
                 ("provider".equals(w.optString("source"))?"":lr(" · оценка"," · estimate")),12,0xffb6cadd));
         }
     }
-    private void addTaskRunRow(LinearLayout card,JSONObject run,JSONObject snapshot){
-        final String runId=run.optString("id","");
-        if(runId.isEmpty())return;
-        String state=run.optString("state","");
-        LinearLayout row=vertical();row.setPadding(dp(10),dp(9),dp(10),dp(9));row.setBackground(compactGlass());
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(5);card.addView(row,lp);
-        LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);row.addView(line);
-        TextView name=heading(HiveTaskHistory.status(state,taskEnglish()),14);name.setTextColor(taskRunColor(state));line.addView(name,new LinearLayout.LayoutParams(0,-2,1f));
-        TextView arrow=label("›",22,MUTED);line.addView(arrow);
-        TextView when=label(taskRunTiming(run),12,0xffb6cadd);row.addView(when);
-        if(runId.equals(snapshot.optString("active_run",""))&&HiveTaskHistory.active(state)){
-            String phase=HiveTaskHistory.activePhase(snapshot.optString("active_phase",""),taskEnglish());
-            if(!phase.isEmpty())row.addView(label(phase,12,MUTED));
-        }
-        row.setFocusable(true);row.setClickable(true);
-        row.setContentDescription(lr("Открыть запуск","Open run")+" · "+name.getText()+" · "+when.getText());
-        row.setOnClickListener(v->openTaskRunDetail(runId));
-    }
     private void addTaskScheduleControls(LinearLayout card,JSONObject schedule,JSONObject latest){
         final String id=schedule.optString("id","");
         if(id.isEmpty())return;
@@ -3667,6 +3844,9 @@ public final class MainActivity extends Activity {
         LinearLayout actions=new LinearLayout(this);card.addView(actions);
         Button toggle=action(on?lr("Пауза и стоп","Pause and stop"):lr("Продолжить","Resume"));
         actions.addView(toggle,new LinearLayout.LayoutParams(0,-2,1f));
+        Button settings=action(lr("Настройки","Settings"));actions.addView(settings,new LinearLayout.LayoutParams(0,-2,1f));
+        settings.setEnabled(schedule.optJSONObject("definition")!=null);
+        settings.setOnClickListener(v->editHiveChatMode(schedule));
         toggle.setEnabled(on||schedule.optJSONObject("definition")!=null);
         toggle.setOnClickListener(v->{
             Runnable change=()->{
@@ -3681,7 +3861,7 @@ public final class MainActivity extends Activity {
             else change.run();
         });
         if(!on){
-            Button remove=action(lr("Удалить расписание","Remove schedule"));actions.addView(remove,new LinearLayout.LayoutParams(0,-2,1f));
+            Button remove=action(lr("Удалить расписание","Remove schedule"));card.addView(remove);
             remove.setOnClickListener(v->new EvaDialogBuilder().setTitle(lr("Удалить расписание?","Remove schedule?")).setDangerousPositive()
                 .setMessage(lr("История запусков сохранится.","Run history will be kept.")).setNegativeButton(lr("Отмена","Cancel"),null)
                 .setPositiveButton(lr("Удалить","Remove"),(d,w)->{
@@ -3694,7 +3874,7 @@ public final class MainActivity extends Activity {
     private void openTaskRunDetail(String runId){
         if(runId==null||runId.isEmpty()||taskDetailPane==null||currentPage!=MobileNavigation.TASKS)return;
         if(selectedTaskRunId==null)taskScrollY=taskScroll.getScrollY();
-        coreHandler.removeCallbacks(taskDetailTick);
+        coreHandler.removeCallbacks(taskListTick);coreHandler.removeCallbacks(taskDetailTick);
         selectedTaskRunId=runId;taskDetailGeneration++;taskDetailBusy=false;taskDetailSnapshot=null;
         taskListPane.setVisibility(View.GONE);taskDetailPane.setVisibility(View.VISIBLE);
         renderTaskDetailHeader();
@@ -3771,7 +3951,13 @@ public final class MainActivity extends Activity {
         renderTaskDetailHeader();
         JSONObject def=run.optJSONObject("definition"),outcome=run.optJSONObject("outcome");
         String state=run.optString("state","");
-        LinearLayout summary=section(taskDetailPane,taskTitle(def),18);
+        LinearLayout summary=section(taskDetailPane,HiveTaskHistory.titlePreview(taskTitle(def)),18);
+        String fullPrompt=taskTitle(def);
+        if(!HiveTaskHistory.titlePreview(fullPrompt).equals(fullPrompt)){
+            Button reveal=action(lr("Показать полный текст задачи","Show full task text"));summary.addView(reveal);
+            TextView prompt=label(fullPrompt,13,MUTED);prompt.setTextIsSelectable(true);prompt.setVisibility(View.GONE);summary.addView(prompt);
+            reveal.setOnClickListener(v->{boolean open=prompt.getVisibility()!=View.VISIBLE;prompt.setVisibility(open?View.VISIBLE:View.GONE);reveal.setText(open?lr("Скрыть текст задачи","Hide task text"):lr("Показать полный текст задачи","Show full task text"));});
+        }
         TextView status=heading(HiveTaskHistory.status(state,taskEnglish()),20);status.setTextColor(taskRunColor(state));summary.addView(status);
         summary.addView(label(taskProjectLabel(def),14,TEXT));
         String model=taskModelLabel(def);
@@ -3791,7 +3977,8 @@ public final class MainActivity extends Activity {
         }
         styleSection(summary);
         if(outcome!=null){
-            String result=outcome.optString("result",""),error=HiveTaskHistory.errorDescription(outcome.optString("error",""),taskEnglish());
+            String result=outcome.optString("result",""),error=HiveTaskHistory.stopReason(run,taskEnglish());
+            if(error.isEmpty())error=HiveTaskHistory.errorDescription(outcome.optString("error",""),taskEnglish());
             if(!result.isEmpty()||!error.isEmpty()){
                 LinearLayout resultCard=section(taskDetailPane,lr("Результат запуска","Run outcome"),6);
                 if(!error.isEmpty())resultCard.addView(label(error,14,0xffffd18c));
@@ -3819,7 +4006,7 @@ public final class MainActivity extends Activity {
             if(metrics!=null){
                 long modelRequests=metrics.optLong("task_metric_model_requests",-1),toolCalls=metrics.optLong("task_metric_tool_calls",-1);
                 if(modelRequests>=0)activity.addView(label(lr("Запросы к модели","Model requests")+" · "+modelRequests,12,MUTED));
-                if(metrics.optLong("provider_rate_retry_attempt",0)==1)activity.addView(label(lr("Дополнительная попытка после лимита","Additional rate-limit retry")+" · 1",12,MUTED));
+                if(metrics.optLong("provider_rate_retry_attempt",0)>0)activity.addView(label(lr("Дополнительные попытки после лимита","Additional rate-limit retries")+" · "+metrics.optLong("provider_rate_retry_attempt"),12,MUTED));
                 if(toolCalls>=0)activity.addView(label(lr("Вызовы инструментов","Tool calls")+" · "+toolCalls,12,MUTED));
                 long input=metrics.optLong("task_metric_input_tokens",-1),output=metrics.optLong("task_metric_output_tokens",-1),cached=metrics.optLong("task_metric_cached_tokens",-1),elapsed=metrics.optLong("task_metric_elapsed_ms",-1);
                 if(input>=0)activity.addView(label(lr("Входящие токены","Input tokens")+" · "+input,12,MUTED));
@@ -3859,6 +4046,38 @@ public final class MainActivity extends Activity {
             card.addView(label("CI · "+("success".equals(ci)||"passed".equals(ci)?lr("прошёл","passed"):"failed".equals(ci)||"failure".equals(ci)?lr("ошибка","failed"):lr("не подтверждён","not confirmed")),13,MUTED));
         }
         styleSection(card);
+    }
+    private Spinner hiveChatModeSelector(LinearLayout form,String selected){
+        TextView heading=label(lr("Чаты автономной задачи","Scheduled task chats"),13,MUTED);form.addView(heading);
+        Spinner mode=evaSpinner();
+        mode.setAdapter(pickerAdapter(java.util.Arrays.asList(
+            HiveTaskHistory.chatModeLabel(HiveTaskHistory.NEW_PER_RUN,taskEnglish()),
+            HiveTaskHistory.chatModeLabel(HiveTaskHistory.SHARED,taskEnglish()))));
+        mode.setSelection(HiveTaskHistory.chatModePosition(selected));mode.setContentDescription(heading.getText());form.addView(mode);
+        form.addView(label(lr("Новый чат сохраняет каждый запуск отдельно. Один чат появляется при первом запуске и затем хранит остальные запуски вместе.","A new chat keeps each run separate. One chat is created on the first run and then keeps subsequent runs together."),12,MUTED));
+        return mode;
+    }
+    private void editHiveChatMode(JSONObject schedule){
+        String id=schedule.optString("id","");JSONObject definition=schedule.optJSONObject("definition");
+        if(id.isEmpty()||definition==null)return;
+        LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
+        form.addView(label(HiveTaskHistory.titlePreview(taskTitle(definition)),14,TEXT));
+        Spinner mode=hiveChatModeSelector(form,HiveTaskHistory.chatMode(definition));
+        form.addView(label(lr("Изменение применяется только к будущим запускам. Старые чаты сохраняются.","Changes apply only to future runs. Existing chats are kept."),12,MUTED));
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(lr("Настройки задачи","Task settings")).setView(form)
+            .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),null).create();
+        dialog.show();Button save=dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+        save.setOnClickListener(v->{
+            String selected=HiveTaskHistory.selectedChatMode(mode.getSelectedItemPosition());
+            if(selected.isEmpty())return;
+            try{
+                save.setEnabled(false);
+                hiveRequest("set_chat_mode",new JSONObject().put("id",id).put("chat_mode",selected),result->{
+                    if(result.optBoolean("saved",false)){dialog.dismiss();refreshTasks();}
+                    else{save.setEnabled(true);Toast.makeText(this,lr("Не удалось сохранить режим. Повторите попытку.","Could not save chat mode. Try again."),Toast.LENGTH_LONG).show();}
+                },()->save.setEnabled(true));
+            }catch(JSONException invalid){save.setEnabled(true);}
+        });
     }
     private void createHiveSchedule(){
         ChatCatalog.Item project=catalog.activeProject();
@@ -3935,6 +4154,7 @@ public final class MainActivity extends Activity {
         EditText task=new EditText(this);task.setHint(lr("Что проверять регулярно?","What should I check regularly?"));task.setGravity(android.view.Gravity.TOP|android.view.Gravity.START);
         task.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);task.setMinLines(3);task.setMaxLines(6);form.addView(task);
         Spinner interval=evaSpinner();interval.setAdapter(pickerAdapter(java.util.Arrays.asList(lr("Каждые 15 минут","Every 15 minutes"),lr("Каждый час","Every hour"),lr("Каждые 6 часов","Every 6 hours"),lr("Каждые 24 часа","Every 24 hours"))));form.addView(interval);
+        Spinner chatMode=hiveChatModeSelector(form,HiveTaskHistory.NEW_PER_RUN);
         CheckBox network=new CheckBox(this);network.setText(lr("Разрешить публичный поиск","Allow public search"));form.addView(network);
         CheckBox github=new CheckBox(this);github.setText(lr("Читать привязанный репозиторий GitHub","Read linked GitHub repository"));
         boolean canGithub=!githubSession.isEmpty()&&!project.repository.isEmpty()&&!project.branch.isEmpty()
@@ -3974,7 +4194,8 @@ public final class MainActivity extends Activity {
                     .put("task",text).put("network",network.isChecked()).put("publish",publish.isChecked())
                     .put("github_session",github.isChecked()?session:"")
                     .put("repository",github.isChecked()?project.repository:"").put("branch",github.isChecked()?project.branch:"")
-                    .put("interval_ms",intervals[interval.getSelectedItemPosition()]);
+                    .put("interval_ms",intervals[interval.getSelectedItemPosition()])
+                    .put("chat_mode",HiveTaskHistory.selectedChatMode(chatMode.getSelectedItemPosition()));
                 Runnable save=()->{
                     dialog.dismiss();hiveRequest("create",def,result->{
                         boolean scheduled=result.optBoolean("wakeups_scheduled",false);
@@ -4362,13 +4583,14 @@ public final class MainActivity extends Activity {
             EvaPopupMenu menu=new EvaPopupMenu(bubble);
             menu.getMenu().add(0,1,0,companionText("Копировать","Copy"));
             menu.getMenu().add(0,2,1,companionText("Выделить текст","Select text"));
-            menu.getMenu().add(0,3,2,companionText("Ответить","Reply"));
+            if(!catalog.scheduledChat(ui.id))menu.getMenu().add(0,3,2,companionText("Ответить","Reply"));
             menu.setOnMenuItemClickListener(item->{
                 if(!isCurrentMessage(parent,bubble))return false;
                 switch(item.getItemId()){
                     case 1:copyChatMessage(body);return true;
                     case 2:selectMessageText(bubble,parent,body,user);return true;
                     case 3:
+                        if(catalog.scheduledChat(ui.id))return false;
                         String draft=ChatMessageReply.draft(user,body);
                         if(draft.isEmpty())return false;
                         replyDrafts.put(ui.id,draft);refreshReplyBanner();focusQueueDraft();return true;
@@ -4406,7 +4628,8 @@ public final class MainActivity extends Activity {
     }
     private void selectPage(int index){boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){closeActivityJournal();rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==4)refreshProviderAccount();if(currentPage==1||currentPage==2)ensureCore();
         if(currentPage==1)showHiveMapProject();
-        if(currentPage==MobileNavigation.TASKS)refreshTasks();else closeTaskRunDetail(false);
+        if(currentPage==0)refreshScheduledChatCatalog();
+        if(currentPage==MobileNavigation.TASKS)refreshTasks();else {coreHandler.removeCallbacks(taskListTick);pendingScheduledChat="";pendingScheduledProject="";pendingScheduledTurn="";closeTaskRunDetail(false);}
     }
     @Override protected void onResume(){
         super.onResume();
@@ -4416,7 +4639,8 @@ public final class MainActivity extends Activity {
             if(chatPane.getVisibility()==View.VISIBLE&&AssistantPrompt.CHAT_ID.equals(catalog.chatId())
                     &&!ui.chatBusy&&ui.sendQueue.isEmpty()&&!ui.githubReview&&!AssistantConversation.state().busy())refreshChat();
         }
-        coreMonitoring=true;ensureCore();updateForeground=true;
+        coreMonitoring=true;updateForeground=true;ensureCore();
+        if(currentPage==0)refreshScheduledChatCatalog();
         if(currentPage==MobileNavigation.TASKS)refreshTasks();
         syncChatLiteRouterQuota();
         if(updatePermissionPending){
@@ -4429,7 +4653,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause(){
         rememberDraft();
         if(currentPage==0)deactivateChatInput();
-        updateForeground=false;coreHandler.removeCallbacks(taskDetailTick);coreHandler.removeCallbacks(chatQuotaTick);updateHandler.removeCallbacks(updateTick);coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
+        updateForeground=false;coreHandler.removeCallbacks(taskListTick);coreHandler.removeCallbacks(taskDetailTick);coreHandler.removeCallbacks(chatQuotaTick);updateHandler.removeCallbacks(updateTick);coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
     }
     private void ensureCore(){
         if(!coreMonitoring||coreChanging||isDestroyed()||isFinishing())return;
@@ -4451,6 +4675,7 @@ public final class MainActivity extends Activity {
                 int state=CoreReport.state(report);
                 showReport(report==null?"Состояние недоступно":report,moduleSnapshot);
                 if(state==1&&currentPage==4&&!memoryLoaded)refreshMemory();
+                if(state==1&&currentPage==0)refreshScheduledChatCatalog();
                 coreSummary.setText(state==1?"●  Ядро работает":"●  Восстановление ядра…");
                 coreSummary.setTextColor(state==1?0xff80dfb4:0xffffc38a);
                 storageSummary.setText(CoreReport.storage(report));hiveSummary.setText(CoreReport.hive(report));
@@ -4968,7 +5193,7 @@ public final class MainActivity extends Activity {
         }).start();
     }
     @Override protected void onDestroy(){
-        coreHandler.removeCallbacks(taskDetailTick);
+        coreHandler.removeCallbacks(taskListTick);coreHandler.removeCallbacks(taskDetailTick);
         coreHandler.removeCallbacks(chatQuotaTick);
         if(githubLogin!=null){githubLogin.cancel();githubLogin=null;}
         dismissGithubLoginDialog();

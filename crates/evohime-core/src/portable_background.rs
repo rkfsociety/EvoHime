@@ -86,7 +86,17 @@ fn id_valid(id: &str) -> bool {
 
 /// Creates an immutable definition and a durable recurring schedule.
 pub async fn create(journal: &EventJournal, definition: AgentDefinition) -> Result<String, String> {
-    if !definition.valid() {
+    create_with_chat_mode(journal, definition, "new_per_run").await
+}
+
+/// Creates a schedule with presentation-only chat mode, without changing its
+/// immutable authorization or preflight fingerprint.
+pub async fn create_with_chat_mode(
+    journal: &EventJournal,
+    definition: AgentDefinition,
+    mode: &str,
+) -> Result<String, String> {
+    if !matches!(mode, "new_per_run" | "shared") || !definition.valid() {
         return Err("Неверные параметры команды".into());
     }
     {
@@ -116,6 +126,9 @@ pub async fn create(journal: &EventJournal, definition: AgentDefinition) -> Resu
             now(),
         )
         .map_err(failure)?;
+        if !runs::initialize_android_chat_mode(db.connection(), &id, 1, mode).map_err(failure)? {
+            return Err("Не удалось сохранить режим чата".into());
+        }
     }
     let request = json!({
         "schedule_id":id, "definition_id":id, "revision":1, "owner_scope":SCOPE,
@@ -132,6 +145,40 @@ pub async fn create(journal: &EventJournal, definition: AgentDefinition) -> Resu
         return Err("Не удалось создать расписание".into());
     }
     Ok(id)
+}
+
+/// Change only the presentation mode for future claims; no new revision,
+/// authority, retry boundary or preflight fingerprint is created.
+pub async fn set_chat_mode(journal: &EventJournal, id: &str, mode: &str) -> Result<(), String> {
+    if !id_valid(id) || !matches!(mode, "new_per_run" | "shared") {
+        return Err("Неверный режим чата".into());
+    }
+    let db = journal.database.lock().await;
+    let schedule = schedules::list_background_schedules(db.connection(), SCOPE, 256)
+        .map_err(failure)?
+        .into_iter()
+        .find(|row| row.schedule_id == id && row.definition_id == id)
+        .ok_or("Расписание недоступно")?;
+    if !runs::set_android_chat_mode(db.connection(), id, schedule.revision, mode)
+        .map_err(failure)?
+    {
+        return Err("Не удалось сохранить режим чата".into());
+    }
+    Ok(())
+}
+
+fn stable_chat_uuid(namespace: &str, id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"evohime:android-scheduled-chat:v1\0");
+    hash.update(namespace.as_bytes());
+    hash.update(b"\0");
+    hash.update(id.as_bytes());
+    let digest = hash.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes).to_string()
 }
 
 /// Enables or disables a schedule. Disabling also cancels its pending or running occurrence.
@@ -226,6 +273,9 @@ pub async fn enable(
             if matches!(run.state.as_str(), "queued" | "running" | "starting")
                 && runs::cancel_run(db.connection_mut(), &run.run_id, now()).map_err(failure)?
             {
+                // A cancelled actual run owns a real chat; queued ones do not.
+                // Projection failure must not prevent cancellation/stop from reaching the actual worker.
+                let _ = project_terminal_chat_locked(db.connection_mut(), &run.run_id);
                 cancelled.push(run.run_id);
             }
         }
@@ -328,37 +378,70 @@ pub async fn claim(journal: &EventJournal, run_id: &str) -> Result<AgentDefiniti
     {
         return Err("Определение повреждено".into());
     }
-    for (from, to, a, b) in [
-        (
-            "queued",
-            "starting",
-            contract::RunState::Queued,
-            contract::RunState::Dispatching,
-        ),
-        (
-            "starting",
-            "running",
+    if !contract::transition_allowed(contract::RunState::Queued, contract::RunState::Dispatching)
+        || !contract::transition_allowed(
             contract::RunState::Dispatching,
             contract::RunState::Running,
-        ),
-    ] {
-        if !contract::transition_allowed(a, b)
-            || !runs::transition_run(
+        )
+    {
+        return Err("Неверный переход задачи".into());
+    }
+    let draft =
+        crate::conversation_event_log::user_message_draft(&definition.task).map_err(failure)?;
+    let digest = hex::encode(Sha256::digest(definition.task.as_bytes()));
+    let shared = format!(
+        "android-chat-{}",
+        stable_chat_uuid("shared", &run.definition_id)
+    );
+    let per_run = format!("android-chat-{}", stable_chat_uuid("run", run_id));
+    let turn = format!("hive-run-{}", stable_chat_uuid("turn", run_id));
+    let saved = runs::transition_android_hive_claim(
+        db.connection_mut(),
+        runs::RunTransition {
+            run_id,
+            from_state: "queued",
+            to_state: "running",
+            generation: run.generation,
+            event_type: "android_hive.transition",
+            payload_json: "{}",
+            now_ms: now(),
+        },
+        runs::AndroidHiveChatClaim {
+            project: &definition.project,
+            shared_chat_id: &shared,
+            run_chat_id: &per_run,
+            turn_id: &turn,
+            authoritative_payload: &draft.authoritative_payload,
+            renderer_payload: &draft.renderer_payload,
+            content_hash: &digest,
+        },
+    );
+    if !matches!(&saved, Ok(true)) {
+        // Both actual claim transitions, link and accepted text were in one
+        // transaction. On rejection there is no orphan starting run or chat.
+        // Fence the still-queued exact occurrence as blocked when storage
+        // permits; never overwrite a concurrent cancellation or other owner.
+        if contract::transition_allowed(contract::RunState::Queued, contract::RunState::Blocked) {
+            let reason = if saved.is_err() {
+                "scheduled_chat_storage_failed"
+            } else {
+                "scheduled_chat_admission_rejected"
+            };
+            let payload = json!({"error":reason}).to_string();
+            let _ = runs::transition_run(
                 db.connection_mut(),
                 runs::RunTransition {
                     run_id,
-                    from_state: from,
-                    to_state: to,
+                    from_state: "queued",
+                    to_state: "blocked",
                     generation: run.generation,
-                    event_type: "android_hive.transition",
-                    payload_json: "{}",
+                    event_type: "android_hive.result",
+                    payload_json: &payload,
                     now_ms: now(),
                 },
-            )
-            .map_err(failure)?
-        {
-            return Err("Задача уже занята".into());
+            );
         }
+        return Err("Не удалось создать чат запуска".into());
     }
     Ok(definition)
 }
@@ -1081,6 +1164,8 @@ pub enum IncompletePublication {
     PreflightInconclusive,
     /// Exact-head check configuration or observations were unavailable.
     PreflightUnknown,
+    /// Failed CI is known, but a current exact failed job/step could not be established.
+    PreflightRepairEvidenceUnavailable,
     /// No new model work while provider cooldown is active.
     ProviderCooldown,
     /// Repeated admitted attempts produced no effect on this basis.
@@ -1101,6 +1186,7 @@ impl IncompletePublication {
             Self::PreflightUntriggered => "preflight_ci_untriggered",
             Self::PreflightInconclusive => "preflight_ci_inconclusive",
             Self::PreflightUnknown => "preflight_ci_unknown",
+            Self::PreflightRepairEvidenceUnavailable => "preflight_repair_evidence_unavailable",
             Self::ProviderCooldown => "provider_cooldown",
             Self::UnchangedBlocked => "preflight_unchanged_blocked",
             Self::PreviousPublicationUnverified => "previous_publication_unverified",
@@ -1298,7 +1384,26 @@ pub async fn record_activity(
     let run = runs::get_run(db.connection(), run_id)
         .map_err(failure)?
         .ok_or("Задача не найдена")?;
-    if run.owner_scope != SCOPE || run.state != "running" {
+    if run.owner_scope != SCOPE {
+        return Err("Задача остановлена".into());
+    }
+    if run.state == "cancelled" {
+        let payload = serde_json::to_string(activity).map_err(failure)?;
+        if !runs::append_cancelled_android_activity(
+            db.connection_mut(),
+            run_id,
+            run.generation,
+            &payload,
+            now(),
+        )
+        .map_err(failure)?
+        {
+            return Err("История уже сохранена или задача недоступна".into());
+        }
+        let _ = project_terminal_chat_locked(db.connection_mut(), run_id);
+        return Ok(());
+    }
+    if run.state != "running" {
         return Err("Задача остановлена".into());
     }
     let events = decisive_run_events(db.connection(), run_id)?;
@@ -1450,6 +1555,9 @@ async fn finish_with_partial(
     if !saved {
         return Err("Задача остановлена".into());
     }
+    // Durable terminal state is already committed. A failed view projection
+    // is retried by catalog/recovery, never by running the model again.
+    let _ = project_terminal_chat_locked(db.connection_mut(), run_id);
     Ok(())
 }
 
@@ -1480,8 +1588,10 @@ pub async fn recover(journal: &EventJournal) -> Result<(), String> {
                 },
             )
             .map_err(failure)?;
+            let _ = project_terminal_chat_locked(db.connection_mut(), &run.run_id);
         }
     }
+    let _ = reconcile_terminal_chats_locked(db.connection_mut());
     Ok(())
 }
 
@@ -1554,7 +1664,531 @@ fn project_run(
     })
 }
 
-/// Reads one exact, locally-owned scheduled occurrence, including an optional
+fn set_run_chat_projection(value: &mut Value, link: Option<runs::AndroidHiveChatLink>) {
+    value["chat_id"] = json!(link.as_ref().map(|l| &l.chat_id));
+    value["chat_turn_id"] = json!(link.as_ref().map(|l| &l.turn_id));
+    value["chat_mode"] = json!(link.as_ref().map(|l| &l.chat_mode));
+    value["chat_mode_epoch"] = json!(link.as_ref().map(|l| l.chat_mode_epoch));
+    if value["definition"].is_object() {
+        value["definition"]["chat_mode"] = value["chat_mode"].clone();
+        value["definition"]["chat_mode_epoch"] = value["chat_mode_epoch"].clone();
+    }
+}
+
+fn scheduled_chats_locked(connection: &rusqlite::Connection, after: &str) -> Result<Value, String> {
+    if !after.is_empty()
+        && !after
+            .strip_prefix("android-chat-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        return Err("Неверная страница чатов".into());
+    }
+    let mut links = runs::list_android_chats(connection, after, 201).map_err(failure)?;
+    let more = links.len() > 200;
+    links.truncate(200);
+    let next = if more {
+        links.last().map(|l| l.chat_id.clone())
+    } else {
+        None
+    };
+    let rows: Vec<_> = links
+        .into_iter()
+        .map(|l| {
+            let running = runs::android_chat_running(connection, &l.chat_id).map_err(failure)?;
+            Ok::<_, String>(json!({
+                "chat_id":l.chat_id,"project":l.project,
+                "title":if l.chat_mode=="shared"{"Улей · задача"}else{"Улей · запуск"},
+                "updated_at_ms":l.updated_at_ms,"latest_turn_id":l.turn_id,
+                "chat_mode":l.chat_mode,"chat_mode_epoch":l.chat_mode_epoch,"running":running,
+            }))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({"scheduled_chats":rows,"scheduled_chats_next":next}))
+}
+
+/// Lists real scheduled chats independently of the recent-run history limit.
+pub async fn scheduled_chats(journal: &EventJournal, after: &str) -> Result<Value, String> {
+    let mut db = journal.database.lock().await;
+    let pending = reconcile_terminal_chats_locked(db.connection_mut()).ok();
+    let mut view = scheduled_chats_locked(db.connection(), after)?;
+    view["scheduled_chat_projection_failed_this_page"] = json!(pending);
+    Ok(view)
+}
+
+fn safe_chat_code(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| {
+        !s.is_empty()
+            && s.len() <= 80
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+fn known_provider_chat_error(code: &str) -> bool {
+    matches!(
+        code,
+        "provider_api"
+            | "provider_timeout"
+            | "provider_unreachable"
+            | "provider_transport"
+            | "provider_stream"
+            | "provider_configuration"
+            | "provider_context_length_exceeded"
+            | "provider_quota_exhausted"
+            | "provider_rate_limited"
+            | "provider_model_not_found"
+            | "provider_auth_rejected"
+            | "provider_unavailable"
+            | "provider_request_rejected"
+    )
+}
+
+fn safe_terminal_chat_error(value: &Value) -> Option<&str> {
+    if let Some(code) = safe_chat_code(value) {
+        return (known_provider_chat_error(code)
+            || matches!(
+                code,
+                "provider_cooldown"
+                    | "provider_mismatch"
+                    | "task_timeout"
+                    | "cancelled_by_system"
+                    | "unknown_after_restart"
+                    | "partial_result"
+                    | "publication_not_performed"
+                    | "publication_tool_failed"
+                    | "unpublished_incomplete_plan"
+                    | "unpublished_no_effect"
+                    | "preflight_ci_pending"
+                    | "preflight_ci_untriggered"
+                    | "preflight_ci_inconclusive"
+                    | "preflight_ci_unknown"
+                    | "preflight_unchanged_blocked"
+                    | "previous_publication_unverified"
+                    | "preflight_scope_mismatch"
+                    | "preflight_unavailable"
+                    | "preflight_required"
+                    | "preflight_head_changed"
+                    | "publication_busy"
+                    | "publication_preflight_failed"
+                    | "publication_receipt_invalid"
+                    | "publication_uncertain_check_github"
+                    | "publication_in_progress"
+                    | "publication_confirmed_readback_pending"
+                    | "publication_confirmed_ci_failed"
+                    | "publication_confirmed_ci_pending"
+                    | "publication_verified_cycle_incomplete"
+                    | "scheduled_chat_storage_failed"
+                    | "scheduled_chat_admission_rejected"
+                    | "github_repair_basis_changed"
+                    | "github_repair_basis_unavailable"
+                    | "github_scope_mismatch"
+                    | "github_invalid_path"
+                    | "github_invalid_repository"
+                    | "github_invalid_scope"
+                    | "github_invalid_input"
+                    | "github_invalid_account"
+                    | "github_repository_required"
+                    | "github_invalid_url"
+                    | "github_network_error"
+                    | "network_dns_timeout"
+                    | "network_dns_failed"
+                    | "github_peer_denied"
+                    | "github_auth_failed"
+                    | "github_not_found"
+                    | "github_rate_limit"
+                    | "github_http_error"
+                    | "github_response_too_large"
+                    | "github_non_text"
+                    | "github_workflow_permission"
+                    | "github_permission_or_rate_limit"
+                    | "github_conflict_or_validation"
+                    | "github_invalid_response"
+                    | "github_head_changed"
+                    | "github_account_changed"
+                    | "github_invalid_page"
+                    | "github_create_unconfirmed"
+                    | "github_invalid_number"
+                    | "github_invalid_operation"
+                    | "github_invalid_ref"
+                    | "github_use_pull"
+                    | "github_cli_command_denied"
+                    | "github_invalid_commit_message"
+                    | "github_plan_too_large"
+                    | "github_invalid_range"
+                    | "github_list_failed"
+                    | "github_branch_list_failed"
+                    | "github_invalid_plan"
+                    | "github_no_staged_plan"
+                    | "tool_not_allowed"
+                    | "github_file_missing"
+                    | "github_scope_changed"
+                    | "github_stage_changed"
+                    | "github_project_binding_required"
+                    | "github_project_target_mismatch"
+                    | "github_plan_not_finalized"
+                    | "github_review_too_large"
+                    | "github_invalid_patch"
+                    | "github_patch_not_found"
+                    | "github_patch_ambiguous"
+                    | "github_patch_overlap"
+                    | "github_no_changes"
+                    | "github_tree_truncated"
+                    | "github_base_required"
+                    | "github_invalid_query"
+                    | "github_invalid_kind"
+                    | "github_patch_base_required"
+                    | "github_patch_message_required"
+                    | "github_patch_path_required"
+                    | "github_patch_edits_required"
+                    | "github_patch_old_required"
+                    | "github_patch_new_required"
+                    | "github_publication_scope_mismatch"
+                    | "github_publication_content_mismatch"
+                    | "github_unsupported_file_type"
+                    | "github_path_conflict"
+            ))
+        .then_some(code);
+    }
+    let code = value.as_str()?.strip_prefix("Ошибка провайдера: ")?;
+    // Portable agent's explicit translated prefix, with only known static
+    // provider failure codes. Never project arbitrary provider error text.
+    known_provider_chat_error(code).then_some(code)
+}
+
+fn scheduled_terminal_content(state: &str, view: &Value, activity: &Value) -> (String, Value) {
+    let state_text = match state {
+        "completed" => "Завершено",
+        "blocked" => "Не завершено",
+        "cancelled" => "Остановлено владельцем",
+        "failed" => "Ошибка",
+        _ => "Не подтверждено",
+    };
+    let mut text = format!("**Результат запуска Улья: {state_text}.**");
+    if let Some(result) = view["outcome"]["result"].as_str().filter(|s| !s.is_empty()) {
+        text.push_str("\n\n");
+        text.push_str(result);
+    }
+    let error = safe_terminal_chat_error(&view["outcome"]["error"]);
+    if let Some(reason) = error {
+        text.push_str(&format!("\n\nПричина: `{reason}`."));
+    } else if view["outcome"]["error"].is_string() {
+        text.push_str("\n\nТочная причина недоступна в безопасном диагностическом формате.");
+    }
+    let stop = safe_chat_code(&activity["stop_reason"]);
+    if let Some(reason) = stop {
+        let label = match reason {
+            "no_effect" => "нет подтверждённых изменений",
+            "stalled" => "нет новых подтверждённых сведений",
+            "rounds" => "предел раундов модели",
+            "calls" => "предел вызовов инструментов",
+            "output" => "предел объёма наблюдений",
+            _ => "ограничение выполнения",
+        };
+        text.push_str(&format!("\nОстановка: {label} (`{reason}`)."));
+    }
+    if view["preflight"]["model_admitted"] == false {
+        text.push_str("\nМодель не была допущена предварительной проверкой.");
+    }
+    let receipt = &view["outcome"]["publication"];
+    let publication = if let Some(sha) = receipt["sha"].as_str().filter(|s| valid_digest(s, 40)) {
+        let readback = receipt["readback_verified"].as_bool();
+        let ci = receipt["ci_state"].as_str().filter(|s| {
+            matches!(
+                *s,
+                "pending" | "success" | "failed" | "not_checked" | "no_workflows"
+            )
+        });
+        text.push_str(&format!("\nПубликация подтверждена: `{sha}`."));
+        text.push_str(match readback {
+            Some(true) => " Состав и содержимое проверены независимо.",
+            _ => " Независимая проверка содержимого не подтверждена.",
+        });
+        text.push_str(match ci {
+            Some("success") => " Наблюдаемые проверки CI успешны.",
+            Some("failed") => " Есть ошибки CI.",
+            _ => " Результат CI не подтверждён.",
+        });
+        json!({"sha":sha,"readback_verified":readback,"ci_state":ci})
+    } else if matches!(
+        error,
+        Some("publication_uncertain_check_github" | "publication_in_progress")
+    ) {
+        text.push_str("\nИсход публикации не подтверждён: перед повтором проверьте GitHub.");
+        json!({"state":"uncertain"})
+    } else {
+        Value::Null
+    };
+    let mut metrics = serde_json::Map::new();
+    for key in [
+        "task_metric_model_requests",
+        "task_metric_tool_calls",
+        "task_metric_read_cache_hits",
+        "task_metric_input_tokens",
+        "task_metric_output_tokens",
+        "task_metric_cached_tokens",
+        "task_metric_usage_reports",
+        "task_metric_cache_reports",
+        "task_metric_elapsed_ms",
+        "provider_rate_retry_attempt",
+        "team_reserved_specialist_requests",
+        "team_admitted_specialists",
+        "team_scoped_read_attempts",
+        "team_specialist_logical_requests",
+        "team_specialist_completed",
+        "team_specialist_incomplete",
+    ] {
+        if let Some(n) = activity["metrics"][key].as_u64() {
+            metrics.insert(key.to_owned(), json!(n));
+        }
+    }
+    if let Some(count) = metrics
+        .get("task_metric_model_requests")
+        .and_then(Value::as_u64)
+    {
+        text.push_str(&format!("\nЛогические запросы Queen: {count}."));
+    }
+    if let Some(count) = metrics
+        .get("team_specialist_logical_requests")
+        .and_then(Value::as_u64)
+    {
+        text.push_str(&format!("\nЛогические запросы специалистов: {count}."));
+    }
+    if let Some(count) = metrics
+        .get("task_metric_tool_calls")
+        .and_then(Value::as_u64)
+    {
+        text.push_str(&format!(
+            "\nВыполненные вызовы инструментов Queen: {count}."
+        ));
+    }
+    if let (Some(input), Some(output), Some(reported)) = (
+        metrics
+            .get("task_metric_input_tokens")
+            .and_then(Value::as_u64),
+        metrics
+            .get("task_metric_output_tokens")
+            .and_then(Value::as_u64),
+        metrics
+            .get("task_metric_usage_reports")
+            .and_then(Value::as_u64),
+    ) {
+        if reported > 0 {
+            text.push_str(&format!("\nПодтверждённое использование Queen: вход {input}, выход {output} токенов ({reported} отчётов)."));
+        }
+    }
+    if metrics.is_empty() && view["preflight"]["model_admitted"] != false {
+        text.push_str("\nПолные метрики не сохранены; неизвестные значения не восстановлены.");
+    }
+    let mut steps = Vec::new();
+    let mut projection_omitted = 0u64;
+    if let Some(events) = activity["events"].as_array() {
+        for event in events.iter().take(96) {
+            let Some(kind) = safe_chat_code(&event["kind"]).filter(|k| {
+                matches!(
+                    *k,
+                    "model"
+                        | "tool_start"
+                        | "tool_ok"
+                        | "tool_error"
+                        | "tool_limited"
+                        | "tool_restored"
+                        | "tool_skipped"
+                        | "budget"
+                        | "budget_expanded"
+                        | "partial"
+                        | "diagnostic"
+                )
+            }) else {
+                continue;
+            };
+            let detail = safe_chat_code(&event["tool"])
+                .or_else(|| safe_chat_code(&event["reason"]))
+                .unwrap_or("");
+            let mut step = json!({"kind":kind,"detail":detail});
+            if let Some(at) = event["at_ms"].as_u64() {
+                step["at_ms"] = json!(at);
+            }
+            for key in ["wait_seconds", "http_status", "count"] {
+                if let Some(n) = event[key].as_u64() {
+                    step[key] = json!(n);
+                }
+            }
+            steps.push(step);
+        }
+        projection_omitted = (events.len().saturating_sub(steps.len())) as u64;
+    }
+    let omitted = activity["omitted"]
+        .as_u64()
+        .map(|n| n.saturating_add(projection_omitted));
+    if omitted.is_some_and(|n| n > 0) {
+        text.push_str(&format!(
+            "\nНе показаны более ранние или отброшенные события: {}.",
+            omitted.unwrap_or_default()
+        ));
+    }
+    let mut projection = json!({ "state":state,"seconds":null,"calls":null,"steps":steps,"timeline_omitted":omitted,
+         "scheduled_run":{"state":state,"error":error,"stop_reason":stop,"preflight":view["preflight"],
+            "publication":publication,"metrics":metrics,"omitted":omitted,
+            "projection_omitted":projection_omitted,"omitted_unknown":omitted.is_none()}});
+    if let Some(elapsed) = projection["scheduled_run"]["metrics"]["task_metric_elapsed_ms"].as_u64()
+    {
+        projection["seconds"] = json!(elapsed / 1000);
+    }
+    if let Some(calls) = projection["scheduled_run"]["metrics"]["task_metric_tool_calls"].as_u64() {
+        projection["calls"] = json!(calls);
+    }
+    (text, projection)
+}
+
+/// Renderer-safe live projection of the exact active scheduled run. It is
+/// transient, never a terminal or usage receipt.
+pub fn scheduled_live_chat_activity(
+    activity: &Value,
+    claimed_at_ms: i64,
+    observed_at_ms: i64,
+) -> Value {
+    let (_, mut result) = scheduled_terminal_content("running", &Value::Null, activity);
+    result["seconds"] = json!(observed_at_ms.saturating_sub(claimed_at_ms).max(0) / 1000);
+    result["scheduled_run"]["live"] = json!(true);
+    result
+}
+
+// Terminal projection is a derived copy into the actual conversation journal.
+// It can be recovered after interruption without new model requests, without
+// changing the authoritative run outcome, and without duplicate assistant rows.
+fn project_terminal_chat_locked(
+    connection: &mut rusqlite::Connection,
+    run_id: &str,
+) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(failure)?;
+    let Some(link) = runs::android_chat_link(&tx, run_id).map_err(failure)? else {
+        return Ok(());
+    };
+    let Some(run) = runs::get_run(&tx, run_id).map_err(failure)? else {
+        return Ok(());
+    };
+    if run.owner_scope != SCOPE
+        || run.definition_id != link.schedule_id
+        || !matches!(
+            run.state.as_str(),
+            "completed" | "blocked" | "failed" | "cancelled"
+        )
+    {
+        return Ok(());
+    }
+    let finished: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_log_events WHERE conversation_id=?1
+        AND turn_id=?2 AND kind='assistant_message_finalized')",
+            [&link.chat_id, &link.turn_id],
+            |row| row.get(0),
+        )
+        .map_err(failure)?;
+    let events = projection_run_events(&tx, run_id)?;
+    let view = project_run(&run, &events, None);
+    let activity_event = events
+        .iter()
+        .rev()
+        .find(|e| e.event_type == "android_hive.activity");
+    let activity_sequence = activity_event.map_or(-1, |e| e.run_sequence as i64);
+    let projected: Option<i64> = tx
+        .query_row(
+            "SELECT projected_activity_sequence FROM android_hive_chat_links WHERE run_id=?1",
+            [run_id],
+            |row| row.get(0),
+        )
+        .map_err(failure)?;
+    if finished && projected.is_some_and(|seq| seq >= activity_sequence) {
+        return Ok(());
+    }
+    let activity = activity_event
+        .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok())
+        .unwrap_or(Value::Null);
+    let (text, projection) = scheduled_terminal_content(&run.state, &view, &activity);
+    let payload = serde_json::to_vec(&json!({"final_message":text})).map_err(failure)?;
+    let drafts = crate::conversation_event_log::project_core_event("task.completed", &payload)
+        .map_err(failure)?;
+    let at = now();
+    for draft in drafts.into_iter().filter(|d| {
+        !finished && (run.state == "completed" || d.kind == "assistant_message_finalized")
+    }) {
+        evohime_local_storage::domains::audit::append_scheduled_event_in_transaction(
+            &tx,
+            evohime_local_storage::domains::audit::NewConversationEvent {
+                conversation_id: &link.chat_id,
+                workspace_id: "android-local",
+                kind: &draft.kind,
+                category: &draft.category,
+                authoritative_payload: &draft.authoritative_payload,
+                renderer_payload: &draft.renderer_payload,
+                correlation_id: Some(&link.turn_id),
+                causation_id: None,
+                task_id: Some(&link.turn_id),
+                run_id: Some(run_id),
+                turn_id: Some(&link.turn_id),
+                client_message_id: None,
+                persistence_class: &draft.persistence_class,
+                sensitivity: &draft.sensitivity,
+                timestamp_ms: at,
+            },
+        )
+        .map_err(failure)?;
+    }
+    let bytes = serde_json::to_vec(&projection).map_err(failure)?;
+    evohime_local_storage::domains::audit::append_scheduled_event_in_transaction(
+        &tx,
+        evohime_local_storage::domains::audit::NewConversationEvent {
+            conversation_id: &link.chat_id,
+            workspace_id: "android-local",
+            kind: "android_turn_activity",
+            category: "android_activity",
+            authoritative_payload: &bytes,
+            renderer_payload: &bytes,
+            correlation_id: Some(&link.turn_id),
+            causation_id: None,
+            task_id: Some(&link.turn_id),
+            run_id: Some(run_id),
+            turn_id: Some(&link.turn_id),
+            client_message_id: None,
+            persistence_class: "durable",
+            sensitivity: "user_content",
+            timestamp_ms: at,
+        },
+    )
+    .map_err(failure)?;
+    if !runs::update_android_chat_timestamp(&tx, run_id, at, activity_sequence).map_err(failure)? {
+        return Err("Связь чата недоступна".into());
+    }
+    tx.commit().map_err(failure)?;
+    Ok(())
+}
+
+fn reconcile_terminal_chats_locked(connection: &mut rusqlite::Connection) -> Result<usize, String> {
+    // Only missing terminal real turns. Bounded page, not the latest 40 runs.
+    let ids: Vec<String> = {
+        let mut statement=connection.prepare("SELECT l.run_id FROM android_hive_chat_links l
+            JOIN automation_runs r ON r.run_id=l.run_id AND r.owner_scope='android-hive' AND r.definition_id=l.schedule_id
+            WHERE r.state IN ('completed','blocked','failed','cancelled') AND (
+                NOT EXISTS (SELECT 1 FROM conversation_log_events e WHERE e.conversation_id=l.chat_id AND e.turn_id=l.turn_id
+                    AND e.kind='assistant_message_finalized')
+                OR EXISTS (SELECT 1 FROM automation_run_events a WHERE a.run_id=l.run_id AND a.event_type='android_hive.activity'
+                    AND a.run_sequence>COALESCE(l.projected_activity_sequence,-1)))
+                ORDER BY l.created_at_ms,l.run_id LIMIT 64").map_err(failure)?;
+        let rows = statement.query_map([], |row| row.get(0)).map_err(failure)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(failure)?
+    };
+    let mut failed = 0;
+    for id in ids {
+        if project_terminal_chat_locked(connection, &id).is_err() {
+            failed += 1;
+        }
+    }
+    Ok(failed)
+}
+
+/// Reads one exact locally-owned scheduled occurrence, including an optional
 /// activity snapshot and redacted publication proof. Does not expose staged plans.
 pub async fn run_history(journal: &EventJournal, run_id: &str) -> Result<Value, String> {
     let db = journal.database.lock().await;
@@ -1576,6 +2210,10 @@ pub async fn run_history(journal: &EventJournal, run_id: &str) -> Result<Value, 
     }
     let events = projection_run_events(db.connection(), run_id)?;
     let mut value = project_run(&run, &events, Some(&definition));
+    set_run_chat_projection(
+        &mut value,
+        runs::android_chat_link(db.connection(), run_id).map_err(failure)?,
+    );
     value["activity"] = events
         .iter()
         .find(|e| e.event_type == "android_hive.activity")
@@ -1590,7 +2228,8 @@ pub async fn run_history(journal: &EventJournal, run_id: &str) -> Result<Value, 
 
 /// Returns schedules and recent results for the Android management surface.
 pub async fn list(journal: &EventJournal) -> Result<Value, String> {
-    let db = journal.database.lock().await;
+    let mut db = journal.database.lock().await;
+    let pending = reconcile_terminal_chats_locked(db.connection_mut()).ok();
     let schedules =
         schedules::list_background_schedules(db.connection(), SCOPE, 256).map_err(failure)?;
     let enabled_schedule_count = schedules.iter().filter(|schedule| schedule.enabled).count();
@@ -1633,7 +2272,18 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
         } else {
             None
         };
-        definitions.push(json!({"id":schedule.schedule_id,"enabled":schedule.enabled,"definition":definition.as_ref().map(definition_view),"next_cycle_at_ms":next_cycle_at_ms}));
+        let mode =
+            runs::android_chat_mode(db.connection(), &schedule.definition_id, schedule.revision)
+                .map_err(failure)?;
+        let shared =
+            runs::android_shared_chat(db.connection(), &schedule.schedule_id).map_err(failure)?;
+        let mut view = definition.as_ref().map(definition_view);
+        let epoch = mode.as_ref().map(|(_, epoch)| *epoch);
+        if let Some(view) = view.as_mut() {
+            view["chat_mode"] = json!(mode.as_ref().map(|(mode, _)| mode));
+            view["chat_mode_epoch"] = json!(epoch);
+        }
+        definitions.push(json!({"id":schedule.schedule_id,"enabled":schedule.enabled,"definition":view,"next_cycle_at_ms":next_cycle_at_ms,"shared_chat_id":shared,"chat_mode_epoch":epoch}));
     }
     let mut history = Vec::new();
     for run in runs::list_runs(db.connection(), SCOPE, "", 40).map_err(failure)? {
@@ -1651,11 +2301,19 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
                         .ok()
                         .filter(AgentDefinition::valid)
                 });
-        history.push(project_run(&run, &events, definition.as_ref()));
+        let mut row = project_run(&run, &events, definition.as_ref());
+        set_run_chat_projection(
+            &mut row,
+            runs::android_chat_link(db.connection(), &run.run_id).map_err(failure)?,
+        );
+        history.push(row);
     }
-    Ok(
-        json!({"schedules":definitions,"enabled_schedule_count":enabled_schedule_count,"runs":history}),
-    )
+    let mut view = scheduled_chats_locked(db.connection(), "")?;
+    view["schedules"] = json!(definitions);
+    view["enabled_schedule_count"] = json!(enabled_schedule_count);
+    view["runs"] = json!(history);
+    view["scheduled_chat_projection_failed_this_page"] = json!(pending);
+    Ok(view)
 }
 
 #[cfg(test)]
@@ -1807,6 +2465,79 @@ mod tests {
         let run = due(journal).await.unwrap().remove(0);
         claim(journal, &run).await.unwrap();
         run
+    }
+
+    #[tokio::test]
+    async fn missing_repair_evidence_is_distinct_and_never_counts_as_admitted_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        create(&journal, preflight_test_definition()).await.unwrap();
+        let first = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &first).await.unwrap();
+        let time = now();
+        let mut basis = preflight_test_basis();
+        basis.ci = PreflightCi::Failed;
+        finish_incomplete_publication(
+            &journal,
+            &first,
+            "failed step unavailable",
+            IncompletePublication::PreflightRepairEvidenceUnavailable,
+        )
+        .await
+        .unwrap();
+        let result = run_history(&journal, &first).await.unwrap();
+        assert_eq!(result["state"], "blocked");
+        assert_eq!(
+            result["outcome"]["error"],
+            "preflight_repair_evidence_unavailable"
+        );
+        assert!(result["preflight"].is_null());
+        let second = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 2).await;
+        assert_eq!(
+            admit_preflight(&journal, &second, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        finish_incomplete_publication(
+            &journal,
+            &second,
+            "no effect",
+            IncompletePublication::NoEffect,
+        )
+        .await
+        .unwrap();
+        let third = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 3).await;
+        finish_incomplete_publication(
+            &journal,
+            &third,
+            "failed step unavailable",
+            IncompletePublication::PreflightRepairEvidenceUnavailable,
+        )
+        .await
+        .unwrap();
+        let fourth = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 4).await;
+        assert_eq!(
+            admit_preflight(&journal, &fourth, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::Proceed
+        );
+        finish_incomplete_publication(
+            &journal,
+            &fourth,
+            "no effect",
+            IncompletePublication::NoEffect,
+        )
+        .await
+        .unwrap();
+        let fifth = next_preflight_occurrence(&journal, time + MIN_INTERVAL * 5).await;
+        assert_eq!(
+            admit_preflight(&journal, &fifth, &basis, false)
+                .await
+                .unwrap(),
+            PreflightAdmission::UnchangedBlocked
+        );
     }
 
     #[tokio::test]
@@ -2271,6 +3002,523 @@ mod tests {
                 .unwrap(),
             PreflightAdmission::PreviousPublicationUnverified
         );
+    }
+
+    async fn insert_chat_run(
+        journal: &EventJournal,
+        schedule: &str,
+        index: usize,
+        state: &str,
+    ) -> String {
+        let id = format!("fixture-chat-{schedule}-{index}");
+        let db = journal.database.lock().await;
+        runs::insert_run(
+            db.connection(),
+            &runs::AutomationRunRecord {
+                run_id: id.clone(),
+                definition_id: schedule.into(),
+                revision: 1,
+                owner_scope: SCOPE.into(),
+                idempotency_key: id.clone(),
+                payload_hash: "a".repeat(64),
+                state: state.into(),
+                generation: 1,
+                permission_snapshot: "{}".into(),
+                approval_snapshot: "{}".into(),
+            },
+            now() + index as i64,
+        )
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn real_scheduled_chat_modes_freeze_epoch_and_keep_exact_project_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let journal = EventJournal::open(&path).unwrap();
+        let mut def = definition();
+        def.project = uuid::Uuid::new_v4().to_string();
+        let id = create(&journal, def.clone()).await.unwrap();
+        // Simulate a pre-upgrade historical run; never fabricate its chat.
+        let legacy = insert_chat_run(&journal, &id, 0, "blocked").await;
+        assert!(run_history(&journal, &legacy).await.unwrap()["chat_id"].is_null());
+        let hash = {
+            let db = journal.database.lock().await;
+            db.connection().execute("UPDATE automation_definitions SET android_chat_mode=NULL WHERE definition_id=?1",[&id]).unwrap();
+            runs::get_definition(db.connection(), &id, 1, SCOPE)
+                .unwrap()
+                .unwrap()
+                .definition_hash
+        };
+        let row = list(&journal).await.unwrap();
+        assert_eq!(
+            row["schedules"][0]["definition"]["chat_mode"],
+            "new_per_run"
+        );
+        assert_eq!(row["schedules"][0]["chat_mode_epoch"], 0);
+        let first = insert_chat_run(&journal, &id, 1, "queued").await;
+        claim(&journal, &first).await.unwrap();
+        assert!(claim(&journal, &first).await.is_err());
+        let one = run_history(&journal, &first).await.unwrap();
+        assert_eq!(one["chat_mode"], "new_per_run");
+        assert_eq!(one["chat_mode_epoch"], 0);
+        let first_chat = one["chat_id"].as_str().unwrap();
+        assert_eq!(
+            journal.hive_agent_history(first_chat).await.unwrap()[0].content,
+            def.task
+        );
+        // Scheduled claim won this ordering: ordinary storage acceptance and
+        // append must refuse it even if a stale foreground UI had passed precheck.
+        let first_turn = one["chat_turn_id"].as_str().unwrap();
+        assert!(journal
+            .accept_hive_agent_turn(first_chat, "android-local", "ordinary-race", "ordinary")
+            .await
+            .is_err());
+        assert!(journal
+            .accept_hive_agent_turn(first_chat, "android-local", first_turn, &def.task)
+            .await
+            .is_err());
+        assert!(journal
+            .append_hive_agent_result(first_chat, "android-local", first_turn, "ordinary result")
+            .await
+            .is_err());
+        {
+            let db = journal.database.lock().await;
+            assert!(
+                evohime_local_storage::domains::audit::claim_message_dispatch(
+                    db.connection(),
+                    first_chat,
+                    first_turn
+                )
+                .is_err()
+            );
+            // Emulate an adversarial stale dispatch marker in the fixture; the
+            // guarded UPDATE must still refuse managed finish/return-to-accepted.
+            db.connection()
+                .execute(
+                    "UPDATE conversation_log_client_messages SET dispatch_state='dispatching'
+                WHERE conversation_id=?1 AND client_message_id=?2",
+                    [first_chat, first_turn],
+                )
+                .unwrap();
+            assert!(
+                evohime_local_storage::domains::audit::finish_message_dispatch(
+                    db.connection(),
+                    first_chat,
+                    first_turn,
+                    true
+                )
+                .is_err()
+            );
+            assert!(
+                evohime_local_storage::domains::audit::finish_message_dispatch(
+                    db.connection(),
+                    first_chat,
+                    first_turn,
+                    false
+                )
+                .is_err()
+            );
+            let state: String = db
+                .connection()
+                .query_row(
+                    "SELECT dispatch_state FROM conversation_log_client_messages
+                WHERE conversation_id=?1 AND client_message_id=?2",
+                    [first_chat, first_turn],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(state, "dispatching");
+            db.connection()
+                .execute(
+                    "UPDATE conversation_log_client_messages SET dispatch_state='accepted'
+                WHERE conversation_id=?1 AND client_message_id=?2",
+                    [first_chat, first_turn],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            journal.hive_agent_history(first_chat).await.unwrap().len(),
+            1
+        );
+        // Changing presentation while a running turn exists must not alter that turn.
+        set_chat_mode(&journal, &id, "shared").await.unwrap();
+        set_chat_mode(&journal, &id, "shared").await.unwrap();
+        assert_eq!(
+            list(&journal).await.unwrap()["schedules"][0]["chat_mode_epoch"],
+            1
+        );
+        set_chat_mode(&journal, &id, "new_per_run").await.unwrap();
+        let view = list(&journal).await.unwrap();
+        assert_eq!(view["schedules"][0]["chat_mode_epoch"], 2);
+        assert_eq!(
+            run_history(&journal, &first).await.unwrap()["chat_mode_epoch"],
+            0
+        );
+        assert_eq!(view["schedules"][0]["definition"]["chat_mode_epoch"], 2);
+        {
+            let db = journal.database.lock().await;
+            assert_eq!(
+                runs::get_definition(db.connection(), &id, 1, SCOPE)
+                    .unwrap()
+                    .unwrap()
+                    .definition_hash,
+                hash
+            );
+        }
+        finish(&journal, &first, Ok("first actual result"))
+            .await
+            .unwrap();
+        let second = insert_chat_run(&journal, &id, 2, "queued").await;
+        claim(&journal, &second).await.unwrap();
+        let two = run_history(&journal, &second).await.unwrap();
+        assert_ne!(one["chat_id"], two["chat_id"]);
+        assert_eq!(two["chat_mode_epoch"], 2);
+        finish(&journal, &second, Ok("second result"))
+            .await
+            .unwrap();
+
+        set_chat_mode(&journal, &id, "shared").await.unwrap();
+        let a = insert_chat_run(&journal, &id, 3, "queued").await;
+        claim(&journal, &a).await.unwrap();
+        let a_view = run_history(&journal, &a).await.unwrap();
+        finish(&journal, &a, Ok("shared first")).await.unwrap();
+        let b = insert_chat_run(&journal, &id, 4, "queued").await;
+        claim(&journal, &b).await.unwrap();
+        let b_view = run_history(&journal, &b).await.unwrap();
+        assert_eq!(a_view["chat_id"], b_view["chat_id"]);
+        assert_ne!(a_view["chat_turn_id"], b_view["chat_turn_id"]);
+        assert_eq!(b_view["chat_mode_epoch"], 3);
+        finish(&journal, &b, Ok("shared second")).await.unwrap();
+        enable(&journal, &id, false, false).await.unwrap();
+        delete(&journal, &id).await.unwrap();
+        let reopened = EventJournal::open(path).unwrap();
+        let catalog = scheduled_chats(&reopened, "").await.unwrap();
+        assert_eq!(catalog["scheduled_chats"].as_array().unwrap().len(), 3);
+        assert!(catalog["scheduled_chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["project"] == def.project));
+        let shared = b_view["chat_id"].as_str().unwrap();
+        let transcript = reopened.hive_agent_history(shared).await.unwrap();
+        assert_eq!(transcript.len(), 4);
+        assert!(transcript[1].content.contains("shared first"));
+        assert!(transcript[3].content.contains("shared second"));
+        assert_eq!(
+            run_history(&reopened, &legacy).await.unwrap()["chat_id"],
+            Value::Null
+        );
+    }
+
+    #[tokio::test]
+    async fn scheduled_chat_terminal_projection_recovers_exactly_once_and_keeps_real_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let journal = EventJournal::open(&path).unwrap();
+        let id = create(&journal, definition()).await.unwrap();
+        let run = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &run).await.unwrap();
+        let linked = run_history(&journal, &run).await.unwrap();
+        let chat = linked["chat_id"].as_str().unwrap();
+        let turn = linked["chat_turn_id"].as_str().unwrap();
+        let mut activity = RunActivity::default();
+        activity.record("budget", "no_effect", &[]);
+        activity.diagnostic("task_metric_model_requests", 15);
+        activity.diagnostic("task_metric_tool_calls", 16);
+        record_activity(&journal, &run, &activity).await.unwrap();
+        // Actual durable terminal transition, simulate interruption before the chat projection.
+        {
+            let mut db = journal.database.lock().await;
+            let stored = runs::get_run(db.connection(), &run).unwrap().unwrap();
+            assert!(runs::transition_run(
+                db.connection_mut(),
+                runs::RunTransition {
+                    run_id: &run,
+                    from_state: "running",
+                    to_state: "blocked",
+                    generation: stored.generation,
+                    event_type: "android_hive.result",
+                    payload_json: r#"{"result":"actual incomplete","error":"partial_result"}"#,
+                    now_ms: now(),
+                }
+            )
+            .unwrap());
+        }
+        let reopened = EventJournal::open(path).unwrap();
+        scheduled_chats(&reopened, "").await.unwrap();
+        scheduled_chats(&reopened, "").await.unwrap();
+        let transcript = reopened.hive_agent_history(chat).await.unwrap();
+        assert_eq!(transcript.len(), 2);
+        assert!(transcript[1].content.contains("actual incomplete"));
+        assert!(transcript[1].content.contains("no_effect"));
+        assert!(transcript[1].content.contains("15"));
+        let activity = reopened
+            .portable_turn_payload(chat, "android-local", turn, "android_turn_activity")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity["scheduled_run"]["stop_reason"], "no_effect");
+        assert_eq!(activity["calls"], 16);
+        let db = reopened.database.lock().await;
+        let count: i64 = db
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM conversation_log_events
+            WHERE conversation_id=?1 AND turn_id=?2 AND kind='assistant_message_finalized'",
+                [chat, turn],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn scheduled_chat_collision_never_adopts_an_existing_unmanaged_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let id = create(&journal, definition()).await.unwrap();
+        let run = due(&journal).await.unwrap().remove(0);
+        let chat = format!("android-chat-{}", stable_chat_uuid("run", &run));
+        journal
+            .accept_hive_agent_turn(
+                &chat,
+                "android-local",
+                "ordinary-turn",
+                "ordinary user message",
+            )
+            .await
+            .unwrap();
+        assert!(claim(&journal, &run).await.is_err());
+        let rejected = run_history(&journal, &run).await.unwrap();
+        assert!(rejected["chat_id"].is_null());
+        assert_eq!(rejected["state"], "blocked");
+        assert_eq!(
+            rejected["outcome"]["error"],
+            "scheduled_chat_admission_rejected"
+        );
+        recover(&journal).await.unwrap();
+        let transcript = journal.hive_agent_history(&chat).await.unwrap();
+        assert_eq!(transcript.len(), 1);
+        assert_eq!(transcript[0].content, "ordinary user message");
+        assert!(
+            scheduled_chats(&journal, "").await.unwrap()["scheduled_chats"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!id.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_real_chat_accepts_one_late_actual_activity_without_new_result_or_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let id = create(&journal, definition()).await.unwrap();
+        let run = due(&journal).await.unwrap().remove(0);
+        claim(&journal, &run).await.unwrap();
+        let linked = run_history(&journal, &run).await.unwrap();
+        let chat = linked["chat_id"].as_str().unwrap();
+        let turn = linked["chat_turn_id"].as_str().unwrap();
+        assert_eq!(
+            enable(&journal, &id, false, false).await.unwrap(),
+            vec![run.clone()]
+        );
+        let before = run_history(&journal, &run).await.unwrap();
+        let transcript = journal.hive_agent_history(chat).await.unwrap();
+        assert_eq!(transcript.len(), 2);
+        let initial_answer = transcript[1].content.clone();
+        let run_timestamp = {
+            let db = journal.database.lock().await;
+            db.connection()
+                .query_row(
+                    "SELECT updated_at_ms FROM automation_runs WHERE run_id=?1",
+                    [&run],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let mut partial = RunActivity::default();
+        partial.record("usage_start", "", &[]);
+        partial.record("tool_start", "", &[]);
+        record_activity(&journal, &run, &partial).await.unwrap();
+        record_activity(&journal, &run, &partial).await.unwrap();
+        let mut conflicting = RunActivity::default();
+        conflicting.record("budget", "no_effect", &[]);
+        assert!(record_activity(&journal, &run, &conflicting).await.is_err());
+        let after = run_history(&journal, &run).await.unwrap();
+        assert_eq!(after["state"], "cancelled");
+        for key in ["outcome", "preflight", "publication", "publication_intent"] {
+            assert_eq!(before[key], after[key]);
+        }
+        let transcript = journal.hive_agent_history(chat).await.unwrap();
+        assert_eq!(transcript.len(), 2);
+        assert_eq!(transcript[1].content, initial_answer);
+        let activity = journal
+            .portable_turn_payload(chat, "android-local", turn, "android_turn_activity")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity["state"], "cancelled");
+        assert_eq!(activity["steps"].as_array().unwrap().len(), 2);
+        assert!(activity["calls"].is_null());
+        let db = journal.database.lock().await;
+        assert_eq!(
+            db.connection()
+                .query_row(
+                    "SELECT updated_at_ms FROM automation_runs WHERE run_id=?1",
+                    [&run],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            run_timestamp
+        );
+        assert_eq!(db.connection().query_row("SELECT COUNT(*) FROM automation_run_events WHERE run_id=?1 AND event_type='android_hive.activity'",[&run],|row|row.get::<_,i64>(0)).unwrap(),1);
+    }
+
+    #[tokio::test]
+    async fn shared_chat_catalog_refreshes_old_late_activity_without_changing_latest_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let id = create_with_chat_mode(&journal, definition(), "shared")
+            .await
+            .unwrap();
+        let first = insert_chat_run(&journal, &id, 1, "queued").await;
+        claim(&journal, &first).await.unwrap();
+        enable(&journal, &id, false, false).await.unwrap();
+        enable(&journal, &id, true, false).await.unwrap();
+        let second = insert_chat_run(&journal, &id, 2, "queued").await;
+        claim(&journal, &second).await.unwrap();
+        let newest = run_history(&journal, &second).await.unwrap();
+        // Deterministic ordering independent of runner wall-clock granularity.
+        {
+            let db = journal.database.lock().await;
+            db.connection().execute("UPDATE android_hive_chat_links SET created_at_ms=1,updated_at_ms=1 WHERE run_id=?1",[&first]).unwrap();
+            db.connection().execute("UPDATE android_hive_chat_links SET created_at_ms=2,updated_at_ms=2 WHERE run_id=?1",[&second]).unwrap();
+        }
+        let before = scheduled_chats(&journal, "").await.unwrap();
+        assert_eq!(before["scheduled_chats"][0]["updated_at_ms"], 2);
+        assert_eq!(before["scheduled_chats"][0]["running"], true);
+        let mut activity = RunActivity::default();
+        activity.record("usage_start", "", &[]);
+        record_activity(&journal, &first, &activity).await.unwrap();
+        let after = scheduled_chats(&journal, "").await.unwrap();
+        assert!(
+            after["scheduled_chats"][0]["updated_at_ms"]
+                .as_i64()
+                .unwrap()
+                > 2
+        );
+        assert_eq!(
+            after["scheduled_chats"][0]["latest_turn_id"],
+            newest["chat_turn_id"]
+        );
+        assert_eq!(after["scheduled_chats"][0]["running"], true);
+        finish(&journal, &second, Ok("second actual result"))
+            .await
+            .unwrap();
+        assert_eq!(
+            scheduled_chats(&journal, "").await.unwrap()["scheduled_chats"][0]["running"],
+            false
+        );
+    }
+
+    #[test]
+    fn scheduled_chat_projection_keeps_known_provider_error_and_honest_omission() {
+        let activity = json!({"events":vec![json!({"kind":"model"});98],"omitted":7});
+        let (text, projection) = scheduled_terminal_content(
+            "failed",
+            &json!({"outcome":{"error":"Ошибка провайдера: provider_rate_limited"}}),
+            &activity,
+        );
+        assert!(text.contains("provider_rate_limited"));
+        assert_eq!(
+            projection["scheduled_run"]["error"],
+            "provider_rate_limited"
+        );
+        assert_eq!(projection["steps"].as_array().unwrap().len(), 96);
+        assert_eq!(projection["scheduled_run"]["omitted"], 9);
+        assert_eq!(projection["timeline_omitted"], 9);
+        let (text, projection) = scheduled_terminal_content(
+            "failed",
+            &json!({"outcome":{"error":"Ошибка провайдера: private credentials"}}),
+            &json!({"events":vec![json!({"kind":"model"});98]}),
+        );
+        assert!(!text.contains("private credentials"));
+        assert!(projection["scheduled_run"]["error"].is_null());
+        assert_eq!(projection["scheduled_run"]["projection_omitted"], 2);
+        assert_eq!(projection["scheduled_run"]["omitted_unknown"], true);
+        assert!(projection["timeline_omitted"].is_null());
+        let (text, projection) = scheduled_terminal_content(
+            "failed",
+            &json!({"outcome":{"error":"private_secret"}}),
+            &Value::Null,
+        );
+        assert!(!text.contains("private_secret"));
+        assert!(projection["scheduled_run"]["error"].is_null());
+    }
+
+    #[test]
+    fn scheduled_chat_projection_exposes_only_confirmed_publication_and_real_ci() {
+        let sha = "a".repeat(40);
+        let receipt = json!({"outcome":{"publication":{"sha":sha,"readback_verified":false,"ci_state":"pending","repository":"private/repo","raw":"secret"}}});
+        let (text, activity) = scheduled_terminal_content("blocked", &receipt, &Value::Null);
+        assert!(text.contains(&sha));
+        assert!(text.contains("не подтверждена"));
+        assert_eq!(
+            activity["scheduled_run"]["publication"]["ci_state"],
+            "pending"
+        );
+        assert_eq!(
+            activity["scheduled_run"]["publication"]["readback_verified"],
+            false
+        );
+        assert!(!activity.to_string().contains("private/repo"));
+        assert!(!activity.to_string().contains("secret"));
+        let (text, activity) = scheduled_terminal_content(
+            "blocked",
+            &json!({"outcome":{"error":"publication_uncertain_check_github"}}),
+            &Value::Null,
+        );
+        assert!(text.contains("Исход публикации не подтверждён"));
+        assert_eq!(
+            activity["scheduled_run"]["publication"]["state"],
+            "uncertain"
+        );
+        let (text, activity) = scheduled_terminal_content(
+            "blocked",
+            &json!({"outcome":{"publication":{"sha":"unverified"}}}),
+            &Value::Null,
+        );
+        assert!(!text.contains("Публикация подтверждена"));
+        assert!(activity["scheduled_run"]["publication"].is_null());
+    }
+
+    #[tokio::test]
+    async fn scheduled_chat_catalog_keyset_reaches_all_real_chats_beyond_recent_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let id = create(&journal, definition()).await.unwrap();
+        for index in 0..202 {
+            let run = insert_chat_run(&journal, &id, index, "queued").await;
+            claim(&journal, &run).await.unwrap();
+            finish(&journal, &run, Ok("actual result")).await.unwrap();
+        }
+        let view = list(&journal).await.unwrap();
+        assert_eq!(view["runs"].as_array().unwrap().len(), 40);
+        let first = view["scheduled_chats"].as_array().unwrap();
+        assert_eq!(first.len(), 200);
+        let cursor = view["scheduled_chats_next"].as_str().unwrap();
+        let second = scheduled_chats(&journal, cursor).await.unwrap();
+        assert_eq!(second["scheduled_chats"].as_array().unwrap().len(), 2);
+        assert!(second["scheduled_chats_next"].is_null());
+        assert!(second["scheduled_chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["chat_id"].as_str().unwrap() > cursor));
+        assert!(scheduled_chats(&journal, "invalid").await.is_err());
     }
 
     #[tokio::test]

@@ -245,6 +245,92 @@ pub fn accept_message(
     connection: &Connection,
     input: AcceptMessageInput<'_>,
 ) -> Result<MessageAcceptance, ConversationStoreError> {
+    let transaction = connection.unchecked_transaction()?;
+    let result = accept_message_in_transaction(&transaction, input)?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+// The ordinary API also serves standalone conversation-store tests without
+// automation tables. Check only Android chat IDs and an existing link table.
+fn android_chat_table_present(
+    connection: &Connection,
+    chat: &str,
+) -> Result<bool, ConversationStoreError> {
+    if !chat.starts_with("android-chat-") {
+        return Ok(false);
+    }
+    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='android_hive_chat_links')",[],|row|row.get(0))?)
+}
+
+fn managed_android_chat(
+    transaction: &Connection,
+    chat: &str,
+) -> Result<bool, ConversationStoreError> {
+    if !android_chat_table_present(transaction, chat)? {
+        return Ok(false);
+    }
+    Ok(transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM android_hive_chat_links WHERE chat_id=?1)",
+        [chat],
+        |row| row.get(0),
+    )?)
+}
+
+fn scheduled_chat_state(
+    transaction: &Transaction<'_>,
+    run: &str,
+    chat: &str,
+    turn: &str,
+    workspace: &str,
+) -> Result<Option<String>, ConversationStoreError> {
+    if workspace != "android-local" || !managed_android_chat(transaction, chat)? {
+        return Ok(None);
+    }
+    Ok(transaction.query_row("SELECT r.state FROM android_hive_chat_links l
+        JOIN automation_runs r ON r.run_id=l.run_id AND r.definition_id=l.schedule_id AND r.owner_scope='android-hive'
+        WHERE l.run_id=?1 AND l.chat_id=?2 AND l.turn_id=?3",params![run,chat,turn],|row|row.get(0)).optional()?)
+}
+
+/// Accept an ordinary message inside the caller's transaction. Managed
+/// scheduled histories cannot receive ordinary turns, including same-ID replay.
+pub fn accept_message_in_transaction(
+    transaction: &Transaction<'_>,
+    input: AcceptMessageInput<'_>,
+) -> Result<MessageAcceptance, ConversationStoreError> {
+    if managed_android_chat(transaction, input.conversation_id)? {
+        return Err(ConversationStoreError::InvalidInput);
+    }
+    accept_message_inner(transaction, input)
+}
+
+/// Scoped scheduled claim only: caller has atomically created the exact link
+/// and running state. It accepts just this real authorized task turn.
+pub(crate) fn accept_scheduled_message_in_transaction(
+    transaction: &Transaction<'_>,
+    run: &str,
+    input: AcceptMessageInput<'_>,
+) -> Result<MessageAcceptance, ConversationStoreError> {
+    if input.task_id != input.client_message_id
+        || scheduled_chat_state(
+            transaction,
+            run,
+            input.conversation_id,
+            input.task_id,
+            input.workspace_id,
+        )?
+        .as_deref()
+            != Some("running")
+    {
+        return Err(ConversationStoreError::InvalidInput);
+    }
+    accept_message_inner(transaction, input)
+}
+
+fn accept_message_inner(
+    transaction: &Transaction<'_>,
+    input: AcceptMessageInput<'_>,
+) -> Result<MessageAcceptance, ConversationStoreError> {
     let AcceptMessageInput {
         conversation_id,
         workspace_id,
@@ -264,7 +350,6 @@ pub fn accept_message(
         return Err(ConversationStoreError::InvalidInput);
     }
 
-    let transaction = connection.unchecked_transaction()?;
     if let Some((stored_hash, stored_task_id, sequence, stored_workspace_id, dispatch_state)) = transaction
         .query_row(
             "SELECT messages.content_hash, messages.task_id, messages.event_sequence, metadata.workspace_id, messages.dispatch_state
@@ -294,7 +379,6 @@ pub fn accept_message(
             load_event(&transaction, conversation_id, sequence as u64)?.ok_or_else(|| {
                 ConversationStoreError::Sql("accepted message event is missing".into())
             })?;
-        transaction.commit()?;
         return Ok(MessageAcceptance {
             event,
             task_id: stored_task_id,
@@ -343,7 +427,6 @@ pub fn accept_message(
          (task_id, conversation_id, client_message_id, bound_at_ms) VALUES (?1,?2,?3,?4)",
         params![task_id, conversation_id, client_message_id, timestamp_ms],
     )?;
-    transaction.commit()?;
     Ok(MessageAcceptance {
         event,
         task_id: task_id.to_owned(),
@@ -360,10 +443,18 @@ pub fn claim_message_dispatch(
 ) -> Result<bool, ConversationStoreError> {
     validate_id(conversation_id)?;
     validate_id(client_message_id)?;
-    Ok(connection.execute(
-        "UPDATE conversation_log_client_messages SET dispatch_state='dispatching' WHERE conversation_id=?1 AND client_message_id=?2 AND dispatch_state='accepted'",
-        params![conversation_id, client_message_id],
-    )? == 1)
+    let sql = if android_chat_table_present(connection, conversation_id)? {
+        "UPDATE conversation_log_client_messages SET dispatch_state='dispatching'
+         WHERE conversation_id=?1 AND client_message_id=?2 AND dispatch_state='accepted'
+         AND NOT EXISTS(SELECT 1 FROM android_hive_chat_links WHERE chat_id=?1)"
+    } else {
+        "UPDATE conversation_log_client_messages SET dispatch_state='dispatching' WHERE conversation_id=?1 AND client_message_id=?2 AND dispatch_state='accepted'"
+    };
+    let changed = connection.execute(sql, params![conversation_id, client_message_id])? == 1;
+    if !changed && managed_android_chat(connection, conversation_id)? {
+        return Err(ConversationStoreError::InvalidInput);
+    }
+    Ok(changed)
 }
 
 /// Marks a claimed message dispatched or returns it to accepted state after failure.
@@ -376,10 +467,18 @@ pub fn finish_message_dispatch(
     validate_id(conversation_id)?;
     validate_id(client_message_id)?;
     let state = if dispatched { "dispatched" } else { "accepted" };
-    if connection.execute(
-        "UPDATE conversation_log_client_messages SET dispatch_state=?3 WHERE conversation_id=?1 AND client_message_id=?2 AND dispatch_state='dispatching'",
-        params![conversation_id, client_message_id, state],
-    )? != 1 { return Err(ConversationStoreError::Sql("message dispatch state changed concurrently".into())); }
+    let sql = if android_chat_table_present(connection, conversation_id)? {
+        "UPDATE conversation_log_client_messages SET dispatch_state=?3
+         WHERE conversation_id=?1 AND client_message_id=?2 AND dispatch_state='dispatching'
+         AND NOT EXISTS(SELECT 1 FROM android_hive_chat_links WHERE chat_id=?1)"
+    } else {
+        "UPDATE conversation_log_client_messages SET dispatch_state=?3 WHERE conversation_id=?1 AND client_message_id=?2 AND dispatch_state='dispatching'"
+    };
+    if connection.execute(sql, params![conversation_id, client_message_id, state])? != 1 {
+        return Err(ConversationStoreError::Sql(
+            "message dispatch state changed concurrently".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -396,6 +495,53 @@ pub fn append_event(
 
 /// Appends a conversation event using the caller's transaction.
 pub fn append_event_in_transaction(
+    transaction: &Transaction<'_>,
+    event: NewConversationEvent<'_>,
+) -> Result<StoredConversationEvent, ConversationStoreError> {
+    if managed_android_chat(transaction, event.conversation_id)? {
+        return Err(ConversationStoreError::InvalidInput);
+    }
+    append_event_inner(transaction, event)
+}
+
+/// Append only the exact claimed run's permitted real history projection.
+/// The ordinary append API cannot write a managed scheduled conversation.
+pub fn append_scheduled_event_in_transaction(
+    transaction: &Transaction<'_>,
+    event: NewConversationEvent<'_>,
+) -> Result<StoredConversationEvent, ConversationStoreError> {
+    let Some(run) = event.run_id else {
+        return Err(ConversationStoreError::InvalidInput);
+    };
+    let Some(turn) = event.turn_id else {
+        return Err(ConversationStoreError::InvalidInput);
+    };
+    let state = scheduled_chat_state(
+        transaction,
+        run,
+        event.conversation_id,
+        turn,
+        event.workspace_id,
+    )?;
+    let allowed = match event.kind {
+        "assistant_message_finalized" => matches!(
+            state.as_deref(),
+            Some("completed" | "blocked" | "failed" | "cancelled")
+        ),
+        "task_completed" => state.as_deref() == Some("completed"),
+        "android_turn_activity" => matches!(
+            state.as_deref(),
+            Some("running" | "completed" | "blocked" | "failed" | "cancelled")
+        ),
+        _ => false,
+    };
+    if event.task_id != Some(turn) || event.correlation_id != Some(turn) || !allowed {
+        return Err(ConversationStoreError::InvalidInput);
+    }
+    append_event_inner(transaction, event)
+}
+
+fn append_event_inner(
     transaction: &Transaction<'_>,
     event: NewConversationEvent<'_>,
 ) -> Result<StoredConversationEvent, ConversationStoreError> {

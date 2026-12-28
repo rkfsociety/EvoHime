@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 #[path = "mobile_github_actions.rs"]
 mod actions;
 
-pub(super) use actions::commit_status;
+pub(super) use actions::{
+    commit_status, scheduled_repair_evidence, scheduled_repair_spec, ScheduledRepairEvidence,
+};
 const API: &str = "https://api.github.com/";
 const LIMIT: usize = 4 * 1024 * 1024;
 #[cfg(test)]

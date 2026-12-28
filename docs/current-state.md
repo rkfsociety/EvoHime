@@ -7,6 +7,18 @@ release-gates и результаты отдельных завершённых 
 [`release-evidence.md`](release-evidence.md); пошаговые незавершённые работы — в
 [`plans/README.md`](plans/README.md).
 
+### Дополнение Android от 28.12.2026
+
+Core 984 / Android 242 опубликованы на `77d07941`; подпись и хеш APK
+подтверждены, проверка на устройстве ожидается. Кандидат Core985/Android243
+прошёл отдельную [предрелизную проверку](android-hive-scheduled-chats.md):
+реальные чаты проекта для каждого запуска или один общий чат, переход из
+задачи, просмотр последних 40 сообщений и полный экспорт; точная причина
+сбоя CI до допуска модели и повторная проверка основания перед публикацией.
+990 тестов, 0 ошибок/пропусков, arm64/API 29 и сборка настоящего Android UI.
+Это не подтверждение публикации новой версии, установки или живого успеха.
+Живой R74 Android241 завершился без эффекта.
+
 Срез 25.12.2026: опубликованы [Core 921](https://github.com/rkfsociety/EvoHime/releases/tag/module-core-v0.0.000921), Hive 166, [UI 510](https://github.com/rkfsociety/EvoHime/releases/tag/module-ui-bundle-v0.0.0510), [updater 173](https://github.com/rkfsociety/EvoHime/releases/tag/module-updater-v0.0.0173), [installer 79](https://github.com/rkfsociety/EvoHime/releases/tag/installer-v0.0.000079), [Android 208](https://github.com/rkfsociety/EvoHime/releases/tag/android-v0.0.208) и совместимый набор 1233.
 UI 510 прошёл проверку двух наборов Vitest, IPC, типизации и визуального
 стенда на синтетических данных. Установщик 78 прошёл сборку и реальный

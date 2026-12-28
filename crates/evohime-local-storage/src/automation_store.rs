@@ -210,7 +210,190 @@ pub fn install_schema(connection: &Connection) -> rusqlite::Result<()> {
             )?;
         }
     }
+    let mode_exists: bool=connection.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('automation_definitions') WHERE name='android_chat_mode'",
+        [],|row|row.get(0))?;
+    if !mode_exists {
+        connection.execute(
+            "ALTER TABLE automation_definitions ADD COLUMN android_chat_mode TEXT",
+            [],
+        )?;
+    }
+    let epoch_exists:bool=connection.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('automation_definitions') WHERE name='android_chat_epoch'",[],|row|row.get(0))?;
+    if !epoch_exists {
+        connection.execute("ALTER TABLE automation_definitions ADD COLUMN android_chat_epoch INTEGER NOT NULL DEFAULT 0",[])?;
+    }
+    // This metadata relation survives removal of the scheduler/run. Real
+    // prompts, responses and activity remain in the conversation journal.
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS android_hive_chat_links (
+        run_id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, project TEXT NOT NULL,
+        chat_id TEXT NOT NULL, turn_id TEXT NOT NULL UNIQUE,
+        chat_mode TEXT NOT NULL CHECK(chat_mode IN ('new_per_run','shared')), chat_mode_epoch INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, projected_activity_sequence INTEGER);
+        CREATE INDEX IF NOT EXISTS idx_android_hive_chat_links_chat
+        ON android_hive_chat_links(chat_id,created_at_ms,run_id);
+        CREATE INDEX IF NOT EXISTS idx_android_hive_chat_links_schedule
+        ON android_hive_chat_links(schedule_id,chat_mode);
+        CREATE INDEX IF NOT EXISTS idx_android_hive_chat_links_updated
+        ON android_hive_chat_links(chat_id,updated_at_ms DESC);")?;
     Ok(())
+}
+
+/// Immutable relationship between an actual Android run and a real chat turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidHiveChatLink {
+    /// Actual durable run.
+    pub run_id: String,
+    /// Owning schedule.
+    pub schedule_id: String,
+    /// Exact logical project.
+    pub project: String,
+    /// Real Android conversation ID.
+    pub chat_id: String,
+    /// Stable run-specific turn.
+    pub turn_id: String,
+    /// Frozen presentation mode.
+    pub chat_mode: String,
+    /// Presentation epoch captured at claim.
+    pub chat_mode_epoch: u64,
+    /// Actual claim timestamp.
+    pub created_at_ms: i64,
+    /// Last materialized activity timestamp.
+    pub updated_at_ms: i64,
+}
+
+fn android_chat_link_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AndroidHiveChatLink> {
+    Ok(AndroidHiveChatLink {
+        run_id: row.get(0)?,
+        schedule_id: row.get(1)?,
+        project: row.get(2)?,
+        chat_id: row.get(3)?,
+        turn_id: row.get(4)?,
+        chat_mode: row.get(5)?,
+        chat_mode_epoch: row.get::<_, i64>(6)? as u64,
+        created_at_ms: row.get(7)?,
+        updated_at_ms: row.get(8)?,
+    })
+}
+
+/// Initialize presentation metadata before a new schedule exists. Initial
+/// selection uses epoch zero; it is not an edit or a task authorization.
+pub fn initialize_android_chat_mode(
+    connection: &Connection,
+    definition: &str,
+    revision: u64,
+    mode: &str,
+) -> rusqlite::Result<bool> {
+    if !matches!(mode, "new_per_run" | "shared") {
+        return Ok(false);
+    }
+    Ok(connection.execute("UPDATE automation_definitions SET android_chat_mode=?1
+        WHERE definition_id=?2 AND revision=?3 AND owner_scope='android-hive' AND android_chat_mode IS NULL
+        AND android_chat_epoch=0 AND NOT EXISTS(SELECT 1 FROM automation_schedules s
+            WHERE s.definition_id=?2 AND s.revision=?3 AND s.owner_scope='android-hive')",
+        params![mode,definition,revision as i64])?==1)
+}
+
+/// Persist a current schedule's presentation mode without changing the
+/// immutable definition hash. Same-mode saves do not advance the epoch.
+pub fn set_android_chat_mode(
+    connection: &Connection,
+    definition: &str,
+    revision: u64,
+    mode: &str,
+) -> rusqlite::Result<bool> {
+    if !matches!(mode, "new_per_run" | "shared") {
+        return Ok(false);
+    }
+    Ok(connection.execute("UPDATE automation_definitions SET android_chat_epoch=android_chat_epoch+
+        CASE WHEN COALESCE(android_chat_mode,'new_per_run')<>?1 THEN 1 ELSE 0 END,android_chat_mode=?1
+        WHERE definition_id=?2 AND revision=?3 AND owner_scope='android-hive'
+        AND EXISTS(SELECT 1 FROM automation_schedules s WHERE s.schedule_id=?2 AND s.definition_id=?2 AND s.revision=?3 AND s.owner_scope='android-hive')",
+        params![mode,definition,revision as i64])?==1)
+}
+
+/// Read current presentation mode (old schedules default to a new chat per future run).
+pub fn android_chat_mode(
+    connection: &Connection,
+    definition: &str,
+    revision: u64,
+) -> rusqlite::Result<Option<(String, u64)>> {
+    connection.query_row("SELECT COALESCE(android_chat_mode,'new_per_run'),android_chat_epoch FROM automation_definitions
+        WHERE definition_id=?1 AND revision=?2 AND owner_scope='android-hive'",
+        params![definition,revision as i64],|row|Ok((row.get(0)?,row.get::<_,i64>(1)? as u64))).optional()
+}
+
+/// Read one exact historical run linkage, independent of recent run pagination.
+pub fn android_chat_link(
+    connection: &Connection,
+    run: &str,
+) -> rusqlite::Result<Option<AndroidHiveChatLink>> {
+    connection.query_row("SELECT run_id,schedule_id,project,chat_id,turn_id,chat_mode,chat_mode_epoch,created_at_ms,updated_at_ms
+        FROM android_hive_chat_links WHERE run_id=?1",[run],android_chat_link_row).optional()
+}
+
+/// Is a real conversation reserved for scheduled task history?
+pub fn android_chat_owned(connection: &Connection, chat: &str) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM android_hive_chat_links WHERE chat_id=?1)",
+        [chat],
+        |row| row.get(0),
+    )
+}
+
+/// Whether this managed chat has an actual linked running occurrence.
+pub fn android_chat_running(connection: &Connection, chat: &str) -> rusqlite::Result<bool> {
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM android_hive_chat_links l
+        JOIN automation_runs r ON r.run_id=l.run_id AND r.definition_id=l.schedule_id AND r.owner_scope='android-hive'
+        WHERE l.chat_id=?1 AND r.state='running')",[chat],|row|row.get(0))
+}
+
+/// Latest actual shared chat for a schedule, if it has ever been created.
+pub fn android_shared_chat(
+    connection: &Connection,
+    schedule: &str,
+) -> rusqlite::Result<Option<String>> {
+    connection.query_row("SELECT chat_id FROM android_hive_chat_links WHERE schedule_id=?1 AND chat_mode='shared'
+        ORDER BY created_at_ms DESC,run_id DESC LIMIT 1",[schedule],|row|row.get(0)).optional()
+}
+
+/// Bounded keyset page with one latest run descriptor per real conversation.
+pub fn list_android_chats(
+    connection: &Connection,
+    after: &str,
+    limit: u32,
+) -> rusqlite::Result<Vec<AndroidHiveChatLink>> {
+    let mut statement=connection.prepare("WITH chat_page AS (
+        SELECT DISTINCT l.chat_id FROM android_hive_chat_links l
+        JOIN conversation_log_metadata m ON m.conversation_id=l.chat_id AND m.workspace_id='android-local'
+        WHERE l.chat_id>?1 ORDER BY l.chat_id LIMIT ?2
+        ) SELECT l.run_id,l.schedule_id,l.project,l.chat_id,l.turn_id,l.chat_mode,l.chat_mode_epoch,l.created_at_ms,
+        (SELECT MAX(u.updated_at_ms) FROM android_hive_chat_links u WHERE u.chat_id=l.chat_id)
+        FROM chat_page p JOIN android_hive_chat_links l ON l.run_id=(
+            SELECT n.run_id FROM android_hive_chat_links n WHERE n.chat_id=p.chat_id
+                ORDER BY n.created_at_ms DESC,n.run_id DESC LIMIT 1)
+        ORDER BY p.chat_id")?;
+    let rows = statement.query_map(params![after, limit.clamp(1, 201)], android_chat_link_row)?;
+    rows.collect()
+}
+
+/// Claim-time exact chat materialization input. Message bytes are passed into
+/// the existing conversation log, never retained in the mapping table.
+pub struct AndroidHiveChatClaim<'a> {
+    /// Exact logical project from immutable validated definition.
+    pub project: &'a str,
+    /// Stable ID candidate for the schedule's shared history.
+    pub shared_chat_id: &'a str,
+    /// Stable ID candidate for this run's separate history.
+    pub run_chat_id: &'a str,
+    /// Stable distinct turn ID (both modes).
+    pub turn_id: &'a str,
+    /// Accepted message's canonical bytes.
+    pub authoritative_payload: &'a [u8],
+    /// Renderer-safe message bytes.
+    pub renderer_payload: &'a [u8],
+    /// Exact content digest for ordinary message idempotency.
+    pub content_hash: &'a str,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -777,9 +960,21 @@ pub fn transition_run(
     transition: RunTransition<'_>,
 ) -> rusqlite::Result<bool> {
     let tx = connection.transaction()?;
+    let changed = transition_run_in_transaction(&tx, &transition)?;
+    if changed {
+        tx.commit()?;
+    } else {
+        tx.rollback()?;
+    }
+    Ok(changed)
+}
+
+fn transition_run_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    transition: &RunTransition<'_>,
+) -> rusqlite::Result<bool> {
     let changed = tx.execute("UPDATE automation_runs SET state=?1, updated_at_ms=?2 WHERE run_id=?3 AND state=?4 AND generation=?5", params![transition.to_state, transition.now_ms, transition.run_id, transition.from_state, transition.generation as i64])?;
     if changed == 0 {
-        tx.rollback()?;
         return Ok(false);
     }
     let sequence: i64 = tx.query_row(
@@ -788,8 +983,182 @@ pub fn transition_run(
         |row| row.get(0),
     )?;
     tx.execute("INSERT INTO automation_run_events (run_id, run_sequence, event_type, generation, payload_json, created_at_ms) VALUES (?1,?2,?3,?4,?5,?6)", params![transition.run_id, sequence, transition.event_type, transition.generation as i64, transition.payload_json, transition.now_ms])?;
+    Ok(true)
+}
+
+/// Atomically enter the actual running state, freeze chat mode, register its
+/// scoped link and accept the real user task as an ordinary conversation turn.
+pub fn transition_android_hive_claim(
+    connection: &mut Connection,
+    transition: RunTransition<'_>,
+    chat: AndroidHiveChatClaim<'_>,
+) -> rusqlite::Result<bool> {
+    if transition.from_state != "queued" || transition.to_state != "running" {
+        return Ok(false);
+    }
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let scope:Option<(String,String,i64,String,String)>=tx.query_row("SELECT r.definition_id,COALESCE(d.android_chat_mode,'new_per_run'),d.android_chat_epoch,d.definition_json,d.definition_hash
+        FROM automation_runs r JOIN automation_definitions d ON d.definition_id=r.definition_id
+        AND d.revision=r.revision AND d.owner_scope=r.owner_scope
+        JOIN automation_schedules s ON s.schedule_id=r.definition_id AND s.definition_id=r.definition_id
+        AND s.revision=r.revision AND s.owner_scope=r.owner_scope
+        WHERE r.run_id=?1 AND r.owner_scope='android-hive' AND s.enabled=1 AND r.state='queued' AND r.generation=?2",
+        params![transition.run_id,transition.generation as i64],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).optional()?;
+    let Some((schedule, mode, epoch, definition, hash)) = scope else {
+        return Ok(false);
+    };
+    let Ok(definition_data) = serde_json::from_str::<serde_json::Value>(&definition) else {
+        return Ok(false);
+    };
+    let Some(task) = definition_data["task"].as_str() else {
+        return Ok(false);
+    };
+    let valid_chat = |id: &str| {
+        id.strip_prefix("android-chat-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    };
+    if hex::encode(sha2::Sha256::digest(definition.as_bytes())) != hash
+        || definition_data["project"].as_str() != Some(chat.project)
+        || hex::encode(sha2::Sha256::digest(task.as_bytes())) != chat.content_hash
+        || !serde_json::from_slice::<serde_json::Value>(chat.authoritative_payload)
+            .is_ok_and(|value| value["content"].as_str() == Some(task))
+        || !valid_chat(chat.shared_chat_id)
+        || !valid_chat(chat.run_chat_id)
+        || chat.shared_chat_id == chat.run_chat_id
+        || !chat
+            .turn_id
+            .strip_prefix("hive-run-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        return Ok(false);
+    }
+    let chat_id = match mode.as_str() {
+        "shared" => chat.shared_chat_id,
+        "new_per_run" => chat.run_chat_id,
+        _ => return Ok(false),
+    };
+    let inconsistent: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM android_hive_chat_links
+        WHERE chat_id=?1 AND (schedule_id<>?2 OR project<>?3 OR chat_mode<>?4 OR ?4<>'shared'))",
+        params![chat_id, schedule, chat.project, mode],
+        |row| row.get(0),
+    )?;
+    let existing: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_log_metadata WHERE conversation_id=?1)",
+        [chat_id],
+        |row| row.get(0),
+    )?;
+    let owned = android_chat_owned(&tx, chat_id)?;
+    if inconsistent || existing != owned || android_chat_link(&tx, transition.run_id)?.is_some() {
+        return Ok(false);
+    }
+    let starting = RunTransition {
+        run_id: transition.run_id,
+        from_state: "queued",
+        to_state: "starting",
+        generation: transition.generation,
+        event_type: transition.event_type,
+        payload_json: transition.payload_json,
+        now_ms: transition.now_ms,
+    };
+    let running = RunTransition {
+        run_id: transition.run_id,
+        from_state: "starting",
+        to_state: "running",
+        generation: transition.generation,
+        event_type: transition.event_type,
+        payload_json: transition.payload_json,
+        now_ms: transition.now_ms,
+    };
+    if !transition_run_in_transaction(&tx, &starting)?
+        || !transition_run_in_transaction(&tx, &running)?
+    {
+        return Ok(false);
+    }
+    tx.execute("INSERT INTO android_hive_chat_links (run_id,schedule_id,project,chat_id,turn_id,chat_mode,chat_mode_epoch,created_at_ms,updated_at_ms)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",params![transition.run_id,schedule,chat.project,chat_id,chat.turn_id,mode,epoch,transition.now_ms])?;
+    crate::conversation_event_log_store::accept_scheduled_message_in_transaction(
+        &tx,
+        transition.run_id,
+        crate::conversation_event_log_store::AcceptMessageInput {
+            conversation_id: chat_id,
+            workspace_id: "android-local",
+            task_id: chat.turn_id,
+            client_message_id: chat.turn_id,
+            authoritative_payload: chat.authoritative_payload,
+            renderer_payload: chat.renderer_payload,
+            content_hash: chat.content_hash,
+            timestamp_ms: transition.now_ms,
+        },
+    )
+    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let started = br#"{"state":"running","steps":[]}"#;
+    crate::conversation_event_log_store::append_scheduled_event_in_transaction(
+        &tx,
+        crate::conversation_event_log_store::NewConversationEvent {
+            conversation_id: chat_id,
+            workspace_id: "android-local",
+            kind: "android_turn_activity",
+            category: "android_activity",
+            authoritative_payload: started,
+            renderer_payload: started,
+            correlation_id: Some(chat.turn_id),
+            causation_id: None,
+            task_id: Some(chat.turn_id),
+            run_id: Some(transition.run_id),
+            turn_id: Some(chat.turn_id),
+            client_message_id: None,
+            persistence_class: "durable",
+            sensitivity: "user_content",
+            timestamp_ms: transition.now_ms,
+        },
+    )
+    .map_err(|_| rusqlite::Error::InvalidQuery)?;
     tx.commit()?;
     Ok(true)
+}
+
+/// Store one late observed activity snapshot for an actually claimed, cancelled
+/// Android occurrence. No run state, timestamp, lease, result or attempt is
+/// changed; identical replay is accepted without inserting another event.
+pub fn append_cancelled_android_activity(
+    connection: &mut Connection,
+    run: &str,
+    generation: u64,
+    payload: &str,
+    at: i64,
+) -> rusqlite::Result<bool> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let allowed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM automation_runs r
+        JOIN android_hive_chat_links l ON l.run_id=r.run_id AND l.schedule_id=r.definition_id
+        WHERE r.run_id=?1 AND r.owner_scope='android-hive' AND r.state='cancelled' AND r.generation=?2)",
+        params![run,generation as i64],|row|row.get(0))?;
+    if !allowed {
+        return Ok(false);
+    }
+    if let Some(previous) = latest_run_event(&tx, run, "android_hive.activity")? {
+        return Ok(previous.payload_json == payload);
+    }
+    let sequence: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(run_sequence),-1)+1 FROM automation_run_events WHERE run_id=?1",
+        [run],
+        |row| row.get(0),
+    )?;
+    tx.execute("INSERT INTO automation_run_events(run_id,run_sequence,event_type,generation,payload_json,created_at_ms)
+        VALUES(?1,?2,'android_hive.activity',?3,?4,?5)",params![run,sequence,generation as i64,payload,at])?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Mark the metadata timestamp after a terminal real chat projection.
+pub fn update_android_chat_timestamp(
+    connection: &Connection,
+    run: &str,
+    at: i64,
+    activity_sequence: i64,
+) -> rusqlite::Result<bool> {
+    Ok(connection.execute("UPDATE android_hive_chat_links SET updated_at_ms=MAX(updated_at_ms,?2),projected_activity_sequence=?3 WHERE run_id=?1",
+        params![run,at,activity_sequence])?==1)
 }
 
 /// Acquires a run lease when none exists or the existing lease has expired.

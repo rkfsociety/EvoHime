@@ -15,16 +15,19 @@ final class ChatCatalog {
     static final class Item {
         final String id,name,project,repository,branch;
         final long githubAccountId;
-        final boolean archived;
+        final boolean archived, scheduled;
         Item(String id,String name,String project){this(id,name,project,false);}
         Item(String id,String name,String project,boolean archived){
             this(id,name,project,archived,"","",0);
         }
         Item(String id,String name,String project,boolean archived,String repository,String branch,long githubAccountId){
-            this.id=id;this.name=name;this.project=project;this.archived=archived;this.repository=repository;this.branch=branch;this.githubAccountId=githubAccountId;
+            this(id,name,project,archived,repository,branch,githubAccountId,false);
         }
-        Item withName(String name){return new Item(id,name,project,archived,repository,branch,githubAccountId);}
-        Item withArchived(boolean value){return new Item(id,name,project,value,repository,branch,githubAccountId);}
+        Item(String id,String name,String project,boolean archived,String repository,String branch,long githubAccountId,boolean scheduled){
+            this.id=id;this.name=name;this.project=project;this.archived=archived;this.repository=repository;this.branch=branch;this.githubAccountId=githubAccountId;this.scheduled=scheduled;
+        }
+        Item withName(String name){return new Item(id,name,project,archived,repository,branch,githubAccountId,scheduled);}
+        Item withArchived(boolean value){return new Item(id,name,project,value,repository,branch,githubAccountId,scheduled);}
     }
     private final SharedPreferences prefs;
     private final ArrayList<Item> projects=new ArrayList<>(),chats=new ArrayList<>();
@@ -48,7 +51,7 @@ final class ChatCatalog {
                     JSONObject item=data.getJSONObject(i);String id=item.getString("id"),project=item.getString("project");
                     if(isPersonalChat(id)){if(find(chats,id)==null)chats.add(personalItem());}
                     else if(find(chats,id)==null&&find(projects,project)!=null)
-                        chats.add(new Item(id,item.getString("name"),project,item.optBoolean("archived",false)));
+                        chats.add(new Item(id,item.getString("name"),project,item.optBoolean("archived",false),"","",0,item.optBoolean("scheduled",false)));
                 }
             }
         }catch(JSONException ignored){}
@@ -74,6 +77,23 @@ final class ChatCatalog {
         Item item=find(items,chatId);return item==null||isPersonalChat(chatId)?"":item.project;
     }
     String projectForChat(String chatId){return projectForChat(chats,chatId);}
+    boolean scheduledChat(String id){Item item=find(chats,id);return item!=null&&item.scheduled;}
+    boolean archivedChat(String id){Item item=find(chats,id);return item!=null&&item.archived;}
+    // Only the durable schedule projection can supply this exact identity.
+    // Never rename, unarchive, move or convert an existing ordinary chat.
+    private boolean addScheduledChat(String id,String project,String name){
+        if(!HiveTaskHistory.validScheduledChatId(id)||isPersonalChat(id)||AssistantPrompt.CHAT_ID.equals(id)
+                ||find(projects,project)==null||find(chats,id)!=null)return false;
+        String title=ChatTitle.clean(name);
+        if(title.isEmpty())return false;
+        chats.add(new Item(id,title,project,false,"","",0,true));return true;
+    }
+    boolean mergeScheduledChats(List<HiveTaskHistory.ScheduledChat> descriptors){
+        boolean changed=false;
+        for(HiveTaskHistory.ScheduledChat chat:descriptors)changed|=addScheduledChat(chat.id,chat.project,chat.title);
+        if(changed)persist();
+        return changed;
+    }
     String hiveProjectsJson(){
         JSONArray data=new JSONArray();
         for(Item item:projects){try{data.put(new JSONObject().put("id",item.id).put("name",item.name));}
@@ -139,7 +159,7 @@ final class ChatCatalog {
         }
     }
     void removeChat(String id){
-        if(isPersonalChat(id))return;
+        if(isPersonalChat(id)||scheduledChat(id))return;
         if(chats.removeIf(item->item.id.equals(id))){if(!isPersonalChat(chatId))chatId=chooseActiveId(chats,projectId,chatId);persist();}
     }
     private boolean replaceName(ArrayList<Item> items,String id,String name){
@@ -151,7 +171,7 @@ final class ChatCatalog {
     void renameChat(String id,String name){if(!isPersonalChat(id)&&replaceName(chats,id,name))persist();}
     private JSONArray encode(ArrayList<Item> items){
         JSONArray data=new JSONArray();
-        for(Item item:items){try{data.put(new JSONObject().put("id",item.id).put("name",item.name).put("project",item.project).put("archived",item.archived).put("repository",item.repository).put("branch",item.branch).put("github_account_id",item.githubAccountId));}catch(JSONException e){throw new IllegalStateException(e);}}
+        for(Item item:items){try{data.put(new JSONObject().put("id",item.id).put("name",item.name).put("project",item.project).put("archived",item.archived).put("scheduled",item.scheduled).put("repository",item.repository).put("branch",item.branch).put("github_account_id",item.githubAccountId));}catch(JSONException e){throw new IllegalStateException(e);}}
         return data;
     }
     private void persist(){prefs.edit().putString("chat_projects",encode(projects).toString()).putString("chat_catalog",encode(chats).toString()).putString("active_project",projectId).putString("active_chat",chatId).apply();}

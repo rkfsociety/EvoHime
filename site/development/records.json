@@ -1,6 +1,20 @@
 {
-  "updated": "2026-12-27",
+  "updated": "2026-12-28",
   "items": [
+    {
+      "id": "android243-scheduled-chats-ci-repair-detached-2026-12-28",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Улей Android: настоящие чаты расписаний и проверка сбоя CI",
+        "en": "Android Hive: real scheduled chats and CI failure validation"
+      },
+      "summary": {
+        "ru": "Настройка одного общего чата или нового на запуск, точный чат проекта и переход из задачи; просмотр и экспорт без повторного запуска. Причина красного CI проверяется до модели, детали ограничены, основание перепроверяется перед публикацией. Изолированный CI 52190637904: 91 Core, 537 local storage, 104 native host и 258 JVM — 990 тестов, 0 ошибок и пропусков; 22 обязательные регрессии, arm64/API 29, компиляция настоящего Android UI. Это проверка кандидата Core985/Android243, не подписанный APK, установка или живой запуск. R74 Android241 завершился без эффекта; живой повтор Android242/243 и экономия токенов не подтверждены.",
+        "en": "Choose a shared chat or a new chat per run, with an exact project chat and direct task link; read-only history and export without rerunning. Failed CI evidence is checked before model admission, detail reads bounded and basis revalidated before publication. Detached CI 52190637904: 91 Core, 537 local storage, 104 native host and 258 JVM — 990 tests, zero failures or skips; 22 required regressions, arm64/API 29 and actual Android UI compilation. Candidate Core985/Android243 validation only; not a signed APK, installation or live run. Live Android241 R74 stopped without effect; Android242/243 live replay and token savings remain unverified."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-scheduled-chats.md"
+    },
     {
       "id": "android242-scheduled-delegation-detached-2026-12-27",
       "kind": "analysis",
@@ -10,8 +24,8 @@
         "en": "Android Hive: bounded scheduled delegation"
       },
       "summary": {
-        "ru": "Кандидат Core984/Android242: после проверки точного HEAD один пакет до двух специалистов на независимых участках, один анализ без инструментов у каждого; общий бюджет задачи сохранён, реальные допуски и повторы учитываются отдельно. Изолированный CI 52184570695: 719 тестов, 0 ошибок, arm64/API 29. Живой Android241 R74 остановился без эффекта; новый APK, фактическое участие специалистов и экономия токенов ещё не подтверждены.",
-        "en": "Core984/Android242 candidate: after exact HEAD admission, one batch of up to two specialists on independent ranges, one tool-free analysis each; shared task budget retained, actual admissions and retries measured separately. Detached CI 52184570695: 719 tests, zero failures, arm64/API 29. Live Android241 R74 stopped without effect; new APK, actual specialist activity and token savings remain unverified."
+        "ru": "Core984/Android242 выпущены на 77d07941 (подпись и хеш APK подтверждены): после проверки точного HEAD один пакет до двух специалистов на независимых участках, один анализ без инструментов у каждого; общий бюджет задачи сохранён, реальные допуски и повторы учитываются отдельно. Изолированный CI 52184570695: 719 тестов, 0 ошибок, arm64/API 29. Живой Android241 R74 остановился без эффекта; живой повтор на Android242, фактическое участие специалистов и экономия токенов ещё не подтверждены.",
+        "en": "Core984/Android242 released at 77d07941 (APK signer and hash verified): after exact HEAD admission, one batch of up to two specialists on independent ranges, one tool-free analysis each; shared task budget retained, actual admissions and retries measured separately. Detached CI 52184570695: 719 tests, zero failures, arm64/API 29. Live Android241 R74 stopped without effect; live Android242 replay, actual specialist activity and token savings remain unverified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-scheduled-delegation.md"
     },

@@ -601,6 +601,7 @@ pub(super) struct LeaderHost<'a> {
     pub(super) options: ChatRequestOptions,
     pub(super) publish: bool,
     pub(super) delegation_head: Option<String>,
+    pub(super) repair_evidence: Option<super::mobile_github::ScheduledRepairEvidence>,
     pub(super) delegation_used: bool,
     pub(super) reserved_tasks: Option<Vec<Task>>,
     pub(super) proposal: Option<Value>,
@@ -612,6 +613,14 @@ impl PortableToolHost for LeaderHost<'_> {
         self.publish
     }
     fn current_tool_allowed(&self, name: &str) -> bool {
+        if name == "github_actions"
+            && self
+                .repair_evidence
+                .as_ref()
+                .is_some_and(|e| !e.has_detail_budget())
+        {
+            return false;
+        }
         name != "hive_delegate" || (self.delegation_head.is_some() && !self.delegation_used)
     }
     fn reserve_auxiliary_work(
@@ -681,6 +690,23 @@ impl PortableToolHost for LeaderHost<'_> {
         call: &NativeToolCall,
         number: u64,
     ) -> Result<String, &'static str> {
+        if call.name == "github_actions" {
+            if let Some(evidence) = self.repair_evidence.as_mut() {
+                let input: Value =
+                    serde_json::from_str(&call.arguments).map_err(|_| "tool_invalid_json")?;
+                // Check identity, operation and budget before any network
+                // request. No rediscovery/polling via scheduled red repair.
+                evidence.reserve_detail(&input)?;
+                let account = self.account.ok_or("github_account_disabled")?;
+                // Reject a new attempt or a changed HEAD during a detail read.
+                super::mobile_github::preflight_head_matches(account, &evidence.head).await?;
+                evidence.still_current(account).await?;
+                let result = self.reads.execute(call, number).await?;
+                evidence.still_current(account).await?;
+                super::mobile_github::preflight_head_matches(account, &evidence.head).await?;
+                return Ok(result);
+            }
+        }
         if call.name == "hive_delegate" {
             super::mobile_tools::tool_event(
                 self.root,
@@ -735,6 +761,14 @@ impl PortableToolHost for LeaderHost<'_> {
                 return Err("publication_disabled");
             }
             let account = self.account.ok_or("github_account_disabled")?;
+            if call.name == "github_finalize_changes" {
+                if let Some(evidence) = self.repair_evidence.as_ref() {
+                    if let Err(code) = evidence.revalidate_for_publication(account).await {
+                        self.write_failed = true;
+                        return Err(code);
+                    }
+                }
+            }
             let result = super::mobile_github::execute(account, call, &mut self.proposal).await;
             if call.name != "github_staged" {
                 self.write_failed = result.is_err();
