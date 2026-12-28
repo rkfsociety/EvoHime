@@ -1873,17 +1873,18 @@ fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
     evohime_tool_runtime::is_git_push_call(tool_name, input)
 }
 
+/// Advances the per-tool recovery cooldown by exactly one model turn.
+///
+/// The cooldown is bounded by contract: every escalated tool ticks down on
+/// each turn regardless of its failure bookkeeping, so an entry can never be
+/// stranded forever. File-mutation tools stay unavailable through their own
+/// recovery path ([`recover_file_tool_for_read`]), not through a frozen
+/// counter here.
 fn advance_tool_recovery_cooldowns(
     escalations: &mut std::collections::HashMap<String, u32>,
-    failed_paths: &std::collections::HashMap<String, std::collections::HashSet<String>>,
 ) {
-    escalations.retain(|name, remaining| {
-        if !failed_paths
-            .get(name)
-            .is_some_and(|paths| !paths.is_empty())
-        {
-            *remaining = remaining.saturating_sub(1);
-        }
+    escalations.retain(|_name, remaining| {
+        *remaining = remaining.saturating_sub(1);
         *remaining > 0
     });
 }
@@ -5894,9 +5895,10 @@ impl ToolAgent {
                     }
                 }
             }
-            // Non-file tools cool down for a bounded number of model turns.
-            // File mutations remain unavailable until a successful read.
-            advance_tool_recovery_cooldowns(&mut escalation_remaining, &failed_file_paths);
+            // Escalated tools cool down for a bounded number of model turns;
+            // file-mutation gating stays with the failed-path bookkeeping and
+            // observed-revision preconditions, never with this counter.
+            advance_tool_recovery_cooldowns(&mut escalation_remaining);
             if progress_cost.pressured() && !cost_guidance_sent {
                 cost_guidance_sent = true;
                 messages.push(ChatMessage::text(ChatRole::User,
@@ -12193,11 +12195,27 @@ mod tests {
     }
 
     #[test]
-    fn tool_recovery_cools_down_other_tools_but_keeps_edits_blocked_until_read() {
+    fn tool_recovery_cooldown_is_bounded_even_with_unresolved_failed_paths() {
+        // Regression: the recovery cooldown is bounded by contract and must
+        // tick down every turn no matter what the failure bookkeeping holds.
+        // The previous implementation froze entries pinned by a non-empty
+        // failed_paths set, so a stale revision key could strand the
+        // escalation counter forever and exclude the tool from dispatch for
+        // the remainder of the session.
         let mut escalations = std::collections::HashMap::from([
             ("grep".to_owned(), 2),
             (super::TOOL_EDIT.to_owned(), 2),
         ]);
+        super::advance_tool_recovery_cooldowns(&mut escalations);
+        assert_eq!(escalations.get("grep"), Some(&1));
+        assert_eq!(escalations.get(super::TOOL_EDIT), Some(&1));
+        super::advance_tool_recovery_cooldowns(&mut escalations);
+        assert!(!escalations.contains_key("grep"));
+        assert!(!escalations.contains_key(super::TOOL_EDIT));
+    }
+
+    #[test]
+    fn recover_file_tool_for_read_clears_bookkeeping_only_after_full_coverage() {
         let mut failed_paths = std::collections::HashMap::from([(
             super::TOOL_EDIT.to_owned(),
             std::collections::HashSet::from([
@@ -12205,12 +12223,10 @@ mod tests {
                 super::workspace_file_revision_key("b.txt").expect("path"),
             ]),
         )]);
-        let mut failures = std::collections::HashMap::from([(super::TOOL_EDIT.to_owned(), 3)]);
-        super::advance_tool_recovery_cooldowns(&mut escalations, &failed_paths);
-        assert_eq!(escalations.get("grep"), Some(&1));
-        super::advance_tool_recovery_cooldowns(&mut escalations, &failed_paths);
-        assert!(!escalations.contains_key("grep"));
-        assert!(escalations.contains_key(super::TOOL_EDIT));
+        let mut escalations =
+            std::collections::HashMap::from([(super::TOOL_EDIT.to_owned(), 2)]);
+        let mut failures =
+            std::collections::HashMap::from([(super::TOOL_EDIT.to_owned(), 3)]);
         super::recover_file_tool_for_read(
             "other.txt",
             &mut failed_paths,
@@ -12231,6 +12247,7 @@ mod tests {
             &mut escalations,
             &mut failures,
         );
+        assert!(!failed_paths.contains_key(super::TOOL_EDIT));
         assert!(!escalations.contains_key(super::TOOL_EDIT));
         assert!(!failures.contains_key(super::TOOL_EDIT));
     }
