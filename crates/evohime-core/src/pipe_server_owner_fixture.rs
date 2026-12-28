@@ -7,7 +7,7 @@ use evohime_desktop_ipc::windows_security::{
     current_logon_session, harden_directory_owner_only, harden_file_owner_only, process_identity,
 };
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio::net::windows::named_pipe::ClientOptions;
 
@@ -50,6 +50,10 @@ fn spawn(root: &Path, image: &str, role: &str) -> OwnedChild {
             .env(ROOT_ENV, root)
             .env(ROLE_ENV, role)
             .env_remove("EVOHIME_DEV_MODE")
+            // Nested libtest summaries must not enter the parent CI shard's
+            // stdout. Child assertions and exit status remain authoritative;
+            // stderr retains diagnostic failures without duplicate summaries.
+            .stdout(Stdio::null())
             .spawn()
             .expect("start exact owned fixture image"),
     )
