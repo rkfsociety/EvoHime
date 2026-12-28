@@ -1897,7 +1897,7 @@ fn exact_ci_read(input: &serde_json::Value, receipt: &ConfirmedPublication) -> b
     let mut limit = false;
     let mut repo = false;
     let mut fields = false;
-    for pair in args[2..].chunks_exact(2) {
+    for pair in args[2..].as_chunks::<2>().0 {
         match pair[0].as_str() {
             "--commit" if !commit && pair[1] == receipt.revision => commit = true,
             "--limit" if !limit && pair[1] == "1000" => limit = true,
@@ -13218,7 +13218,9 @@ mod tests {
                     pending_permissions.set_all_modes(PermissionMode::Allow).await;
                     let state = tempfile::tempdir().expect("journal state");
                     let journal = crate::EventJournal::open(state.path().join("events.db")).expect("journal");
-                    let pending_agent = ToolAgent::new(Arc::new(ModelGateway::from_provider(Arc::new(MockProvider::new("mock", vec!["Изменения внесены, проверены, отправлены. CI ещё выполняется.".into()])))), Arc::new(ToolRegistry::bootstrap_with_permissions(pending_permissions))).with_journal(journal);
+                    let pending_keys = Arc::new(evohime_receipts::key_lifecycle::ReceiptKeyManager::new(state.path().join("receipt-keys")));
+                    pending_keys.initialize().expect("receipt signing key");
+                    let pending_agent = ToolAgent::new(Arc::new(ModelGateway::from_provider(Arc::new(MockProvider::new("mock", vec!["Изменения внесены, проверены, отправлены. CI ещё выполняется.".into()])))), Arc::new(ToolRegistry::bootstrap_with_permissions(pending_permissions))).with_journal(journal).with_receipt_keys(pending_keys);
                     let (pending_tx, mut pending_rx) = tokio::sync::mpsc::channel(512);
                     let pending_sink = crate::EventSink::new(pending_tx);
                     let pending_status = Arc::new(std::sync::OnceLock::new());

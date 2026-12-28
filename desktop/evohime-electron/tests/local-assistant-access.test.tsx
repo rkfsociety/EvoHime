@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
-import { fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CoreEvent } from '../src/shared/api'
 import { LocalAssistantAccessPanel } from '../src/renderer/src/LocalAssistantAccessPanel'
 const { invoke } = vi.hoisted(() => ({invoke:vi.fn(async (_command:string,_payload:unknown) => ({ok:true,value:{accepted:true}}))}))
@@ -8,6 +8,7 @@ vi.mock('../src/renderer/src/shell-api',()=>({useShellApi:()=>({invoke})}))
 vi.mock('../src/renderer/src/i18n',()=>({useAppLocale:()=> 'ru'}))
 describe('local assistant owner consent',()=>{
   beforeEach(()=>invoke.mockClear())
+  afterEach(cleanup)
   it('requires explicit fingerprint and project approval; only sends grant metadata',()=>{
     const fingerprint='a'.repeat(64)
     const connectionId='local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'

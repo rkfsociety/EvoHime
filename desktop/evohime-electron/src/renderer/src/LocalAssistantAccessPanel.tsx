@@ -98,7 +98,7 @@ export function LocalAssistantAccessPanel({ connection, events }: { readonly con
         setLocalMessage(en ? 'Core confirmed the grant change.' : 'Core подтвердил изменение доступа.')
       } else if ((expected.operation === 'local_bridge.owner_review_proposal' || expected.operation === 'local_bridge.owner_dismiss_proposal') && isRecord(result)) {
         const id = result['proposal_id']; const state = result['state']; const updatedAt = result['updated_at_ms']
-        if (id !== expected.proposalId || state !== (expected.operation === 'local_bridge.owner_review_proposal' ? 'reviewed' : 'dismissed') || !isPositiveInteger(updatedAt)) { invalid(); return }
+        if (id !== expected.proposalId || !proposalState(state) || state !== (expected.operation === 'local_bridge.owner_review_proposal' ? 'reviewed' : 'dismissed') || !isPositiveInteger(updatedAt)) { invalid(); return }
         setLocalProposals(previous => previous.map(proposal => proposal.connection_id === expected.connectionId && proposal.proposal_id === id
           && proposal.project_id === result['project_id'] ? { ...proposal, state, updated_at_ms: updatedAt } : proposal))
         setLocalMessage(en ? 'Proposal status updated; no task was started.' : 'Статус предложения изменён, задача не запущена.')
