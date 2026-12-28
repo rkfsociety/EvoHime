@@ -60,7 +60,7 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Stable registry identifier for publishing commits to a remote.
 pub const PUSH_NAME: &str = "git_push";
 /// User-facing description of the push tool.
-pub const PUSH_DESCRIPTION: &str = "Publish commits to one explicitly specified configured remote and branch; verifies the remote commit SHA. Use this tool for authorized pushes; shell push is blocked.";
+pub const PUSH_DESCRIPTION: &str = "Publish one explicit local branch, or HEAD:refs/heads/BRANCH from a verified linked worktree, to one configured remote branch. Verifies the exact remote commit SHA. No arbitrary refspecs or force push. Use this tool for authorized pushes; shell push is blocked.";
 /// Permission required to publish repository changes.
 pub const PUSH_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
 /// Maximum runtime for a repository push.
@@ -448,7 +448,7 @@ pub async fn pull(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
     run_git(ctx, &args).await
 }
 
-/// Publishes one explicit local branch to the configured remote and verifies its exact remote ref.
+/// Publishes one explicit local branch or a linked worktree HEAD to a configured remote branch.
 pub async fn push(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
     if input.as_object().is_some_and(|object| {
         object
@@ -478,10 +478,16 @@ pub async fn push(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
             tool: PUSH_NAME.into(),
             message: "specify the branch to publish (for example main)".into(),
         })?;
-    let reference = publication_branch_ref(branch).ok_or_else(|| ToolError::InvalidInput {
+    let (source, reference) = publication_target(branch).ok_or_else(|| ToolError::InvalidInput {
         tool: PUSH_NAME.into(),
-        message: "only a single ordinary branch is supported for git push".into(),
+        message: "unsupported git push target: specify one ordinary branch, or exactly HEAD:refs/heads/BRANCH in a linked worktree. Do not retry the same invalid input".into(),
     })?;
+    if source == PublicationSource::WorktreeHead && !verified_linked_worktree(ctx).await {
+        return Err(ToolError::InvalidInput {
+            tool: PUSH_NAME.into(),
+            message: "HEAD:refs/heads/BRANCH is allowed only from a verified linked worktree root; use an ordinary local branch elsewhere. Do not retry unchanged".into(),
+        });
+    }
     let endpoint = publication_remote(ctx, remote).await?;
     let mut check_ref = Command::new("git");
     check_ref.args(["check-ref-format", reference.as_str()]);
@@ -491,14 +497,42 @@ pub async fn push(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
     {
         return Err(ToolError::InvalidInput {
             tool: PUSH_NAME.into(),
-            message: "invalid push branch reference".into(),
+            message:
+                "invalid push branch reference; use one ordinary branch and do not retry unchanged"
+                    .into(),
         });
     }
-    let revision = local_commit_revision(ctx, &reference)
+    let local_reference = match source {
+        PublicationSource::NamedBranch => reference.as_str(),
+        PublicationSource::WorktreeHead => "HEAD",
+    };
+    let revision = local_commit_revision(ctx, local_reference)
         .await
         .ok_or_else(|| {
-            ToolError::Execution("local push branch does not resolve to a full commit SHA".into())
+            ToolError::Execution("local push source does not resolve to a full commit SHA".into())
         })?;
+
+    // Улей публикует только проверенный HEAD отдельного worktree в уже
+    // существующую upstream-ветку. Локальная одноимённая ветка может быть старой.
+    let preflight_remote_revision = if source == PublicationSource::WorktreeHead {
+        let observed = tokio::time::timeout(
+            Duration::from_secs(8),
+            publication_remote_revision(ctx, remote, &reference, &endpoint),
+        ).await.map_err(|_| ToolError::Execution("remote branch preflight timed out; publication not attempted; do not retry unchanged".into()))??;
+        let previous = observed.ok_or_else(|| ToolError::InvalidInput {
+            tool: PUSH_NAME.into(),
+            message: "linked worktree publication requires an existing remote destination branch; re-check the authorized upstream; do not retry unchanged".into(),
+        })?;
+        ensure_fast_forward(ctx, &previous, &revision).await?;
+        Some(previous)
+    } else {
+        None
+    };
+    if local_commit_revision(ctx, local_reference).await.as_deref() != Some(revision.as_str())
+        || publication_remote(ctx, remote).await? != endpoint
+    {
+        return Err(ToolError::Execution("local revision or configured remote changed during push preflight; publication not attempted; re-check the new state".into()));
+    }
 
     // Отправляем именно тот коммит, который проверили, и только одну ветку.
     // Явный refspec исключает побочные теги и зависимость от push.default.
@@ -522,38 +556,32 @@ pub async fn push(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
         )
     })?;
     if !output.status.success() {
-        // Git/hook stdout и stderr могут содержать адреса, секреты и сторонний текст.
+        // Не доверяем произвольному тексту git/hook stderr для запуска merge.
+        // Если сервер изменился после preflight, классифицируем только фактический SHA.
+        if let Some(previous) = preflight_remote_revision.as_deref() {
+            if let Ok(Ok(Some(observed))) = tokio::time::timeout(
+                Duration::from_secs(8),
+                publication_remote_revision(ctx, remote, &reference, &endpoint),
+            )
+            .await
+            {
+                if observed != previous {
+                    ensure_fast_forward(ctx, &observed, &revision).await?;
+                }
+            }
+        }
         return Err(ToolError::Execution(
-            "git push failed; remote publication is not confirmed".into(),
+            "git push failed; remote publication is not confirmed. Inspect authorization and current remote state before retrying".into(),
         ));
     }
 
     // Read-only проверка относится только к уже разрешённому remote/ref.
     // Даже успешный push и локальный HEAD сами по себе не доказывают публикацию.
     let verified = tokio::time::timeout(Duration::from_secs(8), async {
-        if publication_remote(ctx, remote).await.ok().as_ref() != Some(&endpoint) {
-            return false;
-        }
-        let mut query = Command::new("git");
-        query
-            .arg("-C")
-            .arg(&ctx.workspace_root)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args([
-                "ls-remote",
-                "--refs",
-                "--exit-code",
-                "--",
-                remote,
-                reference.as_str(),
-            ]);
-        let Ok(observed) = run_bounded_git(&mut query).await else {
-            return false;
-        };
-        observed.status.success()
-            && exact_remote_revision(&observed.stdout, &reference).as_deref()
+        matches!(publication_remote_revision(ctx, remote, &reference, &endpoint).await,
+            Ok(Some(observed)) if observed == revision)
+            && local_commit_revision(ctx, local_reference).await.as_deref()
                 == Some(revision.as_str())
-            && publication_remote(ctx, remote).await.ok().as_ref() == Some(&endpoint)
     })
     .await
     .unwrap_or(false);
@@ -566,7 +594,7 @@ pub async fn push(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
         },
         structured: json!({
             "status_code": output.status.code(),
-            "command": format!("git push {remote} {reference}"),
+            "command": format!("git push {remote} {local_reference}:{reference}"),
             "stdout": "",
             "stderr": "",
             "stdout_truncated": false,
@@ -578,10 +606,147 @@ pub async fn push(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
                 "repository": endpoint.repository,
                 "reference": reference,
                 "revision": revision,
+                "source": local_reference,
+                "preflight_remote_revision": preflight_remote_revision,
                 "verified_remote_revision": if verified { Some(revision.as_str()) } else { None },
             }
         }),
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublicationSource {
+    NamedBranch,
+    WorktreeHead,
+}
+
+fn publication_target(branch: &str) -> Option<(PublicationSource, String)> {
+    // Это не общий синтаксис refspec: единственный допустимый источник HEAD,
+    // единственный адрес назначения refs/heads/...; никаких +/*/удалений.
+    if let Some(reference) = branch.strip_prefix("HEAD:") {
+        if !reference.starts_with("refs/heads/") {
+            return None;
+        }
+        return publication_branch_ref(reference)
+            .map(|reference| (PublicationSource::WorktreeHead, reference));
+    }
+    publication_branch_ref(branch).map(|reference| (PublicationSource::NamedBranch, reference))
+}
+
+async fn verified_linked_worktree(ctx: &ToolContext) -> bool {
+    let Ok(workspace) = ctx.workspace_root.canonicalize() else {
+        return false;
+    };
+    if !workspace.join(".git").is_file() {
+        return false;
+    }
+    let mut command = Command::new("git");
+    // Передаём git исходный путь, а канонические имена сравниваем отдельно:
+    // Windows canonicalize может добавить вербатимный префикс \?\.
+    command.arg("-C").arg(&ctx.workspace_root).args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-dir",
+        "--git-common-dir",
+    ]);
+    let Ok(output) = run_bounded_git(&mut command).await else {
+        return false;
+    };
+    if !output.status.success() || output.stdout.len() > MAX_GIT_OUTPUT_BYTES {
+        return false;
+    }
+    let Ok(stdout) = std::str::from_utf8(&output.stdout) else {
+        return false;
+    };
+    let paths = stdout
+        .lines()
+        .map(|line| std::path::Path::new(line).canonicalize())
+        .collect::<Result<Vec<_>, _>>();
+    let Ok(paths) = paths else {
+        return false;
+    };
+    let [top, git_dir, common] = paths.as_slice() else {
+        return false;
+    };
+    let Ok(worktrees) = common.join("worktrees").canonicalize() else {
+        return false;
+    };
+    top == &workspace && git_dir != common && git_dir.parent() == Some(worktrees.as_path())
+}
+
+async fn ensure_fast_forward(
+    ctx: &ToolContext,
+    previous: &str,
+    revision: &str,
+) -> Result<(), ToolError> {
+    if previous == revision {
+        return Ok(());
+    }
+    // Оба аргумента — полные проверенные SHA, не ввод модели и не refspec.
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(&ctx.workspace_root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args(["merge-base", "--is-ancestor", previous, revision]);
+    let output = run_bounded_git(&mut command).await.map_err(|_| ToolError::Execution("cannot verify fast-forward ancestry; publication not confirmed; inspect current state before retrying".into()))?;
+    match output.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err(ToolError::Execution("non-fast-forward: remote revision is not an ancestor of the pinned HEAD; fetch, reconcile and verify before retrying".into())),
+        _ => Err(ToolError::Execution("cannot verify remote ancestry (fetch first); reconcile and verify before retrying".into())),
+    }
+}
+
+async fn publication_remote_revision(
+    ctx: &ToolContext,
+    remote: &str,
+    reference: &str,
+    endpoint: &PublicationRemote,
+) -> Result<Option<String>, ToolError> {
+    if publication_remote(ctx, remote).await? != *endpoint {
+        return Err(ToolError::Execution(
+            "configured remote changed; remote verification failed".into(),
+        ));
+    }
+    let mut query = Command::new("git");
+    query
+        .arg("-C")
+        .arg(&ctx.workspace_root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "ls-remote",
+            "--refs",
+            "--exit-code",
+            "--",
+            remote,
+            reference,
+        ]);
+    let observed = run_bounded_git(&mut query).await.map_err(|_| {
+        ToolError::Execution(
+            "remote branch verification unavailable; inspect connectivity before retrying".into(),
+        )
+    })?;
+    if publication_remote(ctx, remote).await? != *endpoint {
+        return Err(ToolError::Execution(
+            "configured remote changed during verification".into(),
+        ));
+    }
+    if observed.status.code() == Some(2) && observed.stdout.is_empty() {
+        return Ok(None);
+    }
+    if !observed.status.success() {
+        return Err(ToolError::Execution(
+            "remote branch verification failed; inspect authorization before retrying".into(),
+        ));
+    }
+    exact_remote_revision(&observed.stdout, reference)
+        .map(Some)
+        .ok_or_else(|| {
+            ToolError::Execution(
+                "remote branch verification did not return one exact full SHA".into(),
+            )
+        })
 }
 
 fn publication_branch_ref(branch: &str) -> Option<String> {
@@ -1703,6 +1868,203 @@ mod tests {
         )
         .await;
         assert!(result.is_ok());
+    }
+
+    async fn linked_push_fixture() -> (
+        tempfile::TempDir,
+        ToolContext,
+        tempfile::TempDir,
+        tempfile::TempDir,
+        ToolContext,
+        String,
+    ) {
+        let (repo, root, _) = init_repo();
+        let remote = tempdir().expect("bare remote");
+        run(remote.path(), &["git", "init", "--bare"]);
+        run(
+            repo.path(),
+            &[
+                "git",
+                "remote",
+                "add",
+                "origin",
+                remote.path().to_str().expect("remote path"),
+            ],
+        );
+        std_fs::write(repo.path().join("seed.txt"), "base\n").expect("seed");
+        run(repo.path(), &["git", "add", "seed.txt"]);
+        run(repo.path(), &["git", "commit", "-m", "seed"]);
+        let base = local_commit_revision(&root, "HEAD")
+            .await
+            .expect("base SHA");
+        let result = push(&root, json!({"remote":"origin","branch":"main"}))
+            .await
+            .expect("initial ordinary push");
+        assert_eq!(
+            result.structured["publication"]["verified_remote_revision"].as_str(),
+            Some(base.as_str())
+        );
+        let holder = tempdir().expect("linked worktree directory");
+        let worktree = holder.path().join("test-worktree");
+        run(
+            repo.path(),
+            &[
+                "git",
+                "worktree",
+                "add",
+                "--detach",
+                worktree.to_str().expect("worktree path"),
+                &base,
+            ],
+        );
+        let mut linked = root.clone();
+        linked.workspace_root = worktree;
+        (repo, root, remote, holder, linked, base)
+    }
+
+    fn fixture_commit(ctx: &ToolContext, path: &str) {
+        std_fs::write(ctx.workspace_root.join(path), "new commit\n").expect("test file");
+        run(&ctx.workspace_root, &["git", "add", path]);
+        run(
+            &ctx.workspace_root,
+            &["git", "commit", "-m", "fixture commit"],
+        );
+    }
+
+    fn fixture_remote_ref(remote: &Path, reference: &str) -> Option<String> {
+        let output = StdCommand::new("git")
+            .args(["rev-parse", "--verify", reference])
+            .current_dir(remote)
+            .output()
+            .expect("remote ref");
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    #[tokio::test]
+    async fn linked_head_push_publishes_only_pinned_head_not_local_named_branch() {
+        let (_repo, root, remote, _holder, linked, base) = linked_push_fixture().await;
+        assert!(!verified_linked_worktree(&root).await);
+        assert!(verified_linked_worktree(&linked).await);
+        fixture_commit(&linked, "linked.txt");
+        let head = local_commit_revision(&linked, "HEAD")
+            .await
+            .expect("linked SHA");
+        assert_ne!(head, base);
+        let input = json!({"remote":"origin","branch":"HEAD:refs/heads/main","force":false});
+        let invalid = push(&root, input.clone())
+            .await
+            .expect_err("HEAD mode forbidden outside linked worktree");
+        assert!(matches!(invalid, ToolError::InvalidInput { .. }));
+        assert_eq!(
+            fixture_remote_ref(remote.path(), "refs/heads/main").as_deref(),
+            Some(base.as_str())
+        );
+        let result = push(&linked, input).await.expect("linked HEAD push");
+        let receipt = &result.structured["publication"];
+        assert_eq!(receipt["status"], "confirmed");
+        assert_eq!(receipt["source"], "HEAD");
+        assert_eq!(receipt["remote"], "origin");
+        assert_eq!(receipt["reference"], "refs/heads/main");
+        assert_eq!(
+            receipt["preflight_remote_revision"].as_str(),
+            Some(base.as_str())
+        );
+        assert_eq!(receipt["revision"].as_str(), Some(head.as_str()));
+        assert_eq!(
+            receipt["verified_remote_revision"].as_str(),
+            Some(head.as_str())
+        );
+        assert_eq!(
+            fixture_remote_ref(remote.path(), "refs/heads/main").as_deref(),
+            Some(head.as_str())
+        );
+        assert_eq!(
+            local_commit_revision(&root, "refs/heads/main")
+                .await
+                .as_deref(),
+            Some(base.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn linked_head_push_refuses_missing_divergent_or_force_destination() {
+        let (_repo, root, remote, _holder, linked, _base) = linked_push_fixture().await;
+        fixture_commit(&linked, "linked.txt");
+        let missing = push(
+            &linked,
+            json!({"remote":"origin","branch":"HEAD:refs/heads/not-created"}),
+        )
+        .await
+        .expect_err("missing target must not be created");
+        assert!(matches!(missing, ToolError::InvalidInput { .. }));
+        assert_eq!(
+            fixture_remote_ref(remote.path(), "refs/heads/not-created"),
+            None
+        );
+        fixture_commit(&root, "root.txt");
+        let root_head = local_commit_revision(&root, "HEAD")
+            .await
+            .expect("advanced root SHA");
+        push(&root, json!({"remote":"origin","branch":"main"}))
+            .await
+            .expect("ordinary remote advance");
+        let failed = push(
+            &linked,
+            json!({"remote":"origin","branch":"HEAD:refs/heads/main"}),
+        )
+        .await
+        .expect_err("divergent target must fail");
+        assert!(failed.to_string().contains("non-fast-forward"));
+        let force = push(
+            &linked,
+            json!({"remote":"origin","branch":"HEAD:refs/heads/main","force":true}),
+        )
+        .await
+        .expect_err("force is forbidden");
+        assert!(force.to_string().to_lowercase().contains("force"));
+        assert_eq!(
+            fixture_remote_ref(remote.path(), "refs/heads/main").as_deref(),
+            Some(root_head.as_str())
+        );
+    }
+
+    #[test]
+    fn publication_target_allows_only_named_branch_or_exact_linked_head_intent() {
+        assert_eq!(
+            publication_target("main"),
+            Some((PublicationSource::NamedBranch, "refs/heads/main".into()))
+        );
+        assert_eq!(
+            publication_target("refs/heads/main"),
+            Some((PublicationSource::NamedBranch, "refs/heads/main".into()))
+        );
+        assert_eq!(
+            publication_target("HEAD:refs/heads/release/v1"),
+            Some((
+                PublicationSource::WorktreeHead,
+                "refs/heads/release/v1".into()
+            ))
+        );
+        for invalid in [
+            "HEAD:main",
+            "HEAD:refs/tags/main",
+            "HEAD:refs/heads/main:other",
+            "HEAD:refs/heads/*",
+            "+HEAD:refs/heads/main",
+            "refs/heads/source:refs/heads/main",
+            ":refs/heads/main",
+            "HEAD:refs/heads/",
+            "HEAD:refs/heads/-bad",
+        ] {
+            assert_eq!(
+                publication_target(invalid),
+                None,
+                "accepted unsafe target {invalid}"
+            );
+        }
     }
 
     #[test]

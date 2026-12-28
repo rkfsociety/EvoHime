@@ -340,7 +340,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                 "agent_name": string("Unique short Russian name of 2-4 words, at most 28 characters, stating this agent's role and responsibility (e.g. 'Исследователь зависимостей')"),
                 "department": string("Optional sector/department identifier"),
                 "plan_summary": string("User-facing summary of the plan required before mutating/test steps"),
-                "scope": string("Optional target files or module scope"),
+                "scope": string("For implementer: exactly one workspace-relative file or existing directory, no trailing slash, glob, semicolon or list; separate assignments for independent paths. A missing path is one new file, not a directory. Correct invalid scope; never omit it to bypass rejection."),
                 "acceptance_criteria": {"type": "array", "items": string("Verifiable completion criterion")},
                 "max_steps": integer(),
                 "timeout_ms": integer(),
@@ -434,7 +434,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             &[],
         ),
         "git_push" => object(
-            serde_json::json!({"remote":string("Configured remote name, for example origin"),"branch":string("Single local branch to publish to the same remote branch, for example main; custom refspecs are not supported"),"force":{"type":"boolean","description":"Must be false if specified; force push is not allowed"}}),
+            serde_json::json!({"remote":string("Configured remote name, for example origin"),"branch":string("Single local branch to the same remote branch (main), or exactly HEAD:refs/heads/BRANCH from a verified linked worktree to an existing authorized remote branch; no other refspecs"),"force":{"type":"boolean","description":"Must be false if specified; force push is not allowed"}}),
             &["remote", "branch"],
         ),
         "git_branch_list" => object(serde_json::json!({}), &[]),

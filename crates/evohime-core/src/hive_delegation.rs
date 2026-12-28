@@ -767,6 +767,9 @@ fn normalized_implementer_scope(scope: Option<&str>) -> Option<String> {
     use evohime_tool_runtime::revision_safe_workspace_files::{parse_logical_path, Namespace};
 
     let scope = scope?.trim().replace('\\', "/");
+    if scope.contains(';') {
+        return None;
+    }
     let (namespace, relative) = parse_logical_path(&scope).ok()?;
     let first = relative.split('/').next().unwrap_or_default();
     if namespace != Namespace::Workspace
@@ -963,7 +966,10 @@ impl HiveChildScope {
             }
             return Err(Self::invalid_input(
                 "scoped_file",
-                "use the assigned file's workspace-relative path (or its filename); other paths are not permitted",
+                &format!(
+                    "Assigned write scope is exactly one file: {}. Use that exact workspace-relative path in write/edit/file_delete; other files are not permitted. If the task needs another file, report its path to the Queen for a separate assignment instead of retrying unauthorized paths.",
+                    self.relative
+                ),
             ));
         }
         if target.is_empty() {
@@ -982,7 +988,13 @@ impl HiveChildScope {
         // An existing workspace-relative path outside the assigned scope is
         // an explicit dependency, not an instruction to create a shadow file.
         if scoped_path_metadata(&self.root, &target)?.is_some() {
-            return Err(scoped_boundary_error());
+            return Err(Self::invalid_input(
+                "scoped_file",
+                &format!(
+                    "Assigned write scope is directory {}. Existing dependencies outside the directory may be read, not changed. Report other required paths to the Queen for a separate assignment.",
+                    self.relative
+                ),
+            ));
         }
         Ok(format!("{}/{target}", self.relative))
     }
@@ -1763,7 +1775,7 @@ impl ToolAgent {
         if role == "implementer" && parsed.scope.is_some() && scoped_implementer.is_none() {
             return Err(ToolError::InvalidInput {
                 tool: evohime_tool_runtime::agent::HIVE_DELEGATE_NAME.to_owned(),
-                message: "implementer scope must be a workspace-relative path without `.` or `..` components".into(),
+                message: "implementer scope must be exactly one valid workspace-relative file or existing directory, without trailing slash, globs, semicolon-separated lists, or `.`/`..` components. Confirm the actual path using list_dir/glob, split independent scopes into separate assignments; correct this assignment, do not omit scope".into(),
             });
         }
         let read_only = !role_requires_mutation_session(&role, &allowed_tools);
@@ -1937,11 +1949,11 @@ impl ToolAgent {
         };
         let scope_guidance = match &scoped_boundary {
             Some(boundary) if boundary.directory => format!(
-                "Область записи: каталог {}. Читать зависимости можно по workspace-relative путям во всём проекте в пределах разрешений. list_dir(path=.) показывает корень workspace. Изменяй только назначенный каталог.",
+                "Область записи: существующий каталог {}. Читать зависимости можно по workspace-relative путям во всём проекте в пределах разрешений. list_dir(path=.) показывает корень workspace. В write/edit/file_delete передавай точный путь от корня проекта внутри этого каталога. Если нужны изменения вне границы, верни Королеве точные пути и незавершённую часть задания; не повторяй запрещённые вызовы.",
                 boundary.relative
             ),
             Some(boundary) => format!(
-                "Область записи: ровно один файл {}. Читать и искать зависимости можно во всём workspace в пределах разрешений. Используй точные workspace-relative пути; изменяй только назначенный файл.",
+                "Область записи: ровно один файл {}. Читать и искать зависимости можно во всём workspace в пределах разрешений, но это не даёт права менять найденные файлы. В write/edit/file_delete указывай точный назначенный путь. Если задача требует изменения другого файла, верни Королеве его путь и незавершённую часть задания для отдельного поручения; не повторяй запрещённые вызовы.",
                 boundary.relative
             ),
             None => "Если расположение файла неизвестно, начни с list_dir для текущего корня (path=.), затем используй реальные имена из результата.".to_owned(),
@@ -2773,6 +2785,18 @@ mod tests {
             implementer("src/core"),
             serde_json::json!({"role":"researcher","prompt":"inspect"}),
         ]));
+        for invalid in [
+            "Persistence/ ; tools/SelfCheck/",
+            "Persistence;tools/SelfCheck",
+            "Persistence/",
+            "src/*",
+        ] {
+            assert!(normalized_implementer_scope(Some(invalid)).is_none());
+            assert!(!parallel_batch_allowed(&[
+                implementer(invalid),
+                implementer("docs")
+            ]));
+        }
     }
 
     #[test]
@@ -2797,7 +2821,9 @@ mod tests {
         let mut dependency = serde_json::json!({"path":"build.gradle.kts"});
         apply_hive_child_scope("read", &mut dependency, &scope).unwrap();
         assert_eq!(dependency["path"], "build.gradle.kts");
-        assert!(apply_hive_child_scope("write", &mut dependency, &scope).is_err());
+        let error = apply_hive_child_scope("write", &mut dependency, &scope).unwrap_err();
+        assert!(error.to_string().contains("crates/Core"));
+        assert!(error.to_string().contains("separate assignment"));
 
         let mut escape = serde_json::json!({"path":"../outside.txt"});
         assert!(apply_hive_child_scope("write", &mut escape, &scope).is_err());
@@ -2891,7 +2917,10 @@ mod tests {
             assert!(apply_hive_child_scope("read", &mut input, &scope).is_err());
         }
         for tool in ["write", "edit", "file_delete"] {
-            assert!(apply_hive_child_scope(tool, &mut outside.clone(), &scope).is_err());
+            let error = apply_hive_child_scope(tool, &mut outside.clone(), &scope).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("docs/gdd.md"));
+            assert!(message.contains("separate assignment"));
         }
         let mut batch = serde_json::json!({"files":[{"path":"gdd.md"},{"path":"docs/other.md"}]});
         apply_hive_child_scope("read_many", &mut batch, &scope).unwrap();

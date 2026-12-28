@@ -10,7 +10,7 @@
     },
     "branch": {
       "type": "string",
-      "description": "Single local branch to publish to the same remote branch, for example main; custom refspecs are not supported"
+      "description": "Single local branch to the same remote branch (main), or exactly HEAD:refs/heads/BRANCH from a verified linked worktree to an existing authorized remote branch; no other refspecs"
     },
     "force": {
       "type": "boolean",

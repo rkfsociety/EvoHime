@@ -16,10 +16,10 @@ function surface(events: readonly CoreEvent[], hiveOpen = true, enabled = true, 
     {settingsOpen ? <LocalAssistantAccessPanel/> : null}{hiveOpen ? <LocalAssistantHiveProposals/> : <main>Chat route</main>}
   </LocalAssistantAccessProvider>
 }
-function response(result: unknown): CoreEvent {
+function response(result: unknown, errorCode?: string): CoreEvent {
   const requestId=(invoke.mock.calls.at(-1)?.[1] as {idempotencyKey:string}).idempotencyKey
   return {sequenceId:0,taskId:'',eventType:'local_assistant_bridge.result',executionEvent:null,
-    payload:JSON.stringify({request_id:requestId,accepted:true,result})}
+    payload:JSON.stringify(errorCode ? {request_id:requestId,accepted:false,error_code:errorCode} : {request_id:requestId,accepted:true,result})}
 }
 const operations = () => invoke.mock.calls.map(call => (call[1] as {operation:string}).operation)
 describe('local assistant owner consent',()=>{
@@ -56,7 +56,8 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({grants:[grant],projects})]))
     fireEvent.change(screen.getByRole('combobox'),{target:{value:'project-a'}})
     fireEvent.click(screen.getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
-    fireEvent.click(screen.getByRole('radio',{name:/всех текущих и будущих зарегистрированных проектов/i}))
+    fireEvent.click(screen.getByRole('checkbox',{name:'Статус одного проекта Улья'}))
+    fireEvent.click(screen.getByRole('checkbox',{name:/всех текущих и будущих зарегистрированных проектов/i}))
     const allow=screen.getByRole('button',{name:'Разрешить список проектов'}) as HTMLButtonElement
     expect(allow.disabled).toBe(true)
     expect(screen.queryByRole('checkbox',{name:'Разрешить предложения задач для этого проекта'})).toBeNull()
@@ -164,5 +165,93 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({grants:[active,otherPairing],projects})],false))
     rerender(surface([response({proposals:[{...proposal,proposal_id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',goal:'Новое предложение'}]})],false))
     expect(within(screen.getByRole('dialog',{name:'Новое предложение задачи'})).getByText('Новое предложение')).toBeTruthy()
+  })
+
+  it('allows independent combined categories only after explicit fingerprint, project and proposal opt-in in English',()=>{
+    locale.value='en'
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[grant],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
+    const projectCheck=within(modal).getByRole('checkbox',{name:'Status of one Hive project'}) as HTMLInputElement
+    const inventoryCheck=within(modal).getByRole('checkbox',{name:/all current and future registered Hive projects/i}) as HTMLInputElement
+    expect(projectCheck.checked).toBe(true)
+    expect(inventoryCheck.checked).toBe(false)
+    fireEvent.change(within(modal).getByRole('combobox'),{target:{value:'project-a'}})
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    fireEvent.click(inventoryCheck)
+    const allow=within(modal).getByRole('button',{name:'Allow selected permissions'}) as HTMLButtonElement
+    expect(projectCheck.checked && inventoryCheck.checked).toBe(true)
+    expect(allow.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    const proposals=within(modal).getByRole('checkbox',{name:'Allow task proposals for this project'}) as HTMLInputElement
+    expect(proposals.checked).toBe(false)
+    fireEvent.click(proposals)
+    fireEvent.click(allow)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'project_and_hive_inventory',project_id:'project-a',allow_proposals:true})
+    }))
+    expect(operations()).toEqual(['local_bridge.owner_list','local_bridge.approve'])
+  })
+  it('updates current scope explicitly and keeps deferred proposals reviewable at the new revision even when new submissions are disabled',()=>{
+    const active={...grant,state:'active',version:2,scope_kind:'project',project_id:'project-a',allow_proposals:true}
+    const proposal={connection_id:connectionId,grant_version:2,proposal_id:proposalId,project_id:'project-a',state:'pending',goal:'Проверить проект',created_at_ms:1000,updated_at_ms:1001}
+    const {rerender}=render(surface([]))
+    rerender(surface([response({grants:[active],projects})]))
+    rerender(surface([response({proposals:[proposal]})]))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Позже'}))
+    fireEvent.click(screen.getByRole('button',{name:'Изменить разрешения'}))
+    const modal=screen.getByRole('dialog',{name:'Изменить доступ локального ассистента'})
+    const allow=within(modal).getByRole('button',{name:'Сохранить разрешения'}) as HTMLButtonElement
+    expect(allow.disabled).toBe(true)
+    expect((within(modal).getByRole('combobox') as HTMLSelectElement).value).toBe('project-a')
+    expect((within(modal).getByRole('checkbox',{name:'Разрешить предложения задач для этого проекта'}) as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:/всех текущих и будущих зарегистрированных проектов/i}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Разрешить предложения задач для этого проекта'}))
+    fireEvent.click(allow)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
+      payload:JSON.stringify({fingerprint,scope_kind:'project_and_hive_inventory',project_id:'project-a',allow_proposals:false})
+    }))
+    const updated={...active,version:3,scope_kind:'project_and_hive_inventory',allow_proposals:false}
+    rerender(surface([response(updated)]))
+    expect(operations().at(-1)).toBe('local_bridge.owner_proposals')
+    rerender(surface([response({proposals:[{...proposal,grant_version:3}]})]))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText('Проверить проект')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button',{name:'Отметить просмотренным'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.owner_review_proposal',connectionId,expectedVersion:3,payload:JSON.stringify({proposal_id:proposalId})
+    }))
+  })
+  it('does not silently apply locked or stale scope edits, and waits for a new owner snapshot',()=>{
+    const active={...grant,state:'active',version:2,scope_kind:'project_and_hive_inventory',project_id:'project-a',allow_proposals:false}
+    const {rerender}=render(surface([]))
+    rerender(surface([response({grants:[active],projects})]))
+    rerender(surface([response({proposals:[]})]))
+    fireEvent.click(screen.getByRole('button',{name:'Изменить разрешения'}))
+    const modal=screen.getByRole('dialog',{name:'Изменить доступ локального ассистента'})
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Статус одного проекта Улья'}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
+    fireEvent.click(within(modal).getByRole('button',{name:'Сохранить разрешения'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
+      payload:JSON.stringify({fingerprint,scope_kind:'hive_inventory'})
+    }))
+    rerender(surface([response(undefined,'proposal_binding_locked')]))
+    expect(within(modal).getByRole('status').textContent).toContain('Нельзя убрать или заменить проект')
+    expect(screen.getByText('Project A · Только статус')).toBeTruthy()
+    fireEvent.click(within(modal).getByRole('button',{name:'Сохранить разрешения'}))
+    rerender(surface([response(undefined,'revision_conflict')]))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('button',{name:'Изменить разрешения'})).toBeNull()
+    expect(screen.getByRole('status').textContent).toContain('Доступ изменился')
+    act(()=>vi.advanceTimersByTime(5_000))
+    rerender(surface([response({grants:[{...active,version:3}],projects})]))
+    rerender(surface([response({proposals:[]})]))
+    expect(screen.getByRole('button',{name:'Изменить разрешения'})).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(operations().filter(operation=>operation==='local_bridge.owner_update_scope')).toHaveLength(2)
   })
 })

@@ -7062,7 +7062,7 @@ fn validate_remote_url(raw: &str) -> Result<(), ToolError> {
 
 **Файл:** `crates/tool-runtime/src/tools/git.rs` (константы 50–57, вход 110–116, исполнение 381–397, политика 512–556)
 
-**Что делает:** публикует локальные коммиты в настроенный remote; force-режимы и аналогичные флаги запрещены.
+**Что делает:** публикует одну обычную локальную ветку либо точный HEAD проверенного отдельного worktree в существующую разрешённую ветку `HEAD:refs/heads/BRANCH`. Для worktree проверяются точный SHA удалённой ветки и возможность fast-forward до отправки, затем точные локальный и удалённый SHA после неё. Произвольные refspec, принудительная отправка и удаление веток запрещены. При конфликте требуется заново сверить состояние, а не повторять тот же вызов.
 
 **Регистрация (константы и запись в registry):**
 `crates/tool-runtime/src/tools/git.rs`, строки 50–57:
@@ -14646,7 +14646,7 @@ pub async fn execute(_ctx: &ToolContext, _input: Value) -> Result<ToolResult, To
                 "agent_name": string("Short human-readable Russian name for this agent (e.g. 'Исследователь ядра')"),
                 "department": string("Optional sector/department identifier"),
                 "plan_summary": string("User-facing summary of the plan required before mutating/test steps"),
-                "scope": string("Optional target files or module scope"),
+                "scope": string("For implementer: exactly one workspace-relative file or existing directory, no trailing slash, glob, semicolon or list; separate assignments for independent paths. A missing path is one new file, not a directory. Correct invalid scope; never omit it to bypass rejection."),
                 "acceptance_criteria": {"type": "array", "items": string("Verifiable completion criterion")},
                 "max_steps": integer(),
                 "timeout_ms": integer(),

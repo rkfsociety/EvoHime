@@ -399,13 +399,16 @@ describe('renderer command surface', () => {
     const payload=JSON.stringify({fingerprint:'a'.repeat(64),project_id:'project-a'})
     expect(invoke('core.remoteConversationChannels',{operation:'local_bridge.approve',connectionId,payload,expectedVersion:1,idempotencyKey})).toMatchObject({ok:true})
     expect(sent.at(-1)).toMatchObject({requestId:idempotencyKey,remoteConversationChannels:{operation:'local_bridge.approve',payload:Buffer.from(payload)}})
+    const updatePayload=JSON.stringify({fingerprint:'a'.repeat(64),scope_kind:'project_and_hive_inventory',project_id:'project-a',allow_proposals:false})
+    expect(invoke('core.remoteConversationChannels',{operation:'local_bridge.owner_update_scope',connectionId,payload:updatePayload,expectedVersion:2,idempotencyKey})).toMatchObject({ok:true})
+    expect(sent.at(-1)).toMatchObject({requestId:idempotencyKey,remoteConversationChannels:{operation:'local_bridge.owner_update_scope',connectionId,payload:Buffer.from(updatePayload),expectedVersion:2,idempotencyKey}})
     const proposalPayload=JSON.stringify({proposal_id:'00000000-0000-4000-8000-000000000003'})
     for(const operation of ['local_bridge.owner_review_proposal','local_bridge.owner_dismiss_proposal']) {
       expect(invoke('core.remoteConversationChannels',{operation,connectionId,payload:proposalPayload,expectedVersion:2,idempotencyKey})).toMatchObject({ok:true})
       expect(sent.at(-1)).toMatchObject({requestId:idempotencyKey,remoteConversationChannels:{operation,connectionId,payload:Buffer.from(proposalPayload),expectedVersion:2,idempotencyKey}})
     }
     const count=sent.length
-    for(const operation of ['local_bridge.request','local_bridge.challenge','local_bridge.status','local_bridge.submit_proposal','local_bridge.get_proposal_status','local_bridge.cancel_proposal','local_bridge.approve']) {
+    for(const operation of ['local_bridge.request','local_bridge.challenge','local_bridge.status','local_bridge.submit_proposal','local_bridge.get_proposal_status','local_bridge.cancel_proposal','local_bridge.approve','local_bridge.owner_update_scope']) {
       expect(invoke('core.remoteConversationChannels',{operation,connectionId,payload:'',idempotencyKey})).toMatchObject({ok:false,code:'invalid-payload'})
     }
     expect(sent).toHaveLength(count)
