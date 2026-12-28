@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio::net::windows::named_pipe::ClientOptions;
 
-const CHILD_NAME: &str = "owner_process_fixture_child";
+const CHILD_NAME: &str = "installed_shape_owner_accepts_only_original_shell_generation";
 const ROLE_ENV: &str = "EVOHIME_TEST_OWNER_FIXTURE_ROLE";
 const ROOT_ENV: &str = "EVOHIME_TEST_OWNER_FIXTURE_ROOT";
 const WAIT: Duration = Duration::from_secs(30);
@@ -46,7 +46,7 @@ fn spawn(root: &Path, image: &str, role: &str) -> OwnedChild {
     let test = format!("{module}::{CHILD_NAME}");
     OwnedChild(
         Command::new(root.join(image))
-            .args(["--ignored", "--exact", &test, "--nocapture"])
+            .args(["--exact", &test, "--nocapture"])
             .env(ROOT_ENV, root)
             .env(ROLE_ENV, role)
             .env_remove("EVOHIME_DEV_MODE")
@@ -187,8 +187,7 @@ async fn check_actual_core_peers(root: &Path) {
     }
 }
 
-#[test]
-#[ignore = "spawn only from the isolated owner process test"]
+// Only invoked by the parent fixture test in an exact child process.
 fn owner_process_fixture_child() {
     let root = PathBuf::from(std::env::var_os(ROOT_ENV).expect("fixture root"));
     let role = std::env::var(ROLE_ENV).expect("fixture role");
@@ -221,6 +220,13 @@ fn owner_process_fixture_child() {
 
 #[test]
 fn installed_shape_owner_accepts_only_original_shell_generation() {
+    // The same harness entry point runs all child roles; no separate ignored
+    // test is registered. Normal invocations always exercise the full fixture.
+    if std::env::var_os(ROLE_ENV).is_some() {
+        owner_process_fixture_child();
+        return;
+    }
+    assert!(std::env::var_os(ROOT_ENV).is_none());
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
     harden_directory_owner_only(root).unwrap();
