@@ -1814,6 +1814,8 @@ body {
   font-size: 12.5px;
 }
 
+.message__note--pending { color: var(--warning); }
+
 .message--working {
   min-height: 22px;
   justify-content: center;

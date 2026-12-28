@@ -6,12 +6,20 @@
   "properties": {
     "remote": {
       "type": "string",
-      "description": "Optional remote name"
+      "description": "Configured remote name, for example origin"
     },
     "branch": {
       "type": "string",
-      "description": "Optional branch name"
+      "description": "Single local branch to publish to the same remote branch, for example main; custom refspecs are not supported"
+    },
+    "force": {
+      "type": "boolean",
+      "description": "Must be false if specified; force push is not allowed"
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "required": [
+    "remote",
+    "branch"
+  ]
 }

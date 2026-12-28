@@ -1061,6 +1061,67 @@ pub(crate) async fn verification_revision(root: &Path) -> Option<String> {
     Some(sha256(hashes.join(":").as_bytes()))
 }
 
+/// Local identity for a previously authorized publication receipt. Only a
+/// clean, unchanged checkout of the exact published branch is resumable. The
+/// configured remote endpoints are hashed, never persisted as raw URLs. No
+/// remote requests are made, and unrelated dirty files are not opened.
+pub(crate) async fn published_workspace_revision(
+    root: &Path,
+    expected: &str,
+    remote: &str,
+    reference: &str,
+) -> Option<String> {
+    if remote.is_empty() || remote.starts_with('-') || current_head(root).await.ok()?? != expected {
+        return None;
+    }
+    let prefix = run_git(root, &["rev-parse", "--show-prefix"], None)
+        .await
+        .ok()?;
+    let head_ref = run_git(root, &["symbolic-ref", "--quiet", "HEAD"], None)
+        .await
+        .ok()?;
+    if !prefix.iter().all(u8::is_ascii_whitespace)
+        || std::str::from_utf8(&head_ref).ok()?.trim() != reference
+    {
+        return None;
+    }
+    let status_args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ];
+    if !run_git(root, &status_args, None).await.ok()?.is_empty() {
+        return None;
+    }
+    let fetch_args = ["remote", "get-url", "--all", remote];
+    let push_args = ["remote", "get-url", "--push", "--all", remote];
+    let fetch = run_git(root, &fetch_args, None).await.ok()?;
+    let push = run_git(root, &push_args, None).await.ok()?;
+    if fetch.is_empty()
+        || push.is_empty()
+        || fetch != run_git(root, &fetch_args, None).await.ok()?
+        || push != run_git(root, &push_args, None).await.ok()?
+        || head_ref
+            != run_git(root, &["symbolic-ref", "--quiet", "HEAD"], None)
+                .await
+                .ok()?
+        || current_head(root).await.ok()?? != expected
+        || !run_git(root, &status_args, None).await.ok()?.is_empty()
+    {
+        return None;
+    }
+    Some(sha256(
+        format!(
+            "{expected}:{remote}:{reference}:{}:{}",
+            sha256(&fetch),
+            sha256(&push)
+        )
+        .as_bytes(),
+    ))
+}
+
 async fn capture_snapshot(root: PathBuf, now_ms: i64) -> Result<GitSnapshot, ChangeSetError> {
     let top = run_git(&root, &["rev-parse", "--show-toplevel"], None).await?;
     let reported = PathBuf::from(String::from_utf8_lossy(&top).trim());

@@ -79,7 +79,7 @@
 }
 .hive-task-badge[data-status="running"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
 .hive-task-badge[data-status="successful"] { color: #61cba4; border-color: #3a8069; }
-.hive-task-badge[data-status="partial"], .hive-task-badge[data-status="budget_exhausted"], .hive-task-badge[data-status="blocked"] { color: #dfb86e; border-color: #846c42; }
+.hive-task-badge[data-status="waiting_for_ci"], .hive-task-badge[data-status="partial"], .hive-task-badge[data-status="budget_exhausted"], .hive-task-badge[data-status="blocked"] { color: #dfb86e; border-color: #846c42; }
 .hive-task-badge[data-status="failed"] { color: #f1959b; border-color: #a45b62; }
 .hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs button { overflow-wrap: anywhere; font-size: clamp(10px, .75vw, 12px); }

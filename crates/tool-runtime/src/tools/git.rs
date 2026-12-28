@@ -60,7 +60,7 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Stable registry identifier for publishing commits to a remote.
 pub const PUSH_NAME: &str = "git_push";
 /// User-facing description of the push tool.
-pub const PUSH_DESCRIPTION: &str = "Publish commits to a configured remote and branch. Use this tool for authorized pushes; shell push is blocked.";
+pub const PUSH_DESCRIPTION: &str = "Publish commits to one explicitly specified configured remote and branch; verifies the remote commit SHA. Use this tool for authorized pushes; shell push is blocked.";
 /// Permission required to publish repository changes.
 pub const PUSH_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
 /// Maximum runtime for a repository push.
@@ -231,6 +231,7 @@ pub async fn commit(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolE
         })?;
 
     let message = with_evohime_co_author(&input.message);
+    let previous_revision = local_commit_revision(ctx, "HEAD").await;
     let commit_result = if let Some(raw_paths) = input.paths.as_deref() {
         let paths = validate_commit_paths(ctx, raw_paths)?;
         let mut add_args = Vec::with_capacity(paths.len() + 2);
@@ -259,7 +260,14 @@ pub async fn commit(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolE
     };
 
     match commit_result {
-        Ok(result) => Ok(result),
+        Ok(mut result) => {
+            // Локальный SHA подтверждает только созданный коммит, но не публикацию.
+            let revision = local_commit_revision(ctx, "HEAD").await;
+            if revision.is_some() && revision != previous_revision {
+                result.structured["commit_revision"] = json!(revision);
+            }
+            Ok(result)
+        }
         Err(ToolError::Execution(message))
             if message.contains("nothing to commit")
                 || message.contains("nothing added to commit")
@@ -437,22 +445,292 @@ pub async fn pull(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
     run_git(ctx, &args).await
 }
 
-/// Publishes local commits to the configured remote.
+/// Publishes one explicit local branch to the configured remote and verifies its exact remote ref.
 pub async fn push(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
+    if input.as_object().is_some_and(|object| {
+        object
+            .keys()
+            .any(|key| !matches!(key.as_str(), "remote" | "branch" | "force"))
+    }) {
+        return Err(ToolError::InvalidInput {
+            tool: PUSH_NAME.into(),
+            message: "unsupported push input; specify one configured remote and branch".into(),
+        });
+    }
     let input = parse_optional_input::<RemoteInput>(&input, PUSH_NAME)?;
-
-    // Validate network policy (7.12)
     validate_push_policy(&input)?;
-    validate_configured_remote(ctx, input.remote.as_deref().unwrap_or("origin")).await?;
+    // Без явных remote/branch push.default, pushRemote и refspec из конфигурации
+    // могут выбрать другой набор ссылок. Не подтверждаем неоднозначную публикацию.
+    let remote = input
+        .remote
+        .as_deref()
+        .ok_or_else(|| ToolError::InvalidInput {
+            tool: PUSH_NAME.into(),
+            message: "specify a configured remote (for example origin)".into(),
+        })?;
+    let branch = input
+        .branch
+        .as_deref()
+        .ok_or_else(|| ToolError::InvalidInput {
+            tool: PUSH_NAME.into(),
+            message: "specify the branch to publish (for example main)".into(),
+        })?;
+    let reference = publication_branch_ref(branch).ok_or_else(|| ToolError::InvalidInput {
+        tool: PUSH_NAME.into(),
+        message: "only a single ordinary branch is supported for git push".into(),
+    })?;
+    let endpoint = publication_remote(ctx, remote).await?;
+    let mut check_ref = Command::new("git");
+    check_ref.args(["check-ref-format", reference.as_str()]);
+    if !run_bounded_git(&mut check_ref)
+        .await
+        .is_ok_and(|output| output.status.success())
+    {
+        return Err(ToolError::InvalidInput {
+            tool: PUSH_NAME.into(),
+            message: "invalid push branch reference".into(),
+        });
+    }
+    let revision = local_commit_revision(ctx, &reference)
+        .await
+        .ok_or_else(|| {
+            ToolError::Execution("local push branch does not resolve to a full commit SHA".into())
+        })?;
 
-    let mut args = vec!["push"];
-    if let Some(remote) = input.remote.as_deref() {
-        args.push(remote);
+    // Отправляем именно тот коммит, который проверили, и только одну ветку.
+    // Явный refspec исключает побочные теги и зависимость от push.default.
+    let refspec = format!("{revision}:{reference}");
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(&ctx.workspace_root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "--",
+            remote,
+            &refspec,
+        ]);
+    let output = run_bounded_git(&mut command).await.map_err(|_| {
+        ToolError::Execution(
+            "git push outcome unknown; the Git process could not be observed".into(),
+        )
+    })?;
+    if !output.status.success() {
+        // Git/hook stdout и stderr могут содержать адреса, секреты и сторонний текст.
+        return Err(ToolError::Execution(
+            "git push failed; remote publication is not confirmed".into(),
+        ));
     }
-    if let Some(branch) = input.branch.as_deref() {
-        args.push(branch);
+
+    // Read-only проверка относится только к уже разрешённому remote/ref.
+    // Даже успешный push и локальный HEAD сами по себе не доказывают публикацию.
+    let verified = tokio::time::timeout(Duration::from_secs(8), async {
+        if publication_remote(ctx, remote).await.ok().as_ref() != Some(&endpoint) {
+            return false;
+        }
+        let mut query = Command::new("git");
+        query
+            .arg("-C")
+            .arg(&ctx.workspace_root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "ls-remote",
+                "--refs",
+                "--exit-code",
+                "--",
+                remote,
+                reference.as_str(),
+            ]);
+        let Ok(observed) = run_bounded_git(&mut query).await else {
+            return false;
+        };
+        observed.status.success()
+            && exact_remote_revision(&observed.stdout, &reference).as_deref()
+                == Some(revision.as_str())
+            && publication_remote(ctx, remote).await.ok().as_ref() == Some(&endpoint)
+    })
+    .await
+    .unwrap_or(false);
+
+    Ok(ToolResult {
+        output: if verified {
+            "Git push completed; exact remote branch SHA confirmed".into()
+        } else {
+            "Git push completed, but remote branch SHA was not confirmed".into()
+        },
+        structured: json!({
+            "status_code": output.status.code(),
+            "command": format!("git push {remote} {reference}"),
+            "stdout": "",
+            "stderr": "",
+            "stdout_truncated": false,
+            "stderr_truncated": false,
+            "output_redacted": !output.stdout.is_empty() || !output.stderr.is_empty(),
+            "publication": {
+                "status": if verified { "confirmed" } else { "unconfirmed" },
+                "remote": remote,
+                "repository": endpoint.repository,
+                "reference": reference,
+                "revision": revision,
+                "verified_remote_revision": if verified { Some(revision.as_str()) } else { None },
+            }
+        }),
+    })
+}
+
+fn publication_branch_ref(branch: &str) -> Option<String> {
+    let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    if name.is_empty()
+        || name.starts_with(['-', '+'])
+        || (branch.starts_with("refs/") && !branch.starts_with("refs/heads/"))
+        || name.contains([':', '*', '?', '[', ' ', '\\', '\0', '\r', '\n', '\t'])
+    {
+        return None;
     }
-    run_git(ctx, &args).await
+    Some(format!("refs/heads/{name}"))
+}
+
+fn full_git_oid(value: &str) -> Option<String> {
+    if matches!(value.len(), 40 | 64)
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && value.bytes().any(|byte| byte != b'0')
+    {
+        Some(value.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+async fn local_commit_revision(ctx: &ToolContext, reference: &str) -> Option<String> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(&ctx.workspace_root).args([
+        "rev-parse",
+        "--verify",
+        &format!("{reference}^{{commit}}"),
+    ]);
+    let output = run_bounded_git(&mut command).await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    full_git_oid(std::str::from_utf8(&output.stdout).ok()?.trim())
+}
+
+fn exact_remote_revision(stdout: &[u8], reference: &str) -> Option<String> {
+    if stdout.len() > MAX_GIT_OUTPUT_BYTES {
+        return None;
+    }
+    let mut lines = std::str::from_utf8(stdout).ok()?.lines();
+    let (oid, observed_ref) = lines.next()?.split_once('\t')?;
+    if observed_ref != reference || lines.next().is_some() {
+        return None;
+    }
+    full_git_oid(oid)
+}
+
+#[derive(PartialEq, Eq)]
+struct PublicationRemote {
+    // Полный адрес нужен только для сверки конфигурации в памяти. Не выводить его.
+    endpoint: String,
+    repository: String,
+}
+
+async fn publication_remote(
+    ctx: &ToolContext,
+    remote: &str,
+) -> Result<PublicationRemote, ToolError> {
+    if remote.is_empty()
+        || remote.starts_with('-')
+        || !remote
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(ToolError::Execution("git remote name is not safe".into()));
+    }
+    // remote.get-url --all учитывает URL rewrites. Разные push/fetch endpoint или
+    // несколько адресов не позволяют подтвердить одну публикацию одной проверкой.
+    let read = single_remote_url(ctx, remote, false).await?;
+    let write = single_remote_url(ctx, remote, true).await?;
+    if read != write {
+        return Err(ToolError::Execution(
+            "distinct push and fetch URLs are not supported for verified publication".into(),
+        ));
+    }
+    let repository = publication_repository(&write)?;
+    Ok(PublicationRemote {
+        endpoint: write,
+        repository,
+    })
+}
+
+async fn single_remote_url(
+    ctx: &ToolContext,
+    remote: &str,
+    push: bool,
+) -> Result<String, ToolError> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(&ctx.workspace_root)
+        .args(["remote", "get-url", "--all"]);
+    if push {
+        command.arg("--push");
+    }
+    command.arg(remote);
+    let output = run_bounded_git(&mut command)
+        .await
+        .map_err(|_| ToolError::Execution("git remote URL is unavailable".into()))?;
+    if output.status.success() && output.stdout.len() <= MAX_GIT_OUTPUT_BYTES {
+        if let Ok(stdout) = std::str::from_utf8(&output.stdout) {
+            let mut lines = stdout.lines();
+            if let Some(url) = lines.next() {
+                if !url.is_empty() && lines.next().is_none() {
+                    return Ok(url.to_owned());
+                }
+            }
+        }
+    }
+    Err(ToolError::Execution(
+        "one configured git remote URL is required".into(),
+    ))
+}
+
+fn publication_repository(raw: &str) -> Result<String, ToolError> {
+    #[cfg(test)]
+    if std::path::Path::new(raw).is_absolute() {
+        return Ok("local-test".into());
+    }
+    validate_remote_url(raw)?;
+    let (host, path) = if raw.contains("://") {
+        let url = Url::parse(raw)
+            .map_err(|_| ToolError::Execution("git remote URL is invalid".into()))?;
+        (
+            url.host_str().unwrap_or_default().to_ascii_lowercase(),
+            url.path().trim_matches('/').to_owned(),
+        )
+    } else {
+        let (host, path) = raw
+            .strip_prefix("git@")
+            .and_then(|value| value.split_once(':'))
+            .ok_or_else(|| ToolError::Execution("git remote URL is invalid".into()))?;
+        (host.to_ascii_lowercase(), path.trim_matches('/').to_owned())
+    };
+    let path = path.strip_suffix(".git").unwrap_or(&path);
+    if path.split('/').count() < 2
+        || path.split('/').any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+    {
+        return Err(ToolError::Execution(
+            "git remote repository identity is not supported".into(),
+        ));
+    }
+    Ok(format!("{host}/{path}"))
 }
 
 /// Returns a bounded history for the current repository or an optional path.
@@ -601,11 +879,9 @@ fn validate_push_policy(input: &RemoteInput) -> Result<(), ToolError> {
                 let allowed_remotes: Vec<&str> =
                     allowlist_str.split(',').map(|s| s.trim()).collect();
                 if !allowed_remotes.contains(&remote_trimmed) {
-                    return Err(ToolError::Execution(format!(
-                        "push to remote '{}' is not allowed (allowlist: {})",
-                        remote_trimmed,
-                        allowed_remotes.join(", ")
-                    )));
+                    return Err(ToolError::Execution(
+                        "push remote is not on the configured allowlist".into(),
+                    ));
                 }
             }
         }
@@ -1159,6 +1435,12 @@ mod tests {
         .await
         .expect("push succeeds");
         assert!(!push_result.output.is_empty());
+        assert_eq!(push_result.structured["publication"]["status"], "confirmed");
+        assert_eq!(push_result.structured["publication"]["remote"], "origin");
+        assert_eq!(
+            push_result.structured["publication"]["reference"],
+            "refs/heads/main"
+        );
 
         let head_before = StdCommand::new("git")
             .args(["rev-parse", "HEAD"])
@@ -1166,6 +1448,12 @@ mod tests {
             .output()
             .expect("HEAD before fetch")
             .stdout;
+        let expected = std::str::from_utf8(&head_before).expect("HEAD SHA").trim();
+        assert_eq!(push_result.structured["publication"]["revision"], expected);
+        assert_eq!(
+            push_result.structured["publication"]["verified_remote_revision"],
+            expected
+        );
         run(
             ctx.workspace_root.as_path(),
             &[
@@ -1263,6 +1551,66 @@ mod tests {
         )
         .await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn publication_remote_ref_parser_requires_exact_single_full_revision() {
+        let oid = "1234567890abcdef1234567890abcdef12345678";
+        let reference = "refs/heads/main";
+        let good = format!("{oid}\t{reference}\r\n");
+        assert_eq!(
+            exact_remote_revision(good.as_bytes(), reference).as_deref(),
+            Some(oid)
+        );
+        for bad in [
+            format!("{oid}\trefs/heads/main-other\n"),
+            format!("{oid}\trefs/tags/main\n"),
+            format!("12345678\t{reference}\n"),
+            format!("{}\t{reference}\n", "0".repeat(40)),
+            format!("{oid}\t{reference}\n{oid}\t{reference}\n"),
+            format!("{oid}\t{reference}\nremote: success\n"),
+            format!("{oid} {reference}\n"),
+        ] {
+            assert_eq!(exact_remote_revision(bad.as_bytes(), reference), None);
+        }
+        let oid64 = "a".repeat(64);
+        let sha256 = format!("{oid64}\t{reference}\n");
+        assert_eq!(
+            exact_remote_revision(sha256.as_bytes(), reference),
+            Some(oid64)
+        );
+    }
+
+    #[test]
+    fn publication_rejects_ambiguous_refspecs_and_never_uses_url_as_identity() {
+        assert_eq!(
+            publication_branch_ref("main").as_deref(),
+            Some("refs/heads/main")
+        );
+        assert_eq!(
+            publication_branch_ref("refs/heads/main").as_deref(),
+            Some("refs/heads/main")
+        );
+        for unsupported in [
+            "",
+            "+main",
+            "--mirror",
+            "main:other",
+            ":main",
+            "refs/tags/main",
+            "refs/heads/*",
+        ] {
+            assert_eq!(publication_branch_ref(unsupported), None);
+        }
+        assert_eq!(
+            publication_repository("https://github.com/rkfsociety/EvoHime.git").unwrap(),
+            "github.com/rkfsociety/EvoHime"
+        );
+        assert_eq!(
+            publication_repository("git@github.com:rkfsociety/EvoHime.git").unwrap(),
+            "github.com/rkfsociety/EvoHime"
+        );
+        assert!(publication_repository("https://token@github.com/rkfsociety/EvoHime.git").is_err());
     }
 
     #[test]
@@ -1370,6 +1718,7 @@ mod tests {
             result.structured.get("ok").and_then(|v| v.as_bool()),
             Some(false)
         );
+        assert!(result.structured.get("commit_revision").is_none());
     }
 
     #[tokio::test]
@@ -1392,6 +1741,12 @@ mod tests {
         assert!(
             result.output.contains("Add notes") || result.output.contains("completed successfully")
         );
+
+        assert_eq!(
+            result.structured["commit_revision"].as_str(),
+            local_commit_revision(&ctx, "HEAD").await.as_deref()
+        );
+        assert!(result.structured["commit_revision"].as_str().is_some());
 
         let body = run_git(&ctx, &["show", "-s", "--format=%B", "HEAD"])
             .await

@@ -70,6 +70,7 @@ interface HiveChatMessage {
   readonly role: 'user' | 'queen'
   readonly text: string
   readonly failed?: boolean
+  readonly waitingForCi?: boolean
 }
 
 interface HiveUserPrompt {
@@ -615,6 +616,7 @@ interface HiveActivityCountsView {
   readonly tasks_successful: number | null
   readonly tasks_partial: number | null
   readonly tasks_budget_exhausted: number | null
+  readonly tasks_waiting_for_ci: number | null
   readonly tasks_other_completion: number | null
   readonly child_failures: number | null
   readonly task_failure_details: readonly HiveSummaryFailureView[] | null
@@ -653,7 +655,7 @@ function readHiveActivitySummary(event: CoreEvent | undefined, projectId: string
     return {
       ...(row as unknown as HiveActivityCountsView),
       tasks_successful: count('tasks_successful'), tasks_partial: count('tasks_partial'),
-      tasks_budget_exhausted: count('tasks_budget_exhausted'), tasks_other_completion: count('tasks_other_completion'),
+      tasks_budget_exhausted: count('tasks_budget_exhausted'), tasks_waiting_for_ci: count('tasks_waiting_for_ci'), tasks_other_completion: count('tasks_other_completion'),
       child_failures: count('child_failures'),
       task_failure_details: readHiveSummaryFailures(row['task_failure_details']),
       child_failure_details: readHiveSummaryFailures(row['child_failure_details']),
@@ -1641,13 +1643,18 @@ function hiveToolFailure(body: Record<string, unknown>): string | undefined {
   return 'tool_execution_failed'
 }
 
+function isWaitingForCi(body: Record<string, unknown>): boolean {
+  return (body['terminal_status'] ?? body['status']) === 'waiting_for_ci'
+}
+
 function isIncompleteHiveCompletion(body: Record<string, unknown>): boolean {
   const status = body['terminal_status'] ?? body['status']
-  return typeof status === 'string' && status !== 'completed' && status.length > 0
+  return typeof status === 'string' && status !== 'completed' && status !== 'success' && status !== 'waiting_for_ci' && status.length > 0
 }
 
 export function hiveLogLevel(event: CoreEvent): HiveLogLevel {
   const eventType = event.eventType
+  if (eventType === 'task.completed' && isWaitingForCi(eventBody(event))) return 'info'
   if (eventType === 'task.completed' && isIncompleteHiveCompletion(eventBody(event))) return 'warning'
   if (eventType === 'tool.output' && hiveToolFailure(eventBody(event))) return 'warning'
   if (eventType === 'approval.required') return 'warning'
@@ -1856,6 +1863,9 @@ function describeHiveEvent(
   const taskLabel = actor === 'Королева Ева' ? event.taskId : actor
   if (event.eventType === 'task.failed' && !body['error_code'] && !body['error']) {
     return `Задача остановлена с ошибкой · ${taskLabel}`
+  }
+  if (event.eventType === 'task.completed' && isWaitingForCi(body)) {
+    return `${translate('Ожидание CI')} · ${taskLabel}`
   }
   if (event.eventType === 'task.completed' && isIncompleteHiveCompletion(body)) {
     return `Задача завершена частично · ${taskLabel}`
@@ -2433,7 +2443,7 @@ function extractHiveChatMessages(
 ): readonly HiveChatMessage[] {
   const items: Array<HiveChatMessage & { readonly order: number }> = []
   const promptTaskIds = new Set<string>()
-  const queenByTask = new Map<string, { text: string; order: number; failed: boolean }>()
+  const queenByTask = new Map<string, { text: string; order: number; failed: boolean; waitingForCi?: boolean }>()
   const minSequenceByTask = new Map<string, number>()
   let maxSequence = 0
 
@@ -2496,12 +2506,11 @@ function extractHiveChatMessages(
     if (event.eventType === 'task.completed' || event.eventType === 'agent.message.finalized') {
       const finalMessage = readEventString(payload, 'final_message') || readEventString(payload, 'summary')
       const existing = queenByTask.get(taskKey)
-      if (finalMessage.length > 0) {
-        queenByTask.set(taskKey, { text: finalMessage, order: event.sequenceId,
-          failed: (existing?.failed ?? false) || isIncompleteHiveCompletion(payload ?? {}) })
-      } else if (existing) {
-        queenByTask.set(taskKey, { ...existing, order: event.sequenceId,
-          failed: existing.failed || isIncompleteHiveCompletion(payload ?? {}) })
+      const typedStatus = payload?.['terminal_status'] ?? payload?.['status']
+      const waitingForCi = isWaitingForCi(payload ?? {}) || (typedStatus == null && existing?.waitingForCi === true)
+      const failed = waitingForCi ? false : isIncompleteHiveCompletion(payload ?? {}) || (typedStatus == null && existing?.failed === true)
+      if (finalMessage.length > 0 || existing || waitingForCi) {
+        queenByTask.set(taskKey, { text: finalMessage || existing?.text || '', order: event.sequenceId, failed, waitingForCi })
       }
       continue
     }
@@ -2526,7 +2535,7 @@ function extractHiveChatMessages(
 
     if (event.eventType === 'task.stopped') {
       const existing = queenByTask.get(taskKey)
-      if (!existing || existing.text.trim().length === 0) {
+      if (!existing || existing.text.trim().length === 0 || existing.waitingForCi) {
         queenByTask.set(taskKey, {
           text: 'Задача остановлена.',
           order: event.sequenceId,
@@ -2538,12 +2547,13 @@ function extractHiveChatMessages(
 
   for (const [taskKey, queen] of queenByTask.entries()) {
     const text = queen.text.trim()
-    if (text.length === 0) continue
+    if (text.length === 0 && !queen.waitingForCi) continue
     items.push({
       id: `queen-${taskKey}`,
       role: 'queen',
       text,
       failed: queen.failed,
+      ...(queen.waitingForCi ? {waitingForCi: true} : {}),
       order: queen.order
     })
   }
@@ -2551,7 +2561,7 @@ function extractHiveChatMessages(
   return items
     .sort((left, right) => left.order - right.order)
     .slice(-limit)
-    .map(({ id, role, text, failed }) => ({ id, role, text, ...(failed ? { failed } : {}) }))
+    .map(({ id, role, text, failed, waitingForCi }) => ({ id, role, text, ...(failed ? { failed } : {}), ...(waitingForCi ? {waitingForCi} : {}) }))
 }
 
 function formatQueenFailureText(errorCodeOrMessage: string): string {
@@ -5414,6 +5424,7 @@ export function HiveDashboard({
                       <div><strong>{periodSummary.tasks_successful}</strong> {translate('Успешно')}</div>
                       <div><strong>{periodSummary.tasks_partial}</strong> {translate('Частично')}</div>
                       {periodSummary.tasks_budget_exhausted ? <div><strong>{periodSummary.tasks_budget_exhausted}</strong> {translate('Исчерпан бюджет')}</div> : null}
+                      {periodSummary.tasks_waiting_for_ci ? <div><strong>{periodSummary.tasks_waiting_for_ci}</strong> {translate('Ожидание CI')}</div> : null}
                       {periodSummary.tasks_other_completion ? <div><strong>{periodSummary.tasks_other_completion}</strong> {translate('Другой статус')}</div> : null}
                     </div>
                   ) : <p className="hive-summary-card__note">{translate('Завершения включают частичные результаты; разбивка статусов недоступна.')}</p>}
@@ -5838,6 +5849,7 @@ export function HiveDashboard({
                     <span className="hive-chat__author">
                       {translate(message.role === 'user' ? 'Вы' : 'Королева Ева')}
                     </span>
+                    {message.waitingForCi ? <strong className="message__note message__note--pending">{translate('Ожидание CI')}</strong> : null}
                     <p className="hive-chat__text">{message.text}</p>
                   </div>
                 ))}

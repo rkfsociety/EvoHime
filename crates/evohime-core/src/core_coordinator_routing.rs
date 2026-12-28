@@ -928,6 +928,9 @@ pub(super) async fn handle(
                 // wording of the continuation prompt; every other goal-free
                 // continuation keeps the plain prompt exactly as before.
                 let mut previous_attempt_budget_exhausted = false;
+                // One private handoff cell belongs to this dispatch only. A new task,
+                // recovered dispatch or child cannot inherit another task's receipts.
+                let delivery_checkpoint = Arc::new(std::sync::Mutex::new(None));
                 let mut terminal_status = None;
                 let mut executor_drain_unknown = false;
                 loop {
@@ -1091,6 +1094,7 @@ pub(super) async fn handle(
                                     hive_project_id: resolved_project_id.clone(),
                                     history: conversation_history.clone(),
                                     continuation_attempt: current_attempt,
+                                    delivery_checkpoint: Some(delivery_checkpoint.clone()),
                                     defer_completion_event: is_continuation_run,
                                     defer_budget_exhausted_completion: allow_budget_continuation,
                                     completion_status: Some(attempt_status.clone()),

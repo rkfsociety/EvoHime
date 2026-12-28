@@ -2344,6 +2344,7 @@ impl IpcBridge {
                 "tasks_successful": count_completion("successful"),
                 "tasks_partial": count_completion("partial"),
                 "tasks_budget_exhausted": count_completion("budget_exhausted"),
+                "tasks_waiting_for_ci": count_completion("waiting_for_ci"),
                 "tasks_other_completion": count_completion("unknown"),
                 "tasks_failed": failed.len(),
                 "tasks_stopped": stopped.len(),
@@ -2602,6 +2603,7 @@ fn hive_task_runs_projection(
                             Some("completed" | "success") => "successful",
                             Some("partial") => "partial",
                             Some("budget_exhausted") => "budget_exhausted",
+                            Some("waiting_for_ci") => "waiting_for_ci",
                             Some("cancelled" | "canceled") => "stopped",
                             _ => "completed_unverified",
                         };
@@ -2660,6 +2662,7 @@ fn hive_summary_completion_status(body: &serde_json::Value) -> &'static str {
             Some("completed" | "success") => "successful",
             Some("partial") => "partial",
             Some("budget_exhausted") => "budget_exhausted",
+            Some("waiting_for_ci") => "waiting_for_ci",
             _ => "unknown",
         },
     }
@@ -3154,6 +3157,43 @@ mod hive_task_projection_tests {
     }
 
     #[test]
+    fn current_task_projection_preserves_waiting_ci_until_real_terminal_event() {
+        use evohime_local_storage::EventRecord;
+        let mut records = vec![
+            EventRecord {
+                sequence_id: 1,
+                task_id: "task".into(),
+                event_type: "hive.task.scope".into(),
+                payload: serde_json::to_vec(&serde_json::json!({"project_id":"p"})).unwrap(),
+                created_at: "2026-12-26T10:00:00Z".into(),
+            },
+            EventRecord {
+                sequence_id: 2,
+                task_id: "task".into(),
+                event_type: "task.completed".into(),
+                payload: serde_json::to_vec(
+                    &serde_json::json!({"terminal_status":"waiting_for_ci"}),
+                )
+                .unwrap(),
+                created_at: "2026-12-26T10:01:00Z".into(),
+            },
+        ];
+        let project = |records: &[EventRecord]| {
+            super::hive_task_runs_projection(records, "p", None, false, 1_800_000_000_000)
+        };
+        assert_eq!(project(&records)["runs"][0]["status"], "waiting_for_ci");
+        records.push(EventRecord {
+            sequence_id: 3,
+            task_id: "task".into(),
+            event_type: "task.completed".into(),
+            payload: serde_json::to_vec(&serde_json::json!({"terminal_status":"completed"}))
+                .unwrap(),
+            created_at: "2026-12-26T10:02:00Z".into(),
+        });
+        assert_eq!(project(&records)["runs"][0]["status"], "successful");
+    }
+
+    #[test]
     fn completion_breakdown_uses_typed_status_not_answer_text() {
         let cases = [
             (
@@ -3164,6 +3204,10 @@ mod hive_task_projection_tests {
             (
                 serde_json::json!({"terminal_status": "budget_exhausted"}),
                 "budget_exhausted",
+            ),
+            (
+                serde_json::json!({"terminal_status": "waiting_for_ci"}),
+                "waiting_for_ci",
             ),
             (
                 serde_json::json!({"terminal_status": "unexpected"}),

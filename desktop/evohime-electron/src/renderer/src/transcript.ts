@@ -40,7 +40,7 @@ export type TranscriptEntry =
       readonly id: string
       readonly text: string
       readonly failed: boolean
-      readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted'
+      readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted' | 'waiting_for_ci'
     }
   | { readonly kind: 'stopped'; readonly id: string }
 
@@ -73,6 +73,8 @@ export interface Transcript {
 export function buildTranscript(events: readonly CoreEvent[]): Transcript {
   const entries: TranscriptEntry[] = []
   const failedTasks = new Set<string>()
+  const pendingResults = new Map<string, string>()
+  const completedResults = new Map<string, string>()
   let approval: Approval | null = null
   let finished = false
 
@@ -177,14 +179,34 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
         finishActivities(entries)
         const text = clamp(stripHistoricalToolEcho(text_(payload, 'final_message')))
         const terminalStatus = terminalStatus_(payload)
+        const failed = terminalStatus === 'partial' || terminalStatus === 'budget_exhausted'
+        const rawStatus = payload['terminal_status'] ?? payload['status']
+        const pendingId = pendingResults.get(event.taskId)
+        const pendingIndex = pendingId === undefined ? -1 : entries.findIndex(entry => entry.id === pendingId && entry.kind === 'result')
+        const pending = entries[pendingIndex]
+        // Только типизированное окончание снимает подтверждённое ожидание CI.
+        // Синтетическое завершение сообщения без статуса не подтверждает CI.
+        if (pending?.kind === 'result' && (rawStatus === 'success' || rawStatus === 'completed' || failed)) {
+          pendingResults.delete(event.taskId)
+          if (text.length === 0 || text === pending.text) {
+            entries[pendingIndex] = { ...pending, failed, terminalStatus }
+            break
+          }
+          if (pending.text.length > 0) entries[pendingIndex] = { kind: 'agent', id: pending.id, text: pending.text }
+          else entries.splice(pendingIndex, 1)
+        }
         if (text.length === 0) {
           if (terminalStatus !== 'success') {
-            const resultIndex = findLastIndex(entries, (entry) => entry.kind === 'result')
+            const completedId = completedResults.get(event.taskId)
+            const resultIndex = completedId === undefined ? -1 : entries.findIndex(entry => entry.id === completedId && entry.kind === 'result')
             if (resultIndex >= 0) {
               const result = entries[resultIndex] as Extract<TranscriptEntry, { kind: 'result' }>
-              entries[resultIndex] = { ...result, failed: true, terminalStatus }
+              entries[resultIndex] = { ...result, failed, terminalStatus }
+              if (terminalStatus === 'waiting_for_ci') pendingResults.set(event.taskId, result.id)
             } else {
-              entries.push({ kind: 'result', id, text: '', failed: true, terminalStatus })
+              entries.push({ kind: 'result', id, text: '', failed, terminalStatus })
+              completedResults.set(event.taskId, id)
+              if (terminalStatus === 'waiting_for_ci') pendingResults.set(event.taskId, id)
             }
           }
           break
@@ -197,9 +219,11 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
             kind: 'result',
             id,
             text: alreadyStreamed ? '' : text,
-            failed: terminalStatus !== 'success',
+            failed,
             terminalStatus
           })
+          completedResults.set(event.taskId, id)
+          if (terminalStatus === 'waiting_for_ci') pendingResults.set(event.taskId, id)
         }
         break
       }
@@ -255,9 +279,9 @@ function streamedAnswerMatches(entries: readonly TranscriptEntry[], text: string
   return gathered === text
 }
 
-function terminalStatus_(payload: Record<string, unknown>): 'success' | 'partial' | 'budget_exhausted' {
+function terminalStatus_(payload: Record<string, unknown>): 'success' | 'partial' | 'budget_exhausted' | 'waiting_for_ci' {
   const status = payload['terminal_status'] ?? payload['status']
-  if (status === 'partial' || status === 'budget_exhausted') return status
+  if (status === 'partial' || status === 'budget_exhausted' || status === 'waiting_for_ci') return status
   return 'success'
 }
 

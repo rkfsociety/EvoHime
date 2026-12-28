@@ -918,7 +918,7 @@ export function TaskTimeline({
         fragmentTask = null;fragmentText = '';overflow = false
       }
       if (item.kind !== 'transcript' || !item.taskId || !finalizedPersonalAnswers.has(item.taskId)) continue
-      if (item.entry.kind === 'result' && !item.entry.failed && item.entry.terminalStatus !== 'partial' && item.entry.terminalStatus !== 'budget_exhausted') {
+      if (item.entry.kind === 'result' && !item.entry.failed && (item.entry.terminalStatus === undefined || item.entry.terminalStatus === 'success')) {
         anchors.set(item.taskId,{key:item.key,draft:delegationDraft(item.entry.text)})
       } else if (item.entry.kind === 'agent') {
         fragmentTask = item.taskId
@@ -1834,7 +1834,7 @@ interface TranscriptMessageProps {
   readonly text: string
   readonly failed: boolean
   readonly compact: boolean
-  readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted' | undefined
+  readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted' | 'waiting_for_ci' | undefined
   readonly entryTimes: React.MutableRefObject<Map<string, number>>
   readonly copied: boolean
   readonly onCopy: (id: string) => void
@@ -1862,9 +1862,10 @@ const TranscriptMessage = memo(function TranscriptMessage({
     >
       <div className="message__bubble">
         {terminalStatus === 'partial' ? <strong className="message__note">{translate('Частичный результат')}</strong> : null}
+        {terminalStatus === 'waiting_for_ci' ? <strong className="message__note message__note--pending">{translate('Ожидание CI')}</strong> : null}
         {terminalStatus === 'budget_exhausted' ? <strong className="message__note">{translate('Бюджет исчерпан')}</strong> : null}
         <MarkdownMessage text={text} />
-        {!failed && onDelegateAnswer ? (
+        {!failed && terminalStatus !== 'waiting_for_ci' && onDelegateAnswer ? (
           <button type="button" className="message__journal-link" onMouseDown={event=>event.preventDefault()}
             onClick={event=>{
               const bubble = event.currentTarget.closest('.message__bubble')

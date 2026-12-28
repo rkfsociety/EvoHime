@@ -102,6 +102,9 @@ fn delegated_execution(
                     Some(value) => match value.as_str() {
                         Some("success") => "completed",
                         Some(crate::core_protocol::TASK_TERMINAL_PARTIAL) => "partial",
+                        Some(crate::core_protocol::TASK_TERMINAL_WAITING_FOR_CI) => {
+                            "waiting_for_ci"
+                        }
                         Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED) => {
                             "budget_exhausted"
                         }
@@ -115,7 +118,10 @@ fn delegated_execution(
         _ => "unknown",
     };
     let mut result = serde_json::json!({"state":phase,"observed_at_ms":timestamp});
-    if matches!(phase, "completed" | "partial" | "budget_exhausted") {
+    if matches!(
+        phase,
+        "completed" | "partial" | "budget_exhausted" | "waiting_for_ci"
+    ) {
         // Renderer-safe final answer only; never raw tool logs or hidden reasoning.
         let payload: Option<Vec<u8>> = db
             .query_row(

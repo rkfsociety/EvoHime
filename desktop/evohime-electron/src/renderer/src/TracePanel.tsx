@@ -567,10 +567,10 @@ function formatShare(value: number): string {
   return `${Math.round(value)}%`
 }
 
-type TraceTaskState = 'accepted' | 'running' | 'finalized' | 'completed' | 'partial' | 'budget_exhausted' | 'failed' | 'stopped' | 'unknown'
+type TraceTaskState = 'accepted' | 'running' | 'finalized' | 'completed' | 'partial' | 'budget_exhausted' | 'waiting_for_ci' | 'failed' | 'stopped' | 'unknown'
 
 const terminalTraceStates: ReadonlySet<TraceTaskState> = new Set([
-  'completed', 'partial', 'budget_exhausted', 'failed', 'stopped', 'unknown'
+  'completed', 'partial', 'budget_exhausted', 'waiting_for_ci', 'failed', 'stopped', 'unknown'
 ])
 
 function traceCompletedState(payload: Record<string, unknown> | null, previous?: TraceTaskState): TraceTaskState {
@@ -578,7 +578,7 @@ function traceCompletedState(payload: Record<string, unknown> | null, previous?:
   // uses status. A legacy event without either field must not overwrite
   // independently observed typed terminal information.
   const value = payload?.terminal_status ?? payload?.status
-  if (value === 'partial' || value === 'budget_exhausted') return value
+  if (value === 'partial' || value === 'budget_exhausted' || value === 'waiting_for_ci') return value
   if (value === 'success' || value === 'completed') return 'completed'
   if (value === undefined || value === null) {
     return previous && terminalTraceStates.has(previous) ? previous : 'completed'
@@ -1043,6 +1043,7 @@ function appendTraceSummary(lines: string[], events: readonly CoreEvent[], conve
   let successful = 0
   let partial = 0
   let budgetExhausted = 0
+  let waitingForCi = 0
   let failed = 0
   let stopped = 0
   let unknown = 0
@@ -1050,6 +1051,7 @@ function appendTraceSummary(lines: string[], events: readonly CoreEvent[], conve
     if (state === 'completed') successful += 1
     else if (state === 'partial') partial += 1
     else if (state === 'budget_exhausted') budgetExhausted += 1
+    else if (state === 'waiting_for_ci') waitingForCi += 1
     else if (state === 'failed') failed += 1
     else if (state === 'stopped') stopped += 1
     else if (state === 'finalized' || state === 'unknown') unknown += 1
@@ -1113,7 +1115,7 @@ function appendTraceSummary(lines: string[], events: readonly CoreEvent[], conve
 
   lines.push('summary:')
   lines.push(`- sequence_range=${firstSequence}..${lastSequence} unique=${uniqueSequences.size} contiguous=${contiguous ? 'yes' : 'no'}`)
-  lines.push(`- task_outcome=success:${successful} partial:${partial} budget_exhausted:${budgetExhausted} failed:${failed} stopped:${stopped} unknown:${unknown}`)
+  lines.push(`- task_outcome=success:${successful} partial:${partial} budget_exhausted:${budgetExhausted} failed:${failed} stopped:${stopped} unknown:${unknown} waiting_for_ci:${waitingForCi}`)
   lines.push('event_counts:')
   for (const [eventType, count] of [...counts.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     lines.push(`- ${eventType}=${count}`)

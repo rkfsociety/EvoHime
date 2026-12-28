@@ -2,6 +2,111 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core-continuation-delivery-2026-12-28-b2",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "inputTokens": 996010,
+        "outputTokens": 35318,
+        "totalTokens": 1031328,
+        "cachedTokens": 538688,
+        "durationSeconds": 244.649,
+        "modelRequests": 18,
+        "toolCalls": 30,
+        "errors": 5
+      },
+      "source": "docs/audit-core-continuation-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Второй прогон, автоматическое продолжение. Пять ошибок инструментов; создан локальный коммит, отправка и CI для него не подтверждены. Последующая проверка исходников выявила небезопасный перенос слишком широкого набора свидетельств доставки; исправление такого поведения ещё не подтверждено выпуском. Метрики только основного агента, без дочерних прогонов.",
+        "en": "Second run, automatic continuation. Five tool errors; local commit created, push and CI not confirmed. Subsequent source review identified unsafe inheritance of overly broad delivery evidence; release of its correction is not verified. Main-agent metrics only, children excluded."
+      }
+    },
+    {
+      "id": "core-continuation-delivery-2026-12-28-b1",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 320817,
+        "outputTokens": 9440,
+        "totalTokens": 330257,
+        "cachedTokens": 163584,
+        "durationSeconds": 266.717,
+        "modelRequests": 12,
+        "toolCalls": 16
+      },
+      "source": "docs/audit-core-continuation-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Второй прогон, попытка 1. Исследование дефекта финализации; budget_exhausted, правок нет, потребовалось продолжение. Метрики только основного агента, без дочерних прогонов.",
+        "en": "Second run, attempt 1. Investigation of finalization defect; budget_exhausted, no edits, continuation required. Main-agent metrics only, children excluded."
+      }
+    },
+    {
+      "id": "core-continuation-delivery-2026-12-28-a2",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "inputTokens": 257760,
+        "outputTokens": 8261,
+        "totalTokens": 266021,
+        "cachedTokens": 56448,
+        "durationSeconds": 195.69,
+        "modelRequests": 10,
+        "toolCalls": 11
+      },
+      "source": "docs/audit-core-continuation-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Первый прогон, автоматическое продолжение. Новых изменений нет; остановка required_mutation_idle, итог красный, pushed_revision отсутствует, хотя ранее опубликованный коммит и CI подтверждены независимо. Метрики только основного агента, без дочерних прогонов.",
+        "en": "First run, automatic continuation. No new edits; required_mutation_idle stop, red result, pushed_revision missing despite previously published commit and CI independently verified. Main-agent metrics only, children excluded."
+      }
+    },
+    {
+      "id": "core-continuation-delivery-2026-12-28-a1",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 788733,
+        "outputTokens": 24405,
+        "totalTokens": 813138,
+        "cachedTokens": 493056,
+        "durationSeconds": 228.607,
+        "modelRequests": 20,
+        "toolCalls": 29
+      },
+      "source": "docs/audit-core-continuation-delivery-2026-12-28.md",
+      "note": {
+        "ru": "Первый прогон, попытка 1. Чтение, изменение, commit и push исправления RAG подтверждены; точный опубликованный коммит ffa1af3e5, CI затем зелёный. Автоматическая финализация всей задачи не подтверждена. Счётчики относятся только к основному агенту этой попытки, дочерние прогоны не включены.",
+        "en": "First run, attempt 1. Reads, modification, commit and push of the RAG fix verified; exact published commit ffa1af3e5, CI subsequently green. Automatic task finalization not confirmed. Counters are for the main agent in this attempt only; children excluded."
+      }
+    },
+    {
       "id": "core989-production-release-2026-12-28",
       "date": "2026-12-28",
       "platform": "Core CI",
@@ -3997,6 +4102,26 @@
     }
   ],
   "issues": [
+    {
+      "id": "core-continuation-delivery-2026-12-28",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Продолжение теряет или неверно наследует подтверждения доставки",
+        "en": "Continuation loses or incorrectly inherits delivery evidence"
+      },
+      "note": {
+        "ru": "Два живых прогона: первый действительно опубликовал исправление RAG и прошёл CI, но продолжение завершилось красным required_mutation_idle при отсутствии pushed_revision. Во втором первая попытка исчерпала бюджет без правок; продолжение создало локальный коммит и завершилось после пяти ошибок инструментов, публикация не подтверждена. Проверка исходников выявила, что безусловное наследование свидетельств способно ошибочно зачесть доставку другой задачи или ревизии. Требуются привязка свидетельств к задаче и точному удалённому SHA, проверка незавершённых этапов без повторных изменений и корректное ожидание CI. Исправление финализации, выпуск и повторный живой тест не подтверждены.",
+        "en": "Two live runs: the first actually published a RAG fix and passed CI, but continuation ended red with required_mutation_idle and missing pushed_revision. The second exhausted its initial budget without edits; continuation created a local commit and ended after five tool errors, with publication unverified. Source review showed unconditional evidence inheritance could incorrectly credit delivery for another task or revision. Evidence must be bound to the task and exact remote SHA, incomplete stages checked without repeating edits, and CI waiting handled correctly. Finalization correction, release and live replay are not yet verified."
+      },
+      "source": "docs/audit-core-continuation-delivery-2026-12-28.md",
+      "history": [
+        {
+          "date": "2026-12-28",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "core989-read-false-policy-denial-2026-12-28",
       "area": "core",

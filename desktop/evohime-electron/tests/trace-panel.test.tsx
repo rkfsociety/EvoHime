@@ -480,6 +480,18 @@ describe('trace panel', () => {
     expect(trace).toContain('task_outcome=success:0 partial:1 budget_exhausted:1 failed:0 stopped:0')
   })
 
+  it('counts waiting for CI separately from passed and failed task outcomes', () => {
+    const events: CoreEvent[] = [
+      { sequenceId: 1, taskId: 'pending', eventType: 'task.completed', payload: '{"terminal_status":"waiting_for_ci"}' },
+      { sequenceId: 2, taskId: 'green', eventType: 'task.completed', payload: '{"terminal_status":"waiting_for_ci"}' },
+      { sequenceId: 3, taskId: 'green', eventType: 'task.completed', payload: '{"terminal_status":"success"}' },
+      { sequenceId: 4, taskId: 'red', eventType: 'task.completed', payload: '{"terminal_status":"waiting_for_ci"}' },
+      { sequenceId: 5, taskId: 'red', eventType: 'task.failed', payload: '{}' }
+    ]
+    const trace = formatTrace(null, null, events)
+    expect(trace).toContain('task_outcome=success:1 partial:0 budget_exhausted:0 failed:1 stopped:0 unknown:0 waiting_for_ci:1')
+  })
+
   it('exports the typed durable outcome once, including projected partial status', () => {
     const events: CoreEvent[] = [
       { sequenceId: 1, taskId: 'partial', eventType: 'task.completed', payload: '{"conversation_projection":true,"status":"partial","terminal":true}' },

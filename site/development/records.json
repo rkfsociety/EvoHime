@@ -2,6 +2,20 @@
   "updated": "2026-12-28",
   "items": [
     {
+      "id": "core-continuation-delivery-2026-12-28",
+      "kind": "analysis",
+      "status": "progress",
+      "title": {
+        "ru": "Продолжение теряет или неверно наследует подтверждения доставки",
+        "en": "Continuation loses or incorrectly inherits delivery evidence"
+      },
+      "summary": {
+        "ru": "Два живых прогона: первый действительно опубликовал исправление RAG и прошёл CI, но продолжение завершилось красным required_mutation_idle при отсутствии pushed_revision. Во втором первая попытка исчерпала бюджет без правок; продолжение создало локальный коммит и завершилось после пяти ошибок инструментов, публикация не подтверждена. Проверка исходников выявила, что безусловное наследование свидетельств способно ошибочно зачесть доставку другой задачи или ревизии. Требуются привязка свидетельств к задаче и точному удалённому SHA, проверка незавершённых этапов без повторных изменений и корректное ожидание CI. Исправление финализации, выпуск и повторный живой тест не подтверждены.",
+        "en": "Two live runs: the first actually published a RAG fix and passed CI, but continuation ended red with required_mutation_idle and missing pushed_revision. The second exhausted its initial budget without edits; continuation created a local commit and ended after five tool errors, with publication unverified. Source review showed unconditional evidence inheritance could incorrectly credit delivery for another task or revision. Evidence must be bound to the task and exact remote SHA, incomplete stages checked without repeating edits, and CI waiting handled correctly. Finalization correction, release and live replay are not yet verified."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-core-continuation-delivery-2026-12-28.md"
+    },
+    {
       "id": "core989-production-release-2026-12-28",
       "kind": "analysis",
       "status": "progress",

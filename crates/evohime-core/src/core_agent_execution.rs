@@ -1,152 +1,160 @@
 use super::*;
 
-/// Delivery state that a continuation attempt inherits from the repository
-/// itself when an earlier attempt of the same task already committed and
-/// pushed its work.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct InheritedDelivery {
-    /// Exact revision published on the remote branch.
-    sha: String,
-}
-
-/// Result of probing the repository for delivery state completed by an
-/// earlier attempt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum InheritedDeliveryProbe {
-    /// Working tree is clean and HEAD equals the remote branch ref.
-    Published(InheritedDelivery),
-    /// No inheritance: dirty tree, detached HEAD, unreachable remote, or a
-    /// mismatch between local HEAD and the remote branch ref.
-    None,
-}
-
-/// Watch state of CI for a pushed revision. Waiting is deliberately distinct
-/// from both success and failure: the revision is published, but the required
-/// checks have not been observed for that exact revision yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RevisionWatchStatus {
-    /// Nothing published to watch.
-    NotPublished,
-    /// Waiting for CI on an exact revision; neither success nor error.
-    Waiting(String),
-    /// CI confirmed for the exact revision.
-    Confirmed,
-}
-
-/// Run a git command against the workspace and return trimmed stdout on
-/// success. Failures yield `None`; callers treat that as "no evidence".
-fn delivery_git_output(workspace_root: &std::path::Path, args: &[&str]) -> Option<String> {
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(workspace_root)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-}
-
-/// Pure decision behind [`inherit_published_delivery`], unit-testable without
-/// spawning Git. Inheritance requires three independent facts, none trusted
-/// alone: a clean working tree, the local HEAD revision, and the exact remote
-/// branch ref reported by `git ls-remote`. A mismatch is never hidden.
-fn classify_published_delivery(
-    working_tree_clean: bool,
-    head_sha: Option<&str>,
-    branch: Option<&str>,
-    ls_remote_stdout: Option<&str>,
-) -> InheritedDeliveryProbe {
-    if !working_tree_clean {
-        return InheritedDeliveryProbe::None;
-    }
-    let head_sha = match head_sha.map(str::trim).filter(|sha| !sha.is_empty()) {
-        Some(sha) => sha,
-        None => return InheritedDeliveryProbe::None,
-    };
-    let branch = match branch
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && *name != "HEAD")
+// A receipt comes only from the actual authorized git_push tool result.
+// A clean repository, a model report or a successful CI for some other ref
+// cannot establish that this task published anything.
+fn confirmed_publication(value: &serde_json::Value) -> Option<ConfirmedPublication> {
+    let receipt = value.get("publication")?;
+    let revision = receipt.get("revision")?.as_str()?;
+    if receipt.get("status")?.as_str()? != "confirmed"
+        || receipt.get("verified_remote_revision")?.as_str()? != revision
+        || !matches!(revision.len(), 40 | 64)
+        || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
-        Some(name) => name,
-        None => return InheritedDeliveryProbe::None,
-    };
-    let ls_remote_stdout = match ls_remote_stdout {
-        Some(text) => text,
-        None => return InheritedDeliveryProbe::None,
-    };
-    let expected_ref = format!("refs/heads/{}", branch);
-    for line in ls_remote_stdout.lines() {
-        let (sha, referenced) = match line.split_once('\t') {
-            Some(parts) => parts,
-            None => continue,
-        };
-        if referenced.trim() == expected_ref && sha.trim().eq_ignore_ascii_case(head_sha) {
-            return InheritedDeliveryProbe::Published(InheritedDelivery {
-                sha: head_sha.to_owned(),
-            });
-        }
+        return None;
     }
-    InheritedDeliveryProbe::None
+    let remote = receipt.get("remote")?.as_str()?;
+    let repository = receipt.get("repository")?.as_str()?;
+    let reference = receipt.get("reference")?.as_str()?;
+    if remote.is_empty()
+        || repository.is_empty()
+        || !reference
+            .strip_prefix("refs/heads/")
+            .is_some_and(|branch| !branch.is_empty())
+    {
+        return None;
+    }
+    Some(ConfirmedPublication {
+        remote: remote.to_owned(),
+        repository: repository.to_owned(),
+        reference: reference.to_owned(),
+        revision: revision.to_owned(),
+    })
 }
 
-/// Probe the repository for delivery state already completed by an earlier
-/// attempt. Returns the published revision only when the working tree is
-/// clean, HEAD resolves, and the remote branch ref equals HEAD; otherwise
-/// `None` so the attempt proceeds with its normal delivery flow.
-fn inherit_published_delivery(workspace_root: &std::path::Path) -> Option<InheritedDelivery> {
-    let head_sha = delivery_git_output(workspace_root, &["rev-parse", "--verify", "HEAD"]);
-    let branch = delivery_git_output(workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let working_tree_clean = match delivery_git_output(workspace_root, &["status", "--porcelain"])
+fn checkpoint_matches(
+    checkpoint: &DeliveryCheckpoint,
+    task_id: &str,
+    session_id: &str,
+    conversation_id: Option<&str>,
+    workspace: &std::path::Path,
+    workspace_revision: Option<&str>,
+) -> bool {
+    checkpoint.task_id == task_id
+        && checkpoint.session_id == session_id
+        && checkpoint.conversation_id.as_deref() == conversation_id
+        && checkpoint.workspace == workspace
+        && workspace_revision == Some(checkpoint.workspace_revision.as_str())
+}
+
+async fn take_delivery_checkpoint(
+    slot: &std::sync::Mutex<Option<DeliveryCheckpoint>>,
+    continuation_attempt: Option<u32>,
+    task_id: &str,
+    session_id: &str,
+    conversation_id: Option<&str>,
+    root: &std::path::Path,
+) -> Option<DeliveryCheckpoint> {
+    // Never hold the synchronization guard across an await. A failed scope or
+    // revision check consumes the handoff so later attempts cannot reuse it.
+    let checkpoint = slot.lock().ok()?.take()?;
+    continuation_attempt?;
+    let workspace = std::fs::canonicalize(root).ok()?;
+    if checkpoint.task_id != task_id
+        || checkpoint.session_id != session_id
+        || checkpoint.conversation_id.as_deref() != conversation_id
+        || checkpoint.workspace != workspace
     {
-        Some(text) => text.trim().is_empty(),
-        None => false,
-    };
-    let remote_ref = branch.as_deref().and_then(|name| {
-        delivery_git_output(
-            workspace_root,
-            &[
-                "ls-remote",
-                "origin",
-                &format!("refs/heads/{}", name),
-            ],
-        )
+        return None;
+    }
+    let revision = crate::agent_git_change_sets::published_workspace_revision(
+        root,
+        &checkpoint.publication.revision,
+        &checkpoint.publication.remote,
+        &checkpoint.publication.reference,
+    )
+    .await;
+    checkpoint_matches(
+        &checkpoint,
+        task_id,
+        session_id,
+        conversation_id,
+        &workspace,
+        revision.as_deref(),
+    )
+    .then_some(checkpoint)
+}
+
+// Read-only CI observation must explicitly address the repository pinned by
+// the actual push, not GitHub CLI's possibly different default remote.
+fn publication_repo_matches(args: &[&str], receipt: &ConfirmedPublication) -> bool {
+    args.windows(2)
+        .filter(|pair| matches!(pair[0], "--repo" | "-R"))
+        .count()
+        == 1
+        && args.windows(2).any(|pair| {
+            matches!(pair[0], "--repo" | "-R")
+                && (pair[1] == receipt.repository
+                    || receipt.repository.strip_prefix("github.com/") == Some(pair[1]))
+        })
+}
+
+// Two independent observations separated in monotonic time are required to
+// confirm the *visible* successful run set. This cannot prove a workflow that
+// the server has not yet dispatched; a pending/unknown result is never green.
+const CI_STABILITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn observe_publication_ci(
+    value: &serde_json::Value,
+    sha: &str,
+    was_failed: bool,
+    stability: &mut Option<CiStability>,
+    now: std::time::Instant,
+) -> (bool, bool) {
+    let (all_visible_green, _) = publication_evidence(value, sha);
+    let failed = value.as_array().is_some_and(|runs| {
+        runs.iter().any(|run| {
+            run["headSha"].as_str() == Some(sha)
+                && run["status"].as_str() == Some("completed")
+                && run["conclusion"]
+                    .as_str()
+                    .is_some_and(|conclusion| !conclusion.is_empty() && conclusion != "success")
+        })
     });
-    match classify_published_delivery(
-        working_tree_clean,
-        head_sha.as_deref(),
-        branch.as_deref(),
-        remote_ref.as_deref(),
-    ) {
-        InheritedDeliveryProbe::Published(state) => Some(state),
-        InheritedDeliveryProbe::None => None,
+    let run_set = all_visible_green
+        .then(|| {
+            let mut runs = value
+                .as_array()?
+                .iter()
+                .map(|run| {
+                    let id = run["databaseId"].as_u64().filter(|id| *id != 0)?;
+                    let name = run["workflowName"]
+                        .as_str()
+                        .filter(|name| !name.is_empty())?;
+                    let updated = run["updatedAt"]
+                        .as_str()
+                        .filter(|updated| !updated.is_empty())?;
+                    Some((id, name.to_owned(), updated.to_owned()))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            runs.sort_unstable();
+            (!runs.is_empty() && runs.windows(2).all(|pair| pair[0].0 != pair[1].0)).then_some(runs)
+        })
+        .flatten();
+    let Some(runs) = run_set else {
+        *stability = None;
+        return (false, was_failed || failed);
+    };
+    if let Some(previous) = stability.as_ref().filter(|previous| previous.runs == runs) {
+        let confirmed =
+            now.saturating_duration_since(previous.observed_at) >= CI_STABILITY_INTERVAL;
+        return (confirmed, !confirmed && was_failed);
     }
-}
-
-/// Delivery flags for an attempt, seeded from repository-inherited state.
-/// Only the delivery stage is restored; mutation and verification tracking
-/// keep their own recovery paths. Without inheritance the flags keep their
-/// previous defaults.
-fn restore_delivery_flags(
-    desktop_push: bool,
-    inherited: Option<&InheritedDelivery>,
-) -> (bool, bool, Option<String>) {
-    match inherited {
-        Some(state) => (true, false, Some(state.sha.clone())),
-        None => (false, desktop_push, None),
-    }
-}
-
-/// CI watch state for the delivery gate report. Waiting for CI is a separate
-/// status, never collapsed into success or error.
-fn revision_watch_status(pushed_revision: Option<&str>, ci_confirmed: bool) -> RevisionWatchStatus {
-    if ci_confirmed {
-        RevisionWatchStatus::Confirmed
-    } else if let Some(sha) = pushed_revision {
-        RevisionWatchStatus::Waiting(sha.to_owned())
-    } else {
-        RevisionWatchStatus::NotPublished
-    }
+    *stability = Some(CiStability {
+        runs,
+        observed_at: now,
+    });
+    (false, was_failed)
 }
 
 /// Maximum nesting depth for `run_agent` subagents.
@@ -1719,7 +1727,7 @@ fn desktop_push_requested(prompt: &str) -> bool {
     {
         return false;
     }
-    lower.lines().any(|line| {
+    lower.split(['\n', '.', ';']).any(|line| {
         let line = line.trim().trim_start_matches("- ").trim();
         let commands = [
             "выполни commit и push",
@@ -1730,6 +1738,8 @@ fn desktop_push_requested(prompt: &str) -> bool {
             "сделай push",
             "запушь",
             "push to ",
+            "закоммить и отправь",
+            "отправь в main",
         ];
         !line.contains('?') && commands.iter().any(|prefix| line.starts_with(prefix))
     })
@@ -1799,7 +1809,7 @@ fn requested_publication_checks(prompt: &str) -> (bool, bool) {
     let lower = prompt.to_lowercase();
     let mut ci = false;
     let mut release = false;
-    for line in lower.lines() {
+    for line in lower.split(['\n', '.', ';']) {
         let line = line.trim().trim_start_matches("- ").trim();
         if line.contains('?') {
             continue;
@@ -1812,6 +1822,7 @@ fn requested_publication_checks(prompt: &str) -> (bool, bool) {
             "verify ci",
             "wait for ci",
             "проверь github actions",
+            "проверь фактический результат ci",
         ]
         .iter()
         .any(|prefix| line.starts_with(prefix));
@@ -2438,6 +2449,9 @@ fn task_efficiency_outcome(
     if let Some(status) = terminal_status {
         if status == crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED {
             return "budget_exhausted";
+        }
+        if status == crate::core_protocol::TASK_TERMINAL_WAITING_FOR_CI {
+            return "waiting_for_ci";
         }
         if status == crate::core_protocol::TASK_TERMINAL_PARTIAL {
             return "partial";
@@ -3721,6 +3735,7 @@ impl ToolAgent {
             hive_project_root,
             history: conversation_history,
             continuation_attempt,
+            delivery_checkpoint,
             defer_completion_event,
             defer_budget_exhausted_completion,
             completion_status,
@@ -5595,31 +5610,16 @@ impl ToolAgent {
         let mut mutation_done = false;
         let mut verification_done = false;
         let mut desktop_document_file_verified = false;
-        // A continuation attempt must not redo delivery stages an earlier
-        // attempt already completed. When the working tree is clean and HEAD
-        // equals the exact remote branch ref, the commit and push are
-        // inherited from the repository itself; waiting for CI stays a
-        // separate state, neither success nor error.
-        let inherited_delivery = inherit_published_delivery(&context.workspace_root);
-        if let Some(state) = inherited_delivery.as_ref() {
-            let ci_state = match revision_watch_status(Some(&state.sha), false) {
-                RevisionWatchStatus::Waiting(_) => "waiting",
-                RevisionWatchStatus::Confirmed => "confirmed",
-                RevisionWatchStatus::NotPublished => "not_published",
-            };
-            write_model_trace(
-                "task.delivery_inherited_from_remote",
-                serde_json::json!({
-                    "task_id": task_id,
-                    "pushed_revision": state.sha,
-                    "ci_status": ci_state,
-                }),
-            );
-        }
-        let (mut commit_done, mut push_pending, mut pushed_revision) =
-            restore_delivery_flags(desktop_push, inherited_delivery.as_ref());
-        let (ci_required, release_required) = requested_publication_checks(&user_prompt);
+        let mut commit_done = false;
+        let mut commit_revision: Option<String> = None;
+        let mut push_pending = desktop_push;
+        let mut publication_receipt: Option<ConfirmedPublication> = None;
+        let mut publication_workspace_revision: Option<String> = None;
+        let mut pushed_revision: Option<String> = None;
+        let (mut ci_required, mut release_required) = requested_publication_checks(&user_prompt);
         let mut ci_confirmed = false;
+        let mut ci_failed = false;
+        let mut ci_stability: Option<CiStability> = None;
         let mut confirmed_ci_query: Option<(String, String)> = None;
         let mut release_confirmed = false;
         let mut published_tag: Option<String> = None;
@@ -5633,6 +5633,63 @@ impl ToolAgent {
         let mut research_has_overview = false;
         let mut research_has_content = false;
         let mut research_has_search = false;
+        let handoff_slot = delivery_checkpoint.as_ref().filter(|_| {
+            !hive_world
+                && agent_depth == 0
+                && !read_only_subagent
+                && !standalone_chat
+                && project_read_allowed
+        });
+        if let Some(slot) = handoff_slot {
+            if let Some(checkpoint) = take_delivery_checkpoint(
+                slot,
+                continuation_attempt,
+                &task_id,
+                &context_session_id,
+                conversation_id.as_deref(),
+                &context.workspace_root,
+            )
+            .await
+            {
+                mutation_done = checkpoint.mutation_done;
+                verification_test_passed = checkpoint.verification_test_passed;
+                diff_check_passed = checkpoint.diff_check_passed;
+                verification_done = (!delivery_requirements.verification
+                    || verification_test_passed
+                    || (!delivery_requirements.verification_command && diff_check_passed))
+                    && (!delivery_requirements.diff_check || diff_check_passed);
+                research_observations = checkpoint.research_observations;
+                research_has_overview = checkpoint.research_has_overview;
+                research_has_content = checkpoint.research_has_content;
+                research_has_search = checkpoint.research_has_search;
+                commit_done = checkpoint.commit_done;
+                commit_revision = commit_done.then(|| checkpoint.publication.revision.clone());
+                push_pending = false;
+                pushed_revision = Some(checkpoint.publication.revision.clone());
+                ci_required |= checkpoint.ci_required;
+                release_required |= checkpoint.release_required;
+                ci_confirmed = checkpoint.ci_confirmed;
+                ci_failed = checkpoint.ci_failed;
+                ci_stability = checkpoint.ci_stability;
+                release_confirmed = checkpoint.release_confirmed;
+                publication_workspace_revision = Some(checkpoint.workspace_revision.clone());
+                messages.push(ChatMessage::text(ChatRole::User, format!(
+                    "Core: подтверждённая доставка этой задачи: {} {} @ {}. Предыдущая попытка: исследовательские наблюдения={}, изменения={}, проверка={}, commit={}, push=true. Не повторяй подтверждённые операции. Проверь только оставшиеся этапы. Для CI используй gh run list --commit {} --limit 1000 --json headSha,status,conclusion,databaseId,workflowName,updatedAt --repo {}. Для подтверждения нужны два одинаковых успешных снимка видимых CI-запусков с интервалом 30 секунд. При ожидании или отказе сообщи точное состояние.",
+                    checkpoint.publication.repository, checkpoint.publication.reference,
+                    checkpoint.publication.revision, checkpoint.research_observations,
+                    checkpoint.mutation_done, checkpoint.verification_done, checkpoint.commit_done,
+                    checkpoint.publication.revision, checkpoint.publication.repository,
+                )));
+                publication_receipt = Some(checkpoint.publication);
+                write_model_trace(
+                    "task.delivery_checkpoint_restored",
+                    serde_json::json!({
+                        "task_id":task_id, "pushed_revision":pushed_revision,
+                        "mutation_done":mutation_done,"verification_done":verification_done,
+                    }),
+                );
+            }
+        }
         let mut steps_without_mutation = 0usize;
         let mut mutation_nudges_sent = 0u32;
         let mut last_mutation_nudge_iteration: Option<usize> = None;
@@ -7138,10 +7195,13 @@ impl ToolAgent {
                 if push_pending {
                     missing.push("подтвердить запрошенный push последнего коммита");
                 }
-                if (desktop_push || successful_hive_pushes > 0) && ci_required && !ci_confirmed {
+                if (desktop_push || publication_receipt.is_some() || successful_hive_pushes > 0)
+                    && ci_required
+                    && !ci_confirmed
+                {
                     missing.push("подтвердить успешный CI отправленного коммита");
                 }
-                if (desktop_push || successful_hive_pushes > 0)
+                if (desktop_push || publication_receipt.is_some() || successful_hive_pushes > 0)
                     && release_required
                     && !release_confirmed
                 {
@@ -7235,12 +7295,12 @@ impl ToolAgent {
                             "Продолжай только с последнего подтверждённого этапа интерфейса. Не повторяй отправленный ввод или подтверждение диалога, не используй прямую запись. Только verify_document_file подтверждает новый файл."
                         } else if let Some(phase) = hive_push_recovery {
                             hive_recovery_guidance(phase)
-                        } else if desktop_push
+                        } else if (desktop_push || publication_receipt.is_some())
                             && ((ci_required && !ci_confirmed)
                                 || (release_required && !release_confirmed))
                             && !push_pending
                         {
-                            "Проверь публикацию для отправленного SHA. Для CI вызови gh run list --commit <SHA> --limit 1000 --json headSha,status,conclusion. Для релиза вызови gh release view --json tagName,isDraft,publishedAt, затем gh api repos/{owner}/{repo}/git/ref/tags/<tag>. Для аннотированного тега проверь gh api repos/{owner}/{repo}/git/tags/<SHA тега>. При ошибке изучи логи, исправь причину в пределах разрешений. Если связь с SHA подтвердить невозможно, сообщи об этом."
+                            "Проверь публикацию для отправленного SHA. Для CI вызови gh run list --commit <SHA> --limit 1000 --json headSha,status,conclusion,databaseId,workflowName,updatedAt --repo <репозиторий из подтверждённого git_push>. Core подтверждает только стабильный набор видимых запусков по двум снимкам через 30 секунд. Для релиза вызови gh release view --json tagName,isDraft,publishedAt --repo <репозиторий>, затем gh api repos/<owner>/<repo>/git/ref/tags/<tag> с фактическим owner/repo. Для аннотированного тега проверь gh api repos/<owner>/<repo>/git/tags/<SHA тега>. При ошибке изучи логи, исправь причину в пределах разрешений. Если связь с SHA подтвердить невозможно, сообщи об этом."
                         } else if push_pending {
                             "Проверь правила проекта, состав коммита, версии, ветку и состояние CI. При наличии разрешения и выполнении условий используй git_push без force. После публикации проверь удалённый SHA и требуемые запуски CI. Если публикация заблокирована, укажи причину. Не создавай повторный коммит без изменений."
                         } else if auto_git_push_due {
@@ -7726,7 +7786,20 @@ impl ToolAgent {
                     &delivery_review_missing,
                     delivery_review_unavailable,
                 );
-                append_incomplete_delivery_notice(&mut final_message, &unmet_delivery_requirements);
+                let only_ci_pending = !hive_world
+                    && publication_receipt.is_some()
+                    && !ci_failed
+                    && ci_required
+                    && !ci_confirmed
+                    && !push_pending
+                    && unmet_delivery_requirements.as_slice()
+                        == ["подтвердить успешный CI отправленного коммита"];
+                if !only_ci_pending {
+                    append_incomplete_delivery_notice(
+                        &mut final_message,
+                        &unmet_delivery_requirements,
+                    );
+                }
                 if !deferred_role_requirements.is_empty() {
                     final_message.push_str(&format!(
                         "\n\nCore: вне контракта этой роли: {}. Если эти операции нужны общей задаче, они остаются Королеве и не подтверждены этим отчётом.",
@@ -7838,15 +7911,83 @@ impl ToolAgent {
                     unmet_delivery,
                     review_gap,
                 );
-                let unresolved_idle_guard = idle_guard && !publication_resolved;
+                let ci_waiting = only_ci_pending
+                    && !review_gap
+                    && !desktop_proof_missing
+                    && !mutation_idle_limit
+                    && !(failed_batch_recovery_used && failures_without_success >= 5);
+                let desktop_delivered = !hive_world
+                    && publication_receipt.is_some()
+                    && commit_done
+                    && verification_done
+                    && !unmet_delivery
+                    && !review_gap;
+                let unresolved_idle_guard =
+                    idle_guard && !publication_resolved && !desktop_delivered && !ci_waiting;
                 if unresolved_idle_guard {
                     final_message.push_str("\n\nCore остановил повторяющиеся шаги без подтверждённого прогресса. Результат может быть неполным.");
                 }
-                let terminal_status = task_delivery_terminal_status(
-                    final_iteration,
-                    unmet_delivery || unresolved_idle_guard,
-                    review_gap,
-                );
+                let terminal_status = if ci_waiting {
+                    final_message.push_str("\n\nCore: публикация подтверждена. Результат CI пока не подтверждён; проверка не завершена. Для подтверждения необходим стабильный набор видимых успешных запусков; ещё не запущенные workflow не проверены.");
+                    if defer_budget_exhausted_completion
+                        && continuation_attempt.is_none()
+                        && handoff_slot.is_some()
+                        && publication_workspace_revision.is_some()
+                    {
+                        Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
+                    } else {
+                        Some(crate::core_protocol::TASK_TERMINAL_WAITING_FOR_CI)
+                    }
+                } else {
+                    task_delivery_terminal_status(
+                        final_iteration,
+                        unmet_delivery || unresolved_idle_guard,
+                        review_gap,
+                    )
+                };
+                // Only completed, revision-bound facts of this dispatch cross the
+                // attempt boundary. No model report or current HEAD can create them.
+                if terminal_status == Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
+                    && !push_pending
+                {
+                    if let (
+                        Some(slot),
+                        Some(publication),
+                        Some(workspace_revision),
+                        Ok(workspace),
+                    ) = (
+                        handoff_slot,
+                        publication_receipt.as_ref(),
+                        publication_workspace_revision.as_ref(),
+                        std::fs::canonicalize(&context.workspace_root),
+                    ) {
+                        if let Ok(mut slot) = slot.lock() {
+                            *slot = Some(DeliveryCheckpoint {
+                                task_id: task_id.clone(),
+                                session_id: context_session_id.clone(),
+                                conversation_id: conversation_id.clone(),
+                                workspace,
+                                workspace_revision: workspace_revision.clone(),
+                                publication: publication.clone(),
+                                research_observations,
+                                research_has_overview,
+                                research_has_content,
+                                research_has_search,
+                                mutation_done,
+                                commit_done,
+                                verification_done,
+                                verification_test_passed,
+                                diff_check_passed,
+                                ci_required,
+                                release_required,
+                                ci_confirmed,
+                                ci_failed,
+                                ci_stability: ci_stability.clone(),
+                                release_confirmed,
+                            });
+                        }
+                    }
+                }
                 task_metrics.elapsed_ms = metrics_started
                     .elapsed()
                     .as_millis()
@@ -7882,8 +8023,13 @@ impl ToolAgent {
                     let delivery = serde_json::json!({
                         "terminal_status": terminal_status.unwrap_or("completed"),
                         "commit_created": commit_done,
+                        "mutation_done": mutation_done,
+                        "verification_done": verification_done,
+                        "research_observations": research_observations,
                         "publication_deferred": hive_publication_deferred,
                         "pushed_revision": pushed_revision,
+                        "publication_receipt_verified": publication_receipt.is_some(),
+                        "ci_failed": ci_failed,
                         "ci_required": ci_required,
                         "ci_confirmed": ci_confirmed,
                         "release_required": release_required,
@@ -10210,6 +10356,19 @@ impl ToolAgent {
                     if child_mutated {
                         mutation_done = true;
                         commit_done = false;
+                        commit_revision = None;
+                        if publication_receipt.take().is_some() {
+                            push_pending = true;
+                        }
+                        pushed_revision = None;
+                        publication_workspace_revision = None;
+                        ci_confirmed = false;
+                        ci_failed = false;
+                        ci_stability = None;
+                        release_confirmed = false;
+                        confirmed_ci_query = None;
+                        published_tag = None;
+                        annotated_tag = None;
                         verification_test_passed = false;
                         diff_check_passed = false;
                         last_required_action_progress_iteration = iteration;
@@ -10232,6 +10391,22 @@ impl ToolAgent {
                     }
                     if child_committed {
                         commit_done = true;
+                        commit_revision = structured
+                            .get("commit_head")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned);
+                        if publication_receipt.take().is_some() {
+                            push_pending = true;
+                        }
+                        pushed_revision = None;
+                        publication_workspace_revision = None;
+                        ci_confirmed = false;
+                        ci_failed = false;
+                        ci_stability = None;
+                        release_confirmed = false;
+                        confirmed_ci_query = None;
+                        published_tag = None;
+                        annotated_tag = None;
                         successful_hive_commits = successful_hive_commits.saturating_add(1);
                     }
                     let current_evidence = [
@@ -10400,6 +10575,24 @@ impl ToolAgent {
                     action_redirect_sent = false;
                     action_recovery_sent = false;
                     commit_done = false;
+                    commit_revision = None;
+                    if publication_receipt.take().is_some() {
+                        push_pending = true;
+                    }
+                    publication_workspace_revision = None;
+                    pushed_revision = None;
+                    ci_confirmed = false;
+                    ci_failed = false;
+                    ci_stability = None;
+                    release_confirmed = false;
+                    confirmed_ci_query = None;
+                    published_tag = None;
+                    annotated_tag = None;
+                    if !hive_world {
+                        verification_done = false;
+                        verification_test_passed = false;
+                        diff_check_passed = false;
+                    }
                 }
                 if hive_world
                     && outcome.ok
@@ -10527,35 +10720,70 @@ impl ToolAgent {
                     && call.name == DELIVERY_COMMIT_TOOL
                     && outcome
                         .structured
-                        .get("status")
+                        .get("commit_revision")
                         .and_then(serde_json::Value::as_str)
-                        != Some("nothing_to_commit");
+                        .is_some_and(|sha| {
+                            matches!(sha.len(), 40 | 64)
+                                && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        });
                 commit_done |= commit_created;
-                if desktop_push && commit_created {
-                    push_pending = true;
-                } else if outcome.ok && call.name == "git_push" {
-                    push_pending = false;
-                    if desktop_push || automatic_git_push_enabled {
-                        ci_confirmed = false;
-                        confirmed_ci_query = None;
-                        release_confirmed = false;
-                        published_tag = None;
-                        annotated_tag = None;
-                        pushed_revision = std::process::Command::new("git")
-                            .arg("-C")
-                            .arg(&context.workspace_root)
-                            .args(["rev-parse", "--verify", "HEAD"])
-                            .output()
-                            .ok()
-                            .filter(|output| output.status.success())
-                            .and_then(|output| String::from_utf8(output.stdout).ok())
-                            .map(|sha| sha.trim().to_owned());
+                if commit_created {
+                    commit_revision = outcome
+                        .structured
+                        .get("commit_revision")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                    let previously_published = publication_receipt.take().is_some();
+                    if desktop_push || previously_published {
+                        push_pending = true;
                     }
+                    publication_workspace_revision = None;
+                    pushed_revision = None;
+                    ci_confirmed = false;
+                    ci_failed = false;
+                    ci_stability = None;
+                    release_confirmed = false;
+                    confirmed_ci_query = None;
+                    published_tag = None;
+                    annotated_tag = None;
+                } else if call.name == "git_push" && !outcome.ok {
+                    push_pending = true;
+                    ci_stability = None;
+                    ci_confirmed = false;
+                } else if outcome.ok && call.name == "git_push" {
+                    ci_confirmed = false;
+                    ci_failed = false;
+                    ci_stability = None;
+                    confirmed_ci_query = None;
+                    release_confirmed = false;
+                    published_tag = None;
+                    annotated_tag = None;
+                    publication_receipt = confirmed_publication(&outcome.structured);
+                    pushed_revision = publication_receipt
+                        .as_ref()
+                        .map(|receipt| receipt.revision.clone());
+                    push_pending = pushed_revision.is_none()
+                        || commit_revision
+                            .as_ref()
+                            .is_some_and(|revision| pushed_revision.as_ref() != Some(revision));
+                    publication_workspace_revision = if handoff_slot.is_some() && !push_pending {
+                        match publication_receipt.as_ref() {
+                            Some(receipt) => {
+                                crate::agent_git_change_sets::published_workspace_revision(
+                                    &context.workspace_root,
+                                    &receipt.revision,
+                                    &receipt.remote,
+                                    &receipt.reference,
+                                )
+                                .await
+                            }
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
                 }
-                if (desktop_push || automatic_git_push_enabled)
-                    && call.name == TOOL_BASH
-                    && outcome.ok
-                {
+                if publication_receipt.is_some() && call.name == TOOL_BASH && outcome.ok {
                     if let Some(sha) = pushed_revision.as_deref() {
                         if outcome
                             .structured
@@ -10588,30 +10816,60 @@ impl ToolAgent {
                                     if let Some(value) = stdout.and_then(|text| {
                                         serde_json::from_str::<serde_json::Value>(text).ok()
                                     }) {
-                                        let (ci, release) = publication_evidence(&value, sha);
-                                        let local_json = args.contains(&"--json")
-                                            && !args.iter().any(|arg| {
-                                                matches!(
-                                                    *arg,
-                                                    "-R" | "--repo"
-                                                        | "--jq"
-                                                        | "-q"
-                                                        | "--template"
-                                                        | "-t"
-                                                ) || arg.starts_with("--repo=")
+                                        let (_, release) = publication_evidence(&value, sha);
+                                        let exact_repo =
+                                            publication_receipt.as_ref().is_some_and(|receipt| {
+                                                publication_repo_matches(&args, receipt)
                                             });
-                                        if args.len() == 8
+                                        let unfiltered_json = args.contains(&"--json")
+                                            && !args.iter().any(|arg| {
+                                                matches!(*arg, "--jq" | "-q" | "--template" | "-t")
+                                            });
+                                        if args.len() == 10
                                             && args.starts_with(&[
                                                 "run", "list", "--commit", sha, "--limit", "1000",
                                                 "--json",
                                             ])
-                                            && local_json
+                                            && exact_repo
+                                            && unfiltered_json
+                                            && args[7].split(',').all(|field| !field.is_empty())
                                             && value
                                                 .as_array()
                                                 .is_some_and(|runs| runs.len() < 1000)
                                         {
-                                            ci_confirmed = ci;
-                                            confirmed_ci_query = if ci {
+                                            let now = std::time::Instant::now();
+                                            (ci_confirmed, ci_failed) = observe_publication_ci(
+                                                &value,
+                                                sha,
+                                                ci_failed,
+                                                &mut ci_stability,
+                                                now,
+                                            );
+                                            if !ci_confirmed
+                                                && !ci_failed
+                                                && ci_required
+                                                && !hive_world
+                                                && has_next_step
+                                            {
+                                                if let Some(snapshot) = ci_stability.as_ref() {
+                                                    let remaining = CI_STABILITY_INTERVAL
+                                                        .saturating_sub(
+                                                            now.saturating_duration_since(
+                                                                snapshot.observed_at,
+                                                            ),
+                                                        );
+                                                    if !remaining.is_zero() {
+                                                        // Bounded asynchronous wait. No hidden CI request;
+                                                        // the next read uses the normal permission/tool route.
+                                                        tokio::select! {
+                                                            _ = tokio::time::sleep(remaining) => {},
+                                                            _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
+                                                        }
+                                                        deferred_guidance.push("Core: первый успешный снимок видимых CI-запусков не является окончательной проверкой. Выполни тот же точный read-only gh run list повторно после интервала. Не повторяй изменения, commit или push.".into());
+                                                    }
+                                                }
+                                            }
+                                            confirmed_ci_query = if ci_confirmed {
                                                 ci_query_input
                                                     .as_ref()
                                                     .map(|query| (sha.to_owned(), query.clone()))
@@ -10619,13 +10877,13 @@ impl ToolAgent {
                                                 None
                                             };
                                         }
-                                        let release_view = args.len() == 4
-                                            && args.starts_with(&["release", "view", "--json"])
-                                            || args.len() == 5
+                                        let release_view = (args.len() == 6
+                                            && args.starts_with(&["release", "view", "--json"]))
+                                            || (args.len() == 7
                                                 && args.starts_with(&["release", "view"])
                                                 && !args[2].starts_with('-')
-                                                && args[3] == "--json";
-                                        if release_view && local_json {
+                                                && args[3] == "--json");
+                                        if release_view && exact_repo && unfiltered_json {
                                             published_tag = release
                                                 .then(|| {
                                                     value["tagName"]
@@ -10634,15 +10892,24 @@ impl ToolAgent {
                                                         .to_owned()
                                                 })
                                                 .filter(|tag| {
-                                                    args.len() == 4 || args[2] == tag.as_str()
+                                                    args.len() == 6 || args[2] == tag.as_str()
                                                 });
                                             annotated_tag = None;
                                             release_confirmed = false;
                                         }
                                         if args.len() == 2 && args[0] == "api" {
-                                            if let Some(tag) = published_tag.as_deref() {
+                                            if let Some((tag, repository)) = published_tag
+                                                .as_deref()
+                                                .zip(publication_receipt.as_ref().and_then(
+                                                    |receipt| {
+                                                        receipt
+                                                            .repository
+                                                            .strip_prefix("github.com/")
+                                                    },
+                                                ))
+                                            {
                                                 let endpoint = format!(
-                                                    "repos/{{owner}}/{{repo}}/git/ref/tags/{tag}"
+                                                    "repos/{repository}/git/ref/tags/{tag}"
                                                 );
                                                 if args[1] == endpoint
                                                     && value["ref"].as_str().is_some_and(
@@ -10668,12 +10935,27 @@ impl ToolAgent {
                                                     };
                                                 }
                                             }
-                                            if let Some(tag_sha) = annotated_tag.as_deref() {
-                                                if args[1] == format!("repos/{{owner}}/{{repo}}/git/tags/{tag_sha}")
+                                            if let Some((tag_sha, repository)) = annotated_tag
+                                                .as_deref()
+                                                .zip(publication_receipt.as_ref().and_then(
+                                                    |receipt| {
+                                                        receipt
+                                                            .repository
+                                                            .strip_prefix("github.com/")
+                                                    },
+                                                ))
+                                            {
+                                                if args[1]
+                                                    == format!(
+                                                        "repos/{repository}/git/tags/{tag_sha}"
+                                                    )
                                                     && value["sha"].as_str() == Some(tag_sha)
                                                 {
-                                                    release_confirmed = value["object"]["type"].as_str() == Some("commit")
-                                                        && value["object"]["sha"].as_str() == Some(sha);
+                                                    release_confirmed = value["object"]["type"]
+                                                        .as_str()
+                                                        == Some("commit")
+                                                        && value["object"]["sha"].as_str()
+                                                            == Some(sha);
                                                 }
                                             }
                                         }
@@ -10686,7 +10968,7 @@ impl ToolAgent {
                 if commit_created {
                     successful_hive_commits = successful_hive_commits.saturating_add(1);
                 }
-                if outcome.ok && call.name == "git_push" && auto_git_push_due {
+                if outcome.ok && call.name == "git_push" && auto_git_push_due && !push_pending {
                     successful_hive_pushes = successful_hive_pushes.saturating_add(1);
                     auto_git_push_due_logged = false;
                     hive_publication_deferred = false;
@@ -12556,82 +12838,174 @@ mod tests {
         assert!(evidence.head.is_none());
     }
 
-    /// Regression: a continuation attempt must inherit delivery state from an
-    /// earlier attempt that already committed and pushed while CI was still
-    /// running, and must not repeat those stages.
     #[test]
-    fn continuation_inherits_delivery_state_across_two_attempts() {
-        // Attempt 1 performed edits, commit and push; CI is still running.
-        let head_sha = "ffa1af3e5c25871f3b659ca77e3d85e49a3af9e3";
-        let branch = "main";
-        let ls_remote = format!("{head_sha}\trefs/heads/{branch}\n");
-
-        // Repository state after attempt 1: clean tree, HEAD on the remote ref.
-        let probe = super::classify_published_delivery(
-            true,
-            Some(head_sha),
-            Some(branch),
-            Some(&ls_remote),
-        );
-        let inherited = match probe {
-            super::InheritedDeliveryProbe::Published(state) => state,
-            super::InheritedDeliveryProbe::None => {
-                panic!("clean tree on the remote ref must inherit delivery state")
-            }
+    fn checkpoint_rejects_unrelated_or_changed_workspace_and_unconfirmed_push() {
+        let sha = "a".repeat(40);
+        assert!(super::confirmed_publication(&serde_json::json!({"sha":sha})).is_none());
+        let value = serde_json::json!({"publication":{"status":"confirmed", "remote":"origin",
+            "repository":"github.com/example/project", "reference":"refs/heads/main",
+            "revision":sha,"verified_remote_revision":sha}});
+        let publication = super::confirmed_publication(&value).expect("typed receipt");
+        let checkpoint = super::DeliveryCheckpoint {
+            task_id: "task".into(),
+            session_id: "session".into(),
+            conversation_id: Some("chat".into()),
+            workspace: std::path::PathBuf::from("repo"),
+            workspace_revision: "digest".into(),
+            publication,
+            research_observations: 3,
+            research_has_overview: true,
+            research_has_content: true,
+            research_has_search: true,
+            mutation_done: true,
+            commit_done: true,
+            verification_done: true,
+            verification_test_passed: true,
+            diff_check_passed: true,
+            ci_required: true,
+            release_required: false,
+            ci_confirmed: false,
+            ci_failed: false,
+            ci_stability: None,
+            release_confirmed: false,
         };
-        assert_eq!(inherited.sha, head_sha);
+        let path = std::path::Path::new("repo");
+        assert!(super::checkpoint_matches(
+            &checkpoint,
+            "task",
+            "session",
+            Some("chat"),
+            path,
+            Some("digest")
+        ));
+        assert!(!super::checkpoint_matches(
+            &checkpoint,
+            "other",
+            "session",
+            Some("chat"),
+            path,
+            Some("digest")
+        ));
+        assert!(!super::checkpoint_matches(
+            &checkpoint,
+            "task",
+            "session",
+            Some("chat"),
+            path,
+            Some("changed")
+        ));
+        assert!(!super::checkpoint_matches(
+            &checkpoint,
+            "task",
+            "session",
+            Some("chat"),
+            path,
+            None
+        ));
+        assert!(super::publication_repo_matches(
+            &["--repo", "example/project"],
+            &checkpoint.publication
+        ));
+        assert!(!super::publication_repo_matches(
+            &["--repo", "another/project"],
+            &checkpoint.publication
+        ));
+    }
 
-        // Attempt 2 restores the delivery flags instead of redoing the work.
-        let (commit_done, push_pending, pushed_revision) =
-            super::restore_delivery_flags(false, Some(&inherited));
-        assert!(commit_done, "the commit stage must not be repeated");
-        assert!(!push_pending, "the push stage must not be repeated");
-        assert_eq!(pushed_revision.as_deref(), Some(head_sha));
-
-        // Waiting for CI is a separate status: neither success nor error.
-        assert_eq!(
-            super::revision_watch_status(pushed_revision.as_deref(), false),
-            super::RevisionWatchStatus::Waiting(head_sha.to_owned())
-        );
-        // Attempt 2 only confirms CI for the exact revision and completes.
-        assert_eq!(
-            super::revision_watch_status(pushed_revision.as_deref(), true),
-            super::RevisionWatchStatus::Confirmed
-        );
-
-        // Real mismatches are never hidden: dirty tree, wrong remote ref or
-        // unreachable remote must not inherit anything.
-        assert!(matches!(
-            super::classify_published_delivery(
-                false,
-                Some(head_sha),
-                Some(branch),
-                Some(&ls_remote)
-            ),
-            super::InheritedDeliveryProbe::None
-        ));
-        assert!(matches!(
-            super::classify_published_delivery(
-                true,
-                Some(&"0".repeat(40)),
-                Some(branch),
-                Some(&ls_remote)
-            ),
-            super::InheritedDeliveryProbe::None
-        ));
-        assert!(matches!(
-            super::classify_published_delivery(true, Some(head_sha), Some(branch), None),
-            super::InheritedDeliveryProbe::None
-        ));
-        assert!(matches!(
-            super::classify_published_delivery(
-                true,
-                Some(head_sha),
-                Some("HEAD"),
-                Some(&ls_remote)
-            ),
-            super::InheritedDeliveryProbe::None
-        ));
+    #[test]
+    fn published_attempt_resumes_only_its_verified_revision() {
+        use evohime_model_gateway::{providers::mock::MockProvider, ModelGateway};
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime")
+                .block_on(async {
+                    let project = tempfile::tempdir().expect("synthetic repo");
+                    let run_git = |args: &[&str]| {
+                        let out = std::process::Command::new("git").arg("-C").arg(project.path())
+                            .args(args).output().expect("local git");
+                        assert!(out.status.success(), "git command failed: {args:?}");
+                        String::from_utf8(out.stdout).expect("git output")
+                    };
+                    run_git(&["init", "-q", "-b", "main"]);
+                    run_git(&["remote", "add", "origin", "https://github.com/example/project.git"]);
+                    run_git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "test"]);
+                    let sha = run_git(&["rev-parse", "HEAD"]).trim().to_owned();
+                    let workspace_revision = crate::agent_git_change_sets::published_workspace_revision(project.path(), &sha, "origin", "refs/heads/main").await.expect("revision");
+                    // The remote boundary is a fixture of the typed tool contract;
+                    // production restoration still validates the real local Git revision.
+                    let receipt = super::confirmed_publication(&serde_json::json!({"publication":{
+                        "status":"confirmed", "remote":"origin", "repository":"github.com/example/project",
+                        "reference":"refs/heads/main", "revision":sha, "verified_remote_revision":sha
+                    }})).expect("receipt");
+                    let mut checkpoint = super::DeliveryCheckpoint {
+                        task_id:"resume-test".into(), session_id:"resume-test".into(), conversation_id:Some("chat".into()),
+                        workspace:std::fs::canonicalize(project.path()).expect("canonical workspace"), workspace_revision,
+                        publication:receipt, research_observations:3, research_has_overview:true,
+                        research_has_content:true,research_has_search:true, mutation_done:true, commit_done:true, verification_done:true,
+                        verification_test_passed:true,diff_check_passed:true,ci_required:true,release_required:false,
+                        ci_confirmed:false,ci_failed:false,ci_stability:None,release_confirmed:false,
+                    };
+                    let slot = Arc::new(std::sync::Mutex::new(Some(checkpoint.clone())));
+                    assert!(super::take_delivery_checkpoint(&slot,None,"resume-test","resume-test",Some("chat"),project.path()).await.is_none());
+                    *slot.lock().expect("slot") = Some(checkpoint.clone());
+                    assert!(super::take_delivery_checkpoint(&slot,Some(2),"other","resume-test",Some("chat"),project.path()).await.is_none());
+                    *slot.lock().expect("slot") = Some(checkpoint.clone());
+                    let resumed = super::take_delivery_checkpoint(&slot,Some(2),"resume-test","resume-test",Some("chat"),project.path()).await.expect("resume only same revision");
+                    assert_eq!(resumed, checkpoint);
+                    let t = std::time::Instant::now();
+                    let mut stability = None;
+                    let pending = serde_json::json!([{"headSha":sha,"status":"in_progress","conclusion":null}]);
+                    assert_eq!(super::observe_publication_ci(&pending,&sha,false,&mut stability,t),(false,false));
+                    let failed = serde_json::json!([{"headSha":sha,"status":"completed","conclusion":"failure"}]);
+                    assert_eq!(super::observe_publication_ci(&failed,&sha,false,&mut stability,t),(false,true));
+                    assert_eq!(super::observe_publication_ci(&serde_json::json!([]),&sha,true,&mut stability,t),(false,true));
+                    let success = serde_json::json!([{"headSha":sha,"status":"completed","conclusion":"success","databaseId":10,"workflowName":"router","updatedAt":"2026-12-28T13:00:00Z"}]);
+                    assert_eq!(super::observe_publication_ci(&success,&sha,true,&mut stability,t),(false,true));
+                    assert_eq!(super::observe_publication_ci(&success,&sha,true,&mut stability,t+std::time::Duration::from_secs(29)),(false,true));
+                    assert_eq!(super::observe_publication_ci(&success,&sha,true,&mut stability,t+super::CI_STABILITY_INTERVAL),(true,false));
+                    let added = serde_json::json!([success[0].clone(),{"headSha":sha,"status":"completed","conclusion":"success","databaseId":11,"workflowName":"child","updatedAt":"2026-12-28T13:01:00Z"}]);
+                    assert_eq!(super::observe_publication_ci(&added,&sha,false,&mut stability,t+super::CI_STABILITY_INTERVAL),(false,false));
+                    assert_eq!(super::observe_publication_ci(&pending,&sha,false,&mut stability,t+super::CI_STABILITY_INTERVAL),(false,false));
+                    assert!(stability.is_none());
+                    assert_eq!(super::observe_publication_ci(&success,&"b".repeat(40),false,&mut stability,t),(false,false));
+                    assert_eq!(super::observe_publication_ci(&success,&sha,false,&mut stability,t),(false,false));
+                    assert_eq!(super::observe_publication_ci(&success,&sha,false,&mut stability,t+super::CI_STABILITY_INTERVAL),(true,false));
+                    checkpoint.ci_stability = stability;
+                    // This represents the next attempt after the exact CI observation.
+                    checkpoint.ci_confirmed = true;
+                    *slot.lock().expect("slot") = Some(checkpoint.clone());
+                    let permissions = PermissionEngine::new();
+                    permissions.set_all_modes(PermissionMode::Allow).await;
+                    let agent = ToolAgent::new(Arc::new(ModelGateway::from_provider(Arc::new(MockProvider::new("mock", vec!["Изменения внесены, проверены, отправлены. CI успешно завершён.".into()])))), Arc::new(ToolRegistry::bootstrap_with_permissions(permissions)));
+                    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+                    let event_sink = crate::EventSink::new(tx);
+                    let completion = Arc::new(std::sync::OnceLock::new());
+                    let answer = agent.run_once_with_cancellation(
+                        "resume-test", "Выполни commit и push в main. Проверь CI.", project.path(), &event_sink,
+                        tokio_util::sync::CancellationToken::new(), crate::ConversationExecutionContext {
+                            continuation_attempt:Some(2), delivery_checkpoint:Some(slot.clone()),
+                            completion_status:Some(completion.clone()), conversation_id:Some("chat".into()), ..Default::default()
+                        }
+                    ).await.expect("resumed task");
+                    assert!(!answer.contains("Не подтверждены обязательные шаги"), "{answer}");
+                    assert_eq!(completion.get(),Some(&None));
+                    let mut terminals = 0;
+                    while let Ok(event) = rx.try_recv() {
+                        match event {
+                            crate::CoreEvent::ToolOutput {tool_name, ..} => assert!(!matches!(tool_name.as_str(), "git_commit" | "git_push" | "edit" | "write")),
+                            crate::CoreEvent::TaskCompleted { terminal_status, .. } => { assert_eq!(terminal_status,None); terminals += 1; },
+                            _ => {}
+                        }
+                    }
+                    assert_eq!(terminals,1);
+                    *slot.lock().expect("slot") = Some(checkpoint.clone());
+                    run_git(&["remote", "set-url", "origin", "https://github.com/example/other.git"]);
+                    assert!(super::take_delivery_checkpoint(&slot,Some(3),"resume-test","resume-test",Some("chat"),project.path()).await.is_none());
+                    run_git(&["remote", "set-url", "origin", "https://github.com/example/project.git"]);
+                    *slot.lock().expect("slot") = Some(checkpoint);
+                    std::fs::write(project.path().join("new-file.txt"),"changed").expect("new mutation");
+                    assert!(super::take_delivery_checkpoint(&slot,Some(3),"resume-test","resume-test",Some("chat"),project.path()).await.is_none());
+                });
+        }).expect("thread").join().expect("regression");
     }
 
     #[test]
@@ -12679,6 +13053,10 @@ mod tests {
     fn desktop_delivery_recognizes_a_compound_push_instruction() {
         let request = "Этап 5\n- Выполни commit и push в main.\n- Проверь CI.";
         assert!(super::desktop_push_requested(request));
+        let compound =
+            "Сначала проверь синхронизацию. Отправь в main. Проверь фактический результат CI.";
+        assert!(super::desktop_push_requested(compound));
+        assert_eq!(super::requested_publication_checks(compound), (true, false));
         assert!(super::desktop_push_requested("Выполни push в main"));
         assert!(super::desktop_push_requested("Push to origin main"));
         assert!(!super::desktop_push_requested("Объясни commit and push"));

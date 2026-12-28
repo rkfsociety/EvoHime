@@ -516,7 +516,7 @@ describe('hive dashboard', () => {
     const detail = event('hive_project.detail', {
       project_id: 'project-a', found: true,
       history: { project_id: 'project-a', truncated: true, periods: {
-        day: counts, week: { ...counts, child_failures: 2 }, month: counts
+        day: counts, week: { ...counts, tasks_started: 18, tasks_completed: 13, tasks_waiting_for_ci: 2, child_failures: 2 }, month: counts
       } }
     })
     render(<HiveDashboard connection="connected" events={[detail, event('hive_state.snapshot', snapshot({ projects: [project] }))]} />)
@@ -525,6 +525,7 @@ describe('hive dashboard', () => {
     expect(within(summary).getByText('Остановлено').parentElement?.textContent).toContain('3')
     expect(within(summary).getByText('Успешно').parentElement?.textContent).toContain('5')
     expect(within(summary).getByText('Частично').parentElement?.textContent).toContain('6')
+    expect(within(summary).queryByText('Ожидание CI')).toBeNull()
     const analysis = within(summary).getByRole('region', { name: 'Разбор ошибок' })
     const task = within(analysis).getByText('Ошибки задач за период')
     expect(task.closest('summary')?.textContent).toContain('2')
@@ -541,6 +542,8 @@ describe('hive dashboard', () => {
     expect(within(analysis).getByText('Недавний снимок Улья: 6')).toBeTruthy()
     await userEvent.click(within(summary).getByRole('button', { name: 'Неделя' }))
     expect(within(analysis).getByText('Неудачные назначения за период').closest('summary')?.textContent).toContain('2')
+    expect(within(summary).getByText('Ожидание CI').textContent).toContain('2')
+    expect(within(summary).getByText('Успешно').parentElement?.textContent).toContain('5')
   })
 
   it('displays project-specific measured tokens, request latency and separate Codex turns without inventing zero', async () => {
@@ -3513,6 +3516,10 @@ describe('Hive diagnostic export', () => {
     expect(hiveLogLevel(partial)).toBe('warning')
     expect(formatHiveLogDiagnostics(partial)).toContain('terminal_status=partial')
     expect(hiveLogLevel(event('task.completed', {}, 'eva-pulse-test'))).toBe('success')
+    const pending = event('task.completed', { terminal_status: 'waiting_for_ci' }, 'eva-pulse-test')
+    expect(hiveLogLevel(pending)).toBe('info')
+    expect(formatHiveLogDiagnostics(pending)).toContain('terminal_status=waiting_for_ci')
+    expect(hiveLogLevel(event('task.completed', {terminal_status: 'success'}, 'eva-pulse-test'))).toBe('success')
   })
 
   it('exports safe failure metadata and sequence without raw arguments or secrets', () => {

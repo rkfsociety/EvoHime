@@ -2090,6 +2090,10 @@ pub const TASK_TERMINAL_BUDGET_EXHAUSTED: &str = "budget_exhausted";
 /// A terminal response containing partial or unverified delivery results.
 pub const TASK_TERMINAL_PARTIAL: &str = "partial";
 
+/// Публикация подтверждена удалённым Git, но проверка CI ещё не завершена.
+/// Этот статус нельзя считать ни успешным результатом, ни ошибкой.
+pub const TASK_TERMINAL_WAITING_FOR_CI: &str = "waiting_for_ci";
+
 /// Bounded events produced by the Core and projected to desktop clients.
 /// Sensitive prompt, tool, and context payloads are controlled by each event's
 /// contract; the IPC adapter serializes these values for transport.
@@ -2253,6 +2257,7 @@ pub enum CoreEvent {
         /// that ended on the reserved tool-free step with unmet delivery
         /// requirements, so consumers never mistake it for a normal
         /// completion. `partial` marks unverified or unmet Hive requirements.
+        /// `waiting_for_ci` marks confirmed publication awaiting CI.
         /// `None` for a regular completion.
         terminal_status: Option<&'static str>,
     },

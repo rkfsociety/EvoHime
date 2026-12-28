@@ -16,6 +16,7 @@ fn diagnostic_lifecycle(event: &CoreEvent) -> Option<(&str, &'static str)> {
                 None => "completed",
                 Some("budget_exhausted") => "budget_exhausted",
                 Some("partial") => "partial",
+                Some("waiting_for_ci") => "waiting_for_ci",
                 Some(_) => "unknown",
             };
             Some((task_id, state))
@@ -842,6 +843,15 @@ mod diagnostic_lifecycle_tests {
             terminal_status: Some("partial"),
         };
         assert_eq!(diagnostic_lifecycle(&partial), Some(("task-a", "partial")));
+        let waiting = CoreEvent::TaskCompleted {
+            task_id: "task-a".into(),
+            final_message: "private-message".into(),
+            terminal_status: Some("waiting_for_ci"),
+        };
+        assert_eq!(
+            diagnostic_lifecycle(&waiting),
+            Some(("task-a", "waiting_for_ci"))
+        );
         let failed = CoreEvent::TaskFailed {
             task_id: "task-b".into(),
             error: "private-error".into(),

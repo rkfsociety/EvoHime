@@ -434,8 +434,8 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             &[],
         ),
         "git_push" => object(
-            serde_json::json!({"remote":string("Optional configured remote"),"branch":string("Optional branch"),"force":{"type":"boolean"}}),
-            &[],
+            serde_json::json!({"remote":string("Configured remote name, for example origin"),"branch":string("Single local branch to publish to the same remote branch, for example main; custom refspecs are not supported"),"force":{"type":"boolean","description":"Must be false if specified; force push is not allowed"}}),
+            &["remote", "branch"],
         ),
         "git_branch_list" => object(serde_json::json!({}), &[]),
         "git_branch_create" => object(
@@ -1326,6 +1326,7 @@ mod tests {
             ("eva_workspace_git_commit", serde_json::json!(["message"])),
             ("eva_workspace_git_push", serde_json::json!([])),
             ("git_fetch", serde_json::json!(["remote", "branch"])),
+            ("git_push", serde_json::json!(["remote", "branch"])),
         ] {
             let schema = builtin_input_schema(tool);
             assert_eq!(schema["type"], "object");

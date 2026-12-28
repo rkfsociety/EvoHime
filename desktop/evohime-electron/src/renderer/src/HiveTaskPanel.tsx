@@ -3,7 +3,7 @@ import { translate, formatNumber, useAppLocale } from './i18n'
 import type { AppLocale } from './appearance'
 import './hive-task-panel.css'
 
-type RunStatus = 'running' | 'successful' | 'partial' | 'budget_exhausted' | 'failed' | 'stopped' | 'completed_unverified' | 'unknown'
+type RunStatus = 'running' | 'successful' | 'partial' | 'budget_exhausted' | 'waiting_for_ci' | 'failed' | 'stopped' | 'completed_unverified' | 'unknown'
 type ChildStatus = 'running' | 'queued' | 'accepted' | 'reported' | 'partial' | 'failed' | 'stopped' | 'blocked' | 'unknown'
 
 export interface HiveTaskChild {
@@ -29,14 +29,14 @@ export interface HiveTaskRuns {
   readonly runs: readonly HiveTaskRun[]
 }
 
-const RUN_STATUS: readonly RunStatus[] = ['running', 'successful', 'partial', 'budget_exhausted', 'failed', 'stopped', 'completed_unverified', 'unknown']
+const RUN_STATUS: readonly RunStatus[] = ['running', 'successful', 'partial', 'budget_exhausted', 'waiting_for_ci', 'failed', 'stopped', 'completed_unverified', 'unknown']
 const CHILD_STATUS: readonly ChildStatus[] = ['running', 'queued', 'accepted', 'reported', 'partial', 'failed', 'stopped', 'blocked', 'unknown']
 const ROLE_LABELS: Readonly<Record<string, string>> = {
   researcher: 'Исследователь', planner: 'Планировщик', architect: 'Архитектор', reviewer: 'Ревьюер',
   implementer: 'Разработчик', tester: 'Тестировщик', releaser: 'Релиз-инженер', worker: 'Агент'
 }
 const RUN_LABELS: Record<RunStatus, string> = {
-  running: 'В работе', successful: 'Успешно', partial: 'Частично', budget_exhausted: 'Исчерпан бюджет',
+  running: 'В работе', successful: 'Успешно', partial: 'Частично', budget_exhausted: 'Исчерпан бюджет', waiting_for_ci: 'Ожидание CI',
   failed: 'С ошибкой', stopped: 'Остановлено', completed_unverified: 'Завершено без подтверждения результата', unknown: 'Статус неизвестен'
 }
 const CHILD_LABELS: Record<ChildStatus, string> = {

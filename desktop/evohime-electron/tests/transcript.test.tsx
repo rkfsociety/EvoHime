@@ -343,6 +343,37 @@ describe('transcript turn order', () => {
     expect(exhausted.entries.at(-1)).toMatchObject({ kind: 'result', terminalStatus: 'budget_exhausted', failed: true })
   })
 
+  it('projects confirmed publication awaiting CI distinctly from success or error', () => {
+    const pending = buildTranscript(stream(
+      event('AssistantDelta', { content: 'Изменения опубликованы.' }),
+      event('TaskCompleted', { final_message: 'Изменения опубликованы.' }),
+      event('TaskCompleted', { terminal_status: 'waiting_for_ci' })
+    ))
+    expect(pending.finished).toBe(true)
+    expect(pending.entries).toHaveLength(2)
+    expect(pending.entries.at(-1)).toMatchObject({ kind: 'result', terminalStatus: 'waiting_for_ci', failed: false })
+  })
+
+  it('does not apply pending publication to another task answer', () => {
+    const first = event('TaskCompleted', { final_message: 'Готово.' })
+    const pending = { ...event('TaskCompleted', { terminal_status: 'waiting_for_ci' }), taskId: 'task-2' }
+    const result = buildTranscript(stream(first, pending))
+    expect(result.entries[0]).toMatchObject({ kind: 'result', terminalStatus: 'success', failed: false })
+    expect(result.entries[1]).toMatchObject({ kind: 'result', terminalStatus: 'waiting_for_ci', failed: false })
+  })
+
+  it('preserves pending CI against untyped completion and resolves it only using typed results', () => {
+    const waiting = event('TaskCompleted', { final_message: 'Ожидаем CI.', terminal_status: 'waiting_for_ci' })
+    const pending = buildTranscript(stream(waiting, event('TaskCompleted', {})))
+    expect(pending.entries.at(-1)).toMatchObject({ terminalStatus: 'waiting_for_ci', failed: false })
+    const green = buildTranscript(stream(waiting, event('TaskCompleted', { terminal_status: 'success' })))
+    expect(green.entries.at(-1)).toMatchObject({ terminalStatus: 'success', failed: false })
+    expect(green.entries).toHaveLength(1)
+    const red = buildTranscript(stream(waiting, event('TaskFailed', { error_code: 'ci_failed' })))
+    expect(red.entries.at(-1)).toMatchObject({ kind: 'result', failed: true })
+    expect(buildTranscript(stream(waiting, event('TaskStopped', {}))).entries.at(-1)).toMatchObject({kind: 'stopped'})
+  })
+
   it('keeps durable completion status attached to the finalized answer', () => {
     const { entries, finished } = buildTranscript(stream(
       event('TaskCompleted', { final_message: 'Часть работы выполнена.' }),

@@ -75,6 +75,8 @@ pub struct ConversationExecutionContext {
     pub history: Vec<ChatMessage>,
     /// 1-based continuation attempt number when executed inside a goal continuation loop.
     pub continuation_attempt: Option<u32>,
+    /// Core-only handoff between attempts of this dispatch, never supplied by a model.
+    pub(crate) delivery_checkpoint: Option<Arc<std::sync::Mutex<Option<DeliveryCheckpoint>>>>,
     /// When true, terminal `CoreEvent::TaskCompleted` / `CoreEvent::TaskFailed`
     /// emissions are deferred to the coordinating continuation loop.
     pub defer_completion_event: bool,
@@ -130,6 +132,50 @@ pub struct ConversationExecutionContext {
     pub(crate) benchmark_max_steps: Option<usize>,
     /// Per-request output token cap for a benchmark attempt.
     pub(crate) benchmark_max_output_tokens: Option<u32>,
+}
+
+/// A positive publication receipt from the authorized Git tool, not from model text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConfirmedPublication {
+    pub remote: String,
+    pub repository: String,
+    pub reference: String,
+    pub revision: String,
+}
+
+/// A green snapshot of the exact observed workflow runs. Stable IDs and
+/// update timestamps distinguish newly dispatched or rerun workflows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CiStability {
+    pub runs: Vec<(u64, String, String)>,
+    pub observed_at: std::time::Instant,
+}
+
+/// Private capability scoped to one live coordinator dispatch. Historical journal
+/// records are not authority to restore a different dispatch after a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeliveryCheckpoint {
+    pub task_id: String,
+    pub session_id: String,
+    pub conversation_id: Option<String>,
+    pub workspace: std::path::PathBuf,
+    pub workspace_revision: String,
+    pub publication: ConfirmedPublication,
+    pub research_observations: usize,
+    pub research_has_overview: bool,
+    pub research_has_content: bool,
+    pub research_has_search: bool,
+    pub mutation_done: bool,
+    pub commit_done: bool,
+    pub verification_done: bool,
+    pub verification_test_passed: bool,
+    pub diff_check_passed: bool,
+    pub ci_required: bool,
+    pub release_required: bool,
+    pub ci_confirmed: bool,
+    pub ci_failed: bool,
+    pub ci_stability: Option<CiStability>,
+    pub release_confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
