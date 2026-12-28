@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core986-production-test-lint-failure-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Core CI",
+      "version": "0.0.000986",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/android-hive-scheduled-chats.md",
+      "note": {
+        "ru": "Core986: производственный CI 52195756996, Windows lint job 161405715268, обнаружил пять лишних заимствований в тестовых сценариях portable_background.rs (строки 2473, 3280, 3317, 3383, 3501). Линтер дошёл до тестовой библиотеки; прежние четыре ошибки производственной библиотеки хранения не повторились. Остальные задания ещё выполнялись на момент проверки. Стабильный тег Core986 отсутствовал. Подготовлено тестовое исправление пяти вызовов EventJournal::open без лишнего заимствования, производственный код не меняется. Core986/Android244 сохраняют версии по правилу AGENTS.md №15. Повторный производственный CI ожидается.",
+        "en": "Core986: production CI 52195756996, Windows lint job 161405715268, found five needless borrows in portable_background.rs test fixtures (lines 2473, 3280, 3317, 3383, 3501). Clippy reached the library tests; the four prior production storage-library errors did not recur. Other jobs were still running when checked. No stable Core986 tag existed. Prepared a test-only fix removing the needless borrow from five EventJournal::open calls, with no production code change. Core986/Android244 version numbers stay unchanged under AGENTS.md rule 15. Production CI retest pending."
+      }
+    },
+    {
       "date": "2026-12-28",
       "model": null,
       "provider": null,
@@ -3877,8 +3895,8 @@
         "en": "Core985: conversation history lint failure"
       },
       "note": {
-        "ru": "После изолированных 990 тестов полноценный Core985 CI 52192782906 (job 161396207778) остановился на Windows-проверке Clippy: четыре лишних заимствования в conversation_event_log_store.rs, строки 379, 390, 391, 411. Остальные восемь проверок Core успешны, стабильный релиз пропущен, тег Core985 отсутствует; прежний совместимый набор сохранён. В Core986/Android244 подготовлена точечная правка: удалены четыре лишних знака заимствования без изменения поведения; повторная производственная проверка и публикация ожидаются.",
-        "en": "After the 990 detached tests, production Core985 CI 52192782906 (job 161396207778) failed Windows Clippy on four needless borrows in conversation_event_log_store.rs, lines 379, 390, 391 and 411. The other eight Core checks passed, stable release was skipped, the Core985 tag is absent and the prior compatible set retained. Core986/Android244 prepares a narrow fix removing four redundant borrow operators without changing behavior; production revalidation and publication remain pending."
+        "ru": "После изолированных 990 тестов полноценный Core985 CI 52192782906 (job 161396207778) остановился на Windows-проверке Clippy: четыре лишних заимствования в conversation_event_log_store.rs, строки 379, 390, 391, 411. Остальные восемь проверок Core успешны, стабильный релиз пропущен, тег Core985 отсутствует; прежний совместимый набор сохранён. В Core986/Android244 подготовлена точечная правка: удалены четыре лишних знака заимствования без изменения поведения; повторная производственная проверка и публикация ожидаются. Core986: производственный CI 52195756996, Windows lint job 161405715268, обнаружил пять лишних заимствований в тестовых сценариях portable_background.rs (строки 2473, 3280, 3317, 3383, 3501). Линтер дошёл до тестовой библиотеки; прежние четыре ошибки производственной библиотеки хранения не повторились. Остальные задания ещё выполнялись на момент проверки. Стабильный тег Core986 отсутствовал. Подготовлено тестовое исправление пяти вызовов EventJournal::open без лишнего заимствования, производственный код не меняется. Core986/Android244 сохраняют версии по правилу AGENTS.md №15. Повторный производственный CI ожидается.",
+        "en": "After the 990 detached tests, production Core985 CI 52192782906 (job 161396207778) failed Windows Clippy on four needless borrows in conversation_event_log_store.rs, lines 379, 390, 391 and 411. The other eight Core checks passed, stable release was skipped, the Core985 tag is absent and the prior compatible set retained. Core986/Android244 prepares a narrow fix removing four redundant borrow operators without changing behavior; production revalidation and publication remain pending. Core986: production CI 52195756996, Windows lint job 161405715268, found five needless borrows in portable_background.rs test fixtures (lines 2473, 3280, 3317, 3383, 3501). Clippy reached the library tests; the four prior production storage-library errors did not recur. Other jobs were still running when checked. No stable Core986 tag existed. Prepared a test-only fix removing the needless borrow from five EventJournal::open calls, with no production code change. Core986/Android244 version numbers stay unchanged under AGENTS.md rule 15. Production CI retest pending."
       },
       "source": "docs/android-hive-scheduled-chats.md",
       "history": [

@@ -2470,7 +2470,7 @@ mod tests {
     #[tokio::test]
     async fn missing_repair_evidence_is_distinct_and_never_counts_as_admitted_attempt() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
         create(&journal, preflight_test_definition()).await.unwrap();
         let first = due(&journal).await.unwrap().remove(0);
         claim(&journal, &first).await.unwrap();
@@ -3277,7 +3277,7 @@ mod tests {
     #[tokio::test]
     async fn scheduled_chat_collision_never_adopts_an_existing_unmanaged_conversation() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
         let id = create(&journal, definition()).await.unwrap();
         let run = due(&journal).await.unwrap().remove(0);
         let chat = format!("android-chat-{}", stable_chat_uuid("run", &run));
@@ -3314,7 +3314,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_real_chat_accepts_one_late_actual_activity_without_new_result_or_attempt() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
         let id = create(&journal, definition()).await.unwrap();
         let run = due(&journal).await.unwrap().remove(0);
         claim(&journal, &run).await.unwrap();
@@ -3380,7 +3380,7 @@ mod tests {
     #[tokio::test]
     async fn shared_chat_catalog_refreshes_old_late_activity_without_changing_latest_turn() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
         let id = create_with_chat_mode(&journal, definition(), "shared")
             .await
             .unwrap();
@@ -3498,7 +3498,7 @@ mod tests {
     #[tokio::test]
     async fn scheduled_chat_catalog_keyset_reaches_all_real_chats_beyond_recent_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = EventJournal::open(&dir.path().join("db")).unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
         let id = create(&journal, definition()).await.unwrap();
         for index in 0..202 {
             let run = insert_chat_run(&journal, &id, index, "queued").await;
