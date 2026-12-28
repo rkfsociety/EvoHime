@@ -49,6 +49,11 @@ pub enum Command {
         /// Exact owner-approved connection identifier.
         connection_id: String,
     },
+    /// Reads registered Hive metadata with an explicitly approved inventory grant.
+    BridgeInventory {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+    },
     /// Submits one bounded proposal as owner-reviewed data only. Credential and goal arrive via stdin.
     BridgeSubmitProposal {
         /// Exact owner-approved connection identifier.
@@ -84,6 +89,7 @@ impl Command {
             self,
             Self::BridgeRequest
                 | Self::BridgeStatus { .. }
+                | Self::BridgeInventory { .. }
                 | Self::BridgeSubmitProposal { .. }
                 | Self::BridgeProposalStatus { .. }
                 | Self::BridgeCancelProposal { .. }

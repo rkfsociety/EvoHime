@@ -1,6 +1,6 @@
 # Подключение локального MCP-клиента к Еве
 
-Этот адаптер — **кандидат**, а не подтверждённая возможность облачного Dot.
+Этот адаптер проверен на установленном Windows-комплекте 1362 через локальный компьютер. Прямой облачный Dot-транспорт пока не подтверждён.
 Подключение на рабочем компьютере допустимо только после публикации зелёного
 совместимого комплекта Core, Windows Shell и CLI и проверки владельцем.
 Неподписанный экспериментальный fixture для этого не предназначен.
@@ -19,11 +19,9 @@
 Git-клон официального репозитория `rkfsociety/EvoHime`. Не переключайте ветку
 и не исправляйте незакоммиченные файлы ради подготовки клиента.
 
-Пример для PowerShell: значения `$repo` и `$sha` владелец выбирает сам,
+Пример для PowerShell 7: значения `$repo` и `$sha` владелец выбирает сам,
 проверив фактический репозиторий и публикацию, а не из предложения агента.
-Архив только одного файла исключает чтение изменённого рабочего дерева и
-преобразование UTF-8/переводов строк терминалом. Используйте отдельную новую
-папку для клиента вне каталога установки Евы.
+Извлечение проверенного Git blob исключает чтение изменённого рабочего дерева и преобразование UTF-8/переводов строк. `git archive` на Windows может применить атрибуты checkout, поэтому ниже используются точные байты blob. Используйте отдельную новую папку вне каталога установки Евы.
 
 ```powershell
 $repo = 'C:\GitHub\EvoHime' # замените на путь проверенного локального клона
@@ -34,11 +32,23 @@ if (Test-Path -LiteralPath $dest) { throw 'Выберите новый пуст�
 New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null
 $expected = git -C $repo rev-parse --verify "$($sha):scripts/local-assistant-mcp.mjs"
 if ($LASTEXITCODE -ne 0 -or $expected -notmatch '^[0-9a-f]{40}$') { throw 'Нет файла из выбранного SHA' }
-$zip = Join-Path $dest 'source.zip'
-git -C $repo archive --format=zip --output="$zip" $sha -- scripts/local-assistant-mcp.mjs
-if ($LASTEXITCODE -ne 0) { throw 'Не удалось получить файл из коммита' }
-Expand-Archive -LiteralPath $zip -DestinationPath $dest -ErrorAction Stop
-$script = Join-Path $dest 'scripts\local-assistant-mcp.mjs'
+$script = Join-Path $dest 'local-assistant-mcp.mjs'
+$psi = [System.Diagnostics.ProcessStartInfo]::new()
+$psi.FileName = (Get-Command git -CommandType Application).Source
+$psi.UseShellExecute = $false
+$psi.RedirectStandardOutput = $true
+$psi.CreateNoWindow = $true
+foreach ($arg in @('-C', $repo, 'cat-file', 'blob', $expected)) {
+    $psi.ArgumentList.Add($arg)
+}
+$proc = [System.Diagnostics.Process]::Start($psi)
+try {
+    $output = [System.IO.File]::Open($script, [System.IO.FileMode]::CreateNew)
+    try { $proc.StandardOutput.BaseStream.CopyTo($output) }
+    finally { $output.Dispose() }
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { throw 'git cat-file failed' }
+} finally { $proc.Dispose() }
 $actual = git -C $repo hash-object --no-filters "$script"
 if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Git blob скрипта не совпадает' }
 Get-FileHash -Algorithm SHA256 -LiteralPath $script
@@ -84,13 +94,11 @@ CLI переменные окружения поставщиков или `EVOHI
 
 1. В MCP-клиенте вызовите `request_pairing` без аргументов. Он отдаёт только
    публичный отпечаток, ID и срок/состояние запроса.
-2. В Еве откройте «Настройки → Интеграции → Локальный ассистент», лично
-   сравните **весь** отпечаток и выберите один проверочный проект. Сначала
-   согласуйте чтение статуса. Для передачи предложений нужно отдельное,
-   выключенное по умолчанию разрешение владельца.
+2. В Еве автоматически появляется окно запроса на подключение. Сравните **полный** отпечаток с ответом MCP-клиента. Выберите один зарегистрированный проект с разрешением чтения статуса (предложения — отдельная галочка) либо отдельную категорию «Все зарегистрированные проекты» только для названий и статусов, включая будущие проекты. Согласие должно быть явным. Отложенный запрос или отзыв доступны в «Настройки → Интеграции → Локальный ассистент».
 3. `project_status {}` возвращает только ограниченные данные выбранного
    проекта и список фактически разрешённых `capabilities`. Наличие инструмента
    в `tools/list` не означает, что владелец уже выдал разрешение.
+   Для отдельного разрешения обзора используйте `hive_inventory {}`; операции статуса одного проекта и предложений будут отклонены.
 4. Если включена работа с предложениями: `submit_proposal {proposal_id,goal}`
    (канонический UUID v4, максимум 2000 UTF-8 байт), затем
    `get_proposal_status {proposal_id}`. `cancel_proposal {proposal_id}`

@@ -15,6 +15,7 @@ import type { HiveCityMapSnapshot } from '@shared/hive-city-map'
 import { LimitResetScheduleFields, formatResetTime, parseResetTime } from './ModelSettingsBlock'
 
 import { useShellApi } from './shell-api'
+import { LocalAssistantHiveProposals, useLocalAssistantHasProposals } from './LocalAssistantAccessPanel'
 import { useProviderState } from './provider-state'
 import { ModelPicker } from './ModelPicker'
 import { HiveCatalogDropdown } from './HiveCatalogDropdown'
@@ -2746,6 +2747,7 @@ export function HiveDashboard({
   resolvedApprovalIds = [],
   onApprovalResolved
 }: HiveDashboardProps): React.JSX.Element {
+  const hasLocalProposals = useLocalAssistantHasProposals()
   const api = useShellApi()
   const {
     summary: providerSummary,
@@ -5203,8 +5205,9 @@ export function HiveDashboard({
           </div>
         </header>
 
-        {effectiveActiveApprovals.length > 0 || commandError ? (
+        {effectiveActiveApprovals.length > 0 || commandError || hasLocalProposals ? (
           <div className="hive-hud-alerts">
+            <LocalAssistantHiveProposals />
             {effectiveActiveApprovals.map((approval) => (
               <ApprovalRequest
                 key={approval.approvalId}

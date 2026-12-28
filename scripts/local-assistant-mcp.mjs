@@ -5,11 +5,14 @@ import { spawn } from 'node:child_process'
 import { isAbsolute, basename, dirname } from 'node:path'
 import { lstatSync } from 'node:fs'
 import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 const MAX_LINE = 64 * 1024
 const MAX_REPLY = 64 * 1024
 const MAX_GOAL_BYTES = 2000
 const TIMEOUT_MS = 35_000
+// The Core shares a one-second admission gate across signed local calls.
+const SIGNED_CALL_GAP_MS = 1100
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const executable = process.argv[2]
 if (process.argv.length !== 3 || typeof executable !== 'string' || !isAbsolute(executable)
@@ -85,7 +88,8 @@ const proposalArgsSchema = {type:'object',properties:{proposal_id:proposalIdSche
 const submitArgsSchema = {type:'object',properties:{proposal_id:proposalIdSchema,
   goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain proposal text, at most 2000 UTF-8 bytes. The local owner reviews it; no execution is triggered.'}},required:['proposal_id','goal'],additionalProperties:false}
 const toolList = [
-  {name:'request_pairing',description:'Request local access. Compare the returned public fingerprint in Eva and let the owner explicitly select one project and scope. No automatic consent.',inputSchema:noArgsSchema},
+  {name:'request_pairing',description:'Request local access. Compare the returned public fingerprint in Eva and let the owner explicitly choose one project or read-only Hive inventory access. No automatic consent.',inputSchema:noArgsSchema},
+  {name:'hive_inventory',description:'Read the bounded list and safe statuses of Hive projects only with explicit owner inventory access. Does not read files, open chats, submit proposals or start tasks.',inputSchema:noArgsSchema},
   {name:'project_status',description:'Read the one approved Hive project status and the grant capabilities. Does not start tasks or change settings.',inputSchema:noArgsSchema},
   {name:'submit_proposal',description:'Submit owner-reviewable text only if the owner explicitly enabled proposals for this grant. No task execution, target selection or permission changes. Keep the same ID and exact text if an uncertain result is retried.',inputSchema:submitArgsSchema},
   {name:'get_proposal_status',description:'Read the bounded status of one own proposal, only with the owner-approved proposal scope. Never returns the proposal text or logs.',inputSchema:proposalArgsSchema},
@@ -123,6 +127,31 @@ function projectProjection(result) {
     survey_stale:result.survey_stale,last_scan_ms:result.last_scan_ms,
     capabilities:caps.length===4?allCaps:['project_status']}
 }
+function inventoryProjection(result) {
+  const {projects,total_projects,truncated,capabilities}=result
+  if (result.schema_version!==1 || !safeCount(result.observed_at_ms) ||
+      !Array.isArray(capabilities) || capabilities.length!==1 || capabilities[0]!=='hive_inventory' ||
+      !Array.isArray(projects) || projects.length>64 || !safeCount(total_projects) || total_projects>256 ||
+      projects.length!==Math.min(total_projects,64) || typeof truncated!=='boolean' || truncated!==(total_projects>64)) {
+    throw new Error('local_bridge_invalid_response')
+  }
+  const seen=new Set()
+  const rows=projects.map(row=>{
+    const {project_id,label,paused,status_available,queen_status,reason_code,active_agents,attention_count,survey_stale,last_scan_ms}=row??{}
+    if (!objectValue(row) || !safeProjectId(project_id) || seen.has(project_id) ||
+        typeof label!=='string' || [...label].length>80 || /\p{Cc}/u.test(label) ||
+        typeof paused!=='boolean' || typeof status_available!=='boolean' ||
+        (status_available ? (!safeCode(queen_status) || !safeCode(reason_code) ||
+          !safeCount(active_agents) || active_agents>65535 || !safeCount(attention_count) || attention_count>65535 || typeof survey_stale!=='boolean' ||
+          (last_scan_ms!==null && !safeCount(last_scan_ms))) :
+          [queen_status,reason_code,active_agents,attention_count,survey_stale,last_scan_ms].some(value=>value!==null))) {
+      throw new Error('local_bridge_invalid_response')
+    }
+    seen.add(project_id)
+    return {project_id,label,paused,status_available,queen_status,reason_code,active_agents,attention_count,survey_stale,last_scan_ms}
+  })
+  return {schema_version:1,observed_at_ms:result.observed_at_ms,projects:rows,total_projects,truncated,capabilities:['hive_inventory']}
+}
 function proposalProjection(result,proposalId) {
   if (result.proposal_id!==proposalId || !safeProjectId(result.project_id) ||
       !['pending','cancelled','reviewed','dismissed'].includes(result.state) ||
@@ -132,13 +161,21 @@ function proposalProjection(result,proposalId) {
   return {proposal_id:proposalId,project_id:result.project_id,state:result.state,
     created_at_ms:result.created_at_ms,updated_at_ms:result.updated_at_ms}
 }
+let nextSignedCallAt = 0
 async function usingKey(args,goal) {
+  // The stdio dispatcher is serial. Pace actual calls, including errors,
+  // before requesting a fresh challenge; never retry a mutation automatically.
+  const wait = nextSignedCallAt - performance.now()
+  if (wait > 0) await sleep(Math.ceil(wait))
   // Export only to the exact local CLI stdin. Never write to disk or pass argv.
   const bytes=privateKey.export({type:'pkcs8',format:'der'})
   try {
     const key=bytes.toString('hex')
     return await runCli(args,goal===undefined?key:JSON.stringify({private_key_pkcs8_hex:key,goal}))
-  } finally { bytes.fill(0) }
+  } finally {
+    bytes.fill(0)
+    nextSignedCallAt = performance.now() + SIGNED_CALL_GAP_MS
+  }
 }
 let initialized = false
 let sawInitialize = false
@@ -158,8 +195,8 @@ async function handle(request) {
     const supported=['2025-03-26','2024-11-05']
     const version=supported.includes(params?.protocolVersion) ? params.protocolVersion : supported[0]
     sawInitialize=true
-    reply(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'eva-local-assistant',version:'0.2.0'},
-      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope. project_status reports granted capabilities. Proposal tools submit owner-reviewable text only, not tasks. No automatic execution, approval or raw commands.'})
+    reply(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'eva-local-assistant',version:'0.3.0'},
+      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, or read-only Hive inventory. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. No automatic execution, approval or raw commands.'})
     return
   }
   if (method === 'ping') { reply(id,{}); return }
@@ -191,6 +228,10 @@ async function handle(request) {
       return
     }
     if (!grantId) { reply(id,resultText({error:'request_pairing_first'},true)); return }
+    if (name==='hive_inventory') {
+      reply(id,resultText(inventoryProjection(await usingKey(['bridge','inventory',grantId]))))
+      return
+    }
     if (name==='project_status') {
       reply(id,resultText(projectProjection(await usingKey(['bridge','status',grantId]))))
       return

@@ -13755,3 +13755,44 @@ button.eva-companion:focus-visible .eva-companion__state-dot { outline:2px solid
   background: var(--accent-soft);
   color: var(--fg);
 }
+
+
+/* Локальный ассистент: явное системное окно согласия и компактные входящие в Улье. */
+.local-assistant-dialog {
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 20px;
+  color: var(--fg);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--surface-shadow);
+}
+.local-assistant-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.local-assistant-dialog h2, .local-assistant-incoming h3 { margin: 0 0 8px; }
+.local-assistant-dialog p, .local-assistant-card p, .local-assistant-incoming > p { margin: 8px 0; }
+.local-assistant-dialog fieldset {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.local-assistant-dialog label { display: flex; gap: 8px; align-items: flex-start; }
+.local-assistant-dialog select { min-width: 0; max-width: 100%; }
+.local-assistant-fingerprint, .local-assistant-goal { overflow-wrap: anywhere; user-select: text; }
+.local-assistant-fingerprint { display: block; font-size: 12px; }
+.local-assistant-goal { white-space: pre-wrap; }
+.local-assistant-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.local-assistant-card {
+  min-width: 0;
+  padding: 8px 12px;
+  margin-block: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.local-assistant-incoming { padding: 10px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px; }

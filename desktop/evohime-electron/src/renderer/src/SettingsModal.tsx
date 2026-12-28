@@ -245,7 +245,7 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
                   <PromptStrategyPanel events={events} />
                 </details>
               </> : null}
-              {tab === 'integrations' ? <>{translate(<IntegrationProviderPanel />)}<LocalAssistantAccessPanel connection={connection} events={events} /></> : null}
+              {tab === 'integrations' ? <>{translate(<IntegrationProviderPanel />)}<LocalAssistantAccessPanel /></> : null}
               {translate(tab === 'triggers' ? <EventTriggerRuntimePanel workspace={workspace} /> : null)}
               {translate(tab === 'speech' ? <ListenerRuntimeSection /> : null)}
               {translate(tab === 'skills' ? <SkillCatalogPanel workspace={workspace} connection={connection} events={events} /> : null)}

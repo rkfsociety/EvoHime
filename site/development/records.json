@@ -24,8 +24,8 @@
         "en": "Secure local assistant bridge"
       },
       "summary": {
-        "ru": "Исходный кандидат: подписанная привязка CLI/MCP к одному проекту с явным разрешением владельца, чтение состояния и отдельный opt-in на ограниченные предложения. Предложения хранятся и дедуплицируются в Core; просмотр, отзыв или отмена не запускают задачу. CI, опубликованный комплект и проверка установленной Windows ещё необходимы; прямой облачный Dot не подтверждён.",
-        "en": "Source candidate: signed CLI/MCP pairing to one owner-approved project, read-only status and separate opt-in for bounded proposals. Core persists and deduplicates proposals; review, revocation and cancellation never start a task. CI, the published compatible set and installed Windows verification remain necessary; direct cloud Dot connectivity is not established."
+        "ru": "Проверка установленного Windows-комплекта 1362 (Core 996, UI 562, CLI 112) подтвердила подписанную привязку, получение статуса проекта, доставку предложения в интерфейс и отмену без запуска агента. При слишком частых вызовах срабатывает общий секундный лимит Core; после паузы статус доступен, повторная запись не появилась. Прямой облачный транспорт и управление другими процессами не подтверждены.",
+        "en": "Installed Windows compatible set 1362 (Core 996, UI 562, CLI 112) verified signed pairing, project status, delivery of a proposal to the UI and cancellation without starting an agent. Rapid calls hit the shared one-second Core limit; status recovered after a pause and no duplicate proposal appeared. Direct cloud transport and control of other processes remain unverified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/local-assistant-bridge.md"
     },

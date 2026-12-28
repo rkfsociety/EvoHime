@@ -186,6 +186,78 @@ fn safe_project_status(value: &Value) -> Result<Value, String> {
     )
 }
 
+fn safe_inventory(value: &Value) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let rows = value["projects"].as_array().ok_or(invalid)?;
+    let total = value["total_projects"]
+        .as_u64()
+        .filter(|total| *total <= 256)
+        .ok_or(invalid)?;
+    if value["schema_version"].as_u64() != Some(1)
+        || value["observed_at_ms"].as_u64().is_none()
+        || value["capabilities"] != json!(["hive_inventory"])
+        || rows.len() as u64 != total.min(64)
+        || value["truncated"].as_bool() != Some(total > 64)
+    {
+        return Err(invalid.into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut projects = Vec::new();
+    for row in rows {
+        let available = row["status_available"].as_bool().ok_or(invalid)?;
+        let id = row["project_id"].as_str().ok_or(invalid)?;
+        if !safe_project_id(&row["project_id"])
+            || !ids.insert(id)
+            || !row["label"].as_str().is_some_and(|label| {
+                label.chars().count() <= 80 && !label.chars().any(char::is_control)
+            })
+            || row["paused"].as_bool().is_none()
+            || !safe_code(&row["queen_status"])
+            || !safe_code(&row["reason_code"])
+            || (!row["last_scan_ms"].is_null() && row["last_scan_ms"].as_u64().is_none())
+        {
+            return Err(invalid.into());
+        }
+        let status_fields = [
+            "queen_status",
+            "reason_code",
+            "active_agents",
+            "attention_count",
+            "survey_stale",
+            "last_scan_ms",
+        ];
+        if status_fields.iter().any(|field| row.get(*field).is_none())
+            || if available {
+                !row["active_agents"]
+                    .as_u64()
+                    .is_some_and(|count| count <= u64::from(u16::MAX))
+                    || !row["attention_count"]
+                        .as_u64()
+                        .is_some_and(|count| count <= u64::from(u16::MAX))
+                    || row["survey_stale"].as_bool().is_none()
+            } else {
+                status_fields.iter().any(|field| !row[*field].is_null())
+            }
+        {
+            return Err(invalid.into());
+        }
+        // Never forward the full IPC payload. Raw paths, logs and other fields
+        // are absent even if a future Core adds them to its local response.
+        projects.push(json!({
+            "project_id":id,"label":row["label"],"paused":row["paused"],
+            "status_available":available,
+            "queen_status":row["queen_status"],"reason_code":row["reason_code"],
+            "active_agents":row["active_agents"],"attention_count":row["attention_count"],
+            "survey_stale":row["survey_stale"],"last_scan_ms":row["last_scan_ms"],
+        }));
+    }
+    Ok(json!({
+        "schema_version":1,"observed_at_ms":value["observed_at_ms"],
+        "projects":projects,"total_projects":total,"truncated":total > 64,
+        "capabilities":["hive_inventory"]
+    }))
+}
+
 impl<S> CoreClient<S>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -330,6 +402,37 @@ where
         safe_project_status(&self.bridge_exchange(envelope).await?)
     }
 
+    /// Reads the explicitly approved Hive inventory category only. It never
+    /// reads chat contents, filesystem paths, raw logs, or task instructions.
+    pub async fn local_bridge_inventory(
+        &mut self,
+        id: &str,
+        private_key_pkcs8_hex: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) {
+            return Err("invalid_local_bridge_credential".into());
+        }
+        let keypair = credential(private_key_pkcs8_hex)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = "local_bridge.inventory";
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_proposal_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            "",
+            "",
+        );
+        Self::set_bridge_payload(
+            &mut envelope,
+            json!({"signature":hex::encode(keypair.sign(&message).as_ref())}),
+        )?;
+        safe_inventory(&self.bridge_exchange(envelope).await?)
+    }
+
     async fn local_bridge_proposal(
         &mut self,
         id: &str,
@@ -464,6 +567,28 @@ mod projection_tests {
             "shell"
         ]);
         assert!(safe_project_status(&value).is_err());
+    }
+
+    #[test]
+    fn inventory_projection_rejects_broadened_capabilities_duplicates_and_fake_status() {
+        let row = json!({"project_id":"p","label":"Fixture","paused":false,"status_available":false,
+            "queen_status":null,"reason_code":null,"active_agents":null,"attention_count":null,
+            "survey_stale":null,"last_scan_ms":null,"path":"private"});
+        let mut value = json!({"schema_version":1,"observed_at_ms":100,"projects":[row.clone()],
+            "total_projects":1,"truncated":false,"capabilities":["hive_inventory"],"logs":"private"});
+        let projected = safe_inventory(&value).unwrap();
+        assert!(projected.get("logs").is_none());
+        assert!(projected["projects"][0].get("path").is_none());
+        value["capabilities"] = json!(["hive_inventory", "submit_proposal"]);
+        assert!(safe_inventory(&value).is_err());
+        value["capabilities"] = json!(["hive_inventory"]);
+        value["total_projects"] = json!(2);
+        value["projects"] = json!([row.clone(), row.clone()]);
+        assert!(safe_inventory(&value).is_err());
+        value["total_projects"] = json!(1);
+        value["projects"] = json!([row]);
+        value["projects"][0]["active_agents"] = json!(0);
+        assert!(safe_inventory(&value).is_err());
     }
 
     #[test]

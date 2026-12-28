@@ -94,6 +94,17 @@ fn local_assistant_cli_never_accepts_credentials_in_arguments() {
         matches!(parse_args(&strings(&["bridge","status","local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"])).unwrap(),
         Command::BridgeStatus { connection_id } if connection_id=="local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
     );
+    assert!(
+        matches!(parse_args(&strings(&["bridge","inventory","local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"])).unwrap(),
+        Command::BridgeInventory { connection_id } if connection_id=="local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    );
+    assert!(parse_args(&strings(&[
+        "bridge",
+        "inventory",
+        "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "project"
+    ]))
+    .is_err());
     assert!(parse_args(&strings(&["bridge", "request", "secret"])).is_err());
     assert!(parse_args(&strings(&[
         "bridge",

@@ -12,10 +12,29 @@ use std::sync::{Mutex, OnceLock};
 const PENDING_SCOPE: &str = "local-assistant-pending";
 const MAX_NONCES: usize = 128;
 const NONCE_TTL_MS: i64 = 30_000;
+const MAX_INVENTORY_PROJECTS: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GrantScopeKind {
+    #[default]
+    Project,
+    HiveInventory,
+}
+
+impl GrantScopeKind {
+    fn is_project(&self) -> bool {
+        *self == Self::Project
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GrantScope {
+    // Keep the legacy serialized scope compact and byte-compatible.
+    // Older grants without a discriminator stay project scoped.
+    #[serde(default, skip_serializing_if = "GrantScopeKind::is_project")]
+    scope_kind: GrantScopeKind,
     project_id: String,
     binding_digest: String,
     #[serde(default)]
@@ -32,6 +51,9 @@ struct PairRequest {
 #[serde(deny_unknown_fields)]
 struct ApproveRequest {
     fingerprint: String,
+    #[serde(default)]
+    scope_kind: GrantScopeKind,
+    #[serde(default)]
     project_id: String,
     #[serde(default)]
     allow_proposals: bool,
@@ -118,10 +140,35 @@ fn project_scope(
         return Err("project_not_available");
     }
     Ok(GrantScope {
+        scope_kind: GrantScopeKind::Project,
         project_id: project_id.to_owned(),
         binding_digest: project_binding_digest(project_id, &project.path)?,
         allow_proposals,
     })
+}
+
+fn inventory_scope() -> GrantScope {
+    GrantScope {
+        scope_kind: GrantScopeKind::HiveInventory,
+        project_id: String::new(),
+        binding_digest: String::new(),
+        allow_proposals: false,
+    }
+}
+
+fn approved_scope(
+    settings: &crate::hive_settings::HiveSettings,
+    input: &ApproveRequest,
+) -> Result<GrantScope, &'static str> {
+    match input.scope_kind {
+        GrantScopeKind::Project => {
+            project_scope(settings, &input.project_id, input.allow_proposals)
+        }
+        GrantScopeKind::HiveInventory if input.project_id.is_empty() && !input.allow_proposals => {
+            Ok(inventory_scope())
+        }
+        GrantScopeKind::HiveInventory => Err("invalid_request"),
+    }
 }
 
 fn project_binding_digest(project_id: &str, raw_path: &str) -> Result<String, &'static str> {
@@ -216,8 +263,14 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
     }
     let scope: GrantScope =
         serde_json::from_str(&record.owner_scope).map_err(|_| "invalid_grant_record")?;
-    if !valid_hex(&scope.binding_digest, 32) {
-        return Err("invalid_grant_record");
+    match scope.scope_kind {
+        GrantScopeKind::Project
+            if valid_hex(&scope.binding_digest, 32)
+                && !scope.project_id.is_empty()
+                && scope.project_id.len() <= 128
+                && !scope.project_id.chars().any(char::is_control) => {}
+        GrantScopeKind::HiveInventory if scope == inventory_scope() => {}
+        _ => return Err("invalid_grant_record"),
     }
     Ok(scope)
 }
@@ -236,12 +289,16 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
     } else {
         None
     };
-    let project_id = scope.as_ref().map(|value| &value.project_id);
+    let project_id = scope
+        .as_ref()
+        .filter(|value| value.scope_kind == GrantScopeKind::Project)
+        .map(|value| &value.project_id);
+    let scope_kind = scope.as_ref().map(|value| value.scope_kind);
     let allow_proposals = scope.as_ref().is_some_and(|value| value.allow_proposals);
     Ok(json!({
         "connection_id":record.connection_id, "fingerprint":public_fingerprint(&record.external_identity)?,
         "state":state, "version":record.revision, "expires_at_ms":record.expires_at_ms,
-        "project_id":project_id,"allow_proposals":allow_proposals,
+        "scope_kind":scope_kind,"project_id":project_id,"allow_proposals":allow_proposals,
     }))
 }
 
@@ -251,6 +308,7 @@ fn public_pairing_projection(
 ) -> Result<Value, &'static str> {
     let mut value = projection(record, now)?;
     if let Some(fields) = value.as_object_mut() {
+        fields.remove("scope_kind");
         fields.remove("project_id");
         fields.remove("allow_proposals");
     }
@@ -482,6 +540,58 @@ fn safe_reason(value: &str) -> Option<&str> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
     .then_some(value)
+}
+
+// Do not serialize the Hive snapshot: it also contains paths, agents, task
+// details and user settings. List only currently registered projects. A stale,
+// duplicate or missing runtime row never becomes a confirmed status.
+fn inventory_projection(
+    settings: &crate::hive_settings::HiveSettings,
+    snapshot: &crate::hive_state::HiveStateSnapshot,
+    observed_at_ms: i64,
+) -> Result<Value, &'static str> {
+    let total_projects = settings.projects().len();
+    let mut ids = std::collections::HashSet::new();
+    let mut projects = Vec::new();
+    for registered in settings.projects() {
+        let id = &registered.project_id;
+        if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) || !ids.insert(id) {
+            return Err("status_unavailable");
+        }
+        if projects.len() >= MAX_INVENTORY_PROJECTS {
+            continue;
+        }
+        let mut matches = snapshot
+            .projects
+            .iter()
+            .filter(|project| project.project_id == *id);
+        let status = matches
+            .next()
+            .filter(|project| matches.next().is_none() && project.path == registered.path);
+        // Use the display label, never the canonical directory or provider.
+        let label: String = registered
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
+        projects.push(json!({
+            "project_id":id, "label":label,
+            "paused":settings.is_project_paused(id), "status_available":status.is_some(),
+            "queen_status":status.and_then(|project| safe_reason(&project.queen.status)),
+            "reason_code":status.and_then(|project| safe_reason(&project.queen.reason)),
+            "active_agents":status.map(|project| project.active_agents_count),
+            "attention_count":status.map(|project| project.attention_count),
+            "survey_stale":status.map(|project| project.survey_stale),
+            "last_scan_ms":status.and_then(|project| project.last_scanned_at_ms).filter(|ms| *ms >= 0),
+        }));
+    }
+    Ok(json!({
+        "schema_version":1, "observed_at_ms":observed_at_ms,
+        "projects":projects, "total_projects":total_projects,
+        "truncated":total_projects > MAX_INVENTORY_PROJECTS,
+        "capabilities":["hive_inventory"]
+    }))
 }
 
 fn valid_proposal_id(value: &str) -> bool {
@@ -767,7 +877,7 @@ impl IpcBridge {
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
                 let settings_db = self.journal.settings_database().lock().await;
                 let settings = read_settings_locked(settings_db.connection())?;
-                let scope = project_scope(&settings, &input.project_id, input.allow_proposals)?;
+                let scope = approved_scope(&settings, &input)?;
                 let db = self.journal.database().lock().await;
                 approve_pairing(
                     db.connection(),
@@ -862,6 +972,9 @@ impl IpcBridge {
                     return Err("revision_conflict");
                 }
                 let scope = active_scope(&record, now)?;
+                if scope.scope_kind != GrantScopeKind::Project || !scope.allow_proposals {
+                    return Err("permission_denied");
+                }
                 if project_scope(&settings, &scope.project_id, scope.allow_proposals)? != scope {
                     return Err("project_binding_changed");
                 }
@@ -958,13 +1071,16 @@ impl IpcBridge {
                     )?
                 };
                 let scope = active_scope(&record, crate::task_memory::now_millis() as i64)?;
-                let settings = self
-                    .journal
-                    .hive_settings()
-                    .await
-                    .map_err(|_| "storage_failed")?;
-                if project_scope(&settings, &scope.project_id, scope.allow_proposals)? != scope {
-                    return Err("project_binding_changed");
+                if scope.scope_kind == GrantScopeKind::Project {
+                    let settings = self
+                        .journal
+                        .hive_settings()
+                        .await
+                        .map_err(|_| "storage_failed")?;
+                    if project_scope(&settings, &scope.project_id, scope.allow_proposals)? != scope
+                    {
+                        return Err("project_binding_changed");
+                    }
                 }
                 let value = evohime_desktop_ipc::session::SessionSecret::generate()
                     .map_err(|_| "nonce_unavailable")?
@@ -990,6 +1106,58 @@ impl IpcBridge {
                     json!({"connection_id":id,"version":record.revision,"nonce":value,"expires_at_ms":now.saturating_add(NONCE_TTL_MS)}),
                 )
             }
+            ("cli", "local_bridge.inventory") => {
+                let input: StatusRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let now = crate::task_memory::now_millis() as i64;
+                let scope = active_scope(&record, now)?;
+                if scope.scope_kind != GrantScopeKind::HiveInventory {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                // The operation itself is signed. Neither a legacy status proof
+                // nor a proposal proof can be reused for a broader inventory read.
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation: "local_bridge.inventory",
+                        proposal_id: "",
+                        goal_sha256: "",
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                let snapshot = self
+                    .hive_state_snapshot_with_options(false)
+                    .await
+                    .map_err(|_| "status_unavailable")?;
+                // Recheck authoritative settings and the revoked/expired grant
+                // together after awaiting the runtime snapshot. No mutation.
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let db = self.journal.database().lock().await;
+                let observed_at_ms = crate::task_memory::now_millis() as i64;
+                let current = load_active_connection(db.connection(), id, observed_at_ms)?;
+                if current != record || active_scope(&current, observed_at_ms)? != scope {
+                    return Err("grant_not_active");
+                }
+                inventory_projection(&settings, &snapshot, observed_at_ms)
+            }
             ("cli", "local_bridge.status") => {
                 let input: StatusRequest =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
@@ -1003,6 +1171,9 @@ impl IpcBridge {
                     )?
                 };
                 let scope = active_scope(&record, crate::task_memory::now_millis() as i64)?;
+                if scope.scope_kind != GrantScopeKind::Project {
+                    return Err("permission_denied");
+                }
                 if request.expected_version != record.revision {
                     return Err("revision_conflict");
                 }
@@ -1081,6 +1252,7 @@ mod tests {
     }
     fn scope() -> GrantScope {
         GrantScope {
+            scope_kind: GrantScopeKind::Project,
             project_id: "project-a".into(),
             binding_digest: "a".repeat(64),
             allow_proposals: false,
@@ -1091,6 +1263,120 @@ mod tests {
         store::install_schema(&db).unwrap();
         db
     }
+    #[test]
+    fn inventory_consent_never_broadens_legacy_grants_or_enables_proposals() {
+        let old: GrantScope = serde_json::from_value(json!({
+            "project_id":"project-a","binding_digest":"a".repeat(64),"allow_proposals":true
+        }))
+        .unwrap();
+        assert_eq!(old.scope_kind, GrantScopeKind::Project);
+        let settings = crate::hive_settings::HiveSettings::default();
+        let request: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f", "scope_kind":"hive_inventory"
+        }))
+        .unwrap();
+        assert_eq!(approved_scope(&settings, &request), Ok(inventory_scope()));
+        let mut invalid = request;
+        invalid.allow_proposals = true;
+        assert_eq!(approved_scope(&settings, &invalid), Err("invalid_request"));
+        invalid.allow_proposals = false;
+        invalid.project_id = "project-a".into();
+        assert_eq!(approved_scope(&settings, &invalid), Err("invalid_request"));
+
+        let database = db();
+        let kp = key();
+        let public = hex::encode(kp.public_key().as_ref());
+        let pending = request_pairing(&database, &public, "request", 10).unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let fingerprint = pending["fingerprint"].as_str().unwrap();
+        let grant = approve_pairing(
+            &database,
+            id,
+            1,
+            "approve",
+            fingerprint,
+            &inventory_scope(),
+            11,
+        )
+        .unwrap();
+        assert_eq!(grant["scope_kind"], "hive_inventory");
+        assert!(grant["project_id"].is_null());
+        assert_eq!(grant["allow_proposals"], false);
+        assert!(request_pairing(&database, &public, "unsigned", 12)
+            .unwrap()
+            .get("scope_kind")
+            .is_none());
+        assert!(approve_pairing(&database, id, 2, "upgrade", fingerprint, &scope(), 12).is_err());
+        let record = load_active_connection(&database, id, 12).unwrap();
+        assert_eq!(active_scope(&record, 12), Ok(inventory_scope()));
+        let proposal = uuid::Uuid::new_v4().to_string();
+        assert!(apply_proposal_intent(
+            &database,
+            &record,
+            &inventory_scope(),
+            &proposal,
+            ProposalIntent::Submit("not allowed"),
+            12
+        )
+        .is_err());
+        revoke_grant(&database, id, record.revision, "revoke", 13).unwrap();
+        assert!(load_active_connection(&database, id, 14).is_err());
+    }
+
+    #[test]
+    fn inventory_returns_bounded_registered_metadata_and_no_unmatched_status() {
+        let mut settings = crate::hive_settings::HiveSettings::default();
+        for index in 0..65 {
+            settings
+                .projects
+                .push(evohime_hive_contract::settings::HiveProject {
+                    project_id: format!("project-{index}"),
+                    path: format!("/private/not-exposed/{index}"),
+                    name: format!("Fixture {index}"),
+                    permissions: Default::default(),
+                    max_parallel_subagents: None,
+                });
+        }
+        let mut snapshot = crate::hive_state::HiveStateSnapshot::default();
+        snapshot
+            .projects
+            .push(evohime_hive_contract::state::HiveProjectSummary {
+                project_id: "project-1".into(),
+                path: settings.projects[1].path.clone(),
+                name: "untrusted runtime label".into(),
+                permissions: Default::default(),
+                max_parallel_subagents: None,
+                direct_batch_ceiling: None,
+                paused: false,
+                queen: snapshot.queen.clone(),
+                metrics: Default::default(),
+                active_agents_count: 7,
+                attention_count: 2,
+                daily_cost_nano_usd: None,
+                requests_today: 0,
+                survey_stale: false,
+                last_scanned_at_ms: None,
+            });
+        let result = inventory_projection(&settings, &snapshot, 20).unwrap();
+        assert_eq!(result["total_projects"], 65);
+        assert_eq!(result["truncated"], true);
+        let rows = result["projects"].as_array().unwrap();
+        assert_eq!(rows.len(), 64);
+        assert_eq!(rows[0]["status_available"], false);
+        assert!(rows[0]["active_agents"].is_null());
+        assert_eq!(rows[1]["status_available"], true);
+        assert_eq!(rows[1]["active_agents"], 7);
+        assert_eq!(rows[1]["label"], "Fixture 1");
+        assert!(!result.to_string().contains("/private/not-exposed"));
+        snapshot.projects[0].path = "/old/changed/path".into();
+        assert_eq!(
+            inventory_projection(&settings, &snapshot, 21).unwrap()["projects"][1]
+                ["status_available"],
+            false
+        );
+        assert_eq!(result["capabilities"], json!(["hive_inventory"]));
+    }
+
     #[test]
     fn canonical_project_paths_preserve_distinct_case_and_project_identity() {
         assert_ne!(
@@ -1590,6 +1876,193 @@ mod tests {
             3
         )
         .is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn inventory_wire_requires_explicit_owner_scope_and_operation_bound_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("inventory-wire.db")).unwrap();
+        let mut settings = crate::hive_settings::HiveSettings::default();
+        for name in ["one", "two"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            settings
+                .register_project(&path.to_string_lossy(), Some(name), Default::default())
+                .unwrap();
+        }
+        journal.save_hive_settings(&settings).await.unwrap();
+        let bridge = IpcBridge::new(journal.clone());
+        let cli = AuthenticatedIpcClient {
+            owner_shell_verified: false,
+            client_id: uuid::Uuid::new_v4().to_string(),
+            client_role: "cli".into(),
+            client_capabilities: vec!["local-assistant-bridge-v1".into()],
+        };
+        let owner = AuthenticatedIpcClient {
+            owner_shell_verified: true,
+            client_id: "installed-owner".into(),
+            client_role: "shell".into(),
+            client_capabilities: vec![],
+        };
+        let command = |operation: &str, id: &str, expected_version: u64, payload: Vec<u8>| {
+            generated::RemoteConversationChannelsCommand {
+                schema_version: 1,
+                operation: operation.into(),
+                connection_id: id.into(),
+                expected_version,
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+                payload,
+            }
+        };
+        let envelope = || uuid::Uuid::new_v4().to_string();
+        let kp = key();
+        let pair = command(
+            "local_bridge.request",
+            "",
+            0,
+            serde_json::to_vec(&json!({
+                "public_key":hex::encode(kp.public_key().as_ref())
+            }))
+            .unwrap(),
+        );
+        let pending = bridge
+            .local_assistant_bridge_inner(&envelope(), &pair, Some(&cli))
+            .await
+            .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let challenge = command("local_bridge.challenge", id, 0, vec![]);
+        assert!(bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .is_err());
+        let approve = command(
+            "local_bridge.approve",
+            id,
+            1,
+            serde_json::to_vec(&json!({
+                "fingerprint":pending["fingerprint"],"scope_kind":"hive_inventory"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&envelope(), &approve, Some(&cli))
+                .await,
+            Err("permission_denied")
+        );
+        let approved = bridge
+            .local_assistant_bridge_inner(&envelope(), &approve, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(approved["scope_kind"], "hive_inventory");
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let version = nonce["version"].as_u64().unwrap();
+        let operation = "local_bridge.inventory";
+        let request_id = envelope();
+        // A legacy status signature cannot authorize an inventory read.
+        let legacy = evohime_desktop_ipc::session::local_assistant_status_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &request_id,
+            nonce["nonce"].as_str().unwrap(),
+        );
+        let invalid = command(
+            operation,
+            id,
+            version,
+            serde_json::to_vec(&json!({
+                "signature":hex::encode(kp.sign(&legacy).as_ref())
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&request_id, &invalid, Some(&cli))
+                .await,
+            Err("proof_rejected")
+        );
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let message = evohime_desktop_ipc::session::local_assistant_proposal_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &request_id,
+            nonce["nonce"].as_str().unwrap(),
+            operation,
+            "",
+            "",
+        );
+        let read = command(
+            operation,
+            id,
+            version,
+            serde_json::to_vec(&json!({
+                "signature":hex::encode(kp.sign(&message).as_ref())
+            }))
+            .unwrap(),
+        );
+        let result = bridge
+            .local_assistant_bridge_inner(&request_id, &read, Some(&cli))
+            .await
+            .unwrap();
+        assert_eq!(result["total_projects"], 2);
+        assert_eq!(result["projects"].as_array().unwrap().len(), 2);
+        assert_eq!(result["capabilities"], json!(["hive_inventory"]));
+        assert!(result["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("path").is_none()));
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&request_id, &read, Some(&cli))
+                .await,
+            Err("proof_rejected")
+        );
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let legacy_request = envelope();
+        let message = evohime_desktop_ipc::session::local_assistant_status_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &legacy_request,
+            nonce["nonce"].as_str().unwrap(),
+        );
+        let status = command(
+            "local_bridge.status",
+            id,
+            version,
+            serde_json::to_vec(&json!({
+                "signature":hex::encode(kp.sign(&message).as_ref())
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&legacy_request, &status, Some(&cli))
+                .await,
+            Err("permission_denied")
+        );
+        let revoke = command("local_bridge.revoke", id, version, vec![]);
+        bridge
+            .local_assistant_bridge_inner(&envelope(), &revoke, Some(&owner))
+            .await
+            .unwrap();
+        assert!(bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .is_err());
     }
 
     #[cfg(windows)]

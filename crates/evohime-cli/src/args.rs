@@ -130,6 +130,11 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     connection_id: args[2].clone(),
                 })
             }
+            Some("inventory") if args.len() == 3 && valid_bridge_connection(&args[2]) => {
+                Ok(Command::BridgeInventory {
+                    connection_id: args[2].clone(),
+                })
+            }
             Some(operation @ ("submit-proposal" | "proposal-status" | "cancel-proposal"))
                 if args.len() == 4
                     && valid_bridge_connection(&args[2])

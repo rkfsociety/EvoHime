@@ -21,8 +21,12 @@ if(process.env.MCP_TEST_SECRET||process.env.EVOHIME_LAUNCH_CONTEXT)process.exit(
 const argv=process.argv.slice(2), input=fs.readFileSync(0,'utf8')
 const pubFile=path.join(__dirname,'public.txt')
 const ownerFlag=path.join(__dirname,'owner-proposals')
+const inventoryFlag=path.join(__dirname,'owner-inventory')
 const logFile=path.join(__dirname,'calls.jsonl')
 const proposalFile=path.join(__dirname,'proposals.json')
+const gateFile=path.join(__dirname,'signed-gate.txt')
+// Reproduce Core's shared signed-operation admission boundary.
+const admit=()=>{ const now=Date.now(); if(fs.existsSync(gateFile)&&now-Number(fs.readFileSync(gateFile,'utf8'))<1000)process.exit(9); fs.writeFileSync(gateFile,String(now)) }
 const permitted=()=>fs.existsSync(ownerFlag)
 const validateKey=secret=>{
   const key=crypto.createPrivateKey({key:Buffer.from(secret,'hex'),format:'der',type:'pkcs8'})
@@ -37,28 +41,35 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   fs.writeFileSync(pubFile,input);log()
   console.log(JSON.stringify({connection_id:'${id}',fingerprint:crypto.createHash('sha256').update(Buffer.from(input,'hex')).digest('hex'),state:'pairing',version:1,expires_at_ms:12345,project_id:'DO_NOT_LEAK_PAIRING'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='status'&&argv[2]==='${id}'){
-  validateKey(input);log()
+  validateKey(input);admit();log()
+  if(fs.existsSync(inventoryFlag))process.exit(7)
   console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,project_id:'safe-project',label:'Fixture',paused:false,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,capabilities:permitted()?${JSON.stringify(caps)}:['project_status'],path:'PRIVATE_PATH_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
+}else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='inventory'&&argv[2]==='${id}'){
+  validateKey(input);admit();log()
+  if(!fs.existsSync(inventoryFlag))process.exit(7)
+  const projects=[{project_id:'safe-project',label:'Fixture',paused:false,status_available:true,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,path:'PRIVATE_PATH_FIXTURE'}, {project_id:'unknown-project',label:'Unknown',paused:true,status_available:false,queen_status:null,reason_code:null,active_agents:null,attention_count:null,survey_stale:null,last_scan_ms:null,secret:'PRIVATE_SECRET_FIXTURE'}]
+  if(fs.readFileSync(inventoryFlag,'utf8')==='malformed')projects[1].active_agents=0
+  console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,projects,total_projects:2,truncated:false,capabilities:['hive_inventory'],secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv.length===4&&argv[0]==='bridge'&&argv[2]==='${id}'&&['${proposal}','${lostProposal}'].includes(argv[3])){
   const proposalId=argv[3], records=rows();let row=records[proposalId]
   if(argv[1]==='submit-proposal'){
     const data=JSON.parse(input);if(Object.keys(data).sort().join(',')!=='goal,private_key_pkcs8_hex')process.exit(5)
-    validateKey(data.private_key_pkcs8_hex);log()
-    if(!permitted())process.exit(7)
+    validateKey(data.private_key_pkcs8_hex);admit();log()
+    if(!permitted()||fs.existsSync(inventoryFlag))process.exit(7)
     if(row&&row.goal!==data.goal)process.exit(6)
     if(!row){row={proposal_id:proposalId,project_id:'safe-project',state:'pending',created_at_ms:12,updated_at_ms:12,goal:data.goal};records[proposalId]=row;save(records)}
     // Simulate persistence followed by a missing/failed response.
     if(proposalId==='${lostProposal}') process.exit(7)
   }else if(argv[1]==='proposal-status'||argv[1]==='cancel-proposal'){
-    validateKey(input);log()
-    if(!permitted()||!row)process.exit(7)
+    validateKey(input);admit();log()
+    if(!permitted()||!row||fs.existsSync(inventoryFlag))process.exit(7)
     if(argv[1]==='cancel-proposal'){row.state='cancelled';row.updated_at_ms=15;save(records)}
   }else process.exit(4)
   console.log(JSON.stringify({...row,path:'PRIVATE_PATH_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
 }else process.exit(4)
 `
 
-test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {skip:process.platform === 'win32',timeout:30_000},async()=>{
+test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {skip:process.platform === 'win32',timeout:45_000},async()=>{
   const root=await mkdtemp(join(tmpdir(),'eva-local-bridge-fixture-'))
   const executable=join(root,'eva')
   await writeFile(executable,fake)
@@ -87,7 +98,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await rpc('tools/list')).error.code,-32002)
     await rpc('initialize',{protocolVersion:'2025-03-26'})
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
-    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing',...caps])
+    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps])
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal:'test'})).value.error,'request_pairing_first')
     assert.equal((await tool('approve',{proposal_id:proposal})).rpcError,-32602)
@@ -102,6 +113,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal(status.path,undefined)
     assert.equal(status.secret,undefined)
     assert.deepEqual(status.capabilities,['project_status'])
+    assert.equal((await tool('hive_inventory')).isError,true)
     // Read-only grant refuses proposal operations. They remain unavailable
     // until the separate owner-controlled test flag is set.
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal:'test'})).isError,true)
@@ -137,6 +149,22 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const calls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line))
     assert.equal(calls.filter(argv=>argv[1]==='submit-proposal' && argv[3]===lostProposal).length,1)
     assert.equal(calls.some(argv=>argv.includes(goal) || argv.includes('one request')),false)
+    await writeFile(join(root,'owner-inventory'),'explicit fixture inventory opt-in')
+    const inventory=await tool('hive_inventory')
+    assert.equal(inventory.isError,false)
+    assert.deepEqual(inventory.value.capabilities,['hive_inventory'])
+    assert.equal(inventory.value.total_projects,2)
+    assert.equal(inventory.value.truncated,false)
+    assert.equal(inventory.value.projects[0].active_agents,2)
+    assert.equal(inventory.value.projects[1].active_agents,null)
+    assert.equal(inventory.value.projects[1].status_available,false)
+    assert.equal(inventory.value.projects[0].path,undefined)
+    assert.equal(inventory.value.projects[1].secret,undefined)
+    assert.equal(inventory.value.secret,undefined)
+    assert.equal((await tool('project_status')).isError,true)
+    assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal})).isError,true)
+    await writeFile(join(root,'owner-inventory'),'malformed')
+    assert.equal((await tool('hive_inventory')).isError,true)
     child.stdin.end()
     assert.equal(await closed,0)
   }finally{

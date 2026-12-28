@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "local-assistant-bridge-live-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": "0.0.000996",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "note": {
+        "ru": "Проверка установленного Windows-комплекта 1362 (Core 996, UI 562, CLI 112) подтвердила подписанную привязку, получение статуса проекта, доставку предложения в интерфейс и отмену без запуска агента. При слишком частых вызовах срабатывает общий секундный лимит Core; после паузы статус доступен, повторная запись не появилась. Прямой облачный транспорт и управление другими процессами не подтверждены.",
+        "en": "Installed Windows compatible set 1362 (Core 996, UI 562, CLI 112) verified signed pairing, project status, delivery of a proposal to the UI and cancellation without starting an agent. Rapid calls hit the shared one-second Core limit; status recovered after a pause and no duplicate proposal appeared. Direct cloud transport and control of other processes remain unverified."
+      }
+    },
+    {
       "date": "2026-12-28",
       "platform": "Windows",
       "version": "0.0.000993",

@@ -21,6 +21,7 @@ import { SidebarResizeHandle, useSidebarWidth } from './SidebarResizeHandle'
 import { TaskTimeline } from './TaskTimeline'
 import { ActivityIndicator } from './ActivityObservationPanel'
 import { ContextIndicator } from './ContextIndicator'
+import { LocalAssistantAccessProvider } from './LocalAssistantAccessPanel'
 import { useContextTelemetry } from './context-telemetry'
 import type { SettingsTab } from './SettingsModal'
 import { RecoveryBanner } from './RecoveryBanner'
@@ -308,7 +309,7 @@ function AppContent(): React.JSX.Element {
   const showBootSplash = !everConnected && !bootBypassed
 
   return (
-    <>
+    <LocalAssistantAccessProvider connection={connection} events={events} enabled={!showBootSplash} showProposals={view === 'hive'}>
     {showBootSplash ? (
       <div className="boot-splash" role="status" aria-live="polite" aria-label={t('Запуск EvoHime')}>
         <div className="boot-splash__card">
@@ -625,7 +626,7 @@ function AppContent(): React.JSX.Element {
       </footer>
 
     </div>
-    </>
+    </LocalAssistantAccessProvider>
   )
 }
 
