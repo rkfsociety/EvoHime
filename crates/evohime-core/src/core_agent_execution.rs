@@ -1,5 +1,154 @@
 use super::*;
 
+/// Delivery state that a continuation attempt inherits from the repository
+/// itself when an earlier attempt of the same task already committed and
+/// pushed its work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InheritedDelivery {
+    /// Exact revision published on the remote branch.
+    sha: String,
+}
+
+/// Result of probing the repository for delivery state completed by an
+/// earlier attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InheritedDeliveryProbe {
+    /// Working tree is clean and HEAD equals the remote branch ref.
+    Published(InheritedDelivery),
+    /// No inheritance: dirty tree, detached HEAD, unreachable remote, or a
+    /// mismatch between local HEAD and the remote branch ref.
+    None,
+}
+
+/// Watch state of CI for a pushed revision. Waiting is deliberately distinct
+/// from both success and failure: the revision is published, but the required
+/// checks have not been observed for that exact revision yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RevisionWatchStatus {
+    /// Nothing published to watch.
+    NotPublished,
+    /// Waiting for CI on an exact revision; neither success nor error.
+    Waiting(String),
+    /// CI confirmed for the exact revision.
+    Confirmed,
+}
+
+/// Run a git command against the workspace and return trimmed stdout on
+/// success. Failures yield `None`; callers treat that as "no evidence".
+fn delivery_git_output(workspace_root: &std::path::Path, args: &[&str]) -> Option<String> {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace_root)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+}
+
+/// Pure decision behind [`inherit_published_delivery`], unit-testable without
+/// spawning Git. Inheritance requires three independent facts, none trusted
+/// alone: a clean working tree, the local HEAD revision, and the exact remote
+/// branch ref reported by `git ls-remote`. A mismatch is never hidden.
+fn classify_published_delivery(
+    working_tree_clean: bool,
+    head_sha: Option<&str>,
+    branch: Option<&str>,
+    ls_remote_stdout: Option<&str>,
+) -> InheritedDeliveryProbe {
+    if !working_tree_clean {
+        return InheritedDeliveryProbe::None;
+    }
+    let head_sha = match head_sha.map(str::trim).filter(|sha| !sha.is_empty()) {
+        Some(sha) => sha,
+        None => return InheritedDeliveryProbe::None,
+    };
+    let branch = match branch
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "HEAD")
+    {
+        Some(name) => name,
+        None => return InheritedDeliveryProbe::None,
+    };
+    let ls_remote_stdout = match ls_remote_stdout {
+        Some(text) => text,
+        None => return InheritedDeliveryProbe::None,
+    };
+    let expected_ref = format!("refs/heads/{}", branch);
+    for line in ls_remote_stdout.lines() {
+        let (sha, referenced) = match line.split_once('\t') {
+            Some(parts) => parts,
+            None => continue,
+        };
+        if referenced.trim() == expected_ref && sha.trim().eq_ignore_ascii_case(head_sha) {
+            return InheritedDeliveryProbe::Published(InheritedDelivery {
+                sha: head_sha.to_owned(),
+            });
+        }
+    }
+    InheritedDeliveryProbe::None
+}
+
+/// Probe the repository for delivery state already completed by an earlier
+/// attempt. Returns the published revision only when the working tree is
+/// clean, HEAD resolves, and the remote branch ref equals HEAD; otherwise
+/// `None` so the attempt proceeds with its normal delivery flow.
+fn inherit_published_delivery(workspace_root: &std::path::Path) -> Option<InheritedDelivery> {
+    let head_sha = delivery_git_output(workspace_root, &["rev-parse", "--verify", "HEAD"]);
+    let branch = delivery_git_output(workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let working_tree_clean = match delivery_git_output(workspace_root, &["status", "--porcelain"])
+    {
+        Some(text) => text.trim().is_empty(),
+        None => false,
+    };
+    let remote_ref = branch.as_deref().and_then(|name| {
+        delivery_git_output(
+            workspace_root,
+            &[
+                "ls-remote",
+                "origin",
+                &format!("refs/heads/{}", name),
+            ],
+        )
+    });
+    match classify_published_delivery(
+        working_tree_clean,
+        head_sha.as_deref(),
+        branch.as_deref(),
+        remote_ref.as_deref(),
+    ) {
+        InheritedDeliveryProbe::Published(state) => Some(state),
+        InheritedDeliveryProbe::None => None,
+    }
+}
+
+/// Delivery flags for an attempt, seeded from repository-inherited state.
+/// Only the delivery stage is restored; mutation and verification tracking
+/// keep their own recovery paths. Without inheritance the flags keep their
+/// previous defaults.
+fn restore_delivery_flags(
+    desktop_push: bool,
+    inherited: Option<&InheritedDelivery>,
+) -> (bool, bool, Option<String>) {
+    match inherited {
+        Some(state) => (true, false, Some(state.sha.clone())),
+        None => (false, desktop_push, None),
+    }
+}
+
+/// CI watch state for the delivery gate report. Waiting for CI is a separate
+/// status, never collapsed into success or error.
+fn revision_watch_status(pushed_revision: Option<&str>, ci_confirmed: bool) -> RevisionWatchStatus {
+    if ci_confirmed {
+        RevisionWatchStatus::Confirmed
+    } else if let Some(sha) = pushed_revision {
+        RevisionWatchStatus::Waiting(sha.to_owned())
+    } else {
+        RevisionWatchStatus::NotPublished
+    }
+}
+
 /// Maximum nesting depth for `run_agent` subagents.
 ///
 /// The top-level task is depth `0`; a subagent may run at depth `1` but cannot
@@ -5446,12 +5595,30 @@ impl ToolAgent {
         let mut mutation_done = false;
         let mut verification_done = false;
         let mut desktop_document_file_verified = false;
-        let mut commit_done = false;
-        // An explicit push may refer to commits that already exist. Require
-        // evidence of the push even when this run has not created a commit.
-        let mut push_pending = desktop_push;
+        // A continuation attempt must not redo delivery stages an earlier
+        // attempt already completed. When the working tree is clean and HEAD
+        // equals the exact remote branch ref, the commit and push are
+        // inherited from the repository itself; waiting for CI stays a
+        // separate state, neither success nor error.
+        let inherited_delivery = inherit_published_delivery(&context.workspace_root);
+        if let Some(state) = inherited_delivery.as_ref() {
+            let ci_state = match revision_watch_status(Some(&state.sha), false) {
+                RevisionWatchStatus::Waiting(_) => "waiting",
+                RevisionWatchStatus::Confirmed => "confirmed",
+                RevisionWatchStatus::NotPublished => "not_published",
+            };
+            write_model_trace(
+                "task.delivery_inherited_from_remote",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "pushed_revision": state.sha,
+                    "ci_status": ci_state,
+                }),
+            );
+        }
+        let (mut commit_done, mut push_pending, mut pushed_revision) =
+            restore_delivery_flags(desktop_push, inherited_delivery.as_ref());
         let (ci_required, release_required) = requested_publication_checks(&user_prompt);
-        let mut pushed_revision: Option<String> = None;
         let mut ci_confirmed = false;
         let mut confirmed_ci_query: Option<(String, String)> = None;
         let mut release_confirmed = false;
@@ -12387,6 +12554,84 @@ mod tests {
             &json!({"exit_code":0, "stdout":format!("{sha}\trefs/heads/master\n")}),
         );
         assert!(evidence.head.is_none());
+    }
+
+    /// Regression: a continuation attempt must inherit delivery state from an
+    /// earlier attempt that already committed and pushed while CI was still
+    /// running, and must not repeat those stages.
+    #[test]
+    fn continuation_inherits_delivery_state_across_two_attempts() {
+        // Attempt 1 performed edits, commit and push; CI is still running.
+        let head_sha = "ffa1af3e5c25871f3b659ca77e3d85e49a3af9e3";
+        let branch = "main";
+        let ls_remote = format!("{head_sha}\trefs/heads/{branch}\n");
+
+        // Repository state after attempt 1: clean tree, HEAD on the remote ref.
+        let probe = super::classify_published_delivery(
+            true,
+            Some(head_sha),
+            Some(branch),
+            Some(&ls_remote),
+        );
+        let inherited = match probe {
+            super::InheritedDeliveryProbe::Published(state) => state,
+            super::InheritedDeliveryProbe::None => {
+                panic!("clean tree on the remote ref must inherit delivery state")
+            }
+        };
+        assert_eq!(inherited.sha, head_sha);
+
+        // Attempt 2 restores the delivery flags instead of redoing the work.
+        let (commit_done, push_pending, pushed_revision) =
+            super::restore_delivery_flags(false, Some(&inherited));
+        assert!(commit_done, "the commit stage must not be repeated");
+        assert!(!push_pending, "the push stage must not be repeated");
+        assert_eq!(pushed_revision.as_deref(), Some(head_sha));
+
+        // Waiting for CI is a separate status: neither success nor error.
+        assert_eq!(
+            super::revision_watch_status(pushed_revision.as_deref(), false),
+            super::RevisionWatchStatus::Waiting(head_sha.to_owned())
+        );
+        // Attempt 2 only confirms CI for the exact revision and completes.
+        assert_eq!(
+            super::revision_watch_status(pushed_revision.as_deref(), true),
+            super::RevisionWatchStatus::Confirmed
+        );
+
+        // Real mismatches are never hidden: dirty tree, wrong remote ref or
+        // unreachable remote must not inherit anything.
+        assert!(matches!(
+            super::classify_published_delivery(
+                false,
+                Some(head_sha),
+                Some(branch),
+                Some(&ls_remote)
+            ),
+            super::InheritedDeliveryProbe::None
+        ));
+        assert!(matches!(
+            super::classify_published_delivery(
+                true,
+                Some(&"0".repeat(40)),
+                Some(branch),
+                Some(&ls_remote)
+            ),
+            super::InheritedDeliveryProbe::None
+        ));
+        assert!(matches!(
+            super::classify_published_delivery(true, Some(head_sha), Some(branch), None),
+            super::InheritedDeliveryProbe::None
+        ));
+        assert!(matches!(
+            super::classify_published_delivery(
+                true,
+                Some(head_sha),
+                Some("HEAD"),
+                Some(&ls_remote)
+            ),
+            super::InheritedDeliveryProbe::None
+        ));
     }
 
     #[test]
