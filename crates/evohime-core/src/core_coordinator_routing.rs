@@ -1092,8 +1092,7 @@ pub(super) async fn handle(
                                     history: conversation_history.clone(),
                                     continuation_attempt: current_attempt,
                                     defer_completion_event: is_continuation_run,
-                                    defer_budget_exhausted_completion:
-                                        allow_budget_continuation,
+                                    defer_budget_exhausted_completion: allow_budget_continuation,
                                     completion_status: Some(attempt_status.clone()),
                                     conversation_id: conversation_id.clone(),
                                     standalone_chat,
@@ -1164,7 +1163,8 @@ pub(super) async fn handle(
                                     timeout
                                         .as_millis()
                                         .saturating_mul(2)
-                                        .min(u128::from(u64::MAX)) as u64
+                                        .min(u128::from(u64::MAX))
+                                        as u64
                                 });
                                 adopted_task_continuation = ensure_task_continuation_run(
                                     journal,
@@ -3437,15 +3437,27 @@ mod timeout_tests {
         use super::budget_continuation_eligible;
         // An ordinary journalled task dispatch is eligible for exactly one
         // bounded automatic continuation after a typed `budget_exhausted`.
-        assert!(budget_continuation_eligible(true, false, false, false, false));
+        assert!(budget_continuation_eligible(
+            true, false, false, false, false
+        ));
         // Without a journal there is no durable state to adopt a continuation.
-        assert!(!budget_continuation_eligible(false, false, false, false, false));
+        assert!(!budget_continuation_eligible(
+            false, false, false, false, false
+        ));
         // Queen and Hive keep their own lifecycles, goal tasks follow the goal
         // policy, and standalone chats close with the answer.
-        assert!(!budget_continuation_eligible(true, true, false, false, false));
-        assert!(!budget_continuation_eligible(true, false, true, false, false));
-        assert!(!budget_continuation_eligible(true, false, false, true, false));
-        assert!(!budget_continuation_eligible(true, false, false, false, true));
+        assert!(!budget_continuation_eligible(
+            true, true, false, false, false
+        ));
+        assert!(!budget_continuation_eligible(
+            true, false, true, false, false
+        ));
+        assert!(!budget_continuation_eligible(
+            true, false, false, true, false
+        ));
+        assert!(!budget_continuation_eligible(
+            true, false, false, false, true
+        ));
     }
 
     #[test]

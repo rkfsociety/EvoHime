@@ -5776,10 +5776,8 @@ impl ToolAgent {
             // newly confirmed evidence extends only this cutoff, within a
             // bounded pool, and never touches absolute step limits.
             let mutation_idle_limit = action_stalled
-                && hive_pre_mutation_credits.terminal_idle_with_research(
-                    action_idle,
-                    research_progress_credits.steps,
-                );
+                && hive_pre_mutation_credits
+                    .terminal_idle_with_research(action_idle, research_progress_credits.steps);
             if evidence_idle_limit || mutation_idle_limit {
                 forced_final_reason = Some(if mutation_idle_limit {
                     ForcedFinalReason::RequiredMutationIdle
@@ -11308,10 +11306,7 @@ mod tests {
         ));
         let outcome = ToolOutcome::from_error(error);
         assert!(!outcome.ok);
-        assert!(matches!(
-            outcome.kind,
-            Some(ToolFailureKind::InvalidInput)
-        ));
+        assert!(matches!(outcome.kind, Some(ToolFailureKind::InvalidInput)));
         assert!(!matches!(outcome.kind, Some(ToolFailureKind::Denied(_))));
         // Well-formed arguments keep flowing into the authorization checks.
         assert!(super::reference_read_argument_error(true, &input).is_none());
@@ -11346,16 +11341,10 @@ mod tests {
             assert!(credits.observe());
         }
         assert!(!credits.observe(), "the credit pool must stay finite");
-        assert_eq!(
-            credits.steps,
-            super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS
-        );
+        assert_eq!(credits.steps, super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS);
         let hive = HivePreMutationCredits::default();
         // Without credits raw idle six is terminal, exactly as before.
-        assert!(hive.terminal_idle_with_research(
-            super::ACTION_STALL_TERMINAL_IDLE_STEPS,
-            0
-        ));
+        assert!(hive.terminal_idle_with_research(super::ACTION_STALL_TERMINAL_IDLE_STEPS, 0));
         // Six productive research rounds delay the cutoff by six steps only.
         assert!(!hive.terminal_idle_with_research(
             super::ACTION_STALL_TERMINAL_IDLE_STEPS + super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS - 1,
@@ -11380,7 +11369,9 @@ mod tests {
         // did not opt in. Exactly-once emission stays guaranteed.
         assert!(budget_completion_emission_deferred(false, true, exhausted));
         assert!(!budget_completion_emission_deferred(true, true, exhausted));
-        assert!(!budget_completion_emission_deferred(false, false, exhausted));
+        assert!(!budget_completion_emission_deferred(
+            false, false, exhausted
+        ));
         assert!(!budget_completion_emission_deferred(false, true, partial));
         assert!(!budget_completion_emission_deferred(false, true, None));
     }

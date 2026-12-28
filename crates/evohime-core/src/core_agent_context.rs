@@ -447,10 +447,7 @@ mod provider_error_diagnostic_tests {
         let error = config_error(
             "resolve_strategy",
             "task-1",
-            std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "ledger hash mismatch",
-            ),
+            std::io::Error::new(std::io::ErrorKind::Other, "ledger hash mismatch"),
         );
         assert_eq!(error.failure_code(), "provider_configuration");
         let message = error.to_string();
@@ -968,9 +965,7 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                 })
                 .map_err(|error| config_error("resolve_strategy", &self.task_id, error))?;
             crate::prompt_strategy::validate_profile_assets(connection, &resolved.profile)
-                .map_err(|error| {
-                    config_error("validate_profile_assets", &self.task_id, error)
-                })?;
+                .map_err(|error| config_error("validate_profile_assets", &self.task_id, error))?;
             let structured_output = match &resolved.profile.composition {
                 crate::prompt_strategy::StrategyComposition::StructuredOutput { contract_id } => {
                     let revision = resolved.profile.output_contract_revision.ok_or_else(|| {
