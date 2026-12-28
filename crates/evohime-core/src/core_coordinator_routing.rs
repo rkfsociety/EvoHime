@@ -894,6 +894,18 @@ pub(super) async fn handle(
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(DEFAULT_TASK_TIMEOUT_SECONDS);
                 let task_timeout = task_timeout_duration(task_timeout_secs);
+                // Ordinary tasks get exactly one bounded automatic continuation
+                // when an attempt reports `budget_exhausted`: Queen and Hive
+                // keep their own lifecycles, goal tasks use the goal policy,
+                // and standalone chats close with the answer. Only these
+                // eligible tasks hand the typed status over to this loop.
+                let allow_budget_continuation = budget_continuation_eligible(
+                    journal.is_some(),
+                    queen_task,
+                    hive_route,
+                    goal_id.is_some(),
+                    standalone_chat,
+                );
                 if let (Some(journal), Some(gid)) = (&journal, goal_id.as_deref()) {
                     ensure_goal_continuation_run(journal, &task_id, &workspace_root, gid).await;
                 }
@@ -912,6 +924,10 @@ pub(super) async fn handle(
                     .unwrap_or(0);
                 let mut stagnation_count: u32 = 0;
                 let mut last_attempt_output: Option<String> = None;
+                // Only a real budget exhaustion justifies the checkpoint
+                // wording of the continuation prompt; every other goal-free
+                // continuation keeps the plain prompt exactly as before.
+                let mut previous_attempt_budget_exhausted = false;
                 let mut terminal_status = None;
                 let mut executor_drain_unknown = false;
                 loop {
@@ -1026,6 +1042,25 @@ pub(super) async fn handle(
                             } else {
                                 (prompt.clone(), 0)
                             }
+                        } else if previous_attempt_budget_exhausted {
+                            // A task-level continuation carries its own resume
+                            // checkpoint: exhausting one attempt budget is not
+                            // task failure, so the model receives the preserved
+                            // result of the previous attempt instead of
+                            // restarting the research from zero. Other
+                            // goal-free continuations keep the plain prompt.
+                            match last_attempt_output.as_deref() {
+                                Some(previous) => (
+                                    format_task_continuation_prompt(
+                                        &prompt,
+                                        continuation_index.saturating_add(1),
+                                        run.max_continuations,
+                                        Some(previous),
+                                    ),
+                                    0,
+                                ),
+                                None => (prompt.clone(), 0),
+                            }
                         } else {
                             (prompt.clone(), 0)
                         }
@@ -1057,6 +1092,8 @@ pub(super) async fn handle(
                                     history: conversation_history.clone(),
                                     continuation_attempt: current_attempt,
                                     defer_completion_event: is_continuation_run,
+                                    defer_budget_exhausted_completion:
+                                        allow_budget_continuation,
                                     completion_status: Some(attempt_status.clone()),
                                     conversation_id: conversation_id.clone(),
                                     standalone_chat,
@@ -1107,7 +1144,37 @@ pub(super) async fn handle(
                     let attempt_complete = result.is_ok() && terminal_status.is_none();
                     let budget_exhausted = terminal_status
                         == Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED);
+                    previous_attempt_budget_exhausted |= budget_exhausted;
                     let Some((run_id, attempt_index)) = attempt else {
+                        // Exhausting the first attempt budget is not a task
+                        // failure: for eligible ordinary tasks adopt exactly
+                        // one bounded automatic continuation with a checkpoint
+                        // resume. The exhausted attempt is recorded as the
+                        // run's first attempt and its preserved output feeds
+                        // the continuation prompt.
+                        let mut adopted_task_continuation = false;
+                        if let Some(journal) = &journal {
+                            if allow_budget_continuation
+                                && budget_exhausted
+                                && result.is_ok()
+                                && !executor_drain_unknown
+                                && load_continuation_context(journal, &task_id).await.is_none()
+                            {
+                                let max_wall_clock_ms = task_timeout.map(|timeout| {
+                                    timeout
+                                        .as_millis()
+                                        .saturating_mul(2)
+                                        .min(u128::from(u64::MAX)) as u64
+                                });
+                                adopted_task_continuation = ensure_task_continuation_run(
+                                    journal,
+                                    &task_id,
+                                    &workspace_root,
+                                    max_wall_clock_ms,
+                                )
+                                .await;
+                            }
+                        }
                         if let Some(journal) = &journal {
                             if let Some((mut run, policy)) =
                                 load_continuation_context(journal, &task_id).await
@@ -1214,7 +1281,11 @@ pub(super) async fn handle(
                                         run.continuation_index = 1;
                                     }
                                 }
-                                if budget_exhausted {
+                                // An adopted task continuation resumes exactly
+                                // once from this exhausted attempt instead of
+                                // closing here; goal and external runs keep
+                                // their existing budget-limited termination.
+                                if budget_exhausted && !adopted_task_continuation {
                                     let database = journal.database().lock().await;
                                     if let Some(gid) = policy.linked_goal_id.as_deref() {
                                         if let Ok(Some(goal_now)) =
@@ -1694,6 +1765,22 @@ pub(super) async fn handle(
                                     terminal_status,
                                 })
                                 .await;
+                        } else if allow_budget_continuation
+                            && terminal_status
+                                == Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
+                        {
+                            // The executor handed the typed budget status over
+                            // for a possible continuation, but this dispatch
+                            // adopted none (storage unavailable or adoption
+                            // failed). Close the task here so `budget_exhausted`
+                            // is never silent and never emitted twice.
+                            let _ = events
+                                .send(CoreEvent::TaskCompleted {
+                                    task_id,
+                                    final_message,
+                                    terminal_status,
+                                })
+                                .await;
                         }
                     }
                     (Err(error), _) => {
@@ -1974,6 +2061,142 @@ pub(crate) async fn ensure_goal_continuation_run(
     );
 }
 
+/// Pure rule deciding which dispatches may hand a typed `budget_exhausted`
+/// over to one bounded automatic continuation. Queen and Hive keep their own
+/// lifecycles, goal tasks follow the goal policy, standalone chats close with
+/// the answer, and only journalled dispatches have the durable state needed
+/// to adopt a continuation.
+fn budget_continuation_eligible(
+    has_journal: bool,
+    queen_task: bool,
+    hive_route: bool,
+    goal_linked: bool,
+    standalone_chat: bool,
+) -> bool {
+    has_journal && !queen_task && !hive_route && !goal_linked && !standalone_chat
+}
+
+/// Creates the bounded continuation run/policy for an ordinary task whose
+/// attempt reported `budget_exhausted`. Mirrors [`ensure_goal_continuation_run`]
+/// without goal linkage: at most one automatic resume, no gates, and no
+/// model-controlled authority. Returns true when a usable run exists after the
+/// call so the coordinating loop can adopt it immediately.
+///
+/// # Errors
+///
+/// Never fails loudly: storage unavailability degrades to `false`, and the
+/// caller keeps the existing terminal emission path.
+pub(crate) async fn ensure_task_continuation_run(
+    journal: &crate::EventJournal,
+    task_id: &str,
+    workspace_root: &std::path::Path,
+    max_wall_clock_ms: Option<u64>,
+) -> bool {
+    // One exhausted attempt plus exactly one resume: `decide()` treats
+    // `continuation_index >= max_continuations` as BudgetLimited, while a
+    // successful attempt completes earlier through the gates/criteria
+    // defaults of a goal-free policy.
+    const TASK_MAX_CONTINUATIONS: u32 = 2;
+    let database = journal.database().lock().await;
+    if evohime_local_storage::domains::runs::get_run_by_task(database.connection(), task_id)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return true;
+    }
+    let now = crate::task_memory::now_millis() as i64;
+    let policy_id = format!("task-policy:{task_id}");
+    let workspace_path = workspace_root.to_string_lossy();
+    let owner_scope = crate::task_memory::project_scope_id(&workspace_path);
+    let mut policy = crate::continuation::ContinuationPolicyV1 {
+        schema_version: crate::continuation::POLICY_SCHEMA_VERSION,
+        id: policy_id.clone(),
+        revision: 1,
+        scope: crate::continuation::ScopeRef {
+            kind: crate::continuation::ScopeKind::Run,
+            owner_scope: owner_scope.clone(),
+            workspace_id: owner_scope.clone(),
+        },
+        actor: "core".into(),
+        enabled: true,
+        linked_goal_id: None,
+        budget: crate::continuation::BudgetV1 {
+            max_continuations: TASK_MAX_CONTINUATIONS,
+            max_model_turns: TASK_MAX_CONTINUATIONS.saturating_mul(2),
+            max_tokens: None,
+            max_cost_micros: None,
+            max_wall_clock_ms,
+        },
+        // Research-only resumes are legitimate: the first attempt may have
+        // gathered evidence without touching files yet. Loop protection comes
+        // from the hard attempt cap and the executor's own idle/evidence
+        // guards inside every attempt.
+        require_workspace_change_before_retry: false,
+        stop_on_user_interaction: true,
+        stop_on_approval_required: true,
+        stop_on_unknown_outcome: false,
+        gates: Vec::new(),
+        completion_mode: crate::continuation::CompletionMode::GatesOnly,
+        created_at_ms: now,
+        updated_at_ms: now,
+        content_hash: String::new(),
+    };
+    if let Ok(hash) = policy.compute_hash() {
+        policy.content_hash = hash;
+    }
+    let Ok(canonical_json) = serde_json::to_vec(&policy) else {
+        return false;
+    };
+    let policy_saved = evohime_local_storage::domains::runs::save_policy(
+        database.connection(),
+        &evohime_local_storage::domains::runs::PolicyRecord {
+            policy_id: policy_id.clone(),
+            revision: 1,
+            owner_scope: owner_scope.clone(),
+            actor: "core".into(),
+            enabled: true,
+            canonical_json,
+            content_hash: policy.content_hash.clone(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        },
+    )
+    .is_ok();
+    if !policy_saved {
+        return false;
+    }
+    evohime_local_storage::domains::runs::create_run(
+        database.connection(),
+        &evohime_local_storage::domains::runs::RunRecord {
+            run_id: format!("task-run:{task_id}"),
+            idempotency_key: format!("task-run:{task_id}"),
+            task_id: task_id.to_owned(),
+            owner_scope,
+            policy_id,
+            policy_revision: 1,
+            policy_hash: policy.content_hash,
+            goal_id: None,
+            goal_version: None,
+            state: "running".into(),
+            continuation_index: 0,
+            max_continuations: TASK_MAX_CONTINUATIONS as i64,
+            max_model_turns: TASK_MAX_CONTINUATIONS.saturating_mul(2) as i64,
+            used_model_turns: 0,
+            token_budget: None,
+            token_used: 0,
+            cost_budget_micros: None,
+            cost_used_micros: 0,
+            stop_reason: None,
+            prompt: None,
+            workspace_path: Some(workspace_root.to_string_lossy().into_owned()),
+            created_at_ms: now,
+            updated_at_ms: now,
+        },
+    )
+    .is_ok()
+}
+
 fn format_goal_iteration_prompt(
     base_prompt: &str,
     goal: &evohime_local_storage::goal::GoalV1,
@@ -2022,6 +2245,31 @@ fn format_goal_continuation_prompt(
             prompt.push_str(&excerpt);
             prompt.push_str("\n</previous_attempt_summary>\nПродолжай с того места, на котором остановился: не повторяй уже сделанную работу без необходимости, заверши оставшиеся критерии цели и подтверди каждый через `goal_verify`.");
         }
+    }
+    prompt
+}
+
+/// Builds the checkpoint resume prompt for a bounded task-level continuation.
+/// One attempt exhausting its iteration budget is not task failure: Core hands
+/// the model the preserved result of the previous attempt so research and
+/// edits survive the handoff instead of being rediscovered from zero.
+fn format_task_continuation_prompt(
+    base_prompt: &str,
+    continuation_index: i64,
+    max_continuations: i64,
+    previous_attempt_output: Option<&str>,
+) -> String {
+    let mut prompt = format!(
+        "{base_prompt}\n\n<task_checkpoint attempt=\"{continuation_index}/{max_continuations}\">\nCore: попытка #{continuation_index} из {max_continuations} исчерпала бюджет итераций. Это не провал задачи: её результаты сохранены. Продолжи с контрольной точки: используй уже собранные факты и внесённые изменения, сверься с текущим состоянием файлов перед новыми правками и не повторяй проделанную работу заново. Заверши исходную задачу достигнутым результатом или честно сообщи конкретный блокер.\n</task_checkpoint>"
+    );
+    if let Some(previous) = previous_attempt_output
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let excerpt: String = previous.chars().take(1_200).collect();
+        prompt.push_str("\n\n<previous_attempt_summary>\n");
+        prompt.push_str(&excerpt);
+        prompt.push_str("\n</previous_attempt_summary>");
     }
     prompt
 }
@@ -3182,5 +3430,77 @@ mod timeout_tests {
             route.literouter.model,
             evohime_model_gateway::ROUT_DEFAULT_FREE_MODEL
         );
+    }
+
+    #[test]
+    fn budget_continuation_eligibility_excludes_foreign_lifecycles() {
+        use super::budget_continuation_eligible;
+        // An ordinary journalled task dispatch is eligible for exactly one
+        // bounded automatic continuation after a typed `budget_exhausted`.
+        assert!(budget_continuation_eligible(true, false, false, false, false));
+        // Without a journal there is no durable state to adopt a continuation.
+        assert!(!budget_continuation_eligible(false, false, false, false, false));
+        // Queen and Hive keep their own lifecycles, goal tasks follow the goal
+        // policy, and standalone chats close with the answer.
+        assert!(!budget_continuation_eligible(true, true, false, false, false));
+        assert!(!budget_continuation_eligible(true, false, true, false, false));
+        assert!(!budget_continuation_eligible(true, false, false, true, false));
+        assert!(!budget_continuation_eligible(true, false, false, false, true));
+    }
+
+    #[test]
+    fn task_continuation_prompt_preserves_checkpoint_and_bounds_summary() {
+        use super::format_task_continuation_prompt;
+        let base = "Исправь баг в парсере и обнови тесты.";
+        let prompt = format_task_continuation_prompt(
+            base,
+            2,
+            2,
+            Some("Промежуточный итог: найдена причина."),
+        );
+        assert!(prompt.starts_with(base));
+        assert!(prompt.contains("<task_checkpoint attempt=\"2/2\">"));
+        assert!(prompt.contains("исчерпала бюджет итераций"));
+        assert!(prompt.contains("не провал задачи"));
+        assert!(prompt.contains("<previous_attempt_summary>"));
+        assert!(prompt.contains("Промежуточный итог: найдена причина."));
+        // The preserved result stays bounded inside the prompt.
+        let long = "x".repeat(2_000);
+        let prompt = format_task_continuation_prompt(base, 2, 2, Some(long.as_str()));
+        let open = "<previous_attempt_summary>\n";
+        let close = "\n</previous_attempt_summary>";
+        let start = prompt.find(open).expect("summary opens") + open.len();
+        let end = prompt.rfind(close).expect("summary closes");
+        assert_eq!(prompt[start..end].chars().count(), 1_200);
+        // Without a previous result no summary block appears.
+        let prompt = format_task_continuation_prompt(base, 2, 2, None);
+        assert!(!prompt.contains("<previous_attempt_summary>"));
+        assert!(prompt.starts_with(base));
+        assert!(prompt.contains("<task_checkpoint attempt=\"2/2\">"));
+    }
+
+    #[tokio::test]
+    async fn task_continuation_run_is_bounded_goal_free_and_adoptable() {
+        let dir = tempfile::tempdir().expect("tempdir creates");
+        let db_path = dir.path().join("core-state.db");
+        let journal = EventJournal::open(&db_path).expect("journal opens");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace creates");
+        let task_id = "task-continuation-unit";
+        // Adoption is idempotent: a repeated handoff never duplicates the run.
+        assert!(super::ensure_task_continuation_run(&journal, task_id, &workspace, None).await);
+        assert!(super::ensure_task_continuation_run(&journal, task_id, &workspace, None).await);
+        let (run, policy) = super::load_continuation_context(&journal, task_id)
+            .await
+            .expect("continuation context loads");
+        assert_eq!(policy.linked_goal_id, None);
+        assert!(policy.gates.is_empty());
+        // Exactly one automatic resume beyond the exhausted first attempt;
+        // routing enforces BudgetLimited on any further exhaustion.
+        assert_eq!(policy.budget.max_continuations, 2);
+        assert_eq!(run.max_continuations, 2);
+        assert_eq!(run.continuation_index, 0);
+        assert_eq!(run.goal_id, None);
+        policy.validate().expect("sealed policy validates");
     }
 }

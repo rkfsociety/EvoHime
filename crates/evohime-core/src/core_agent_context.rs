@@ -113,6 +113,29 @@ fn provider_error_code(error: &ProviderError) -> &'static str {
     error.failure_code()
 }
 
+/// Wraps a preparation failure with its stage and the exact, locally logged
+/// cause. Terminal `provider_configuration` results used to reach audit and
+/// UI without any diagnosable reason (`model=null`, generic code); the
+/// wrapped message keeps the stable failure code while making the failing
+/// stage visible in core logs and in the bounded task-failure summary.
+///
+/// The log line stays local; only the stage token and the internal error
+/// text travel further, never provider-controlled payloads.
+fn config_error(
+    stage: &'static str,
+    task_id: &str,
+    error: impl std::fmt::Display,
+) -> ProviderError {
+    let message = error.to_string();
+    tracing::warn!(
+        stage,
+        task_id,
+        error = %message,
+        "agent context preparation failed"
+    );
+    ProviderError::Config(format!("{stage}: {message}"))
+}
+
 fn quota_error_can_wait(error_code: &str, recovery: evohime_model_gateway::QuotaRecovery) -> bool {
     matches!(
         error_code,
@@ -199,6 +222,24 @@ fn provider_error_diagnostics_for_trace(error: &ProviderError) -> serde_json::Va
         "response_body_is_json": diagnostics.response_body_is_json,
         "provider_attempts": diagnostics.provider_attempts,
     })
+}
+
+/// Projects an internal configuration failure into a bounded, redaction-checked
+/// detail for the model trace. These messages come from Core's own preparation
+/// chain rather than from a provider, but they still pass through the same
+/// redaction boundary as adapter diagnostics so a URL or credential can never
+/// leak even if the underlying text changes later.
+fn provider_config_detail_for_trace(error: &ProviderError) -> serde_json::Value {
+    let ProviderError::Config(message) = error else {
+        return serde_json::Value::Null;
+    };
+    let value = strip_provider_credentials(&strip_provider_urls(message));
+    match redact_boundary_text("model_trace", &value) {
+        Ok(redacted) => serde_json::json!({
+            "detail": redacted.chars().take(256).collect::<String>(),
+        }),
+        Err(_) => serde_json::Value::Null,
+    }
 }
 
 fn provider_model_for_trace(model: Option<String>) -> Option<String> {
@@ -395,6 +436,49 @@ mod provider_error_diagnostic_tests {
         assert!(!model.contains("provider.test"));
         assert!(!model.contains("secret"));
     }
+
+    #[test]
+    fn configuration_failures_keep_their_exact_cause_diagnosable() {
+        // Regression witness: a queen task died right after two delegations
+        // with a terminal Config error projected only as generic
+        // `provider_configuration` (model=null, selected_route=null), leaving
+        // no diagnosable reason. The wrapped message keeps the stable failure
+        // code while carrying the failing stage and its exact cause.
+        let error = config_error(
+            "resolve_strategy",
+            "task-1",
+            std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "ledger hash mismatch",
+            ),
+        );
+        assert_eq!(error.failure_code(), "provider_configuration");
+        let message = error.to_string();
+        assert!(message.contains("resolve_strategy"));
+        assert!(message.contains("ledger hash mismatch"));
+        assert!(matches!(error, ProviderError::Config(_)));
+        // Stable classification keeps working on the wrapped text.
+        assert_eq!(provider_error_reason(&error), "prompt_strategy");
+        // The trace projection redacts configuration details exactly like
+        // adapter diagnostics: URLs and credential fragments never survive.
+        let leaky = config_error(
+            "route_snapshot_hash",
+            "task-1",
+            std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "failed https://provider.test/v1?token=leak",
+            ),
+        );
+        let serialized = provider_config_detail_for_trace(&leaky).to_string();
+        assert!(serialized.contains("detail"));
+        assert!(!serialized.contains("provider.test"));
+        assert!(!serialized.contains("token=leak"));
+        // Non-configuration errors project nothing into this field.
+        assert_eq!(
+            provider_config_detail_for_trace(&ProviderError::Http("boom".into())),
+            serde_json::Value::Null
+        );
+    }
 }
 
 fn classify_messages_privacy(messages: &[ChatMessage]) -> Result<PrivacyClass, AgentRunError> {
@@ -441,12 +525,16 @@ fn resolve_route_snapshot_with_redaction_fallback(
         routing_request.required_privacy = PrivacyClass::Internal.max(redacted_privacy);
         let hash = gateway
             .provenance_route_snapshot_hash_with_model(routing_request, selected_model)
-            .map_err(|err| AgentRunError::Provider(ProviderError::Config(err.to_string())))?;
+            .map_err(|err| {
+                AgentRunError::Provider(config_error("route_snapshot_hash_redacted", task_id, err))
+            })?;
         return Ok((hash, Some(redacted)));
     }
     let hash = gateway
         .provenance_route_snapshot_hash_with_model(routing_request, selected_model)
-        .map_err(|err| AgentRunError::Provider(ProviderError::Config(err.to_string())))?;
+        .map_err(|err| {
+            AgentRunError::Provider(config_error("route_snapshot_hash", task_id, err))
+        })?;
     Ok((hash, None))
 }
 
@@ -790,7 +878,7 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let call_id = format!("{}-{attempt}", self.call_id_prefix);
             let baseline = crate::prompt_strategy::declared_baseline(&self.task_kind, "agent")
-                .map_err(|error| ProviderError::Config(error.to_string()))?;
+                .map_err(|error| config_error("declared_baseline", &self.task_id, error))?;
             let binding = evohime_local_storage::domains::receipts::ScopedDispatchBinding {
                 scope: self.traffic_scope,
                 provider: &capabilities.provider_kind,
@@ -816,12 +904,12 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                 &baseline,
                 task_memory::now_millis() as i64,
             )
-            .map_err(|error| ProviderError::Config(error.to_string()))?;
+            .map_err(|error| config_error("register_profile", &self.task_id, error))?;
             let registry = crate::prompt_strategy::load_registry(connection)
-                .map_err(|error| ProviderError::Config(error.to_string()))?;
+                .map_err(|error| config_error("load_registry", &self.task_id, error))?;
             let recovered_pin =
                 crate::prompt_strategy::recover_run_selection(connection, &self.task_id)
-                    .map_err(|error| ProviderError::Config(error.to_string()))?;
+                    .map_err(|error| config_error("recover_run_selection", &self.task_id, error))?;
             let profile_refs: Vec<_> = registry
                 .profiles
                 .iter()
@@ -851,7 +939,7 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                 .collect();
             let capability_hash = capabilities
                 .canonical_hash()
-                .map_err(|error| ProviderError::Config(error.to_string()))?;
+                .map_err(|error| config_error("capability_hash", &self.task_id, error))?;
             let resolved =
                 crate::prompt_strategy::resolve_strategy(crate::prompt_strategy::ResolverInput {
                     task_kind: &self.task_kind,
@@ -878,9 +966,11 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                     run_id: &self.task_id,
                     call_id: &call_id,
                 })
-                .map_err(|error| ProviderError::Config(error.to_string()))?;
+                .map_err(|error| config_error("resolve_strategy", &self.task_id, error))?;
             crate::prompt_strategy::validate_profile_assets(connection, &resolved.profile)
-                .map_err(|error| ProviderError::Config(error.to_string()))?;
+                .map_err(|error| {
+                    config_error("validate_profile_assets", &self.task_id, error)
+                })?;
             let structured_output = match &resolved.profile.composition {
                 crate::prompt_strategy::StrategyComposition::StructuredOutput { contract_id } => {
                     let revision = resolved.profile.output_contract_revision.ok_or_else(|| {
@@ -900,7 +990,15 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                             revision,
                             hash,
                         )
-                        .map_err(|_| {
+                        .map_err(|error| {
+                            // Keep the stable message for trace classification
+                            // but log the exact cause locally.
+                            tracing::warn!(
+                                stage = "load_output_contract",
+                                task_id = %self.task_id,
+                                error = %error,
+                                "structured output contract unavailable"
+                            );
                             ProviderError::Config("structured output contract unavailable".into())
                         })?
                         .ok_or_else(|| {
@@ -920,7 +1018,9 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
             };
             let (prepared_messages_hash, effective_tool_schemas_hash) =
                 crate::prompt_strategy::prepared_request_hashes(messages, &prepared_tools)
-                    .map_err(|error| ProviderError::Config(error.to_string()))?;
+                    .map_err(|error| {
+                        config_error("prepared_request_hashes", &self.task_id, error)
+                    })?;
             let mut snapshot = resolved.snapshot;
             snapshot.prepared_messages_hash = Some(prepared_messages_hash);
             snapshot.effective_tool_schemas_hash = Some(effective_tool_schemas_hash);
@@ -930,7 +1030,7 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                 .collect();
             snapshot.content_hash.clear();
             snapshot.content_hash = crate::prompt_strategy::snapshot_hash(&snapshot)
-                .map_err(|error| ProviderError::Config(error.to_string()))?;
+                .map_err(|error| config_error("snapshot_hash", &self.task_id, error))?;
             if let Err(error) = crate::prompt_strategy::persist_selection(
                 connection,
                 &snapshot,
@@ -2135,6 +2235,7 @@ impl ToolAgent {
                                 "failure_class": format!("{failure:?}"),
                                 "http_status": error.http_status(),
                                 "reason": provider_error_reason(&error),
+                                "config_detail": provider_config_detail_for_trace(&error),
                                 "provider_diagnostics": provider_error_diagnostics_for_trace(&error),
                             }),
                         );

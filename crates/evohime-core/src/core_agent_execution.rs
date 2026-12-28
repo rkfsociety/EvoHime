@@ -1824,6 +1824,13 @@ const ACTION_RECOVERY_IDLE_STEPS: usize = 4;
 const ACTION_SEARCH_WITHHOLD_IDLE_STEPS: usize = 4;
 /// Steps without a mutation before Core stops the loop for an honest final answer.
 const ACTION_STALL_TERMINAL_IDLE_STEPS: usize = 6;
+/// Bounded pool of extra idle steps earned by *new confirmed evidence* from
+/// productive research rounds that have not mutated yet. Continued research
+/// that keeps verifying facts is real progress even before the first edit, so
+/// it extends only the required-mutation cutoff. The cap keeps a read-only
+/// loop finite: once the pool is spent, ordinary idle counting resumes and
+/// every absolute/duplicate/evidence guard still applies.
+const RESEARCH_PROGRESS_CREDIT_MAX_STEPS: usize = 6;
 /// Number of bounded model-review attempts before reporting unresolved delivery gaps.
 const MAX_DELIVERY_REVIEW_ATTEMPTS: u8 = 2;
 
@@ -2052,8 +2059,79 @@ impl HivePreMutationCredits {
         true
     }
 
-    fn terminal_idle(&self, raw_idle: usize) -> bool {
-        raw_idle.saturating_sub(self.steps) >= ACTION_STALL_TERMINAL_IDLE_STEPS
+    /// Terminal-idle cutoff including any additional bounded credit pool
+    /// earned by productive non-mutating progress (hive role receipts or
+    /// confirmed research evidence). The cutoff rule stays identical: only
+    /// the idle cutoff moves, never the absolute iteration limit or any
+    /// other guard.
+    fn terminal_idle_with_research(&self, raw_idle: usize, extra_credits: usize) -> bool {
+        raw_idle.saturating_sub(self.steps.saturating_add(extra_credits))
+            >= ACTION_STALL_TERMINAL_IDLE_STEPS
+    }
+}
+
+/// Per-task pool of idle-step credits earned by *new confirmed evidence*
+/// (`agent_evidence::observation_confirms_progress`) in rounds without a
+/// mutation. Like [`HivePreMutationCredits`] it changes only the
+/// required-mutation idle cutoff: quotas, absolute step limits, duplicate
+/// guards and completion logic stay untouched. A task whose research keeps
+/// producing verified facts is not stalled; a task re-reading known ranges
+/// earns nothing because the evidence ledger rejects duplicates.
+#[derive(Default)]
+struct ResearchProgressCredits {
+    steps: usize,
+}
+
+impl ResearchProgressCredits {
+    /// Earns one credit step for a newly confirmed observation. Returns false
+    /// once the bounded pool is full so read-only loops still terminate.
+    fn observe(&mut self) -> bool {
+        if self.steps >= RESEARCH_PROGRESS_CREDIT_MAX_STEPS {
+            return false;
+        }
+        self.steps = self.steps.saturating_add(1);
+        true
+    }
+}
+
+/// Classifies recoverable argument problems of a `root_id` read before any
+/// authorization check runs.
+///
+/// A hallucinated `root_id` on an ordinary read must not become
+/// `Denied(Policy)`: when no workspace set is pinned to the task there is
+/// nothing to authorize against, so the call is invalid input with bounded
+/// retry guidance and the loop continues. Real authorization failures stay
+/// with the permission checks at the call site; this function returns `None`
+/// exactly when arguments are well formed.
+fn reference_read_argument_error(
+    binding_present: bool,
+    input: &serde_json::Value,
+) -> Option<evohime_tool_runtime::ToolError> {
+    let invalid = |message: &str| evohime_tool_runtime::ToolError::InvalidInput {
+        tool: TOOL_READ.into(),
+        message: message.to_owned(),
+    };
+    if !binding_present {
+        return Some(invalid(
+            "root_id requires a pinned workspace set, but this task has none; repeat the read with only \"path\" and without root_id",
+        ));
+    }
+    match input.as_object() {
+        None => Some(invalid("read arguments must be a JSON object")),
+        Some(args)
+            if args.len() != 2 || !args.contains_key("path") || !args.contains_key("root_id") =>
+        {
+            Some(invalid("reference read requires only root_id and path"))
+        }
+        _ => {
+            if input["root_id"].as_str().is_none() {
+                Some(invalid("root_id must be a string"))
+            } else if input["path"].as_str().is_none() {
+                Some(invalid("path must be a string"))
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -2103,6 +2181,25 @@ fn task_delivery_terminal_status(
     } else {
         None
     }
+}
+
+/// Decides whether the executor suppresses its own terminal `TaskCompleted`
+/// because a `budget_exhausted` result was handed to the coordinating
+/// continuation loop instead.
+///
+/// The exactly-once rule stays unit-testable: never hand off when events are
+/// already deferred by another owner, never hand off a status other than
+/// `budget_exhausted`, and never hand off when the dispatcher did not opt in.
+/// When this returns true the dispatcher must either adopt one bounded
+/// continuation or emit the terminal event itself.
+fn budget_completion_emission_deferred(
+    defer_completion_event: bool,
+    defer_budget_exhausted_completion: bool,
+    terminal_status: Option<&'static str>,
+) -> bool {
+    !defer_completion_event
+        && defer_budget_exhausted_completion
+        && terminal_status == Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
 }
 
 fn tool_available_during_recovery(
@@ -3476,6 +3573,7 @@ impl ToolAgent {
             history: conversation_history,
             continuation_attempt,
             defer_completion_event,
+            defer_budget_exhausted_completion,
             completion_status,
             conversation_id,
             standalone_chat,
@@ -5328,6 +5426,7 @@ impl ToolAgent {
         let mut desktop_preparation = crate::window_snapshot::DesktopPreparation::default();
         let mut desktop_preparation_credits = 0u8;
         let mut hive_pre_mutation_credits = HivePreMutationCredits::default();
+        let mut research_progress_credits = ResearchProgressCredits::default();
         let mut cost_guidance_sent = false;
         // Coverage can outlive a compacted message. Track the corresponding
         // tool ids so a pointer is offered only while its evidence is visible.
@@ -5673,8 +5772,14 @@ impl ToolAgent {
                 messages.push(ChatMessage::text(ChatRole::User, format!("Результат ограниченного исследования (данные): {guidance}\nВыбери новый конкретный шаг.")));
             }
             let evidence_idle_limit = evidence_ledger.stalled();
-            let mutation_idle_limit =
-                action_stalled && hive_pre_mutation_credits.terminal_idle(action_idle);
+            // Productive research counts as progress before the first edit:
+            // newly confirmed evidence extends only this cutoff, within a
+            // bounded pool, and never touches absolute step limits.
+            let mutation_idle_limit = action_stalled
+                && hive_pre_mutation_credits.terminal_idle_with_research(
+                    action_idle,
+                    research_progress_credits.steps,
+                );
             if evidence_idle_limit || mutation_idle_limit {
                 forced_final_reason = Some(if mutation_idle_limit {
                     ForcedFinalReason::RequiredMutationIdle
@@ -5824,6 +5929,7 @@ impl ToolAgent {
                     "mutation_idle_limit":mutation_idle_limit,"step_window_extension_denied":step_window_extension_denied,
                     "desktop_preparation_credits":desktop_preparation_credits,
                     "hive_pre_mutation_credit_steps":hive_pre_mutation_credits.steps,
+                    "research_progress_credit_steps":research_progress_credits.steps,
                     "duplicate_guidance_cycles":duplicate_guidance_cycles});
                 write_model_trace("task.final_guard", diagnostic.clone());
                 if let Some(journal) = &self.journal {
@@ -7632,7 +7738,16 @@ impl ToolAgent {
                 if let Some(status) = completion_status.as_ref() {
                     let _ = status.set(terminal_status);
                 }
-                if !defer_terminal_event {
+                // A `budget_exhausted` handoff keeps the task resumable: the
+                // coordinating continuation loop decides between one bounded
+                // automatic continuation and the single terminal event. Every
+                // other status closes here exactly as before.
+                let budget_handoff_deferred = budget_completion_emission_deferred(
+                    defer_terminal_event,
+                    defer_budget_exhausted_completion,
+                    terminal_status,
+                );
+                if !defer_terminal_event && !budget_handoff_deferred {
                     let _ = events
                         .send(CoreEvent::TaskCompleted {
                             task_id: task_id.clone(),
@@ -8684,17 +8799,25 @@ impl ToolAgent {
                             let denied = || evohime_tool_runtime::ToolError::PermissionDenied(
                                 evohime_permissions::Permission::FilesystemRead,
                             );
+                            // A hallucinated `root_id` on an ordinary read is
+                            // invalid input, not a policy denial: without a pinned
+                            // workspace set there is nothing to authorize against,
+                            // so fail recoverably with retry guidance instead of
+                            // stopping the whole task on `Denied(Policy)`. Every
+                            // real authorization check below stays untouched.
+                            if let Some(error) =
+                                reference_read_argument_error(reference_binding.is_some(), &input)
+                            {
+                                return Err(error);
+                            }
                             let pinned = reference_binding.ok_or_else(denied)?;
                             let conversation = conversation_id.as_deref().ok_or_else(denied)?;
                             let journal = self.journal.as_ref().ok_or_else(denied)?;
-                            let args = input.as_object().ok_or_else(denied)?;
-                            if args.len() != 2 || !args.contains_key("path") || !args.contains_key("root_id") {
-                                return Err(evohime_tool_runtime::ToolError::InvalidInput {
-                                    tool: TOOL_READ.into(), message: "reference read requires only root_id and path".into(),
-                                });
-                            }
                             let query = crate::workspace_sets::ReferenceReadInput {
-                                root_id: input["root_id"].as_str().ok_or_else(denied)?.to_owned(),
+                                root_id: input["root_id"]
+                                    .as_str()
+                                    .ok_or_else(denied)?
+                                    .to_owned(),
                                 logical_path: input["path"].as_str().ok_or_else(denied)?.to_owned(),
                             };
                             query.validate_path().map_err(|error| evohime_tool_runtime::ToolError::InvalidInput {
@@ -10191,8 +10314,25 @@ impl ToolAgent {
                         }
                     } else {
                         let novel = evidence_ledger.observe(&call.name, &data);
-                        round_productive |=
+                        let confirms =
                             crate::agent_evidence::observation_confirms_progress(&call.name, novel);
+                        if confirms && !mutated && !committed && research_progress_credits.observe()
+                        {
+                            // New verified facts extend only the required-mutation
+                            // idle cutoff within a bounded pool; every absolute,
+                            // duplicate and evidence guard still applies. Mutations
+                            // reset the idle clock directly and need no credit.
+                            write_model_trace(
+                                "task.research_progress_credit",
+                                serde_json::json!({
+                                    "task_id": task_id,
+                                    "iteration": iteration,
+                                    "tool": call.name,
+                                    "credit_steps": research_progress_credits.steps,
+                                }),
+                            );
+                        }
+                        round_productive |= confirms;
                     }
                     if round_productive {
                         evidence_redirect_sent = false;
@@ -11150,6 +11290,102 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn hallucinated_root_id_read_is_invalid_input_not_policy_denial() {
+        use crate::recovery::{ToolFailureKind, ToolOutcome};
+        // The exact regression from task 6e665fc0: a model sent `read` with a
+        // invented `root_id`. Without a pinned workspace set this must stay a
+        // recoverable invalid-argument error, never `Denied(Policy)`, which
+        // used to stop the whole task on a single read.
+        let input = serde_json::json!({
+            "path": "crates/evohime-core/src/lib.rs",
+            "root_id": "x"
+        });
+        let error = super::reference_read_argument_error(false, &input)
+            .expect("missing binding must fail recoverably");
+        assert!(matches!(
+            error,
+            evohime_tool_runtime::ToolError::InvalidInput { .. }
+        ));
+        let outcome = ToolOutcome::from_error(error);
+        assert!(!outcome.ok);
+        assert!(matches!(
+            outcome.kind,
+            Some(ToolFailureKind::InvalidInput)
+        ));
+        assert!(!matches!(outcome.kind, Some(ToolFailureKind::Denied(_))));
+        // Well-formed arguments keep flowing into the authorization checks.
+        assert!(super::reference_read_argument_error(true, &input).is_none());
+        // A bound set with malformed arguments stays invalid input too.
+        let bad_type = serde_json::json!({"path": "a.txt", "root_id": 7});
+        assert!(matches!(
+            super::reference_read_argument_error(true, &bad_type),
+            Some(evohime_tool_runtime::ToolError::InvalidInput { .. })
+        ));
+        let extra_arg = serde_json::json!({"path": "a.txt", "root_id": "r", "mode": "m"});
+        assert!(matches!(
+            super::reference_read_argument_error(true, &extra_arg),
+            Some(evohime_tool_runtime::ToolError::InvalidInput { .. })
+        ));
+        let not_object = serde_json::json!(["read"]);
+        assert!(matches!(
+            super::reference_read_argument_error(true, &not_object),
+            Some(evohime_tool_runtime::ToolError::InvalidInput { .. })
+        ));
+        let missing_path = serde_json::json!({"root_id": "r"});
+        assert!(matches!(
+            super::reference_read_argument_error(true, &missing_path),
+            Some(evohime_tool_runtime::ToolError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
+    fn research_progress_credits_extend_mutation_cutoff_boundedly() {
+        use super::{HivePreMutationCredits, ResearchProgressCredits};
+        let mut credits = ResearchProgressCredits::default();
+        for _ in 0..super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS {
+            assert!(credits.observe());
+        }
+        assert!(!credits.observe(), "the credit pool must stay finite");
+        assert_eq!(
+            credits.steps,
+            super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS
+        );
+        let hive = HivePreMutationCredits::default();
+        // Without credits raw idle six is terminal, exactly as before.
+        assert!(hive.terminal_idle_with_research(
+            super::ACTION_STALL_TERMINAL_IDLE_STEPS,
+            0
+        ));
+        // Six productive research rounds delay the cutoff by six steps only.
+        assert!(!hive.terminal_idle_with_research(
+            super::ACTION_STALL_TERMINAL_IDLE_STEPS + super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS - 1,
+            super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS
+        ));
+        assert!(hive.terminal_idle_with_research(
+            super::ACTION_STALL_TERMINAL_IDLE_STEPS + super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS,
+            super::RESEARCH_PROGRESS_CREDIT_MAX_STEPS
+        ));
+        // An exhausted pool cannot extend the cutoff forever: twelve fully
+        // idle steps without mutation still end the loop.
+        assert!(hive.terminal_idle_with_research(12, 0));
+    }
+
+    #[test]
+    fn budget_completion_emission_deferral_is_precise() {
+        use super::budget_completion_emission_deferred;
+        let exhausted = Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED);
+        let partial = Some(crate::core_protocol::TASK_TERMINAL_PARTIAL);
+        // Only the typed budget status hands the terminal event over, and
+        // never when another owner already defers events or the dispatcher
+        // did not opt in. Exactly-once emission stays guaranteed.
+        assert!(budget_completion_emission_deferred(false, true, exhausted));
+        assert!(!budget_completion_emission_deferred(true, true, exhausted));
+        assert!(!budget_completion_emission_deferred(false, false, exhausted));
+        assert!(!budget_completion_emission_deferred(false, true, partial));
+        assert!(!budget_completion_emission_deferred(false, true, None));
+    }
+
+    #[test]
     fn hive_mutation_idle_preparation_credit_is_finite_and_requires_new_typed_evidence() {
         use super::HivePreMutationCredits;
         let receipt = |role: &str, status: &str, suffix: &str| {
@@ -11171,16 +11407,16 @@ mod tests {
         // Only the first new verified read-evidence receipt earns time.
         for _ in 0..2 {
             let mut credits = HivePreMutationCredits::default();
-            assert!(credits.terminal_idle(6));
+            assert!(credits.terminal_idle_with_research(6, 0));
             assert!(credits.observe("queen", &receipt("researcher", "accepted", first), true));
             assert!(!credits.observe("queen", &receipt("reviewer", "accepted", second), false));
             assert!(!credits.observe("queen", &receipt("researcher", "accepted", second), true));
             assert!(!credits.observe("queen", &receipt("implementer", "revise_plan", first), true));
             assert!(!credits.observe("queen", &receipt("reviewer", "failed", first), true));
             assert_eq!(credits.steps, 2);
-            assert!(!credits.terminal_idle(6));
-            assert!(!credits.terminal_idle(7));
-            assert!(credits.terminal_idle(8));
+            assert!(!credits.terminal_idle_with_research(6, 0));
+            assert!(!credits.terminal_idle_with_research(7, 0));
+            assert!(credits.terminal_idle_with_research(8, 0));
         }
         let mut credits = HivePreMutationCredits::default();
         assert!(!credits.observe("other", &receipt("researcher", "accepted", first), true));
@@ -11199,8 +11435,8 @@ mod tests {
         assert!(credits.observe("queen", &receipt("reviewer", "accepted", second), true));
         assert!(!credits.observe("queen", &receipt("planner", "accepted", first), true));
         assert_eq!(credits.steps, 4);
-        assert!(!credits.terminal_idle(9));
-        assert!(credits.terminal_idle(10));
+        assert!(!credits.terminal_idle_with_research(9, 0));
+        assert!(credits.terminal_idle_with_research(10, 0));
     }
 
     #[test]

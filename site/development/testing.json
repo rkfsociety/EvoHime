@@ -2,6 +2,27 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core989-trace-analysis-autonomous-repair-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "errors": 3,
+        "completedTasks": 0
+      },
+      "source": "docs/current-state.md",
+      "note": {
+        "ru": "Разбор хранимых журналов установленного клиента за 22–28.12 (обезличено): три подтверждённых отказа самостоятельной работы. (1) Чтение с выдуманным идентификатором закреплённого набора остановило задачу как отказ политики; это единственный отказ доступа за все хранимые дни. (2) Две задачи исчерпали бюджет итераций без правок: защита обязательной мутации считала прогресс только самими правками, сабагент-исследователь получил урезанные требования до первой правки. (3) Задача Улья упала после двух завершённых делегирований с обобщённой ошибкой конфигурации модели без диагностируемой причины. Кандидат Core989 исправляет все три механизма; регрессионные тесты добавлены, локальная сборка и тесты запрещены правилами репозитория, подтверждение ожидается в CI. Живой повтор не выполнялся; метрики ошибок считаются по подтверждённым свидетелям, полные счётчики запросов и инструментов по окну не восстанавливались.",
+        "en": "Review of stored installed-client logs for Dec 22–28 (anonymized): three confirmed self-repair failures. (1) A read with an invented reference-set identifier stopped a task as a policy denial; it was the only access denial across all stored days. (2) Two tasks exhausted their iteration budgets without edits: the required-mutation guard counted only mutations as progress, and a research subagent received reduced delivery requirements before its first edit. (3) A Hive task failed after two completed delegations with a generic model configuration error lacking any diagnosable reason. Core989 candidate fixes all three mechanisms; regression tests added, local builds/tests are prohibited by repository rules, CI confirmation pending. No live replay yet; error counts reflect confirmed witnesses only, full window request/tool counters were not reconstructable."
+      }
+    },
+    {
       "id": "core987-production-release-2026-12-28",
       "date": "2026-12-28",
       "platform": "Core CI",
@@ -3941,6 +3962,46 @@
   ],
   "issues": [
     {
+      "id": "core989-read-false-policy-denial-2026-12-28",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Ложный отказ политики останавливал чтение файла",
+        "en": "False policy denial stopped file reads"
+      },
+      "note": {
+        "ru": "Модель вызвала чтение с выдуманным идентификатором закреплённого набора; при его отсутствии Core возвращал отказ политики, и задача останавливалась как повторный сбой. Это единственный подтверждённый отказ доступа за все хранимые дни журналов (22–28.12). Кандидат Core989 превращает невалидные аргументы такого чтения в восстанавливаемое сообщение с подсказкой повторить без идентификатора; настоящие проверки авторизации не изменены, регрессионный тест добавлен. Подтверждение — ожидаемый CI; живой повтор после публикации не выполнялся.",
+        "en": "The model issued a read with an invented reference-set identifier; without such a set Core returned a policy denial and the task stopped as a repeated failure. This was the only confirmed access denial across all stored log days (Dec 22–28). Core989 candidate turns malformed arguments of such reads into a recoverable message with retry guidance; real authorization checks are unchanged and a regression test was added. CI confirmation pending; no live replay after publication yet."
+      },
+      "source": "docs/current-state.md",
+      "history": [
+        {
+          "date": "2026-12-28",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "core989-provider-config-opaque-failure-2026-12-28",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Сбой конфигурации модели завершал задачу без причины",
+        "en": "Model configuration failure ended tasks without a reason"
+      },
+      "note": {
+        "ru": "Задача Улья упала сразу после двух завершённых делегирований с обобщённой ошибкой конфигурации модели: в трассе и аудите не было ни модели, ни маршрута, ни диагностируемой детали, точная причина подготовки потерялась внутри цепочки. Кандидат Core989 записывает точную причину в локальный журнал Core с именем стадии и добавляет в трасу закрытое поле, прошедшее через тот же канал скрытия данных; стабильные коды классификации сохранены, сырые провайдерские тексты наружу не передаются. Регрессионный тест добавлен; подтверждение — ожидаемый CI, живой повтор не выполнялся.",
+        "en": "A Hive task failed right after two completed delegations with a generic model configuration error: neither trace nor audit carried the model, route or any diagnosable detail, and the exact preparation cause was lost inside the chain. Core989 candidate records the exact cause in the local Core log with the failing stage and adds a redacted field to the model trace through the same secret-hiding channel; stable classification codes are preserved and raw provider texts never leave. Regression test added; CI confirmation pending, no live replay yet."
+      },
+      "source": "docs/current-state.md",
+      "history": [
+        {
+          "date": "2026-12-28",
+          "status": "open"
+        }
+      ]
+    },
+    {
       "id": "core985-production-needless-borrow-2026-12-28",
       "area": "core",
       "status": "open",
@@ -4033,13 +4094,17 @@
         "en": "Autonomous implementation stops after preparation"
       },
       "note": {
-        "ru": "Два живых цикла Core 979 завершились required_mutation_idle на шаге 6 из 32 при реальной подготовительной работе. Исполнители получали недостаточные бюджеты; три назначения требуют пересмотра. Диагностическое имя duplicate_loop не соответствует подтверждённой причине. Исправление и повтор ожидаются.",
-        "en": "Two live Core 979 cycles stopped at required_mutation_idle, step 6 of 32, despite actual preparatory work. Implementers received insufficient budgets; three assignments need revision. The duplicate_loop diagnostic name does not match the confirmed reason. Fix and replay remain pending."
+        "ru": "Два живых цикла Core 979 завершились required_mutation_idle на шаге 6 из 32 при реальной подготовительной работе. Исполнители получали недостаточные бюджеты; три назначения требуют пересмотра. Диагностическое имя duplicate_loop не соответствует подтверждённой причине. Кандидат Core989 исправляет механизм в исходниках: новое подтверждённое исследование до первой правки продлевает только отсчёт простоя в ограниченном пуле кредитов (до 6 шагов), все прочие защитные лимиты сохранены; исчерпание бюджета отдельной попытки больше не провал задачи — для обычных задач добавлено ровно одно автоматическое продолжение с контрольной точкой и сохранённым итогом. Регрессионные тесты добавлены; подтверждение — ожидаемый CI, живой повтор после публикации не выполнялся.",
+        "en": "Two live Core 979 cycles stopped at required_mutation_idle, step 6 of 32, despite actual preparatory work. Implementers received insufficient budgets; three assignments need revision. The duplicate_loop diagnostic name does not match the confirmed reason. Core989 candidate fixes the mechanism in source: newly confirmed research before the first edit extends only the idle cutoff within a bounded credit pool (up to six steps), all other guards preserved; exhausting one attempt's budget no longer fails the task — ordinary tasks get exactly one automatic continuation with a checkpoint and the preserved result. Regression tests added; CI confirmation pending, no live replay after publication yet."
       },
       "source": "docs/audit-hive-core979-live-2026-12-27.md",
       "history": [
         {
           "date": "2026-12-27",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-28",
           "status": "open"
         }
       ]

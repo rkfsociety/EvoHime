@@ -78,6 +78,13 @@ pub struct ConversationExecutionContext {
     /// When true, terminal `CoreEvent::TaskCompleted` / `CoreEvent::TaskFailed`
     /// emissions are deferred to the coordinating continuation loop.
     pub defer_completion_event: bool,
+    /// When true and this attempt ends typed as `budget_exhausted`, the
+    /// executor suppresses its own terminal `TaskCompleted` emission: the
+    /// coordinating continuation loop may adopt one bounded automatic
+    /// continuation and owns the single terminal event instead. The flag is
+    /// only set for ordinary tasks whose dispatcher can actually adopt such a
+    /// continuation; every other status still emits normally.
+    pub(crate) defer_budget_exhausted_completion: bool,
     /// Per-attempt completion result shared with a deferred-event owner.
     pub(crate) completion_status: Option<Arc<std::sync::OnceLock<Option<&'static str>>>>,
     /// True when the dispatcher received a chat without a selected workspace.

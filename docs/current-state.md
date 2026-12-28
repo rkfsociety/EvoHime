@@ -7,6 +7,58 @@ release-gates и результаты отдельных завершённых 
 [`release-evidence.md`](release-evidence.md); пошаговые незавершённые работы — в
 [`plans/README.md`](plans/README.md).
 
+### Автономное исправление задач: ложные отказы, бюджет и диагностика (28.12.2026)
+
+Разбор трейсов установленного клиента (22–28.12) выявил три дефекта,
+мешающих Еве самостоятельно исправлять и развивать EvoHime. Исправлены в
+`evohime-core` 0.0.000989; локально не собиралось и не тестировалось,
+подтверждение — CI.
+
+- Ложный отказ чтения: модель вызывала `read` с выдуманным `root_id` без
+  закреплённого набора workspace (задача `6e665fc0`). Раньше это становилось
+  `PermissionDenied(FilesystemRead)` → `Denied(Policy)` и останавливало всю
+  задачу как repeated failure. Теперь аргументы reference-чтения проверяются
+  до авторизации (`reference_read_argument_error`): при отсутствии закреплённого
+  набора или невалидных аргументх возвращается восстанавливаемый `InvalidInput`
+  с подсказкой повторить чтение без `root_id`. Настоящие проверки авторизации
+  (`pinned`-набор, гранты, preflight, revocation) остаются `denied()` без
+  изменений; регрессия покрыта тестом
+  `hallucinated_root_id_read_is_invalid_input_not_policy_denial`.
+- Бюджет до первой правки: guard обязательной мутации считал прогресс только
+  правками, поэтому продуктивное исследование без edit убивало задачу на
+  6/6 idle-шагов (задача `be1f5b3a`, сабагент `sub-53b4e4aa`). Новый пул
+  кредитов `ResearchProgressCredits` (потолок 6 шагов) выдаётся за каждое новое
+  подтверждённое evidence (`observation_confirms_progress`) без мутации и
+  продлевает только mutation-idle cutoff
+  (`terminal_idle_with_research`); абсолютные лимиты итераций, no-progress,
+  evidence- и duplicate-гарды не затрагиваются. Повторные чтения известных
+  диапазонов кредитов не получают: evidence ledger отсекает дубликаты.
+- Продолжение с контрольной точкой: исчерпание бюджета итерации отдельной
+  попытки больше не провал всей задачи. Для обычных диспатчей с журналом
+  (не Queen, не Hive-маршрут, не цель, не standalone-чат — правило
+  `budget_continuation_eligible`) executor передаёт typed-статус
+  `budget_exhausted` координатору (`defer_budget_exhausted_completion`), а тот
+  принимает ровно одно ограниченное автоматическое продолжение
+  (`ensure_task_continuation_run`: policy `task-policy:{task_id}`, run
+  `task-run:{task_id}`, `max_continuations=2`, без цели и gates). Prompt
+  продолжения (`format_task_continuation_prompt`) несёт контрольную точку и
+  сохранённый итог предыдущей попытки (фрагмент ≤1200 символов), чтобы
+  исследование и правки не терялись между попытками. Инвариант exactly-once
+  терминальной эмиссии сохранён: executor молчит только при handoff,
+  координатор эммитит в `(Ok, None)`-ветке для continuation-run или через
+  fallback, если принятие не состоялось. Queen/Hive сохраняют собственные
+  жизненные циклы, задачи с целью следуют goal-политике.
+- Диагностика конфигурации модели: prepare-цепочка `core_agent_context.rs`
+  сворачивала внутренние ошибки в generic `ProviderError::Config` без причины
+  (queen-задача `eva-pulse-b8468f79` упала после двух делегирований с
+  `provider_configuration`, `model=null`, без диагностируемой детали). Теперь
+  хелпер `config_error(stage, task_id, error)` пишет точную причину в локальный
+  core-лог (`tracing::warn!`) и префиксует сообщение стадией; стабильный код
+  `provider_configuration` и классификация `provider_error_reason` сохранены,
+  литералы structured-output контрактов не изменены. В model-trace поле
+  `config_detail` проходит через тот же редэкшн-канал, что и adapter-диагностика
+  (URL/учётные данные не утекают, фрагмент ≤256 символов).
+
 ### Дополнение Android от 28.12.2026
 
 Core 984 / Android 242 опубликованы на `77d07941`; подпись и хеш APK
