@@ -2630,18 +2630,17 @@ impl ObservationProbe for JournalObservationProbe {
                 (Some(store), Some(id)) => store.load_by_project(id)?,
                 _ => None,
             };
+            let survey_context = survey_record
+                .as_ref()
+                .zip(active_project_id.as_deref())
+                .zip(project_root.as_deref())
+                .and_then(|((record, project_id), root)| {
+                    survey_prompt_context(record, project_id, root, project_fingerprint.as_deref())
+                });
             let initial_survey_required = self.survey_store.is_some()
                 && settings.can_admit_autonomous_cycle()
                 && project_root.is_some()
-                && survey_record.as_ref().is_none_or(|record| {
-                    !is_valid_survey_summary(&record.summary)
-                        || project_root.as_deref() != Some(record.workspace_path.as_str())
-                        || project_fingerprint.as_ref() != Some(&record.fingerprint)
-                        || !survey_record_matches_basis(
-                            record,
-                            project_root.as_deref().unwrap_or_default(),
-                        )
-                });
+                && survey_context.is_none();
             let city_built = match (self.survey_store.as_ref(), survey_record.as_ref()) {
                 (Some(store), Some(record)) => match store.city_is_built(record) {
                     Ok(built) => built,
@@ -2653,16 +2652,7 @@ impl ObservationProbe for JournalObservationProbe {
                 (Some(_), None) => false,
                 (None, _) => true,
             };
-            let survey_summary = survey_record.map(|record| {
-                if record.basis.is_some() {
-                    record.summary
-                } else {
-                    format!(
-                        "Справочная карта без подтверждённой Git-базы.\n{}",
-                        record.summary
-                    )
-                }
-            });
+            let survey_summary = survey_context;
             let rate_limit_model = observation.model.as_str();
             let rate_limit_hint = if codex || rate_limit_model.is_empty() {
                 None
@@ -3714,7 +3704,7 @@ fn survey_scope_digest(root: &Path, project_id: &str) -> String {
     format!("{:032x}", crate::city_map::fnv1a_128(identity.as_bytes()))
 }
 
-/// Legacy Git rows lack provenance and are useful hints only. A registration
+/// Legacy Git rows lack verified provenance. A registration
 /// migration can rewrite workspace_path, so bind the canonical root separately.
 fn survey_record_matches_basis(record: &ProjectSurveyRecord, workspace: &str) -> bool {
     let Ok(root) = Path::new(workspace).canonicalize() else {
@@ -3734,9 +3724,47 @@ fn survey_record_matches_basis(record: &ProjectSurveyRecord, workspace: &str) ->
             && !basis.worktree_id.is_empty();
     }
     // Explicit, weaker plain-directory mode, not a fallback for broken Git.
-    root.ancestors().all(|path| {
-        std::fs::symlink_metadata(path.join(".git"))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    record.basis.is_none()
+        && root.ancestors().all(|path| {
+            std::fs::symlink_metadata(path.join(".git"))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        })
+}
+
+/// Only a current Survey bound to this exact project and root enters prompts.
+/// Legacy or stale Git maps remain stored but are not given to the model.
+/// Unchanged plain-directory maps retain the weaker advisory behavior.
+fn survey_prompt_context(
+    record: &ProjectSurveyRecord,
+    project_id: &str,
+    workspace: &str,
+    fingerprint: Option<&str>,
+) -> Option<String> {
+    if record.archived
+        || record.project_id != project_id
+        || record.workspace_path != workspace
+        || !is_valid_survey_summary(&record.summary)
+        || fingerprint? != record.fingerprint
+    {
+        return None;
+    }
+    if let Some(basis) = record.basis.as_ref() {
+        if !verified_commit_id(&basis.git_commit)
+            || record.fingerprint != survey_commit_fingerprint(&basis.git_commit)
+        {
+            return None;
+        }
+    }
+    if !survey_record_matches_basis(record, workspace) {
+        return None;
+    }
+    Some(if record.basis.is_some() {
+        record.summary.clone()
+    } else {
+        format!(
+            "Справочная карта без подтверждённой Git-базы.\n{}",
+            record.summary
+        )
     })
 }
 
@@ -6062,6 +6090,33 @@ mod tests {
         mismatched.basis.as_mut().unwrap().scope_digest = "different-root".into();
         assert!(!survey_record_matches_basis(&mismatched, &repo_path));
 
+        // Even while a new Survey is required, a mismatched root, an invalid
+        // typed revision or a forged legacy marker must not enter its prompt.
+        let mut wrong_revision = stored.clone();
+        wrong_revision.fingerprint = "different-revision".into();
+        let mut wrong_root = stored.clone();
+        wrong_root.workspace_path = repo_dir.join("other").to_string_lossy().into_owned();
+        let mut missing_commit = stored.clone();
+        let unknown_commit = "f".repeat(base.len());
+        missing_commit.basis.as_mut().unwrap().git_commit = unknown_commit.clone();
+        missing_commit.fingerprint = survey_commit_fingerprint(&unknown_commit);
+        for mut rejected in [
+            forged,
+            mismatched,
+            wrong_revision,
+            wrong_root,
+            missing_commit,
+        ] {
+            rejected.summary = format!("rejected-survey-fixture\n{}", rejected.summary);
+            store.save(&rejected).expect("save rejected map fixture");
+            let report = probe.observe().await.expect("observe rejected map");
+            assert!(report.initial_survey_required);
+            assert!(report.survey_summary.is_none());
+            assert!(!initial_survey_prompt(report.survey_summary.as_deref())
+                .contains("rejected-survey-fixture"));
+        }
+        store.save(&stored).expect("restore verified map");
+
         // A second unchanged cycle reuses the durable record instead of re-studying.
         let report = probe.observe().await.expect("observe unchanged project");
         assert!(matches!(
@@ -6096,9 +6151,40 @@ mod tests {
             .success());
         let report = probe.observe().await.expect("observe after new commit");
         assert!(report.initial_survey_required);
-        assert_eq!(
-            report.survey_summary.as_deref(),
-            Some(verified_summary.as_str())
+        assert!(report.survey_summary.is_none());
+        assert_eq!(decide(&report, now_millis()), ObservationDecision::Survey);
+        let prompt = initial_survey_prompt(report.survey_summary.as_deref());
+        assert!(!prompt.contains(verified_summary.as_str()));
+    }
+
+    #[test]
+    fn unchanged_plain_survey_remains_advisory_but_changed_fingerprint_is_unavailable() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let root = directory.path();
+        std::fs::write(root.join("README.md"), "# Plain project\n").expect("write fixture");
+        let root = root.canonicalize().expect("canonical plain root");
+        let workspace = root.to_string_lossy().into_owned();
+        let fingerprint = compute_project_fingerprint(&root).expect("plain fingerprint");
+        let record = ProjectSurveyRecord {
+            project_id: "plain-project".into(),
+            workspace_path: workspace.clone(),
+            fingerprint: fingerprint.clone(),
+            summary: "Plain map\n<hive_city_blueprint>{\"schema_version\":2,\"modules\":[{\"path\":\".\",\"name\":\"App\",\"kind\":\"service\",\"sector_id\":\"app\",\"language\":\"rust\"}],\"sectors\":[{\"id\":\"app\",\"label\":\"App\",\"accent_hue\":210}],\"worker_groups\":[{\"role_id\":\"app_builder\",\"label\":\"App Builder\",\"objective\":\"Build the app\",\"module_paths\":[\".\"],\"capacity\":1}],\"edges\":[]}</hive_city_blueprint>".into(),
+            basis: None,
+            updated_at_ms: 1,
+            revision: 1,
+            archived: false,
+        };
+        let summary =
+            survey_prompt_context(&record, "plain-project", &workspace, Some(&fingerprint))
+                .expect("unchanged advisory map");
+        assert!(summary.starts_with("Справочная карта без подтверждённой Git-базы."));
+        assert!(
+            survey_prompt_context(&record, "plain-project", &workspace, Some("changed")).is_none()
+        );
+        assert!(
+            survey_prompt_context(&record, "other-project", &workspace, Some(&fingerprint))
+                .is_none()
         );
     }
 
@@ -7638,13 +7724,29 @@ two"
         journal.save_settings(&settings);
 
         let store = Arc::new(FakeSurveyStore::default());
+        let root_a = repo_a.canonicalize().expect("canonical root a");
+        let commit_a = git_output(&root_a, &["rev-parse", "HEAD"]).expect("commit a");
+        let commit_a = commit_a.trim().to_owned();
+        let summary_a = "Survey A\n<hive_city_blueprint>{\"schema_version\":2,\"modules\":[{\"path\":\".\",\"name\":\"App\",\"kind\":\"service\",\"sector_id\":\"app\",\"language\":\"rust\"}],\"sectors\":[{\"id\":\"app\",\"label\":\"App\",\"accent_hue\":210}],\"worker_groups\":[{\"role_id\":\"app_builder\",\"label\":\"App Builder\",\"objective\":\"Build the app\",\"module_paths\":[\".\"],\"capacity\":1}],\"edges\":[]}</hive_city_blueprint>";
         store
             .save(&ProjectSurveyRecord {
-                basis: None,
+                basis: Some(ProjectSurveyBasis {
+                    git_commit: commit_a.clone(),
+                    scope_digest: survey_scope_digest(&root_a, &id_a),
+                    task_id: "survey-a".into(),
+                    worktree_id: "hive-survey-a".into(),
+                    report_status: SurveyReportStatus::CompletedReport,
+                }),
                 project_id: id_a.clone(),
-                workspace_path: repo_a.to_string_lossy().into_owned(),
-                fingerprint: "fp-a".into(),
-                summary: "Survey A".into(),
+                workspace_path: settings
+                    .projects()
+                    .iter()
+                    .find(|project| project.project_id == id_a)
+                    .expect("project a")
+                    .path
+                    .clone(),
+                fingerprint: survey_commit_fingerprint(&commit_a),
+                summary: summary_a.into(),
                 updated_at_ms: 1,
                 revision: 1,
                 archived: false,

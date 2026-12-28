@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core987-production-release-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Core CI",
+      "version": "0.0.000987",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/current-state.md",
+      "note": {
+        "ru": "Core987 опубликован из `6e5b422fa126b96873fb45f1216a4c1dab48d6b7`: [CI 52200372860](https://github.com/rkfsociety/EvoHime/actions/runs/52200372860), 1468/1468 модульных, 110/110 интеграционных и 1311 успешных вспомогательных тестов (1 пропущен); все 9 связанных workflow успешны. Подтверждена совместимость №1354, фактически скачанный Core EXE — 74 368 000 байт, SHA-256 `43bf62ae05b524c9f3bb1fcdf6c0fa234a8747971c4335654955e359bb77f303`. [Android CI 52200311515](https://github.com/rkfsociety/EvoHime/actions/runs/52200311515) сохранил аттестованный APK Android244 без изменения байтов. Живой запуск на устройстве не проверялся.",
+        "en": "Core987 published from 6e5b422fa126b96873fb45f1216a4c1dab48d6b7; CI 52200372860: 1468/1468 unit, 110/110 integration and 1311 passing support tests (1 ignored), all 9 linked workflows passed. Compatibility 1354 and downloaded Core EXE verified: 74,368,000 bytes, SHA-256 43bf62ae05b524c9f3bb1fcdf6c0fa234a8747971c4335654955e359bb77f303. Android CI 52200311515 retained the unchanged attested Android244 APK. No live device test."
+      }
+    },
+    {
       "id": "core986-production-release-2026-12-28",
       "date": "2026-12-28",
       "platform": "Core CI",

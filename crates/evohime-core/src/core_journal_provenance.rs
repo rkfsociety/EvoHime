@@ -241,7 +241,7 @@ impl EventJournal {
         .map_err(|error| StorageError::Context(error.to_string()))
     }
 
-    /// Links a terminal execution receipt to its task and tool action.
+    /// Links a terminal execution receipt to the exact Core-created tool intent.
     ///
     /// The receipt hash is stored as provenance evidence; no receipt payload is
     /// returned to the caller.
@@ -252,16 +252,15 @@ impl EventJournal {
     /// fails.
     pub async fn link_tool_receipt(
         &self,
-        task_id: &str,
-        tool_name: &str,
-        action_id: &str,
+        intent: &evohime_local_storage::domains::receipts::ToolIntentRecord,
+        request: &evohime_receipts::runtime::ActionRequest,
         terminal_receipt_hash: &str,
     ) -> Result<(), StorageError> {
         let database = self.database.lock().await;
         evohime_local_storage::domains::receipts::ModelProvenanceRepository::new(
             database.connection(),
         )
-        .link_tool_receipt(task_id, tool_name, action_id, terminal_receipt_hash)
+        .link_tool_receipt(intent, request, terminal_receipt_hash)
         .map_err(|error| StorageError::Context(error.to_string()))
     }
 

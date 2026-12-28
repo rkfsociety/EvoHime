@@ -904,28 +904,115 @@ impl<'a> ModelProvenanceRepository<'a> {
         Ok(())
     }
 
-    /// Links a tool intent to its terminal action receipt.
+    /// Links the exact Core-created intent to its signed terminal action receipt.
+    ///
+    /// The caller retains the intent from the dispatch ordinal. This records
+    /// attribution, not proof of independent execution or recovery.
     pub fn link_tool_receipt(
         &self,
-        task_id: &str,
-        tool_name: &str,
-        action_id: &str,
+        intent: &ToolIntentRecord,
+        request: &evohime_receipts::runtime::ActionRequest,
         terminal_receipt_hash: &str,
     ) -> Result<()> {
-        let intent: Option<String> = self
-            .connection
+        let mismatch = || ModelProvenanceError::Contract(ProvenanceError::ToolLinkageMismatch);
+        let intent_args_hash = evohime_model_provenance::canonical_args_hash(&request.input)
+            .map_err(|_| mismatch())?;
+        let action_args_hash = evohime_receipts::runtime::canonical_call_hash(
+            &request.tool_name,
+            &request.normalized_scope,
+            &request.input,
+        )
+        .map_err(|_| mismatch())?;
+        if intent.origin_kind != "assistant_response"
+            || intent.tool_name != request.tool_name
+            || intent.tool_args_hash != intent_args_hash
+        {
+            return Err(mismatch());
+        }
+        let policy_decision = match request.policy_decision {
+            evohime_receipts::runtime::PolicyDecision::Allow => "allow",
+            evohime_receipts::runtime::PolicyDecision::ApprovalRequired => "approval_required",
+            evohime_receipts::runtime::PolicyDecision::Deny => return Err(mismatch()),
+        };
+        let action_id = request.action_id.to_string();
+        let approval_id = request.approval_id.map(|id| id.to_string());
+        let tx = self.connection.unchecked_transaction()?;
+        let valid: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM tool_intents i
+                JOIN model_requests r ON r.request_id=i.origin_request_id
+                JOIN model_responses m ON m.response_id=i.response_id AND m.request_id=r.request_id
+                JOIN context_ledger l ON l.id=r.ledger_id
+                JOIN receipt_actions a ON a.action_id=?1
+                JOIN receipt_records p ON p.action_id=a.action_id
+                    AND p.receipt_hash=a.terminal_receipt_hash
+                WHERE i.intent_id=?2 AND i.origin_request_id=?3
+                  AND i.origin_request_envelope_hash=?4 AND r.envelope_hash=?4
+                  AND i.response_id=?5 AND i.ordinal=?6 AND i.origin_kind='assistant_response'
+                  AND i.tool_name=?7 AND i.tool_args_hash=?8 AND i.state=?9
+                  AND l.task_id=?10 AND r.status='completed' AND m.status='complete'
+                  AND a.task_id=?10 AND a.run_id=?12 AND a.tool_name=?7
+                  AND a.tool_args_hash=?13 AND a.normalized_scope=?14
+                  AND a.policy_id=?15 AND a.policy_decision=?16
+                  AND a.approval_id IS ?17 AND a.parent_approval_ref IS ?18
+                  AND a.dispatch_state='returned' AND a.completion_source='execution'
+                  AND a.state IN ('succeeded','failed')
+                  AND a.reconciliation_action_id IS NULL AND a.reconciles_action_id IS NULL
+                  AND ((a.policy_decision='allow' AND a.approval_id IS NULL)
+                    OR (a.policy_decision='approval_required' AND EXISTS (
+                      SELECT 1 FROM receipt_approval_intents approval
+                      WHERE approval.action_id=a.action_id AND approval.approval_id=a.approval_id
+                        AND approval.state='claimed' AND approval.call_hash=a.tool_args_hash
+                        AND approval.run_id=a.run_id AND approval.task_id=a.task_id)))
+                  AND p.task_id=a.task_id AND p.run_id=a.run_id
+                  AND p.receipt_hash=?11 AND p.source='signed'
+                  AND p.receipt_kind='post_action' AND p.action_status=a.state
+            )",
+            params![
+                action_id,
+                intent.intent_id,
+                intent.origin_request_id,
+                intent.origin_request_envelope_hash,
+                intent.response_id,
+                intent.ordinal,
+                intent.tool_name,
+                intent_args_hash,
+                intent.state,
+                request.task_id,
+                terminal_receipt_hash,
+                request.run_id,
+                action_args_hash,
+                request.normalized_scope,
+                request.policy_id,
+                policy_decision,
+                approval_id,
+                request.parent_approval_ref,
+            ],
+            |row| row.get(0),
+        )?;
+        if !valid {
+            return Err(mismatch());
+        }
+        let existing: Option<(String, String, String)> = tx
             .query_row(
-                "SELECT i.intent_id FROM tool_intents i JOIN model_requests r ON r.request_id=i.origin_request_id WHERE r.logical_request_id LIKE ?1 || ':%' AND i.tool_name=?2 AND NOT EXISTS (SELECT 1 FROM tool_intent_receipt_links l WHERE l.intent_id=i.intent_id) ORDER BY r.attempt DESC,i.ordinal LIMIT 1",
-                params![task_id, tool_name],
-                |row| row.get(0),
+                "SELECT intent_id,action_id,terminal_receipt_hash FROM tool_intent_receipt_links
+             WHERE intent_id=?1 OR action_id=?2 OR terminal_receipt_hash=?3 LIMIT 1",
+                params![intent.intent_id, action_id, terminal_receipt_hash],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if let Some(intent_id) = intent {
-            self.connection.execute(
-                "INSERT OR IGNORE INTO tool_intent_receipt_links(intent_id,action_id,terminal_receipt_hash,linked_at) VALUES (?1,?2,?3,?4)",
-                params![intent_id, action_id, terminal_receipt_hash, now_ms()],
+        if let Some((id, action, hash)) = existing {
+            if id != intent.intent_id || action != action_id || hash != terminal_receipt_hash {
+                return Err(mismatch());
+            }
+        } else {
+            tx.execute(
+                "INSERT INTO tool_intent_receipt_links(intent_id,action_id,terminal_receipt_hash,linked_at)
+                 VALUES (?1,?2,?3,?4)",
+                params![intent.intent_id, action_id, terminal_receipt_hash, now_ms()],
             )?;
         }
+        tx.commit()?;
         Ok(())
     }
 

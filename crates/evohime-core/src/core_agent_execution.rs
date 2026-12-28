@@ -6729,6 +6729,7 @@ impl ToolAgent {
                 }
                 messages.push(ChatMessage::text(ChatRole::User, duplicate_guidance));
             }
+            let mut receipt_intents = Vec::new();
             if let (Some(journal), Some(request_id), Some(request_hash), Some(response_id)) = (
                 &self.journal,
                 provenance_result.request_id.as_deref(),
@@ -6744,22 +6745,22 @@ impl ToolAgent {
                     let arguments = tool_call_arguments(&call.arguments);
                     let tool_args_hash = evohime_model_provenance::canonical_args_hash(&arguments)
                         .map_err(|error| AgentRunError::Internal(error.to_string()))?;
+                    let intent = evohime_local_storage::domains::receipts::ToolIntentRecord {
+                        intent_id: uuid::Uuid::now_v7().to_string(),
+                        origin_request_id: request_id.to_owned(),
+                        origin_request_envelope_hash: request_hash.to_owned(),
+                        response_id: Some(response_id.to_owned()),
+                        ordinal: ordinal as u32,
+                        origin_kind: "assistant_response".into(),
+                        tool_name: call.name.clone(),
+                        tool_args_hash,
+                        state: "planned".into(),
+                    };
                     journal
-                        .record_model_tool_intent(
-                            &evohime_local_storage::domains::receipts::ToolIntentRecord {
-                                intent_id: uuid::Uuid::now_v7().to_string(),
-                                origin_request_id: request_id.to_owned(),
-                                origin_request_envelope_hash: request_hash.to_owned(),
-                                response_id: Some(response_id.to_owned()),
-                                ordinal: ordinal as u32,
-                                origin_kind: "assistant_response".into(),
-                                tool_name: call.name.clone(),
-                                tool_args_hash,
-                                state: "planned".into(),
-                            },
-                        )
+                        .record_model_tool_intent(&intent)
                         .await
                         .map_err(|error| AgentRunError::Internal(error.to_string()))?;
+                    receipt_intents.push(intent);
                 }
             }
             if tool_calls.is_empty() {
@@ -9454,7 +9455,7 @@ impl ToolAgent {
                         }
                         tokio::select! {
                             _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
-                            result = self.execute_tool_with_receipt(&context, &call.id, &call.name, input, cancellation.clone(), &mut pending_window_image) => result,
+                            result = self.execute_tool_with_receipt(&context, (&call.id, receipt_intents.get(call_idx)), &call.name, input, cancellation.clone(), &mut pending_window_image) => result,
                         }
                     } {
                         Ok(result) => {
@@ -9609,8 +9610,13 @@ impl ToolAgent {
                                                 }
                                             };
                                             if action_id != Uuid::nil() {
-                                                let _ =
-                                                    self.receipt_complete(&request, &outcome).await;
+                                                let _ = self
+                                                    .receipt_complete(
+                                                        &request,
+                                                        &outcome,
+                                                        receipt_intents.get(call_idx),
+                                                    )
+                                                    .await;
                                             }
                                             outcome
                                         }
@@ -12428,7 +12434,7 @@ mod tests {
         let (one, two) = tokio::join!(
             agent_one.execute_tool_with_receipt(
                 &context_one,
-                "read-one",
+                ("read-one", None),
                 "read",
                 serde_json::json!({"path":"one.txt"}),
                 tokio_util::sync::CancellationToken::new(),
@@ -12436,7 +12442,7 @@ mod tests {
             ),
             agent_two.execute_tool_with_receipt(
                 &context_two,
-                "read-two",
+                ("read-two", None),
                 "read",
                 serde_json::json!({"path":"two.txt"}),
                 tokio_util::sync::CancellationToken::new(),
@@ -12445,6 +12451,19 @@ mod tests {
         );
         assert!(one.expect("attempt one executes").output.contains("one"));
         assert!(two.expect("attempt two executes").output.contains("two"));
+        // Untracked benchmark dispatches must never attach to a model intent.
+        let untracked_links: i64 = journal
+            .database()
+            .lock()
+            .await
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM tool_intent_receipt_links",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count untracked links");
+        assert_eq!(untracked_links, 0);
 
         let trace_one = crate::receipt_trace::freeze_benchmark_attempt(
             journal.database().lock().await,

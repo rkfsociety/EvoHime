@@ -2,6 +2,34 @@
   "updated": "2026-12-28",
   "items": [
     {
+      "id": "core988-hive188-verified-attribution-survey-candidate-2026-12-28",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Точная атрибуция квитанций и актуальность карты: кандидат Core988/Hive188",
+        "en": "Exact receipt attribution and map freshness: Core988/Hive188 candidate"
+      },
+      "summary": {
+        "ru": "Исходный кандидат Core988/Hive188 закрывает два узких риска. Core связывает подписанную терминальную квитанцию с точным сохранённым намерением и фактическими аргументами вызова; одноимённый пропущенный вызов больше не выбирается по эвристике. При отсутствии доказуемой связи она не создаётся; повтор той же пары идемпотентен, конфликт не переписывает прежнюю связь. Hive передаёт модели карту проекта только после единой проверки актуальной привязки проекта, корня и базы: неизменная проверенная Git-карта допустима, совпадающая карта обычной папки помечена справочной, устаревшие/несовпадающие/legacy Git-карты не передаются. Старые карты сохранены в БД, новых вызовов модели и миграций не добавлено. Фактическое раскрытие ошибочной карты не зафиксировано. CI нового кандидата не выполнялся. Точная атрибуция квитанции ещё не доказывает независимость результата; подтверждённое подкрепление, защита от replay после forget/eviction, полная trusted identity и целевой recall остаются открыты.",
+        "en": "Core988/Hive188 source candidate addresses two narrow risks. Core binds a signed terminal receipt to its exact recorded intent and actual call arguments instead of picking an unlinked same-name call heuristically. Missing provable linkage stays unlinked; same-pair replay is idempotent and conflicts cannot rewrite prior links. Hive admits project maps to model prompts only through one current project/root/basis gate: unchanged verified Git maps are allowed, matching plain-directory maps are advisory, and stale/mismatched/legacy Git maps are omitted. Stored maps are retained; no extra model calls or migrations. Actual disclosure of an incorrect map was not observed. Candidate CI has not run. Exact receipt attribution does not prove independent results; independent reinforcement, forget/eviction replay protection, complete trusted identity and goal-directed recall remain open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/215-1-hive-verified-project-memory.md"
+    },
+    {
+      "id": "core987-production-release-2026-12-28",
+      "kind": "analysis",
+      "status": "progress",
+      "title": {
+        "ru": "Подтверждённый выпуск Core987",
+        "en": "Verified Core987 release"
+      },
+      "summary": {
+        "ru": "Core987 опубликован из `6e5b422fa126b96873fb45f1216a4c1dab48d6b7`: [CI 52200372860](https://github.com/rkfsociety/EvoHime/actions/runs/52200372860), 1468/1468 модульных, 110/110 интеграционных и 1311 успешных вспомогательных тестов (1 пропущен); все 9 связанных workflow успешны. Подтверждена совместимость №1354, фактически скачанный Core EXE — 74 368 000 байт, SHA-256 `43bf62ae05b524c9f3bb1fcdf6c0fa234a8747971c4335654955e359bb77f303`. [Android CI 52200311515](https://github.com/rkfsociety/EvoHime/actions/runs/52200311515) сохранил аттестованный APK Android244 без изменения байтов. Живой запуск на устройстве не проверялся.",
+        "en": "Core987 published from 6e5b422fa126b96873fb45f1216a4c1dab48d6b7; CI 52200372860: 1468/1468 unit, 110/110 integration and 1311 passing support tests (1 ignored), all 9 linked workflows passed. Compatibility 1354 and downloaded Core EXE verified: 74,368,000 bytes, SHA-256 43bf62ae05b524c9f3bb1fcdf6c0fa234a8747971c4335654955e359bb77f303. Android CI 52200311515 retained the unchanged attested Android244 APK. No live device test."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/actions/runs/52200372860"
+    },
+    {
       "id": "core987-project-memory-fail-closed-candidate-2026-12-28",
       "kind": "analysis",
       "status": "partial",

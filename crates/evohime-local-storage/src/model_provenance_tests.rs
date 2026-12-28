@@ -707,3 +707,211 @@ fn concurrent_scoped_dispatch_migration_is_serialized_and_idempotent() {
     assert!(scoped_dispatch_schema_is_current(&db).unwrap());
     install_scoped_dispatch_schema(&db).unwrap();
 }
+
+#[test]
+fn exact_receipt_link_skips_unexecuted_same_name_intents_and_preserves_attempts() {
+    use evohime_receipts::runtime::{
+        ActionRequest, PolicyDecision, PrepareOutcome, ReceiptRuntime, ReceiptSigner, RuntimeError,
+    };
+
+    // The signing stand-in mirrors the receipt runtime's deterministic test signer;
+    // this fixture tests durable attribution, not Ed25519 verification.
+    struct Signer;
+    impl ReceiptSigner for Signer {
+        fn key_id(&self) -> std::result::Result<String, RuntimeError> {
+            Ok("test-key".into())
+        }
+        fn sign_payload_hash(&self, hash: &str) -> std::result::Result<String, RuntimeError> {
+            Ok(hash.to_owned())
+        }
+    }
+
+    let mut db = db();
+    db.execute_batch(
+        "ALTER TABLE context_ledger ADD COLUMN task_id TEXT NOT NULL DEFAULT 'task-1'",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO context_ledger(id,context_ledger_hash) VALUES('l',?1)",
+        ["a".repeat(64)],
+    )
+    .unwrap();
+    let (prior, skipped, actual) = {
+        let repo = ModelProvenanceRepository::new(&db);
+        let mut request = envelope();
+        request.logical_request_id = "task-1:request".into();
+        let first = repo
+            .commit_envelope(&request, CommitMode::FullForDispatch)
+            .unwrap();
+        request.request_id = Uuid::now_v7().to_string();
+        request.attempt = 2;
+        request.parent_request_id = Some(first.request_id.clone());
+        request.previous_request_hash = first.envelope_hash.clone();
+        let retry = repo
+            .commit_envelope(&request, CommitMode::FullForDispatch)
+            .unwrap();
+        for (request, response_id) in [(&first, "response-1"), (&retry, "response-2")] {
+            repo.insert_response(&ModelResponseRecord {
+                response_id: response_id.into(),
+                request_id: request.request_id.clone(),
+                status: "complete".into(),
+                output: None,
+                output_hash: None,
+                finish_reason: None,
+                started_at: 1,
+                completed_at: Some(2),
+            })
+            .unwrap();
+            db.execute(
+                "UPDATE model_requests SET status='completed' WHERE request_id=?1",
+                [&request.request_id],
+            )
+            .unwrap();
+        }
+        let make =
+            |request: &ModelRequestRecord, id: &str, response: &str, ordinal: u32, path: &str| {
+                ToolIntentRecord {
+                    intent_id: id.into(),
+                    origin_request_id: request.request_id.clone(),
+                    origin_request_envelope_hash: request.envelope_hash.clone().unwrap(),
+                    response_id: Some(response.into()),
+                    ordinal,
+                    origin_kind: "assistant_response".into(),
+                    tool_name: "tool".into(),
+                    tool_args_hash: evohime_model_provenance::canonical_args_hash(
+                        &serde_json::json!({"path":path}),
+                    )
+                    .unwrap(),
+                    state: "planned".into(),
+                }
+            };
+        let prior = make(&first, "prior-intent", "response-1", 0, "prior.txt");
+        let skipped = make(&retry, "skipped-intent", "response-2", 0, "skipped.txt");
+        let actual = make(&retry, "actual-intent", "response-2", 1, "actual.txt");
+        for intent in [&prior, &skipped, &actual] {
+            repo.insert_tool_intent(intent).unwrap();
+        }
+        (prior, skipped, actual)
+    };
+
+    // Only the second call in the retry batch returns a signed terminal receipt.
+    // The first same-name intent may have returned unsampled or failed preflight.
+    let make_receipt = |db: &mut Connection, path: &str, approved: bool| {
+        let signer = Signer;
+        let mut runtime = ReceiptRuntime::new(db, &signer).unwrap();
+        let mut request = ActionRequest {
+            action_id: Uuid::now_v7(),
+            task_id: "task-1".into(),
+            run_id: "task-1".into(),
+            tool_name: "tool".into(),
+            policy_id: "policy-v1".into(),
+            normalized_scope: "workspace".into(),
+            input: serde_json::json!({"path":path}),
+            policy_decision: if approved {
+                PolicyDecision::ApprovalRequired
+            } else {
+                PolicyDecision::Allow
+            },
+            approval_id: None,
+            parent_approval_ref: None,
+            preview: "read file".into(),
+        };
+        let prepared = runtime.prepare(request.clone()).unwrap();
+        if approved {
+            let PrepareOutcome::ApprovalRequired { approval_id, .. } = prepared else {
+                panic!("expected approval intent");
+            };
+            runtime.grant_approval(approval_id).unwrap();
+            request.approval_id = Some(approval_id);
+            runtime
+                .claim_approval_checked(&request, approval_id, |_| true)
+                .unwrap();
+        }
+        runtime.mark_started(request.action_id).unwrap();
+        runtime.mark_returned(request.action_id).unwrap();
+        let hash = runtime
+            .complete(&request, "succeeded", &"a".repeat(64), None)
+            .unwrap();
+        (request, hash)
+    };
+    let (prior_action, prior_hash) = make_receipt(&mut db, "prior.txt", false);
+    let (action, hash) = make_receipt(&mut db, "actual.txt", true);
+    let (other_action, other_hash) = make_receipt(&mut db, "actual.txt", false);
+    let repo = ModelProvenanceRepository::new(&db);
+    // Wrong same-name intent must fail before either identity has been linked.
+    assert!(matches!(
+        repo.link_tool_receipt(&skipped, &action, &hash),
+        Err(ModelProvenanceError::Contract(
+            ProvenanceError::ToolLinkageMismatch
+        ))
+    ));
+    // A caller cannot provide the skipped input while reusing the actual action ID.
+    let mut wrong_input = action.clone();
+    wrong_input.input = serde_json::json!({"path":"skipped.txt"});
+    assert!(matches!(
+        repo.link_tool_receipt(&skipped, &wrong_input, &hash),
+        Err(ModelProvenanceError::Contract(
+            ProvenanceError::ToolLinkageMismatch
+        ))
+    ));
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM tool_intent_receipt_links",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    repo.link_tool_receipt(&prior, &prior_action, &prior_hash)
+        .unwrap();
+    repo.link_tool_receipt(&actual, &action, &hash).unwrap();
+    repo.link_tool_receipt(&actual, &action, &hash).unwrap();
+    assert!(matches!(
+        repo.link_tool_receipt(&skipped, &action, &hash),
+        Err(ModelProvenanceError::Contract(
+            ProvenanceError::ToolLinkageMismatch
+        ))
+    ));
+    assert!(matches!(
+        repo.link_tool_receipt(&actual, &other_action, &other_hash),
+        Err(ModelProvenanceError::Contract(
+            ProvenanceError::ToolLinkageMismatch
+        ))
+    ));
+    let mut missing = actual.clone();
+    missing.intent_id = "missing".into();
+    assert!(repo.link_tool_receipt(&missing, &action, &hash).is_err());
+    let mut wrong_response = actual.clone();
+    wrong_response.response_id = prior.response_id.clone();
+    assert!(repo
+        .link_tool_receipt(&wrong_response, &action, &hash)
+        .is_err());
+    let mut wrong_task = action.clone();
+    wrong_task.task_id = "different-task".into();
+    assert!(repo.link_tool_receipt(&actual, &wrong_task, &hash).is_err());
+    assert!(repo
+        .link_tool_receipt(&actual, &action, &prior_hash)
+        .is_err());
+    let pairs = db
+        .prepare("SELECT intent_id,action_id FROM tool_intent_receipt_links ORDER BY intent_id")
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        pairs,
+        vec![
+            (actual.intent_id.clone(), action.action_id.to_string()),
+            (prior.intent_id.clone(), prior_action.action_id.to_string())
+        ]
+    );
+    db.execute(
+        "UPDATE model_requests SET status='redacted' WHERE request_id=?1",
+        [&actual.origin_request_id],
+    )
+    .unwrap();
+    assert!(repo.link_tool_receipt(&actual, &action, &hash).is_err());
+}

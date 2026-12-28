@@ -324,12 +324,16 @@ impl ToolAgent {
     pub(super) async fn execute_tool_with_receipt(
         &self,
         context: &ToolContext,
-        tool_call_id: &str,
+        call_origin: (
+            &str,
+            Option<&evohime_local_storage::domains::receipts::ToolIntentRecord>,
+        ),
         name: &str,
         input: serde_json::Value,
         cancellation: CancellationToken,
         pending_image: &mut Option<evohime_model_gateway::providers::ChatImage>,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        let (tool_call_id, intent) = call_origin;
         let preflight = match self.tools.preflight(context, name, &input).await {
             Ok(preflight) => preflight,
             Err(error) => {
@@ -451,7 +455,7 @@ impl ToolAgent {
                                     evohime_tool_runtime::ToolError::Execution(error.to_string()),
                                 ),
                             };
-                            let _ = self.receipt_complete(&request, &outcome).await;
+                            let _ = self.receipt_complete(&request, &outcome, intent).await;
                         }
                         return result;
                     }
@@ -538,7 +542,7 @@ impl ToolAgent {
                             evohime_tool_runtime::ToolError::Execution(error.to_string()),
                         ),
                     };
-                    let receipt_hash = self.receipt_complete(&request, &outcome).await;
+                    let receipt_hash = self.receipt_complete(&request, &outcome, intent).await;
                     if self.benchmark_attempt.is_some() {
                         let Some(receipt_hash) = receipt_hash else {
                             return Err(evohime_tool_runtime::ToolError::Execution(
@@ -1141,6 +1145,7 @@ impl ToolAgent {
         &self,
         request: &ReceiptActionRequest,
         outcome: &recovery::ToolOutcome,
+        intent: Option<&evohime_local_storage::domains::receipts::ToolIntentRecord>,
     ) -> Option<String> {
         let (Some(journal), Some(keys)) = (&self.journal, &self.receipt_keys) else {
             return None;
@@ -1233,15 +1238,23 @@ impl ToolAgent {
                 return None;
             }
         };
-        let _ = evohime_local_storage::domains::receipts::ModelProvenanceRepository::new(
-            database.connection(),
-        )
-        .link_tool_receipt(
-            &request.task_id,
-            &request.tool_name,
-            &request.action_id.to_string(),
-            &terminal_receipt_hash,
-        );
+        if let Some(intent) = intent {
+            // A transformed input must not be attributed to the original intent.
+            let args_match = evohime_model_provenance::canonical_args_hash(&request.input)
+                .is_ok_and(|hash| hash == intent.tool_args_hash);
+            if args_match {
+                let repository =
+                    evohime_local_storage::domains::receipts::ModelProvenanceRepository::new(
+                        database.connection(),
+                    );
+                if repository
+                    .link_tool_receipt(intent, request, &terminal_receipt_hash)
+                    .is_err()
+                {
+                    tracing::warn!("exact tool intent receipt link unavailable");
+                }
+            }
+        }
         Some(terminal_receipt_hash)
     }
 
