@@ -91,7 +91,7 @@ mod tests {
         for path in [&good, &stale, &generic] {
             std::fs::create_dir(path).unwrap();
         }
-        let journal = crate::EventJournal::open(&dir.path().join("events.db")).unwrap();
+        let journal = crate::EventJournal::open(dir.path().join("events.db")).unwrap();
         let good_path = good.to_str().unwrap();
         let stale_path = stale.to_str().unwrap();
         let good_id = format!(

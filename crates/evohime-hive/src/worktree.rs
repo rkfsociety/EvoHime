@@ -386,16 +386,140 @@ fn worktree_add_failure_reason(stderr: &[u8]) -> &'static str {
 
 /// Prepares a repository before Hive starts work in an isolated task worktree.
 ///
-/// Only a verified tracked branch permits online autonomous work. A clean
-/// strictly-behind checkout is fast-forwarded to the freshly fetched commit.
-/// Dirty same/ahead-only checkouts and genuinely local-only repositories retain
-/// their committed HEAD; uncommitted content never enters the isolated task.
-/// Divergence, an unknown/failed upstream and dirty-behind checkouts block
-/// dispatch instead of choosing a stale base. No reset, stash or push.
+/// Only a verified tracked branch permits online autonomous work. A strictly
+/// behind checkout is fast-forwarded to the freshly fetched commit if tracked
+/// files are clean and untracked/ignored paths are provably disjoint from the
+/// incoming changes. Dirty same/ahead-only checkouts and genuinely local-only
+/// repositories retain their committed HEAD; uncommitted content never enters
+/// the isolated task. Divergence, unknown upstream, and any unproved overlap or
+/// tracked edits block dispatch rather than selecting a stale base. No reset,
+/// stash, clean, or push.
 pub async fn synchronize_checkout(root: &Path) -> Result<bool, String> {
     synchronized_base_commit(root)
         .await
         .map(|base| base.is_some())
+}
+
+// Git's NUL-delimited paths are not shell words or display strings. Only
+// conservatively comparable portable paths are eligible for a dirty fast-forward.
+fn portable_git_path(raw: &[u8]) -> Option<String> {
+    let path = std::str::from_utf8(raw).ok()?.trim_end_matches('/');
+    if path.is_empty()
+        || !path.is_ascii()
+        || path.bytes().any(|byte| {
+            byte.is_ascii_control()
+                || matches!(
+                    byte,
+                    b'\\' | b':' | b'~' | b'<' | b'>' | b'"' | b'|' | b'?' | b'*'
+                )
+        })
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | "..") || part.ends_with(['.', ' ']))
+    {
+        return None;
+    }
+    Some(path.to_ascii_lowercase())
+}
+
+fn nul_git_paths(bytes: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
+    if bytes.len() > 2 * 1024 * 1024
+        || (!bytes.is_empty() && (!bytes.ends_with(&[0]) || bytes[0] == 0))
+        || bytes.windows(2).any(|pair| pair == [0, 0])
+    {
+        return None;
+    }
+    let entries = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    if entries.split(|byte| *byte == 0).count() > 8192 {
+        return None;
+    }
+    Some(
+        entries
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty()),
+    )
+}
+
+fn preserved_paths(status: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+    let mut paths = std::collections::BTreeSet::new();
+    for entry in nul_git_paths(status)? {
+        let path = entry
+            .strip_prefix(b"?? ")
+            .or_else(|| entry.strip_prefix(b"!! "))?;
+        if !paths.insert(portable_git_path(path)?) {
+            // Ambiguity (including aliases differing only by ASCII case).
+            return None;
+        }
+    }
+    Some(paths)
+}
+
+fn incoming_paths_disjoint(
+    preserved: &std::collections::BTreeSet<String>,
+    incoming: &[u8],
+) -> bool {
+    let Some(entries) = nul_git_paths(incoming) else {
+        return false;
+    };
+    for entry in entries {
+        let Some(path) = portable_git_path(entry) else {
+            return false;
+        };
+        if preserved.contains(&path)
+            || path
+                .match_indices('/')
+                .any(|(i, _)| preserved.contains(&path[..i]))
+        {
+            return false;
+        }
+        let prefix = format!("{path}/");
+        if preserved
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|candidate| candidate.starts_with(prefix.as_str()))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn index_entries_are_visible(bytes: &[u8]) -> bool {
+    if bytes.len() > 16 * 1024 * 1024 || (!bytes.is_empty() && !bytes.ends_with(&[0])) {
+        return false;
+    }
+    bytes
+        .strip_suffix(&[0])
+        .unwrap_or(bytes)
+        .split(|byte| *byte == 0)
+        .all(|entry| bytes.is_empty() || (entry.starts_with(b"H ") && entry.len() > 2))
+}
+
+async fn fast_forward_status(root: &Path) -> Result<Vec<u8>, String> {
+    // Assume-unchanged and skip-worktree can hide tracked edits from status.
+    // Refuse ambiguous/sparse index state rather than treating it as clean.
+    let index = run_git(root, &["ls-files", "-v", "-z"])
+        .await
+        .filter(|output| output.status.success())
+        .ok_or_else(|| "hive_git_sync_state_unknown".to_owned())?;
+    if !index_entries_are_visible(&index.stdout) {
+        return Err("hive_git_sync_dirty_behind".into());
+    }
+    run_git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await
+    .filter(|output| output.status.success())
+    .map(|output| output.stdout)
+    .ok_or_else(|| "hive_git_sync_state_unknown".to_owned())
 }
 
 async fn synchronized_base_commit(root: &Path) -> Result<Option<String>, String> {
@@ -599,14 +723,28 @@ async fn synchronized_base_commit(root: &Path) -> Result<Option<String>, String>
         return Ok(Some(head));
     }
 
-    let status = git_text(
-        root,
-        &["status", "--porcelain=v1", "--untracked-files=all"],
-        "hive_git_sync_state_unknown",
-    )
-    .await?;
-    if !status.is_empty() {
-        return Err("hive_git_sync_dirty_behind".into());
+    let status = fast_forward_status(root).await?;
+    let preserved =
+        preserved_paths(&status).ok_or_else(|| "hive_git_sync_dirty_behind".to_owned())?;
+    if !preserved.is_empty() {
+        let incoming = run_git(
+            root,
+            &[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                &head,
+                &upstream,
+                "--",
+            ],
+        )
+        .await
+        .filter(|output| output.status.success())
+        .ok_or_else(|| "hive_git_sync_state_unknown".to_owned())?;
+        if !incoming_paths_disjoint(&preserved, &incoming.stdout) {
+            return Err("hive_git_sync_dirty_behind".into());
+        }
     }
     if git_text(
         root,
@@ -625,11 +763,18 @@ async fn synchronized_base_commit(root: &Path) -> Result<Option<String>, String>
     {
         return Err("hive_git_sync_checkout_changed".into());
     }
-    // Merge only the exact verified object, not a moving ref. Git's own
-    // checkout/index checks still apply; never repair or overwrite on failure.
-    if !run_git(root, &["merge", "--ff-only", &upstream])
-        .await
-        .is_some_and(|output| output.status.success())
+    if fast_forward_status(root).await? != status {
+        return Err("hive_git_sync_checkout_changed".into());
+    }
+    // Merge only the exact verified object, not a moving ref. Git must also
+    // refuse overwriting ignored files, even if they appeared after the probe.
+    // Never repair or overwrite on failure.
+    if !run_git(
+        root,
+        &["merge", "--ff-only", "--no-overwrite-ignore", &upstream],
+    )
+    .await
+    .is_some_and(|output| output.status.success())
     {
         return Err("hive_git_sync_fast_forward_failed".into());
     }
@@ -645,7 +790,10 @@ async fn synchronized_base_commit(root: &Path) -> Result<Option<String>, String>
         "hive_git_sync_checkout_changed",
     )
     .await?;
-    if after != upstream || after_branch != branch {
+    if after != upstream
+        || after_branch != branch
+        || preserved_paths(&fast_forward_status(root).await?).as_ref() != Some(&preserved)
+    {
         return Err("hive_git_sync_checkout_changed".into());
     }
     Ok(Some(after))
@@ -1575,6 +1723,10 @@ mod tests {
     }
 
     fn advance_test_remote(remote: &Path) {
+        advance_test_remote_with_file(remote, "README.md");
+    }
+
+    fn advance_test_remote_with_file(remote: &Path, path: &str) {
         let update = tempfile::tempdir().expect("update checkout");
         assert!(git(
             update.path(),
@@ -1590,8 +1742,11 @@ mod tests {
         assert!(git(update.path(), &["config", "user.name", "Test"])
             .status
             .success());
-        std::fs::write(update.path().join("README.md"), "new upstream\n").unwrap();
-        assert!(git(update.path(), &["commit", "-am", "new upstream"])
+        let destination = update.path().join(path);
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::write(destination, "new upstream\n").unwrap();
+        assert!(git(update.path(), &["add", "--", path]).status.success());
+        assert!(git(update.path(), &["commit", "-m", "new upstream"])
             .status
             .success());
         assert!(git(update.path(), &["push", "origin", "main"])
@@ -1607,7 +1762,7 @@ mod tests {
         configured_repository(repo.path(), remote.path());
         advance_test_remote(remote.path());
         let before = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
-        std::fs::write(repo.path().join("draft.txt"), "preserve draft").unwrap();
+        std::fs::write(repo.path().join("README.md"), "preserve draft").unwrap();
 
         assert_eq!(
             prepare_for_task(None, "dirty-behind", repo.path())
@@ -1617,10 +1772,85 @@ mod tests {
         );
         assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, before);
         assert_eq!(
-            std::fs::read_to_string(repo.path().join("draft.txt")).unwrap(),
+            std::fs::read_to_string(repo.path().join("README.md")).unwrap(),
             "preserve draft"
         );
         assert!(!repo.path().join(".evohime/worktrees/hive").exists());
+    }
+
+    #[tokio::test]
+    async fn next_hive_cycle_fast_forwards_with_disjoint_untracked_publish_files() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        advance_test_remote(remote.path());
+        std::fs::create_dir(repo.path().join("publish")).unwrap();
+        let draft = repo.path().join("publish/artifact.bin");
+        std::fs::write(&draft, b"user artifact\0bytes").unwrap();
+
+        let lease = prepare_for_task(None, "published-next-cycle", repo.path())
+            .await
+            .expect("disjoint untracked artifact must not block new Hive task");
+        let upstream = git(repo.path(), &["rev-parse", "origin/main"]).stdout;
+        assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, upstream);
+        assert_eq!(String::from_utf8_lossy(&upstream).trim(), lease.base_commit);
+        assert_eq!(std::fs::read(&draft).unwrap(), b"user artifact\0bytes");
+        assert!(!lease.worktree_root.join("publish/artifact.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn fast_forward_blocks_untracked_and_ignored_collisions() {
+        for ignored in [false, true] {
+            let remote = tempfile::tempdir().expect("bare remote");
+            let repo = tempfile::tempdir().expect("repository");
+            assert!(git(remote.path(), &["init", "--bare"]).status.success());
+            configured_repository(repo.path(), remote.path());
+            if ignored {
+                let info = repo.path().join(".git/info/exclude");
+                std::fs::write(info, "publish/\n").unwrap();
+            }
+            std::fs::create_dir(repo.path().join("publish")).unwrap();
+            let draft = repo.path().join("publish/artifact.bin");
+            std::fs::write(&draft, b"preserve").unwrap();
+            advance_test_remote_with_file(remote.path(), "publish/artifact.bin");
+            let before = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
+            assert_eq!(
+                prepare_for_task(None, "collision", repo.path())
+                    .await
+                    .unwrap_err(),
+                "hive_git_sync_dirty_behind"
+            );
+            assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, before);
+            assert_eq!(std::fs::read(&draft).unwrap(), b"preserve");
+            assert!(!repo.path().join(".evohime/worktrees/hive").exists());
+        }
+    }
+
+    #[test]
+    fn fast_forward_path_proof_is_nul_case_and_prefix_aware() {
+        let preserved = preserved_paths(b"?? Publish/file.bin\0!! cache/\0").unwrap();
+        assert!(incoming_paths_disjoint(
+            &preserved,
+            b"src/main.rs\0publish/other.bin\0"
+        ));
+        for incoming in [
+            b"publish/FILE.BIN\0".as_slice(),
+            b"publish\0".as_slice(),
+            b"cache/other\0".as_slice(),
+            b"cache\0".as_slice(),
+            b"other\0\0".as_slice(),
+            b"../other\0".as_slice(),
+            b"other".as_slice(),
+        ] {
+            assert!(!incoming_paths_disjoint(&preserved, incoming));
+        }
+        assert!(preserved_paths(b" M tracked.txt\0").is_none());
+        assert!(preserved_paths(b"?? draft\0?? DRAFT\0").is_none());
+        assert!(preserved_paths(b"?? draft").is_none());
+        assert!(index_entries_are_visible(b"H tracked.txt\0"));
+        assert!(!index_entries_are_visible(b"h tracked.txt\0"));
+        assert!(!index_entries_are_visible(b"S tracked.txt\0"));
     }
 
     #[tokio::test]

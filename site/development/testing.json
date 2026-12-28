@@ -2,6 +2,26 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "hive188-untracked-ff-live-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": "0.0.000188",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "activeAgents": 2
+      },
+      "source": "docs/architecture/hive.md",
+      "note": {
+        "ru": "После подтверждённого push следующий цикл блокировался hive_git_sync_dirty_behind; безопасная ручная синхронизация до точного удалённого SHA сохранила три неотслеживаемых файла, Улей самостоятельно возобновился. Автоматический сценарий исправления требует CI и живого повтора.",
+        "en": "After a verified push, the next cycle was blocked by hive_git_sync_dirty_behind; a safe manual exact-remote fast-forward preserved all three untracked files and Hive resumed autonomously. The automatic recovery needs CI and a live replay."
+      }
+    },
+    {
       "id": "core999-hive-live-publication-2026-12-28",
       "date": "2026-12-28",
       "platform": "Windows",

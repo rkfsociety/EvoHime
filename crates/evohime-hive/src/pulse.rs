@@ -976,8 +976,11 @@ impl Inner {
                             &error,
                             report.active_project_id.as_deref(),
                             local_interval,
-                        ) || self
-                            .publish_git_sync_blocked(&error, local_interval);
+                        ) || self.publish_git_sync_blocked(
+                            &error,
+                            report.active_project_id.as_deref(),
+                            local_interval,
+                        );
                         self.log(
                             "warning",
                             "hive.recovery_failed",
@@ -1062,8 +1065,11 @@ impl Inner {
                             &error,
                             report.active_project_id.as_deref(),
                             local_interval,
-                        ) || self
-                            .publish_git_sync_blocked(&error, local_interval);
+                        ) || self.publish_git_sync_blocked(
+                            &error,
+                            report.active_project_id.as_deref(),
+                            local_interval,
+                        );
                         self.log(
                             "warning",
                             "hive.initial_survey_failed",
@@ -1146,8 +1152,11 @@ impl Inner {
                             &error,
                             report.active_project_id.as_deref(),
                             local_interval,
-                        ) || self
-                            .publish_git_sync_blocked(&error, local_interval);
+                        ) || self.publish_git_sync_blocked(
+                            &error,
+                            report.active_project_id.as_deref(),
+                            local_interval,
+                        );
                         self.log(
                             "warning",
                             "hive.evolution_failed",
@@ -1233,13 +1242,31 @@ impl Inner {
         }
     }
 
-    // Keep the normal scheduler cadence/project rotation; only project-scoped
-    // Git preflight errors use this reason. They are not provider quota errors.
-    fn publish_git_sync_blocked(&self, error: &str, interval: Duration) -> bool {
+    // Keep the normal scheduler cadence/project rotation, but cool down only
+    // the blocked project. Reusing the preflight backoff avoids repeated fetches
+    // and dead letters while another healthy project can keep working.
+    fn publish_git_sync_blocked(
+        &self,
+        error: &str,
+        project_id: Option<&str>,
+        interval: Duration,
+    ) -> bool {
         let Some(reason) = crate::worktree::sync_failure_reason(error) else {
             return false;
         };
-        self.publish(HIVE_OBSERVATION_SLEEPING, next_wake_at(interval), reason);
+        let retry_at_ms = project_id.and_then(|id| {
+            self.probe
+                .mark_worktree_isolation_failed(id, reason, now_millis())
+        });
+        self.log(
+            "warning",
+            "hive.git_sync_admission_blocked",
+            serde_json::json!({"project_id": project_id, "reason": reason, "retry_at_ms": retry_at_ms}),
+        );
+        let in_flight = !self.probe.pending_evolution_task_ids().is_empty()
+            || !self.probe.pending_recovery_task_ids().is_empty();
+        let (status, visible_reason) = worktree_isolation_status(in_flight, reason);
+        self.publish(status, next_wake_at(interval), visible_reason);
         true
     }
 
@@ -1342,7 +1369,7 @@ impl Inner {
             Err(error) => {
                 let blocked =
                     self.publish_worktree_isolation_blocked(&error, project_id, local_interval)
-                        || self.publish_git_sync_blocked(&error, local_interval);
+                        || self.publish_git_sync_blocked(&error, project_id, local_interval);
                 self.log(
                     "warning",
                     "hive.recovery_failed",
@@ -5779,6 +5806,16 @@ mod tests {
             probe.mark_worktree_isolation_failed(&a, reason, now),
             Some(now + 60_000)
         );
+        probe.mark_worktree_isolation_succeeded(&a);
+        let reason = "hive_git_sync_dirty_behind";
+        assert_eq!(
+            probe.mark_worktree_isolation_failed(&a, reason, now),
+            Some(now + 60_000)
+        );
+        assert_eq!(probe.isolation_wait_reason(&settings, now), Some(reason));
+        assert!(probe
+            .select_next_autonomous_project(&settings, now)
+            .is_none());
     }
 
     #[test]

@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use evohime_hive_contract::{HiveCoordinator, HiveJournalProvider, HiveTaskDispatchRequest};
+use evohime_hive_contract::{
+    HiveContractError, HiveCoordinator, HiveJournalProvider, HiveTaskDispatchRequest,
+};
 use serde::{Deserialize, Serialize};
 
 /// Version of the EvaPulse-to-Hive envelope contract.
@@ -312,15 +314,14 @@ impl HiveSignalReceiver {
                 project_id,
                 preferred_route_hint: Some(preferred_route_hint),
             })
-            .await
-            .map_err(|error| error.to_string());
+            .await;
         if let Err(error) = dispatch_result {
             if let Ok(mut seen) = self.seen.lock() {
                 seen.remove(&idempotency_key);
             }
-            let reason = "hive_task_dispatch_failed";
-            self.persist_dead_letter(&signal, reason).await;
-            return Err(error);
+            self.persist_dead_letter(&signal, dispatch_failure_reason(&error))
+                .await;
+            return Err(error.to_string());
         }
         if let Some(journal) = self.journal.as_ref() {
             let payload = serde_json::to_vec(&DurableAcceptance {
@@ -379,6 +380,17 @@ impl HiveSignalReceiver {
     }
 }
 
+// Preserve recognized preflight causes; never put arbitrary provider/Git error
+// text (which may contain credentials, paths, or prompts) in the audit record.
+fn dispatch_failure_reason(error: &HiveContractError) -> &'static str {
+    match error {
+        HiveContractError::Unavailable(code) => crate::worktree::sync_failure_reason(code)
+            .or_else(|| crate::worktree::isolation_failure_reason(code))
+            .unwrap_or("hive_task_dispatch_failed"),
+        _ => "hive_task_dispatch_failed",
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct DurableAcceptance {
     idempotency_key: String,
@@ -419,6 +431,34 @@ mod tests {
             expires_at_ms: 10_000,
             payload: b"bounded observation".to_vec(),
         }
+    }
+
+    #[test]
+    fn dispatch_dead_letter_retains_known_preflight_code_without_raw_errors() {
+        assert_eq!(
+            dispatch_failure_reason(&HiveContractError::Unavailable(
+                "hive_git_sync_dirty_behind".into()
+            )),
+            "hive_git_sync_dirty_behind"
+        );
+        assert_eq!(
+            dispatch_failure_reason(&HiveContractError::Unavailable(
+                "hive_worktree_disk_space_exhausted".into()
+            )),
+            "hive_worktree_disk_space_exhausted"
+        );
+        assert_eq!(
+            dispatch_failure_reason(&HiveContractError::Unavailable(
+                "git stderr: secret hive_git_sync_dirty_behind".into()
+            )),
+            "hive_task_dispatch_failed"
+        );
+        assert_eq!(
+            dispatch_failure_reason(&HiveContractError::Dispatch(
+                "hive_git_sync_dirty_behind".into()
+            )),
+            "hive_task_dispatch_failed"
+        );
     }
 
     #[test]
