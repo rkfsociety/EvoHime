@@ -12,6 +12,8 @@ const id='local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const proposal='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const lostProposal='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const caps=['project_status','submit_proposal','get_proposal_status','cancel_proposal']
+const ordinaryId='shell-project-'+'a'.repeat(64)
+const revision='b'.repeat(64)
 
 // Only the expected argv forms are supported by this fixture. The fake
 // owner-controlled file enables proposals; all state is disposable.
@@ -22,6 +24,7 @@ const argv=process.argv.slice(2), input=fs.readFileSync(0,'utf8')
 const pubFile=path.join(__dirname,'public.txt')
 const ownerFlag=path.join(__dirname,'owner-proposals')
 const inventoryFlag=path.join(__dirname,'owner-inventory')
+const fullFlag=path.join(__dirname,'owner-full')
 const logFile=path.join(__dirname,'calls.jsonl')
 const proposalFile=path.join(__dirname,'proposals.json')
 const gateFile=path.join(__dirname,'signed-gate.txt')
@@ -40,9 +43,45 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(!/^[a-f0-9]{64}$/.test(input)) process.exit(2)
   fs.writeFileSync(pubFile,input);log()
   console.log(JSON.stringify({connection_id:'${id}',fingerprint:crypto.createHash('sha256').update(Buffer.from(input,'hex')).digest('hex'),state:'pairing',version:1,expires_at_ms:12345,project_id:'DO_NOT_LEAK_PAIRING'}))
+}else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
+  validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
+  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false}))
+}else if(argv.length===5&&argv[0]==='bridge'&&argv[1]==='schedule-inventory'&&argv[2]==='${id}'&&argv[3]==='--project'){
+  validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[4]!=='other-project')process.exit(7)
+  const schedule={schedule_id:'schedule-1',definition_id:'definition-1',definition_revision:1,expected_revision:'${revision}',enabled:true,kind:'daily',hour:12,minute:30,timezone_minutes:120,last_slot_present:false,path:'PRIVATE_PATH_FIXTURE'}
+  console.log(JSON.stringify({schema_version:1,project_id:argv[4],schedules:[schedule],runs:[{run_id:'r1',definition_id:'definition-1',definition_revision:1,generation:1,state:'completed'}],truncated:false,runs_truncated:false,scope_filtered:false}))
+}else if(argv.length===9&&argv[0]==='bridge'&&argv[1]==='schedule-set-enabled'&&argv[2]==='${id}'&&argv[7]==='--project'){
+  validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[8]!=='other-project'||argv[4]!=='schedule-1'||argv[5]!=='${revision}')process.exit(7)
+  const schedule={schedule_id:argv[4],definition_id:'definition-1',definition_revision:1,expected_revision:'d'.repeat(64),enabled:argv[6]==='true',kind:'daily',hour:12,minute:30,timezone_minutes:120,last_slot_present:false}
+  console.log(JSON.stringify({schema_version:1,project_id:argv[8],operation_id:argv[3],schedule,changed:true,replayed:false,affects_future_firings_only:true}))
+}else if(argv.length===7&&argv[0]==='bridge'&&argv[1]==='hive-lifecycle'&&argv[2]==='${id}'&&argv[5]==='--project'){
+  validateKey(input);admit();log()
+  if(!fs.existsSync(fullFlag)||!['pause','resume'].includes(argv[4])||argv[6]!=='other-project')process.exit(7)
+  console.log(JSON.stringify({schema_version:1,project_id:argv[6],operation_id:argv[3],action:argv[4],paused:argv[4]==='pause',settings_revision:5,observed_at_ms:100,secret:'PRIVATE_SECRET_FIXTURE'}))
+}else if(argv.length===5&&argv[0]==='bridge'&&argv[1]==='status'&&argv[2]==='${id}'&&argv[3]==='--project'){
+  validateKey(input);admit();log()
+  if(!fs.existsSync(fullFlag)||!['safe-project','other-project','wrong-projection'].includes(argv[4]))process.exit(7)
+  const target=argv[4]==='wrong-projection'?'other-project':argv[4]
+  console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,project_id:target,label:'Fixture',paused:false,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,capabilities:${JSON.stringify(caps)}}))
+}else if(argv.length===6&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&['${proposal}','${lostProposal}'].includes(argv[3])){
+  const target=argv[5], proposalId=argv[3], records=rows()
+  if(!fs.existsSync(fullFlag)||!['safe-project','other-project'].includes(target))process.exit(7)
+  const key=target+':'+proposalId; let row=records[key]
+  if(argv[1]==='submit-proposal'){
+    const data=JSON.parse(input);if(Object.keys(data).sort().join(',')!=='goal,private_key_pkcs8_hex')process.exit(5)
+    validateKey(data.private_key_pkcs8_hex);admit();log()
+    if(row&&row.goal!==data.goal)process.exit(6)
+    if(!row){row={proposal_id:proposalId,project_id:target,state:'pending',created_at_ms:12,updated_at_ms:12,goal:data.goal};records[key]=row;save(records)}
+    if(proposalId==='${lostProposal}')process.exit(7)
+  }else if(argv[1]==='proposal-status'||argv[1]==='cancel-proposal'){
+    validateKey(input);admit();log()
+    if(!row)process.exit(7)
+    if(argv[1]==='cancel-proposal'){row.state='cancelled';row.updated_at_ms=15;save(records)}
+  }else process.exit(4)
+  console.log(JSON.stringify({...row,path:'PRIVATE_PATH_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='status'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
-  if(fs.existsSync(inventoryFlag))process.exit(7)
+  if(fs.existsSync(inventoryFlag)||fs.existsSync(fullFlag))process.exit(7)
   console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,project_id:'safe-project',label:'Fixture',paused:false,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,capabilities:permitted()?${JSON.stringify(caps)}:['project_status'],path:'PRIVATE_PATH_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
@@ -55,21 +94,21 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(argv[1]==='submit-proposal'){
     const data=JSON.parse(input);if(Object.keys(data).sort().join(',')!=='goal,private_key_pkcs8_hex')process.exit(5)
     validateKey(data.private_key_pkcs8_hex);admit();log()
-    if(!permitted()||fs.existsSync(inventoryFlag))process.exit(7)
+    if(!permitted()||fs.existsSync(inventoryFlag)||fs.existsSync(fullFlag))process.exit(7)
     if(row&&row.goal!==data.goal)process.exit(6)
     if(!row){row={proposal_id:proposalId,project_id:'safe-project',state:'pending',created_at_ms:12,updated_at_ms:12,goal:data.goal};records[proposalId]=row;save(records)}
     // Simulate persistence followed by a missing/failed response.
     if(proposalId==='${lostProposal}') process.exit(7)
   }else if(argv[1]==='proposal-status'||argv[1]==='cancel-proposal'){
     validateKey(input);admit();log()
-    if(!permitted()||!row||fs.existsSync(inventoryFlag))process.exit(7)
+    if(!permitted()||!row||fs.existsSync(inventoryFlag)||fs.existsSync(fullFlag))process.exit(7)
     if(argv[1]==='cancel-proposal'){row.state='cancelled';row.updated_at_ms=15;save(records)}
   }else process.exit(4)
   console.log(JSON.stringify({...row,path:'PRIVATE_PATH_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
 }else process.exit(4)
 `
 
-test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {skip:process.platform === 'win32',timeout:45_000},async()=>{
+test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {skip:process.platform === 'win32',timeout:100_000},async()=>{
   const root=await mkdtemp(join(tmpdir(),'eva-local-bridge-fixture-'))
   const executable=join(root,'eva')
   await writeFile(executable,fake)
@@ -98,7 +137,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await rpc('tools/list')).error.code,-32002)
     await rpc('initialize',{protocolVersion:'2025-03-26'})
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
-    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps])
+    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','project_inventory','schedule_inventory','schedule_set_enabled',caps[3]])
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal:'test'})).value.error,'request_pairing_first')
     assert.equal((await tool('approve',{proposal_id:proposal})).rpcError,-32602)
@@ -120,7 +159,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('get_proposal_status',{proposal_id:proposal})).isError,true)
     const beforeInvalid=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length
     for(const args of [
-      {proposal_id:proposal,goal:'test',project_id:'forged'},
+      {proposal_id:proposal,goal:'test',project_id:'bad\u0000project'},
       {proposal_id:proposal,goal:'test',approval:true},
       {proposal_id:proposal+'\n',goal:'test'},
       {proposal_id:'not-uuid',goal:'test'},
@@ -165,6 +204,40 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal})).isError,true)
     await writeFile(join(root,'owner-inventory'),'malformed')
     assert.equal((await tool('hive_inventory')).isError,true)
+    await writeFile(join(root,'owner-full'),'explicit full scope')
+    assert.equal((await tool('project_status')).isError,true)
+    assert.equal((await tool('project_status',{project_id:'other-project'})).value.project_id,'other-project')
+    assert.equal((await tool('project_status',{project_id:'wrong-projection'})).isError,true)
+    const targeted=await tool('submit_proposal',{proposal_id:proposal,project_id:'other-project',goal:'targeted proposal'})
+    assert.equal(targeted.value.project_id,'other-project')
+    assert.equal((await tool('get_proposal_status',{proposal_id:proposal,project_id:'other-project'})).value.state,'pending')
+    assert.equal((await tool('get_proposal_status',{proposal_id:proposal,project_id:'safe-project'})).isError,true)
+    assert.equal((await tool('cancel_proposal',{proposal_id:proposal,project_id:'other-project'})).value.state,'cancelled')
+    const uncertainTarget=await tool('submit_proposal',{proposal_id:lostProposal,project_id:'other-project',goal:'targeted lost result'})
+    assert.equal(uncertainTarget.value.outcome,'unconfirmed')
+    assert.equal(uncertainTarget.value.project_id,'other-project')
+    assert.equal((await tool('get_proposal_status',{proposal_id:lostProposal,project_id:'other-project'})).value.state,'pending')
+    assert.equal((await tool('hive_lifecycle',{project_id:'other-project',operation_id:proposal,action:'start'})).rpcError,-32602)
+    assert.equal((await tool('hive_lifecycle',{operation_id:proposal,action:'pause'})).rpcError,-32602)
+    const paused=await tool('hive_lifecycle',{project_id:'other-project',operation_id:proposal,action:'pause'})
+    assert.deepEqual(paused.value,{schema_version:1,operation_id:proposal,project_id:'other-project',action:'pause',paused:true,settings_revision:5,observed_at_ms:100})
+    assert.equal((await tool('hive_lifecycle',{project_id:'other-project',operation_id:lostProposal,action:'resume'})).value.paused,false)
+    const uncertainLifecycle=await tool('hive_lifecycle',{project_id:'wrong-project',operation_id:lostProposal,action:'resume'})
+    assert.equal(uncertainLifecycle.value.outcome,'unconfirmed')
+    assert.equal(uncertainLifecycle.value.project_id,'wrong-project')
+    const ordinary=(await tool('project_inventory')).value
+    assert.deepEqual(ordinary.projects,[{project_id:ordinaryId,label:'Ordinary project',identity_digest:revision}])
+    const beforeTaskCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length
+    assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only'})).rpcError,-32602)
+    assert.equal((await tool('control_task_status',{project_id:ordinaryId,operation_id:proposal})).rpcError,-32602)
+    assert.equal((await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length,beforeTaskCalls)
+    const schedules=await tool('schedule_inventory',{project_id:'other-project'})
+    assert.equal(schedules.value.schedules[0].path,undefined)
+    assert.equal(schedules.value.schedules[0].expected_revision,revision)
+    assert.equal((await tool('schedule_set_enabled',{project_id:'other-project',operation_id:proposal,schedule_id:'schedule-1',expected_revision:'bad',enabled:false})).rpcError,-32602)
+    const disabled=await tool('schedule_set_enabled',{project_id:'other-project',operation_id:proposal,schedule_id:'schedule-1',expected_revision:revision,enabled:false})
+    assert.equal(disabled.value.schedule.enabled,false)
+    assert.equal(disabled.value.affects_future_firings_only,true)
     child.stdin.end()
     assert.equal(await closed,0)
   }finally{

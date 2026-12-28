@@ -48,6 +48,8 @@ pub enum Command {
     BridgeStatus {
         /// Exact owner-approved connection identifier.
         connection_id: String,
+        /// Explicit registered Hive project target for a full-Hive grant.
+        project_id: Option<String>,
     },
     /// Reads registered Hive metadata with an explicitly approved inventory grant.
     BridgeInventory {
@@ -60,6 +62,8 @@ pub enum Command {
         connection_id: String,
         /// Stable caller-generated proposal identifier.
         proposal_id: String,
+        /// Explicit registered Hive project target for a full-Hive grant.
+        project_id: Option<String>,
     },
     /// Reads the status of an own proposal, with the credential supplied via stdin.
     BridgeProposalStatus {
@@ -67,6 +71,8 @@ pub enum Command {
         connection_id: String,
         /// Previously submitted proposal identifier.
         proposal_id: String,
+        /// Explicit registered Hive project target for a full-Hive grant.
+        project_id: Option<String>,
     },
     /// Cancels an own pending proposal, with the credential supplied via stdin.
     BridgeCancelProposal {
@@ -74,6 +80,46 @@ pub enum Command {
         connection_id: String,
         /// Previously submitted proposal identifier.
         proposal_id: String,
+        /// Explicit registered Hive project target for a full-Hive grant.
+        project_id: Option<String>,
+    },
+    /// Requests an owner-authorized fixed Hive pause or resume action.
+    BridgeHiveLifecycle {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Registered Hive project target.
+        project_id: String,
+        /// Stable operation identity, reused only for an identical uncertain request.
+        operation_id: String,
+        /// Either pause or resume.
+        action: String,
+    },
+    /// Lists registered ordinary projects without workspace paths.
+    BridgeProjectInventory {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+    },
+    /// Reads exact project-bound schedule metadata.
+    BridgeScheduleInventory {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Registered Hive project identifier.
+        project_id: String,
+    },
+    /// Changes only future firings of one existing bound schedule.
+    BridgeScheduleSetEnabled {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Registered Hive project identifier.
+        project_id: String,
+        /// Stable operation identity.
+        operation_id: String,
+        /// Existing schedule identifier.
+        schedule_id: String,
+        /// Exact previously observed schedule revision digest.
+        expected_revision: String,
+        /// Requested enabled state.
+        enabled: bool,
     },
     /// Reports local Core/client diagnostics.
     Doctor {
@@ -93,6 +139,10 @@ impl Command {
                 | Self::BridgeSubmitProposal { .. }
                 | Self::BridgeProposalStatus { .. }
                 | Self::BridgeCancelProposal { .. }
+                | Self::BridgeHiveLifecycle { .. }
+                | Self::BridgeProjectInventory { .. }
+                | Self::BridgeScheduleInventory { .. }
+                | Self::BridgeScheduleSetEnabled { .. }
         )
     }
 }

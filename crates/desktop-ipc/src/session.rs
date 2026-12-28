@@ -822,3 +822,21 @@ pub fn local_assistant_proposal_challenge_message(
 ) -> Vec<u8> {
     format!("evohime-local-assistant-proposal-v1\0{connection_id}\0{client_id}\0{revision}\0{request_id}\0{nonce}\0{operation}\0{proposal_id}\0{goal_sha256}").into_bytes()
 }
+
+/// Domain-separated message for a project-targeted local assistant operation.
+/// Legacy status/proposal signatures remain unchanged. Core validates each
+/// identifier; the exact project, operation ID and body digest are all bound.
+#[allow(clippy::too_many_arguments)] // Every signed field is intentionally explicit.
+pub fn local_assistant_project_challenge_message(
+    connection_id: &str,
+    client_id: &str,
+    revision: u64,
+    request_id: &str,
+    nonce: &str,
+    operation: &str,
+    project_id: &str,
+    action_id: &str,
+    body_sha256: &str,
+) -> Vec<u8> {
+    format!("evohime-local-assistant-project-v1\0{connection_id}\0{client_id}\0{revision}\0{request_id}\0{nonce}\0{operation}\0{project_id}\0{action_id}\0{body_sha256}").into_bytes()
+}

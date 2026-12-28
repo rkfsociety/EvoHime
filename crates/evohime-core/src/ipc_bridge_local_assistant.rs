@@ -9,6 +9,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+#[path = "ipc_bridge_local_assistant_chat.rs"]
+mod chat_control;
+#[path = "ipc_bridge_local_assistant_lifecycle.rs"]
+mod lifecycle;
+#[path = "ipc_bridge_local_assistant_tasks.rs"]
+mod schedule_control;
+
 const PENDING_SCOPE: &str = "local-assistant-pending";
 const MAX_NONCES: usize = 128;
 const NONCE_TTL_MS: i64 = 30_000;
@@ -21,6 +28,7 @@ enum GrantScopeKind {
     Project,
     HiveInventory,
     ProjectAndHiveInventory,
+    FullControl,
 }
 
 impl GrantScopeKind {
@@ -33,7 +41,18 @@ impl GrantScopeKind {
     }
 
     fn has_inventory(self) -> bool {
-        matches!(self, Self::HiveInventory | Self::ProjectAndHiveInventory)
+        matches!(
+            self,
+            Self::HiveInventory | Self::ProjectAndHiveInventory | Self::FullControl
+        )
+    }
+
+    fn has_all_projects(self) -> bool {
+        self == Self::FullControl
+    }
+
+    fn can_target_project(self) -> bool {
+        self.has_project() || self.has_all_projects()
     }
 }
 
@@ -102,6 +121,8 @@ impl From<UpdateScopeRequest> for ApproveRequest {
 #[serde(deny_unknown_fields)]
 struct StatusRequest {
     signature: String,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +131,8 @@ struct SubmitProposalRequest {
     proposal_id: String,
     goal: String,
     signature: String,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -117,12 +140,49 @@ struct SubmitProposalRequest {
 struct SignedProposalRequest {
     proposal_id: String,
     signature: String,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OwnerProposalRequest {
     proposal_id: String,
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HiveLifecycleRequest {
+    project_id: String,
+    operation_id: String,
+    action: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectReadRequest {
+    project_id: String,
+    signature: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleSetBody {
+    schedule_id: String,
+    expected_revision: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleSetRequest {
+    project_id: String,
+    operation_id: String,
+    request: ScheduleSetBody,
+    signature: String,
 }
 
 struct Nonce {
@@ -162,12 +222,16 @@ fn public_fingerprint(public_key: &str) -> Result<String, &'static str> {
     Ok(crate::sha256_hex(&bytes))
 }
 
+fn valid_project_id(project_id: &str) -> bool {
+    !project_id.is_empty() && project_id.len() <= 128 && !project_id.chars().any(char::is_control)
+}
+
 fn project_scope(
     settings: &crate::hive_settings::HiveSettings,
     project_id: &str,
     allow_proposals: bool,
 ) -> Result<GrantScope, &'static str> {
-    if project_id.is_empty() || project_id.len() > 128 || project_id.chars().any(char::is_control) {
+    if !valid_project_id(project_id) {
         return Err("project_not_available");
     }
     let mut projects = settings
@@ -192,6 +256,18 @@ fn inventory_scope() -> GrantScope {
         project_id: String::new(),
         binding_digest: String::new(),
         allow_proposals: false,
+    }
+}
+
+// All current and future registered Hive projects, explicitly enabled by
+// the verified owner. This is not permission to read paths/files or approve
+// arbitrary tools, and it has no implicit selected project.
+fn all_projects_scope() -> GrantScope {
+    GrantScope {
+        scope_kind: GrantScopeKind::FullControl,
+        project_id: String::new(),
+        binding_digest: String::new(),
+        allow_proposals: true,
     }
 }
 
@@ -227,6 +303,10 @@ fn approved_scope(
             Ok(inventory_scope())
         }
         GrantScopeKind::HiveInventory => Err("invalid_request"),
+        GrantScopeKind::FullControl if input.project_id.is_empty() && input.allow_proposals => {
+            Ok(all_projects_scope())
+        }
+        GrantScopeKind::FullControl => Err("invalid_request"),
     }
 }
 
@@ -241,6 +321,29 @@ fn project_binding_matches(
     }
     let current = project_scope(settings, &scope.project_id, scope.allow_proposals)?;
     Ok(current.project_id == scope.project_id && current.binding_digest == scope.binding_digest)
+}
+
+// Legacy project grants keep an implicit fixed target and reject target
+// overrides. A full grant must authenticate an explicit registered target.
+fn target_project_scope(
+    settings: &crate::hive_settings::HiveSettings,
+    scope: &GrantScope,
+    requested_project: Option<&str>,
+) -> Result<GrantScope, &'static str> {
+    if scope.scope_kind.has_all_projects() {
+        let project_id = requested_project.ok_or("project_id_required")?;
+        return project_scope(settings, project_id, scope.allow_proposals);
+    }
+    if requested_project.is_some() {
+        return Err("unexpected_project_id");
+    }
+    if !scope.scope_kind.has_project() {
+        return Err("permission_denied");
+    }
+    if !project_binding_matches(settings, scope)? {
+        return Err("project_binding_changed");
+    }
+    Ok(scope.clone())
 }
 
 fn project_binding_digest(project_id: &str, raw_path: &str) -> Result<String, &'static str> {
@@ -301,6 +404,20 @@ fn load_active_connection(
     Ok(record)
 }
 
+// Recheck the active full grant while projecting the ordinary Core registry.
+// The outer database lock must not be retained across await.
+fn authorize_full_grant(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+) -> Result<(), &'static str> {
+    let now = crate::task_memory::now_millis() as i64;
+    let current = load_active_connection(db, &record.connection_id, now)?;
+    if current != *record || !active_scope(&current, now)?.scope_kind.has_all_projects() {
+        return Err("grant_not_active");
+    }
+    Ok(())
+}
+
 fn save_connection(
     db: &rusqlite::Connection,
     record: &channel::ChannelConnection,
@@ -342,6 +459,7 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
                 && scope.project_id.len() <= 128
                 && !scope.project_id.chars().any(char::is_control) => {}
         GrantScopeKind::HiveInventory if scope == inventory_scope() => {}
+        GrantScopeKind::FullControl if scope == all_projects_scope() => {}
         _ => return Err("invalid_grant_record"),
     }
     Ok(scope)
@@ -557,14 +675,16 @@ fn update_grant_scope(
     if proposals.len() > store::MAX_LOCAL_PROPOSALS_PER_GRANT
         || proposals
             .iter()
-            .any(|proposal| !proposal_scope_matches(proposal, &record, &current))
+            .any(|proposal| !proposal_owned_by_scope(proposal, &record, &current))
     {
         return Err("invalid_proposal_record");
     }
-    if !proposals.is_empty()
-        && (!scope.scope_kind.has_project()
-            || scope.project_id != current.project_id
-            || scope.binding_digest != current.binding_digest)
+    // Broadening a fixed project to all registered projects preserves the
+    // old rows. Narrowing is possible only if every historical binding fits
+    // the new grant; never silently repurpose or discard proposal identities.
+    if proposals
+        .iter()
+        .any(|proposal| !proposal_owned_by_scope(proposal, &record, scope))
     {
         return Err("proposal_binding_locked");
     }
@@ -776,15 +896,47 @@ fn verify_proposal_signature(
         .map_err(|_| "proof_rejected")
 }
 
-fn proposal_scope_matches(
+fn verify_project_signature(
+    record: &channel::ChannelConnection,
+    client_id: &str,
+    request_id: &str,
+    nonce: &Nonce,
+    project_id: &str,
+    proof: &SignedProposal<'_>,
+    now: i64,
+) -> Result<(), &'static str> {
+    if !valid_project_id(project_id)
+        || nonce.expires_at_ms <= now
+        || nonce.grant_version != record.revision
+        || !valid_hex(proof.signature, 64)
+    {
+        return Err("proof_rejected");
+    }
+    let public_key = hex::decode(&record.external_identity).map_err(|_| "proof_rejected")?;
+    let signature = hex::decode(proof.signature).map_err(|_| "proof_rejected")?;
+    let message = evohime_desktop_ipc::session::local_assistant_project_challenge_message(
+        &record.connection_id,
+        client_id,
+        record.revision,
+        request_id,
+        &nonce.value,
+        proof.operation,
+        project_id,
+        proof.proposal_id,
+        proof.goal_sha256,
+    );
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(&message, &signature)
+        .map_err(|_| "proof_rejected")
+}
+
+fn proposal_identity_matches(
     p: &store::LocalAssistantProposal,
     record: &channel::ChannelConnection,
-    scope: &GrantScope,
 ) -> bool {
-    scope.scope_kind.has_project()
-        && p.connection_id == record.connection_id
-        && p.project_id == scope.project_id
-        && p.binding_digest == scope.binding_digest
+    p.connection_id == record.connection_id
+        && valid_project_id(&p.project_id)
+        && valid_hex(&p.binding_digest, 32)
         && public_fingerprint(&record.external_identity).as_deref() == Ok(p.fingerprint.as_str())
         && valid_proposal_id(&p.proposal_id)
         && valid_goal(&p.goal)
@@ -793,6 +945,60 @@ fn proposal_scope_matches(
             p.state.as_str(),
             "pending" | "reviewed" | "dismissed" | "cancelled"
         )
+}
+
+fn proposal_scope_matches(
+    p: &store::LocalAssistantProposal,
+    record: &channel::ChannelConnection,
+    target: &GrantScope,
+) -> bool {
+    target.scope_kind.has_project()
+        && p.project_id == target.project_id
+        && p.binding_digest == target.binding_digest
+        && proposal_identity_matches(p, record)
+}
+
+fn proposal_owned_by_scope(
+    p: &store::LocalAssistantProposal,
+    record: &channel::ChannelConnection,
+    scope: &GrantScope,
+) -> bool {
+    if scope.scope_kind.has_all_projects() {
+        proposal_identity_matches(p, record)
+    } else {
+        proposal_scope_matches(p, record, scope)
+    }
+}
+
+// The owner can close an old reviewed-data proposal even after a project
+// disappeared. Its immutable stored identity is used, never a new path.
+fn owner_proposal_target(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+    settings: &crate::hive_settings::HiveSettings,
+    scope: &GrantScope,
+    proposal_id: &str,
+    requested_project: Option<&str>,
+) -> Result<GrantScope, &'static str> {
+    if !scope.scope_kind.has_all_projects() {
+        return target_project_scope(settings, scope, requested_project);
+    }
+    let project_id = requested_project.ok_or("project_id_required")?;
+    if !valid_project_id(project_id) || !valid_proposal_id(proposal_id) {
+        return Err("invalid_request");
+    }
+    let proposal = store::local_assistant_proposal(db, &record.connection_id, proposal_id)
+        .map_err(|_| "storage_failed")?
+        .ok_or("proposal_not_available")?;
+    if proposal.project_id != project_id || !proposal_identity_matches(&proposal, record) {
+        return Err("proposal_id_conflict");
+    }
+    Ok(GrantScope {
+        scope_kind: GrantScopeKind::Project,
+        project_id: proposal.project_id,
+        binding_digest: proposal.binding_digest,
+        allow_proposals: true,
+    })
 }
 
 fn proposal_projection(p: &store::LocalAssistantProposal) -> Value {
@@ -805,10 +1011,24 @@ fn owner_proposal_projection(p: &store::LocalAssistantProposal, grant_version: u
         "project_id":p.project_id,"state":p.state,"goal":p.goal,"created_at_ms":p.created_at_ms,"updated_at_ms":p.updated_at_ms})
 }
 
+#[cfg(test)]
 fn apply_proposal_intent(
     db: &rusqlite::Connection,
     record: &channel::ChannelConnection,
     scope: &GrantScope,
+    proposal_id: &str,
+    intent: ProposalIntent<'_>,
+    now: i64,
+) -> Result<Value, &'static str> {
+    apply_targeted_proposal_intent(db, record, scope, scope, proposal_id, intent, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_targeted_proposal_intent(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+    scope: &GrantScope,
+    target: &GrantScope,
     proposal_id: &str,
     intent: ProposalIntent<'_>,
     now: i64,
@@ -820,7 +1040,13 @@ fn apply_proposal_intent(
         ProposalIntent::Resolve(state) => matches!(*state, "reviewed" | "dismissed"),
         _ => false,
     };
-    if !scope.scope_kind.has_project() || (!scope.allow_proposals && !owner_resolution) {
+    if !scope.scope_kind.can_target_project()
+        || !target.scope_kind.has_project()
+        || (!scope.allow_proposals && !owner_resolution)
+        || (!scope.scope_kind.has_all_projects()
+            && (target.project_id != scope.project_id
+                || target.binding_digest != scope.binding_digest))
+    {
         return Err("permission_denied");
     }
     if !valid_proposal_id(proposal_id) {
@@ -835,9 +1061,9 @@ fn apply_proposal_intent(
         .map_err(|_| "storage_failed")?;
     if existing
         .as_ref()
-        .is_some_and(|p| !proposal_scope_matches(p, record, scope))
+        .is_some_and(|p| !proposal_scope_matches(p, record, target))
     {
-        return Err("invalid_proposal_record");
+        return Err("proposal_id_conflict");
     }
     let result = match intent {
         ProposalIntent::Submit(goal) => {
@@ -854,8 +1080,8 @@ fn apply_proposal_intent(
                 let p = store::LocalAssistantProposal {
                     connection_id: record.connection_id.clone(),
                     proposal_id: proposal_id.to_owned(),
-                    project_id: scope.project_id.clone(),
-                    binding_digest: scope.binding_digest.clone(),
+                    project_id: target.project_id.clone(),
+                    binding_digest: target.binding_digest.clone(),
                     fingerprint: public_fingerprint(&record.external_identity)?,
                     goal_digest: digest,
                     goal: goal.to_owned(),
@@ -1074,8 +1300,9 @@ impl IpcBridge {
                     }
                     let record = load_active_connection(db.connection(), &grant, now)?;
                     let scope = active_scope(&record, now)?;
-                    if !scope.scope_kind.has_project()
-                        || !project_binding_matches(&settings, &scope).unwrap_or(false)
+                    if !scope.scope_kind.can_target_project()
+                        || (scope.scope_kind.has_project()
+                            && !project_binding_matches(&settings, &scope).unwrap_or(false))
                     {
                         continue;
                     }
@@ -1085,7 +1312,7 @@ impl IpcBridge {
                         return Err("invalid_proposal_record");
                     }
                     for p in rows {
-                        if !proposal_scope_matches(&p, &record, &scope) {
+                        if !proposal_owned_by_scope(&p, &record, &scope) {
                             return Err("invalid_proposal_record");
                         }
                         proposals.push((p.state != "pending", p.updated_at_ms, p, record.revision));
@@ -1120,16 +1347,19 @@ impl IpcBridge {
                     return Err("revision_conflict");
                 }
                 let scope = active_scope(&record, now)?;
-                if !scope.scope_kind.has_project() {
-                    return Err("permission_denied");
-                }
-                if !project_binding_matches(&settings, &scope)? {
-                    return Err("project_binding_changed");
-                }
-                apply_proposal_intent(
+                let target = owner_proposal_target(
+                    db.connection(),
+                    &record,
+                    &settings,
+                    &scope,
+                    &input.proposal_id,
+                    input.project_id.as_deref(),
+                )?;
+                apply_targeted_proposal_intent(
                     db.connection(),
                     &record,
                     &scope,
+                    &target,
                     &input.proposal_id,
                     ProposalIntent::Resolve(if operation == "local_bridge.owner_review_proposal" {
                         "reviewed"
@@ -1145,19 +1375,24 @@ impl IpcBridge {
                 | "local_bridge.get_proposal_status"
                 | "local_bridge.cancel_proposal"),
             ) => {
-                let (proposal_id, goal, signature) = if operation == "local_bridge.submit_proposal"
-                {
-                    let input: SubmitProposalRequest =
-                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                    if !valid_goal(&input.goal) {
-                        return Err("invalid_request");
-                    }
-                    (input.proposal_id, Some(input.goal), input.signature)
-                } else {
-                    let input: SignedProposalRequest =
-                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                    (input.proposal_id, None, input.signature)
-                };
+                let (proposal_id, goal, signature, project_id) =
+                    if operation == "local_bridge.submit_proposal" {
+                        let input: SubmitProposalRequest = serde_json::from_slice(&request.payload)
+                            .map_err(|_| "invalid_request")?;
+                        if !valid_goal(&input.goal) {
+                            return Err("invalid_request");
+                        }
+                        (
+                            input.proposal_id,
+                            Some(input.goal),
+                            input.signature,
+                            input.project_id,
+                        )
+                    } else {
+                        let input: SignedProposalRequest = serde_json::from_slice(&request.payload)
+                            .map_err(|_| "invalid_request")?;
+                        (input.proposal_id, None, input.signature, input.project_id)
+                    };
                 if !valid_proposal_id(&proposal_id) {
                     return Err("invalid_request");
                 }
@@ -1174,28 +1409,42 @@ impl IpcBridge {
                 let now = crate::task_memory::now_millis() as i64;
                 let record = load_active_connection(db.connection(), id, now)?;
                 let scope = active_scope(&record, now)?;
-                if !scope.scope_kind.has_project() || !scope.allow_proposals {
+                if !scope.scope_kind.can_target_project() || !scope.allow_proposals {
                     return Err("permission_denied");
                 }
                 if request.expected_version != record.revision {
                     return Err("revision_conflict");
                 }
-                verify_proposal_signature(
-                    &record,
-                    &client.client_id,
-                    request_id,
-                    &nonce,
-                    &SignedProposal {
-                        operation,
-                        proposal_id: &proposal_id,
-                        goal_sha256: &digest,
-                        signature: &signature,
-                    },
-                    now,
-                )?;
-                if !project_binding_matches(&settings, &scope)? {
-                    return Err("project_binding_changed");
+                let proof = SignedProposal {
+                    operation,
+                    proposal_id: &proposal_id,
+                    goal_sha256: &digest,
+                    signature: &signature,
+                };
+                if scope.scope_kind.has_all_projects() {
+                    verify_project_signature(
+                        &record,
+                        &client.client_id,
+                        request_id,
+                        &nonce,
+                        project_id.as_deref().ok_or("project_id_required")?,
+                        &proof,
+                        now,
+                    )?;
+                } else {
+                    if project_id.is_some() {
+                        return Err("unexpected_project_id");
+                    }
+                    verify_proposal_signature(
+                        &record,
+                        &client.client_id,
+                        request_id,
+                        &nonce,
+                        &proof,
+                        now,
+                    )?;
                 }
+                let target = target_project_scope(&settings, &scope, project_id.as_deref())?;
                 status_admitted(id)?;
                 let intent = if let Some(goal) = goal.as_deref() {
                     ProposalIntent::Submit(goal)
@@ -1204,7 +1453,15 @@ impl IpcBridge {
                 } else {
                     ProposalIntent::Inspect
                 };
-                apply_proposal_intent(db.connection(), &record, &scope, &proposal_id, intent, now)
+                apply_targeted_proposal_intent(
+                    db.connection(),
+                    &record,
+                    &scope,
+                    &target,
+                    &proposal_id,
+                    intent,
+                    now,
+                )
             }
             ("cli", "local_bridge.challenge") => {
                 if !request.payload.is_empty() || request.expected_version != 0 {
@@ -1256,6 +1513,9 @@ impl IpcBridge {
             ("cli", "local_bridge.inventory") => {
                 let input: StatusRequest =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if input.project_id.is_some() {
+                    return Err("unexpected_project_id");
+                }
                 let nonce = take_nonce(&client.client_id, id)?;
                 let record = {
                     let db = self.journal.database().lock().await;
@@ -1305,6 +1565,209 @@ impl IpcBridge {
                 }
                 inventory_projection(&settings, &snapshot, observed_at_ms)
             }
+            ("cli", "local_bridge.project_inventory") => {
+                let input: StatusRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if input.project_id.is_some() {
+                    return Err("unexpected_project_id");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let now = crate::task_memory::now_millis() as i64;
+                if !active_scope(&record, now)?.scope_kind.has_all_projects() {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation: "local_bridge.project_inventory",
+                        proposal_id: "",
+                        goal_sha256: "",
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                chat_control::project_inventory(self, |db| authorize_full_grant(db, &record)).await
+            }
+            // Direct ordinary task admission requires authoritative current Shell
+            // membership and a durable capacity reservation. Until that exists,
+            // even an authenticated full-control client cannot start a task here.
+            ("cli", "local_bridge.control_task_submit") => {
+                Err("ordinary_chat_reservation_required")
+            }
+            ("cli", "local_bridge.schedule_inventory") => {
+                let input: ProjectReadRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let nonce = take_nonce(&client.client_id, id)?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.schedule_inventory",
+                        proposal_id: "",
+                        goal_sha256: "",
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                let target = target_project_scope(&settings, &scope, Some(&input.project_id))?;
+                let project = settings
+                    .project_by_id(&target.project_id)
+                    .ok_or("project_not_available")?;
+                status_admitted(id)?;
+                let mut result = schedule_control::list_project_schedules(
+                    db.connection(),
+                    &project.path,
+                    &target.project_id,
+                    &target.binding_digest,
+                )?;
+                let fields = result.as_object_mut().ok_or("storage_failed")?;
+                fields.insert("schema_version".into(), json!(1));
+                fields.insert("project_id".into(), json!(target.project_id));
+                Ok(result)
+            }
+            ("cli", "local_bridge.schedule_set_enabled") => {
+                let input: ScheduleSetRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id) {
+                    return Err("invalid_request");
+                }
+                // The typed struct fixes field order for the cross-client signed digest.
+                let body = serde_json::to_string(&input.request).map_err(|_| "invalid_request")?;
+                let nonce = take_nonce(&client.client_id, id)?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.schedule_set_enabled",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &crate::sha256_hex(body.as_bytes()),
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                let target = target_project_scope(&settings, &scope, Some(&input.project_id))?;
+                let project = settings
+                    .project_by_id(&target.project_id)
+                    .ok_or("project_not_available")?;
+                status_admitted(id)?;
+                let mut result = schedule_control::set_project_schedule_enabled(
+                    db.connection(),
+                    &project.path,
+                    &target.project_id,
+                    &body,
+                    id,
+                    &public_fingerprint(&record.external_identity)?,
+                    &target.binding_digest,
+                    &input.operation_id,
+                    now,
+                )?;
+                let fields = result.as_object_mut().ok_or("storage_failed")?;
+                fields.insert("schema_version".into(), json!(1));
+                fields.insert("project_id".into(), json!(target.project_id));
+                fields.insert("operation_id".into(), json!(input.operation_id));
+                Ok(result)
+            }
+            ("cli", "local_bridge.hive_lifecycle") => {
+                let input: HiveLifecycleRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id)
+                    || !valid_project_id(&input.project_id)
+                    || !matches!(input.action.as_str(), "pause" | "resume")
+                {
+                    return Err("invalid_request");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.hive_lifecycle",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &crate::sha256_hex(input.action.as_bytes()),
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                let target = target_project_scope(&settings, &scope, Some(&input.project_id))?;
+                status_admitted(id)?;
+                let result = lifecycle::apply_hive_lifecycle(
+                    settings_db.connection(),
+                    db.connection(),
+                    id,
+                    &public_fingerprint(&record.external_identity)?,
+                    &target.project_id,
+                    &target.binding_digest,
+                    &input.operation_id,
+                    &input.action,
+                    record.revision,
+                    record.expires_at_ms,
+                    now,
+                )?;
+                drop(db);
+                drop(settings_db);
+                self.notify_observation_settings_changed();
+                Ok(result)
+            }
             ("cli", "local_bridge.status") => {
                 let input: StatusRequest =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
@@ -1318,66 +1781,80 @@ impl IpcBridge {
                     )?
                 };
                 let scope = active_scope(&record, crate::task_memory::now_millis() as i64)?;
-                if !scope.scope_kind.has_project() {
+                if !scope.scope_kind.can_target_project() {
                     return Err("permission_denied");
                 }
                 if request.expected_version != record.revision {
                     return Err("revision_conflict");
                 }
-                verify_signature(
-                    &record,
-                    &client.client_id,
-                    request_id,
-                    &nonce,
-                    &input.signature,
-                    crate::task_memory::now_millis() as i64,
-                )?;
+                let now = crate::task_memory::now_millis() as i64;
+                if scope.scope_kind.has_all_projects() {
+                    verify_project_signature(
+                        &record,
+                        &client.client_id,
+                        request_id,
+                        &nonce,
+                        input.project_id.as_deref().ok_or("project_id_required")?,
+                        &SignedProposal {
+                            operation: "local_bridge.status",
+                            proposal_id: "",
+                            goal_sha256: "",
+                            signature: &input.signature,
+                        },
+                        now,
+                    )?;
+                } else {
+                    if input.project_id.is_some() {
+                        return Err("unexpected_project_id");
+                    }
+                    verify_signature(
+                        &record,
+                        &client.client_id,
+                        request_id,
+                        &nonce,
+                        &input.signature,
+                        now,
+                    )?;
+                }
                 status_admitted(id)?;
                 let settings = self
                     .journal
                     .hive_settings()
                     .await
                     .map_err(|_| "storage_failed")?;
-                if !project_binding_matches(&settings, &scope)? {
-                    return Err("project_binding_changed");
-                }
+                let target = target_project_scope(&settings, &scope, input.project_id.as_deref())?;
                 let snapshot = self
                     .hive_state_snapshot_with_options(false)
                     .await
                     .map_err(|_| "status_unavailable")?;
-                let project = snapshot
+                let mut matching_projects = snapshot
                     .projects
                     .iter()
-                    .find(|project| project.project_id == scope.project_id)
-                    .ok_or("status_unavailable")?;
-                if project_binding_digest(&scope.project_id, &project.path)? != scope.binding_digest
+                    .filter(|project| project.project_id == target.project_id);
+                let project = matching_projects.next().ok_or("status_unavailable")?;
+                if matching_projects.next().is_some() {
+                    return Err("status_unavailable");
+                }
+                if project_binding_digest(&target.project_id, &project.path)?
+                    != target.binding_digest
                 {
                     return Err("project_binding_changed");
                 }
-                let settings = self
-                    .journal
-                    .hive_settings()
-                    .await
-                    .map_err(|_| "storage_failed")?;
-                if !project_binding_matches(&settings, &scope)? {
+                // Recheck both the canonical target and grant after all awaits.
+                // Keep the established settings-then-events lock order.
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                if target_project_scope(&settings, &scope, input.project_id.as_deref())? != target {
                     return Err("project_binding_changed");
                 }
-                // Recheck the grant after all awaits; never return stale status
-                // after a concurrent revoke or expired credential.
-                let current = {
-                    let db = self.journal.database().lock().await;
-                    load_active_connection(
-                        db.connection(),
-                        id,
-                        crate::task_memory::now_millis() as i64,
-                    )?
-                };
+                let db = self.journal.database().lock().await;
                 let observed_at_ms = crate::task_memory::now_millis() as i64;
+                let current = load_active_connection(db.connection(), id, observed_at_ms)?;
                 if current != record || active_scope(&current, observed_at_ms)? != scope {
                     return Err("grant_not_active");
                 }
                 Ok(json!({"schema_version":1,"observed_at_ms":observed_at_ms,
-                    "project_id":scope.project_id,"label":project.name.chars().take(80).collect::<String>(),
+                    "project_id":target.project_id,"label":project.name.chars().take(80).collect::<String>(),
                     "paused":project.paused,"queen_status":safe_reason(&project.queen.status),
                     "reason_code":safe_reason(&project.queen.reason),"active_agents":project.active_agents_count,
                     "attention_count":project.attention_count,"survey_stale":project.survey_stale,
@@ -1410,6 +1887,302 @@ mod tests {
         store::install_schema(&db).unwrap();
         db
     }
+    #[test]
+    fn full_scope_requires_explicit_target_and_preserves_old_project_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = crate::hive_settings::HiveSettings::default();
+        for name in ["one", "two"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            settings
+                .register_project(&path.to_string_lossy(), Some(name), Default::default())
+                .unwrap();
+        }
+        let one = settings.projects()[0].project_id.clone();
+        let two = settings.projects()[1].project_id.clone();
+        let full = all_projects_scope();
+        let input: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true
+        }))
+        .unwrap();
+        assert_eq!(approved_scope(&settings, &input), Ok(full.clone()));
+        let mut invalid = input;
+        invalid.project_id = one.clone();
+        assert_eq!(approved_scope(&settings, &invalid), Err("invalid_request"));
+        assert_eq!(
+            target_project_scope(&settings, &full, None),
+            Err("project_id_required")
+        );
+        assert_eq!(
+            target_project_scope(&settings, &full, Some("unknown")),
+            Err("project_not_available")
+        );
+        let target_one = target_project_scope(&settings, &full, Some(&one)).unwrap();
+        let target_two = target_project_scope(&settings, &full, Some(&two)).unwrap();
+        assert_ne!(target_one.binding_digest, target_two.binding_digest);
+        assert_eq!(
+            target_project_scope(&settings, &target_one, Some(&one)),
+            Err("unexpected_project_id")
+        );
+        assert_eq!(
+            serde_json::from_str::<GrantScope>(&encode_scope(&full).unwrap()).unwrap(),
+            full
+        );
+
+        let database = db();
+        let kp = key();
+        let pending = request_pairing(
+            &database,
+            &hex::encode(kp.public_key().as_ref()),
+            "request",
+            10,
+        )
+        .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let fingerprint = pending["fingerprint"].as_str().unwrap();
+        approve_pairing(&database, id, 1, "approve", fingerprint, &target_one, 11).unwrap();
+        let record = load_active_connection(&database, id, 12).unwrap();
+        let old_proposal_id = uuid::Uuid::new_v4().to_string();
+        apply_proposal_intent(
+            &database,
+            &record,
+            &target_one,
+            &old_proposal_id,
+            ProposalIntent::Submit("historical"),
+            12,
+        )
+        .unwrap();
+        let changed = update_grant_scope(&database, id, 2, "full", fingerprint, &full, 13).unwrap();
+        assert_eq!(changed["scope_kind"], "full_control");
+        assert!(changed["project_id"].is_null());
+        assert_eq!(changed["allow_proposals"], true);
+        let record = load_active_connection(&database, id, 13).unwrap();
+        assert_eq!(
+            apply_targeted_proposal_intent(
+                &database,
+                &record,
+                &full,
+                &target_one,
+                &old_proposal_id,
+                ProposalIntent::Inspect,
+                13
+            )
+            .unwrap()["state"],
+            "pending"
+        );
+        assert_eq!(
+            apply_targeted_proposal_intent(
+                &database,
+                &record,
+                &full,
+                &target_two,
+                &old_proposal_id,
+                ProposalIntent::Inspect,
+                13
+            ),
+            Err("proposal_id_conflict")
+        );
+        let owner_target = owner_proposal_target(
+            &database,
+            &record,
+            &settings,
+            &full,
+            &old_proposal_id,
+            Some(&one),
+        )
+        .unwrap();
+        apply_targeted_proposal_intent(
+            &database,
+            &record,
+            &full,
+            &owner_target,
+            &old_proposal_id,
+            ProposalIntent::Resolve("reviewed"),
+            14,
+        )
+        .unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let second = apply_targeted_proposal_intent(
+            &database,
+            &record,
+            &full,
+            &target_two,
+            &new_id,
+            ProposalIntent::Submit("second"),
+            15,
+        )
+        .unwrap();
+        assert_eq!(second["project_id"].as_str(), Some(two.as_str()));
+        assert_eq!(
+            apply_targeted_proposal_intent(
+                &database,
+                &record,
+                &full,
+                &target_one,
+                &old_proposal_id,
+                ProposalIntent::Inspect,
+                15
+            )
+            .unwrap()["state"],
+            "reviewed"
+        );
+        assert_eq!(
+            update_grant_scope(&database, id, 3, "narrow", fingerprint, &target_one, 16),
+            Err("proposal_binding_locked")
+        );
+        // Even removed projects retain their owner-review record; no new
+        // external access to the removed target is possible.
+        assert!(settings.remove_project(&two).is_some());
+        assert_eq!(
+            target_project_scope(&settings, &full, Some(&two)),
+            Err("project_not_available")
+        );
+        let owner_target =
+            owner_proposal_target(&database, &record, &settings, &full, &new_id, Some(&two))
+                .unwrap();
+        assert_eq!(
+            apply_targeted_proposal_intent(
+                &database,
+                &record,
+                &full,
+                &owner_target,
+                &new_id,
+                ProposalIntent::Resolve("dismissed"),
+                17
+            )
+            .unwrap()["state"],
+            "dismissed"
+        );
+        // New registrations are covered by explicit all-project consent.
+        let third = dir.path().join("third");
+        std::fs::create_dir(&third).unwrap();
+        let three = settings
+            .register_project(&third.to_string_lossy(), Some("third"), Default::default())
+            .unwrap()
+            .project_id
+            .clone();
+        assert!(target_project_scope(&settings, &full, Some(&three)).is_ok());
+    }
+
+    #[test]
+    fn schedule_signature_body_has_exact_canonical_field_order() {
+        let body = ScheduleSetBody {
+            schedule_id: "schedule-1".into(),
+            expected_revision: "a".repeat(64),
+            enabled: false,
+        };
+        let encoded = serde_json::to_string(&body).unwrap();
+        assert_eq!(
+            encoded,
+            format!(
+                "{{\"schedule_id\":\"schedule-1\",\"expected_revision\":\"{}\",\"enabled\":false}}",
+                "a".repeat(64)
+            )
+        );
+        let malformed = serde_json::from_value::<ScheduleSetBody>(json!({
+            "schedule_id":"schedule-1","expected_revision":"a".repeat(64),"enabled":false,"command":"run"
+        }));
+        assert!(malformed.is_err());
+    }
+
+    #[test]
+    fn targeted_signature_binds_project_operation_and_revision() {
+        let database = db();
+        let kp = key();
+        let pending = request_pairing(
+            &database,
+            &hex::encode(kp.public_key().as_ref()),
+            "request",
+            10,
+        )
+        .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let fingerprint = pending["fingerprint"].as_str().unwrap();
+        approve_pairing(
+            &database,
+            id,
+            1,
+            "approve",
+            fingerprint,
+            &all_projects_scope(),
+            11,
+        )
+        .unwrap();
+        let record = load_active_connection(&database, id, 12).unwrap();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let nonce = Nonce {
+            value: "a".repeat(64),
+            grant_version: record.revision,
+            expires_at_ms: 100,
+        };
+        let operation = "local_bridge.status";
+        let message = evohime_desktop_ipc::session::local_assistant_project_challenge_message(
+            id,
+            "client",
+            record.revision,
+            &request_id,
+            &nonce.value,
+            operation,
+            "one",
+            "",
+            "",
+        );
+        let signature = hex::encode(kp.sign(&message).as_ref());
+        let proof = SignedProposal {
+            operation,
+            proposal_id: "",
+            goal_sha256: "",
+            signature: &signature,
+        };
+        assert!(verify_project_signature(
+            &record,
+            "client",
+            &request_id,
+            &nonce,
+            "one",
+            &proof,
+            12
+        )
+        .is_ok());
+        assert!(verify_project_signature(
+            &record,
+            "client",
+            &request_id,
+            &nonce,
+            "two",
+            &proof,
+            12
+        )
+        .is_err());
+        assert!(verify_signature(&record, "client", &request_id, &nonce, &signature, 12).is_err());
+        let other = SignedProposal {
+            operation: "local_bridge.submit_proposal",
+            ..proof
+        };
+        assert!(verify_project_signature(
+            &record,
+            "client",
+            &request_id,
+            &nonce,
+            "one",
+            &other,
+            12
+        )
+        .is_err());
+        update_grant_scope(&database, id, 2, "new", fingerprint, &inventory_scope(), 13).unwrap();
+        let latest = load_active_connection(&database, id, 14).unwrap();
+        assert!(verify_project_signature(
+            &latest,
+            "client",
+            &request_id,
+            &nonce,
+            "one",
+            &other,
+            14
+        )
+        .is_err());
+    }
+
     #[test]
     fn combined_scope_keeps_legacy_encoding_and_fences_old_proofs() {
         let project = scope();
@@ -2450,6 +3223,178 @@ mod tests {
             .unwrap();
         assert_eq!(result["total_projects"], 2);
         assert_eq!(result["capabilities"], json!(["hive_inventory"]));
+        let full_update = command("local_bridge.owner_update_scope",id,version,serde_json::to_vec(&json!({
+            "fingerprint":pending["fingerprint"],"scope_kind":"full_control","allow_proposals":true
+        })).unwrap());
+        let full = bridge
+            .local_assistant_bridge_inner(&envelope(), &full_update, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(full["scope_kind"], "full_control");
+        let version = full["version"].as_u64().unwrap();
+        let other_project = &settings.projects()[1].project_id;
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let targeted_request = envelope();
+        let message = evohime_desktop_ipc::session::local_assistant_project_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &targeted_request,
+            nonce["nonce"].as_str().unwrap(),
+            "local_bridge.status",
+            other_project,
+            "",
+            "",
+        );
+        let wrong_target = command(
+            "local_bridge.status",
+            id,
+            version,
+            serde_json::to_vec(&json!({
+                "project_id":selected,"signature":hex::encode(kp.sign(&message).as_ref())
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&targeted_request, &wrong_target, Some(&cli))
+                .await,
+            Err("proof_rejected")
+        );
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let targeted_request = envelope();
+        let message = evohime_desktop_ipc::session::local_assistant_project_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &targeted_request,
+            nonce["nonce"].as_str().unwrap(),
+            "local_bridge.status",
+            other_project,
+            "",
+            "",
+        );
+        let targeted = command(
+            "local_bridge.status",
+            id,
+            version,
+            serde_json::to_vec(&json!({
+                "project_id":other_project,"signature":hex::encode(kp.sign(&message).as_ref())
+            }))
+            .unwrap(),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+        let result = bridge
+            .local_assistant_bridge_inner(&targeted_request, &targeted, Some(&cli))
+            .await
+            .unwrap();
+        assert_eq!(result["project_id"].as_str(), Some(other_project.as_str()));
+
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let lifecycle_request = envelope();
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        let message = evohime_desktop_ipc::session::local_assistant_project_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &lifecycle_request,
+            nonce["nonce"].as_str().unwrap(),
+            "local_bridge.hive_lifecycle",
+            other_project,
+            &operation_id,
+            &crate::sha256_hex(b"pause"),
+        );
+        let pause = command(
+            "local_bridge.hive_lifecycle",
+            id,
+            version,
+            serde_json::to_vec(&json!({
+                "project_id":other_project,"operation_id":operation_id,"action":"pause",
+                "signature":hex::encode(kp.sign(&message).as_ref())
+            }))
+            .unwrap(),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+        let result = bridge
+            .local_assistant_bridge_inner(&lifecycle_request, &pause, Some(&cli))
+            .await
+            .unwrap();
+        assert_eq!(result["paused"], true);
+        assert!(journal
+            .hive_settings()
+            .await
+            .unwrap()
+            .is_project_paused(other_project));
+        assert!(!journal
+            .hive_settings()
+            .await
+            .unwrap()
+            .is_project_paused(selected));
+        // Full control must not admit ordinary chats before the trusted Shell
+        // membership and capacity reservation handshake is available.
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let task_request = envelope();
+        let task_operation_id = uuid::Uuid::new_v4().to_string();
+        let ordinary_project = format!("shell-project-{}", "a".repeat(64));
+        let goal = "Read the project";
+        let message = evohime_desktop_ipc::session::local_assistant_project_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &task_request,
+            nonce["nonce"].as_str().unwrap(),
+            "local_bridge.control_task_submit",
+            &ordinary_project,
+            &task_operation_id,
+            &crate::sha256_hex(goal.as_bytes()),
+        );
+        let submit = command(
+            "local_bridge.control_task_submit",
+            id,
+            version,
+            serde_json::to_vec(&json!({
+                "project_id":ordinary_project,"operation_id":task_operation_id,"goal":goal,
+                "signature":hex::encode(kp.sign(&message).as_ref())
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&task_request, &submit, Some(&cli))
+                .await,
+            Err("ordinary_chat_reservation_required")
+        );
+        let status = command("local_bridge.control_task_status", id, version, vec![]);
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&envelope(), &status, Some(&cli))
+                .await,
+            Err("permission_denied")
+        );
+        let db = journal.database().lock().await;
+        assert_eq!(
+            db.connection()
+                .query_row(
+                    "SELECT count(*) FROM events WHERE event_type='task.started'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        drop(db);
         let revoke = command("local_bridge.revoke", id, version, vec![]);
         bridge
             .local_assistant_bridge_inner(&envelope(), &revoke, Some(&owner))

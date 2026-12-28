@@ -35,9 +35,14 @@ pub async fn run(command: Command) -> ExitCode {
             Ok(key) => bridge_result(client.local_bridge_request(&key).await),
             Err(()) => ExitCode::InvalidInvocation,
         },
-        Command::BridgeStatus { connection_id } => match read_bridge_stdin(1024) {
+        Command::BridgeStatus {
+            connection_id,
+            project_id,
+        } => match read_bridge_stdin(1024) {
             Ok(key) => {
-                let result = client.local_bridge_status(&connection_id, &key).await;
+                let result = client
+                    .local_bridge_status_for_project(&connection_id, &key, project_id.as_deref())
+                    .await;
                 key.into_bytes().fill(0);
                 bridge_result(result)
             }
@@ -54,6 +59,7 @@ pub async fn run(command: Command) -> ExitCode {
         Command::BridgeSubmitProposal {
             connection_id,
             proposal_id,
+            project_id,
         } => match read_bridge_stdin(16 * 1024) {
             Ok(input) => {
                 let parsed = serde_json::from_str::<SubmitInput>(&input);
@@ -61,11 +67,12 @@ pub async fn run(command: Command) -> ExitCode {
                 match parsed {
                     Ok(input) => {
                         let result = client
-                            .local_bridge_submit_proposal(
+                            .local_bridge_submit_proposal_for_project(
                                 &connection_id,
                                 &input.private_key_pkcs8_hex,
                                 &proposal_id,
                                 &input.goal,
+                                project_id.as_deref(),
                             )
                             .await;
                         input.private_key_pkcs8_hex.into_bytes().fill(0);
@@ -82,10 +89,16 @@ pub async fn run(command: Command) -> ExitCode {
         Command::BridgeProposalStatus {
             connection_id,
             proposal_id,
+            project_id,
         } => match read_bridge_stdin(1024) {
             Ok(key) => {
                 let result = client
-                    .local_bridge_get_proposal_status(&connection_id, &key, &proposal_id)
+                    .local_bridge_get_proposal_status_for_project(
+                        &connection_id,
+                        &key,
+                        &proposal_id,
+                        project_id.as_deref(),
+                    )
                     .await;
                 key.into_bytes().fill(0);
                 bridge_result(result)
@@ -95,10 +108,85 @@ pub async fn run(command: Command) -> ExitCode {
         Command::BridgeCancelProposal {
             connection_id,
             proposal_id,
+            project_id,
         } => match read_bridge_stdin(1024) {
             Ok(key) => {
                 let result = client
-                    .local_bridge_cancel_proposal(&connection_id, &key, &proposal_id)
+                    .local_bridge_cancel_proposal_for_project(
+                        &connection_id,
+                        &key,
+                        &proposal_id,
+                        project_id.as_deref(),
+                    )
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeHiveLifecycle {
+            connection_id,
+            project_id,
+            operation_id,
+            action,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_hive_lifecycle(
+                        &connection_id,
+                        &key,
+                        &project_id,
+                        &operation_id,
+                        &action,
+                    )
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeProjectInventory { connection_id } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_project_inventory(&connection_id, &key)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeScheduleInventory {
+            connection_id,
+            project_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_schedule_inventory(&connection_id, &key, &project_id)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeScheduleSetEnabled {
+            connection_id,
+            project_id,
+            operation_id,
+            schedule_id,
+            expected_revision,
+            enabled,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_schedule_set_enabled(
+                        &connection_id,
+                        &key,
+                        &project_id,
+                        &operation_id,
+                        &schedule_id,
+                        &expected_revision,
+                        enabled,
+                    )
                     .await;
                 key.into_bytes().fill(0);
                 bridge_result(result)
@@ -128,8 +216,8 @@ pub async fn run(command: Command) -> ExitCode {
     }
 }
 
-// No workspace/project/command/approval fields are accepted here. The project
-// is derived from the signed grant by Core, never selected by the caller.
+// No workspace/project/command/approval fields in secret stdin. The optional
+// public project argument is separately validated, signed and authorized by Core.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubmitInput {

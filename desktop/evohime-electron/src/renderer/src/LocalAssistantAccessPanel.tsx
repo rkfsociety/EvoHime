@@ -3,7 +3,7 @@ import { useAppLocale } from './i18n'
 import { useShellApi } from './shell-api'
 import type { ConnectionState, CoreEvent } from '@shared/api'
 
-type ScopeKind = 'project' | 'hive_inventory' | 'project_and_hive_inventory'
+type ScopeKind = 'project' | 'hive_inventory' | 'project_and_hive_inventory' | 'full_control'
 type LocalGrant = { connection_id: string; fingerprint: string; state: 'pairing' | 'active' | 'revoked' | 'expired'; version: number; expires_at_ms: number; project_id: string | null; allow_proposals?: boolean; scope_kind?: ScopeKind | null }
 type Consent = { fingerprint: string; scope: ScopeKind; project: string; proposals: boolean }
 type LocalProject = { project_id: string; label: string }
@@ -22,7 +22,7 @@ function localGrant(value: unknown): value is LocalGrant {
     && isPositiveInteger(value['version']) && isPositiveInteger(value['expires_at_ms'])
     && (value['project_id'] === null || typeof value['project_id'] === 'string')
     && (value['allow_proposals'] === undefined || typeof value['allow_proposals'] === 'boolean')
-    && (value['scope_kind'] === undefined || value['scope_kind'] === null || value['scope_kind'] === 'project' || (value['scope_kind'] === 'project_and_hive_inventory' && typeof value['project_id'] === 'string') || (value['scope_kind'] === 'hive_inventory' && value['project_id'] === null && value['allow_proposals'] !== true))
+    && (value['scope_kind'] === undefined || value['scope_kind'] === null || value['scope_kind'] === 'project' || (value['scope_kind'] === 'project_and_hive_inventory' && typeof value['project_id'] === 'string') || (value['scope_kind'] === 'hive_inventory' && value['project_id'] === null && value['allow_proposals'] !== true) || (value['scope_kind'] === 'full_control' && value['project_id'] === null && value['allow_proposals'] === true))
 }
 function localProject(value: unknown): value is LocalProject {
   return isRecord(value) && typeof value['project_id'] === 'string' && value['project_id'].length <= 128
@@ -39,10 +39,10 @@ function localProposal(value: unknown): value is LocalProposal {
     && isPositiveInteger(value['created_at_ms']) && isPositiveInteger(value['updated_at_ms'])
 }
 function hasProject(grant: LocalGrant): boolean {
-  return grant.project_id !== null && grant.scope_kind !== 'hive_inventory'
+  return grant.scope_kind === 'full_control' || (grant.project_id !== null && grant.scope_kind !== 'hive_inventory')
 }
 function hasInventory(grant: LocalGrant): boolean {
-  return grant.scope_kind === 'hive_inventory' || grant.scope_kind === 'project_and_hive_inventory'
+  return grant.scope_kind === 'hive_inventory' || grant.scope_kind === 'project_and_hive_inventory' || grant.scope_kind === 'full_control'
 }
 function activeProject(grant: LocalGrant): boolean {
   return grant.state === 'active' && grant.expires_at_ms > Date.now() && hasProject(grant)
@@ -64,7 +64,7 @@ function scopeError(code: unknown, en: boolean): string {
 }
 function visibleProposal(proposal: LocalProposal, grants: LocalGrant[]): boolean {
   return grants.some(grant => grant.connection_id === proposal.connection_id && grant.version === proposal.grant_version
-    && activeProject(grant) && grant.project_id === proposal.project_id)
+    && activeProject(grant) && (grant.scope_kind === 'full_control' || grant.project_id === proposal.project_id))
 }
 
 const POLL_INTERVAL_MS = 5_000
@@ -159,7 +159,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
         // потому, что запрос временно не вошёл в выдачу. Отзываем её только
         // вместе с соответствующим проектом/подключением, а не при смене ревизии.
         const activePrefixes = grants.filter(activeProject)
-          .map(grant => `proposal:${grant.connection_id}:${grant.project_id}:`)
+          .map(grant => grant.scope_kind === 'full_control' ? `proposal:${grant.connection_id}:` : `proposal:${grant.connection_id}:${grant.project_id}:`)
         setDeferredProposals(previous => new Set([...previous].filter(key => activePrefixes.some(prefix => key.startsWith(prefix)))))
         setRefreshProposals(grants.some(activeProject))
       } else if (expected.operation === 'local_bridge.owner_proposals' && isRecord(result)) {
@@ -192,9 +192,10 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
       if (!grant || !consent || grant.state !== expectedState || grant.expires_at_ms <= Date.now()
         || !localGrants.some(current => pairingKey(current) === pairingKey(grant) && current.state === expectedState)
         || consent.fingerprint !== grant.fingerprint
-        || !['project', 'hive_inventory', 'project_and_hive_inventory'].includes(consent.scope)
-        || (consent.scope !== 'hive_inventory' && !localProjects.some(project => project.project_id === consent.project))
-        || (consent.scope === 'hive_inventory' && (consent.project !== '' || consent.proposals))) return
+        || !['project', 'hive_inventory', 'project_and_hive_inventory', 'full_control'].includes(consent.scope)
+        || ((consent.scope === 'project' || consent.scope === 'project_and_hive_inventory') && !localProjects.some(project => project.project_id === consent.project))
+        || (consent.scope === 'hive_inventory' && (consent.project !== '' || consent.proposals))
+        || (consent.scope === 'full_control' && (consent.project !== '' || !consent.proposals))) return
     }
     if (operation === 'local_bridge.revoke' && (!grant || grant.state === 'revoked')) return
     if ((operation === 'local_bridge.owner_review_proposal' || operation === 'local_bridge.owner_dismiss_proposal')
@@ -216,9 +217,11 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
         operation, connectionId,
         payload: scopeChange && grant && consent ? JSON.stringify(consent.scope === 'hive_inventory'
           ? { fingerprint:grant.fingerprint, scope_kind:'hive_inventory' }
+          : consent.scope === 'full_control' ? { fingerprint:grant.fingerprint, scope_kind:'full_control', allow_proposals:true }
           : { fingerprint:grant.fingerprint, ...(operation === 'local_bridge.owner_update_scope' || consent.scope !== 'project' ? {scope_kind:consent.scope} : {}),
               project_id:consent.project, allow_proposals:consent.proposals })
-          : proposal ? JSON.stringify({ proposal_id:proposal.proposal_id }) : '',
+          : proposal ? JSON.stringify({ proposal_id:proposal.proposal_id,
+            ...(localGrants.some(current => current.connection_id === proposal.connection_id && current.version === proposal.grant_version && current.scope_kind === 'full_control') ? {project_id:proposal.project_id} : {}) }) : '',
         expectedVersion: proposal?.grant_version ?? grant?.version ?? 0, idempotencyKey:requestId,
       })
       if (!response.ok && pendingRef.current?.requestId === requestId) { clearPending(); setLocalMessage(response.message) }
@@ -283,7 +286,8 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
   const { en, projects, pending, send, message } = access
   const dialog = useRef<HTMLDialogElement>(null)
   const [projectAccess, setProjectAccess] = useState(!editing || hasProject(grant))
-  const [inventoryAccess, setInventoryAccess] = useState(editing && hasInventory(grant))
+  const [inventoryAccess, setInventoryAccess] = useState(editing && hasInventory(grant) && grant.scope_kind !== 'full_control')
+  const [fullAccess, setFullAccess] = useState(editing && grant.scope_kind === 'full_control')
   const [project, setProject] = useState(editing ? grant.project_id ?? '' : '')
   const [verified, setVerified] = useState(false)
   const [proposals, setProposals] = useState(editing && grant.allow_proposals === true)
@@ -292,11 +296,11 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
     if (element && !element.open) element.showModal()
     return () => { if (element?.open) element.close() }
   }, [])
-  const scope: ScopeKind = projectAccess ? (inventoryAccess ? 'project_and_hive_inventory' : 'project') : 'hive_inventory'
-  const selectedProject = projectAccess ? project : ''
-  const selectedProposals = projectAccess && proposals
+  const scope: ScopeKind = fullAccess ? 'full_control' : projectAccess ? (inventoryAccess ? 'project_and_hive_inventory' : 'project') : 'hive_inventory'
+  const selectedProject = !fullAccess && projectAccess ? project : ''
+  const selectedProposals = fullAccess || (projectAccess && proposals)
   const changed = !editing || (grant.scope_kind ?? 'project') !== scope || (grant.project_id ?? '') !== selectedProject || (grant.allow_proposals === true) !== selectedProposals
-  const valid = verified && changed && (projectAccess || inventoryAccess) && (!projectAccess || projects.some(item => item.project_id === project))
+  const valid = verified && changed && (fullAccess || ((projectAccess || inventoryAccess) && (!projectAccess || projects.some(item => item.project_id === project))))
   const expiry = new Date(grant.expires_at_ms).toLocaleString(en ? 'en-US' : 'ru-RU')
   return <dialog ref={dialog} className="local-assistant-dialog" aria-labelledby="local-assistant-dialog-title" onKeyDown={event => {
     if (event.key === 'Escape') event.stopPropagation()
@@ -306,11 +310,14 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
   }}>
     <h2 id="local-assistant-dialog-title">{editing ? (en ? 'Change local assistant permissions' : 'Изменить доступ локального ассистента') : (en ? 'Connect a local assistant?' : 'Подключить локального ассистента?')}</h2>
     <p>{editing ? (en ? `Access expires on ${expiry}. Changing permissions does not extend it.` : `Доступ действует до ${expiry}. Изменение разрешений не продлевает его.`) : (en ? 'Access lasts 24 hours.' : 'Доступ действует 24 часа.')}</p>
-    <p>{en ? 'The assistant cannot run tasks, read files, chats or logs.' : 'Ассистент не может запускать задачи, читать файлы, чаты или журналы.'}</p>
+    <p>{fullAccess ? (en ? 'Normal Eva safety and approval rules remain in force. Full control does not grant raw file, chat, shell, credential or log access.' : 'Обычные правила безопасности и подтверждений Евы остаются в силе. Полный доступ не даёт прямого доступа к файлам, чатам, оболочке, ключам или журналам.') : (en ? 'The assistant cannot run tasks, read files, chats or logs.' : 'Ассистент не может запускать задачи, читать файлы, чаты или журналы.')}</p>
     <p>{en ? 'Compare this full fingerprint with the one displayed by your local adapter.' : 'Сравните этот полный отпечаток с отпечатком в окне локального адаптера.'}</p>
     <code className="local-assistant-fingerprint">{grant.fingerprint}</code>
     <fieldset disabled={pending}>
       <legend>{en ? 'Choose permissions' : 'Выберите разрешения'}</legend>
+      <label><input type="checkbox" checked={fullAccess} onChange={event => { setFullAccess(event.target.checked); setVerified(false) }}/><strong>{en ? 'Full access' : 'Полный доступ'}</strong></label>
+      {fullAccess ? <p>{en ? 'All current and future registered Hive projects: list, status, direct Hive pause/resume without repeated consent, and enabling/disabling future schedule runs. Ordinary project registration metadata is also available, but not the live chat sidebar or direct chat task control. No per-project selection. Proposals still require owner review.' : 'Все текущие и будущие зарегистрированные проекты Улья: список, статус, пауза и возобновление без повторного согласия, включение и отключение будущих запусков расписания. Доступны сведения о регистрации обычных проектов в ядре, но не текущий список чатов и не управление чат-задачами. Выбирать проекты по отдельности не нужно. Предложения требуют просмотра владельцем.'}</p> : null}
+      {!fullAccess ? <>
       <label><input type="checkbox" checked={projectAccess} onChange={event => {
         setProjectAccess(event.target.checked); setVerified(false)
         if (!event.target.checked) { setProject(''); setProposals(false) }
@@ -323,6 +330,7 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
         <label><input type="checkbox" checked={proposals} disabled={!project || !verified} onChange={event => setProposals(event.target.checked)}/>{en ? 'Allow task proposals for this project' : 'Разрешить предложения задач для этого проекта'}</label>
       </> : null}
       <label><input type="checkbox" checked={inventoryAccess} onChange={event => { setInventoryAccess(event.target.checked); setVerified(false) }}/>{en ? 'Names and status of all current and future registered Hive projects (read-only)' : 'Названия и статус всех текущих и будущих зарегистрированных проектов Улья (только чтение)'}</label>
+      </> : null}
       <label><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)}/>{en ? 'I verified the fingerprint of my local adapter.' : 'Я сравнил отпечаток моего локального адаптера.'}</label>
     </fieldset>
     <p>{en ? 'Proposals appear in a confirmation window anywhere in Eva; they never start a task automatically.' : 'Предложения появляются в окне подтверждения в любом разделе Евы и никогда не запускают задачу автоматически.'}</p>
@@ -331,6 +339,7 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
       {!editing ? <button type="button" disabled={pending} onClick={() => void send('local_bridge.revoke', grant)}>{en ? 'Decline' : 'Отклонить'}</button> : null}
       <button type="button" disabled={pending || !valid} onClick={() => void send(editing ? 'local_bridge.owner_update_scope' : 'local_bridge.approve', grant, undefined, { fingerprint:verified ? grant.fingerprint : '', scope, project:selectedProject, proposals:selectedProposals })}>
         {editing ? (en ? 'Save permissions' : 'Сохранить разрешения') :
+          scope === 'full_control' ? (en ? 'Allow full access' : 'Разрешить полный доступ') :
           scope === 'hive_inventory' ? (en ? 'Allow read-only project list' : 'Разрешить список проектов') :
           scope === 'project_and_hive_inventory' ? (en ? 'Allow selected permissions' : 'Разрешить выбранный доступ') :
           proposals ? (en ? 'Allow status and proposals' : 'Разрешить статус и предложения') : (en ? 'Allow read-only status' : 'Разрешить чтение статуса')}
@@ -379,8 +388,9 @@ export function LocalAssistantAccessPanel(): React.JSX.Element | null {
         grant.state === 'active' ? (en ? 'Active' : 'Доступ открыт') :
         grant.state === 'expired' ? (en ? 'Expired' : 'Срок истёк') : (en ? 'Revoked' : 'Отозван')}</strong>
       <p className="local-assistant-fingerprint">{grant.fingerprint}</p>
-      {hasInventory(grant) ? <p>{en ? 'All registered Hive projects · Names and read-only status' : 'Все зарегистрированные проекты Улья · Названия и статус'}</p> : null}
-      {hasProject(grant) ? <p>{projects.find(project => project.project_id === grant.project_id)?.label ?? grant.project_id} · {grant.allow_proposals ? (en ? 'Status and proposals' : 'Статус и предложения') : (en ? 'Read-only status' : 'Только статус')}</p> : null}
+      {grant.scope_kind === 'full_control' ? <p>{en ? 'Full access · Hive status/lifecycle, schedules, registered project metadata, proposals' : 'Полный доступ · Улей и расписания, сведения о зарегистрированных проектах, предложения'}</p> :
+        hasInventory(grant) ? <p>{en ? 'All registered Hive projects · Names and read-only status' : 'Все зарегистрированные проекты Улья · Названия и статус'}</p> : null}
+      {grant.project_id !== null && hasProject(grant) ? <p>{projects.find(project => project.project_id === grant.project_id)?.label ?? grant.project_id} · {grant.allow_proposals ? (en ? 'Status and proposals' : 'Статус и предложения') : (en ? 'Read-only status' : 'Только статус')}</p> : null}
       {grant.state === 'active' ? <p>{en ? 'Expires: ' : 'Действует до: '}{new Date(grant.expires_at_ms).toLocaleString(en ? 'en-US' : 'ru-RU')}</p> : null}
       {grant.state === 'active' ? <button type="button" disabled={!connected || pending || grant.expires_at_ms <= Date.now()} onClick={() => edit(grant)}>{en ? 'Change permissions' : 'Изменить разрешения'}</button> : null}
       {grant.state === 'pairing' ? <button type="button" disabled={!connected || pending} onClick={() => reopen(grant)}>{en ? 'Review request' : 'Рассмотреть запрос'}</button> : null}

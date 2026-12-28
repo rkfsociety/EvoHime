@@ -2,6 +2,46 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core999-hive-live-publication-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": "0.0.000999",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 58,
+        "completedTasks": 1,
+        "errors": 2
+      },
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "note": {
+        "ru": "В промежуточном локальном срезе зарегистрированы 58 запросов и ответов, одна завершённая задача, два обычных сбоя инструментов и успешный push подтверждён независимым удалённым SHA. Последующий цикл и CI тестового проекта не подтверждены.",
+        "en": "The interim local slice recorded 58 requests and responses, one completed task, two ordinary tool errors, and a successful push independently verified against the remote SHA. The subsequent cycle and the test project CI remain unverified."
+      }
+    },
+    {
+      "id": "local-assistant-bridge-global-live-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Windows",
+      "version": "0.0.000999",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "note": {
+        "ru": "Установленный комплект 1365: комбинированное разрешение, два подписанных чтения и глобальное предложение поверх обычного чата подтверждены владельцем. Статус предложения reviewed, активных агентов после просмотра нет. Прямой облачный транспорт, запуск задач и управление обновлением в этом тесте не проверялись.",
+        "en": "Installed set 1365: combined permission, two signed reads, and a global proposal over an ordinary chat were confirmed by the owner. Proposal status reviewed; no active agents after review. Direct cloud transport, task launching, and update control were not tested."
+      }
+    },
+    {
       "id": "local-assistant-bridge-live-2026-12-28",
       "date": "2026-12-28",
       "platform": "Windows",

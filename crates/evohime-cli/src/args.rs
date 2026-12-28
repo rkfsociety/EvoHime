@@ -21,6 +21,36 @@ fn valid_bridge_connection(value: &str) -> bool {
         .is_some_and(valid_bridge_uuid)
 }
 
+fn bridge_project_arg(args: &[String], start: usize) -> Result<Option<String>, ParseError> {
+    match args.get(start..) {
+        Some([]) => Ok(None),
+        Some([flag, project])
+            if flag == "--project"
+                && !project.is_empty()
+                && project.len() <= 128
+                && !project.chars().any(char::is_control) =>
+        {
+            Ok(Some(project.clone()))
+        }
+        _ => Err(ParseError::Usage),
+    }
+}
+
+fn valid_bridge_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn valid_schedule_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+
 /// Parses one command and validates its bounded text arguments.
 ///
 /// The first element is the command name. For `run`, workspace should be passed
@@ -125,9 +155,10 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
         }
         "bridge" => match args.get(1).map(String::as_str) {
             Some("request") if args.len() == 2 => Ok(Command::BridgeRequest),
-            Some("status") if args.len() == 3 && valid_bridge_connection(&args[2]) => {
+            Some("status") if args.get(2).is_some_and(|id| valid_bridge_connection(id)) => {
                 Ok(Command::BridgeStatus {
                     connection_id: args[2].clone(),
+                    project_id: bridge_project_arg(args, 3)?,
                 })
             }
             Some("inventory") if args.len() == 3 && valid_bridge_connection(&args[2]) => {
@@ -136,25 +167,73 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                 })
             }
             Some(operation @ ("submit-proposal" | "proposal-status" | "cancel-proposal"))
-                if args.len() == 4
-                    && valid_bridge_connection(&args[2])
-                    && valid_bridge_uuid(&args[3]) =>
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id))
+                    && args.get(3).is_some_and(|id| valid_bridge_uuid(id)) =>
             {
                 let connection_id = args[2].clone();
                 let proposal_id = args[3].clone();
+                let project_id = bridge_project_arg(args, 4)?;
                 Ok(match operation {
                     "submit-proposal" => Command::BridgeSubmitProposal {
                         connection_id,
                         proposal_id,
+                        project_id,
                     },
                     "proposal-status" => Command::BridgeProposalStatus {
                         connection_id,
                         proposal_id,
+                        project_id,
                     },
                     _ => Command::BridgeCancelProposal {
                         connection_id,
                         proposal_id,
+                        project_id,
                     },
+                })
+            }
+            Some("hive-lifecycle")
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id))
+                    && args.get(3).is_some_and(|id| valid_bridge_uuid(id))
+                    && args
+                        .get(4)
+                        .is_some_and(|action| matches!(action.as_str(), "pause" | "resume")) =>
+            {
+                Ok(Command::BridgeHiveLifecycle {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                    action: args[4].clone(),
+                    project_id: bridge_project_arg(args, 5)?.ok_or(ParseError::InvalidValue)?,
+                })
+            }
+            Some("project-inventory") if args.len() == 3 && valid_bridge_connection(&args[2]) => {
+                Ok(Command::BridgeProjectInventory {
+                    connection_id: args[2].clone(),
+                })
+            }
+            Some("schedule-inventory")
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id)) =>
+            {
+                Ok(Command::BridgeScheduleInventory {
+                    connection_id: args[2].clone(),
+                    project_id: bridge_project_arg(args, 3)?.ok_or(ParseError::InvalidValue)?,
+                })
+            }
+            Some("schedule-set-enabled")
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id))
+                    && args.get(3).is_some_and(|id| valid_bridge_uuid(id))
+                    && args.get(4).is_some_and(|id| valid_schedule_id(id))
+                    && args.get(5).is_some_and(|id| valid_bridge_digest(id))
+                    && args
+                        .get(6)
+                        .is_some_and(|enabled| matches!(enabled.as_str(), "true" | "false")) =>
+            {
+                Ok(Command::BridgeScheduleSetEnabled {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                    schedule_id: args[4].clone(),
+                    expected_revision: args[5].clone(),
+                    enabled: args[6] == "true",
+                    project_id: bridge_project_arg(args, 7)?.ok_or(ParseError::InvalidValue)?,
                 })
             }
             _ => Err(ParseError::Usage),

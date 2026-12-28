@@ -8,7 +8,7 @@ import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const MAX_LINE = 64 * 1024
-const MAX_REPLY = 64 * 1024
+const MAX_REPLY = 256 * 1024
 const MAX_GOAL_BYTES = 2000
 const TIMEOUT_MS = 35_000
 // The Core shares a one-second admission gate across signed local calls.
@@ -84,16 +84,26 @@ function runCli(args, secretInput) {
 
 const noArgsSchema = {type:'object',properties:{},additionalProperties:false}
 const proposalIdSchema = {type:'string',pattern:proposalIdPattern.source,description:'Stable lowercase UUID v4 chosen by the caller. Reuse this exact ID for checking an uncertain outcome.'}
-const proposalArgsSchema = {type:'object',properties:{proposal_id:proposalIdSchema},required:['proposal_id'],additionalProperties:false}
-const submitArgsSchema = {type:'object',properties:{proposal_id:proposalIdSchema,
+const projectIdSchema = {type:'string',minLength:1,maxLength:128,description:'Exact registered Hive project ID. Required for a full-control grant; omit for a fixed-project grant.'}
+const projectArgsSchema = {type:'object',properties:{project_id:projectIdSchema},additionalProperties:false}
+const proposalArgsSchema = {type:'object',properties:{proposal_id:proposalIdSchema,project_id:projectIdSchema},required:['proposal_id'],additionalProperties:false}
+const submitArgsSchema = {type:'object',properties:{proposal_id:proposalIdSchema,project_id:projectIdSchema,
   goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain proposal text, at most 2000 UTF-8 bytes. The local owner reviews it; no execution is triggered.'}},required:['proposal_id','goal'],additionalProperties:false}
+const lifecycleArgsSchema = {type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,
+  action:{type:'string',enum:['pause','resume'],description:'Pause or resume the existing Hive project only.'}},required:['project_id','operation_id','action'],additionalProperties:false}
+const scheduleInventorySchema={type:'object',properties:{project_id:projectIdSchema},required:['project_id'],additionalProperties:false}
+const scheduleSetSchema={type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,schedule_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},expected_revision:{type:'string',pattern:'^[0-9a-f]{64}$'},enabled:{type:'boolean'}},required:['project_id','operation_id','schedule_id','expected_revision','enabled'],additionalProperties:false}
 const toolList = [
-  {name:'request_pairing',description:'Request local access. Compare the returned public fingerprint in Eva and let the owner explicitly choose one project or read-only Hive inventory access. No automatic consent.',inputSchema:noArgsSchema},
+  {name:'request_pairing',description:'Request local access. Compare the returned public fingerprint in Eva and let the owner explicitly choose one project, inventory, or the explicitly selected full-control scope. No automatic consent.',inputSchema:noArgsSchema},
   {name:'hive_inventory',description:'Read the bounded list and safe statuses of Hive projects only with explicit owner inventory access. Does not read files, open chats, submit proposals or start tasks.',inputSchema:noArgsSchema},
-  {name:'project_status',description:'Read the one approved Hive project status and the grant capabilities. Does not start tasks or change settings.',inputSchema:noArgsSchema},
-  {name:'submit_proposal',description:'Submit owner-reviewable text only if the owner explicitly enabled proposals for this grant. No task execution, target selection or permission changes. Keep the same ID and exact text if an uncertain result is retried.',inputSchema:submitArgsSchema},
-  {name:'get_proposal_status',description:'Read the bounded status of one own proposal, only with the owner-approved proposal scope. Never returns the proposal text or logs.',inputSchema:proposalArgsSchema},
-  {name:'cancel_proposal',description:'Cancel one own pending proposal, only with the owner-approved proposal scope. Does not stop running jobs or cancel other grants.',inputSchema:proposalArgsSchema},
+  {name:'project_status',description:'Read an approved Hive project status and the grant capabilities. Specify project_id for a full-control grant; omit for fixed-project access. Does not start tasks or change settings.',inputSchema:projectArgsSchema},
+  {name:'submit_proposal',description:'Submit owner-reviewable text only if the owner explicitly enabled proposals for this grant. No task execution or permission changes. Specify project_id for full control; omit for fixed-project access. Keep the same ID and exact text if an uncertain result is retried.',inputSchema:submitArgsSchema},
+  {name:'get_proposal_status',description:'Read the bounded status of one own proposal, only with the owner-approved proposal scope. Never returns the proposal text or logs. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
+  {name:'hive_lifecycle',description:'Pause or resume the explicitly selected registered Hive project under the owner-approved full control scope. No new task creation, raw commands or settings outside that project. Reuse an operation_id only for the exact same project and action after an uncertain result.',inputSchema:lifecycleArgsSchema},
+  {name:'project_inventory',description:'List Core-registered ordinary project metadata without paths under full control. This is not the live chat sidebar or permission to launch chat tasks.',inputSchema:noArgsSchema},
+  {name:'schedule_inventory',description:'Read the exact registered Hive project’s existing schedules and bounded run metadata under full control.',inputSchema:scheduleInventorySchema},
+  {name:'schedule_set_enabled',description:'Enable or disable future firings of one existing bound schedule under full control using its exact expected_revision. Does not launch/cancel any running task.',inputSchema:scheduleSetSchema},
+  {name:'cancel_proposal',description:'Cancel one own pending proposal, only with the owner-approved proposal scope. Does not stop running jobs or cancel other grants. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
 ]
 const write = value => process.stdout.write(JSON.stringify(value)+'\n')
 // Back-pressure avoids queuing unbounded output if the MCP host stops reading.
@@ -103,16 +113,16 @@ const error = (id,code,message) => write({jsonrpc:'2.0',id,error:{code,message}}
 const resultText = (value,isError=false) => ({isError,content:[{type:'text',text:JSON.stringify(value)}]})
 const safeCode = value => value === null || (typeof value === 'string' && /^[a-z0-9_]{1,80}$/.test(value))
 const safeCount = value => Number.isSafeInteger(value) && value>=0
-const safeProjectId = value => typeof value === 'string' && value.length>0 && Buffer.byteLength(value,'utf8') <=128 && !/\p{Cc}/u.test(value)
+const safeProjectId = value => typeof value === 'string' && value.length>0 && Buffer.byteLength(value,'utf8') <=128 && !/[\p{Cc}\p{Cs}]/u.test(value)
 const exactKeys = (value,keys) => objectValue(value) && Object.keys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k))
 const validGoal = goal => typeof goal === 'string' && goal.trim().length>0 && Buffer.byteLength(goal,'utf8')<=MAX_GOAL_BYTES && !/[\p{Cc}\p{Cs}]/u.test(goal.replace(/[\n\r\t]/g,''))
 const proposalCapabilities = ['submit_proposal','get_proposal_status','cancel_proposal']
-function projectProjection(result) {
+function projectProjection(result,requestedProject) {
   const caps = result.capabilities
   const allCaps = ['project_status', ...proposalCapabilities]
   if (!Array.isArray(caps) || !caps.includes('project_status') ||
       !(caps.length===1 || (caps.length===4 && allCaps.every(name=>caps.includes(name)))) ||
-      result.schema_version !== 1 || !safeProjectId(result.project_id) ||
+      result.schema_version !== 1 || !safeProjectId(result.project_id) || (requestedProject!==undefined && requestedProject!==result.project_id) ||
       typeof result.label !== 'string' || [...result.label].length>160 || /\p{Cc}/u.test(result.label) ||
       typeof result.paused !== 'boolean' || !safeCode(result.queen_status) || !safeCode(result.reason_code) ||
       !safeCount(result.active_agents) || !safeCount(result.attention_count) ||
@@ -152,14 +162,65 @@ function inventoryProjection(result) {
   })
   return {schema_version:1,observed_at_ms:result.observed_at_ms,projects:rows,total_projects,truncated,capabilities:['hive_inventory']}
 }
-function proposalProjection(result,proposalId) {
-  if (result.proposal_id!==proposalId || !safeProjectId(result.project_id) ||
+function proposalProjection(result,proposalId,requestedProject) {
+  if (result.proposal_id!==proposalId || !safeProjectId(result.project_id) || (requestedProject!==undefined && requestedProject!==result.project_id) ||
       !['pending','cancelled','reviewed','dismissed'].includes(result.state) ||
       !safeCount(result.created_at_ms) || !safeCount(result.updated_at_ms) || result.updated_at_ms<result.created_at_ms) {
     throw new Error('local_bridge_invalid_response')
   }
   return {proposal_id:proposalId,project_id:result.project_id,state:result.state,
     created_at_ms:result.created_at_ms,updated_at_ms:result.updated_at_ms}
+}
+function lifecycleProjection(result,args) {
+  if (result.schema_version!==1 || result.operation_id!==args.operation_id || result.project_id!==args.project_id ||
+      result.action!==args.action || result.paused!==(args.action==='pause') ||
+      !safeCount(result.settings_revision) || !safeCount(result.observed_at_ms)) {
+    throw new Error('local_bridge_invalid_response')
+  }
+  return {schema_version:1,operation_id:result.operation_id,project_id:result.project_id,action:result.action,
+    paused:result.paused,settings_revision:result.settings_revision,observed_at_ms:result.observed_at_ms}
+}
+const validShellProject=value=>typeof value==='string' && /^shell-project-[0-9a-f]{64}$/.test(value) && value.length===78
+const validDigest=value=>typeof value==='string'&&value.length===64&&/^[0-9a-f]{64}$/.test(value)
+const validScheduleId=value=>typeof value==='string'&&value.length<=128&&/^[A-Za-z0-9_.:-]+$/.test(value)&&!/[\p{Cc}\p{Cs}]/u.test(value)
+function ordinaryInventoryProjection(result) {
+  if(result.schema_version!==1||!Array.isArray(result.projects)||result.projects.length>64||typeof result.truncated!=='boolean')throw new Error('local_bridge_invalid_response')
+  const ids=new Set()
+  const projects=result.projects.map(row=>{
+    if(!objectValue(row)||!validShellProject(row.project_id)||ids.has(row.project_id)||!validDigest(row.identity_digest)||
+       typeof row.label!=='string'||[...row.label].length>80||/[\p{Cc}\p{Cs}]/u.test(row.label))throw new Error('local_bridge_invalid_response')
+    ids.add(row.project_id);return {project_id:row.project_id,label:row.label,identity_digest:row.identity_digest}
+  })
+  return {schema_version:1,projects,truncated:result.truncated}
+}
+function scheduleRow(row) {
+  if(!objectValue(row)||!validScheduleId(row.schedule_id)||!validScheduleId(row.definition_id)||!validDigest(row.expected_revision)||
+      !safeCount(row.definition_revision)||typeof row.enabled!=='boolean'||!['daily','background'].includes(row.kind)||
+      !safeCount(row.hour)||row.hour>23||!safeCount(row.minute)||row.minute>59||!Number.isSafeInteger(row.timezone_minutes)||row.timezone_minutes< -1440||row.timezone_minutes>1440||
+      typeof row.last_slot_present!=='boolean')throw new Error('local_bridge_invalid_response')
+  return {schedule_id:row.schedule_id,definition_id:row.definition_id,definition_revision:row.definition_revision,expected_revision:row.expected_revision,
+    enabled:row.enabled,kind:row.kind,hour:row.hour,minute:row.minute,timezone_minutes:row.timezone_minutes,last_slot_present:row.last_slot_present}
+}
+function scheduleInventoryProjection(result,project_id) {
+  if(result.schema_version!==1||result.project_id!==project_id||!Array.isArray(result.schedules)||result.schedules.length>128||!Array.isArray(result.runs)||result.runs.length>128||
+     ['truncated','runs_truncated','scope_filtered'].some(field=>typeof result[field]!=='boolean'))throw new Error('local_bridge_invalid_response')
+  const schedules=result.schedules.map(scheduleRow)
+  if(new Set(schedules.map(row=>row.schedule_id)).size!==schedules.length)throw new Error('local_bridge_invalid_response')
+  const seen=new Set()
+  const runs=result.runs.map(row=>{
+    if(!objectValue(row)||!validScheduleId(row.run_id)||seen.has(row.run_id)||!validScheduleId(row.definition_id)||!safeCount(row.definition_revision)||!safeCount(row.generation)||
+       !['admitted','queued','running','waiting_approval','paused','completed','failed','cancelled','retry_wait','dead_letter','unknown'].includes(row.state)||
+       !schedules.some(schedule=>schedule.definition_id===row.definition_id&&schedule.definition_revision===row.definition_revision))throw new Error('local_bridge_invalid_response')
+    seen.add(row.run_id)
+    return {run_id:row.run_id,definition_id:row.definition_id,definition_revision:row.definition_revision,generation:row.generation,state:row.state}
+  })
+  return {schema_version:1,project_id,schedules,runs,truncated:result.truncated,runs_truncated:result.runs_truncated,scope_filtered:result.scope_filtered}
+}
+function scheduleSetProjection(result,args) {
+  const schedule=scheduleRow(result.schedule)
+  if(result.schema_version!==1||result.project_id!==args.project_id||result.operation_id!==args.operation_id||schedule.schedule_id!==args.schedule_id||schedule.enabled!==args.enabled||
+      typeof result.changed!=='boolean'||typeof result.replayed!=='boolean'||result.affects_future_firings_only!==true)throw new Error('local_bridge_invalid_response')
+  return {schema_version:1,project_id:result.project_id,operation_id:result.operation_id,schedule,changed:result.changed,replayed:result.replayed,affects_future_firings_only:true}
 }
 let nextSignedCallAt = 0
 async function usingKey(args,goal) {
@@ -195,8 +256,8 @@ async function handle(request) {
     const supported=['2025-03-26','2024-11-05']
     const version=supported.includes(params?.protocolVersion) ? params.protocolVersion : supported[0]
     sawInitialize=true
-    reply(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'eva-local-assistant',version:'0.3.0'},
-      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, or read-only Hive inventory. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. No automatic execution, approval or raw commands.'})
+    reply(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'eva-local-assistant',version:'0.4.0'},
+      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, Hive inventory, or full control. For full-control project calls provide the exact registered project_id; omit it for the old fixed-project grant. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. Full control currently permits typed direct pause/resume of a selected Hive project, existing schedule future-firing changes, and Core-registered ordinary project metadata only. It does not expose live chat membership or permit direct ordinary chat tasks. No raw commands or approval bypass.'})
     return
   }
   if (method === 'ping') { reply(id,{}); return }
@@ -208,8 +269,18 @@ async function handle(request) {
   const name = params.name
   if (!toolList.some(tool=>tool.name===name)) { error(id,-32602,'Unknown tool'); return }
   const isProposal=proposalCapabilities.includes(name)
-  const expected=name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:[]
-  if (!exactKeys(args,expected) ||
+  const lifecycle=name==='hive_lifecycle'
+  const scheduleSet=name==='schedule_set_enabled'
+  const scheduleControl=scheduleSet||name==='schedule_inventory'
+  const expected=name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:
+    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:[]
+  const targeted=(isProposal || lifecycle || scheduleControl || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
+  if (targeted) expected.push('project_id')
+  if (!exactKeys(args,expected) || (targeted && !safeProjectId(args.project_id)) ||
+      ((scheduleControl||lifecycle) && !targeted) ||
+      ((scheduleSet||lifecycle) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
+      (lifecycle&&!['pause','resume'].includes(args.action)) ||
+      (scheduleSet&&(!validScheduleId(args.schedule_id)||!validDigest(args.expected_revision)||typeof args.enabled!=='boolean')) ||
       (isProposal && (typeof args.proposal_id!=='string' || args.proposal_id.length!==36 || !proposalIdPattern.test(args.proposal_id))) ||
       (name==='submit_proposal' && !validGoal(args.goal))) {
     error(id,-32602,'Invalid tool arguments'); return
@@ -232,20 +303,40 @@ async function handle(request) {
       reply(id,resultText(inventoryProjection(await usingKey(['bridge','inventory',grantId]))))
       return
     }
+    if(name==='project_inventory') {
+      reply(id,resultText(ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId]))))
+      return
+    }
+    const targetArg=targeted?['--project',args.project_id]:[]
+    if(scheduleControl) {
+      const cmd=scheduleSet?['bridge','schedule-set-enabled',grantId,args.operation_id,args.schedule_id,args.expected_revision,String(args.enabled),...targetArg]:['bridge','schedule-inventory',grantId,...targetArg]
+      const result=await usingKey(cmd)
+      reply(id,resultText(scheduleSet?scheduleSetProjection(result,args):scheduleInventoryProjection(result,args.project_id)))
+      return
+    }
+    if (lifecycle) {
+      const result=await usingKey(['bridge','hive-lifecycle',grantId,args.operation_id,args.action,...targetArg])
+      reply(id,resultText(lifecycleProjection(result,args)))
+      return
+    }
     if (name==='project_status') {
-      reply(id,resultText(projectProjection(await usingKey(['bridge','status',grantId]))))
+      reply(id,resultText(projectProjection(await usingKey(['bridge','status',grantId,...targetArg]),args.project_id)))
       return
     }
     // Owner-bound Core is authoritative for scope. No local optimistic state
-    // or mutable project ID; each command obtains and signs a fresh challenge.
+    // or inferred project ID; each command obtains and signs a fresh challenge.
     const operation=name==='submit_proposal'?'submit-proposal':name==='get_proposal_status'?'proposal-status':'cancel-proposal'
-    const result=await usingKey(['bridge',operation,grantId,args.proposal_id],name==='submit_proposal'?args.goal:undefined)
-    reply(id,resultText(proposalProjection(result,args.proposal_id)))
+    const result=await usingKey(['bridge',operation,grantId,args.proposal_id,...targetArg],name==='submit_proposal'?args.goal:undefined)
+    reply(id,resultText(proposalProjection(result,args.proposal_id,args.project_id)))
   } catch {
     // For mutating operations the response can disappear after Core saves it.
     // Return the request identity and never auto-retry or claim rejection/commit.
-    if (name==='submit_proposal' || name==='cancel_proposal') {
-      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',proposal_id:args.proposal_id,next:'get_proposal_status'},true))
+    if(scheduleSet) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'schedule_inventory'},true))
+    } else if (lifecycle) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,action:args.action,next:'project_status'},true))
+    } else if (name==='submit_proposal' || name==='cancel_proposal') {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',proposal_id:args.proposal_id,...(targeted?{project_id:args.project_id}:{}),next:'get_proposal_status'},true))
     } else {
       reply(id,resultText({error:'local_bridge_rejected_or_unavailable'},true))
     }

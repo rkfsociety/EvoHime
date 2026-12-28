@@ -254,4 +254,74 @@ describe('local assistant owner consent',()=>{
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(operations().filter(operation=>operation==='local_bridge.owner_update_scope')).toHaveLength(2)
   })
+
+  it('requires explicit full-Hive opt-in and fingerprint; reviews proposals against their exact registered project',()=>{
+    const {rerender}=render(surface([],false,true,'connected',false))
+    const allProjects=[...projects,{project_id:'project-b',label:'Project B'}]
+    rerender(surface([response({grants:[grant],projects:allProjects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
+    const full=within(modal).getByRole('checkbox',{name:'Полный доступ'}) as HTMLInputElement
+    expect(full.checked).toBe(false)
+    fireEvent.change(within(modal).getByRole('combobox'),{target:{value:'project-a'}})
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
+    fireEvent.click(full)
+    expect(within(modal).queryByRole('combobox')).toBeNull()
+    expect(within(modal).getByText(/пауза и возобновление без повторного согласия/i)).toBeTruthy()
+    const allow=within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement
+    expect(allow.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
+    fireEvent.click(allow)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true})
+    }))
+    const active={...grant,state:'active',version:2,scope_kind:'full_control',allow_proposals:true}
+    rerender(surface([response(active)],false,true,'connected',false))
+    expect(operations().at(-1)).toBe('local_bridge.owner_proposals')
+    const proposal={connection_id:connectionId,grant_version:2,proposal_id:proposalId,project_id:'project-b',state:'pending',goal:'Проверить другой проект',created_at_ms:1000,updated_at_ms:1001}
+    rerender(surface([response({proposals:[proposal]})],false,true,'connected',false))
+    const incoming=screen.getByRole('dialog',{name:'Новое предложение задачи'})
+    expect(within(incoming).getByText('Project B')).toBeTruthy()
+    fireEvent.click(within(incoming).getByRole('button',{name:'Подтвердить просмотр'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.owner_review_proposal',connectionId,expectedVersion:2,
+      payload:JSON.stringify({proposal_id:proposalId,project_id:'project-b'})
+    }))
+    rerender(surface([response({proposal_id:proposalId,project_id:'project-b',state:'reviewed',updated_at_ms:1002})],false,true,'connected',false))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+  it('changes an existing fixed grant to full Hive only with explicit owner confirmation and keeps revoke available',()=>{
+    locale.value='en'
+    const active={...grant,state:'active',version:2,scope_kind:'project',project_id:'project-a',allow_proposals:false}
+    const {rerender}=render(surface([]))
+    rerender(surface([response({grants:[active],projects})]))
+    rerender(surface([response({proposals:[]})]))
+    fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
+    const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
+    const full=within(modal).getByRole('checkbox',{name:'Full access'}) as HTMLInputElement
+    expect(full.checked).toBe(false)
+    fireEvent.click(full)
+    const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    fireEvent.click(save)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true})
+    }))
+    const updated={...active,version:3,scope_kind:'full_control',project_id:null,allow_proposals:true}
+    rerender(surface([response(updated)]))
+    rerender(surface([response({proposals:[]})]))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
+    const reopened=screen.getByRole('dialog',{name:'Change local assistant permissions'})
+    expect((within(reopened).getByRole('checkbox',{name:'Full access'}) as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(within(reopened).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    expect((within(reopened).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(reopened).getByRole('button',{name:'Cancel'}))
+    fireEvent.click(screen.getByRole('button',{name:'Revoke local access'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({operation:'local_bridge.revoke',connectionId,expectedVersion:3}))
+    rerender(surface([response({...updated,state:'revoked',version:4})]))
+    expect(screen.queryByRole('button',{name:'Change permissions'})).toBeNull()
+  })
 })

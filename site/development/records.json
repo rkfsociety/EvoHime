@@ -24,8 +24,8 @@
         "en": "Secure local assistant bridge"
       },
       "summary": {
-        "ru": "Проверка установленного Windows-комплекта 1362 (Core 996, UI 562, CLI 112) подтвердила подписанную привязку, получение статуса проекта, доставку предложения в интерфейс и отмену без запуска агента. При слишком частых вызовах срабатывает общий секундный лимит Core; после паузы статус доступен, повторная запись не появилась. Прямой облачный транспорт и управление другими процессами не подтверждены.",
-        "en": "Installed Windows compatible set 1362 (Core 996, UI 562, CLI 112) verified signed pairing, project status, delivery of a proposal to the UI and cancellation without starting an agent. Rapid calls hit the shared one-second Core limit; status recovered after a pause and no duplicate proposal appeared. Direct cloud transport and control of other processes remain unverified."
+        "ru": "Комплекты 1362 и 1365 проверены в установленной Еве: подписанное подключение, комбинированная область, получение статуса и глобальное предложение над обычным чатом. Просмотр не запустил агента. Следующая цель — явный единый отзывный грант для типизированного управления проектами, расписаниями, проверочными задачами и штатным обновлением; прямой облачный транспорт и полный цикл пока не подтверждены.",
+        "en": "Installed sets 1362 and 1365 verified signed pairing, combined scope, status reads and a global proposal above an ordinary chat. Review did not start an agent. The next goal is one explicit revocable grant for typed project, schedule, test-task and verified-update controls; direct cloud transport and the complete cycle remain unverified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/local-assistant-bridge.md"
     },

@@ -61,6 +61,19 @@ impl SettingsDatabase {
                 route_id TEXT NOT NULL,
                 model_id TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS local_assistant_hive_lifecycle_receipts (
+                connection_id TEXT NOT NULL,
+                operation_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                binding_digest TEXT NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('pause', 'resume')),
+                grant_revision INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL,
+                settings_revision INTEGER NOT NULL,
+                observed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(connection_id, operation_id)
              );",
         )?;
         if current_version < SETTINGS_DATABASE_SCHEMA_VERSION {

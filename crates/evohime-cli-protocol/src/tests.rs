@@ -633,3 +633,227 @@ async fn proposal_operations_sign_command_id_and_goal_digest_with_fresh_challeng
     assert_eq!(cancelled["state"], "cancelled");
     server.await.unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn full_hive_status_and_proposal_operations_sign_the_exact_project_target() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
+    let context = session::LaunchContext::generate(String::new(), String::new(), 1).unwrap();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let private_hex = hex::encode(pkcs8.as_ref());
+    let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let public = keypair.public_key().as_ref().to_vec();
+    let connection = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let proposal_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let project = "project-a";
+    let goal = "Проверить проект";
+    let operations = [
+        "local_bridge.status",
+        "local_bridge.submit_proposal",
+        "local_bridge.get_proposal_status",
+        "local_bridge.cancel_proposal",
+        "local_bridge.hive_lifecycle",
+        "local_bridge.hive_lifecycle",
+        "local_bridge.status",
+    ];
+    let lifecycle_ids = [
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    ];
+    let (client_stream, server_stream) = duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = tokio::io::split(server_stream);
+        transport::write_frame(&mut writer, &event_with_auth_challenge(1).encode_to_vec())
+            .await
+            .unwrap();
+        let data = transport::read_frame(&mut reader).await.unwrap();
+        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+        let Some(generated::command_envelope::Command::Handshake(handshake)) = envelope.command
+        else {
+            panic!("handshake")
+        };
+        transport::write_frame(&mut writer, &ready_event(2).encode_to_vec())
+            .await
+            .unwrap();
+        let reply = |request_id: &str, result: serde_json::Value| {
+            let mut event = ready_event(0);
+            event.event_type = "local_assistant_bridge.result".into();
+            event.event = None;
+            event.payload = serde_json::to_vec(
+                &json!({"accepted":true,"request_id":request_id,"result":result}),
+            )
+            .unwrap();
+            event
+        };
+        for (i, operation) in operations.into_iter().enumerate() {
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(challenge)) =
+                envelope.command
+            else {
+                panic!("challenge")
+            };
+            assert_eq!(challenge.operation, "local_bridge.challenge");
+            assert!(challenge.payload.is_empty());
+            let nonce = hex::encode([u8::try_from(i + 1).unwrap(); 32]);
+            transport::write_frame(
+                &mut writer,
+                &reply(
+                    &envelope.request_id,
+                    json!({"connection_id":connection,"version":3,"nonce":nonce}),
+                )
+                .encode_to_vec(),
+            )
+            .await
+            .unwrap();
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(call)) =
+                envelope.command
+            else {
+                panic!("bridge call")
+            };
+            assert_eq!(call.operation, operation);
+            assert_eq!(call.expected_version, 3);
+            let payload: serde_json::Value = serde_json::from_slice(&call.payload).unwrap();
+            assert_eq!(payload["project_id"], project);
+            let lifecycle = operation == "local_bridge.hive_lifecycle";
+            let lifecycle_action = if i == 4 { "pause" } else { "resume" };
+            let action_id = if operation == "local_bridge.status" {
+                ""
+            } else if lifecycle {
+                lifecycle_ids[i - 4]
+            } else {
+                proposal_id
+            };
+            if lifecycle {
+                assert_eq!(payload["operation_id"], action_id);
+                assert_eq!(payload["action"], lifecycle_action);
+            } else if !action_id.is_empty() {
+                assert_eq!(payload["proposal_id"], proposal_id);
+            }
+            let digest = if lifecycle {
+                hex::encode(
+                    ring::digest::digest(&ring::digest::SHA256, lifecycle_action.as_bytes())
+                        .as_ref(),
+                )
+            } else if operation == "local_bridge.submit_proposal" {
+                assert_eq!(payload["goal"], goal);
+                hex::encode(ring::digest::digest(&ring::digest::SHA256, goal.as_bytes()).as_ref())
+            } else {
+                String::new()
+            };
+            let signature = hex::decode(payload["signature"].as_str().unwrap()).unwrap();
+            let message = session::local_assistant_project_challenge_message(
+                connection,
+                &handshake.client_id,
+                3,
+                &envelope.request_id,
+                &nonce,
+                operation,
+                project,
+                action_id,
+                &digest,
+            );
+            let verifier =
+                ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &public);
+            verifier.verify(&message, &signature).unwrap();
+            let other = session::local_assistant_project_challenge_message(
+                connection,
+                &handshake.client_id,
+                3,
+                &envelope.request_id,
+                &nonce,
+                operation,
+                "other-project",
+                action_id,
+                &digest,
+            );
+            assert!(verifier.verify(&other, &signature).is_err());
+            let result = if lifecycle {
+                json!({"schema_version":1,"operation_id":action_id,"project_id":project,"action":lifecycle_action,"paused":lifecycle_action=="pause","settings_revision":9,"observed_at_ms":200,"secret":"redact"})
+            } else if action_id.is_empty() {
+                json!({"schema_version":1,"observed_at_ms":100,"project_id":if i==6 {"wrong-project"} else {project},"label":"Fixture","paused":false,"queen_status":"active","reason_code":null,"active_agents":1,"attention_count":0,"survey_stale":false,"last_scan_ms":null,"capabilities":["project_status","submit_proposal","get_proposal_status","cancel_proposal"]})
+            } else {
+                json!({"proposal_id":proposal_id,"project_id":project,"state":if i==3 {"cancelled"} else {"pending"},"created_at_ms":5,"updated_at_ms":6})
+            };
+            transport::write_frame(
+                &mut writer,
+                &reply(&envelope.request_id, result).encode_to_vec(),
+            )
+            .await
+            .unwrap();
+        }
+    });
+    let mut client = CoreClient::connect(client_stream, &context, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .local_bridge_status_for_project(connection, &private_hex, Some(project))
+            .await
+            .unwrap()["project_id"],
+        project
+    );
+    assert_eq!(
+        client
+            .local_bridge_submit_proposal_for_project(
+                connection,
+                &private_hex,
+                proposal_id,
+                goal,
+                Some(project)
+            )
+            .await
+            .unwrap()["project_id"],
+        project
+    );
+    assert_eq!(
+        client
+            .local_bridge_get_proposal_status_for_project(
+                connection,
+                &private_hex,
+                proposal_id,
+                Some(project)
+            )
+            .await
+            .unwrap()["proposal_id"],
+        proposal_id
+    );
+    assert_eq!(
+        client
+            .local_bridge_cancel_proposal_for_project(
+                connection,
+                &private_hex,
+                proposal_id,
+                Some(project)
+            )
+            .await
+            .unwrap()["state"],
+        "cancelled"
+    );
+    let paused = client
+        .local_bridge_hive_lifecycle(connection, &private_hex, project, lifecycle_ids[0], "pause")
+        .await
+        .unwrap();
+    assert_eq!(paused["paused"], true);
+    assert!(paused.get("secret").is_none());
+    assert_eq!(
+        client
+            .local_bridge_hive_lifecycle(
+                connection,
+                &private_hex,
+                project,
+                lifecycle_ids[1],
+                "resume"
+            )
+            .await
+            .unwrap()["paused"],
+        false
+    );
+    assert!(client
+        .local_bridge_status_for_project(connection, &private_hex, Some(project))
+        .await
+        .is_err());
+    server.await.unwrap();
+}

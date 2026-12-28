@@ -5,7 +5,7 @@ use evohime_desktop_ipc::{generated, session};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-const MAX_BRIDGE_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_BRIDGE_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_GOAL_BYTES: usize = 2000;
 
 fn valid_hex(value: &str, bytes: usize) -> bool {
@@ -93,10 +93,11 @@ fn safe_pairing(value: &Value, expected_fingerprint: &str) -> Result<Value, Stri
     }
 }
 
+fn valid_project_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
+}
 fn safe_project_id(value: &Value) -> bool {
-    value
-        .as_str()
-        .is_some_and(|id| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control))
+    value.as_str().is_some_and(valid_project_id)
 }
 
 fn safe_proposal(value: &Value, id: &str) -> Result<Value, String> {
@@ -258,6 +259,164 @@ fn safe_inventory(value: &Value) -> Result<Value, String> {
     }))
 }
 
+fn valid_shell_project(id: &str) -> bool {
+    id.strip_prefix("shell-project-")
+        .is_some_and(|digest| valid_hex(digest, 32))
+}
+
+fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let rows = value["projects"].as_array().ok_or(invalid)?;
+    if value["schema_version"].as_u64() != Some(1)
+        || rows.len() > 64
+        || value["truncated"].as_bool().is_none()
+    {
+        return Err(invalid.into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut projects = Vec::new();
+    for row in rows {
+        let project_id = row["project_id"]
+            .as_str()
+            .filter(|id| valid_shell_project(id))
+            .ok_or(invalid)?;
+        let label = row["label"]
+            .as_str()
+            .filter(|label| label.chars().count() <= 80 && !label.chars().any(char::is_control))
+            .ok_or(invalid)?;
+        let digest = row["identity_digest"]
+            .as_str()
+            .filter(|digest| valid_hex(digest, 32))
+            .ok_or(invalid)?;
+        if !ids.insert(project_id) {
+            return Err(invalid.into());
+        }
+        projects.push(json!({"project_id":project_id,"label":label,"identity_digest":digest}));
+    }
+    Ok(json!({"schema_version":1,"projects":projects,"truncated":value["truncated"]}))
+}
+
+#[derive(serde::Serialize)]
+struct ScheduleEnabledRequest<'a> {
+    schedule_id: &'a str,
+    expected_revision: &'a str,
+    enabled: bool,
+}
+fn valid_schedule_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+fn safe_schedule_row(row: &Value) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let schedule_id = row["schedule_id"]
+        .as_str()
+        .filter(|id| valid_schedule_id(id))
+        .ok_or(invalid)?;
+    let definition_id = row["definition_id"]
+        .as_str()
+        .filter(|id| valid_schedule_id(id))
+        .ok_or(invalid)?;
+    let revision = row["expected_revision"]
+        .as_str()
+        .filter(|id| valid_hex(id, 32))
+        .ok_or(invalid)?;
+    let kind = row["kind"]
+        .as_str()
+        .filter(|kind| matches!(*kind, "daily" | "background"))
+        .ok_or(invalid)?;
+    if row["definition_revision"].as_u64().is_none()
+        || row["enabled"].as_bool().is_none()
+        || !row["hour"].as_u64().is_some_and(|hour| hour < 24)
+        || !row["minute"].as_u64().is_some_and(|minute| minute < 60)
+        || !row["timezone_minutes"]
+            .as_i64()
+            .is_some_and(|offset| (-1440..=1440).contains(&offset))
+        || row["last_slot_present"].as_bool().is_none()
+    {
+        return Err(invalid.into());
+    }
+    Ok(
+        json!({"schedule_id":schedule_id,"definition_id":definition_id,"definition_revision":row["definition_revision"],"expected_revision":revision,
+        "enabled":row["enabled"],"kind":kind,"hour":row["hour"],"minute":row["minute"],"timezone_minutes":row["timezone_minutes"],"last_slot_present":row["last_slot_present"]}),
+    )
+}
+fn safe_schedule_inventory(value: &Value, project_id: &str) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let rows = value["schedules"].as_array().ok_or(invalid)?;
+    let runs = value["runs"].as_array().ok_or(invalid)?;
+    if value["schema_version"].as_u64() != Some(1)
+        || value["project_id"].as_str() != Some(project_id)
+        || rows.len() > 128
+        || runs.len() > 128
+        || ["truncated", "runs_truncated", "scope_filtered"]
+            .iter()
+            .any(|field| value[*field].as_bool().is_none())
+    {
+        return Err(invalid.into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut schedules = Vec::new();
+    for row in rows {
+        let id = row["schedule_id"]
+            .as_str()
+            .filter(|id| valid_schedule_id(id))
+            .ok_or(invalid)?;
+        if !ids.insert(id) {
+            return Err(invalid.into());
+        }
+        schedules.push(safe_schedule_row(row)?);
+    }
+    let mut run_ids = std::collections::HashSet::new();
+    let mut run_rows = Vec::new();
+    for run in runs {
+        let id = run["run_id"]
+            .as_str()
+            .filter(|id| valid_schedule_id(id))
+            .ok_or(invalid)?;
+        let definition = run["definition_id"]
+            .as_str()
+            .filter(|id| valid_schedule_id(id))
+            .ok_or(invalid)?;
+        let revision = run["definition_revision"].as_u64().ok_or(invalid)?;
+        let state = run["state"]
+            .as_str()
+            .filter(|state| {
+                matches!(
+                    *state,
+                    "admitted"
+                        | "queued"
+                        | "running"
+                        | "waiting_approval"
+                        | "paused"
+                        | "completed"
+                        | "failed"
+                        | "cancelled"
+                        | "retry_wait"
+                        | "dead_letter"
+                        | "unknown"
+                )
+            })
+            .ok_or(invalid)?;
+        if !run_ids.insert(id)
+            || run["generation"].as_u64().is_none()
+            || !schedules.iter().any(|schedule| {
+                schedule["definition_id"].as_str() == Some(definition)
+                    && schedule["definition_revision"].as_u64() == Some(revision)
+            })
+        {
+            return Err(invalid.into());
+        }
+        run_rows.push(json!({"run_id":id,"definition_id":definition,"definition_revision":revision,"generation":run["generation"],"state":state}));
+    }
+    Ok(
+        json!({"schema_version":1,"project_id":project_id,"schedules":schedules,"runs":run_rows,
+        "truncated":value["truncated"],"runs_truncated":value["runs_truncated"],"scope_filtered":value["scope_filtered"]}),
+    )
+}
+
 impl<S> CoreClient<S>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -383,23 +542,57 @@ where
         id: &str,
         private_key_pkcs8_hex: &str,
     ) -> Result<Value, String> {
-        if !valid_connection(id) {
+        self.local_bridge_status_for_project(id, private_key_pkcs8_hex, None)
+            .await
+    }
+
+    /// Reads a registered project explicitly selected by a full-Hive grant.
+    /// Omit the target only for the legacy fixed-project grant.
+    pub async fn local_bridge_status_for_project(
+        &mut self,
+        id: &str,
+        private_key_pkcs8_hex: &str,
+        project_id: Option<&str>,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) || project_id.is_some_and(|project| !valid_project_id(project)) {
             return Err("invalid_local_bridge_credential".into());
         }
         let keypair = credential(private_key_pkcs8_hex)?;
         let challenge = self.bridge_challenge(id).await?;
         let mut envelope =
             self.bridge_envelope("local_bridge.status", id, challenge.version, Vec::new());
-        let message = session::local_assistant_status_challenge_message(
-            id,
-            &self.client_id,
-            challenge.version,
-            &envelope.request_id,
-            &challenge.nonce,
-        );
+        let message = if let Some(project) = project_id {
+            session::local_assistant_project_challenge_message(
+                id,
+                &self.client_id,
+                challenge.version,
+                &envelope.request_id,
+                &challenge.nonce,
+                "local_bridge.status",
+                project,
+                "",
+                "",
+            )
+        } else {
+            session::local_assistant_status_challenge_message(
+                id,
+                &self.client_id,
+                challenge.version,
+                &envelope.request_id,
+                &challenge.nonce,
+            )
+        };
         let signature = hex::encode(keypair.sign(&message).as_ref());
-        Self::set_bridge_payload(&mut envelope, json!({"signature":signature}))?;
-        safe_project_status(&self.bridge_exchange(envelope).await?)
+        let mut body = json!({"signature":signature});
+        if let Some(project) = project_id {
+            body["project_id"] = json!(project);
+        }
+        Self::set_bridge_payload(&mut envelope, body)?;
+        let projected = safe_project_status(&self.bridge_exchange(envelope).await?)?;
+        if project_id.is_some_and(|project| projected["project_id"].as_str() != Some(project)) {
+            return Err("local_bridge_invalid_response".into());
+        }
+        Ok(projected)
     }
 
     /// Reads the explicitly approved Hive inventory category only. It never
@@ -439,8 +632,12 @@ where
         private_key_pkcs8_hex: &str,
         proposal_id: &str,
         operation: ProposalOperation<'_>,
+        project_id: Option<&str>,
     ) -> Result<Value, String> {
-        if !valid_connection(id) || !valid_uuid(proposal_id) {
+        if !valid_connection(id)
+            || !valid_uuid(proposal_id)
+            || project_id.is_some_and(|project| !valid_project_id(project))
+        {
             return Err("invalid_local_bridge_proposal".into());
         }
         let goal_hash = match &operation {
@@ -454,25 +651,46 @@ where
         let challenge = self.bridge_challenge(id).await?;
         let name = operation.name();
         let mut envelope = self.bridge_envelope(name, id, challenge.version, Vec::new());
-        let message = session::local_assistant_proposal_challenge_message(
-            id,
-            &self.client_id,
-            challenge.version,
-            &envelope.request_id,
-            &challenge.nonce,
-            name,
-            proposal_id,
-            &goal_hash,
-        );
+        let message = if let Some(project) = project_id {
+            session::local_assistant_project_challenge_message(
+                id,
+                &self.client_id,
+                challenge.version,
+                &envelope.request_id,
+                &challenge.nonce,
+                name,
+                project,
+                proposal_id,
+                &goal_hash,
+            )
+        } else {
+            session::local_assistant_proposal_challenge_message(
+                id,
+                &self.client_id,
+                challenge.version,
+                &envelope.request_id,
+                &challenge.nonce,
+                name,
+                proposal_id,
+                &goal_hash,
+            )
+        };
         let signature = hex::encode(keypair.sign(&message).as_ref());
-        let body = match operation {
+        let mut body = match operation {
             ProposalOperation::Submit { goal } => {
                 json!({"proposal_id":proposal_id,"goal":goal,"signature":signature})
             }
             _ => json!({"proposal_id":proposal_id,"signature":signature}),
         };
+        if let Some(project) = project_id {
+            body["project_id"] = json!(project);
+        }
         Self::set_bridge_payload(&mut envelope, body)?;
-        safe_proposal(&self.bridge_exchange(envelope).await?, proposal_id)
+        let projected = safe_proposal(&self.bridge_exchange(envelope).await?, proposal_id)?;
+        if project_id.is_some_and(|project| projected["project_id"].as_str() != Some(project)) {
+            return Err("local_bridge_invalid_response".into());
+        }
+        Ok(projected)
     }
 
     /// Submit a uniquely identified, bounded proposal to the approved project.
@@ -484,8 +702,27 @@ where
         proposal_id: &str,
         goal: &str,
     ) -> Result<Value, String> {
-        self.local_bridge_proposal(id, key, proposal_id, ProposalOperation::Submit { goal })
+        self.local_bridge_submit_proposal_for_project(id, key, proposal_id, goal, None)
             .await
+    }
+
+    /// Submits review-only proposal text to the exact selected project.
+    pub async fn local_bridge_submit_proposal_for_project(
+        &mut self,
+        id: &str,
+        key: &str,
+        proposal_id: &str,
+        goal: &str,
+        project_id: Option<&str>,
+    ) -> Result<Value, String> {
+        self.local_bridge_proposal(
+            id,
+            key,
+            proposal_id,
+            ProposalOperation::Submit { goal },
+            project_id,
+        )
+        .await
     }
 
     /// Query the status of a specific previously submitted proposal without its text.
@@ -495,7 +732,19 @@ where
         key: &str,
         proposal_id: &str,
     ) -> Result<Value, String> {
-        self.local_bridge_proposal(id, key, proposal_id, ProposalOperation::Status)
+        self.local_bridge_get_proposal_status_for_project(id, key, proposal_id, None)
+            .await
+    }
+
+    /// Reads an own proposal with an explicitly bound registered project identifier.
+    pub async fn local_bridge_get_proposal_status_for_project(
+        &mut self,
+        id: &str,
+        key: &str,
+        proposal_id: &str,
+        project_id: Option<&str>,
+    ) -> Result<Value, String> {
+        self.local_bridge_proposal(id, key, proposal_id, ProposalOperation::Status, project_id)
             .await
     }
 
@@ -506,8 +755,207 @@ where
         key: &str,
         proposal_id: &str,
     ) -> Result<Value, String> {
-        self.local_bridge_proposal(id, key, proposal_id, ProposalOperation::Cancel)
+        self.local_bridge_cancel_proposal_for_project(id, key, proposal_id, None)
             .await
+    }
+
+    /// Cancels an own proposal with an explicitly bound registered project identifier.
+    pub async fn local_bridge_cancel_proposal_for_project(
+        &mut self,
+        id: &str,
+        key: &str,
+        proposal_id: &str,
+        project_id: Option<&str>,
+    ) -> Result<Value, String> {
+        self.local_bridge_proposal(id, key, proposal_id, ProposalOperation::Cancel, project_id)
+            .await
+    }
+    /// Applies a fixed pause/resume action to an explicitly selected registered
+    /// Hive project only under the full-Hive grant. Reuse an operation ID only
+    /// for the same project and action after an uncertain result.
+    pub async fn local_bridge_hive_lifecycle(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        operation_id: &str,
+        action: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id)
+            || !valid_project_id(project_id)
+            || !valid_uuid(operation_id)
+            || !matches!(action, "pause" | "resume")
+        {
+            return Err("invalid_local_bridge_lifecycle".into());
+        }
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = "local_bridge.hive_lifecycle";
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let hash =
+            hex::encode(ring::digest::digest(&ring::digest::SHA256, action.as_bytes()).as_ref());
+        let message = session::local_assistant_project_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            project_id,
+            operation_id,
+            &hash,
+        );
+        Self::set_bridge_payload(
+            &mut envelope,
+            json!({
+                "project_id":project_id,"operation_id":operation_id,"action":action,
+                "signature":hex::encode(keypair.sign(&message).as_ref())
+            }),
+        )?;
+        let value = self.bridge_exchange(envelope).await?;
+        if value["schema_version"].as_u64() != Some(1)
+            || value["project_id"].as_str() != Some(project_id)
+            || value["operation_id"].as_str() != Some(operation_id)
+            || value["action"].as_str() != Some(action)
+            || value["paused"].as_bool() != Some(action == "pause")
+            || value["settings_revision"].as_u64().is_none()
+            || value["observed_at_ms"].as_u64().is_none()
+        {
+            return Err("local_bridge_invalid_response".into());
+        }
+        Ok(json!({
+            "schema_version":1,"operation_id":operation_id,"project_id":project_id,
+            "action":action,"paused":value["paused"],"settings_revision":value["settings_revision"],
+            "observed_at_ms":value["observed_at_ms"]
+        }))
+    }
+
+    /// Lists bounded Core-registered ordinary project metadata without paths. Not live chat membership.
+    pub async fn local_bridge_project_inventory(
+        &mut self,
+        id: &str,
+        key: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) {
+            return Err("invalid_local_bridge_credential".into());
+        }
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = "local_bridge.project_inventory";
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_proposal_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            "",
+            "",
+        );
+        Self::set_bridge_payload(
+            &mut envelope,
+            json!({"signature":hex::encode(keypair.sign(&message).as_ref())}),
+        )?;
+        safe_ordinary_inventory(&self.bridge_exchange(envelope).await?)
+    }
+
+    /// Lists only schedules/runs bound to an explicitly selected registered Hive project.
+    pub async fn local_bridge_schedule_inventory(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) || !valid_project_id(project_id) {
+            return Err("invalid_local_bridge_schedule".into());
+        }
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = "local_bridge.schedule_inventory";
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_project_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            project_id,
+            "",
+            "",
+        );
+        Self::set_bridge_payload(
+            &mut envelope,
+            json!({"project_id":project_id,"signature":hex::encode(keypair.sign(&message).as_ref())}),
+        )?;
+        safe_schedule_inventory(&self.bridge_exchange(envelope).await?, project_id)
+    }
+
+    /// Enables/disables future firings only, using the exact observed revision.
+    /// The stable operation ID is bound to the exact project, schedule and state.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn local_bridge_schedule_set_enabled(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        operation_id: &str,
+        schedule_id: &str,
+        expected_revision: &str,
+        enabled: bool,
+    ) -> Result<Value, String> {
+        if !valid_connection(id)
+            || !valid_project_id(project_id)
+            || !valid_uuid(operation_id)
+            || !valid_schedule_id(schedule_id)
+            || !valid_hex(expected_revision, 32)
+        {
+            return Err("invalid_local_bridge_schedule".into());
+        }
+        let request = ScheduleEnabledRequest {
+            schedule_id,
+            expected_revision,
+            enabled,
+        };
+        let body =
+            serde_json::to_vec(&request).map_err(|_| "local_bridge_protocol_error".to_owned())?;
+        let digest = hex::encode(ring::digest::digest(&ring::digest::SHA256, &body).as_ref());
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = "local_bridge.schedule_set_enabled";
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_project_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            project_id,
+            operation_id,
+            &digest,
+        );
+        Self::set_bridge_payload(
+            &mut envelope,
+            json!({"project_id":project_id,"operation_id":operation_id,"request":request,"signature":hex::encode(keypair.sign(&message).as_ref())}),
+        )?;
+        let value = self.bridge_exchange(envelope).await?;
+        let schedule = safe_schedule_row(&value["schedule"])?;
+        if value["schema_version"].as_u64() != Some(1)
+            || value["project_id"].as_str() != Some(project_id)
+            || value["operation_id"].as_str() != Some(operation_id)
+            || schedule["schedule_id"].as_str() != Some(schedule_id)
+            || schedule["enabled"].as_bool() != Some(enabled)
+            || value["changed"].as_bool().is_none()
+            || value["replayed"].as_bool().is_none()
+            || value["affects_future_firings_only"].as_bool() != Some(true)
+        {
+            return Err("local_bridge_invalid_response".into());
+        }
+        Ok(
+            json!({"schema_version":1,"project_id":project_id,"operation_id":operation_id,"schedule":schedule,"changed":value["changed"],"replayed":value["replayed"],"affects_future_firings_only":true}),
+        )
     }
 }
 
@@ -600,5 +1048,43 @@ mod projection_tests {
         assert!(valid_uuid("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
         assert!(!valid_uuid("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"));
         assert!(!valid_uuid("aaaaaaaa-aaaa-1aaa-8aaa-aaaaaaaaaaaa"));
+    }
+    #[test]
+    fn ordinary_inventory_omits_paths_and_rejects_duplicate_projects() {
+        let project_id = format!("shell-project-{}", "a".repeat(64));
+        let digest = "b".repeat(64);
+        let row = json!({"project_id":project_id,"label":"Fixture","identity_digest":digest,"path":"private"});
+        let mut inventory = json!({"schema_version":1,"projects":[row.clone()],"truncated":false});
+        assert!(safe_ordinary_inventory(&inventory).unwrap()["projects"][0]
+            .get("path")
+            .is_none());
+        inventory["projects"] = json!([row.clone(), row]);
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+    }
+
+    #[test]
+    fn schedule_request_digest_order_and_projection_are_fixed() {
+        let digest = "a".repeat(64);
+        let request = ScheduleEnabledRequest {
+            schedule_id: "schedule-1",
+            expected_revision: &digest,
+            enabled: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&request).unwrap(),
+            format!(
+                r#"{{"schedule_id":"schedule-1","expected_revision":"{}","enabled":false}}"#,
+                digest
+            )
+        );
+        let row = json!({"schedule_id":"schedule-1","definition_id":"def-1","definition_revision":1,"expected_revision":digest,"enabled":false,
+          "kind":"daily","hour":14,"minute":15,"timezone_minutes":120,"last_slot_present":false,"path":"private"});
+        let mut inventory = json!({"schema_version":1,"project_id":"registered","schedules":[row],"runs":[{"run_id":"run-1","definition_id":"def-1","definition_revision":1,"generation":2,"state":"completed"}],
+          "truncated":false,"runs_truncated":false,"scope_filtered":false});
+        let projected = safe_schedule_inventory(&inventory, "registered").unwrap();
+        assert!(projected["schedules"][0].get("path").is_none());
+        assert!(safe_schedule_inventory(&inventory, "wrong").is_err());
+        inventory["runs"][0]["definition_revision"] = json!(2);
+        assert!(safe_schedule_inventory(&inventory, "registered").is_err());
     }
 }
