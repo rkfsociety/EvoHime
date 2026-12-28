@@ -102,6 +102,12 @@ pub fn search_workspace_with_progress<F: FnMut(RetrievalProgress)>(
     let started = Instant::now();
     let key = workspace_key(workspace_root)?;
     let generation = active_generation(connection, &key)?.ok_or(RagError::IndexUnavailable)?;
+    // Делегированные задачи (hive) передают в поиск целый длинный prompt:
+    // до планирования и выполнения запрос детерминированно ограничивается,
+    // иначе plan_query отклоняет его как InvalidConfig и поиск деградирует
+    // (audit installed-eva-hive-audit-2026-12-06).
+    let bounded_query = bounded_search_query(query);
+    let query = bounded_query.as_str();
     let mut plan = plan_query(query, filters)?;
     let query_id = format!(
         "query-{}",

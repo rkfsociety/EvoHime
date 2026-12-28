@@ -79,6 +79,37 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn long_delegated_prompt_is_bounded_before_planning() {
+    // Регрессия audit 2026-12-06: hive передал child_prompt длиннее 512
+    // символов; до ограничения plan_query отклонял такой запрос и поиск
+    // деградировал (workspace_rag.search_degraded).
+    let long_query = "Роль: тестовый агент. ".repeat(40);
+    assert!(long_query.trim().chars().count() > MAX_QUERY_CHARS);
+    let bounded = bounded_search_query(&long_query);
+    assert_eq!(bounded.chars().count(), MAX_QUERY_CHARS);
+    assert!(bounded.starts_with("Роль: тестовый агент"));
+    let plan = plan_query(
+        &bounded,
+        QueryFilters {
+            path: None,
+            language: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.strategy, QueryStrategy::Lexical);
+    // Контракт plan_query не изменился: прямой вызов с длинным запросом
+    // по-прежнему отклоняется.
+    assert!(plan_query(
+        &long_query,
+        QueryFilters {
+            path: None,
+            language: None,
+        },
+    )
+    .is_err());
+}
+
+#[test]
 fn planner_is_deterministic_and_rejects_scope_escape() {
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../schemas/workspace-query-plan.schema.json")).unwrap();

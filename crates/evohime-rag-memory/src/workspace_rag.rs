@@ -468,6 +468,23 @@ pub fn workspace_key(root: &Path) -> Result<String, RagError> {
     Ok(format!("workspace-{}", sha256_hex(normalized.as_bytes())))
 }
 
+/// Максимальная длина запроса к поиску в символах.
+pub const MAX_QUERY_CHARS: usize = 512;
+
+/// Детерминированно ограничивает запрос к поиску [`MAX_QUERY_CHARS`]
+/// символами с сохранением начала (обрезка по границам символов, без
+/// разрыва UTF-8). Короткие запросы возвращаются после `trim` без
+/// изменений. Применяется к длинным prompt-текстам делегированных задач
+/// до вызова [`plan_query`], чтобы поиск не деградировал на отказе
+/// валидатора длины.
+pub fn bounded_search_query(query: &str) -> String {
+    let trimmed = query.trim();
+    if trimmed.chars().count() <= MAX_QUERY_CHARS {
+        return trimmed.to_string();
+    }
+    trimmed.chars().take(MAX_QUERY_CHARS).collect()
+}
+
 pub fn plan_query(query: &str, filters: QueryFilters) -> Result<QueryPlan, RagError> {
     let trimmed = query.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 512 {
