@@ -310,7 +310,9 @@ describe('responsive shell layout contract', () => {
   it('keeps the context treemap visible when the category tables overflow', () => {
     expect(stylesheet).toMatch(/\.context-panel \.trace-panel__content > \* \{ flex-shrink: 0; \}/)
     expect(stylesheet).toMatch(/\.context-treemap \{[^}]*min-height: 152px;/)
-    expect(tracePanel).toContain("translate('Карта контекста')")
+    expect(tracePanel).toContain('const t = (text: string) => translate(text, locale)')
+    expect(tracePanel).toContain("className=\"context-treemap\" aria-label={t('Карта контекста')}")
+    expect(tracePanel).toContain("t('Оценка распределения')")
   })
 
   it('allows the top and status bars to wrap instead of overflowing', () => {
