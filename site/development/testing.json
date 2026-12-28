@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core989-production-release-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Core CI",
+      "version": "0.0.000989",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/current-state.md",
+      "note": {
+        "ru": "Core989 опубликован из `fcee7335801406b676e9ff954ded286fc3eb8a07`: [CI 52281972910](https://github.com/rkfsociety/EvoHime/actions/runs/52281972910) полностью зелёный, все десять заданий модуля успешны включая lint; юнит-тесты 1475 (180 тяжёлых и 1295 основных, 0 ошибок), интеграционные и support-наборы успешны (1 пропущен). Тег `module-core-v0.0.000989` указывает на тот же коммит; фактический `evohime-core.exe` — 74 320 896 байт, SHA-256 `b856e38b8f54cd7f0be924bf1893970f390793c74dd87a788f8bae967446a08f`; совместимый комплект пересобран и опубликован. Живой запуск на устройстве и повтор исходных задач не выполнялись.",
+        "en": "Core989 published from fcee7335801406b676e9ff954ded286fc3eb8a07; CI 52281972910 fully green, all ten module jobs passed including lint; 1475 unit tests (180 heavy and 1295 main, zero failures), integration and support suites passed (one ignored). Tag module-core-v0.0.000989 points at the same commit; the actual evohime-core.exe is 74,320,896 bytes, SHA-256 b856e38b8f54cd7f0be924bf1893970f390793c74dd87a788f8bae967446a08f; the compatible set was rebuilt and published. No live device run or replay of the original tasks yet."
+      }
+    },
+    {
+      "id": "core989-candidate-ci-repairs-2026-12-28",
+      "date": "2026-12-28",
+      "platform": "Core CI",
+      "version": "0.0.000989",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/current-state.md",
+      "note": {
+        "ru": "Два первых прогона того же изменения остановились на качестве кода нового тестового кода: [52277454199](https://github.com/rkfsociety/EvoHime/actions/runs/52277454199) — девять отклонений cargo fmt в новых тестах и литералах (компиляция и все тесты того прогона были успешны); [52279827002](https://github.com/rkfsociety/EvoHime/actions/runs/52279827002) — clippy io_other_error в двух местах регрессионного теста конфигурации (шаг fmt уже прошёл). Обе правки внесены до публикации; финальный прогон 52281972910 полностью зелёный. Сами повторные прогоны не являются доказательством качества исправлений.",
+        "en": "The first two runs of the same change stopped on code quality in new test code: 52277454199 — nine cargo fmt deviations in new tests and literals (compilation and all tests of that run had passed); 52279827002 — clippy io_other_error in two places of the configuration regression test (the fmt step had already passed). Both fixes landed before publication; final run 52281972910 is fully green. Repeat runs are not evidence of the fixes' quality themselves."
+      }
+    },
+    {
       "id": "core989-trace-analysis-autonomous-repair-2026-12-28",
       "date": "2026-12-28",
       "platform": "Windows",
@@ -3970,8 +4006,8 @@
         "en": "False policy denial stopped file reads"
       },
       "note": {
-        "ru": "Модель вызвала чтение с выдуманным идентификатором закреплённого набора; при его отсутствии Core возвращал отказ политики, и задача останавливалась как повторный сбой. Это единственный подтверждённый отказ доступа за все хранимые дни журналов (22–28.12). Кандидат Core989 превращает невалидные аргументы такого чтения в восстанавливаемое сообщение с подсказкой повторить без идентификатора; настоящие проверки авторизации не изменены, регрессионный тест добавлен. Подтверждение — ожидаемый CI; живой повтор после публикации не выполнялся.",
-        "en": "The model issued a read with an invented reference-set identifier; without such a set Core returned a policy denial and the task stopped as a repeated failure. This was the only confirmed access denial across all stored log days (Dec 22–28). Core989 candidate turns malformed arguments of such reads into a recoverable message with retry guidance; real authorization checks are unchanged and a regression test was added. CI confirmation pending; no live replay after publication yet."
+        "ru": "Модель вызвала чтение с выдуманным идентификатором закреплённого набора; при его отсутствии Core возвращал отказ политики, и задача останавливалась как повторный сбой. Это единственный подтверждённый отказ доступа за все хранимые дни журналов (22–28.12). Кандидат Core989 превращает невалидные аргументы такого чтения в восстанавливаемое сообщение с подсказкой повторить без идентификатора; настоящие проверки авторизации не изменены, регрессионный тест добавлен. CI кандидата зелёный, Core989 опубликован (тег `module-core-v0.0.000989` → `fcee73358`); живой повтор после публикации не выполнялся.",
+        "en": "The model issued a read with an invented reference-set identifier; without such a set Core returned a policy denial and the task stopped as a repeated failure. This was the only confirmed access denial across all stored log days (Dec 22–28). Core989 candidate turns malformed arguments of such reads into a recoverable message with retry guidance; real authorization checks are unchanged and a regression test was added. Candidate CI green, Core989 published (tag module-core-v0.0.000989 → fcee73358); no live replay after publication yet."
       },
       "source": "docs/current-state.md",
       "history": [
@@ -3990,8 +4026,8 @@
         "en": "Model configuration failure ended tasks without a reason"
       },
       "note": {
-        "ru": "Задача Улья упала сразу после двух завершённых делегирований с обобщённой ошибкой конфигурации модели: в трассе и аудите не было ни модели, ни маршрута, ни диагностируемой детали, точная причина подготовки потерялась внутри цепочки. Кандидат Core989 записывает точную причину в локальный журнал Core с именем стадии и добавляет в трасу закрытое поле, прошедшее через тот же канал скрытия данных; стабильные коды классификации сохранены, сырые провайдерские тексты наружу не передаются. Регрессионный тест добавлен; подтверждение — ожидаемый CI, живой повтор не выполнялся.",
-        "en": "A Hive task failed right after two completed delegations with a generic model configuration error: neither trace nor audit carried the model, route or any diagnosable detail, and the exact preparation cause was lost inside the chain. Core989 candidate records the exact cause in the local Core log with the failing stage and adds a redacted field to the model trace through the same secret-hiding channel; stable classification codes are preserved and raw provider texts never leave. Regression test added; CI confirmation pending, no live replay yet."
+        "ru": "Задача Улья упала сразу после двух завершённых делегирований с обобщённой ошибкой конфигурации модели: в трассе и аудите не было ни модели, ни маршрута, ни диагностируемой детали, точная причина подготовки потерялась внутри цепочки. Кандидат Core989 записывает точную причину в локальный журнал Core с именем стадии и добавляет в трасу закрытое поле, прошедшее через тот же канал скрытия данных; стабильные коды классификации сохранены, сырые провайдерские тексты наружу не передаются. Регрессионный тест добавлен; CI кандидата зелёный, Core989 опубликован (тег `module-core-v0.0.000989` → `fcee73358`); живой повтор не выполнялся.",
+        "en": "A Hive task failed right after two completed delegations with a generic model configuration error: neither trace nor audit carried the model, route or any diagnosable detail, and the exact preparation cause was lost inside the chain. Core989 candidate records the exact cause in the local Core log with the failing stage and adds a redacted field to the model trace through the same secret-hiding channel; stable classification codes are preserved and raw provider texts never leave. Regression test added; candidate CI green, Core989 published (tag module-core-v0.0.000989 → fcee73358); no live replay yet."
       },
       "source": "docs/current-state.md",
       "history": [
@@ -4094,8 +4130,8 @@
         "en": "Autonomous implementation stops after preparation"
       },
       "note": {
-        "ru": "Два живых цикла Core 979 завершились required_mutation_idle на шаге 6 из 32 при реальной подготовительной работе. Исполнители получали недостаточные бюджеты; три назначения требуют пересмотра. Диагностическое имя duplicate_loop не соответствует подтверждённой причине. Кандидат Core989 исправляет механизм в исходниках: новое подтверждённое исследование до первой правки продлевает только отсчёт простоя в ограниченном пуле кредитов (до 6 шагов), все прочие защитные лимиты сохранены; исчерпание бюджета отдельной попытки больше не провал задачи — для обычных задач добавлено ровно одно автоматическое продолжение с контрольной точкой и сохранённым итогом. Регрессионные тесты добавлены; подтверждение — ожидаемый CI, живой повтор после публикации не выполнялся.",
-        "en": "Two live Core 979 cycles stopped at required_mutation_idle, step 6 of 32, despite actual preparatory work. Implementers received insufficient budgets; three assignments need revision. The duplicate_loop diagnostic name does not match the confirmed reason. Core989 candidate fixes the mechanism in source: newly confirmed research before the first edit extends only the idle cutoff within a bounded credit pool (up to six steps), all other guards preserved; exhausting one attempt's budget no longer fails the task — ordinary tasks get exactly one automatic continuation with a checkpoint and the preserved result. Regression tests added; CI confirmation pending, no live replay after publication yet."
+        "ru": "Два живых цикла Core 979 завершились required_mutation_idle на шаге 6 из 32 при реальной подготовительной работе. Исполнители получали недостаточные бюджеты; три назначения требуют пересмотра. Диагностическое имя duplicate_loop не соответствует подтверждённой причине. Кандидат Core989 исправляет механизм в исходниках: новое подтверждённое исследование до первой правки продлевает только отсчёт простоя в ограниченном пуле кредитов (до 6 шагов), все прочие защитные лимиты сохранены; исчерпание бюджета отдельной попытки больше не провал задачи — для обычных задач добавлено ровно одно автоматическое продолжение с контрольной точкой и сохранённым итогом. Регрессионные тесты добавлены; CI кандидата зелёный, Core989 опубликован (тег `module-core-v0.0.000989` → `fcee73358`); живой повтор после публикации не выполнялся.",
+        "en": "Two live Core 979 cycles stopped at required_mutation_idle, step 6 of 32, despite actual preparatory work. Implementers received insufficient budgets; three assignments need revision. The duplicate_loop diagnostic name does not match the confirmed reason. Core989 candidate fixes the mechanism in source: newly confirmed research before the first edit extends only the idle cutoff within a bounded credit pool (up to six steps), all other guards preserved; exhausting one attempt's budget no longer fails the task — ordinary tasks get exactly one automatic continuation with a checkpoint and the preserved result. Regression tests added; candidate CI green, Core989 published (tag module-core-v0.0.000989 → fcee73358); no live replay after publication yet."
       },
       "source": "docs/audit-hive-core979-live-2026-12-27.md",
       "history": [
