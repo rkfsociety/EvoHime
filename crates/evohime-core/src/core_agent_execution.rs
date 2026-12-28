@@ -1880,9 +1880,7 @@ fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
 /// stranded forever. File-mutation tools stay unavailable through their own
 /// recovery path ([`recover_file_tool_for_read`]), not through a frozen
 /// counter here.
-fn advance_tool_recovery_cooldowns(
-    escalations: &mut std::collections::HashMap<String, u32>,
-) {
+fn advance_tool_recovery_cooldowns(escalations: &mut std::collections::HashMap<String, u32>) {
     escalations.retain(|_name, remaining| {
         *remaining = remaining.saturating_sub(1);
         *remaining > 0
@@ -12223,10 +12221,8 @@ mod tests {
                 super::workspace_file_revision_key("b.txt").expect("path"),
             ]),
         )]);
-        let mut escalations =
-            std::collections::HashMap::from([(super::TOOL_EDIT.to_owned(), 2)]);
-        let mut failures =
-            std::collections::HashMap::from([(super::TOOL_EDIT.to_owned(), 3)]);
+        let mut escalations = std::collections::HashMap::from([(super::TOOL_EDIT.to_owned(), 2)]);
+        let mut failures = std::collections::HashMap::from([(super::TOOL_EDIT.to_owned(), 3)]);
         super::recover_file_tool_for_read(
             "other.txt",
             &mut failed_paths,
