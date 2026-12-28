@@ -796,7 +796,9 @@ mod tests {
         let queen = super::build_agent_system_prompt_profile(&["hive_delegate_agent".into()], true);
         assert!(queen.text.contains("`role` и `prompt`"));
         assert!(queen.text.contains("непересекающихся областей"));
-        assert!(queen.text.contains("Core ограничит область файлов"));
+        assert!(queen.text.contains("Core ограничит область записи"));
+        assert!(queen.text.contains("ровно один подтверждённый путь"));
+        assert!(queen.text.contains("не убирай scope для обхода"));
         assert!(!queen.text.contains("hive_register_role"));
         assert!(!queen.section_ids.contains(&"goal_lifecycle_contract"));
         let worker =

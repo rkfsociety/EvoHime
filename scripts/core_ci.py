@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -469,4 +470,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # Windows CI may have a legacy console encoding; preserve Unicode failure
+    # diagnostics rather than masking the original test error.
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     main()
