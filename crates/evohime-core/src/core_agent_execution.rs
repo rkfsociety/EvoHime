@@ -2457,6 +2457,20 @@ fn hive_publication_guard_is_resolved(
         && !review_gap
 }
 
+/// A delegated run stopped on the plain step budget (`iteration_limit`)
+/// without a single verified observation delivered nothing confirmable.
+/// Audit 28.12 (Core990): such a completion must be typed as unmet delivery
+/// instead of closing as an ordinary success.
+fn budget_stop_without_verified_observations(
+    final_iteration: bool,
+    final_guard: &str,
+    verified_observations: usize,
+) -> bool {
+    final_iteration
+        && final_guard == "iteration_limit"
+        && verified_observations == 0
+}
+
 fn task_delivery_terminal_status(
     final_iteration: bool,
     unmet_delivery: bool,
@@ -8075,7 +8089,9 @@ impl ToolAgent {
                 let unmet_delivery = !unmet_delivery_requirements.is_empty()
                     || desktop_proof_missing
                     || stalled_delivery_step.is_some()
-                    || (failed_batch_recovery_used && failures_without_success >= 5);
+                    || (failed_batch_recovery_used && failures_without_success >= 5)
+                    || budget_stop_without_verified_observations(
+                        final_iteration, final_guard, research_observations);
                 if hive_publication_deferred {
                     final_message.push_str(hive_boundary_deferred_notice(commit_done));
                 }
@@ -14392,6 +14408,30 @@ mod tests {
         assert_eq!(
             ForcedFinalReason::DuplicateLoop.trace_event(),
             "task.duplicate_loop_force_final_answer"
+        );
+    }
+
+    #[test]
+    fn budget_stop_without_verified_observations_needs_plain_limit_and_zero_evidence() {
+        // Defect (audit 28.12, Core990): a child run stopped at the plain
+        // step budget with zero verified observations must not close as an
+        // ordinary success.
+        assert!(super::budget_stop_without_verified_observations(
+            true, "iteration_limit", 0
+        ));
+        assert!(!super::budget_stop_without_verified_observations(
+            true, "delivery_stalled", 0
+        ));
+        assert!(!super::budget_stop_without_verified_observations(
+            false, "iteration_limit", 0
+        ));
+        assert!(!super::budget_stop_without_verified_observations(
+            true, "iteration_limit", 1
+        ));
+        // Once flagged unmet, the budget stop types as budget_exhausted.
+        assert_eq!(
+            super::task_delivery_terminal_status(true, true, false),
+            Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
         );
     }
 
