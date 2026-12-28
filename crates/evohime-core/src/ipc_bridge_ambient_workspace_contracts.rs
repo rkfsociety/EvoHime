@@ -804,11 +804,19 @@ impl IpcBridge {
             Some(generated::command_envelope::Command::RemoteConversationChannels(request))
                 if request.operation.starts_with("local_bridge.") =>
             {
+                let event_type = match request.operation.as_str() {
+                    "local_bridge.owner_task_requests" | "local_bridge.owner_task_ack" => {
+                        "local_assistant_owner_task.result"
+                    }
+                    "local_bridge.owner_update_poll" | "local_bridge.owner_update_ack" => {
+                        "local_assistant_owner_update.result"
+                    }
+                    _ => "local_assistant_bridge.result",
+                };
                 let result = self
                     .local_assistant_bridge(&request_id, &request, authenticated_client)
                     .await;
-                self.write_response(writer, "local_assistant_bridge.result", result)
-                    .await?;
+                self.write_response(writer, event_type, result).await?;
             }
             Some(generated::command_envelope::Command::RemoteConversationChannels(request)) => {
                 let operation = if request.operation.is_empty() {
@@ -1155,6 +1163,7 @@ mod handoff_auth_tests {
     #[test]
     fn only_a_handshake_authenticated_shell_has_a_handoff_principal() {
         let client = |role: &str| AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: "desktop".into(),
             client_role: role.into(),

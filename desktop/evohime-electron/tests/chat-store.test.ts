@@ -39,6 +39,51 @@ afterEach(() => {
 })
 
 describe('chat store', () => {
+  it('reserves an ordinary assistant chat before ack, never evicts, and keeps ambiguous admissions', async () => {
+    const path = storePath()
+    const store = newStore(path)
+    const suffix = '12345678-1234-4234-8234-123456789abc'
+    const seed = {
+      chatId: 'local-assistant-chat-' + suffix, workspacePath: 'C:\\work\\project',
+      taskId: 'local-assistant-task-' + suffix, clientMessageId: 'local-assistant-message-' + suffix,
+      prompt: 'Review the registered project'
+    }
+    let acknowledged = 0
+    const ack = async () => {
+      acknowledged += 1
+      const durable = await newStore(path).open(seed.chatId)
+      expect(durable?.taskIds).toEqual([seed.taskId])
+      expect(durable?.session?.permissionMode).toBe('read_only')
+      expect(durable?.messages[0]?.prompt).toBe(seed.prompt)
+      return 'unknown' as const
+    }
+    expect(await store.withOrdinaryReservation(seed, ack)).toBe('unknown')
+    expect(await store.withOrdinaryReservation(seed, ack)).toBe('reservation_failed')
+    expect(acknowledged).toBe(1)
+    expect(await newStore(path).open(seed.chatId)).not.toBeNull()
+    for (let i=1;i<MAX_CHATS_PER_WORKSPACE;i+=1) await store.create(seed.workspacePath)
+    const another={ ...seed, chatId:seed.chatId.replace('12345678','22345678'),
+      taskId:seed.taskId.replace('12345678','22345678'), clientMessageId:seed.clientMessageId.replace('12345678','22345678') }
+    const before = await store.listAll(true)
+    expect(await store.withOrdinaryReservation(another, ack)).toBe('chat_capacity')
+    expect(await store.listAll(true)).toEqual(before)
+    expect(acknowledged).toBe(1)
+  })
+
+  it('removes only a definitely rejected provisional seed, then releases the mutation queue', async () => {
+    const store=newStore()
+    const suffix='12345678-1234-4234-8234-123456789abc'
+    const seed={
+      chatId:'local-assistant-chat-'+suffix, workspacePath:'C:\\work\\project',
+      taskId:'local-assistant-task-'+suffix, clientMessageId:'local-assistant-message-'+suffix, prompt:'Read project'
+    }
+    const existing = await store.create(seed.workspacePath)
+    const admitted = await store.withOrdinaryReservation(seed,async()=> 'rejected')
+    expect(admitted).toBe('rejected')
+    expect(await store.open(seed.chatId)).toBeNull()
+    expect(await store.open(existing!.id)).not.toBeNull()
+  })
+
   it('keeps the explicit personal conversation through concurrent opens, restart and normal chat rotation', async () => {
     const path = storePath()
     const store = newStore(path)

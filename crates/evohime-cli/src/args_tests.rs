@@ -215,14 +215,55 @@ fn hive_lifecycle_cli_accepts_only_pause_resume_and_requires_project() {
 }
 
 #[test]
-fn full_control_schedule_cli_requires_exact_revision_and_ordinary_tasks_are_not_exposed() {
+fn full_control_schedule_and_ordinary_task_cli_require_exact_identity() {
     let id = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     let ordinary = format!("shell-project-{}", "a".repeat(64));
     let revision = "b".repeat(64);
+    let submit = [
+        "bridge",
+        "task-submit",
+        id,
+        operation,
+        "--project",
+        &ordinary,
+    ]
+    .map(str::to_owned);
+    assert!(
+        matches!(parse_args(&submit), Ok(Command::BridgeTaskSubmit { project_id, .. }) if project_id == ordinary)
+    );
+    let status = [
+        "bridge",
+        "task-status",
+        id,
+        operation,
+        "--project",
+        &ordinary,
+    ]
+    .map(str::to_owned);
+    assert!(
+        matches!(parse_args(&status), Ok(Command::BridgeTaskStatus { project_id, .. }) if project_id == ordinary)
+    );
     for name in ["task-submit", "task-status"] {
-        let invalid = ["bridge", name, id, operation, "--project", &ordinary].map(str::to_owned);
-        assert!(parse_args(&invalid).is_err());
+        for invalid in [
+            vec!["bridge", name, id, operation, "--project", "project-a"],
+            vec![
+                "bridge",
+                name,
+                id,
+                operation,
+                "--project",
+                &ordinary,
+                "--mode",
+                "full",
+            ],
+            vec!["bridge", name, id, "bad", "--project", &ordinary],
+            vec!["bridge", name, id, operation],
+        ] {
+            assert!(
+                parse_args(&invalid.into_iter().map(str::to_owned).collect::<Vec<_>>()).is_err()
+            );
+        }
     }
     let args = [
         "bridge",
@@ -253,4 +294,28 @@ fn full_control_schedule_cli_requires_exact_revision_and_ordinary_tasks_are_not_
     ]
     .map(str::to_owned);
     assert!(parse_args(&invalid).is_err());
+}
+
+#[test]
+fn updater_bridge_accepts_only_status_check_and_receipt() {
+    let id = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    for action in ["status", "check"] {
+        let args = ["bridge", "update-request", id, operation, action].map(str::to_owned);
+        assert!(matches!(
+            parse_args(&args),
+            Ok(Command::BridgeUpdateRequest { .. })
+        ));
+    }
+    let args = ["bridge", "update-receipt", id, operation].map(str::to_owned);
+    assert!(matches!(
+        parse_args(&args),
+        Ok(Command::BridgeUpdateReceipt { .. })
+    ));
+    for action in ["apply", "restart", "install", ""] {
+        let args = ["bridge", "update-request", id, operation, action].map(str::to_owned);
+        assert!(parse_args(&args).is_err());
+    }
+    let args = ["bridge", "update-receipt", id, operation, "extra"].map(str::to_owned);
+    assert!(parse_args(&args).is_err());
 }

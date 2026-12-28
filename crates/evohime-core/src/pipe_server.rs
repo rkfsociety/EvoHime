@@ -462,6 +462,7 @@ where
             let owner_shell_verified =
                 owner_shell_peer_verified(&verified.client_role, policy, handle);
             Some(crate::ipc_bridge::AuthenticatedIpcClient {
+                connection_generation: uuid::Uuid::new_v4().to_string(),
                 owner_shell_verified,
                 client_id: verified.client_id,
                 client_role: verified.client_role,

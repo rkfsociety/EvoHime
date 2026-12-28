@@ -273,9 +273,9 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(allow)
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.approve',connectionId,expectedVersion:1,
-      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true})
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true})
     }))
-    const active={...grant,state:'active',version:2,scope_kind:'full_control',allow_proposals:true}
+    const active={...grant,state:'active',version:2,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true}
     rerender(surface([response(active)],false,true,'connected',false))
     expect(operations().at(-1)).toBe('local_bridge.owner_proposals')
     const proposal={connection_id:connectionId,grant_version:2,proposal_id:proposalId,project_id:'project-b',state:'pending',goal:'Проверить другой проект',created_at_ms:1000,updated_at_ms:1001}
@@ -289,6 +289,26 @@ describe('local assistant owner consent',()=>{
     }))
     rerender(surface([response({proposal_id:proposalId,project_id:'project-b',state:'reviewed',updated_at_ms:1002})],false,true,'connected',false))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+  it('does not silently upgrade existing full access to updater access',()=>{
+    locale.value='en'
+    const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:false,allow_ordinary_tasks:false}
+    const {rerender}=render(surface([]))
+    rerender(surface([response({grants:[active],projects})]))
+    rerender(surface([response({proposals:[]})]))
+    expect(screen.getByText(/Update access not granted/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
+    const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
+    expect(within(modal).getByText(/the assistant cannot install or restart Eva remotely/)).toBeTruthy()
+    const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    expect(save.disabled).toBe(false)
+    fireEvent.click(save)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true})
+    }))
   })
   it('changes an existing fixed grant to full Hive only with explicit owner confirmation and keeps revoke available',()=>{
     locale.value='en'
@@ -307,9 +327,9 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(save)
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
-      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true})
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true})
     }))
-    const updated={...active,version:3,scope_kind:'full_control',project_id:null,allow_proposals:true}
+    const updated={...active,version:3,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true}
     rerender(surface([response(updated)]))
     rerender(surface([response({proposals:[]})]))
     expect(screen.queryByRole('dialog')).toBeNull()

@@ -206,6 +206,16 @@ export class ModuleUpdateService {
     return this.current
   }
 
+  /** Local-assistant check never accepts paths, versions or worker arguments.
+   * Keep all ordinary worker locks, retry behavior and idle auto-apply policy.
+   * A busy worker is an observation, not a successful fresh check. */
+  async checkForLocalAssistant(): Promise<{status: UpdateStatus; outcome: 'observed' | 'busy' | 'unavailable'}> {
+    if (!this.options.enabled) return { status: this.current, outcome: 'unavailable' }
+    if (this.checkInFlight || this.stageInFlight || this.applyInFlight) return { status: this.current, outcome: 'busy' }
+    const status = await this.check()
+    return { status, outcome: ['up-to-date', 'available', 'ready', 'preparing', 'failed'].includes(status.phase) ? 'observed' : 'unavailable' }
+  }
+
   async prepare(): Promise<UpdateStatus> {
     return this.check()
   }

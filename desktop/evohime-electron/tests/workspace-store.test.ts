@@ -45,6 +45,29 @@ describe('workspace path validation', () => {
 })
 
 describe('workspace store', () => {
+  it('pins current native project membership through a reservation and refuses forgotten/stale targets', async () => {
+    const {store}=newStore()
+    const path='C:\\work\\project'
+    store.saveProjectEntry(path,'Project',true)
+    const binding={projectId:shellProjectId(path),title:'Project',version:1,identityDigest:'a'.repeat(64)}
+    store.saveCoreProjectBinding(path,binding)
+    const service=new WorkspaceService({store,isDirectory:()=>true})
+    expect(await service.withRegisteredMembership(binding.projectId,2,binding.identityDigest,async()=>true)).toBeNull()
+    let release!: () => void
+    const blocked=new Promise<void>(resolve=>{release=resolve})
+    const lease=service.withRegisteredMembership(binding.projectId,1,binding.identityDigest,async selected=>{
+      expect(selected).toBe(path)
+      await blocked
+      return true
+    })
+    expect(()=>service.forget(path)).toThrow()
+    expect(service.select(null)).toBe('unknown-workspace')
+    release()
+    expect(await lease).toBe(true)
+    service.forget(path)
+    expect(await service.withRegisteredMembership(binding.projectId,1,binding.identityDigest,async()=>true)).toBeNull()
+  })
+
   it('starts empty and persists a selection', () => {
     const { store, file } = newStore()
     expect(store.read()).toEqual({ selected: null, recent: [] })

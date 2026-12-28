@@ -264,6 +264,202 @@ fn valid_shell_project(id: &str) -> bool {
         .is_some_and(|digest| valid_hex(digest, 32))
 }
 
+fn safe_control_task(value: &Value, project_id: &str, operation_id: &str) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let state = value["state"].as_str().ok_or(invalid)?;
+    if value["schema_version"].as_u64() != Some(1)
+        || value["project_id"].as_str() != Some(project_id)
+        || value["operation_id"].as_str() != Some(operation_id)
+        || !valid_shell_project(project_id)
+        || !valid_uuid(operation_id)
+        || !matches!(
+            state,
+            "pending" | "admitted" | "rejected" | "expired" | "dispatch_unknown"
+        )
+    {
+        return Err(invalid.into());
+    }
+    let mut result = json!({
+        "schema_version":1,"project_id":project_id,"operation_id":operation_id,"state":state,
+    });
+    if matches!(state, "admitted" | "dispatch_unknown") {
+        let task_id = value["task_id"].as_str().ok_or(invalid)?;
+        let chat_id = value["chat_id"].as_str().ok_or(invalid)?;
+        let task_suffix = task_id
+            .strip_prefix("local-assistant-task-")
+            .ok_or(invalid)?;
+        let chat_suffix = chat_id
+            .strip_prefix("local-assistant-chat-")
+            .ok_or(invalid)?;
+        if task_suffix != chat_suffix || !valid_uuid(task_suffix) {
+            return Err(invalid.into());
+        }
+        result["task_id"] = json!(task_id);
+        result["chat_id"] = json!(chat_id);
+    } else if value.get("task_id").is_some() || value.get("chat_id").is_some() {
+        return Err(invalid.into());
+    }
+    if state == "admitted" {
+        let execution_state = value["execution_state"].as_str().ok_or(invalid)?;
+        if !matches!(
+            execution_state,
+            "queued"
+                | "started"
+                | "completed"
+                | "partial"
+                | "failed"
+                | "stopped"
+                | "waiting_for_ci"
+                | "budget_exhausted"
+                | "unknown"
+        ) {
+            return Err(invalid.into());
+        }
+        result["execution_state"] = json!(execution_state);
+    } else if value.get("execution_state").is_some() {
+        return Err(invalid.into());
+    }
+    if let Some(error) = value.get("error_code") {
+        let error = error.as_str().ok_or(invalid)?;
+        let valid = match state {
+            "expired" => error == "owner_shell_unavailable",
+            "rejected" => matches!(
+                error,
+                "project_or_grant_changed"
+                    | "project_not_available"
+                    | "chat_capacity"
+                    | "reservation_failed"
+                    | "task_runtime_unavailable"
+                    | "task_queue_unavailable"
+            ),
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid.into());
+        }
+        result["error_code"] = json!(error);
+    }
+    Ok(result)
+}
+
+fn safe_update_modules(value: &Value) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let rows = value
+        .as_array()
+        .filter(|rows| rows.len() <= 64)
+        .ok_or(invalid)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut modules = Vec::with_capacity(rows.len());
+    for row in rows {
+        let module = row["module"]
+            .as_str()
+            .filter(|module| {
+                !module.is_empty()
+                    && module.len() <= 48
+                    && module
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+            .ok_or(invalid)?;
+        let version = row["version"]
+            .as_str()
+            .filter(|version| {
+                version.len() <= 32
+                    && version.split('.').count() == 3
+                    && version
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .ok_or(invalid)?;
+        if !seen.insert(module) {
+            return Err(invalid.into());
+        }
+        modules.push(json!({"module":module,"version":version}));
+    }
+    Ok(json!(modules))
+}
+
+fn safe_update_receipt(
+    value: &Value,
+    id: &str,
+    expected_action: Option<&str>,
+) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let action = value["action"]
+        .as_str()
+        .filter(|action| {
+            matches!(*action, "status" | "check")
+                && expected_action.is_none_or(|expected| expected == *action)
+        })
+        .ok_or(invalid)?;
+    let state = value["state"]
+        .as_str()
+        .filter(|state| {
+            matches!(
+                *state,
+                "queued" | "running" | "completed" | "failed" | "unknown"
+            )
+        })
+        .ok_or(invalid)?;
+    let time = |value: &Value| value.as_u64().filter(|time| *time <= 9_007_199_254_740_991);
+    let created = time(&value["created_at_ms"]).ok_or(invalid)?;
+    let updated = time(&value["updated_at_ms"])
+        .filter(|updated| *updated >= created)
+        .ok_or(invalid)?;
+    if value["schema_version"].as_u64() != Some(1)
+        || value["operation_id"].as_str() != Some(id)
+        || value.get("result").is_none()
+    {
+        return Err(invalid.into());
+    }
+    let result = &value["result"];
+    let result = if result.is_null() {
+        if state == "completed" {
+            return Err(invalid.into());
+        }
+        Value::Null
+    } else {
+        if !matches!(state, "completed" | "failed") {
+            return Err(invalid.into());
+        }
+        let phase = result["phase"]
+            .as_str()
+            .filter(|phase| {
+                matches!(
+                    *phase,
+                    "disabled"
+                        | "idle"
+                        | "checking"
+                        | "up-to-date"
+                        | "available"
+                        | "preparing"
+                        | "ready"
+                        | "applying"
+                        | "failed"
+                )
+            })
+            .ok_or(invalid)?;
+        let outcome = result["check_outcome"]
+            .as_str()
+            .filter(|outcome| match action {
+                "status" => *outcome == "not_requested",
+                _ => matches!(*outcome, "observed" | "busy" | "unavailable"),
+            })
+            .ok_or(invalid)?;
+        if (state == "failed") != (phase == "failed" || outcome == "unavailable") {
+            return Err(invalid.into());
+        }
+        let observed = time(&result["observed_at_ms"])
+            .filter(|time| *time >= created && *time <= updated.saturating_add(5_000))
+            .ok_or(invalid)?;
+        let restart_required = result["restart_required"].as_bool().ok_or(invalid)?;
+        json!({"phase":phase,"installed_modules":safe_update_modules(&result["installed_modules"])?,"available_modules":safe_update_modules(&result["available_modules"])?,"restart_required":restart_required,"observed_at_ms":observed,"check_outcome":outcome})
+    };
+    Ok(
+        json!({"schema_version":1,"operation_id":id,"action":action,"state":state,"created_at_ms":created,"updated_at_ms":updated,"result":result}),
+    )
+}
+
 fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
     let rows = value["projects"].as_array().ok_or(invalid)?;
@@ -830,6 +1026,90 @@ where
         }))
     }
 
+    /// Queue one owner-granted read-only ordinary task request. A pending
+    /// receipt does not prove execution: the local Shell must reserve it.
+    /// The caller must reuse the exact operation ID and goal after uncertainty.
+    pub async fn local_bridge_control_task_submit(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        operation_id: &str,
+        goal: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id)
+            || !valid_shell_project(project_id)
+            || !valid_uuid(operation_id)
+            || !valid_goal(goal)
+        {
+            return Err("invalid_local_bridge_task".into());
+        }
+        self.local_bridge_control_task(id, key, project_id, operation_id, Some(goal))
+            .await
+    }
+
+    /// Read bounded status of the exact previously submitted ordinary task.
+    pub async fn local_bridge_control_task_status(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        operation_id: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) || !valid_shell_project(project_id) || !valid_uuid(operation_id) {
+            return Err("invalid_local_bridge_task".into());
+        }
+        self.local_bridge_control_task(id, key, project_id, operation_id, None)
+            .await
+    }
+
+    async fn local_bridge_control_task(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        operation_id: &str,
+        goal: Option<&str>,
+    ) -> Result<Value, String> {
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = if goal.is_some() {
+            "local_bridge.control_task_submit"
+        } else {
+            "local_bridge.control_task_status"
+        };
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let hash = goal
+            .map(|text| {
+                hex::encode(ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref())
+            })
+            .unwrap_or_default();
+        let message = session::local_assistant_project_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            project_id,
+            operation_id,
+            &hash,
+        );
+        let signature = hex::encode(keypair.sign(&message).as_ref());
+        let mut payload = json!({
+            "project_id":project_id,"operation_id":operation_id,"signature":signature
+        });
+        if let Some(goal) = goal {
+            payload["goal"] = json!(goal);
+        }
+        Self::set_bridge_payload(&mut envelope, payload)?;
+        safe_control_task(
+            &self.bridge_exchange(envelope).await?,
+            project_id,
+            operation_id,
+        )
+    }
+
     /// Lists bounded Core-registered ordinary project metadata without paths. Not live chat membership.
     pub async fn local_bridge_project_inventory(
         &mut self,
@@ -890,6 +1170,75 @@ where
             json!({"project_id":project_id,"signature":hex::encode(keypair.sign(&message).as_ref())}),
         )?;
         safe_schedule_inventory(&self.bridge_exchange(envelope).await?, project_id)
+    }
+
+    /// Requests an owner-authorized updater status snapshot or a normal update check.
+    /// The receipt may be queued; this does not request installation or restart.
+    pub async fn local_bridge_update_request(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+        action: &str,
+    ) -> Result<Value, String> {
+        if !matches!(action, "status" | "check") {
+            return Err("invalid_local_bridge_update".into());
+        }
+        self.local_bridge_update(id, key, operation_id, Some(action))
+            .await
+    }
+
+    /// Reads the exact own updater receipt; this does not start or retry work.
+    pub async fn local_bridge_update_receipt(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+    ) -> Result<Value, String> {
+        self.local_bridge_update(id, key, operation_id, None).await
+    }
+
+    async fn local_bridge_update(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+        action: Option<&str>,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) || !valid_uuid(operation_id) {
+            return Err("invalid_local_bridge_update".into());
+        }
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let (operation, digest) = match action {
+            Some(action) => (
+                "local_bridge.update_request",
+                hex::encode(
+                    ring::digest::digest(&ring::digest::SHA256, action.as_bytes()).as_ref(),
+                ),
+            ),
+            None => ("local_bridge.update_receipt", String::new()),
+        };
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_proposal_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            operation_id,
+            &digest,
+        );
+        let signature = hex::encode(keypair.sign(&message).as_ref());
+        let body = match action {
+            Some(action) => {
+                json!({"operation_id":operation_id,"action":action,"signature":signature})
+            }
+            None => json!({"operation_id":operation_id,"signature":signature}),
+        };
+        Self::set_bridge_payload(&mut envelope, body)?;
+        safe_update_receipt(&self.bridge_exchange(envelope).await?, operation_id, action)
     }
 
     /// Enables/disables future firings only, using the exact observed revision.
@@ -1050,6 +1399,28 @@ mod projection_tests {
         assert!(!valid_uuid("aaaaaaaa-aaaa-1aaa-8aaa-aaaaaaaaaaaa"));
     }
     #[test]
+    fn ordinary_task_receipt_rejects_mismatched_identity_and_pending_execution() {
+        let project = format!("shell-project-{}", "a".repeat(64));
+        let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let mut pending = json!({
+            "schema_version":1,"project_id":project,"operation_id":operation,
+            "state":"pending","path":"private"
+        });
+        let result = safe_control_task(&pending, &project, operation).unwrap();
+        assert_eq!(result["state"], "pending");
+        assert!(result.get("path").is_none());
+        pending["execution_state"] = json!("started");
+        assert!(safe_control_task(&pending, &project, operation).is_err());
+        let admitted = json!({
+            "schema_version":1,"project_id":project,"operation_id":operation,
+            "state":"admitted","execution_state":"queued",
+            "chat_id":"local-assistant-chat-cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "task_id":"local-assistant-task-dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        });
+        assert!(safe_control_task(&admitted, &project, operation).is_err());
+    }
+
+    #[test]
     fn ordinary_inventory_omits_paths_and_rejects_duplicate_projects() {
         let project_id = format!("shell-project-{}", "a".repeat(64));
         let digest = "b".repeat(64);
@@ -1060,6 +1431,25 @@ mod projection_tests {
             .is_none());
         inventory["projects"] = json!([row.clone(), row]);
         assert!(safe_ordinary_inventory(&inventory).is_err());
+    }
+
+    #[test]
+    fn updater_receipt_is_bounded_and_projects_only_safe_metadata() {
+        let id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let result = json!({"phase":"available","installed_modules":[{"module":"core","version":"0.0.999","path":"private"}],"available_modules":[],"restart_required":false,"observed_at_ms":20,"check_outcome":"observed"});
+        let mut receipt = json!({"schema_version":1,"operation_id":id,"action":"check","state":"completed","created_at_ms":10,"updated_at_ms":21,"result":result,"secret":"private"});
+        let projected = safe_update_receipt(&receipt, id, Some("check")).unwrap();
+        assert!(projected.get("secret").is_none());
+        assert!(projected["result"]["installed_modules"][0]
+            .get("path")
+            .is_none());
+        assert!(safe_update_receipt(&receipt, id, Some("status")).is_err());
+        receipt["state"] = json!("queued");
+        assert!(safe_update_receipt(&receipt, id, None).is_err());
+        receipt["result"] = Value::Null;
+        assert!(safe_update_receipt(&receipt, id, None).is_ok());
+        receipt["state"] = json!("completed");
+        assert!(safe_update_receipt(&receipt, id, None).is_err());
     }
 
     #[test]

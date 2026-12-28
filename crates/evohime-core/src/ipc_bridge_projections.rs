@@ -929,6 +929,7 @@ pub(crate) fn core_info() -> generated::CoreInfo {
             "replay".into(),
             "resync".into(),
             "task_activity".into(),
+            "local_assistant_ordinary_tasks".into(),
             "task_checkpoint".into(),
             "skills".into(),
             "goals".into(),

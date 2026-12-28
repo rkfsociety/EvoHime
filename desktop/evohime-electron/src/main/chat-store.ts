@@ -216,6 +216,42 @@ export class ChatStore {
     })
   }
 
+  /**
+   * Persist the actual ordinary chat before acknowledging an owner lease.
+   * Keep the mutation queue locked through admission: no eviction, deletion
+   * or user mutation can invalidate the reservation before Core claims it.
+   * An ambiguous reply keeps the seed rather than deleting a possibly
+   * admitted conversation. A definite Core rejection removes only this seed.
+   */
+  async withOrdinaryReservation(
+    seed: DelegatedChatSeed,
+    acknowledge: () => Promise<'admitted' | 'rejected' | 'unknown'>
+  ): Promise<'admitted' | 'rejected' | 'unknown' | 'chat_capacity' | 'reservation_failed'> {
+    const { chatId, taskId, clientMessageId, prompt } = seed
+    const workspacePath = normalizeChatWorkspacePath(seed.workspacePath)
+    if (!workspacePath || !/^local-assistant-chat-[0-9a-f-]{36}$/.test(chatId)
+      || taskId !== chatId.replace('local-assistant-chat-', 'local-assistant-task-')
+      || clientMessageId !== chatId.replace('local-assistant-chat-', 'local-assistant-message-')
+      || !prompt.trim() || prompt.length > MAX_PROMPT_CHARS || prompt.includes('\0')) return 'reservation_failed'
+    return this.mutate(async () => {
+      const current = (await this.read()).chats
+      if (current.some(chat => chat.id === chatId || chat.taskIds.includes(taskId)
+        || chat.messages.some(message => message.taskId === taskId || message.clientMessageId === clientMessageId))) return 'reservation_failed'
+      if (current.filter(chat => chat.id !== PERSONAL_CHAT_ID && samePath(chat.workspacePath, workspacePath)).length >= MAX_CHATS_PER_WORKSPACE) return 'chat_capacity'
+      const atMs = this.now()
+      const chat: ChatRecord = {
+        id: chatId, workspacePath, title: titleFromPrompt(prompt), createdMs: atMs, updatedMs: atMs,
+        taskIds: [taskId], messages: [{ taskId, clientMessageId, prompt, atMs }],
+        workbenchPresentation: DEFAULT_WORKBENCH, session: { permissionMode: 'read_only' }
+      }
+      await this.write({ chats: [chat, ...current] })
+      let outcome: 'admitted' | 'rejected' | 'unknown'
+      try { outcome = await acknowledge() } catch { outcome = 'unknown' }
+      if (outcome === 'rejected') await this.write({ chats: current })
+      return outcome
+    })
+  }
+
   async open(chatId: string): Promise<ChatRecord | null> {
     const existing = (await this.read()).chats.find((chat) => chat.id === chatId) ?? null
     if (existing) return existing

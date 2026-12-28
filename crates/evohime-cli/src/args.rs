@@ -205,6 +205,32 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     project_id: bridge_project_arg(args, 5)?.ok_or(ParseError::InvalidValue)?,
                 })
             }
+            Some("task-submit" | "task-status")
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id))
+                    && args.get(3).is_some_and(|id| valid_bridge_uuid(id)) =>
+            {
+                let project_id = bridge_project_arg(args, 4)?
+                    .filter(|id| {
+                        id.strip_prefix("shell-project-")
+                            .is_some_and(valid_bridge_digest)
+                    })
+                    .ok_or(ParseError::InvalidValue)?;
+                let connection_id = args[2].clone();
+                let operation_id = args[3].clone();
+                if args[1] == "task-submit" {
+                    Ok(Command::BridgeTaskSubmit {
+                        connection_id,
+                        project_id,
+                        operation_id,
+                    })
+                } else {
+                    Ok(Command::BridgeTaskStatus {
+                        connection_id,
+                        project_id,
+                        operation_id,
+                    })
+                }
+            }
             Some("project-inventory") if args.len() == 3 && valid_bridge_connection(&args[2]) => {
                 Ok(Command::BridgeProjectInventory {
                     connection_id: args[2].clone(),
@@ -216,6 +242,28 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                 Ok(Command::BridgeScheduleInventory {
                     connection_id: args[2].clone(),
                     project_id: bridge_project_arg(args, 3)?.ok_or(ParseError::InvalidValue)?,
+                })
+            }
+            Some("update-request")
+                if args.len() == 5
+                    && valid_bridge_connection(&args[2])
+                    && valid_bridge_uuid(&args[3])
+                    && matches!(args[4].as_str(), "status" | "check") =>
+            {
+                Ok(Command::BridgeUpdateRequest {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                    action: args[4].clone(),
+                })
+            }
+            Some("update-receipt")
+                if args.len() == 4
+                    && valid_bridge_connection(&args[2])
+                    && valid_bridge_uuid(&args[3]) =>
+            {
+                Ok(Command::BridgeUpdateReceipt {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
                 })
             }
             Some("schedule-set-enabled")

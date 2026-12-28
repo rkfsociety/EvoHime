@@ -76,6 +76,24 @@ impl SettingsDatabase {
                 PRIMARY KEY(connection_id, operation_id)
              );",
         )?;
+        // A separate additive receipt table survives app restarts without
+        // making a prior settings database unreadable by rollback builds.
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS local_assistant_update_operations (
+                connection_id TEXT NOT NULL,
+                operation_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                grant_revision INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('status', 'check')),
+                state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'completed', 'failed', 'unknown')),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                shell_client_id TEXT,
+                result_json BLOB,
+                PRIMARY KEY(connection_id, operation_id)
+             );",
+        )?;
         if current_version < SETTINGS_DATABASE_SCHEMA_VERSION {
             transaction.execute_batch("PRAGMA user_version = 1;")?;
         }

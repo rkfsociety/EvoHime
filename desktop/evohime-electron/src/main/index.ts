@@ -6,6 +6,7 @@ import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_pro
 import type { AmbientHotkeyStatus, AppLocale, ListeningState, ShellDiagnostic, ShellState } from '@shared/api'
 
 import { ChatStore } from './chat-store'
+import { LocalAssistantOrdinaryTasks, OWNER_TASK_REPLY } from './local-assistant-ordinary-tasks'
 import { materializeDelegatedChatReceipt } from './delegated-chat-receipt'
 import { CodexService } from './codex-service'
 import { JsonlLogger } from './diagnostics/logger'
@@ -35,6 +36,7 @@ import { resolveGithubToken } from './update/github-token'
 import { ListenerRuntimeService } from './update/listener-runtime'
 import { OllamaRuntimeService } from './ollama-runtime'
 import { ModuleUpdateService, resolveInstalledUpdaterPath } from './update/module-update-service'
+import { isLocalAssistantUpdateReply, startLocalAssistantUpdateControl } from './update/local-assistant-update'
 import { UpdateService, type UpdateController } from './update/update-service'
 import { reportSupportBundle, reportTaskTraceIssue } from './update/update-issue-reporter'
 import { createOverlay, type OverlayController } from './overlay'
@@ -86,6 +88,7 @@ let tray: TrayController | null = null
 let overlay: OverlayController | null = null
 let client: CorePipeClient | null = null
 let shellChats: ChatStore | null = null
+let ordinaryTasks: LocalAssistantOrdinaryTasks | null = null
 let supervisorProcess: ChildProcess | null = null
 let supervisorLivenessTimer: NodeJS.Timeout | null = null
 const supervisorRecovery = new SupervisorRecovery()
@@ -108,6 +111,7 @@ let notificationSounds = false
 const taskNotices = new TaskNoticeTracker()
 let lastRepairStatus: import('@shared/api').RepairStatus | null = null
 let lastUpdateStatus: import('@shared/update').UpdateStatus | null = null
+let stopLocalAssistantUpdateControl: (() => void) | null = null
 const activeCoreTaskIds = new CoreTaskActivity()
 let lastCoreEventAtMs = 0
 let lastVoiceCommandAtMs = 0
@@ -235,6 +239,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       }
     })
     client.on('core-event', (event) => {
+      if (event.eventType === OWNER_TASK_REPLY || isLocalAssistantUpdateReply(event)) return
       lastCoreEventAtMs = Date.now()
       // Project instructions travel only through the correlated private IPC
       // request in main; never retain/broadcast the raw instruction text.
@@ -396,14 +401,15 @@ if (process.argv.includes('--evohime-browser-backend')) {
 
     // The picker dialog is owned by the main process and opens modal to the
     // shell window; the renderer only ever receives the chosen path.
+    const workspaces = new WorkspaceService({
+      store: new WorkspaceStore(WorkspaceStore.defaultPath(dataDirectory())),
+      chooseDirectory: windowChooser(mainWindow)
+    })
     registerShellBridge({
       client,
       deviceId,
       diagnosticCoreVersion: () => lastUpdateStatus?.installedModules?.core ?? null,
-      workspaces: new WorkspaceService({
-        store: new WorkspaceStore(WorkspaceStore.defaultPath(dataDirectory())),
-        chooseDirectory: windowChooser(mainWindow)
-      }),
+      workspaces,
       providers,
       codex: codex!,
       repair: repair!,
@@ -454,6 +460,13 @@ if (process.argv.includes('--evohime-browser-backend')) {
       log
     })
 
+    if (app.isPackaged && shellChats) {
+      ordinaryTasks = new LocalAssistantOrdinaryTasks(client, workspaces, shellChats, chatId => {
+        broadcast({ kind: 'core-event', event: { sequenceId: 0, taskId: '', eventType: 'local_assistant.chat_admitted', executionEvent: null, payload: JSON.stringify({ chat_id: chatId }) } })
+      })
+      ordinaryTasks.start()
+    }
+
     // Третья точка входа поднимается здесь, а не в панели: она глобальная и
     // должна работать при скрытом окне.
     registerAmbientHotkey()
@@ -494,6 +507,9 @@ if (process.argv.includes('--evohime-browser-backend')) {
       packaged: app.isPackaged
     })
     client.start()
+    if (app.isPackaged && updates instanceof ModuleUpdateService) {
+      stopLocalAssistantUpdateControl = startLocalAssistantUpdateControl(client, updates)
+    }
     // Состояние слушания спрашивается сразу: панель может быть закрыта, а
     // трей обязан показывать правду с первой секунды.
     requestAmbientStatus()
@@ -528,6 +544,9 @@ if (process.argv.includes('--evohime-browser-backend')) {
     if (shutdownStarted) return
     shutdownStarted = true
     supervisorRecovery.stop()
+    ordinaryTasks?.stop()
+    stopLocalAssistantUpdateControl?.()
+    stopLocalAssistantUpdateControl = null
     client?.stop()
     codex?.dispose()
     updates?.stop()

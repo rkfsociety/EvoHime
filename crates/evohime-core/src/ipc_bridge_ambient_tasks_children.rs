@@ -263,6 +263,55 @@ impl IpcBridge {
                 // Initial delegation is dispatched only by the authenticated
                 // handoff claim, not by a generic StartTask with caller-chosen
                 // permission mode. Later user turns need the real seed binding.
+                // Initial local assistant seeds are only admitted by the signed
+                // reservation path; caller-chosen generic task/turn IDs cannot
+                // manufacture a dispatch receipt or start them again.
+                if start.task_id.starts_with("local-assistant-task-")
+                    || start
+                        .client_message_id
+                        .starts_with("local-assistant-message-")
+                {
+                    self.write_conversation_event_log_response(
+                        writer,
+                        conversation_event_log_error("accept", &start.conversation_id, "forbidden"),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                if let Some(seed) = start.conversation_id.strip_prefix("local-assistant-chat-") {
+                    let allowed = {
+                        let database = self.journal.database().lock().await;
+                        let task_id = format!("local-assistant-task-{seed}");
+                        let message_id = format!("local-assistant-message-{seed}");
+                        let admitted = database.connection().query_row(
+                            "SELECT EXISTS(SELECT 1 FROM local_assistant_chat_requests
+                             WHERE chat_id=?1 AND task_id=?2 AND message_id=?3 AND state='admitted')",
+                            rusqlite::params![start.conversation_id, task_id, message_id],
+                            |row| row.get::<_, bool>(0),
+                        ).unwrap_or(false);
+                        admitted
+                            && evohime_local_storage::domains::audit::is_bound_message_dispatched(
+                                database.connection(),
+                                &task_id,
+                                &start.conversation_id,
+                                &message_id,
+                                &crate::task_memory::project_scope_id(&start.workspace_path),
+                            )
+                            .unwrap_or(false)
+                    };
+                    if !allowed {
+                        self.write_conversation_event_log_response(
+                            writer,
+                            conversation_event_log_error(
+                                "accept",
+                                &start.conversation_id,
+                                "forbidden",
+                            ),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
                 if crate::typed_agent_handoff_contract::reserved_delegated_seed(
                     &start.task_id,
                     &start.client_message_id,
@@ -1277,6 +1326,7 @@ mod start_task_route_tests {
     #[test]
     fn hive_chat_requires_the_authenticated_shell_role() {
         let client = |client_role: &str| super::super::AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: "electron-shell".into(),
             client_role: client_role.into(),
@@ -1291,6 +1341,7 @@ mod start_task_route_tests {
     #[test]
     fn daemon_lease_route_requires_authenticated_daemon_connection() {
         let daemon = super::super::AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
             client_role: "shell".into(),
@@ -1299,6 +1350,7 @@ mod start_task_route_tests {
         assert!(super::is_trusted_hive_daemon(Some(&daemon)));
         assert!(!super::is_trusted_hive_daemon(Some(
             &super::super::AuthenticatedIpcClient {
+                connection_generation: "test-connection".into(),
                 owner_shell_verified: false,
                 client_id: "electron-shell".into(),
                 ..daemon.clone()
@@ -1321,12 +1373,14 @@ mod start_task_route_tests {
     #[test]
     fn survey_basis_and_core_scope_cannot_be_forged_by_generic_audit() {
         let daemon = super::super::AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
             client_role: "shell".into(),
             client_capabilities: vec!["hive-daemon".into()],
         };
         let shell = super::super::AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: "electron-shell".into(),
             client_capabilities: Vec::new(),
@@ -1383,12 +1437,14 @@ mod start_task_route_tests {
     #[test]
     fn generic_child_audit_only_allows_authenticated_daemon_aborted_reconciliation() {
         let daemon = super::super::AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: "hive-12345678-1234-1234-1234-1234567890ab".into(),
             client_role: "shell".into(),
             client_capabilities: vec!["hive-daemon".into()],
         };
         let shell = super::super::AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: "electron-shell".into(),
             client_capabilities: Vec::new(),

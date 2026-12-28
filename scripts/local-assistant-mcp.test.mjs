@@ -25,8 +25,10 @@ const pubFile=path.join(__dirname,'public.txt')
 const ownerFlag=path.join(__dirname,'owner-proposals')
 const inventoryFlag=path.join(__dirname,'owner-inventory')
 const fullFlag=path.join(__dirname,'owner-full')
+const updaterFlag=path.join(__dirname,'owner-updater')
 const logFile=path.join(__dirname,'calls.jsonl')
 const proposalFile=path.join(__dirname,'proposals.json')
+const taskFile=path.join(__dirname,'tasks.json')
 const gateFile=path.join(__dirname,'signed-gate.txt')
 // Reproduce Core's shared signed-operation admission boundary.
 const admit=()=>{ const now=Date.now(); if(fs.existsSync(gateFile)&&now-Number(fs.readFileSync(gateFile,'utf8'))<1000)process.exit(9); fs.writeFileSync(gateFile,String(now)) }
@@ -43,6 +45,25 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(!/^[a-f0-9]{64}$/.test(input)) process.exit(2)
   fs.writeFileSync(pubFile,input);log()
   console.log(JSON.stringify({connection_id:'${id}',fingerprint:crypto.createHash('sha256').update(Buffer.from(input,'hex')).digest('hex'),state:'pairing',version:1,expires_at_ms:12345,project_id:'DO_NOT_LEAK_PAIRING'}))
+}else if(argv.length===6&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&['task-submit','task-status'].includes(argv[1])){
+  const submitting=argv[1]==='task-submit', data=submitting?JSON.parse(input):null
+  validateKey(submitting?data.private_key_pkcs8_hex:input);admit();log()
+  if(!fs.existsSync(fullFlag)||argv[5]!=='${ordinaryId}')process.exit(7)
+  const records=fs.existsSync(taskFile)?JSON.parse(fs.readFileSync(taskFile,'utf8')):{}
+  const operation_id=argv[3];let row=records[operation_id]
+  if(submitting){
+    if(Object.keys(data).sort().join(',')!=='goal,private_key_pkcs8_hex')process.exit(7)
+    if(row&&row.goal!==data.goal)process.exit(7)
+    if(!row){row={schema_version:1,project_id:argv[5],operation_id,state:'pending',goal:data.goal};records[operation_id]=row;fs.writeFileSync(taskFile,JSON.stringify(records))}
+    if(operation_id==='${lostProposal}')process.exit(7)
+ }else if(!row)process.exit(7)
+  console.log(JSON.stringify({...row,path:'PRIVATE_PATH_FIXTURE',raw_log:'PRIVATE_LOG_FIXTURE'}))
+}else if(argv[0]==='bridge'&&argv[2]==='${id}'&&((argv.length===5&&argv[1]==='update-request')||(argv.length===4&&argv[1]==='update-receipt'))){
+  validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||!fs.existsSync(updaterFlag))process.exit(7)
+  const action=argv[1]==='update-request'?argv[4]:'check'
+  if(!['status','check'].includes(action))process.exit(7)
+  const state=argv[1]==='update-request'?'queued':'completed'
+  console.log(JSON.stringify({schema_version:1,operation_id:argv[3],action,state,created_at_ms:10,updated_at_ms:21,result:state==='queued'?null:{phase:'available',installed_modules:[{module:'core',version:'0.0.999',path:'PRIVATE_PATH_FIXTURE'}],available_modules:[],restart_required:false,observed_at_ms:20,check_outcome:'observed'},secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
   console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false}))
@@ -137,7 +158,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await rpc('tools/list')).error.code,-32002)
     await rpc('initialize',{protocolVersion:'2025-03-26'})
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
-    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','project_inventory','schedule_inventory','schedule_set_enabled',caps[3]])
+    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','control_task_submit','control_task_status','project_inventory','schedule_inventory','schedule_set_enabled','update_request','update_receipt',caps[3]])
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal:'test'})).value.error,'request_pairing_first')
     assert.equal((await tool('approve',{proposal_id:proposal})).rpcError,-32602)
@@ -228,9 +249,31 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const ordinary=(await tool('project_inventory')).value
     assert.deepEqual(ordinary.projects,[{project_id:ordinaryId,label:'Ordinary project',identity_digest:revision}])
     const beforeTaskCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length
-    assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only'})).rpcError,-32602)
-    assert.equal((await tool('control_task_status',{project_id:ordinaryId,operation_id:proposal})).rpcError,-32602)
+    assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only',mode:'write'})).rpcError,-32602)
+    assert.equal((await tool('control_task_status',{project_id:'other-project',operation_id:proposal})).rpcError,-32602)
     assert.equal((await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length,beforeTaskCalls)
+    const taskArgs={project_id:ordinaryId,operation_id:proposal,goal:'read only'}
+    const task=(await tool('control_task_submit',taskArgs)).value
+    assert.deepEqual(task,{schema_version:1,project_id:ordinaryId,operation_id:proposal,state:'pending'})
+    assert.deepEqual((await tool('control_task_status',{project_id:ordinaryId,operation_id:proposal})).value,task)
+    assert.equal((await tool('control_task_submit',{...taskArgs,goal:'different text'})).value.outcome,'unconfirmed')
+    const uncertainTask=(await tool('control_task_submit',{...taskArgs,operation_id:lostProposal})).value
+    assert.equal(uncertainTask.outcome,'unconfirmed')
+    assert.equal(uncertainTask.next,'control_task_status')
+    assert.equal(uncertainTask.operation_id,lostProposal)
+    assert.equal((await tool('control_task_status',{project_id:ordinaryId,operation_id:lostProposal})).value.state,'pending')
+    const taskCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line))
+    assert.equal(taskCalls.filter(argv=>argv[1]==='task-submit'&&argv[3]===lostProposal).length,1)
+    assert(!JSON.stringify(taskCalls).includes('read only'))
+    assert.equal((await tool('update_request',{operation_id:proposal,action:'apply'})).rpcError,-32602)
+    assert.equal((await tool('update_request',{operation_id:proposal,action:'check',project_id:'other-project'})).rpcError,-32602)
+    assert.equal((await tool('update_request',{operation_id:proposal,action:'check'})).isError,true)
+    await writeFile(join(root,'owner-updater'),'explicit updater opt-in')
+    assert.equal((await tool('update_request',{operation_id:proposal,action:'check'})).value.state,'queued')
+    const updateReceipt=(await tool('update_receipt',{operation_id:proposal})).value
+    assert.equal(updateReceipt.state,'completed')
+    assert.deepEqual(updateReceipt.result.installed_modules,[{module:'core',version:'0.0.999'}])
+    assert.equal(updateReceipt.secret,undefined)
     const schedules=await tool('schedule_inventory',{project_id:'other-project'})
     assert.equal(schedules.value.schedules[0].path,undefined)
     assert.equal(schedules.value.schedules[0].expected_revision,revision)

@@ -145,6 +145,53 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeTaskSubmit {
+            connection_id,
+            project_id,
+            operation_id,
+        } => match read_bridge_stdin(16 * 1024) {
+            Ok(input) => {
+                let parsed = serde_json::from_str::<SubmitInput>(&input);
+                input.into_bytes().fill(0);
+                match parsed {
+                    Ok(input) => {
+                        let result = client
+                            .local_bridge_control_task_submit(
+                                &connection_id,
+                                &input.private_key_pkcs8_hex,
+                                &project_id,
+                                &operation_id,
+                                &input.goal,
+                            )
+                            .await;
+                        input.private_key_pkcs8_hex.into_bytes().fill(0);
+                        input.goal.into_bytes().fill(0);
+                        bridge_result(result)
+                    }
+                    Err(_) => ExitCode::InvalidInvocation,
+                }
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeTaskStatus {
+            connection_id,
+            project_id,
+            operation_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_control_task_status(
+                        &connection_id,
+                        &key,
+                        &project_id,
+                        &operation_id,
+                    )
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::BridgeProjectInventory { connection_id } => match read_bridge_stdin(1024) {
             Ok(key) => {
                 let result = client
@@ -187,6 +234,33 @@ pub async fn run(command: Command) -> ExitCode {
                         &expected_revision,
                         enabled,
                     )
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeUpdateRequest {
+            connection_id,
+            operation_id,
+            action,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_update_request(&connection_id, &key, &operation_id, &action)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeUpdateReceipt {
+            connection_id,
+            operation_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_update_receipt(&connection_id, &key, &operation_id)
                     .await;
                 key.into_bytes().fill(0);
                 bridge_result(result)

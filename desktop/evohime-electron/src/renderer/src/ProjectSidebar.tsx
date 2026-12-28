@@ -214,6 +214,12 @@ export function ProjectSidebar({
   // has been materialized in ChatStore. Never derive a chat from model output.
   const materializedDelegatedChat = useMemo(() => {
     for (const event of events) {
+      if (event.eventType === 'local_assistant.chat_admitted') {
+        try {
+          const value = JSON.parse(event.payload) as Record<string, unknown>
+          if (typeof value['chat_id'] === 'string') return value['chat_id']
+        } catch { /* malformed metadata */ }
+      }
       if (event.eventType !== 'typed_agent_handoff_contract.result') continue
       try {
         const payload = JSON.parse(event.payload) as Record<string, unknown>

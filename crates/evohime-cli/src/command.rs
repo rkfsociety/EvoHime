@@ -94,6 +94,24 @@ pub enum Command {
         /// Either pause or resume.
         action: String,
     },
+    /// Queue a read-only ordinary task request; only the owner Shell can admit it.
+    BridgeTaskSubmit {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Registered ordinary Shell project identity.
+        project_id: String,
+        /// Stable operation UUID, reused for an identical uncertain request.
+        operation_id: String,
+    },
+    /// Read bounded status of the caller's ordinary task operation.
+    BridgeTaskStatus {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Registered ordinary Shell project identity.
+        project_id: String,
+        /// Previously used operation UUID.
+        operation_id: String,
+    },
     /// Lists registered ordinary projects without workspace paths.
     BridgeProjectInventory {
         /// Exact owner-approved connection identifier.
@@ -121,6 +139,22 @@ pub enum Command {
         /// Requested enabled state.
         enabled: bool,
     },
+    /// Requests a trusted local updater status snapshot or check; never applies/restarts.
+    BridgeUpdateRequest {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Stable operation identity.
+        operation_id: String,
+        /// Either status or check.
+        action: String,
+    },
+    /// Reads the own updater operation receipt by exact identity.
+    BridgeUpdateReceipt {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Previously requested operation identity.
+        operation_id: String,
+    },
     /// Reports local Core/client diagnostics.
     Doctor {
         /// Emit structured JSON output.
@@ -140,9 +174,13 @@ impl Command {
                 | Self::BridgeProposalStatus { .. }
                 | Self::BridgeCancelProposal { .. }
                 | Self::BridgeHiveLifecycle { .. }
+                | Self::BridgeTaskSubmit { .. }
+                | Self::BridgeTaskStatus { .. }
                 | Self::BridgeProjectInventory { .. }
                 | Self::BridgeScheduleInventory { .. }
                 | Self::BridgeScheduleSetEnabled { .. }
+                | Self::BridgeUpdateRequest { .. }
+                | Self::BridgeUpdateReceipt { .. }
         )
     }
 }

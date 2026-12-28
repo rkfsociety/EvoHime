@@ -62,6 +62,7 @@ export interface WorkspaceServiceOptions {
 export class WorkspaceService {
   private draft: ProjectDraftState | null = null
   private editing = false
+  private membershipReserved = false
   private readonly store: WorkspaceStore
   private readonly chooseDirectory: () => Promise<string | null>
   private readonly isDirectory: (path: string) => boolean
@@ -86,13 +87,14 @@ export class WorkspaceService {
     if (normalized === null) {
       return { cancelled: true, selection: this.decorate() }
     }
+    if (this.membershipReserved || this.editing) return { cancelled: true, selection: this.decorate() }
     this.store.select(normalized)
     return { cancelled: false, selection: this.decorate() }
   }
 
   /** Opening the settings form does not select or persist a project. */
   async projectDraft(path?: string): Promise<ProjectSettingsDraft | null> {
-    if (this.editing) throw new Error('project-settings-busy')
+    if (this.editing || this.membershipReserved) throw new Error('project-settings-busy')
     this.draft = null
     const normalized = normalizeWorkspacePath(path ?? await this.chooseDirectory())
     if (!normalized || !this.isDirectory(normalized)) return null
@@ -105,7 +107,7 @@ export class WorkspaceService {
   }
 
   private requireDraft(token: string): ProjectDraftState {
-    if (!this.draft || this.draft.token !== token || Date.now() - this.draft.createdAt > 30 * 60_000 || this.editing) throw new Error('invalid-project-settings')
+    if (!this.draft || this.draft.token !== token || Date.now() - this.draft.createdAt > 30 * 60_000 || this.editing || this.membershipReserved) throw new Error('invalid-project-settings')
     return this.draft
   }
 
@@ -206,6 +208,26 @@ export class WorkspaceService {
     return entry ? this.registeredProject(entry.path) : undefined
   }
 
+  /**
+   * Owner-main-process only: pin current sidebar membership during the short
+   * Core admission lease. A forgotten/changed/evicted project is never a
+   * valid target, even if a stale native Core registration still exists.
+   */
+  async withRegisteredMembership<T>(
+    projectId: string, version: number, identityDigest: string,
+    reserve: (path: string) => Promise<T>
+  ): Promise<T | null> {
+    if (this.editing || this.membershipReserved) return null
+    const entries = this.store.read().recent.filter(item => item.coreProject?.projectId === projectId)
+    if (entries.length !== 1) return null
+    const entry = entries[0]!
+    const binding = this.registeredProject(entry.path)
+    if (!binding || binding.projectId !== projectId || binding.version !== version || binding.identityDigest !== identityDigest) return null
+    this.membershipReserved = true
+    try { return await reserve(entry.path) }
+    finally { this.membershipReserved = false }
+  }
+
   /** A task receives only a saved, Core-confirmed selection, never renderer paths. */
   taskReferenceSelection(path: string): {setId: string; version: number; contentHash: string; referenceRootIds: string[]} | undefined {
     const set = this.store.referenceSet(path)
@@ -215,6 +237,7 @@ export class WorkspaceService {
 
   /** Selects a workspace the shell already remembers. */
   select(path: string | null): WorkspaceSelection | 'unknown-workspace' {
+    if (this.membershipReserved) return 'unknown-workspace'
     if (path === null) {
       this.store.select(null)
       return this.decorate()
@@ -236,6 +259,7 @@ export class WorkspaceService {
   }
 
   forget(path: string): WorkspaceSelection {
+    if (this.membershipReserved) throw new Error('project-settings-busy')
     if ((this.store.referenceSet(path)?.references.length ?? 0) > 0) throw new Error('remove-reference-folders-first')
     this.store.forget(path)
     return this.decorate()

@@ -83,7 +83,7 @@ type ICommandEnvelope = evohime.desktop.v1.ICommandEnvelope
  * (plan 0, stage 1).
  */
 
-export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity'] as const
+export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks'] as const
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5_000
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000
@@ -346,6 +346,27 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
       this.log('warn', 'ipc.command_queue_full', { size: this.queue.size, bytes: this.queue.bytes })
     }
     return result
+  }
+
+  /**
+   * Private main-process owner lease requests must never enter the reconnect
+   * queue. The already authenticated live socket sends at most one frame.
+   */
+  sendConnectedOnly(command: ICommandEnvelope): boolean {
+    const socket = this.socket
+    if (this.connection !== 'connected' || !this.authenticated || !socket || socket.destroyed
+      || !socket.writable || !this.writable || this.queue.size !== 0 || this.plannedRestart) return false
+    try {
+      const envelope: ICommandEnvelope = {
+        protocol: LOCAL_PROTOCOL, requestId: command.requestId ?? randomUUID(),
+        clientId: this.launch.clientId, coreInstanceId: this.coreInstanceId,
+        sessionEpoch: this.sessionEpoch, ...command
+      }
+      const frame = encodeFrame(CommandEnvelope.encode(envelope).finish())
+      if (this.limits && frame.byteLength - 4 > this.limits.maxFrameBytes) return false
+      this.writable = socket.write(frame)
+      return true
+    } catch { return false }
   }
 
   /** Asks Core for a bounded resync, preferring an atomic snapshot. */
@@ -669,7 +690,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
         LOCAL_PROTOCOL,
         { major: Number(peer?.major ?? 0), minor: Number(peer?.minor ?? 0) },
         CLIENT_CAPABILITIES,
-        coreInfo?.capabilities?.length ? [...coreInfo.capabilities] : CLIENT_CAPABILITIES.filter((cap) => cap !== 'task_activity')
+        coreInfo?.capabilities?.length ? [...coreInfo.capabilities] : CLIENT_CAPABILITIES.filter((cap) => cap !== 'task_activity' && cap !== 'local_assistant_ordinary_tasks')
       )
       this.protocol = negotiated.version
       this.capabilities = negotiated.capabilities

@@ -91,8 +91,15 @@ const submitArgsSchema = {type:'object',properties:{proposal_id:proposalIdSchema
   goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain proposal text, at most 2000 UTF-8 bytes. The local owner reviews it; no execution is triggered.'}},required:['proposal_id','goal'],additionalProperties:false}
 const lifecycleArgsSchema = {type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,
   action:{type:'string',enum:['pause','resume'],description:'Pause or resume the existing Hive project only.'}},required:['project_id','operation_id','action'],additionalProperties:false}
+const ordinaryProjectSchema={type:'string',pattern:'^shell-project-[0-9a-f]{64}$',description:'Exact opaque ordinary-project ID returned by project_inventory.'}
+const ordinaryStatusSchema={type:'object',properties:{project_id:ordinaryProjectSchema,operation_id:proposalIdSchema},required:['project_id','operation_id'],additionalProperties:false}
+const ordinarySubmitSchema={type:'object',properties:{project_id:ordinaryProjectSchema,operation_id:proposalIdSchema,
+  goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain read-only project task, at most 2000 UTF-8 bytes. No permission override.'}},
+  required:['project_id','operation_id','goal'],additionalProperties:false}
 const scheduleInventorySchema={type:'object',properties:{project_id:projectIdSchema},required:['project_id'],additionalProperties:false}
 const scheduleSetSchema={type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,schedule_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},expected_revision:{type:'string',pattern:'^[0-9a-f]{64}$'},enabled:{type:'boolean'}},required:['project_id','operation_id','schedule_id','expected_revision','enabled'],additionalProperties:false}
+const updateRequestSchema={type:'object',properties:{operation_id:proposalIdSchema,action:{type:'string',enum:['status','check'],description:'Read the current updater status or request a normal update check. This never requests apply/restart.'}},required:['operation_id','action'],additionalProperties:false}
+const updateReceiptSchema={type:'object',properties:{operation_id:proposalIdSchema},required:['operation_id'],additionalProperties:false}
 const toolList = [
   {name:'request_pairing',description:'Request local access. Compare the returned public fingerprint in Eva and let the owner explicitly choose one project, inventory, or the explicitly selected full-control scope. No automatic consent.',inputSchema:noArgsSchema},
   {name:'hive_inventory',description:'Read the bounded list and safe statuses of Hive projects only with explicit owner inventory access. Does not read files, open chats, submit proposals or start tasks.',inputSchema:noArgsSchema},
@@ -100,9 +107,13 @@ const toolList = [
   {name:'submit_proposal',description:'Submit owner-reviewable text only if the owner explicitly enabled proposals for this grant. No task execution or permission changes. Specify project_id for full control; omit for fixed-project access. Keep the same ID and exact text if an uncertain result is retried.',inputSchema:submitArgsSchema},
   {name:'get_proposal_status',description:'Read the bounded status of one own proposal, only with the owner-approved proposal scope. Never returns the proposal text or logs. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
   {name:'hive_lifecycle',description:'Pause or resume the explicitly selected registered Hive project under the owner-approved full control scope. No new task creation, raw commands or settings outside that project. Reuse an operation_id only for the exact same project and action after an uncertain result.',inputSchema:lifecycleArgsSchema},
+  {name:'control_task_submit',description:'Queue a bounded read-only ordinary task request on an exact registered Shell project, only with the explicit owner full-control grant. Pending is NOT execution; the local owner Shell must reserve and admit the request. Reuse the same operation_id and exact goal after uncertainty; query control_task_status first. No command, writable mode, raw history or approval override.',inputSchema:ordinarySubmitSchema},
+  {name:'control_task_status',description:'Read only the safe receipt and execution status for this grant, exact ordinary project and operation UUID. No prompt, output, private history or paths. Admitted is queue admission; unknown is not success and must not trigger a new operation automatically.',inputSchema:ordinaryStatusSchema},
   {name:'project_inventory',description:'List Core-registered ordinary project metadata without paths under full control. This is not the live chat sidebar or permission to launch chat tasks.',inputSchema:noArgsSchema},
   {name:'schedule_inventory',description:'Read the exact registered Hive project’s existing schedules and bounded run metadata under full control.',inputSchema:scheduleInventorySchema},
   {name:'schedule_set_enabled',description:'Enable or disable future firings of one existing bound schedule under full control using its exact expected_revision. Does not launch/cancel any running task.',inputSchema:scheduleSetSchema},
+  {name:'update_request',description:'Request a trusted local Eva updater status snapshot or normal check with explicit app-update access. May stage according to the existing owner preferences; no remote apply/restart. The receipt can be queued; poll update_receipt for the same operation_id.',inputSchema:updateRequestSchema},
+  {name:'update_receipt',description:'Read an own updater operation receipt by exact ID. Completed means the status/check was observed, not necessarily installed or green. No automatic retry.',inputSchema:updateReceiptSchema},
   {name:'cancel_proposal',description:'Cancel one own pending proposal, only with the owner-approved proposal scope. Does not stop running jobs or cancel other grants. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
 ]
 const write = value => process.stdout.write(JSON.stringify(value)+'\n')
@@ -113,6 +124,39 @@ const error = (id,code,message) => write({jsonrpc:'2.0',id,error:{code,message}}
 const resultText = (value,isError=false) => ({isError,content:[{type:'text',text:JSON.stringify(value)}]})
 const safeCode = value => value === null || (typeof value === 'string' && /^[a-z0-9_]{1,80}$/.test(value))
 const safeCount = value => Number.isSafeInteger(value) && value>=0
+function updateModules(value) {
+  if(!Array.isArray(value)||value.length>64)throw new Error('local_bridge_invalid_response')
+  const seen=new Set()
+  return value.map(row=>{
+    if(!objectValue(row)||typeof row.module!=='string'||!/^[a-z0-9-]{1,48}$/.test(row.module)||seen.has(row.module)
+      ||typeof row.version!=='string'||row.version.length>32||!/^\d+\.\d+\.\d+$/.test(row.version))throw new Error('local_bridge_invalid_response')
+    // JS $ also accepts a trailing newline; enforce exact token boundaries.
+    if(/[\r\n]/.test(row.module)||/[\r\n]/.test(row.version))throw new Error('local_bridge_invalid_response')
+    seen.add(row.module)
+    return {module:row.module,version:row.version}
+  })
+}
+function updateProjection(value,args) {
+  if(value.schema_version!==1||value.operation_id!==args.operation_id
+    ||!['status','check'].includes(value.action)||(Object.hasOwn(args,'action')&&args.action!==value.action)
+    ||!['queued','running','completed','failed','unknown'].includes(value.state)
+    ||!safeCount(value.created_at_ms)||!safeCount(value.updated_at_ms)||value.updated_at_ms<value.created_at_ms
+    ||!Object.hasOwn(value,'result'))throw new Error('local_bridge_invalid_response')
+  let result=null
+  if(value.result!==null) {
+    const row=value.result
+    if(!objectValue(row)||!['completed','failed'].includes(value.state)
+      ||!['disabled','idle','checking','up-to-date','available','preparing','ready','applying','failed'].includes(row.phase)
+      ||typeof row.restart_required!=='boolean'||!safeCount(row.observed_at_ms)
+      ||row.observed_at_ms<value.created_at_ms||row.observed_at_ms>value.updated_at_ms+5000
+      ||(value.action==='status'?row.check_outcome!=='not_requested':!['observed','busy','unavailable'].includes(row.check_outcome))
+      ||(value.state==='failed')!==(row.phase==='failed'||row.check_outcome==='unavailable'))
+      throw new Error('local_bridge_invalid_response')
+    result={phase:row.phase,installed_modules:updateModules(row.installed_modules),available_modules:updateModules(row.available_modules),
+      restart_required:row.restart_required,observed_at_ms:row.observed_at_ms,check_outcome:row.check_outcome}
+  } else if(value.state==='completed')throw new Error('local_bridge_invalid_response')
+  return {schema_version:1,operation_id:value.operation_id,action:value.action,state:value.state,created_at_ms:value.created_at_ms,updated_at_ms:value.updated_at_ms,result}
+}
 const safeProjectId = value => typeof value === 'string' && value.length>0 && Buffer.byteLength(value,'utf8') <=128 && !/[\p{Cc}\p{Cs}]/u.test(value)
 const exactKeys = (value,keys) => objectValue(value) && Object.keys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k))
 const validGoal = goal => typeof goal === 'string' && goal.trim().length>0 && Buffer.byteLength(goal,'utf8')<=MAX_GOAL_BYTES && !/[\p{Cc}\p{Cs}]/u.test(goal.replace(/[\n\r\t]/g,''))
@@ -181,6 +225,31 @@ function lifecycleProjection(result,args) {
     paused:result.paused,settings_revision:result.settings_revision,observed_at_ms:result.observed_at_ms}
 }
 const validShellProject=value=>typeof value==='string' && /^shell-project-[0-9a-f]{64}$/.test(value) && value.length===78
+function ordinaryTaskProjection(result,args) {
+  const state=result.state
+  if(result.schema_version!==1||result.project_id!==args.project_id||result.operation_id!==args.operation_id||
+     !validShellProject(result.project_id)||!['pending','admitted','rejected','expired','dispatch_unknown'].includes(state))
+    throw new Error('local_bridge_invalid_response')
+  const projected={schema_version:1,project_id:result.project_id,operation_id:result.operation_id,state}
+  if(state==='admitted'||state==='dispatch_unknown') {
+    const task=typeof result.task_id==='string'&&result.task_id.startsWith('local-assistant-task-')?result.task_id.slice('local-assistant-task-'.length):null
+    const chat=typeof result.chat_id==='string'&&result.chat_id.startsWith('local-assistant-chat-')?result.chat_id.slice('local-assistant-chat-'.length):null
+    if(task===null||task!==chat||task.length!==36||!proposalIdPattern.test(task))throw new Error('local_bridge_invalid_response')
+    projected.task_id=result.task_id; projected.chat_id=result.chat_id
+  } else if(Object.hasOwn(result,'task_id')||Object.hasOwn(result,'chat_id'))throw new Error('local_bridge_invalid_response')
+  if(state==='admitted') {
+    if(!['queued','started','completed','partial','failed','stopped','waiting_for_ci','budget_exhausted','unknown'].includes(result.execution_state))
+      throw new Error('local_bridge_invalid_response')
+    projected.execution_state=result.execution_state
+  } else if(Object.hasOwn(result,'execution_state'))throw new Error('local_bridge_invalid_response')
+  if(Object.hasOwn(result,'error_code')) {
+    const valid=state==='expired'?result.error_code==='owner_shell_unavailable':state==='rejected'&&
+      ['project_or_grant_changed','project_not_available','chat_capacity','reservation_failed','task_runtime_unavailable','task_queue_unavailable'].includes(result.error_code)
+    if(!valid)throw new Error('local_bridge_invalid_response')
+    projected.error_code=result.error_code
+  }
+  return projected
+}
 const validDigest=value=>typeof value==='string'&&value.length===64&&/^[0-9a-f]{64}$/.test(value)
 const validScheduleId=value=>typeof value==='string'&&value.length<=128&&/^[A-Za-z0-9_.:-]+$/.test(value)&&!/[\p{Cc}\p{Cs}]/u.test(value)
 function ordinaryInventoryProjection(result) {
@@ -257,7 +326,7 @@ async function handle(request) {
     const version=supported.includes(params?.protocolVersion) ? params.protocolVersion : supported[0]
     sawInitialize=true
     reply(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'eva-local-assistant',version:'0.4.0'},
-      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, Hive inventory, or full control. For full-control project calls provide the exact registered project_id; omit it for the old fixed-project grant. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. Full control currently permits typed direct pause/resume of a selected Hive project, existing schedule future-firing changes, and Core-registered ordinary project metadata only. It does not expose live chat membership or permit direct ordinary chat tasks. No raw commands or approval bypass.'})
+      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, Hive inventory, or full control. For full-control project calls provide the exact registered project_id; omit it for the old fixed-project grant. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. Full control currently permits typed direct pause/resume of a selected Hive project, existing schedule future-firing changes, and Core-registered ordinary project metadata only. The local owner Shell may separately reserve and admit a read-only ordinary task request under full control; pending is not started. It does not expose live chat membership, writable ordinary tasks or private history. No raw commands or approval bypass.'})
     return
   }
   if (method === 'ping') { reply(id,{}); return }
@@ -269,17 +338,24 @@ async function handle(request) {
   const name = params.name
   if (!toolList.some(tool=>tool.name===name)) { error(id,-32602,'Unknown tool'); return }
   const isProposal=proposalCapabilities.includes(name)
+  const ordinarySubmit=name==='control_task_submit'
+  const ordinaryTask=ordinarySubmit||name==='control_task_status'
   const lifecycle=name==='hive_lifecycle'
+  const updateRequest=name==='update_request'
+  const updateControl=updateRequest||name==='update_receipt'
   const scheduleSet=name==='schedule_set_enabled'
   const scheduleControl=scheduleSet||name==='schedule_inventory'
   const expected=name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:
-    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:[]
-  const targeted=(isProposal || lifecycle || scheduleControl || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
+    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:[]
+  const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
   if (targeted) expected.push('project_id')
   if (!exactKeys(args,expected) || (targeted && !safeProjectId(args.project_id)) ||
-      ((scheduleControl||lifecycle) && !targeted) ||
-      ((scheduleSet||lifecycle) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
+      ((scheduleControl||lifecycle||ordinaryTask) && !targeted) ||
+      ((scheduleSet||lifecycle||ordinaryTask||updateControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
       (lifecycle&&!['pause','resume'].includes(args.action)) ||
+      (ordinaryTask&&!validShellProject(args.project_id)) ||
+      (ordinarySubmit&&!validGoal(args.goal)) ||
+      (updateRequest&&!['status','check'].includes(args.action)) ||
       (scheduleSet&&(!validScheduleId(args.schedule_id)||!validDigest(args.expected_revision)||typeof args.enabled!=='boolean')) ||
       (isProposal && (typeof args.proposal_id!=='string' || args.proposal_id.length!==36 || !proposalIdPattern.test(args.proposal_id))) ||
       (name==='submit_proposal' && !validGoal(args.goal))) {
@@ -307,6 +383,17 @@ async function handle(request) {
       reply(id,resultText(ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId]))))
       return
     }
+    if(ordinaryTask) {
+      const command=ordinarySubmit?'task-submit':'task-status'
+      const result=await usingKey(['bridge',command,grantId,args.operation_id,'--project',args.project_id],ordinarySubmit?args.goal:undefined)
+      reply(id,resultText(ordinaryTaskProjection(result,args)))
+      return
+    }
+    if(updateControl) {
+      const cmd=['bridge',updateRequest?'update-request':'update-receipt',grantId,args.operation_id,...(updateRequest?[args.action]:[])]
+      reply(id,resultText(updateProjection(await usingKey(cmd),args)))
+      return
+    }
     const targetArg=targeted?['--project',args.project_id]:[]
     if(scheduleControl) {
       const cmd=scheduleSet?['bridge','schedule-set-enabled',grantId,args.operation_id,args.schedule_id,args.expected_revision,String(args.enabled),...targetArg]:['bridge','schedule-inventory',grantId,...targetArg]
@@ -331,7 +418,11 @@ async function handle(request) {
   } catch {
     // For mutating operations the response can disappear after Core saves it.
     // Return the request identity and never auto-retry or claim rejection/commit.
-    if(scheduleSet) {
+    if(ordinarySubmit) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'control_task_status'},true))
+    } else if(updateRequest) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,action:args.action,next:'update_receipt'},true))
+    } else if(scheduleSet) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'schedule_inventory'},true))
     } else if (lifecycle) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,action:args.action,next:'project_status'},true))

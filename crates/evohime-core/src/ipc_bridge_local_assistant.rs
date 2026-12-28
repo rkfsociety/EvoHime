@@ -1,5 +1,5 @@
 //! Owner-approved local assistant transport with optional proposal inbox.
-//! No generic command, task dispatch, approval or raw Hive projection crosses this route.
+//! Only typed owner-authorized operations; no generic command, approval or raw Hive projection.
 
 use super::*;
 use evohime_local_storage::remote_conversation_channels_store as store;
@@ -15,6 +15,8 @@ mod chat_control;
 mod lifecycle;
 #[path = "ipc_bridge_local_assistant_tasks.rs"]
 mod schedule_control;
+#[path = "ipc_bridge_local_assistant_update.rs"]
+mod update_control;
 
 const PENDING_SCOPE: &str = "local-assistant-pending";
 const MAX_NONCES: usize = 128;
@@ -73,6 +75,13 @@ struct GrantScope {
     binding_digest: String,
     #[serde(default, alias = "a")]
     allow_proposals: bool,
+    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    allow_app_updates: bool,
+    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    allow_ordinary_tasks: bool,
+}
+fn app_updates_disabled(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Deserialize)]
@@ -91,6 +100,10 @@ struct ApproveRequest {
     project_id: String,
     #[serde(default)]
     allow_proposals: bool,
+    #[serde(default)]
+    allow_app_updates: bool,
+    #[serde(default)]
+    allow_ordinary_tasks: bool,
 }
 
 // Scope updates must explicitly select the new category combination. The
@@ -104,6 +117,10 @@ struct UpdateScopeRequest {
     project_id: String,
     #[serde(default)]
     allow_proposals: bool,
+    #[serde(default)]
+    allow_app_updates: bool,
+    #[serde(default)]
+    allow_ordinary_tasks: bool,
 }
 
 impl From<UpdateScopeRequest> for ApproveRequest {
@@ -113,8 +130,42 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             scope_kind: value.scope_kind,
             project_id: value.project_id,
             allow_proposals: value.allow_proposals,
+            allow_app_updates: value.allow_app_updates,
+            allow_ordinary_tasks: value.allow_ordinary_tasks,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrdinaryTaskRequest {
+    project_id: String,
+    operation_id: String,
+    goal: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrdinaryTaskStatusRequest {
+    project_id: String,
+    operation_id: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppUpdateRequest {
+    operation_id: String,
+    action: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppUpdateReceiptRequest {
+    operation_id: String,
+    signature: String,
 }
 
 #[derive(Deserialize)]
@@ -247,6 +298,8 @@ fn project_scope(
         project_id: project_id.to_owned(),
         binding_digest: project_binding_digest(project_id, &project.path)?,
         allow_proposals,
+        allow_app_updates: false,
+        allow_ordinary_tasks: false,
     })
 }
 
@@ -256,6 +309,8 @@ fn inventory_scope() -> GrantScope {
         project_id: String::new(),
         binding_digest: String::new(),
         allow_proposals: false,
+        allow_app_updates: false,
+        allow_ordinary_tasks: false,
     }
 }
 
@@ -268,6 +323,8 @@ fn all_projects_scope() -> GrantScope {
         project_id: String::new(),
         binding_digest: String::new(),
         allow_proposals: true,
+        allow_app_updates: false,
+        allow_ordinary_tasks: false,
     }
 }
 
@@ -293,6 +350,11 @@ fn approved_scope(
     settings: &crate::hive_settings::HiveSettings,
     input: &ApproveRequest,
 ) -> Result<GrantScope, &'static str> {
+    if (input.allow_app_updates || input.allow_ordinary_tasks)
+        && !input.scope_kind.has_all_projects()
+    {
+        return Err("invalid_request");
+    }
     match input.scope_kind {
         GrantScopeKind::Project | GrantScopeKind::ProjectAndHiveInventory => {
             let mut scope = project_scope(settings, &input.project_id, input.allow_proposals)?;
@@ -304,7 +366,10 @@ fn approved_scope(
         }
         GrantScopeKind::HiveInventory => Err("invalid_request"),
         GrantScopeKind::FullControl if input.project_id.is_empty() && input.allow_proposals => {
-            Ok(all_projects_scope())
+            let mut scope = all_projects_scope();
+            scope.allow_app_updates = input.allow_app_updates;
+            scope.allow_ordinary_tasks = input.allow_ordinary_tasks;
+            Ok(scope)
         }
         GrantScopeKind::FullControl => Err("invalid_request"),
     }
@@ -418,6 +483,17 @@ fn authorize_full_grant(
     Ok(())
 }
 
+fn authorize_ordinary_task_grant(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+) -> Result<(), &'static str> {
+    authorize_full_grant(db, record)?;
+    if !active_scope(record, crate::task_memory::now_millis() as i64)?.allow_ordinary_tasks {
+        return Err("permission_denied");
+    }
+    Ok(())
+}
+
 fn save_connection(
     db: &rusqlite::Connection,
     record: &channel::ChannelConnection,
@@ -454,12 +530,17 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
         serde_json::from_str(&record.owner_scope).map_err(|_| "invalid_grant_record")?;
     match scope.scope_kind {
         GrantScopeKind::Project | GrantScopeKind::ProjectAndHiveInventory
-            if valid_hex(&scope.binding_digest, 32)
+            if !scope.allow_app_updates
+                && !scope.allow_ordinary_tasks
+                && valid_hex(&scope.binding_digest, 32)
                 && !scope.project_id.is_empty()
                 && scope.project_id.len() <= 128
                 && !scope.project_id.chars().any(char::is_control) => {}
         GrantScopeKind::HiveInventory if scope == inventory_scope() => {}
-        GrantScopeKind::FullControl if scope == all_projects_scope() => {}
+        GrantScopeKind::FullControl
+            if scope.project_id.is_empty()
+                && scope.binding_digest.is_empty()
+                && scope.allow_proposals => {}
         _ => return Err("invalid_grant_record"),
     }
     Ok(scope)
@@ -489,6 +570,8 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
         "connection_id":record.connection_id, "fingerprint":public_fingerprint(&record.external_identity)?,
         "state":state, "version":record.revision, "expires_at_ms":record.expires_at_ms,
         "scope_kind":scope_kind,"project_id":project_id,"allow_proposals":allow_proposals,
+        "allow_app_updates":scope.as_ref().is_some_and(|value|value.allow_app_updates),
+        "allow_ordinary_tasks":scope.as_ref().is_some_and(|value|value.allow_ordinary_tasks),
     }))
 }
 
@@ -501,6 +584,8 @@ fn public_pairing_projection(
         fields.remove("scope_kind");
         fields.remove("project_id");
         fields.remove("allow_proposals");
+        fields.remove("allow_app_updates");
+        fields.remove("allow_ordinary_tasks");
     }
     Ok(value)
 }
@@ -998,6 +1083,8 @@ fn owner_proposal_target(
         project_id: proposal.project_id,
         binding_digest: proposal.binding_digest,
         allow_proposals: true,
+        allow_app_updates: false,
+        allow_ordinary_tasks: false,
     })
 }
 
@@ -1603,11 +1690,206 @@ impl IpcBridge {
                 status_admitted(id)?;
                 chat_control::project_inventory(self, |db| authorize_full_grant(db, &record)).await
             }
-            // Direct ordinary task admission requires authoritative current Shell
-            // membership and a durable capacity reservation. Until that exists,
-            // even an authenticated full-control client cannot start a task here.
             ("cli", "local_bridge.control_task_submit") => {
-                Err("ordinary_chat_reservation_required")
+                let input: OrdinaryTaskRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id) || !valid_goal(&input.goal) {
+                    return Err("invalid_request");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let now = crate::task_memory::now_millis() as i64;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_ordinary_tasks {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.control_task_submit",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &crate::sha256_hex(input.goal.as_bytes()),
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                chat_control::submit(
+                    self,
+                    &record,
+                    &input.project_id,
+                    &input.operation_id,
+                    &input.goal,
+                )
+                .await
+            }
+            ("cli", "local_bridge.control_task_status") => {
+                let input: OrdinaryTaskStatusRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id) {
+                    return Err("invalid_request");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let now = crate::task_memory::now_millis() as i64;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_ordinary_tasks {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.control_task_status",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: "",
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                chat_control::status(self, &record, &input.project_id, &input.operation_id).await
+            }
+            ("shell", "local_bridge.owner_task_requests") => {
+                if id != "local-assistant-list"
+                    || request.expected_version != 0
+                    || !request.payload.is_empty()
+                {
+                    return Err("invalid_request");
+                }
+                chat_control::owner_request(self, &client.connection_generation).await
+            }
+            ("shell", "local_bridge.owner_task_ack") => {
+                let input: chat_control::Acknowledge =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                chat_control::owner_ack(
+                    self,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
+                .await
+            }
+            (
+                "cli",
+                operation @ ("local_bridge.update_request" | "local_bridge.update_receipt"),
+            ) => {
+                let (operation_id, action, signature) = if operation
+                    == "local_bridge.update_request"
+                {
+                    let input: AppUpdateRequest =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    if !matches!(input.action.as_str(), "status" | "check") {
+                        return Err("invalid_request");
+                    }
+                    (input.operation_id, Some(input.action), input.signature)
+                } else {
+                    let input: AppUpdateReceiptRequest =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    (input.operation_id, None, input.signature)
+                };
+                if !valid_proposal_id(&operation_id) {
+                    return Err("invalid_request");
+                }
+                let digest = action
+                    .as_ref()
+                    .map(|value| crate::sha256_hex(value.as_bytes()))
+                    .unwrap_or_default();
+                let nonce = take_nonce(&client.client_id, id)?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_app_updates {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation,
+                        proposal_id: &operation_id,
+                        goal_sha256: &digest,
+                        signature: &signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                update_control::submit_or_inspect(
+                    settings_db.connection(),
+                    &record,
+                    &operation_id,
+                    action.as_deref(),
+                    now,
+                )
+            }
+            ("shell", "local_bridge.owner_update_poll") => {
+                // Only the verified main-process owner may claim this queue.
+                // The renderer bridge does not expose these internal operations.
+                if id != "local-assistant-update"
+                    || request.expected_version != 0
+                    || !request.payload.is_empty()
+                {
+                    return Err("invalid_request");
+                }
+                let settings_db = self.journal.settings_database().lock().await;
+                let db = self.journal.database().lock().await;
+                update_control::claim(
+                    settings_db.connection(),
+                    db.connection(),
+                    &client.connection_generation,
+                    crate::task_memory::now_millis() as i64,
+                )
+            }
+            ("shell", "local_bridge.owner_update_ack") => {
+                if id != "local-assistant-update" || request.expected_version != 0 {
+                    return Err("invalid_request");
+                }
+                let ack: update_control::Acknowledge =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let db = self.journal.database().lock().await;
+                update_control::acknowledge(
+                    settings_db.connection(),
+                    db.connection(),
+                    &client.connection_generation,
+                    ack,
+                    crate::task_memory::now_millis() as i64,
+                )
             }
             ("cli", "local_bridge.schedule_inventory") => {
                 let input: ProjectReadRequest =
@@ -1880,6 +2162,8 @@ mod tests {
             project_id: "project-a".into(),
             binding_digest: "a".repeat(64),
             allow_proposals: false,
+            allow_app_updates: false,
+            allow_ordinary_tasks: false,
         }
     }
     fn db() -> rusqlite::Connection {
@@ -2965,6 +3249,200 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn update_wire_requires_explicit_upgrade_consent_and_verified_owner_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("update-wire.db")).unwrap();
+        let bridge = IpcBridge::new(journal);
+        let cli = AuthenticatedIpcClient {
+            connection_generation: "test-update-cli".into(),
+            owner_shell_verified: false,
+            client_id: uuid::Uuid::new_v4().to_string(),
+            client_role: "cli".into(),
+            client_capabilities: vec!["local-assistant-bridge-v1".into()],
+        };
+        let owner = AuthenticatedIpcClient {
+            connection_generation: "test-update-owner".into(),
+            owner_shell_verified: true,
+            client_id: uuid::Uuid::new_v4().to_string(),
+            client_role: "shell".into(),
+            client_capabilities: vec![],
+        };
+        let command = |op: &str, id: &str, rev: u64, body: Option<Value>| {
+            generated::RemoteConversationChannelsCommand {
+                schema_version: 1,
+                operation: op.into(),
+                connection_id: id.into(),
+                expected_version: rev,
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+                payload: body
+                    .map(|body| serde_json::to_vec(&body).unwrap())
+                    .unwrap_or_default(),
+            }
+        };
+        let request_id = || uuid::Uuid::new_v4().to_string();
+        let kp = key();
+        let pending = bridge
+            .local_assistant_bridge_inner(
+                &request_id(),
+                &command(
+                    "local_bridge.request",
+                    "",
+                    0,
+                    Some(json!({"public_key":hex::encode(kp.public_key().as_ref())})),
+                ),
+                Some(&cli),
+            )
+            .await
+            .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let approve = command(
+            "local_bridge.approve",
+            id,
+            1,
+            Some(
+                json!({"fingerprint":pending["fingerprint"],"scope_kind":"full_control","allow_proposals":true}),
+            ),
+        );
+        let old = bridge
+            .local_assistant_bridge_inner(&request_id(), &approve, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(old["allow_app_updates"], false);
+        assert_eq!(old["allow_ordinary_tasks"], false);
+        {
+            let db = bridge.journal.database().lock().await;
+            let record = load_active_connection(
+                db.connection(),
+                id,
+                crate::task_memory::now_millis() as i64,
+            )
+            .unwrap();
+            assert_eq!(
+                authorize_ordinary_task_grant(db.connection(), &record),
+                Err("permission_denied")
+            );
+        }
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        let challenge = command("local_bridge.challenge", id, 0, None);
+        let old_nonce = bridge
+            .local_assistant_bridge_inner(&request_id(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let op = "local_bridge.update_request";
+        let old_req = request_id();
+        let sign = |request: &str, nonce: &Value, operation: &str, digest: &str| {
+            let bytes = evohime_desktop_ipc::session::local_assistant_proposal_challenge_message(
+                id,
+                &cli.client_id,
+                nonce["version"].as_u64().unwrap(),
+                request,
+                nonce["nonce"].as_str().unwrap(),
+                operation,
+                &operation_id,
+                digest,
+            );
+            hex::encode(kp.sign(&bytes).as_ref())
+        };
+        let digest = crate::sha256_hex(b"check");
+        let body = |req: &str, nonce: &Value| {
+            Some(
+                json!({"operation_id":operation_id,"action":"check","signature":sign(req,nonce,op,&digest)}),
+            )
+        };
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(
+                    &old_req,
+                    &command(op, id, 2, body(&old_req, &old_nonce)),
+                    Some(&cli)
+                )
+                .await,
+            Err("permission_denied")
+        );
+        let upgrade = command(
+            "local_bridge.owner_update_scope",
+            id,
+            2,
+            Some(
+                json!({"fingerprint":pending["fingerprint"],"scope_kind":"full_control","allow_proposals":true,"allow_app_updates":true}),
+            ),
+        );
+        let new = bridge
+            .local_assistant_bridge_inner(&request_id(), &upgrade, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(new["allow_app_updates"], true);
+        assert_eq!(new["allow_ordinary_tasks"], false);
+        let nonce = bridge
+            .local_assistant_bridge_inner(&request_id(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let req = request_id();
+        let queued = bridge
+            .local_assistant_bridge_inner(&req, &command(op, id, 3, body(&req, &nonce)), Some(&cli))
+            .await
+            .unwrap();
+        assert_eq!(queued["state"], "queued");
+        let poll = command(
+            "local_bridge.owner_update_poll",
+            "local-assistant-update",
+            0,
+            None,
+        );
+        assert!(bridge
+            .local_assistant_bridge_inner(&request_id(), &poll, Some(&cli))
+            .await
+            .is_err());
+        let claimed = bridge
+            .local_assistant_bridge_inner(&request_id(), &poll, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(claimed["command"]["operation_id"], operation_id);
+        let ack = command(
+            "local_bridge.owner_update_ack",
+            "local-assistant-update",
+            0,
+            Some(json!({
+                "connection_id":id,"operation_id":operation_id,"grant_revision":3,
+                "result":{"phase":"available","installed_modules":[{"module":"core","version":"0.0.999"}],"available_modules":[],
+                    "restart_required":false,"observed_at_ms":crate::task_memory::now_millis(),"check_outcome":"observed"}
+            })),
+        );
+        assert!(bridge
+            .local_assistant_bridge_inner(&request_id(), &ack, Some(&cli))
+            .await
+            .is_err());
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&request_id(), &ack, Some(&owner))
+                .await
+                .unwrap()["acknowledged"],
+            true
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+        let nonce = bridge
+            .local_assistant_bridge_inner(&request_id(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let receipt_op = "local_bridge.update_receipt";
+        let receipt_req = request_id();
+        let result=bridge.local_assistant_bridge_inner(&receipt_req,&command(receipt_op,id,3,Some(json!({
+            "operation_id":operation_id,"signature":sign(&receipt_req,&nonce,receipt_op,"")
+        }))),Some(&cli)).await.unwrap();
+        assert_eq!(result["state"], "completed");
+        assert_eq!(
+            result["result"]["installed_modules"][0]["version"],
+            "0.0.999"
+        );
+        assert!(bridge
+            .local_assistant_bridge_inner(&request_id(), &poll, Some(&owner))
+            .await
+            .unwrap()["command"]
+            .is_null());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn inventory_wire_requires_explicit_owner_scope_and_operation_bound_proof() {
         let dir = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(dir.path().join("inventory-wire.db")).unwrap();
@@ -2977,14 +3455,17 @@ mod tests {
                 .unwrap();
         }
         journal.save_hive_settings(&settings).await.unwrap();
-        let bridge = IpcBridge::new(journal.clone());
+        let (coordinator, _events) = TaskCoordinator::new_with_journal(16, None, journal.clone());
+        let bridge = IpcBridge::with_coordinator(journal.clone(), coordinator);
         let cli = AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: uuid::Uuid::new_v4().to_string(),
             client_role: "cli".into(),
             client_capabilities: vec!["local-assistant-bridge-v1".into()],
         };
         let owner = AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: true,
             client_id: "installed-owner".into(),
             client_role: "shell".into(),
@@ -3224,7 +3705,7 @@ mod tests {
         assert_eq!(result["total_projects"], 2);
         assert_eq!(result["capabilities"], json!(["hive_inventory"]));
         let full_update = command("local_bridge.owner_update_scope",id,version,serde_json::to_vec(&json!({
-            "fingerprint":pending["fingerprint"],"scope_kind":"full_control","allow_proposals":true
+            "fingerprint":pending["fingerprint"],"scope_kind":"full_control","allow_proposals":true,"allow_ordinary_tasks":true
         })).unwrap());
         let full = bridge
             .local_assistant_bridge_inner(&envelope(), &full_update, Some(&owner))
@@ -3339,8 +3820,7 @@ mod tests {
             .await
             .unwrap()
             .is_project_paused(selected));
-        // Full control must not admit ordinary chats before the trusted Shell
-        // membership and capacity reservation handshake is available.
+        // A signed request against a missing native registration cannot be admitted.
         let nonce = bridge
             .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
             .await
@@ -3370,18 +3850,19 @@ mod tests {
             }))
             .unwrap(),
         );
+        tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
         assert_eq!(
             bridge
                 .local_assistant_bridge_inner(&task_request, &submit, Some(&cli))
                 .await,
-            Err("ordinary_chat_reservation_required")
+            Err("project_not_available")
         );
         let status = command("local_bridge.control_task_status", id, version, vec![]);
         assert_eq!(
             bridge
                 .local_assistant_bridge_inner(&envelope(), &status, Some(&cli))
                 .await,
-            Err("permission_denied")
+            Err("invalid_request")
         );
         let db = journal.database().lock().await;
         assert_eq!(
@@ -3394,7 +3875,123 @@ mod tests {
                 .unwrap(),
             0
         );
+
         drop(db);
+        let native_path = dir.path().join("native");
+        std::fs::create_dir(&native_path).unwrap();
+        let native_path = native_path.to_str().unwrap();
+        let native_id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(native_path)
+        );
+        {
+            let db = journal.database().lock().await;
+            crate::typed_agent_handoff_contract::register_shell_project(
+                &db,
+                &native_id,
+                0,
+                serde_json::from_value(json!({"title":"Native","workspace_path":native_path}))
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let task_request = envelope();
+        let op = uuid::Uuid::new_v4().to_string();
+        let proof = evohime_desktop_ipc::session::local_assistant_project_challenge_message(
+            id,
+            &cli.client_id,
+            version,
+            &task_request,
+            nonce["nonce"].as_str().unwrap(),
+            "local_bridge.control_task_submit",
+            &native_id,
+            &op,
+            &crate::sha256_hex(goal.as_bytes()),
+        );
+        let submit=command("local_bridge.control_task_submit",id,version,serde_json::to_vec(&json!({
+            "project_id":native_id,"operation_id":op,"goal":goal,"signature":hex::encode(kp.sign(&proof).as_ref())
+        })).unwrap());
+        tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+        let pending = bridge
+            .local_assistant_bridge_inner(&task_request, &submit, Some(&cli))
+            .await
+            .unwrap();
+        assert_eq!(pending["state"], "pending");
+        assert!(pending.get("task_id").is_none());
+        let poll = command(
+            "local_bridge.owner_task_requests",
+            "local-assistant-list",
+            0,
+            vec![],
+        );
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&envelope(), &poll, Some(&cli))
+                .await,
+            Err("permission_denied")
+        );
+        let lease = bridge
+            .local_assistant_bridge_inner(&envelope(), &poll, Some(&owner))
+            .await
+            .unwrap()["request"]
+            .clone();
+        assert_eq!(lease["operation_id"], op);
+        assert!(bridge
+            .local_assistant_bridge_inner(&envelope(), &poll, Some(&owner))
+            .await
+            .unwrap()["request"]
+            .is_null());
+        let ack = command(
+            "local_bridge.owner_task_ack",
+            id,
+            version,
+            serde_json::to_vec(&json!({
+                "operation_id":op,"project_id":native_id,"identity_digest":lease["identity_digest"],
+                "goal_digest":lease["goal_digest"],"lease":lease["lease"],"outcome":"reserved"
+            }))
+            .unwrap(),
+        );
+        let other_socket = AuthenticatedIpcClient {
+            connection_generation: "different-socket".into(),
+            ..owner.clone()
+        };
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&envelope(), &ack, Some(&other_socket))
+                .await,
+            Err("reservation_stale")
+        );
+        let admitted = bridge
+            .local_assistant_bridge_inner(&envelope(), &ack, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(admitted["state"], "admitted");
+        assert_eq!(admitted["task_id"], lease["task_id"]);
+        assert_eq!(admitted["chat_id"], lease["chat_id"]);
+        assert!(admitted.get("goal").is_none());
+        assert_eq!(
+            bridge
+                .local_assistant_bridge_inner(&envelope(), &ack, Some(&owner))
+                .await,
+            Err("reservation_stale")
+        );
+        {
+            let db = journal.database().lock().await;
+            assert!(
+                evohime_local_storage::domains::audit::is_bound_message_dispatched(
+                    db.connection(),
+                    lease["task_id"].as_str().unwrap(),
+                    lease["chat_id"].as_str().unwrap(),
+                    lease["client_message_id"].as_str().unwrap(),
+                    &crate::task_memory::project_scope_id(native_path),
+                )
+                .unwrap()
+            );
+        }
         let revoke = command("local_bridge.revoke", id, version, vec![]);
         bridge
             .local_assistant_bridge_inner(&envelope(), &revoke, Some(&owner))
@@ -3424,18 +4021,21 @@ mod tests {
         journal.save_hive_settings(&settings).await.unwrap();
         let bridge = IpcBridge::new(journal.clone());
         let cli = AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             client_id: uuid::Uuid::new_v4().to_string(),
             client_role: "cli".to_owned(),
             client_capabilities: vec!["local-assistant-bridge-v1".to_owned()],
         };
         let owner = AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: true,
             client_id: "installed-owner".to_owned(),
             client_role: "shell".to_owned(),
             client_capabilities: vec![],
         };
         let unverified_owner = AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
             owner_shell_verified: false,
             ..owner.clone()
         };

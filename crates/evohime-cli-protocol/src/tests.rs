@@ -857,3 +857,154 @@ async fn full_hive_status_and_proposal_operations_sign_the_exact_project_target(
         .is_err());
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn ordinary_task_control_signs_exact_goal_and_status_and_redacts_response() {
+    use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+    use serde_json::json;
+
+    let context = session::LaunchContext::generate(String::new(), String::new(), 1).unwrap();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let private_hex = hex::encode(pkcs8.as_ref());
+    let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let public = keypair.public_key().as_ref().to_vec();
+    let connection = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let project = format!("shell-project-{}", "c".repeat(64));
+    let server_project = project.clone();
+    let goal = "Проверь проект read-only";
+    let (client_stream, server_stream) = duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = tokio::io::split(server_stream);
+        transport::write_frame(&mut writer, &event_with_auth_challenge(1).encode_to_vec())
+            .await
+            .unwrap();
+        let data = transport::read_frame(&mut reader).await.unwrap();
+        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+        let Some(generated::command_envelope::Command::Handshake(handshake)) = envelope.command
+        else {
+            panic!("handshake")
+        };
+        transport::write_frame(&mut writer, &ready_event(2).encode_to_vec())
+            .await
+            .unwrap();
+        let reply = |request_id: &str, result: serde_json::Value| {
+            let mut event = ready_event(0);
+            event.event_type = "local_assistant_bridge.result".into();
+            event.event = None;
+            event.payload = serde_json::to_vec(
+                &json!({"accepted":true,"request_id":request_id,"result":result}),
+            )
+            .unwrap();
+            event
+        };
+        for (i, operation) in [
+            "local_bridge.control_task_submit",
+            "local_bridge.control_task_status",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(challenge)) =
+                envelope.command
+            else {
+                panic!("challenge")
+            };
+            assert_eq!(challenge.operation, "local_bridge.challenge");
+            assert!(challenge.payload.is_empty());
+            let nonce = hex::encode([u8::try_from(i + 1).unwrap(); 32]);
+            transport::write_frame(
+                &mut writer,
+                &reply(
+                    &envelope.request_id,
+                    json!({"connection_id":connection,"version":3,"nonce":nonce}),
+                )
+                .encode_to_vec(),
+            )
+            .await
+            .unwrap();
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(call)) =
+                envelope.command
+            else {
+                panic!("ordinary call")
+            };
+            assert_eq!(call.operation, operation);
+            assert_eq!(call.expected_version, 3);
+            let payload: serde_json::Value = serde_json::from_slice(&call.payload).unwrap();
+            assert_eq!(payload["project_id"], server_project);
+            assert_eq!(payload["operation_id"], operation_id);
+            let digest = if i == 0 {
+                assert_eq!(payload["goal"], goal);
+                assert_eq!(payload.as_object().unwrap().len(), 4);
+                hex::encode(ring::digest::digest(&ring::digest::SHA256, goal.as_bytes()).as_ref())
+            } else {
+                assert!(payload.get("goal").is_none());
+                assert_eq!(payload.as_object().unwrap().len(), 3);
+                String::new()
+            };
+            let signature = hex::decode(payload["signature"].as_str().unwrap()).unwrap();
+            let message = session::local_assistant_project_challenge_message(
+                connection,
+                &handshake.client_id,
+                3,
+                &envelope.request_id,
+                &nonce,
+                operation,
+                &server_project,
+                operation_id,
+                &digest,
+            );
+            let verifier = UnparsedPublicKey::new(&ED25519, &public);
+            verifier.verify(&message, &signature).unwrap();
+            let other = session::local_assistant_project_challenge_message(
+                connection,
+                &handshake.client_id,
+                3,
+                &envelope.request_id,
+                &nonce,
+                operation,
+                &server_project,
+                "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                &digest,
+            );
+            assert!(verifier.verify(&other, &signature).is_err());
+            let result = if i == 0 {
+                json!({"schema_version":1,"project_id":server_project,"operation_id":operation_id,
+                    "state":"pending","goal":"private fixture"})
+            } else {
+                json!({"schema_version":1,"project_id":server_project,"operation_id":operation_id,
+                    "state":"admitted","task_id":"local-assistant-task-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                    "chat_id":"local-assistant-chat-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                    "execution_state":"queued","path":"private fixture"})
+            };
+            transport::write_frame(
+                &mut writer,
+                &reply(&envelope.request_id, result).encode_to_vec(),
+            )
+            .await
+            .unwrap();
+        }
+    });
+    let mut client = CoreClient::connect(client_stream, &context, 0)
+        .await
+        .unwrap();
+    let receipt = client
+        .local_bridge_control_task_submit(connection, &private_hex, &project, operation_id, goal)
+        .await
+        .unwrap();
+    assert_eq!(receipt["state"], "pending");
+    assert!(receipt.get("goal").is_none());
+    assert!(receipt.get("task_id").is_none());
+    let status = client
+        .local_bridge_control_task_status(connection, &private_hex, &project, operation_id)
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "admitted");
+    assert_eq!(status["execution_state"], "queued");
+    assert!(status.get("path").is_none());
+    server.await.unwrap();
+}

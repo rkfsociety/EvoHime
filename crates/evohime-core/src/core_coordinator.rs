@@ -461,6 +461,16 @@ impl TaskCoordinator {
         self.commands.send(command).await
     }
 
+    /// Enqueues an already authorized command without waiting for queue capacity.
+    /// The caller can hold the durable grant lock until acceptance is known.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn try_dispatch(
+        &self,
+        command: CoreCommand,
+    ) -> Result<(), mpsc::error::TrySendError<CoreCommand>> {
+        self.commands.try_send(command)
+    }
+
     /// Returns whether `task_id` is currently active in the coordinator.
     pub async fn has_active_task(&self, task_id: &str) -> bool {
         let state = self.state.lock().await;
