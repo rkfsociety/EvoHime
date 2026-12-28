@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "date": "2026-12-28",
+      "model": null,
+      "provider": null,
+      "phase": "unknown",
+      "series": null,
+      "metrics": {},
+      "source": "docs/android-hive-scheduled-chats.md",
+      "id": "core985-production-lint-failure-2026-12-28",
+      "platform": "Core CI",
+      "version": "0.0.000985",
+      "component": "core",
+      "outcome": "failed",
+      "note": {
+        "ru": "После изолированных 990 тестов полноценный Core985 CI 52192782906 (job 161396207778) остановился на Windows-проверке Clippy: четыре лишних заимствования в conversation_event_log_store.rs, строки 379, 390, 391, 411. Остальные восемь проверок Core успешны, стабильный релиз пропущен, тег Core985 отсутствует; прежний совместимый набор сохранён. В Core986/Android244 подготовлена точечная правка: удалены четыре лишних знака заимствования без изменения поведения; повторная производственная проверка и публикация ожидаются.",
+        "en": "After the 990 detached tests, production Core985 CI 52192782906 (job 161396207778) failed Windows Clippy on four needless borrows in conversation_event_log_store.rs, lines 379, 390, 391 and 411. The other eight Core checks passed, stable release was skipped, the Core985 tag is absent and the prior compatible set retained. Core986/Android244 prepares a narrow fix removing four redundant borrow operators without changing behavior; production revalidation and publication remain pending."
+      }
+    },
+    {
+      "date": "2026-12-28",
+      "model": null,
+      "provider": null,
+      "phase": "unknown",
+      "series": null,
+      "metrics": {},
+      "source": "docs/android-hive-scheduled-chats.md",
+      "id": "android243-production-ci-2026-12-28",
+      "platform": "Android CI",
+      "version": "0.0.243",
+      "component": "hive",
+      "outcome": "success",
+      "note": {
+        "ru": "Android243: workflow 52192710228 (native-tests, build, publish) успешен, тег android-v0.0.243 указывает на e560f7000085998972bad9d6df6296e61eec0527. Независимая сверка хеша APK и живой запуск здесь не подтверждены.",
+        "en": "Android243: workflow 52192710228 (native-tests, build, publish) succeeded, tag android-v0.0.243 resolves to e560f7000085998972bad9d6df6296e61eec0527. Independent APK hash verification and live execution are not established here."
+      }
+    },
+    {
       "id": "android243-scheduled-chats-ci-repair-detached-2026-12-28",
       "date": "2026-12-28",
       "platform": "Android",
@@ -3832,6 +3868,26 @@
     }
   ],
   "issues": [
+    {
+      "id": "core985-production-needless-borrow-2026-12-28",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Core985: отказ проверки кода истории",
+        "en": "Core985: conversation history lint failure"
+      },
+      "note": {
+        "ru": "После изолированных 990 тестов полноценный Core985 CI 52192782906 (job 161396207778) остановился на Windows-проверке Clippy: четыре лишних заимствования в conversation_event_log_store.rs, строки 379, 390, 391, 411. Остальные восемь проверок Core успешны, стабильный релиз пропущен, тег Core985 отсутствует; прежний совместимый набор сохранён. В Core986/Android244 подготовлена точечная правка: удалены четыре лишних знака заимствования без изменения поведения; повторная производственная проверка и публикация ожидаются.",
+        "en": "After the 990 detached tests, production Core985 CI 52192782906 (job 161396207778) failed Windows Clippy on four needless borrows in conversation_event_log_store.rs, lines 379, 390, 391 and 411. The other eight Core checks passed, stable release was skipped, the Core985 tag is absent and the prior compatible set retained. Core986/Android244 prepares a narrow fix removing four redundant borrow operators without changing behavior; production revalidation and publication remain pending."
+      },
+      "source": "docs/android-hive-scheduled-chats.md",
+      "history": [
+        {
+          "date": "2026-12-28",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "android240-scheduled-no-effect-recurrence-2026-12-27",
       "area": "hive",

@@ -376,7 +376,7 @@ fn accept_message_inner(
             return Err(ConversationStoreError::InvalidInput);
         }
         let event =
-            load_event(&transaction, conversation_id, sequence as u64)?.ok_or_else(|| {
+            load_event(transaction, conversation_id, sequence as u64)?.ok_or_else(|| {
                 ConversationStoreError::Sql("accepted message event is missing".into())
             })?;
         return Ok(MessageAcceptance {
@@ -387,8 +387,8 @@ fn accept_message_inner(
         });
     }
 
-    ensure_conversation(&transaction, conversation_id, workspace_id, timestamp_ms)?;
-    let sequence = allocate_sequence(&transaction, conversation_id, timestamp_ms)?;
+    ensure_conversation(transaction, conversation_id, workspace_id, timestamp_ms)?;
+    let sequence = allocate_sequence(transaction, conversation_id, timestamp_ms)?;
     let event = StoredConversationEvent {
         conversation_id: conversation_id.to_owned(),
         event_id: Uuid::now_v7().to_string(),
@@ -408,7 +408,7 @@ fn accept_message_inner(
         sensitivity: "user_content".into(),
         schema_version: CONTRACT_VERSION,
     };
-    insert_event(&transaction, &event)?;
+    insert_event(transaction, &event)?;
     transaction.execute(
         "INSERT INTO conversation_log_client_messages
          (conversation_id, client_message_id, task_id, content_hash, event_sequence, accepted_at_ms)

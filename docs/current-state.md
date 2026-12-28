@@ -19,6 +19,12 @@ Core 984 / Android 242 опубликованы на `77d07941`; подпись 
 Это не подтверждение публикации новой версии, установки или живого успеха.
 Живой R74 Android241 завершился без эффекта.
 
+Последующая производственная проверка `e560f700`:
+После изолированных 990 тестов полноценный Core985 CI 52192782906 (job 161396207778) остановился на Windows-проверке Clippy: четыре лишних заимствования в conversation_event_log_store.rs, строки 379, 390, 391, 411. Остальные восемь проверок Core успешны, стабильный релиз пропущен, тег Core985 отсутствует; прежний совместимый набор сохранён.
+Android243: workflow 52192710228 (native-tests, build, publish) успешен, тег android-v0.0.243 указывает на e560f7000085998972bad9d6df6296e61eec0527. Независимая сверка хеша APK и живой запуск здесь не подтверждены.
+В Core986/Android244 подготовлена точечная правка: удалены четыре лишних знака заимствования без изменения поведения; повторная производственная проверка и публикация ожидаются.
+Подробности: [предрелизная и производственная проверки](android-hive-scheduled-chats.md).
+
 Срез 25.12.2026: опубликованы [Core 921](https://github.com/rkfsociety/EvoHime/releases/tag/module-core-v0.0.000921), Hive 166, [UI 510](https://github.com/rkfsociety/EvoHime/releases/tag/module-ui-bundle-v0.0.0510), [updater 173](https://github.com/rkfsociety/EvoHime/releases/tag/module-updater-v0.0.0173), [installer 79](https://github.com/rkfsociety/EvoHime/releases/tag/installer-v0.0.000079), [Android 208](https://github.com/rkfsociety/EvoHime/releases/tag/android-v0.0.208) и совместимый набор 1233.
 UI 510 прошёл проверку двух наборов Vitest, IPC, типизации и визуального
 стенда на синтетических данных. Установщик 78 прошёл сборку и реальный

@@ -3217,7 +3217,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
         let journal = EventJournal::open(&path).unwrap();
-        let id = create(&journal, definition()).await.unwrap();
+        create(&journal, definition()).await.unwrap();
         let run = due(&journal).await.unwrap().remove(0);
         claim(&journal, &run).await.unwrap();
         let linked = run_history(&journal, &run).await.unwrap();
