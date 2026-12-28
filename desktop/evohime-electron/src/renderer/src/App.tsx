@@ -309,7 +309,7 @@ function AppContent(): React.JSX.Element {
   const showBootSplash = !everConnected && !bootBypassed
 
   return (
-    <LocalAssistantAccessProvider connection={connection} events={events} enabled={!showBootSplash} showProposals={view === 'hive'}>
+    <LocalAssistantAccessProvider connection={connection} events={events} enabled={!showBootSplash}>
     {showBootSplash ? (
       <div className="boot-splash" role="status" aria-live="polite" aria-label={t('Запуск EvoHime')}>
         <div className="boot-splash__card">

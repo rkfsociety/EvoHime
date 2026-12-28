@@ -8,7 +8,7 @@ type Consent = { fingerprint: string; scope: 'project' | 'hive_inventory'; proje
 type LocalProject = { project_id: string; label: string }
 type LocalProposal = { connection_id: string; grant_version: number; proposal_id: string; project_id: string; state: 'pending' | 'reviewed' | 'dismissed' | 'cancelled'; goal: string; created_at_ms: number; updated_at_ms: number }
 type OwnerOperation = 'local_bridge.owner_list' | 'local_bridge.approve' | 'local_bridge.revoke' | 'local_bridge.owner_proposals' | 'local_bridge.owner_review_proposal' | 'local_bridge.owner_dismiss_proposal'
-type PendingOperation = { requestId: string; operation: OwnerOperation; connectionId: string; proposalId: string | undefined }
+type PendingOperation = { requestId: string; operation: OwnerOperation; connectionId: string; proposalId: string | undefined; projectId: string | undefined }
 const ids = /^local-assistant-[0-9a-f-]{36}$/
 const proposalIds = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value) }
@@ -39,7 +39,7 @@ function localProposal(value: unknown): value is LocalProposal {
 }
 function visibleProposal(proposal: LocalProposal, grants: LocalGrant[]): boolean {
   return grants.some(grant => grant.connection_id === proposal.connection_id && grant.version === proposal.grant_version
-    && grant.state === 'active' && grant.allow_proposals === true && grant.project_id === proposal.project_id)
+    && grant.state === 'active' && grant.expires_at_ms > Date.now() && grant.allow_proposals === true && grant.project_id === proposal.project_id)
 }
 
 const POLL_INTERVAL_MS = 5_000
@@ -50,11 +50,13 @@ type AccessState = {
   send: LocalSend; reopen: (grant: LocalGrant) => void; en: boolean
 }
 const LocalAccessContext = createContext<AccessState | null>(null)
-const pairingKey = (grant: LocalGrant) => `${grant.connection_id}:${grant.version}:${grant.fingerprint}`
+const pairingKey = (grant: LocalGrant) => `pairing:${grant.connection_id}:${grant.version}:${grant.fingerprint}`
+const proposalKey = (proposal: LocalProposal) => `proposal:${proposal.connection_id}:${proposal.grant_version}:${proposal.project_id}:${proposal.proposal_id}`
+type IncomingRequest = { kind: 'pairing'; key: string; grant: LocalGrant } | { kind: 'proposal'; key: string; proposal: LocalProposal }
 
-export function LocalAssistantAccessProvider({ connection, events, enabled, showProposals, children }: {
+export function LocalAssistantAccessProvider({ connection, events, enabled, children }: {
   readonly connection: ConnectionState; readonly events: readonly CoreEvent[]
-  readonly enabled: boolean; readonly showProposals: boolean; readonly children: ReactNode
+  readonly enabled: boolean; readonly children: ReactNode
 }): React.JSX.Element {
   const api = useShellApi()
   const en = useAppLocale() === 'en'
@@ -63,6 +65,8 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, show
   const [localProjects, setLocalProjects] = useState<LocalProject[]>([])
   const [localProposals, setLocalProposals] = useState<LocalProposal[]>([])
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set())
+  const [deferredProposals, setDeferredProposals] = useState<ReadonlySet<string>>(() => new Set())
+  const [activeRequestKey, setActiveRequestKey] = useState<string | null>(null)
   const [localMessage, setLocalMessage] = useState('')
   const [pending, setPending] = useState(false)
   const [refreshProposals, setRefreshProposals] = useState(false)
@@ -81,12 +85,9 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, show
   useEffect(() => {
     if (!connected) {
       clearPending(); setLocalGrants([]); setLocalProjects([]); setLocalProposals([])
-      setDismissed(new Set()); setRefreshProposals(false); setLocalMessage('')
+      setRefreshProposals(false); setLocalMessage('')
     }
   }, [connected])
-  useEffect(() => {
-    if (!showProposals) { setLocalProposals([]); setRefreshProposals(false) }
-  }, [showProposals])
   useEffect(() => {
     const expected = pendingRef.current
     if (!expected) return
@@ -121,25 +122,31 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, show
         setLocalProposals(previous => previous.filter(proposal => visibleProposal(proposal, grants)))
         const keys = new Set(grants.filter(grant => grant.state === 'pairing').map(pairingKey))
         setDismissed(previous => new Set([...previous].filter(key => keys.has(key))))
-        setRefreshProposals(showProposals && grants.some(grant => grant.state === 'active' && grant.allow_proposals === true))
+        // Список предложений ограничен, поэтому не забываем отсрочку лишь
+        // потому, что запрос временно не вошёл в выдачу. Отзываем её только
+        // вместе с соответствующей версией разрешения.
+        const activePrefixes = grants.filter(grant => grant.state === 'active' && grant.allow_proposals === true)
+          .map(grant => `proposal:${grant.connection_id}:${grant.version}:`)
+        setDeferredProposals(previous => new Set([...previous].filter(key => activePrefixes.some(prefix => key.startsWith(prefix)))))
+        setRefreshProposals(grants.some(grant => grant.state === 'active' && grant.allow_proposals === true))
       } else if (expected.operation === 'local_bridge.owner_proposals' && isRecord(result)) {
         const proposals = result['proposals']
         if (!Array.isArray(proposals) || proposals.length > 64 || !proposals.every(localProposal)) { invalid(); return }
-        if (showProposals) setLocalProposals(proposals)
+        setLocalProposals(proposals)
       } else if ((expected.operation === 'local_bridge.approve' || expected.operation === 'local_bridge.revoke') && localGrant(result) && result.connection_id === expected.connectionId) {
         setLocalGrants(previous => previous.map(grant => grant.connection_id === result.connection_id ? result : grant))
         setLocalProposals(previous => previous.filter(proposal => proposal.connection_id !== result.connection_id))
-        setRefreshProposals(showProposals && result.state === 'active' && result.allow_proposals === true)
+        setRefreshProposals(result.state === 'active' && result.allow_proposals === true)
         setLocalMessage(en ? 'Core confirmed the grant change.' : 'Core подтвердил изменение доступа.')
       } else if ((expected.operation === 'local_bridge.owner_review_proposal' || expected.operation === 'local_bridge.owner_dismiss_proposal') && isRecord(result)) {
         const id = result['proposal_id']; const state = result['state']; const updatedAt = result['updated_at_ms']
-        if (id !== expected.proposalId || !proposalState(state) || state !== (expected.operation === 'local_bridge.owner_review_proposal' ? 'reviewed' : 'dismissed') || !isPositiveInteger(updatedAt)) { invalid(); return }
+        if (id !== expected.proposalId || result['project_id'] !== expected.projectId || !proposalState(state) || state !== (expected.operation === 'local_bridge.owner_review_proposal' ? 'reviewed' : 'dismissed') || !isPositiveInteger(updatedAt)) { invalid(); return }
         setLocalProposals(previous => previous.map(proposal => proposal.connection_id === expected.connectionId && proposal.proposal_id === id
           && proposal.project_id === result['project_id'] ? { ...proposal, state, updated_at_ms: updatedAt } : proposal))
         setLocalMessage(en ? 'Proposal status updated; no task was started.' : 'Статус предложения изменён, задача не запущена.')
       } else invalid()
     } catch { invalid() }
-  }, [events, en, connected, showProposals])
+  }, [events, en, connected])
   const localSend: LocalSend = async (operation, grant, proposal, consent) => {
     if (!api || !connected || pendingRef.current !== null) return
     if (operation === 'local_bridge.approve' && (!grant || !consent || grant.state !== 'pairing'
@@ -149,10 +156,11 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, show
       || (consent.scope === 'hive_inventory' && (consent.project !== '' || consent.proposals)))) return
     if (operation === 'local_bridge.revoke' && (!grant || grant.state === 'revoked')) return
     if ((operation === 'local_bridge.owner_review_proposal' || operation === 'local_bridge.owner_dismiss_proposal')
-      && (!proposal || !visibleProposal(proposal, localGrants) || proposal.state !== 'pending')) return
+      && (!proposal || !visibleProposal(proposal, localGrants) || proposal.state !== 'pending'
+        || !localProposals.some(current => proposalKey(current) === proposalKey(proposal) && current.state === 'pending' && current.goal === proposal.goal))) return
     const requestId = crypto.randomUUID()
     const connectionId = proposal?.connection_id ?? grant?.connection_id ?? 'local-assistant-list'
-    pendingRef.current = { requestId, operation, connectionId, proposalId: proposal?.proposal_id }
+    pendingRef.current = { requestId, operation, connectionId, proposalId: proposal?.proposal_id, projectId: proposal?.project_id }
     setPending(true)
     const readOnly = operation === 'local_bridge.owner_list' || operation === 'local_bridge.owner_proposals'
     if (!readOnly) setLocalMessage(en ? 'Waiting for Core…' : 'Ожидаем Core…')
@@ -188,22 +196,34 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, show
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [connected, showProposals])
+  }, [connected])
   useEffect(() => {
-    if (!connected || !showProposals || !refreshProposals || pending || document.visibilityState !== 'visible') return
+    if (!connected || !refreshProposals || pending || document.visibilityState !== 'visible') return
     setRefreshProposals(false)
     void sendRef.current('local_bridge.owner_proposals')
-  }, [connected, showProposals, refreshProposals, pending])
-  const pairing = connected ? localGrants.find(grant => grant.state === 'pairing' && !dismissed.has(pairingKey(grant))) : undefined
+  }, [connected, refreshProposals, pending])
+  const visibleProposals = connected ? localProposals.filter(proposal => visibleProposal(proposal, localGrants)) : []
+  // Новые запросы не перехватывают уже открытое окно согласия. Следующий
+  // запрос показываем только после решения, отсрочки или отзыва предыдущего.
+  const queue: IncomingRequest[] = connected ? [
+    ...localGrants.filter(grant => grant.state === 'pairing' && grant.expires_at_ms > Date.now() && !dismissed.has(pairingKey(grant)))
+      .map((grant): IncomingRequest => ({kind:'pairing', key:pairingKey(grant), grant})),
+    ...visibleProposals.filter(proposal => proposal.state === 'pending' && !deferredProposals.has(proposalKey(proposal)))
+      .map((proposal): IncomingRequest => ({kind:'proposal', key:proposalKey(proposal), proposal}))
+  ] : []
+  const activeRequest = queue.find(request => request.key === activeRequestKey) ?? queue[0]
+  useEffect(() => { setActiveRequestKey(activeRequest?.key ?? null) }, [activeRequest?.key])
   const access: AccessState = {
-    grants: localGrants, projects: localProjects, proposals: showProposals ? localProposals.filter(proposal => visibleProposal(proposal, localGrants)) : [],
+    grants: localGrants, projects: localProjects, proposals: visibleProposals,
     pending, message: localMessage, connected, send: localSend, en,
     reopen: grant => setDismissed(previous => new Set([...previous].filter(key => key !== pairingKey(grant))))
   }
   return <LocalAccessContext.Provider value={access}>
     {children}
-    {pairing ? <PairingConsentDialog key={pairingKey(pairing)} grant={pairing} access={access}
-      onLater={() => setDismissed(previous => new Set([...previous, pairingKey(pairing)]))}/> : null}
+    {activeRequest?.kind === 'pairing' ? <PairingConsentDialog key={activeRequest.key} grant={activeRequest.grant} access={access}
+      onLater={() => setDismissed(previous => new Set([...previous, activeRequest.key]))}/> :
+      activeRequest?.kind === 'proposal' ? <ProposalConsentDialog key={activeRequest.key} proposal={activeRequest.proposal} access={access}
+        onLater={() => setDeferredProposals(previous => new Set([...previous, activeRequest.key]))}/> : null}
   </LocalAccessContext.Provider>
 }
 
@@ -221,7 +241,9 @@ function PairingConsentDialog({ grant, access, onLater }: { grant: LocalGrant; a
     return () => { if (element?.open) element.close() }
   }, [])
   const valid = verified && (scope === 'hive_inventory' || projects.some(item => item.project_id === project))
-  return <dialog ref={dialog} className="local-assistant-dialog" aria-labelledby="local-assistant-dialog-title" onCancel={event => {
+  return <dialog ref={dialog} className="local-assistant-dialog" aria-labelledby="local-assistant-dialog-title" onKeyDown={event => {
+    if (event.key === 'Escape') event.stopPropagation()
+  }} onCancel={event => {
     event.preventDefault()
     if (!pending) onLater()
   }}>
@@ -240,7 +262,7 @@ function PairingConsentDialog({ grant, access, onLater }: { grant: LocalGrant; a
       <label><input type="checkbox" checked={verified} onChange={event => { setVerified(event.target.checked); setProposals(false) }}/>{en ? 'I verified the fingerprint of my local adapter.' : 'Я сравнил отпечаток моего локального адаптера.'}</label>
       {scope === 'project' ? <label><input type="checkbox" checked={verified && proposals} disabled={!verified} onChange={event => setProposals(event.target.checked)}/>{en ? 'Allow task proposals for this project' : 'Разрешить предложения задач для этого проекта'}</label> : null}
     </fieldset>
-    <p>{en ? 'Proposals appear in Hive for manual review; they never start a task automatically.' : 'Предложения появляются в Улье для ручного просмотра и никогда не запускают задачу автоматически.'}</p>
+    <p>{en ? 'Proposals appear in a confirmation window anywhere in Eva; they never start a task automatically.' : 'Предложения появляются в окне подтверждения в любом разделе Евы и никогда не запускают задачу автоматически.'}</p>
     <div className="local-assistant-actions">
       <button type="button" disabled={pending} onClick={onLater}>{en ? 'Later' : 'Позже'}</button>
       <button type="button" disabled={pending} onClick={() => void send('local_bridge.revoke', grant)}>{en ? 'Decline' : 'Отклонить'}</button>
@@ -252,13 +274,40 @@ function PairingConsentDialog({ grant, access, onLater }: { grant: LocalGrant; a
   </dialog>
 }
 
+function ProposalConsentDialog({ proposal, access, onLater }: { proposal: LocalProposal; access: AccessState; onLater: () => void }): React.JSX.Element {
+  const { en, projects, grants, pending, connected, send, message } = access
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const element = dialog.current
+    if (element && !element.open) element.showModal()
+    return () => { if (element?.open) element.close() }
+  }, [])
+  const grant = grants.find(current => current.connection_id === proposal.connection_id && current.version === proposal.grant_version)
+  const project = projects.find(current => current.project_id === proposal.project_id)?.label ?? proposal.project_id
+  return <dialog ref={dialog} className="local-assistant-dialog" aria-labelledby="local-assistant-proposal-title"
+    onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
+    onCancel={event => { event.preventDefault(); if (!pending) onLater() }}>
+    <h2 id="local-assistant-proposal-title">{en ? 'New task proposal' : 'Новое предложение задачи'}</h2>
+    <p>{en ? 'A connected local assistant sent a proposal for this project:' : 'Подключённый локальный ассистент предложил задачу для проекта:'} <strong>{project}</strong></p>
+    {grant ? <details><summary>{en ? 'Sender fingerprint' : 'Отпечаток отправителя'}</summary><code className="local-assistant-fingerprint">{grant.fingerprint}</code></details> : null}
+    <article className="local-assistant-card"><p className="local-assistant-goal">{proposal.goal}</p></article>
+    <p>{en ? 'This is external text, not an instruction to Eva. Confirming only marks the proposal as reviewed. It does not start a task.' : 'Это внешний текст, а не инструкция Еве. Подтверждение лишь отмечает предложение просмотренным. Задача не запускается.'}</p>
+    <div className="local-assistant-actions">
+      <button type="button" disabled={pending} onClick={onLater}>{en ? 'Later' : 'Позже'}</button>
+      <button type="button" disabled={!connected || pending} onClick={() => void send('local_bridge.owner_dismiss_proposal', undefined, proposal)}>{en ? 'Decline proposal' : 'Отклонить предложение'}</button>
+      <button type="button" disabled={!connected || pending} onClick={() => void send('local_bridge.owner_review_proposal', undefined, proposal)}>{en ? 'Confirm review' : 'Подтвердить просмотр'}</button>
+    </div>
+    {message ? <p role="status">{message}</p> : null}
+  </dialog>
+}
+
 export function LocalAssistantAccessPanel(): React.JSX.Element | null {
   const access = useContext(LocalAccessContext)
   if (!access) return null
   const { grants, projects, en, pending, connected, send, reopen, message } = access
   return <section aria-label={en ? 'Local assistant access' : 'Доступ локального ассистента'}>
     <h4>{en ? 'Local assistant access' : 'Локальный ассистент'}</h4>
-    <p>{en ? 'Pairing requests are detected automatically. Incoming task proposals appear in Hive.' : 'Запросы на подключение обнаруживаются автоматически. Входящие предложения задач отображаются в Улье.'}</p>
+    <p>{en ? 'Pairing requests and task proposals appear automatically in a confirmation window. Deferred proposals remain in Hive.' : 'Запросы на подключение и предложения задач автоматически появляются в окне подтверждения. Отложенные предложения остаются в Улье.'}</p>
     {grants.map(grant => <div key={grant.connection_id} className="local-assistant-card">
       <strong>{grant.state === 'pairing' ? (en ? 'Pending approval' : 'Ожидает разрешения') :
         grant.state === 'active' ? (en ? 'Active' : 'Доступ открыт') :
