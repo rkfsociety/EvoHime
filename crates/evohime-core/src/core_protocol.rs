@@ -2156,8 +2156,14 @@ pub enum CoreEvent {
         iteration: usize,
         /// Selected model identifier.
         model: String,
-        /// Selected route/provider identifier, when known.
+        /// Selected route/provider identifier, when known (diagnostic only).
         route: Option<String>,
+        /// Actual configured transport/backend, only for a proven route.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider_kind: Option<String>,
+        /// Exact configured provider profile; absent when unknown or not applicable.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider_profile_id: Option<String>,
         /// Number of messages in the provider-bound request.
         message_count: usize,
         /// Number of tool schemas in the provider-bound request.

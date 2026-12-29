@@ -5,6 +5,24 @@ use evohime_service_contract::remote_conversation_channels::ChannelConnection;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 
+// Preserve these exact gateway/config error tags only. Never return provider messages.
+fn safe_followup_route_error(
+    error: evohime_model_gateway::providers::ProviderError,
+) -> &'static str {
+    match error {
+        evohime_model_gateway::providers::ProviderError::Config(code) => match code.as_str() {
+            "verified_free_refresh_not_authorized" => "verified_free_refresh_not_authorized",
+            "verified_free_catalog_refresh_unverified" => {
+                "verified_free_catalog_refresh_unverified"
+            }
+            "verified_free_task_authority_stale" => "verified_free_task_authority_stale",
+            "verified_free_route_pin_rejected" => "verified_free_route_pin_rejected",
+            _ => "verified_free_route_unavailable",
+        },
+        _ => "verified_free_route_unavailable",
+    }
+}
+
 fn receipt(
     db: &Connection,
     grant: &ChannelConnection,
@@ -197,14 +215,14 @@ pub(super) async fn submit(
     gateway
         .refresh_verified_free_route_with_guard(&authority.route, &authority.model, guard.clone())
         .await
-        .map_err(|_| "verified_free_route_unavailable")?;
+        .map_err(safe_followup_route_error)?;
     gateway
         .restricted_verified_free_route_with_guard(
             &authority.route,
             &authority.model,
             guard.clone(),
         )
-        .map_err(|_| "verified_free_route_unavailable")?;
+        .map_err(safe_followup_route_error)?;
     let id = uuid::Uuid::new_v4().to_string();
     let task = format!("local-assistant-task-followup-{seed}-{id}");
     let message = provenance::message_for(&task).ok_or("invalid_request")?;
@@ -342,10 +360,10 @@ async fn resume(
     gateway
         .refresh_verified_free_route_with_guard(&route, &model, guard.clone())
         .await
-        .map_err(|_| "verified_free_route_unavailable")?;
+        .map_err(safe_followup_route_error)?;
     gateway
         .restricted_verified_free_route_with_guard(&route, &model, guard.clone())
-        .map_err(|_| "verified_free_route_unavailable")?;
+        .map_err(safe_followup_route_error)?;
     let coordinator = bridge
         .coordinator
         .as_ref()
@@ -406,4 +424,41 @@ async fn resume(
         coordinator.notify_journalled(sequence)
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod route_error_tests {
+    use super::*;
+    use evohime_model_gateway::providers::ProviderError;
+    #[test]
+    fn exact_route_diagnostic_does_not_expose_provider_payload() {
+        assert_eq!(
+            safe_followup_route_error(ProviderError::Config(
+                "verified_free_refresh_not_authorized".into()
+            )),
+            "verified_free_refresh_not_authorized"
+        );
+        assert_eq!(
+            safe_followup_route_error(ProviderError::Config(
+                "verified_free_catalog_refresh_unverified".into()
+            )),
+            "verified_free_catalog_refresh_unverified"
+        );
+        assert_eq!(
+            safe_followup_route_error(ProviderError::Config(
+                "verified_free_task_authority_stale".into()
+            )),
+            "verified_free_task_authority_stale"
+        );
+        assert_eq!(
+            safe_followup_route_error(ProviderError::Config(
+                "verified_free_route_pin_rejected".into()
+            )),
+            "verified_free_route_pin_rejected"
+        );
+        assert_eq!(
+            safe_followup_route_error(ProviderError::Config("private diagnostic".into())),
+            "verified_free_route_unavailable"
+        );
+    }
 }

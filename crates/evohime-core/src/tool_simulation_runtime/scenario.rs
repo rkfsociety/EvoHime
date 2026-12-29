@@ -1249,6 +1249,8 @@ mod tests {
             iteration,
             model: "synthetic".into(),
             route: None,
+            provider_kind: None,
+            provider_profile_id: None,
             message_count: 1,
             tool_count: 1,
             tool_call_count,

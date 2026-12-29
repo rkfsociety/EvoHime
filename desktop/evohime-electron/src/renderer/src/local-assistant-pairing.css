@@ -120,6 +120,12 @@
   border: 1px solid var(--border);
   background: var(--bg-input);
 }
+.local-assistant-pairing-capabilities {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
 .local-assistant-pairing-details summary {
   cursor: pointer;
   font-weight: 600;

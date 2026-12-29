@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ordinary-api-readonly-scroll-core1011-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001011",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/architecture/local-assistant-mcp-client.md",
+      "note": {
+        "ru": "Подписанный запрос анализа компоновки в режиме чтения принят, начат и завершён по квитанции. Содержание итогового ответа не доступно через штатный API, поэтому качество анализа отдельно не подтверждено. Подписанное продолжение не подтвердилось; проверка того же идентификатора не вернула состояние. Инспекция завершённого собственного чата принята, но итоговый статус blocked. Архивирование и удаление не выполнялись.",
+        "en": "A signed read-only layout analysis was admitted, started and completed according to the receipt. The final answer is not exposed by the supported API, so analysis quality was not independently verified. A signed follow-up was unconfirmed; its exact receipt did not return state. Inspection of the completed own chat was admitted but ended blocked. Archive and deletion were not attempted."
+      }
+    },
+    {
+      "id": "api-composer-route-label-flicker-ui575-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.0575",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/architecture/local-assistant-mcp-client.md",
+      "note": {
+        "ru": "Запись интерфейса показала, что плашка активного чата кратковременно меняла техническое название и ширину между запросом и ответом при неизменной модели. На стартовом экране при достаточной высоте наблюдалась лишняя прокрутка. Исправления по исходникам требуют повторной визуальной проверки опубликованного выпуска.",
+        "en": "A screen recording showed a brief technical label and width change between request and response while the model remained unchanged. The start view also showed unnecessary scrolling at an ordinary window size. Source changes require a repeat visual check on the published release."
+      }
+    },
+    {
       "id": "ordinary-api-readonly-moderate-core1009-2026-12-29",
       "date": "2026-12-29",
       "platform": "Windows",
@@ -4690,6 +4726,66 @@
     }
   ],
   "issues": [
+    {
+      "id": "signed-followup-live-unconfirmed-core1011-2026-12-29",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Не подтверждается продолжение тестового чата",
+        "en": "Signed test-chat follow-up is unconfirmed"
+      },
+      "note": {
+        "ru": "В живом тесте подписанный enqueue и проверка того же идентификатора не вернули подтверждённое состояние. Причина отказа пока неизвестна; потеря точной категории ошибки в CLI/MCP подтверждена исходниками. Нужна повторная проверка в опубликованном комплекте, без автоматического повтора или ослабления ограничений.",
+        "en": "Live signed enqueue and receipt lookup for the same identifier did not return confirmed state. The rejection cause is not yet known; the source confirms that the CLI/MCP discarded diagnostic categories. Retest the published release without automatic replay or weaker guards."
+      },
+      "source": "docs/architecture/local-assistant-mcp-client.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "api-composer-route-label-flicker-ui575-issue-2026-12-29",
+      "area": "ui",
+      "status": "open",
+      "title": {
+        "ru": "Мерцающая подпись провайдера и модели",
+        "en": "Flickering provider and model label"
+      },
+      "note": {
+        "ru": "Запись показала кратковременную подмену технического имени провайдера именем внутреннего маршрута при той же модели. Источник метаданных разделён с диагностическим маршрутом; визуальная проверка опубликованной версии ещё нужна.",
+        "en": "Recording showed temporary replacement of the technical provider label with an internal route name while the model stayed the same. Provider metadata is separated from diagnostic routing; a repeat visual check of the published version is still needed."
+      },
+      "source": "docs/architecture/local-assistant-mcp-client.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "new-chat-welcome-scroll-ui575-2026-12-29",
+      "area": "ui",
+      "status": "open",
+      "title": {
+        "ru": "Лишняя прокрутка стартового экрана чата",
+        "en": "Unnecessary scrolling in new-chat welcome view"
+      },
+      "note": {
+        "ru": "На обычном размере окна стартовый блок вместе с недавними чатами превышал доступную высоту. Компоновка должна сохранять поле ввода видимым и адаптировать недавние чаты. Проверка реальной геометрии после публикации обязательна.",
+        "en": "At an ordinary window size, the welcome and recent-chat content exceeded available height. Layout must keep the composer visible and adapt recent chats. Verify actual geometry after the release."
+      },
+      "source": "docs/architecture/local-assistant-mcp-client.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "local-assistant-update-status-stale-2026-12-29",
       "area": "updater",

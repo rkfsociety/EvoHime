@@ -323,9 +323,6 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
   const [project, setProject] = useState(editing ? grant.project_id ?? '' : '')
   const [verified, setVerified] = useState(false)
   const [proposals, setProposals] = useState(editing && grant.allow_proposals === true)
-  const [uiSnapshot, setUiSnapshot] = useState(editing && grant.scope_kind === 'full_control' && grant.allow_ui_snapshot === true)
-  const [chatManagement, setChatManagement] = useState(editing && grant.allow_chat_management === true)
-  const [chatDeletion, setChatDeletion] = useState(editing && grant.allow_chat_deletion === true)
   const snapshotSupported = typeof grant.allow_ui_snapshot === 'boolean'
   const archiveSupported = typeof grant.allow_chat_management === 'boolean'
   const deletionSupported = archiveSupported && typeof grant.allow_chat_deletion === 'boolean'
@@ -340,18 +337,17 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
     setVerified(false)
     setIncludeInventory(false)
     setProposals(false)
-    setUiSnapshot(false)
-    setChatManagement(false)
-    setChatDeletion(false)
   }
   const fullAccess = choice === 'full'
   const projectAccess = choice === 'project'
   const scope: ScopeKind = fullAccess ? 'full_control' : projectAccess ? (includeInventory ? 'project_and_hive_inventory' : 'project') : 'hive_inventory'
   const selectedProject = projectAccess ? project : ''
   const selectedProposals = fullAccess || (projectAccess && proposals)
-  const selectedUiSnapshot = fullAccess && snapshotSupported && uiSnapshot
-  const selectedChatManagement = fullAccess && archiveSupported && chatManagement
-  const selectedChatDeletion = selectedChatManagement && deletionSupported && chatDeletion
+  // Full access is one explicit owner choice for all supported capabilities.
+  // Never send newer scope fields to an older Core that does not advertise them.
+  const selectedUiSnapshot = fullAccess && snapshotSupported
+  const selectedChatManagement = fullAccess && archiveSupported
+  const selectedChatDeletion = selectedChatManagement && deletionSupported
   const changed = !editing || (grant.scope_kind ?? 'project') !== scope || (grant.project_id ?? '') !== selectedProject || (grant.allow_proposals === true) !== selectedProposals || (grant.allow_app_updates === true) !== fullAccess || (grant.allow_ordinary_tasks === true) !== fullAccess || (grant.allow_ui_snapshot === true) !== selectedUiSnapshot || (grant.allow_chat_management === true) !== selectedChatManagement || (grant.allow_chat_deletion === true) !== selectedChatDeletion
   const valid = verified && changed && (!projectAccess || projects.some(item => item.project_id === project))
   const expiry = new Date(grant.expires_at_ms).toLocaleString(en ? 'en-US' : 'ru-RU')
@@ -387,7 +383,11 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
         </div>
         {fullAccess ? <section className="local-assistant-pairing-summary" aria-label={en ? 'Full access capabilities' : 'Возможности полного доступа'}>
           <p><strong>{en ? 'Available now:' : 'Доступно сейчас:'}</strong> {en ? 'Hive and schedule controls, read-only project tasks and their status, interface navigation, update status and checks.' : 'Улей и расписания, задачи на чтение и их статус, навигация в Еве, статус и проверка обновлений.'}</p>
-          {snapshotSupported ? <label><input type="checkbox" checked={selectedUiSnapshot} onChange={event => { setUiSnapshot(event.target.checked); setVerified(false) }}/>{en ? 'Allow visual snapshots of appearance theme cards only (optional)' : 'Разрешить снимки только карточек тем оформления (необязательно)'}</label> : null}
+          {snapshotSupported || archiveSupported ? <ul className="local-assistant-pairing-capabilities">
+            {snapshotSupported ? <li>{en ? 'Visual snapshots of appearance theme cards only.' : 'Снимки только карточек тем оформления.'}</li> : null}
+            {archiveSupported ? <li>{en ? 'Archive and restore new completed API test chats created by this assistant after consent; messages and logs are retained. Ordinary chats are not included.' : 'Архивирование и восстановление новых завершённых тестовых API-чатов этого ассистента, принятых после согласия; сообщения и журналы сохраняются. Обычные чаты не разрешены.'}</li> : null}
+            {deletionSupported ? <li>{en ? 'Remove only explicitly selected completed API test chats from the list; technical logs are retained. Ordinary chats are not included.' : 'Удаление из списка только явно выбранных завершённых тестовых API-чатов; технические журналы сохраняются. Обычные чаты не разрешены.'}</li> : null}
+          </ul> : null}
           {snapshotSupported ? <p>{en ? 'No desktop, chat, logs, other panes or full-window screenshots are shared.' : 'Рабочий стол, чаты, журналы, другие разделы и снимки всего окна не передаются.'}</p> : null}
           <p className="local-assistant-pairing-limits"><strong>{en ? 'Not available:' : 'Недоступно:'}</strong> {en ? 'File changes, raw chat history, keys, shell access, logs and other screenshots; the assistant cannot install or restart Eva remotely.' : 'Изменение файлов, история чатов, ключи, оболочка, журналы и другие скриншоты; удалённая установка и перезапуск Евы.'}</p>
           <details className="local-assistant-pairing-details">
@@ -400,9 +400,6 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
               <li>{en ? 'Normal Eva safety and approval rules remain in force.' : 'Обычные правила безопасности и подтверждений Евы остаются в силе.'}</li>
             </ul>
           </details>
-          {archiveSupported ? <label><input type="checkbox" checked={selectedChatManagement} onChange={event => { setChatManagement(event.target.checked); if (!event.target.checked) setChatDeletion(false); setVerified(false) }}/>{en ? 'Allow archiving and restoring new completed API test chats created by this assistant' : 'Разрешить архивировать и восстанавливать новые завершённые тестовые API-чаты этого ассистента'}</label> : null}
-          {archiveSupported ? <p>{en ? 'Only new disposable chats admitted after this consent. Archive preserves messages and logs. Ordinary chats are not included.' : 'Только новые тестовые чаты, принятые после этого согласия. Архив сохраняет сообщения и журналы. Обычные чаты не разрешены.'}</p> : null}
-          {deletionSupported ? <label><input type="checkbox" checked={selectedChatDeletion} disabled={!selectedChatManagement} onChange={event => { setChatDeletion(event.target.checked); setVerified(false) }}/>{en ? 'Allow removing these chats from the list (technical logs are retained)' : 'Разрешить удаление этих чатов из списка (технические журналы сохраняются)'}</label> : null}
         </section> : projectAccess ? <section className="local-assistant-pairing-summary">
           <label className="local-assistant-project-select"><span>{en ? 'Project' : 'Проект'}</span><select value={project} onChange={event => { setProject(event.target.value); setVerified(false); setProposals(false) }}>
             <option value="">{en ? 'Select project' : 'Выберите проект'}</option>

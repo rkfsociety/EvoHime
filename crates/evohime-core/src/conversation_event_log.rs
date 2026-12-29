@@ -892,8 +892,46 @@ pub(crate) fn context_projection_summary(value: &serde_json::Value) -> serde_jso
     serde_json::Value::Object(summary)
 }
 
-fn model_trace_summary(value: &serde_json::Value) -> serde_json::Value {
+/// Only exact canonical provider identities may reach persisted or redacted
+/// ModelTrace projections. Arbitrary route keys and input strings never
+/// become vendor labels.
+pub(crate) fn model_trace_provider_summary(
+    value: &serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
     let mut output = serde_json::Map::new();
+    let kind = value
+        .get("provider_kind")
+        .and_then(serde_json::Value::as_str)
+        .filter(|&raw| {
+            raw == "codex_cli"
+                || evohime_model_gateway::providers::ProviderKind::parse(raw)
+                    .is_some_and(|kind| kind.as_str() == raw)
+        });
+    if let Some(raw) = kind {
+        output.insert(
+            "provider_kind".into(),
+            serde_json::Value::String(raw.into()),
+        );
+    }
+    let profile = value
+        .get("provider_profile_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|&raw| {
+            kind == Some("openai_compatible")
+                && evohime_model_gateway::ProviderProfileId::parse(raw)
+                    .is_some_and(|profile| profile.as_str() == raw)
+        });
+    if let Some(raw) = profile {
+        output.insert(
+            "provider_profile_id".into(),
+            serde_json::Value::String(raw.into()),
+        );
+    }
+    output
+}
+
+fn model_trace_summary(value: &serde_json::Value) -> serde_json::Value {
+    let mut output = model_trace_provider_summary(value);
     for key in [
         "task_id",
         "phase",
@@ -1327,7 +1365,7 @@ mod tests {
     fn model_trace_projection_keeps_lifecycle_metadata_without_content() {
         let projected = project_core_event(
             "model.trace",
-            br#"{"task_id":"task-1","phase":"response","iteration":2,"model":"gpt-test","route":"cloud","message_count":4,"tool_count":8,"tool_call_count":1,"estimated_input_tokens":42,"input_tokens":50,"output_tokens":12,"request_id":"req-1","response_id":"resp-1","content_bytes":99,"latency_ms":123,"content_sha256":"abc"}"#,
+            br#"{"task_id":"task-1","phase":"response","iteration":2,"model":"gpt-test","route":"literouter","provider_kind":"openai_compatible","provider_profile_id":"rout","message_count":4,"tool_count":8,"tool_call_count":1,"estimated_input_tokens":42,"input_tokens":50,"output_tokens":12,"request_id":"req-1","response_id":"resp-1","content_bytes":99,"latency_ms":123,"content_sha256":"abc"}"#,
         )
         .unwrap();
         assert_eq!(projected.len(), 1);
@@ -1335,10 +1373,35 @@ mod tests {
         let payload: serde_json::Value =
             serde_json::from_slice(&projected[0].renderer_payload).expect("renderer JSON");
         assert_eq!(payload["phase"], "response");
+        assert_eq!(payload["route"], "literouter");
+        assert_eq!(payload["provider_kind"], "openai_compatible");
+        assert_eq!(payload["provider_profile_id"], "rout");
         assert_eq!(payload["tool_call_count"], 1);
         assert_eq!(payload["content_sha256"], "abc");
         assert!(payload.get("content").is_none());
         assert!(payload.get("prompt").is_none());
+    }
+
+    #[test]
+    fn model_trace_provider_projection_rejects_untrusted_aliases_and_raw_values() {
+        for payload in [
+            serde_json::json!({"provider_kind":"https://host.example", "provider_profile_id":"rout"}),
+            serde_json::json!({"provider_kind":"sk-secret", "provider_profile_id":"rout"}),
+            serde_json::json!({"provider_kind":"OpenAI", "provider_profile_id":"rout"}),
+            serde_json::json!({"provider_kind":"codex_cli", "provider_profile_id":"rout"}),
+            serde_json::json!({"provider_kind":"literouter", "provider_profile_id":"rout"}),
+        ] {
+            let projected = model_trace_provider_summary(&payload);
+            assert!(!projected.contains_key("provider_profile_id"));
+            if payload["provider_kind"] != "codex_cli" && payload["provider_kind"] != "literouter" {
+                assert!(!projected.contains_key("provider_kind"));
+            }
+        }
+        let projected = model_trace_provider_summary(&serde_json::json!({
+            "provider_kind":"openai_compatible", "provider_profile_id":"https://host.example"
+        }));
+        assert_eq!(projected["provider_kind"], "openai_compatible");
+        assert!(!projected.contains_key("provider_profile_id"));
     }
 
     #[test]

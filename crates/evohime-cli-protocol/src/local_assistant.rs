@@ -1101,6 +1101,48 @@ fn safe_schedule_inventory(value: &Value, project_id: &str) -> Result<Value, Str
     )
 }
 
+// Only an exact matched Core response with an explicit negative acceptance.
+// Transport errors and arbitrary diagnostics never acquire this marker.
+fn followup_rejection_marker(response: &Value) -> Option<String> {
+    if response["accepted"].as_bool() != Some(false) || response.get("result").is_some() {
+        return None;
+    }
+    let code = response["error_code"].as_str()?;
+    if !matches!(
+        code,
+        "permission_denied"
+            | "invalid_request"
+            | "revision_conflict"
+            | "proof_rejected"
+            | "connection_not_available"
+            | "grant_not_active"
+            | "invalid_grant_record"
+            | "status_rate_limited"
+            | "status_capacity"
+            | "status_unavailable"
+            | "project_not_available"
+            | "operation_conflict"
+            | "followup_authority_changed"
+            | "owner_worker_unavailable"
+            | "verified_free_route_unavailable"
+            | "verified_free_refresh_not_authorized"
+            | "verified_free_catalog_refresh_unverified"
+            | "verified_free_task_authority_stale"
+            | "verified_free_route_pin_rejected"
+            | "task_runtime_unavailable"
+            | "task_receipt_limit"
+            | "task_queue_unavailable"
+            | "task_request_not_available"
+            | "chat_lifecycle_fenced"
+            | "idempotency_conflict"
+            | "storage_failed"
+            | "conversation_accept_failed"
+    ) {
+        return None;
+    }
+    Some(format!("core_followup_rejected_{code}"))
+}
+
 impl<S> CoreClient<S>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -1108,6 +1150,15 @@ where
     async fn bridge_exchange(
         &mut self,
         envelope: generated::CommandEnvelope,
+    ) -> Result<Value, String> {
+        self.bridge_exchange_with_followup_rejection(envelope, false)
+            .await
+    }
+
+    async fn bridge_exchange_with_followup_rejection(
+        &mut self,
+        envelope: generated::CommandEnvelope,
+        mark_followup_rejection: bool,
     ) -> Result<Value, String> {
         let request_id = envelope.request_id.clone();
         let reply = async {
@@ -1126,6 +1177,14 @@ where
                     continue;
                 }
                 if response["accepted"].as_bool() != Some(true) {
+                    let marker = if mark_followup_rejection {
+                        followup_rejection_marker(&response)
+                    } else {
+                        None
+                    };
+                    if let Some(marker) = marker {
+                        return Err(marker);
+                    }
                     let code = response["error_code"]
                         .as_str()
                         .filter(|code| {
@@ -1644,7 +1703,9 @@ where
         }
         Self::set_bridge_payload(&mut envelope, payload)?;
         safe_followup_receipt(
-            &self.bridge_exchange(envelope).await?,
+            &self
+                .bridge_exchange_with_followup_rejection(envelope, true)
+                .await?,
             project_id,
             chat_id,
             operation_id,
@@ -2173,6 +2234,29 @@ mod projection_tests {
         assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
     }
 
+    #[test]
+    fn followup_rejection_marker_only_accepts_explicit_safe_core_error() {
+        for code in [
+            "verified_free_refresh_not_authorized",
+            "followup_authority_changed",
+            "task_request_not_available",
+            "storage_failed",
+        ] {
+            assert_eq!(
+                followup_rejection_marker(&json!({"accepted":false,"error_code":code})),
+                Some(format!("core_followup_rejected_{code}"))
+            );
+        }
+        for response in [
+            json!({"accepted":true,"error_code":"permission_denied"}),
+            json!({"error_code":"permission_denied"}),
+            json!({"accepted":false,"error_code":"permission_denied","result":{}}),
+            json!({"accepted":false,"error_code":"provider_secret"}),
+            json!({"accepted":false,"error_code":"proof_rejected\nprivate"}),
+        ] {
+            assert!(followup_rejection_marker(&response).is_none());
+        }
+    }
     #[test]
     fn ordinary_task_receipt_rejects_mismatched_identity_and_pending_execution() {
         let project = format!("shell-project-{}", "a".repeat(64));

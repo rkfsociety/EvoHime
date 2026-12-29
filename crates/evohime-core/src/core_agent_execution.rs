@@ -2893,6 +2893,31 @@ fn append_delivery_review_notice(message: &mut String, missing: &[String], unava
     }
 }
 
+// The route ID is an internal routing key, not a provider identity. Only
+// explicitly selected/pinned routes and actual response routes may contribute
+// vendor metadata, using the same immutable gateway as dispatch.
+fn model_trace_provider_identity(
+    gateway: &evohime_model_gateway::ModelGateway,
+    route: Option<&str>,
+    codex_backend: bool,
+) -> (Option<String>, Option<String>) {
+    if codex_backend {
+        return (Some("codex_cli".into()), None);
+    }
+    let Some(route) = route else {
+        return (None, None);
+    };
+    let Ok(kind) = gateway.route_provider_kind(route) else {
+        return (None, None);
+    };
+    (
+        Some(kind.as_str().to_owned()),
+        gateway
+            .route_profile_id(route)
+            .map(|id| id.as_str().to_owned()),
+    )
+}
+
 // Project only a known diagnostic code: provider messages and schema details
 // may contain request data or credentials and must never reach model traces.
 fn delivery_review_response_failure(error: &evohime_model_gateway::ResponseError) -> &'static str {
@@ -7099,6 +7124,21 @@ impl ToolAgent {
                 task_metrics.model_requests = task_metrics.model_requests.saturating_add(1);
             }
             let model_call_started_at = Instant::now();
+            // An unpinned policy request may still select another route.
+            // Neither the preferred hint nor fallback/default display model is
+            // authoritative provider metadata before policy dispatch.
+            let trace_request_route = session_route_pin.as_deref().or_else(|| {
+                let route = step_gateway.default_route_id();
+                step_gateway
+                    .is_restricted_verified_free_route(route, &effective_model)
+                    .then_some(route)
+            });
+            let (request_provider_kind, request_provider_profile_id) =
+                model_trace_provider_identity(
+                    &step_gateway,
+                    trace_request_route,
+                    codex_selection.is_some(),
+                );
             let _ = events
                 .send(CoreEvent::ModelTrace {
                     task_id: task_id.clone(),
@@ -7110,6 +7150,8 @@ impl ToolAgent {
                     iteration,
                     model: effective_model.clone(),
                     route: Some(route_provider_name.to_owned()),
+                    provider_kind: request_provider_kind,
+                    provider_profile_id: request_provider_profile_id,
                     message_count: request_messages.len(),
                     tool_count: specs.len(),
                     tool_call_count: 0,
@@ -7337,7 +7379,7 @@ impl ToolAgent {
                         "task_id": task_id,
                         "run_id": attempt_trace.run_id,
                         "selected_route": provenance_result.result.selected_route,
-                        "provider": self.gateway
+                        "provider": step_gateway
                             .route_provider_kind(&provenance_result.result.selected_route)
                             .ok()
                             .map(|kind| kind.as_str()),
@@ -7447,6 +7489,12 @@ impl ToolAgent {
                 }),
             );
             let usage = result.usage.as_ref();
+            let (response_provider_kind, response_provider_profile_id) =
+                model_trace_provider_identity(
+                    &step_gateway,
+                    Some(&selected_route),
+                    codex_selection.is_some(),
+                );
             let _ = events
                 .send(CoreEvent::ModelTrace {
                     task_id: task_id.clone(),
@@ -7456,8 +7504,10 @@ impl ToolAgent {
                         "response".into()
                     },
                     iteration,
-                    model: effective_model.clone(),
+                    model: dispatched_model.clone(),
                     route: Some(selected_route.clone()),
+                    provider_kind: response_provider_kind,
+                    provider_profile_id: response_provider_profile_id,
                     message_count: request_messages.len(),
                     tool_count: specs.len(),
                     tool_call_count: result.tool_calls.len(),
@@ -12534,6 +12584,76 @@ fn counts_toward_consecutive_failure_stop(tool_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_trace_uses_exact_gateway_provider_not_internal_route_alias() {
+        use evohime_model_gateway::{
+            ModelGateway, ModelGatewayConfig, ModelRouteConfig, ProviderProfileId,
+        };
+        let rout = ModelRouteConfig::openai_compatible(
+            "dummy-key",
+            "https://api.rout.my/v1",
+            "qwen/qwen4-35b",
+        )
+        .with_provider_profile(ProviderProfileId::Rout, None);
+        let lite = ModelRouteConfig::literouter(
+            "dummy-key",
+            "https://api.literouter.com/v1",
+            "other/model",
+        );
+        let gateway = ModelGateway::from_config(&ModelGatewayConfig {
+            default_route: "literouter".into(),
+            routes: std::collections::HashMap::from([
+                ("literouter".into(), rout),
+                ("cloud".into(), lite),
+            ]),
+        })
+        .unwrap();
+        let identity = |route, codex| super::model_trace_provider_identity(&gateway, route, codex);
+        assert_eq!(
+            identity(Some("literouter"), false),
+            (Some("openai_compatible".into()), Some("rout".into()))
+        );
+        assert_eq!(
+            identity(Some("cloud"), false),
+            (Some("literouter".into()), None)
+        );
+        assert_eq!(identity(Some("not-configured"), false), (None, None));
+        assert_eq!(identity(None, false), (None, None));
+        assert_eq!(identity(None, true), (Some("codex_cli".into()), None));
+        let event = crate::CoreEvent::ModelTrace {
+            task_id: "fixture".into(),
+            phase: "request".into(),
+            iteration: 0,
+            model: "fixture".into(),
+            route: Some("legacy-route".into()),
+            provider_kind: None,
+            provider_profile_id: None,
+            message_count: 0,
+            tool_count: 0,
+            tool_call_count: 0,
+            estimated_input_tokens: 0,
+            input_tokens: None,
+            output_tokens: None,
+            cache_tokens: None,
+            request_id: None,
+            response_id: None,
+            content_bytes: None,
+            latency_ms: None,
+            content_sha256: None,
+        };
+        let json = serde_json::to_value(event).unwrap();
+        let payload = json
+            .get("ModelTrace")
+            .and_then(serde_json::Value::as_object)
+            .unwrap();
+        assert!(!payload.contains_key("provider_kind"));
+        assert!(!payload.contains_key("provider_profile_id"));
+        assert_eq!(
+            payload.get("route").and_then(serde_json::Value::as_str),
+            Some("legacy-route")
+        );
+    }
+
     #[test]
     fn desktop_requests_require_discovery_launch_and_observation_even_with_script_noise() {
         for request in [

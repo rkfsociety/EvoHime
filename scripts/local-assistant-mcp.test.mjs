@@ -13,6 +13,10 @@ import { validSnapshotPng, projectSnapshotImage } from './local-assistant-snapsh
 const id='local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const proposal='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const lostProposal='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const followupProofDenied='11111111-1111-4111-8111-111111111111'
+const followupStale='22222222-2222-4222-8222-222222222222'
+const followupStorageUnknown='33333333-3333-4333-8333-333333333333'
+const followupPrivateDiagnostic='44444444-4444-4444-8444-444444444444'
 const caps=['project_status','submit_proposal','get_proposal_status','cancel_proposal']
 const ordinaryId='shell-project-'+'a'.repeat(64)
 const revision='b'.repeat(64)
@@ -121,9 +125,13 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   const operation_id=argv[3];let row=records[operation_id]
   if(submitting){
     if(Object.keys(data).sort().join(',')!=='goal,private_key_pkcs8_hex'||row&&row.goal!==data.goal)process.exit(7)
+    if(operation_id==='${followupProofDenied}'){process.stderr.write('core_followup_rejected_verified_free_refresh_not_authorized\\n');process.exit(7)}
+    if(operation_id==='${followupStale}'){process.stderr.write('core_followup_rejected_verified_free_task_authority_stale\\n');process.exit(7)}
+    if(operation_id==='${followupPrivateDiagnostic}'){process.stderr.write('core_followup_rejected_proof_rejected\\nPRIVATE_PROVIDER_DIAGNOSTIC\\n');process.exit(7)}
     if(!row){row={schema_version:1,project_id:argv[5],chat_id:argv[7],operation_id,state:'queued',goal:data.goal};records[operation_id]=row;fs.writeFileSync(followupFile,JSON.stringify(records))}
     if(operation_id==='${lostProposal}')process.exit(7)
-  }else if(!row)process.exit(7)
+    if(operation_id==='${followupStorageUnknown}'){process.stderr.write('core_followup_rejected_storage_failed\\n');process.exit(7)}
+  }else if(!row){process.stderr.write('core_followup_rejected_task_request_not_available\\n');process.exit(7)}
   else row={...row,state:'admitted',task_id:'local-assistant-task-followup-'+argv[7].slice('local-assistant-chat-'.length)+'-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',execution_state:'completed'}
   console.log(JSON.stringify({...row,effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default',route_policy:'verified_free_only'},private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
@@ -440,6 +448,28 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const lostFollowup={...followupArgs,operation_id:lostProposal}
     assert.equal((await tool('control_task_enqueue',{...lostFollowup,goal:'lost followup'})).value.next,'control_task_queue_status')
     assert.equal((await tool('control_task_queue_status',lostFollowup)).value.execution_state,'completed')
+    const proofDenied={...followupArgs,operation_id:followupProofDenied}
+    const proofResult=(await tool('control_task_enqueue',{...proofDenied,goal:'verified proof fixture'})).value
+    assert.equal(proofResult.error,'verified_free_refresh_not_authorized')
+    assert.equal(proofResult.outcome,'request_rejected')
+    assert.equal(proofResult.operation_state,'unconfirmed')
+    const noReceipt=(await tool('control_task_queue_status',proofDenied)).value
+    assert.equal(noReceipt.error,'task_request_not_available')
+    assert.equal(noReceipt.outcome,'not_available')
+    const stale={...followupArgs,operation_id:followupStale}
+    const staleResult=(await tool('control_task_enqueue',{...stale,goal:'stale proof fixture'})).value
+    assert.equal(staleResult.error,'verified_free_task_authority_stale')
+    assert.equal(staleResult.outcome,'request_rejected')
+    const storage={...followupArgs,operation_id:followupStorageUnknown}
+    const storageResult=(await tool('control_task_enqueue',{...storage,goal:'commit ambiguity fixture'})).value
+    assert.equal(storageResult.error,'storage_failed')
+    assert.equal(storageResult.outcome,'unconfirmed')
+    assert.equal((await tool('control_task_queue_status',storage)).value.execution_state,'completed')
+    const privateDiagnostic={...followupArgs,operation_id:followupPrivateDiagnostic}
+    const privateResult=(await tool('control_task_enqueue',{...privateDiagnostic,goal:'private diagnostic fixture'})).value
+    assert.equal(privateResult.outcome,'unconfirmed')
+    assert.equal(privateResult.error,'local_bridge_rejected_or_result_unavailable')
+    assert(!JSON.stringify(privateResult).includes('PRIVATE_PROVIDER_DIAGNOSTIC'))
     const followupCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(argv=>argv[1]==='task-enqueue'||argv[1]==='task-queue-status')
     assert.deepEqual(followupCalls.filter(argv=>argv[3]===lostProposal),[
       ['bridge','task-enqueue',id,lostProposal,'--project',ordinaryId,'--chat',viewChatId],

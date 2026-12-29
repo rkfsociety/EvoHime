@@ -52,10 +52,31 @@ const rememberBounded=(map,key,value)=>{ if(map.size>=64&&!map.has(key))map.dele
 const inheritedNames=new Set(['PATH','SYSTEMROOT','WINDIR','LOCALAPPDATA','APPDATA','USERPROFILE','TEMP','TMP'])
 const childEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>inheritedNames.has(name.toUpperCase())))
 
+// A dedicated marker is emitted by the installed CLI only for an exact matched
+// negative Core response. Keep only a fixed allowlist; never export stderr.
+const followupCoreErrors=new Set(["permission_denied","invalid_request","revision_conflict","proof_rejected","connection_not_available","grant_not_active","invalid_grant_record","status_rate_limited","status_capacity","status_unavailable","project_not_available","operation_conflict","followup_authority_changed","owner_worker_unavailable","verified_free_route_unavailable","verified_free_refresh_not_authorized","verified_free_catalog_refresh_unverified","verified_free_task_authority_stale","verified_free_route_pin_rejected","task_runtime_unavailable","task_receipt_limit","task_queue_unavailable","task_request_not_available","chat_lifecycle_fenced","idempotency_conflict","storage_failed","conversation_accept_failed"])
+const ambiguousFollowupErrors=new Set(['storage_failed','conversation_accept_failed'])
+const followupMarkerPrefix='core_followup_rejected_'
+function coreFollowupCode(marker) {
+  if(typeof marker!=='string'||!marker.startsWith(followupMarkerPrefix))return null
+  const code=marker.slice(followupMarkerPrefix.length)
+  return followupCoreErrors.has(code)?code:null
+}
+function boundedFollowupMarker(bytes) {
+  let line
+  try {line=utf8.decode(bytes)}catch{return null}
+  // A single exact line only. Any additional text, including diagnostics, is dropped.
+  if(line.endsWith('\r\n'))line=line.slice(0,-2)
+  else if(line.endsWith('\n'))line=line.slice(0,-1)
+  return coreFollowupCode(line)!==null?line:null
+}
+
 function runCli(args, secretInput) {
   return new Promise((resolve,reject) => {
     const child = spawn(executable,args,{ cwd:dirname(executable), env:childEnv, shell:false, windowsHide:true, stdio:['pipe','pipe','pipe'] })
     let stdout = Buffer.alloc(0)
+    const captureFollowup=args[0]==='bridge'&&['task-enqueue','task-queue-status'].includes(args[1])
+    let boundedStderr=Buffer.alloc(0), stderrExceeded=false
     let settled = false
     const finish = (error,value) => {
       if (settled) return
@@ -75,10 +96,17 @@ function runCli(args, secretInput) {
       }
       stdout = Buffer.concat([stdout,chunk])
     })
-    // Не пересылать stderr: он может содержать локальную диагностику.
-    child.stderr.resume()
+    // Drain every stream, but inspect only a tiny marker buffer for signed followups.
+    child.stderr.on('data',chunk=>{
+      if(!captureFollowup||stderrExceeded)return
+      if(boundedStderr.length+chunk.length>128){stderrExceeded=true;boundedStderr=Buffer.alloc(0);return}
+      boundedStderr=Buffer.concat([boundedStderr,chunk])
+    })
     child.on('close',code => {
-      if (code !== 0) { finish('local_bridge_rejected_or_unavailable'); return }
+      if (code !== 0) {
+        const marker=Number.isInteger(code)&&captureFollowup&&!stderrExceeded&&stdout.length===0?boundedFollowupMarker(boundedStderr):null
+        finish(marker??'local_bridge_rejected_or_unavailable'); return
+      }
       try {
         const value = JSON.parse(utf8.decode(stdout))
         if (!objectValue(value)) throw new Error('shape')
@@ -629,12 +657,23 @@ async function handle(request) {
     const operation=name==='submit_proposal'?'submit-proposal':name==='get_proposal_status'?'proposal-status':'cancel-proposal'
     const result=await usingKey(['bridge',operation,grantId,args.proposal_id,...targetArg],name==='submit_proposal'?args.goal:undefined)
     reply(id,resultText(proposalProjection(result,args.proposal_id,args.project_id)))
-  } catch {
+  } catch (failure) {
     // For mutating operations the response can disappear after Core saves it.
     // Return the request identity and never auto-retry or claim rejection/commit.
     if(name==='project_inventory')setFollowupAvailable(false,false)
-    if(followupEnqueue) {
-      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',project_id:args.project_id,chat_id:args.chat_id,operation_id:args.operation_id,next:'control_task_queue_status'},true))
+    if(followupControl) {
+      const code=coreFollowupCode(failure?.message)
+      const identity={project_id:args.project_id,chat_id:args.chat_id,operation_id:args.operation_id}
+      if(followupEnqueue) {
+        // This request may be rejected while an older immutable operation exists.
+        // Storage/transport uncertainty never proves that no row was committed.
+        const outcome=code&&!ambiguousFollowupErrors.has(code)?'request_rejected':'unconfirmed'
+        reply(id,resultText({error:code??'local_bridge_rejected_or_result_unavailable',outcome,...identity,
+          operation_state:'unconfirmed',next:'control_task_queue_status'},true))
+      } else {
+        const outcome=code==='task_request_not_available'?'not_available':code&&!ambiguousFollowupErrors.has(code)?'request_rejected':'unconfirmed'
+        reply(id,resultText({error:code??'local_bridge_rejected_or_unavailable',outcome,...identity},true))
+      }
     } else if(ordinarySubmit) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'control_task_status'},true))
     } else if(updateRequest) {

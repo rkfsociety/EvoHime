@@ -346,34 +346,77 @@
    tactile send action. */
 :root { --chat-column-max: clamp(40rem, 72vw, 70rem); }
 
-/* Empty chat: auto margins center the whole group only in available space.
-   Never reserve viewport-height padding below it: recent chats add content
-   and that invisible reserve alone can create a scrollbar. Short windows
-   must still scroll to reach every control; active chats are unchanged. */
+/* New chat: the welcome area takes only the space remaining above the
+   composer and suggestions. Its container height, not the desktop/window
+   height, determines how many optional recent chats are shown. Existing
+   chats retain their own history scroll surface. */
 .chat--empty {
+  container: empty-chat / size;
   justify-content: flex-start;
+  overflow-x: hidden;
   overflow-y: auto;
   padding-bottom: 8px;
 }
 .chat--empty .chat__scroll {
-  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
   width: 100%;
-  margin-top: auto;
+  margin-top: 0;
   padding: 0;
-  overflow: visible;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   background: none;
 }
 .chat--empty .home {
+  flex: 0 0 auto;
+  margin-block: auto;
   padding: 0 var(--chat-gutter) 4px;
 }
 .chat--empty > .composer {
   flex: 0 0 auto;
   width: 100%;
-  margin-bottom: auto;
+  margin-bottom: 0;
   padding-top: 10px;
   padding-bottom: 4px;
   background: transparent;
   animation: composer-arrive 260ms ease-out both;
+}
+.chat--empty > .home__section--suggestions,
+.chat--empty > .composer__status {
+  flex: 0 0 auto;
+}
+
+/* At 1282×1032 the central chat cell is already shorter than the window.
+   Keep the same typography and controls; save height on optional art and
+   recent rows, all of which remain accessible from the original chat rail. */
+@container empty-chat (max-height: 900px) {
+  .chat--empty .home .home__logo { width: 144px; }
+  .chat--empty .home__cards .home__section { margin-top: 12px; }
+  .chat--empty .home__chats > li:nth-child(n + 4) { display: none; }
+  .chat--empty .composer__eva-stage > .eva-companion--prominent { width: 100px; }
+}
+@container empty-chat (max-height: 680px) {
+  .chat--empty .home .home__logo { width: 112px; }
+  .chat--empty .home__chats > li:nth-child(n + 3) { display: none; }
+  .chat--empty .composer__eva-stage > .eva-companion--prominent { width: 72px; }
+}
+@container empty-chat (max-height: 520px) {
+  .chat--empty .home .home__logo { width: 88px; }
+  .chat--empty .home__chats > li:nth-child(n + 2) { display: none; }
+  .chat--empty > .home__section--suggestions { display: none; }
+  .chat--empty .composer__eva-stage > .eva-companion--prominent { width: 52px; }
+}
+@container empty-chat (max-width: 620px) {
+  .chat--empty .composer__eva-stage > .eva-companion--prominent { width: 52px; }
+}
+/* In a truly short window (or a narrow window with wrapped controls) the
+   composer itself can exceed the remaining height. Restore the outer scroll
+   as a last resort rather than clipping the editor or its controls. */
+@media (max-height: 480px), (max-width: 700px) and (max-height: 600px) {
+  .chat--empty { overflow-y: auto; }
+  .chat--empty .chat__scroll { flex: 0 0 auto; overflow: visible; }
 }
 .chat--empty .home__section--suggestions {
   width: 100%;

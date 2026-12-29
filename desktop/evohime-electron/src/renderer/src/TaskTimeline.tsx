@@ -3,7 +3,7 @@ import type { ThemeStyle } from './appearance'
 import { formatTime, translate, useAppLocale } from './i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { HIVE_SYSTEM_CHAT_ID, type ChatIsolationMode, type ChatMessage, type ChatProviderMode, type ChatRecord, type ChatSessionSettings, type ChatThinkingLevel, type ConnectionState, type ConversationEventProjection, type CoreEvent, type ProviderProfileId } from '@shared/api'
+import { HIVE_SYSTEM_CHAT_ID, PROVIDER_PROFILE_IDS, type ChatIsolationMode, type ChatMessage, type ChatProviderMode, type ChatRecord, type ChatSessionSettings, type ChatThinkingLevel, type ConnectionState, type ConversationEventProjection, type CoreEvent, type ProviderProfileId } from '@shared/api'
 
 import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
@@ -22,6 +22,7 @@ import { IsolationModePicker } from './IsolationModePicker'
 import { RoutingStatus } from './RoutingStatus'
 import { ChatProviderPicker, chatProviderOptionKey, parseChatProviderOptionKey } from './ChatProviderPicker'
 import { useProviderState } from './provider-state'
+import { PROVIDER_PROFILE_LABELS } from './provider-labels'
 import { LiteRouterChatQuota } from './LiteRouterAccount'
 import { PinnedGoalBar } from './PinnedGoalBar'
 import { HumanChatQuestions } from './HumanWorkItemsPanel'
@@ -174,22 +175,47 @@ export function signedChatTurnState(chatId: string | null, log: ConversationProj
     hasTerminal: [...turns.values()].some(phase => phase === 'terminal' || phase === 'unavailable')}
 }
 
+interface AssistantModelBinding {
+  readonly model: string
+  readonly provider: string | null
+  readonly providerMetadata: boolean
+  readonly phase: 'request' | 'response'
+}
+
+const ASSISTANT_PROVIDER_KIND_LABELS: Readonly<Record<string, string>> = {
+  literouter: 'LiteRouter', openai_responses: 'OpenAI Responses', ollama: 'Ollama', codex_cli: 'Codex CLI'
+}
+function assistantModelLabel(model: string): string {
+  return model === 'qwen/qwen4-35b' ? 'Qwen 4 35B' : model
+}
+
 function resolvedAssistantModel(
   taskId: string | null, chatId: string | null, log: ConversationProjectionState | null, events: readonly CoreEvent[]
-): { model: string; route: string | null } | null {
-  if (taskId === null) return null
+): AssistantModelBinding | null {
+  if (taskId === null || chatId === null || !belongsToSignedChat(chatId, taskId)) return null
   const safeIdentifier = (value: unknown): string | null =>
     typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value)
       && !value.includes('://') && !/^(?:sk-|key-|token-)/i.test(value) ? value : null
-  const parse = (payload: unknown) => {
+  const parse = (payload: unknown): AssistantModelBinding | null => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
     const record = payload as Record<string, unknown>
-    if (record.phase !== 'request' && record.phase !== 'response') return null
+    const phase = record.phase === 'request' || record.phase === 'codex_step' ? 'request'
+      : record.phase === 'response' || record.phase === 'codex_step_result' ? 'response' : null
+    if (phase === null) return null
     const model = safeIdentifier(record.model)
-    return model === null ? null : { model, route: safeIdentifier(record.route) }
+    if (model === null) return null
+    // A trace's route changes meaning between request (transport kind) and
+    // response (internal gateway route ID). Neither is a vendor display label.
+    // New Core sends separate secret-free provider/profile metadata.
+    const profile = PROVIDER_PROFILE_IDS.find(item => item === record.provider_profile_id)
+    const kind = safeIdentifier(record.provider_kind)
+    const provider = profile ? PROVIDER_PROFILE_LABELS[profile]
+      : kind && Object.prototype.hasOwnProperty.call(ASSISTANT_PROVIDER_KIND_LABELS, kind) ? ASSISTANT_PROVIDER_KIND_LABELS[kind]! : null
+    return { model, provider, providerMetadata: profile !== undefined || kind !== null, phase }
   }
-  // Prefer the current Core epoch's latest exact-task trace. The event buffer
-  // is newest first; ignore old epochs and unrelated tasks.
+  const bindings: AssistantModelBinding[] = []
+  // Prefer the current Core epoch's exact-task trace. The event buffer is
+  // newest first; ignore old epochs and unrelated tasks.
   const runtime = events.filter(event => event.taskId === taskId && event.eventType === 'model.trace')
   const current = runtime[0]
   if (current) for (const event of runtime) {
@@ -197,17 +223,29 @@ function resolvedAssistantModel(
     try {
       const payload = JSON.parse(event.payload) as Record<string, unknown>
       const binding = parse(payload.ModelTrace ?? payload)
-      if (binding) return binding
+      if (binding) bindings.push(binding)
     } catch { /* Invalid metadata is not a resolved binding. */ }
   }
-  // Durable conversation metadata remains available after reconnect or restart.
-  if (!log || log.conversationId !== chatId) return null
-  for (const event of [...conversationEvents(log)].reverse()) {
+  if (log?.conversationId === chatId) for (const event of [...conversationEvents(log)].reverse()) {
     if (event.conversationId !== chatId || event.taskId !== taskId || event.kind !== 'model_trace') continue
     const binding = parse(event.payload)
-    if (binding) return binding
+    if (binding) bindings.push(binding)
   }
-  return null
+  // An intermediate request must not replace the last successful response.
+  // With older Core, model-only evidence remains useful without inventing a
+  // provider label from an internal route.
+  const latest = bindings.find(binding => binding.phase === 'response') ?? bindings[0]
+  if (!latest) return null
+  if (latest.providerMetadata) return latest
+  const sameModel = bindings.find(binding => binding.phase === latest.phase && binding.model === latest.model && binding.providerMetadata)
+  return sameModel ?? latest
+}
+
+function retainAssistantModel(previous: AssistantModelBinding | null, next: AssistantModelBinding | null): AssistantModelBinding | null {
+  if (!next) return previous
+  if (previous?.phase === 'response' && next.phase === 'request') return previous
+  if (previous?.model === next.model && previous.providerMetadata && !next.providerMetadata) return { ...next, provider:previous.provider, providerMetadata:true }
+  return next
 }
 
 
@@ -455,7 +493,12 @@ export function TaskTimeline({
   const assistantTaskLocked = chatId?.startsWith('local-assistant-chat-') === true
   const signedTurn = useMemo(() => signedChatTurnState(chatId, conversationLog, events), [chatId, conversationLog, events])
   const assistantTaskId = signedTurn.activeTaskId
-  const assistantModel = useMemo(() => assistantTaskLocked ? resolvedAssistantModel(assistantTaskId, chatId, conversationLog, events) : null, [assistantTaskLocked, assistantTaskId, chatId, conversationLog, events])
+  const assistantModelObservation = useMemo(() => assistantTaskLocked ? resolvedAssistantModel(assistantTaskId, chatId, conversationLog, events) : null, [assistantTaskLocked, assistantTaskId, chatId, conversationLog, events])
+  const assistantModelCache = useRef<{ chatId: string | null; taskId: string | null; value: AssistantModelBinding | null }>({ chatId:null, taskId:null, value:null })
+  const previousAssistantModel = assistantModelCache.current.chatId === chatId && assistantModelCache.current.taskId === assistantTaskId
+    ? assistantModelCache.current.value : null
+  const assistantModel = assistantTaskLocked && assistantTaskId !== null ? retainAssistantModel(previousAssistantModel, assistantModelObservation) : null
+  assistantModelCache.current = { chatId, taskId:assistantTaskId, value:assistantModel }
   const [loadingOlderHistory, setLoadingOlderHistory] = useState(false)
   const promptRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -2103,9 +2146,9 @@ export function TaskTimeline({
           <div className="composer__footer">
             <div className="composer__footer-start composer__settings-left" aria-label={translate("Маршрут модели")}>
               {assistantTaskLocked ? (
-                <div className="composer__control-group" title={assistantModel ? [assistantModel.model, assistantModel.route].filter(Boolean).join(" · ") : translate("Провайдер, модель и рассуждения определяются ядром для этой задачи.")}>
+                <div className="composer__control-group" title={assistantModel ? (locale === 'en' ? 'Last confirmed model: ' : 'Последняя подтверждённая модель: ') + [assistantModel.provider ? translate(assistantModel.provider) : (locale === 'en' ? 'Provider not confirmed' : 'Провайдер не подтверждён'), assistantModelLabel(assistantModel.model)].join(" · ") : translate("Провайдер, модель и рассуждения определяются ядром для этой задачи.")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
-                  <span>{assistantModel ? [assistantModel.route, assistantModel.model].filter(Boolean).join(" · ")
+                  <span>{assistantModel ? [assistantModel.provider ? translate(assistantModel.provider) : null, assistantModelLabel(assistantModel.model)].filter(Boolean).join(" · ")
                     : signedTurn.activeTaskId ? (locale === 'en' ? 'Model not confirmed yet' : 'Модель пока не подтверждена')
                     : signedTurn.pendingTaskId ? (locale === 'en' ? 'API task waiting for dispatch' : 'API-задача ожидает запуска')
                     : signedTurn.hasTerminal ? (locale === 'en' ? 'No confirmed active API task' : 'Нет подтверждённой активной API-задачи')

@@ -148,6 +148,9 @@ fn conversation_bound_trace_payload(event_type: &str, payload: &[u8]) -> Vec<u8>
             add_safe_token(&mut projection, "phase", object, "phase");
             add_safe_token(&mut projection, "model", object, "model");
             add_safe_token(&mut projection, "route", object, "route");
+            projection.extend(crate::conversation_event_log::model_trace_provider_summary(
+                &value,
+            ));
             for key in [
                 "iteration",
                 "message_count",
