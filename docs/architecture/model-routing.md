@@ -349,11 +349,38 @@ cancellation; in-flight work не восстанавливается после 
 выбор профиля сохраняется. Persistent automatic consent сбрасывается при замене
 или удалении ключа.
 
-Единственный authority, который может подтвердить `VerifiedFreeLimited`, —
-фиксированный OpenRouter model-detail pricing response: запрошенная model
+Для OpenRouter authority, который может подтвердить `VerifiedFreeLimited`, —
+фиксированный model-detail pricing response: запрошенная model
 identity должна совпасть, а все обязательные и объявленные charge dimensions
 должны быть exact zero. Только после semantic completion и валидного usage Core
-создаёт strict-free evidence. Cloudflare Workers AI probes ограничены явным
+создаёт strict-free evidence.
+
+Для Rout.my отдельная ручная команда `verify_free_access_catalog_only` читает
+официальный `GET https://api.rout.my/v1/models` с текущей привязкой credentials;
+инференс не выполняется. Успех требует полного валидного каталога, хотя бы
+одного `is_available: false` (публичный fallback всегда возвращает `true`),
+точного доступного ID модели и числового `token_multiplier` ровно ноль.
+Промоакции, reseller endpoint, динамические и составные ID не дают strict-free
+proof; базовый ID допустим только без альтернативных route ID в каталоге.
+Доказательство живёт не более 60 секунд, привязано к модели, revision/hash
+профиля и opaque credential binding. Замена профиля во время запроса исключает
+публикацию положительного результата. См. [Models](https://docs.rout.my/models)
+и [Limits](https://docs.rout.my/limits). Это текущее наблюдение, а не гарантия
+будущего тарифа. Автоматические проверки используют прежнее явное согласие и
+расписание; истечение evidence блокирует FreeOnly до следующей проверки. Для
+signed FIFO предусмотрена отдельная проверка `refresh_verified_free_route`:
+только на активном dequeue/dispatch, без нового фонового расписания, при уже
+подтверждённом `OnFirstUse` или `PeriodicBounded` для точной связки credentials.
+Если consent не предоставлен, кулдаун активен или proof не подтверждён,
+маршрут закрыт. `restricted_verified_free_route` создаёт изолированный gateway
+с одним точным Rout-маршрутом, тем же состоянием квот и новым no-redirect
+HTTP client. Transport перепроверяет identity и свежесть после ожидания RPM,
+конкурентных слотов и перед каждой повторной отправкой; другие модели, маршруты
+и image output недоступны. Core должен отдельно проверять текущую генерацию
+конфигурации и права принятой задачи и передавать этот gateway во все model
+purposes; публичный signed FIFO здесь не включается.
+
+Cloudflare Workers AI probes ограничены явным
 cost consent и могут сохранять typed activation/quota observations; bounded
 whitelist parser извлекает только numeric error codes 5035/3036 с точного
 Cloudflare endpoint. 5035 означает `ActivationRequired`, 3036 — `QuotaRejected`.

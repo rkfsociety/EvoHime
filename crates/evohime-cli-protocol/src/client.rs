@@ -10,6 +10,7 @@ pub struct CoreClient<S> {
     pub(crate) client_id: String,
     pub(crate) core_instance_id: String,
     pub(crate) session_epoch: u64,
+    pub(crate) signed_followup_supported: bool,
 }
 
 impl<S> CoreClient<S>
@@ -35,6 +36,7 @@ where
             client_id: client_id.clone(),
             core_instance_id: String::new(),
             session_epoch: 0,
+            signed_followup_supported: false,
         };
         let challenge = client.read_event().await?;
         let nonce = challenge_nonce(&challenge)?;
@@ -58,6 +60,7 @@ where
                             "replay".into(),
                             "resync".into(),
                             "local-assistant-bridge-v1".into(),
+                            "ordinary_chat_signed_followup".into(),
                         ],
                         client_role: "cli".into(),
                         nonce,
@@ -68,6 +71,7 @@ where
             .await?;
         let ready = client.read_event().await?;
         (client.core_instance_id, client.session_epoch) = ready_generation(&ready)?;
+        client.signed_followup_supported = signed_followup_advertised(&ready);
         Ok(client)
     }
 
@@ -97,5 +101,48 @@ where
         transport::write_frame(&mut self.stream, &command.encode_to_vec())
             .await
             .map_err(|error| error.to_string())
+    }
+}
+
+fn signed_followup_advertised(event: &generated::EventEnvelope) -> bool {
+    matches!(
+        &event.event,
+        Some(generated::event_envelope::Event::Ready(info))
+            if info.core_info.as_ref().is_some_and(|core| core.capabilities.iter().any(|capability| capability == "ordinary_chat_signed_followup"))
+    )
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_ready_and_wrong_capability_do_not_advertise_followup() {
+        let mut event = generated::EventEnvelope {
+            event: Some(generated::event_envelope::Event::Ready(generated::Ready {
+                core_info: None,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert!(!signed_followup_advertised(&event));
+        let ready = generated::Ready {
+            core_info: Some(generated::CoreInfo {
+                capabilities: vec!["ordinary_chat_signed_followup_legacy".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        event.event = Some(generated::event_envelope::Event::Ready(ready));
+        assert!(!signed_followup_advertised(&event));
+        if let Some(generated::event_envelope::Event::Ready(ready)) = &mut event.event {
+            ready
+                .core_info
+                .as_mut()
+                .unwrap()
+                .capabilities
+                .push("ordinary_chat_signed_followup".into());
+        }
+        assert!(signed_followup_advertised(&event));
     }
 }

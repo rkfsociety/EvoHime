@@ -650,7 +650,9 @@ fn classify_failure_error(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
     // Отказ egress-guardrail обязан сохранить причину: размер payload и
     // найденный секрет — разные события, и generic `task_failed` их скрывал.
-    if let Some(code) = classify_codex_failure(&lower) {
+    if lower.contains("task_timeout_drain_unknown") {
+        "task_timeout_drain_unknown"
+    } else if let Some(code) = classify_codex_failure(&lower) {
         code
     } else if lower.contains("sensitive_data_blocked") {
         "sensitive_data_blocked"

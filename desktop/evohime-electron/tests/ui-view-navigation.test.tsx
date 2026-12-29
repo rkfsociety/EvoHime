@@ -21,7 +21,7 @@ function setup(chats: unknown[] = []) {
   } } as unknown as Pick<EvoHimeApiV1, 'invoke' | 'subscribe'>
   return { api, invoke, emit: (req: UiViewRequest) => { listener?.({ kind: 'ui-view-request', request: req }) } }
 }
-beforeEach(() => { vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible') })
+beforeEach(() => { vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible'); vi.spyOn(document, 'hasFocus').mockReturnValue(true) })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe('owner-only typed UI presentation', () => {
@@ -107,6 +107,54 @@ describe('owner-only typed UI presentation', () => {
     expect(invoke).toHaveBeenCalledWith('uiView.ack', expect.objectContaining({ outcome: 'blocked' }))
     expect(apply).not.toHaveBeenCalled()
   })
+  it('retains a settings generation only after the actual appearance tab and accepted ack, then invalidates it on scroll', async () => {
+    const { api, invoke, emit } = setup()
+    const req = request({ view: 'settings' })
+    const apply = vi.fn()
+    const { result, rerender } = renderHook(({ state }: { state: UiViewSnapshot }) =>
+      useUiViewNavigation(api, state, apply), { initialProps: { state: snapshot } })
+    act(() => emit(req))
+    await waitFor(() => expect(apply).toHaveBeenCalledWith(req.target))
+    rerender({ state: { ...snapshot, settingsOpen: true, settingsTab: 'provider' } })
+    expect(result.current.getSettingsPresentation()).toBeNull()
+    expect(invoke).not.toHaveBeenCalled()
+    rerender({ state: { ...snapshot, settingsOpen: true, settingsTab: 'appearance' } })
+    act(() => result.current.presented(req))
+    await waitFor(() => expect(result.current.getSettingsPresentation()).toEqual({
+      navigationOperationId: req.operationId, viewGeneration: req.viewGeneration
+    }))
+    act(() => window.dispatchEvent(new Event('scroll')))
+    expect(result.current.getSettingsPresentation()).toBeNull()
+    rerender({ state: { ...snapshot, settingsOpen: true, settingsTab: 'appearance' } })
+    expect(result.current.getSettingsPresentation()).toBeNull()
+  })
+
+  it('does not retain an appearance generation after a rejected ack or an intervening protected state', async () => {
+    const { api, invoke, emit } = setup()
+    const req = request({ view: 'settings' })
+    invoke.mockResolvedValueOnce({ ok: true, value: { accepted: false } })
+    const apply = vi.fn()
+    const { result, rerender } = renderHook(({ state }: { state: UiViewSnapshot }) =>
+      useUiViewNavigation(api, state, apply), { initialProps: { state: snapshot } })
+    act(() => emit(req))
+    await waitFor(() => expect(apply).toHaveBeenCalledWith(req.target))
+    rerender({ state: { ...snapshot, settingsOpen: true, settingsTab: 'appearance' } })
+    await act(async () => result.current.presented(req))
+    expect(result.current.getSettingsPresentation()).toBeNull()
+
+    rerender({ state: snapshot })
+    const second = request({ view: 'settings' }, '12345678-1234-4234-8234-123456789abf')
+    act(() => emit(second))
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(2))
+    rerender({ state: { ...snapshot, settingsOpen: true, settingsTab: 'appearance' } })
+    act(() => result.current.presented(second))
+    await waitFor(() => expect(result.current.getSettingsPresentation()).not.toBeNull())
+    rerender({ state: { ...snapshot, settingsOpen: true, settingsTab: 'appearance', protectedState: true } })
+    expect(result.current.getSettingsPresentation()).toBeNull()
+    rerender({ state: { ...snapshot, settingsOpen: true, settingsTab: 'appearance' } })
+    expect(result.current.getSettingsPresentation()).toBeNull()
+  })
+
   it('presentation marker does not report before the destination is ready', () => {
     const req = request({ view: 'chat_summary', chatId: CHAT })
     const presented = vi.fn()

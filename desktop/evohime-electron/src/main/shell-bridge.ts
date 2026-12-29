@@ -1,3 +1,4 @@
+import { parseFileReference } from '@shared/file-reference'
 import { windowPalette, type WindowPalette } from '@shared/window-theme'
 import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
@@ -42,7 +43,7 @@ import type { CodexService } from './codex-service'
 import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
 import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } from './hive-project-instruction'
-import { ChatStoreError, type ChatStore } from './chat-store'
+import { ChatStoreError, ownerOrdinaryChatIds, type ChatStore } from './chat-store'
 import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
 import { parseProjectRegistration } from './project-registration'
 import { executePersonalDelegation } from './personal-project-delegation'
@@ -86,6 +87,59 @@ const MAX_COMPOSER_ATTACHMENTS = 32
 const RESERVED_WINDOWS_NAMES = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
 const TRACE_URL_PATTERN = /\b(?:https?|wss?|file|ftp):\/\/[^\s"'<>]+/i
 const TRACE_SENSITIVE_ASSIGNMENT_PATTERN = /((?:["'](?:prompt|secret|token|password|api[_-]?key|authorization)["']|\b(?:prompt|secret|token|password|api[_-]?key|authorization))\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi
+
+type QueueAccepted={readonly ok:true;readonly value:{readonly accepted:true;readonly queued:true;readonly queueState:'queued'|'dispatch_unknown'|'dispatched'|'settled'}}
+function requestQueueAdmission(client:CorePipeClient,command:Parameters<CorePipeClient['sendConnectedOnly']>[0],chatId:string,taskId:string,messageId:string):Promise<QueueAccepted|CommandFailure>{
+  const requestId=randomUUID()
+  return new Promise(resolve=>{
+    let done=false
+    const finish=(result:QueueAccepted|CommandFailure)=>{
+      if(done)return
+      done=true;clearTimeout(timer);client.off('core-event',receive);resolve(result)
+    }
+    const receive=(event:CoreEvent)=>{
+      if(event.eventType!=='conversation.turn_queue.result'||event.sequenceId!==0)return
+      try{
+        const body=asRecord(JSON.parse(event.payload))
+        if(body['request_id']!==requestId)return
+        if(body['conversation_id']!==chatId||body['task_id']!==taskId||body['client_message_id']!==messageId)return
+        if(body['accepted']===false){finish(failure('protocol-error','Core отклонил сообщение очереди.'));return}
+        const state=body['state']
+        if(body['accepted']===true&&(state==='queued'||state==='dispatch_unknown'||state==='dispatched'||state==='settled')){
+          finish({ok:true,value:{accepted:true,queued:true,queueState:state}})
+        } else if(body['accepted']===true&&state==='rejected')finish(failure('protocol-error','Сообщение отклонено.'))
+      }catch{ /* malformed response is not a receipt */ }
+    }
+    const timer=setTimeout(()=>finish(failure('timeout','Поступление сообщения в очередь не подтверждено.')),8000)
+    client.on('core-event',receive)
+    if(!client.sendConnectedOnly({ ...command,requestId }))finish(failure('timeout','Поступление сообщения в очередь не подтверждено.'))
+  })
+}
+function resumeQueuedTurn(client:CorePipeClient,chatId:string,taskId:string):Promise<{ok:true;value:{accepted:true}}|CommandFailure>{
+  const requestId=randomUUID()
+  return new Promise(resolve=>{
+    let done=false
+    const finish=(result:{ok:true;value:{accepted:true}}|CommandFailure)=>{
+      if(done)return
+      done=true;clearTimeout(timer);client.off('core-event',receive);resolve(result)
+    }
+    const receive=(event:CoreEvent)=>{
+      if(event.eventType!=='local_assistant_owner_task.result'||event.sequenceId!==0)return
+      try{
+        const body=asRecord(JSON.parse(event.payload))
+        if(body['request_id']!==requestId)return
+        if(body['accepted']===false){finish(failure('protocol-error','Сообщение нельзя возобновить.'));return}
+        const value=asRecord(body['result'])
+        if(body['accepted']===true&&value['state']==='queued'&&value['conversation_id']===chatId&&value['task_id']===taskId)finish({ok:true,value:{accepted:true}})
+      }catch{ /* malformed response is not a receipt */ }
+    }
+    const timer=setTimeout(()=>finish(failure('timeout','Возобновление очереди не подтверждено.')),8000)
+    client.on('core-event',receive)
+    if(!client.sendConnectedOnly({requestId,remoteConversationChannels:{schemaVersion:1,operation:'local_bridge.owner_queue_resume',
+      connectionId:'local-assistant-ordinary-queue',expectedVersion:0,idempotencyKey:requestId,
+      payload:Buffer.from(JSON.stringify({conversation_id:chatId,task_id:taskId}),'utf8')}}))finish(failure('timeout','Возобновление очереди не подтверждено.'))
+  })
+}
 
 function applyWorkspacePermissionMode(client: CorePipeClient, mode: PermissionMode | undefined): void {
   if (mode === undefined) return
@@ -219,6 +273,9 @@ export interface ShellBridgeOptions {
   readonly chats: ChatStore
   /** Correlation-only local renderer acknowledgment; not a forwarded Core command. */
   readonly acknowledgeUiView?: (event: IpcMainInvokeEvent, payload: unknown) => boolean
+  readonly acknowledgeUiSnapshot?: (event: IpcMainInvokeEvent, payload: unknown) => boolean
+  /** Correlation-only local renderer readiness, never a forwarded Core command. */
+  readonly acknowledgeChatLifecycle?: (event: IpcMainInvokeEvent, payload: unknown) => boolean
   /**
    * Relaunches Core so it picks up the stored credentials: the model gateway
    * is built from the environment at Core startup and has no live setter.
@@ -267,6 +324,12 @@ export function registerShellBridge(options: ShellBridgeOptions): void {
     // acknowledgment or choose an arbitrary Core operation.
     if (command === 'uiView.ack') {
       return { ok: true, value: { accepted: options.acknowledgeUiView?.(_event, payload) ?? false } }
+    }
+    if (command === 'uiSnapshot.attest') {
+      return { ok: true, value: { accepted: options.acknowledgeUiSnapshot?.(_event, payload) ?? false } }
+    }
+    if (command === 'chatLifecycle.ready') {
+      return {ok:true,value:{accepted:options.acknowledgeChatLifecycle?.(_event,payload)??false}}
     }
     return dispatch(options, command, payload)
   })
@@ -319,6 +382,15 @@ export function broadcast(event: ShellEvent): void {
       window.webContents.send(EVENT_CHANNEL, event)
     }
   }
+}
+
+/** Keep every explicit renderer start/recovery on exact API-chat IDs behind
+ * the same queue that will eventually own a lifecycle mutation. Ordinary
+ * chats retain their existing synchronous dispatch behavior. */
+function retireDisposableBeforeMutation<T>(chats: ChatStore, identifiers: readonly string[], send: () => T): T | Promise<T | CommandFailure> {
+  const ids=ownerOrdinaryChatIds(...identifiers)
+  if (ids.length===0) return send()
+  return chats.withOrdinaryManualMutation(ids,send).catch(()=>failure('protocol-error','Не удалось подтвердить состояние чата.'))
 }
 
 function dispatch(
@@ -517,6 +589,9 @@ function dispatch(
     case 'workspace.stageAttachments':
       return stageComposerAttachments(workspaces, payload)
 
+    case 'chat.previewSourceReference':
+      return previewSourceReference(client, workspaces, chats, payload)
+
     case 'workspace.readAttachmentPreview':
       return readComposerAttachmentPreview(workspaces, payload)
 
@@ -587,32 +662,79 @@ function dispatch(
         || (effectiveRouteHint !== 'cloud' && effectiveRouteHint !== 'local') || isolationMode === 'isolated_worktree')) {
         return failure('invalid-payload', 'Для проекта с дополнительными папками выбери обычный чат без отдельного worktree и Codex CLI.')
       }
-      log('info', 'shell.command_forwarded', { command })
-      const effectivePermissionMode = permissionMode ??
-        (workspacePath.length > 0 ? workspaces.permissionMode(workspacePath) : conversationId === HIVE_SYSTEM_CHAT_ID || preferredRouteHint === 'hive' ? undefined : workspaces.permissionMode(null))
-      if (workspacePath.length > 0 && permissionMode === undefined) {
-        // Apply the same persisted mode before dispatch and bind it to this
-        // task so recovery cannot inherit a later global permission setting.
-        applyWorkspacePermissionMode(client, effectivePermissionMode)
-      }
-      const startTask = {
-        taskId,
-        prompt,
-        workspacePath,
-        preferredRouteHint: effectiveRouteHint,
-        executionKind,
-        ...(workspaceSelection ? { workspaceSelection } : {}),
-        ...(goalId.length > 0 ? { goalId } : {}),
-        ...(provider ? { provider } : {}),
-        ...(profileId ? { profileId } : {}),
-        ...(model && model.length > 0 ? { model } : {}),
-        ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
-        ...(isolationMode ? { isolationMode } : {}),
-        ...(reasoningEffort && reasoningEffort !== 'auto' ? { reasoningEffort } : {})
-      }
-      return accepted(client.send({ startTask: conversationId.length > 0
-        ? { ...startTask, conversationId, clientMessageId }
-        : startTask }))
+      const ordinaryQueue = client.state.capabilities.includes('ordinary_chat_turn_queue') && workspacePath.length > 0 && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(conversationId)
+      if (ordinaryQueue && ownerOrdinaryChatIds(conversationId,taskId,clientMessageId).length>0) return failure('invalid-payload','Некорректный идентификатор очереди.')
+      return retireDisposableBeforeMutation(chats,[conversationId,taskId,clientMessageId],()=>{
+        log('info', 'shell.command_forwarded', { command })
+        const effectivePermissionMode = permissionMode ??
+          (workspacePath.length > 0 ? workspaces.permissionMode(workspacePath) : conversationId === HIVE_SYSTEM_CHAT_ID || preferredRouteHint === 'hive' ? undefined : workspaces.permissionMode(null))
+        if (workspacePath.length > 0 && permissionMode === undefined && !ordinaryQueue) {
+          // Apply the same persisted mode before dispatch and bind it to this
+          // task so recovery cannot inherit a later global permission setting.
+          applyWorkspacePermissionMode(client, effectivePermissionMode)
+        }
+        const startTask = {
+          taskId,
+          prompt,
+          workspacePath,
+          preferredRouteHint: effectiveRouteHint,
+          executionKind,
+          ...(workspaceSelection ? { workspaceSelection } : {}),
+          ...(goalId.length > 0 ? { goalId } : {}),
+          ...(provider ? { provider } : {}),
+          ...(profileId ? { profileId } : {}),
+          ...(model && model.length > 0 ? { model } : {}),
+          ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+          ...(isolationMode ? { isolationMode } : {}),
+          ...(reasoningEffort && reasoningEffort !== 'auto' ? { reasoningEffort } : {})
+        }
+        if (ordinaryQueue) {
+          const queuePrompt=prompt.trim()
+          if(!queuePrompt)return failure('invalid-payload','Сообщение очереди пустое.')
+          const binding=workspaces.registeredProject(workspacePath)
+          if (!binding || effectivePermissionMode!==workspaces.permissionMode(workspacePath) || workspaces.list().selected!==workspacePath) {
+            return failure('workspace-unavailable','Проект или режим доступа изменился; очередь не пополнена.')
+          }
+          return (async()=>{
+            // Freeze a selected model even when the composer omitted the default.
+            // No silent default substitution after a queued turn was accepted.
+            const summary=providers.summary()
+            const chosenProvider=effectiveRouteHint==='codex_cli'?undefined:(provider??summary.provider)
+            const chosenProfile=chosenProvider==='openai_compatible'?(profileId??summary.profileId):undefined
+            const currentProfile=chosenProvider==='openai_compatible'&&chosenProfile?summary.compatibleProfiles?.[chosenProfile]:chosenProvider?summary.profiles[chosenProvider]:undefined
+            const chosenModel=model||(effectiveRouteHint==='codex_cli'?(await codex.getStatus()).selectedModel:currentProfile?.model)
+            if(!chosenModel)return failure('invalid-payload','Выберите модель перед отправкой сообщения.')
+            return workspaces.withRegisteredMembership(binding.projectId,binding.version,binding.identityDigest,async path=>{
+              if(path!==workspacePath||workspaces.list().selected!==path)return null
+              return chats.withQueuedOrdinaryMessage({chatId:conversationId,workspacePath:path,taskId,clientMessageId,prompt:queuePrompt}, async()=>{
+                const result=await requestQueueAdmission(client,{startTask:{...startTask,prompt:queuePrompt,...(chosenProvider?{provider:chosenProvider}:{}),...(chosenProfile?{profileId:chosenProfile}:{}),model:chosenModel,conversationId,clientMessageId}},conversationId,taskId,clientMessageId)
+                return {value:result,rejected:!result.ok&&result.code!=='timeout'}
+              })
+            })
+          })().then(result=>result??failure('workspace-unavailable','Чат или проект недоступен.'))
+            .catch(()=>failure('timeout','Не удалось подтвердить очередь; сохраните идентификатор сообщения.'))
+        }
+        return accepted(client.send({ startTask: conversationId.length > 0
+          ? { ...startTask, conversationId, clientMessageId }
+          : startTask }))
+      })
+    }
+
+    case 'chat.resumeQueuedTurn': {
+      const value=asRecord(payload)
+      const chatId=asBoundedString(value['chatId']),taskId=asBoundedString(value['taskId'])
+      if(!chatId||!taskId||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(chatId)||ownerOrdinaryChatIds(chatId,taskId).length>0||!client.state.capabilities.includes('ordinary_chat_turn_queue'))return failure('invalid-payload','Очередь недоступна.')
+      return chats.open(chatId).then(async chat=>{
+        if(!chat?.workspacePath||chat.archived||!chat.taskIds.includes(taskId)||workspaces.list().selected!==chat.workspacePath)return failure('workspace-unavailable','Чат недоступен.')
+        const binding=workspaces.registeredProject(chat.workspacePath)
+        if(!binding)return failure('workspace-unavailable','Проект недоступен.')
+        const result=await workspaces.withRegisteredMembership(binding.projectId,binding.version,binding.identityDigest,async path=>{
+          const message=chat.messages.find(item=>item.taskId===taskId)
+          if(!message?.clientMessageId||path!==chat.workspacePath)return null
+          return chats.withOrdinaryQueueAdmission(chatId,taskId,message.clientMessageId,path,async()=>resumeQueuedTurn(client,chatId,taskId))
+        })
+        return result??failure('workspace-unavailable','Сообщение очереди недоступно.')
+      }).catch(()=>failure('timeout','Не удалось подтвердить возобновление очереди.'))
     }
 
     case 'core.getConversationEvents':
@@ -688,7 +810,8 @@ function dispatch(
         return failure('invalid-payload', 'Некорректное действие checkpoint.')
       }
       log('info', 'shell.command_forwarded', { command })
-      return accepted(client.send({ resolveTaskCheckpoint: { taskId, workspacePath, checkpointId, expectedSourceEventSeq, action, idempotencyKey } }))
+      const send=()=>accepted(client.send({ resolveTaskCheckpoint: { taskId, workspacePath, checkpointId, expectedSourceEventSeq, action, idempotencyKey } }))
+      return retireDisposableBeforeMutation(chats,[taskId],send)
     }
 
     case 'core.workspaceStateCheckpoint': {
@@ -701,7 +824,9 @@ function dispatch(
       const expectedVersion = value['expectedVersion'] === undefined ? 0 : asNonNegativeInteger(value['expectedVersion'])
       const idempotencyKey = asBoundedString(value['idempotencyKey'])
       if (operation === null || projectId === null || taskId === null || checkpointId === null || expectedVersion === null || idempotencyKey === null) return failure('invalid-payload', 'Некорректная операция checkpoint состояния workspace.')
-      return accepted(client.send({ workspaceStateCheckpoint: { schemaVersion: 1, requestId: randomUUID(), operation, projectId, taskId, checkpointId, payload: Buffer.alloc(0), expectedVersion, idempotencyKey } }))
+      const send=()=>accepted(client.send({ workspaceStateCheckpoint: { schemaVersion: 1, requestId: randomUUID(), operation, projectId, taskId, checkpointId, payload: Buffer.alloc(0), expectedVersion, idempotencyKey } }))
+      return operation==='restore_task'||operation==='restore_both'||operation==='restore'||operation==='create'
+        ? retireDisposableBeforeMutation(chats,[taskId],send) : send()
     }
 
     case 'core.incrementalChangeProtocol': {
@@ -1175,7 +1300,7 @@ function dispatch(
         return failure('invalid-payload', 'Некорректные параметры цели.')
       }
       log('info', 'shell.command_forwarded', { command })
-      return accepted(client.send({ createGoal: { goalId, workspacePath, chatId, objective, successCriteria: [...successCriteria], tokenBudget, costBudgetMicros, continuationBudget, idempotencyKey } }))
+      return retireDisposableBeforeMutation(chats,[chatId],()=>accepted(client.send({ createGoal: { goalId, workspacePath, chatId, objective, successCriteria: [...successCriteria], tokenBudget, costBudgetMicros, continuationBudget, idempotencyKey } })))
     }
 
     case 'core.getGoal': {
@@ -2401,13 +2526,15 @@ function dispatch(
       }
       if (!currentProfile) return failure('invalid-payload', 'Профиль провайдера недоступен.')
       const automaticProbe = freeAccessProbePolicy === 'on_first_use' || freeAccessProbePolicy === 'periodic_bounded'
-      if (automaticProbe && (provider !== 'openai_compatible' || profileId !== 'openrouter')) {
-        return failure('invalid-payload', 'Автоматическая проверка пока доступна только для профиля OpenRouter.')
+      if (automaticProbe && (provider !== 'openai_compatible' || (profileId !== 'openrouter' && profileId !== 'rout'))) {
+        return failure('invalid-payload', 'Автоматическая проверка доступна только для профилей OpenRouter и RouteMy.')
       }
       if (automaticProbe && (freeAccessProbePolicy !== currentProfile.freeAccessProbePolicy || apiKey.length > 0 ||
         profileId !== currentProfile.profileId || baseUrl !== currentProfile.baseUrl || accountId !== currentProfile.accountId) &&
         !acknowledgeProbePossibleCost) {
-        return failure('invalid-payload', 'Для автоматической проверки подтверди возможный расход кредитов или денег.')
+        return failure('invalid-payload', profileId === 'rout'
+          ? 'Подтверди автоматическую проверку каталога RouteMy для этого профиля и ключа.'
+          : 'Для автоматической проверки подтверди возможный расход кредитов или денег.')
       }
       const summary = providers.save({
         provider,
@@ -2558,10 +2685,36 @@ function dispatch(
       if (modelId === null || modelId.length === 0 || value['confirmPossibleCost'] !== true) {
         return failure('invalid-payload', 'Подтверди возможный расход и выбери модель для проверки.')
       }
+      const active = providers.summary()
+      if (active.provider !== 'openai_compatible' || active.profileId !== 'openrouter' || !active.configured) {
+        return failure('invalid-payload', 'Сначала сохрани и выбери профиль OpenRouter.')
+      }
       return accepted(client.send({
         modelCatalog: {
           mode: 'verify_free_access',
           modelId,
+          confirmPossibleCost: true
+        }
+      }))
+    }
+
+    // Different command and Core mode: catalog-only consent must never be
+    // interpreted as authorization for OpenRouter synthetic inference, even
+    // if the active provider changes between renderer confirmation and Core.
+    case 'provider.verifyCatalogFreeAccess': {
+      const value = asRecord(payload)
+      const modelId = normalizeModel(value['modelId'])
+      const active = providers.summary()
+      if (modelId === null || modelId.length === 0 || value['confirmCatalogCheck'] !== true ||
+        active.provider !== 'openai_compatible' || active.profileId !== 'rout' || !active.configured) {
+        return failure('invalid-payload', 'Сначала сохрани и выбери профиль RouteMy, затем подтверди проверку каталога.')
+      }
+      return accepted(client.send({
+        modelCatalog: {
+          mode: 'verify_free_access_catalog_only',
+          modelId,
+          provider: 'openai_compatible',
+          profileId: 'rout',
           confirmPossibleCost: true
         }
       }))
@@ -3973,6 +4126,54 @@ async function stageComposerAttachments(
 }
 
 /** Reads a bounded image preview only from an attachment staged by the shell. */
+/** Read-only owner preview, scoped to the currently selected stored project chat. */
+async function previewSourceReference(client: CorePipeClient, workspaces: WorkspaceService, chats: ChatStore, payload: unknown) {
+  const value = asRecord(payload)
+  const chatId = asBoundedString(value['chatId'])
+  const reference = typeof value['reference'] === 'string' ? parseFileReference(value['reference']) : null
+  const unavailable = () => failure('workspace-unavailable', 'Файл не найден, недоступен или не относится к открытому проекту.')
+  if (!chatId || !reference || client.state.connection !== 'connected') return unavailable()
+  try {
+    const chat = await chats.open(chatId)
+    if (!chat || chat.archived || !chat.workspacePath || workspaces.list().selected !== chat.workspacePath) return unavailable()
+    const binding = workspaces.registeredProject(chat.workspacePath)
+    if (!binding) return unavailable()
+    const result = await workspaces.withRegisteredMembership(binding.projectId, binding.version, binding.identityDigest, async path => {
+      if (path !== chat.workspacePath || workspaces.list().selected !== path) return null
+      const requestId = randomUUID()
+      const logicalPath = 'workspace/' + reference.path
+      const preview = await new Promise<{content:string;truncated:boolean} | null>(resolve => {
+        let settled = false
+        const finish = (output: {content:string;truncated:boolean} | null) => {
+          if (settled) return
+          settled = true; clearTimeout(timer); client.off('core-event', receive); resolve(output)
+        }
+        const receive = (event: CoreEvent) => {
+          if (event.eventType !== 'workspace.source_preview' || event.sequenceId !== 0) return
+          try {
+            const response = asRecord(JSON.parse(event.payload))
+            if (response['request_id'] !== requestId) return
+            const result = asRecord(response['result'])
+            if (response['project_id'] !== binding.projectId || response['logical_path'] !== logicalPath ||
+              result['status'] !== 'ok' || result['path'] !== reference.path || typeof result['preview'] !== 'string' ||
+              result['preview'].length > 200000 || typeof result['truncated'] !== 'boolean') { finish(null); return }
+            finish({content:result['preview'],truncated:result['truncated']})
+          } catch { /* unrelated invalid response is never used */ }
+        }
+        const timer = setTimeout(() => finish(null), 8_000)
+        client.on('core-event', receive)
+        if (!client.sendConnectedOnly({ requestId, revisionSafeWorkspaceFiles:{
+          schemaVersion:1, requestId, ownerScope:binding.projectId, operation:'source_preview',
+          logicalPath, content:Buffer.alloc(0), expectedHash:binding.identityDigest, idempotencyKey:requestId
+        }})) finish(null)
+      })
+      const current = await chats.open(chatId)
+      return current?.workspacePath === path && !current.archived && workspaces.list().selected === path ? preview : null
+    })
+    return result ? {ok:true as const,value:{...result,path:reference.path}} : unavailable()
+  } catch { return unavailable() }
+}
+
 async function readComposerAttachmentPreview(
   workspaces: WorkspaceService,
   payload: unknown

@@ -31,6 +31,7 @@ class Broker extends EventEmitter {
   readonly original: ReturnType<typeof lease>
   readonly finalExpiry: number
   authorizationExpiry: number
+  ackState: string | null = null
   private polled = false
 
   constructor(chat = false) {
@@ -54,7 +55,8 @@ class Broker extends EventEmitter {
     } else if (operation === 'local_bridge.owner_ui_view_authorize') {
       result = { schema_version: 1, operation_id: OP, view_generation: GEN, state: 'authorized', lease_expires_at_ms: this.authorizationExpiry }
     } else if (operation === 'local_bridge.owner_ui_view_ack') {
-      result = { schema_version: 1, operation_id: OP, view_generation: GEN, state: body?.outcome }
+      result = { schema_version: 1, operation_id: OP, view_generation: GEN, view: this.original.view,
+        chat_id: this.original.chat_id, state: this.ackState ?? body?.outcome }
     } else throw new Error('Unexpected operation')
     this.emit('core-event', { eventType: OWNER_UI_VIEW_REPLY, sequenceId: 0,
       payload: JSON.stringify({ request_id: command.requestId, accepted: true, result }) } as CoreEvent)
@@ -98,7 +100,7 @@ function fixture(chat = false) {
   const ack = (event: RequestEvent, outcome = 'applied') => ({
     operationId: event.request.operationId, viewGeneration: event.request.viewGeneration, target: event.request.target, outcome
   })
-  return { broker, view, workspace, chats, sender, ack, sends,
+  return { broker, view, workspace, chats, sender, ack, sends, window,
     send: (f: (event: RequestEvent) => void) => { onSend = f },
     setVisible: (next: boolean) => { visible = next },
     setSelected: (next: string | null) => { selected = next },
@@ -145,6 +147,24 @@ describe('private owner UI view transport', () => {
     expect(f.workspace.select).not.toHaveBeenCalled()
     expect(f.workspace.setPermissionMode).not.toHaveBeenCalled()
     expect(f.chats.create).not.toHaveBeenCalled()
+  })
+
+  it('retains only an exact Core-confirmed settings receipt for the snapshot worker', async () => {
+    const f = fixture()
+    f.broker.original.view = 'settings'
+    f.send(event => expect(f.view.acknowledge(f.sender, f.ack(event))).toBe(true))
+    await f.view.pollOnce()
+    expect(f.view.snapshotFrame(CONNECTION, 3, OP, GEN)).toEqual({ window: f.window, frame: f.sender.senderFrame })
+    expect(f.view.snapshotFrame(CONNECTION, 4, OP, GEN)).toBeNull()
+    expect(f.view.snapshotFrame(CONNECTION, 3, GEN, GEN)).toBeNull()
+    f.setVisible(false)
+    expect(f.view.snapshotFrame(CONNECTION, 3, OP, GEN)).toBeNull()
+    const rejected = fixture()
+    rejected.broker.original.view = 'settings'
+    rejected.broker.ackState = 'unknown'
+    rejected.send(event => expect(rejected.view.acknowledge(rejected.sender, rejected.ack(event))).toBe(true))
+    await rejected.view.pollOnce()
+    expect(rejected.view.snapshotFrame(CONNECTION, 3, OP, GEN)).toBeNull()
   })
 
   it('rejects a hidden window before redemption and rejects an overlong authorizing deadline', async () => {

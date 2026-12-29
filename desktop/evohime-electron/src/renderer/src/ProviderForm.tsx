@@ -255,6 +255,11 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   const [catalogStatus, setCatalogStatus] = useState<string | null>(null)
   const [freeEvidenceStatus, setFreeEvidenceStatus] = useState<string | null>(null)
   const [probeStatus, setProbeStatus] = useState<string | null>(null)
+  const [probeExpiry, setProbeExpiry] = useState<number | null>(null)
+  const [catalogEvidenceExpiry, setCatalogEvidenceExpiry] = useState<number | null>(null)
+  const catalogProbeRequest = useRef<{model: string; afterSequence: number} | null>(null)
+  const catalogProbeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [catalogProbePending, setCatalogProbePending] = useState(false)
   // A vendor choice is local until the user saves its key. While it differs
   // from the stored profile, incoming snapshots must not overwrite the form.
   const pendingSelection = useRef(false)
@@ -264,6 +269,9 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   const removedCardsRef = useRef<ReadonlySet<string>>(new Set())
 
   const schema = getProviderSchema(provider, profileId)
+  const activeProbeProfile = summary?.configured === true && summary.provider === provider
+    && (provider !== 'openai_compatible' || summary.profileId === profileId)
+    && apiKey.trim().length === 0 && baseUrl.trim() === (summary.baseUrl ?? '').trim()
 
   const selectedProfile = provider === 'openai_compatible'
     ? summary?.compatibleProfiles?.[profileId]
@@ -325,13 +333,17 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
     const catalogProfileId = typeof providerProjection?.['profile_id'] === 'string'
       ? providerProjection['profile_id']
       : null
-    const matchesProvider =
+    const catalogOnly = provider === 'openai_compatible' && profileId === 'rout'
+    const matchesProvider = catalogOnly ? (catalogProfileId === 'rout' || catalogProviderId === 'rout') : (
       (catalogProfileId === null && catalogProviderId === null) ||
       catalogProfileId === expectedProvider ||
       catalogProviderId === provider ||
-      catalogProviderId === expectedProvider
+      catalogProviderId === expectedProvider)
     if (!matchesProvider) {
       setCatalogModels([])
+      setCatalogStatus(null)
+      setFreeEvidenceStatus(null)
+      setCatalogEvidenceExpiry(null)
       return
     }
     const models = Array.isArray(parsed['models'])
@@ -350,8 +362,17 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
       ? providerProjection['credential_status']
       : null
     setCatalogStatus(state ? catalogStatusLabel(state, credentialStatus, failureCode) : null)
-    setFreeEvidenceStatus(freeAccess ? freeAccessStatusLabel(freeAccess) : null)
-  }, [events, profileId, provider, tier])
+    if (catalogOnly) {
+      const expiry = freeAccess?.['expires_at_ms']
+      const exact = activeProbeProfile && freeAccess?.['model'] === model.trim()
+      const fresh = typeof expiry === 'number' && Number.isSafeInteger(expiry) && expiry > Date.now() && expiry <= Date.now() + 60_000
+      setFreeEvidenceStatus(exact && freeAccess ? freeAccessStatusLabel({ ...freeAccess, strict_eligible: fresh && freeAccess['strict_eligible'] === true }) : null)
+      setCatalogEvidenceExpiry(exact && fresh ? expiry : null)
+    } else {
+      setFreeEvidenceStatus(freeAccess ? freeAccessStatusLabel(freeAccess) : null)
+      setCatalogEvidenceExpiry(null)
+    }
+  }, [events, profileId, provider, tier, model, activeProbeProfile])
 
   useEffect(() => {
     if (!api || !['connected', 'replaying', 'resyncing'].includes(connection)) return
@@ -366,11 +387,46 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   }, [api, connection, profileId, provider, tier])
 
   useEffect(() => {
+    catalogProbeRequest.current = null
+    if (catalogProbeTimer.current !== null) clearTimeout(catalogProbeTimer.current)
+    catalogProbeTimer.current = null
+    setCatalogProbePending(false)
+    setProbeStatus(null)
+    setProbeExpiry(null)
+    return () => { if (catalogProbeTimer.current !== null) clearTimeout(catalogProbeTimer.current); catalogProbeTimer.current = null; catalogProbeRequest.current = null }
+  }, [provider, profileId, model, activeProbeProfile, connection])
+
+  useEffect(() => {
     const event = events.find((item) => item.eventType === 'free_access.probe')
-    if (!event) return
+    if (!event || !schema.supportsAutoProbe) return
     const result = parseJson(event.payload)
     const state = typeof result['state'] === 'string' ? result['state'] : 'unknown'
     const failure = typeof result['failure_code'] === 'string' ? result['failure_code'] : null
+    if (schema.catalogOnlyProbe) {
+      const request = catalogProbeRequest.current
+      if (!request || !activeProbeProfile || request.model !== model.trim() || result['model'] !== request.model || event.sequenceId <= request.afterSequence) return
+      // Only a matching, authenticated catalog observation can be positive.
+      // Early, non-identified failures are never converted into free access.
+      if (result['profile_id'] !== undefined && result['profile_id'] !== 'rout') return
+      if (result['probe_kind'] !== undefined && result['probe_kind'] !== 'catalog_only') return
+      catalogProbeRequest.current = null
+      if (catalogProbeTimer.current !== null) clearTimeout(catalogProbeTimer.current)
+      catalogProbeTimer.current = null
+      setCatalogProbePending(false)
+      const exact = result['profile_id'] === 'rout' && result['probe_kind'] === 'catalog_only'
+      const expiry = result['expires_at_ms']
+      if (exact && result['strict_eligible'] === true && typeof expiry === 'number' && Number.isSafeInteger(expiry) && expiry > Date.now() && expiry <= Date.now() + 60_000) {
+        setProbeExpiry(expiry)
+        setProbeStatus('Каталог RouteMy сообщил нулевые цены для модели. Подтверждение ограничено временем и не гарантирует отсутствие будущих расходов.')
+      } else if (exact && state === 'paid_only') {
+        setProbeStatus('Каталог RouteMy сообщил ненулевую цену. Строгий FreeOnly для модели закрыт.')
+      } else {
+        setProbeStatus(failure ? probeFailureLabel(failure) : 'Нулевая цена по каталогу RouteMy не подтверждена.')
+      }
+      return
+    }
+    if (result['profile_id'] !== undefined && result['profile_id'] !== profileId) return
+    if (result['model'] !== undefined && result['model'] !== model.trim()) return
     if (result['strict_eligible'] === true) {
       setProbeStatus('Проверка подтвердила бесплатный доступ. Evidence сохранено на 24 часа.')
     } else if (state === 'paid_only') {
@@ -378,7 +434,18 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
     } else {
       setProbeStatus(probeFailureLabel(failure))
     }
-  }, [events])
+  }, [events, profileId, provider, model, schema, activeProbeProfile])
+
+  useEffect(() => {
+    if (probeExpiry === null) return
+    const timer = setTimeout(() => { setProbeExpiry(null); setProbeStatus('Срок подтверждения цены RouteMy истёк. Нужна новая проверка каталога.') }, Math.max(0, probeExpiry - Date.now()))
+    return () => clearTimeout(timer)
+  }, [probeExpiry])
+  useEffect(() => {
+    if (catalogEvidenceExpiry === null) return
+    const timer = setTimeout(() => { setCatalogEvidenceExpiry(null); setFreeEvidenceStatus('Срок подтверждения цены RouteMy истёк. Нужна новая проверка каталога.') }, Math.max(0, catalogEvidenceExpiry - Date.now()))
+    return () => clearTimeout(timer)
+  }, [catalogEvidenceExpiry])
 
   const selectChoice = useCallback(async (choice: ProviderChoice) => {
     if (!api) return
@@ -726,18 +793,47 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   }, [api, apply, applySummary, profileId, provider])
 
   const verifyFreeAccess = useCallback(async () => {
-    if (!api || model.trim().length === 0) return
+    if (!api || !schema.supportsAutoProbe || !activeProbeProfile || model.trim().length === 0) return
+    const catalogOnly = schema.catalogOnlyProbe === true
     const confirmed = window.confirm(
-      translate('Core отправит один короткий запрос выбранной модели. Проверь цену и лимиты у провайдера: возможен расход кредитов или денег. Продолжить?')
+      translate(catalogOnly ? 'Core прочитает авторизованный каталог RouteMy для проверки цены выбранной модели. Запрос к модели не отправляется. Продолжить?' : 'Core отправит один короткий запрос выбранной модели. Проверь цену и лимиты у провайдера: возможен расход кредитов или денег. Продолжить?')
     )
     if (!confirmed) return
-    setProbeStatus('Проверка выполняется. Core сначала проверит источник цены, затем отправит bounded synthetic completion.')
-    const outcome = await api.invoke('provider.verifyFreeAccess', {
-      modelId: model,
-      confirmPossibleCost: true
-    })
-    if (!outcome.ok) setProbeStatus(outcome.message)
-  }, [api, model])
+    setProbeExpiry(null)
+    if (catalogOnly) {
+      if (catalogProbeRequest.current !== null) return
+      catalogProbeRequest.current = {model: model.trim(), afterSequence: events.reduce((max,event) => Math.max(max,event.sequenceId),-1)}
+      setCatalogProbePending(true)
+      catalogProbeTimer.current = setTimeout(() => {
+        catalogProbeRequest.current = null
+        catalogProbeTimer.current = null
+        setCatalogProbePending(false)
+        setProbeStatus('Ответ проверки каталога RouteMy не получен. Цена не подтверждена.')
+      }, 60_000)
+    }
+    setProbeStatus(catalogOnly ? 'Проверка выполняется. Core читает авторизованный каталог RouteMy без запроса к модели.' : 'Проверка выполняется. Core сначала проверит источник цены, затем отправит bounded synthetic completion.')
+    const request = catalogProbeRequest.current
+    try {
+      const outcome = catalogOnly
+        ? await api.invoke('provider.verifyCatalogFreeAccess', {modelId: model.trim(), confirmCatalogCheck: true})
+        : await api.invoke('provider.verifyFreeAccess', {modelId: model.trim(), confirmPossibleCost: true})
+      if (!outcome.ok && (!catalogOnly || catalogProbeRequest.current === request)) {
+        catalogProbeRequest.current = null
+        if (catalogProbeTimer.current !== null) clearTimeout(catalogProbeTimer.current)
+        catalogProbeTimer.current = null
+        setCatalogProbePending(false)
+        setProbeStatus(outcome.message)
+      }
+    } catch {
+      if (catalogOnly && catalogProbeRequest.current === request) {
+        catalogProbeRequest.current = null
+        if (catalogProbeTimer.current !== null) clearTimeout(catalogProbeTimer.current)
+        catalogProbeTimer.current = null
+        setCatalogProbePending(false)
+        setProbeStatus('Ответ проверки каталога RouteMy не получен. Цена не подтверждена.')
+      }
+    }
+  }, [api, model, schema, activeProbeProfile, events])
 
   const busy = status.kind === 'saving'
   const selection: ProviderChoice = provider === 'openai_compatible' ? profileId : provider
@@ -874,11 +970,12 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
 
       {schema.supportsAutoProbe && configured ? (
         <div className="provider-form__catalog-status" aria-label={translate('Проверка бесплатного доступа')}>
-          <p>{translate('Разовая проверка OpenRouter: Core сверит цену модели и выполнит один короткий synthetic completion. Возможен расход.')}</p>
-          <button type="button" onClick={() => void verifyFreeAccess()} disabled={busy || model.trim().length === 0}>
-            {translate('Проверить текущую модель')}
+          <p>{translate(schema.catalogOnlyProbe ? 'Разовая проверка RouteMy: только авторизованный каталог цен, без запроса к модели.' : 'Разовая проверка OpenRouter: Core сверит цену модели и выполнит один короткий synthetic completion. Возможен расход.')}</p>
+          <button type="button" onClick={() => void verifyFreeAccess()} disabled={busy || catalogProbePending || !activeProbeProfile || model.trim().length === 0}>
+            {translate(schema.catalogOnlyProbe ? 'Проверить цену модели' : 'Проверить текущую модель')}
           </button>
-          {probeStatus ? <p role="status">{translate(probeStatus)}</p> : null}
+          {!activeProbeProfile ? <p>{translate('Сначала сохрани и выбери этот профиль провайдера.')}</p> : null}
+          {probeStatus ? <p role="status">{translate(probeStatus)}{probeExpiry !== null ? <> {translate('Действительно до:')} {formatDateTime(probeExpiry)}</> : null}</p> : null}
         </div>
       ) : null}
 

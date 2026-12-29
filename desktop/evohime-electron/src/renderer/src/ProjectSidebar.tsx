@@ -38,6 +38,7 @@ export interface ProjectSidebarProps {
   readonly chatId: string | null
   readonly onWorkspaceChange: (workspace: string | null) => void
   readonly onChatChange: (chatId: string | null, selectedWorkspace?: string | null) => void
+  readonly onBeforeChatAction?: (chatId: string) => boolean
   /** The Hive system chat is a dedicated view, not a local project path. */
   readonly onOpenHiveChat?: () => void
   readonly onUiNavigationBlockedChange?: (blocked: boolean) => void
@@ -56,6 +57,7 @@ export function ProjectSidebar({
   chatId,
   onWorkspaceChange,
   onChatChange,
+  onBeforeChatAction,
   onOpenHiveChat,
   onUiNavigationBlockedChange,
   onChatsChanged,
@@ -72,6 +74,7 @@ export function ProjectSidebar({
   const [openChatMenu, setOpenChatMenu] = useState<FloatingMenuState<string> | null>(null)
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [chatActionsInFlight, setChatActionsInFlight] = useState(0)
   /** Lowercase project paths (or '' for standalone chats) with visible chat lists. */
   const [search, setSearch] = useState('')
   const [activityEvents, setActivityEvents] = useState<ReadonlyMap<string, readonly ConversationEventProjection[]>>(new Map())
@@ -126,7 +129,7 @@ export function ProjectSidebar({
   const [collapsedResults, setCollapsedResults] = useState<ReadonlySet<string>>(new Set())
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set())
   const [projectSettings, setProjectSettings] = useState<{ path?: string } | null>(null)
-  const uiNavigationBlocked = projectSettings !== null || openProjectMenu !== null || openChatMenu !== null || renamingChatId !== null
+  const uiNavigationBlocked = projectSettings !== null || openProjectMenu !== null || openChatMenu !== null || renamingChatId !== null || chatActionsInFlight > 0
   useLayoutEffect(() => {
     onUiNavigationBlockedChange?.(uiNavigationBlocked)
   }, [uiNavigationBlocked, onUiNavigationBlockedChange])
@@ -245,7 +248,7 @@ export function ProjectSidebar({
     // Serialize the native selection itself, not just its UI acknowledgement:
     // a slow older click must not overwrite the latest selected workspace on disk.
     const selecting = selectionQueue.current.catch(() => undefined).then(async () => {
-      if (generation !== selectionGeneration.current) return false
+      if (generation !== selectionGeneration.current || (nextChat != null && onBeforeChatAction?.(nextChat) === false)) return false
       const outcome = await api.invoke('workspace.select', { path })
       if (generation !== selectionGeneration.current) return false
       if (outcome.ok && !Array.isArray(outcome.value)) {
@@ -254,6 +257,7 @@ export function ProjectSidebar({
         const selected = outcome.value.selected
         if (nextChat !== undefined) {
           if (!(selected === null && path === null) && !(selected !== null && path !== null && samePath(selected, path))) return false
+          if (nextChat !== null && onBeforeChatAction?.(nextChat) === false) return false
           onChatChange(nextChat, selected)
         } else {
           onWorkspaceChange(selected)
@@ -265,7 +269,7 @@ export function ProjectSidebar({
     })
     selectionQueue.current = selecting
     return selecting
-  }, [api, onChatChange, onWorkspaceChange])
+  }, [api, onBeforeChatAction, onChatChange, onWorkspaceChange])
 
   const forgetWorkspace = useCallback(async (path: string) => {
     if (!api) return
@@ -306,10 +310,14 @@ export function ProjectSidebar({
   }, [selectWorkspace])
 
   const openChat = useCallback(async (chat: ChatSummary) => {
-    // Publish the verified project and chat together. Never visit the Home
-    // route between a clicked chat and its actual workspace selection.
-    await selectWorkspace(chat.workspacePath, chat.id)
-  }, [selectWorkspace])
+    if (onBeforeChatAction?.(chat.id) === false) return
+    setChatActionsInFlight(count => count + 1)
+    try {
+      // Publish the verified project and chat together. Never visit the Home
+      // route between a clicked chat and its actual workspace selection.
+      await selectWorkspace(chat.workspacePath, chat.id)
+    } finally { setChatActionsInFlight(count => count - 1) }
+  }, [onBeforeChatAction, selectWorkspace])
 
   const openPersonalChat = useCallback(async () => {
     if (!api) return
@@ -325,45 +333,54 @@ export function ProjectSidebar({
 
   const removeChat = useCallback(
     async (id: string) => {
-      if (!api) return
+      if (!api || onBeforeChatAction?.(id) === false) return
       setOpenChatMenu(null)
-      const outcome = await api.invoke('chat.remove', { chatId: id })
-      if (!outcome.ok) return
-      // Дерево держит чаты всех проектов, а main отвечает списком одного —
-      // поэтому правим общий список локально.
-      setChats((current) => current.filter((chat) => chat.id !== id))
-      if (id === chatId) onChatChange(null)
-      onChatsChanged?.()
+      setChatActionsInFlight(count => count + 1)
+      try {
+        const outcome = await api.invoke('chat.remove', { chatId: id })
+        if (!outcome.ok) return
+        // Дерево держит чаты всех проектов, а main отвечает списком одного —
+        // поэтому правим общий список локально.
+        setChats((current) => current.filter((chat) => chat.id !== id))
+        if (id === chatId) onChatChange(null)
+        onChatsChanged?.()
+      } finally { setChatActionsInFlight(count => count - 1) }
     },
-    [api, chatId, onChatChange, onChatsChanged]
+    [api, chatId, onBeforeChatAction, onChatChange, onChatsChanged]
   )
 
   const archiveChat = useCallback(
     async (id: string) => {
-      if (!api) return
+      if (!api || onBeforeChatAction?.(id) === false) return
       setOpenChatMenu(null)
-      const outcome = await api.invoke('chat.archive', { chatId: id, archived: true })
-      if (!outcome.ok) return
-      setChats((current) => current.filter((chat) => chat.id !== id))
-      if (id === chatId) onChatChange(null)
-      onChatsChanged?.()
+      setChatActionsInFlight(count => count + 1)
+      try {
+        const outcome = await api.invoke('chat.archive', { chatId: id, archived: true })
+        if (!outcome.ok) return
+        setChats((current) => current.filter((chat) => chat.id !== id))
+        if (id === chatId) onChatChange(null)
+        onChatsChanged?.()
+      } finally { setChatActionsInFlight(count => count - 1) }
     },
-    [api, chatId, onChatChange, onChatsChanged]
+    [api, chatId, onBeforeChatAction, onChatChange, onChatsChanged]
   )
 
   const commitRenameChat = useCallback(
     async (id: string) => {
-      if (!api) return
+      if (!api || onBeforeChatAction?.(id) === false) return
       const trimmed = renameDraft.trim()
       setRenamingChatId(null)
       if (trimmed.length === 0) return
-      const outcome = await api.invoke('chat.rename', { chatId: id, title: trimmed })
-      if (!outcome.ok || !outcome.value || typeof outcome.value.title !== 'string') return
-      const nextTitle = outcome.value.title
-      setChats((current) => current.map((item) => (item.id === id ? { ...item, title: nextTitle } : item)))
-      onChatsChanged?.()
+      setChatActionsInFlight(count => count + 1)
+      try {
+        const outcome = await api.invoke('chat.rename', { chatId: id, title: trimmed })
+        if (!outcome.ok || !outcome.value || typeof outcome.value.title !== 'string') return
+        const nextTitle = outcome.value.title
+        setChats((current) => current.map((item) => (item.id === id ? { ...item, title: nextTitle } : item)))
+        onChatsChanged?.()
+      } finally { setChatActionsInFlight(count => count - 1) }
     },
-    [api, onChatsChanged, renameDraft]
+    [api, onBeforeChatAction, onChatsChanged, renameDraft]
   )
 
   const connected = CONNECTED_STATES.includes(connection)
@@ -608,6 +625,7 @@ export function ProjectSidebar({
                                           setOpenChatMenu(null)
                                           return
                                         }
+                                        if (onBeforeChatAction?.(chat.id) === false) return
                                         const rect = event.currentTarget.getBoundingClientRect()
                                         setOpenProjectMenu(null)
                                         setOpenChatMenu({
@@ -692,6 +710,7 @@ export function ProjectSidebar({
                 type="button"
                 role="menuitem"
                 onClick={() => {
+                  if (onBeforeChatAction?.(openChatTarget.id) === false) return
                   setOpenChatMenu(null)
                   setRenamingChatId(openChatTarget.id)
                   setRenameDraft(openChatTarget.title)

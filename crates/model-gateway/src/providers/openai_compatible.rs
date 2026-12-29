@@ -78,6 +78,15 @@ impl OpenAICompatibleProvider {
 }
 
 impl ModelProvider for OpenAICompatibleProvider {
+    fn restrict_verified_free_route(
+        &self,
+        fence: crate::verified_free_route::VerifiedFreeRouteFence,
+    ) -> Result<std::sync::Arc<dyn ModelProvider>, ProviderError> {
+        Ok(std::sync::Arc::new(Self {
+            inner: self.inner.with_verified_free_fence(fence)?,
+        }))
+    }
+
     fn kind(&self) -> ProviderKind {
         ProviderKind::OpenAICompatible
     }
@@ -91,6 +100,9 @@ impl ModelProvider for OpenAICompatibleProvider {
     }
 
     fn image_output_capability(&self) -> Option<crate::provider_contract::ImageOutputCapability> {
+        if self.inner.is_verified_free_restricted() {
+            return None;
+        }
         if crate::providers::image_output::is_official_openai_endpoint(self.base_url()) {
             Some(crate::providers::image_output::openai_image_capability())
         } else {
@@ -99,6 +111,9 @@ impl ModelProvider for OpenAICompatibleProvider {
     }
 
     fn image_output_models(&self) -> crate::providers::ImageOutputCatalogFuture<'_> {
+        if self.inner.is_verified_free_restricted() {
+            return Box::pin(async { Ok(Vec::new()) });
+        }
         if crate::providers::image_output::is_official_openai_endpoint(self.base_url()) {
             Box::pin(async { Ok(crate::providers::image_output::openai_image_models()) })
         } else {
@@ -110,6 +125,13 @@ impl ModelProvider for OpenAICompatibleProvider {
         &'a self,
         request: crate::provider_contract::ImageProviderRequest,
     ) -> crate::providers::ImageOutputFuture<'a> {
+        if self.inner.is_verified_free_restricted() {
+            return Box::pin(async {
+                Err(ProviderError::Config(
+                    "verified_free_image_unsupported".into(),
+                ))
+            });
+        }
         if crate::providers::image_output::is_official_openai_endpoint(self.base_url()) {
             Box::pin(crate::providers::image_output::generate_openai_image(
                 self.inner.image_http_client(),

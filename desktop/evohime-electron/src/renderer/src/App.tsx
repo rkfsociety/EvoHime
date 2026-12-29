@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type {
   ConnectionState,
@@ -19,6 +19,7 @@ import { UpdateIndicator } from './UpdateIndicator'
 import { ProjectSidebar } from './ProjectSidebar'
 import { SidebarAccount } from './SidebarAccount'
 import { SidebarResizeHandle, useSidebarWidth } from './SidebarResizeHandle'
+import { FileReferencePreview } from './FileReferencePreview'
 import { TaskTimeline } from './TaskTimeline'
 import { ActivityIndicator } from './ActivityObservationPanel'
 import { ContextIndicator } from './ContextIndicator'
@@ -36,7 +37,9 @@ import { setAppLocale, translate, useT } from './i18n'
 import { REASON_TEXTS, STATE_TITLES } from './listening-labels'
 import { prependCoreEvents } from './core-event-buffer'
 import { createOrdinaryChatNavigator } from './ordinary-chat-navigation'
+import { useUiSnapshotAttestation } from './ui-snapshot-attestation'
 import { isUiChatTarget, matchesUiView, UiViewPresented, useUiViewNavigation, type UiViewSnapshot } from './ui-view-navigation'
+import { useChatLifecycleReadiness } from './chat-lifecycle-readiness'
 import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds, collectSessionStartSequence } from './approval-state'
 
 const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ default: module.SettingsModal })))
@@ -119,6 +122,7 @@ function AppContent(): React.JSX.Element {
   const [hiveHeaderProject, setHiveHeaderProject] = useState<{ readonly name: string; readonly path: string } | null>(null)
   const [hiveChatRequested, setHiveChatRequested] = useState(false)
   const [chatId, setChatId] = useState<string | null>(null)
+  const chatLifecycleGuardRef = useRef<(id: string) => boolean>(() => true)
   const [contextSelection, setContextSelection] = useState<{chatId:string|null;workspace:string|null;model:string|null} | null>(null)
   const contextModel = contextSelection !== null && contextSelection.chatId === chatId && contextSelection.workspace === workspace ? contextSelection.model : null
   const workspaceRef = useRef(workspace)
@@ -130,6 +134,7 @@ function AppContent(): React.JSX.Element {
   const [repair, setRepair] = useState<RepairStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('provider')
+  const [presentedSettingsTab, setPresentedSettingsTab] = useState<SettingsTab | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const sidebar = useSidebarWidth()
   // Сводка перекрывает чат, но не закрывает и не изменяет ширину правой панели.
@@ -235,6 +240,7 @@ function AppContent(): React.JSX.Element {
     }
 
     const ordinaryChatNavigator = createOrdinaryChatNavigator(api, (target) => {
+      if (!chatLifecycleGuardRef.current(target.chatId)) return
       changeWorkspace(target.workspacePath)
       setChatId(target.chatId)
       setView('chat')
@@ -248,7 +254,7 @@ function AppContent(): React.JSX.Element {
       if (event.kind === 'ordinary-chat-admitted') {
         // This is a private owner-Shell notification, not a Core journal event.
         setChatRevision(value => value + 1)
-        void ordinaryChatNavigator.open(event.chatId)
+        if (chatLifecycleGuardRef.current(event.chatId)) void ordinaryChatNavigator.open(event.chatId)
         return
       }
       if (event.kind === 'state') {
@@ -319,13 +325,16 @@ function AppContent(): React.JSX.Element {
   const composerSafe = composerNavigation !== null && composerNavigation.chatId === chatId
     && composerNavigation.workspace === workspace && composerNavigation.safe
   const uiViewSnapshot: UiViewSnapshot = {
-    view, chatId, workspace, auxPanel, settingsOpen, settingsTab, composerSafe,
+    view, chatId, workspace, auxPanel, settingsOpen, settingsTab: presentedSettingsTab ?? 'unpresented', composerSafe,
     protectedState: state?.connection !== 'connected' || !everConnected || pendingApprovals > 0
       || sidebarNavigationBlocked !== false || accessNavigationBlocked !== false || updateNavigationBlocked !== false
       || hiveChatRequested || reportRequest !== null || update?.phase === 'applying'
       || (summaryOpen && (dockPanel === 'workbench' || dockPanel === 'browser'))
   }
-  const uiNavigation = useUiViewNavigation(api, uiViewSnapshot, target => {
+  const lifecycle = useChatLifecycleReadiness(api, uiViewSnapshot, () => setChatRevision(value => value + 1))
+  useLayoutEffect(() => { chatLifecycleGuardRef.current = lifecycle.allowChatAction }, [lifecycle.allowChatAction])
+  const uiNavigation = useUiViewNavigation(api, { ...uiViewSnapshot,
+    protectedState: uiViewSnapshot.protectedState || lifecycle.reservedChatId !== null }, target => {
     if (target.view === 'settings') {
       // Only a safe presentation tab, never provider credentials or account configuration.
       setSettingsTab('appearance')
@@ -333,6 +342,7 @@ function AppContent(): React.JSX.Element {
     } else if (isUiChatTarget(target)) {
       // Existing ordinary chat in the selected workspace was bound by the owner
       // Shell and checked again by the navigator. Never select another workspace.
+      if (!lifecycle.allowChatAction(target.chatId)) return
       setChatId(target.chatId)
       setView('chat')
       setSidebarCollapsed(false)
@@ -346,6 +356,13 @@ function AppContent(): React.JSX.Element {
       setDockPanel(null)
       setView(target.view)
     }
+  })
+  useUiSnapshotAttestation(api, () => {
+    const presentation = uiNavigation.getSettingsPresentation()
+    return { navigationOperationId: presentation?.navigationOperationId ?? null,
+      viewGeneration: presentation?.viewGeneration ?? null,
+      settingsOpen, settingsTab: presentedSettingsTab ?? 'unpresented',
+      protectedState: uiViewSnapshot.protectedState, composerSafe }
   })
   const uiViewMarker = (target: UiViewTarget['view']): React.JSX.Element | null => {
     const req = uiNavigation.request
@@ -442,6 +459,7 @@ function AppContent(): React.JSX.Element {
         </nav>
 
         <div className="sidebar__projects" id="sidebar-projects">
+          {lifecycle.blockedAttempt ? <p className="chat-rail__warning" role="status">{t('Чат временно занят. После завершения операции попытку можно повторить.')}</p> : null}
           <ProjectSidebar
             connection={connection}
             events={events}
@@ -450,7 +468,9 @@ function AppContent(): React.JSX.Element {
             workspace={workspace}
             chatId={chatId}
             onWorkspaceChange={changeWorkspace}
+            onBeforeChatAction={lifecycle.allowChatAction}
             onChatChange={(id, selectedWorkspace) => {
+              if (id !== null && !lifecycle.allowChatAction(id)) return
               if (selectedWorkspace !== undefined) {
                 workspaceRef.current = selectedWorkspace
                 setWorkspace(selectedWorkspace)
@@ -524,6 +544,7 @@ function AppContent(): React.JSX.Element {
           <div className={`main__body${view === 'chat' ? ' main__body--chat' : ''}`}>
             <Suspense fallback={<p role="status">{t('Загрузка')}</p>}>
             {view === 'chat' ? (
+              <FileReferencePreview chatId={chatId} workspace={workspace} workbenchVisible={workbenchVisible} onOpenWorkbench={() => { setSummaryOpen(false); setDockPanel('workbench') }}>
               <div
                 className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}${summaryVisible ? ' conversation-layout--summary-open' : ''}`}
               >
@@ -547,10 +568,12 @@ function AppContent(): React.JSX.Element {
                     }}
                     onChatTouched={() => setChatRevision((value) => value + 1)}
                     onChatOpened={(id) => {
+                      if (!lifecycle.allowChatAction(id)) return
                       setChatId(id)
                       setChatRevision((value) => value + 1)
                     }}
                     onDelegatedChatOpened={(id,path) => {
+                      if (!lifecycle.allowChatAction(id)) return
                       changeWorkspace(path)
                       setView('chat')
                       setChatId(id)
@@ -634,7 +657,7 @@ function AppContent(): React.JSX.Element {
                       />
                     ) : null)}
                     {translate(browserVisible ? <AgenticBrowserSessionPanel key={chatId ?? "none"} chatId={chatId} workspace={workspace}
-                      onChatOpened={id => { setChatId(id); setChatRevision(value => value + 1); window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus()) }}
+                      onChatOpened={id => { if (!lifecycle.allowChatAction(id)) return; setChatId(id); setChatRevision(value => value + 1); window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus()) }}
                       onClose={() => setDockPanel(null)} /> : null)}
                     {translate(traceOpen ? <TracePanel
                       key={chatId}
@@ -654,6 +677,7 @@ function AppContent(): React.JSX.Element {
                   </Suspense>
                 </ChatUtilityDock>
               </div>
+              </FileReferencePreview>
             ) : (
               <div className="main__scroll">
                 {translate(view === 'operations' && !settingsOpen ? (
@@ -704,6 +728,7 @@ function AppContent(): React.JSX.Element {
           saveFailed={saveFailed}
           onAppearanceChange={setAppearance}
           initialTab={settingsTab}
+          onTabPresented={setPresentedSettingsTab}
           onClose={() => setSettingsOpen(false)}
         />
       ) : null)}

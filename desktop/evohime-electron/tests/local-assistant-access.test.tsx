@@ -293,6 +293,52 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({proposal_id:proposalId,project_id:'project-b',state:'reviewed',updated_at_ms:1002})],false,true,'connected',false))
     expect(screen.queryByRole('dialog')).toBeNull()
   })
+  it('requires separate explicit consent for theme-card snapshots and lets the owner turn it off',()=>{
+    locale.value='en'
+    const {rerender}=render(surface([]))
+    rerender(surface([response({grants:[{...grant,allow_ui_snapshot:false}],projects})]))
+    const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
+    const checkboxName='Allow visual snapshots of appearance theme cards only (optional)'
+    expect(within(modal).queryByRole('checkbox',{name:checkboxName})).toBeNull()
+    fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    const snapshot=within(modal).getByRole('checkbox',{name:checkboxName}) as HTMLInputElement
+    const verified=within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement
+    const allow=within(modal).getByRole('button',{name:'Allow full access'}) as HTMLButtonElement
+    expect(snapshot.checked).toBe(false)
+    fireEvent.click(verified)
+    fireEvent.click(snapshot)
+    expect(verified.checked).toBe(false)
+    expect(allow.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('radio',{name:'Read-only project list'}))
+    expect(within(modal).queryByRole('checkbox',{name:checkboxName})).toBeNull()
+    fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    expect((within(modal).getByRole('checkbox',{name:checkboxName}) as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:checkboxName}))
+    fireEvent.click(verified)
+    fireEvent.click(allow)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true})
+    }))
+    const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true}
+    rerender(surface([response(active)]))
+    rerender(surface([response({proposals:[]})]))
+    expect(screen.getByText('Appearance theme-card snapshots allowed')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
+    const edit=screen.getByRole('dialog',{name:'Change local assistant permissions'})
+    const existing=within(edit).getByRole('checkbox',{name:checkboxName}) as HTMLInputElement
+    expect(existing.checked).toBe(true)
+    fireEvent.click(existing)
+    fireEvent.click(within(edit).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    fireEvent.click(within(edit).getByRole('button',{name:'Save permissions'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:false})
+    }))
+    rerender(surface([response({...active,version:3,allow_ui_snapshot:false})]))
+    rerender(surface([response({proposals:[]})]))
+    expect(screen.getByText('Appearance snapshots not granted')).toBeTruthy()
+  })
   it('does not silently upgrade existing full access to updater access',()=>{
     locale.value='en'
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:false,allow_ordinary_tasks:false}
@@ -391,4 +437,81 @@ describe('local assistant owner consent',()=>{
     expect(footer?.contains(within(modal).getByRole('button',{name:'Разрешить чтение статуса'}))).toBe(true)
     expect(content?.contains(footer)).toBe(false)
   })
+  it('requires distinct unchecked opt-ins for archive and removal from the chat list',()=>{
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[{...grant,allow_chat_management:false,allow_chat_deletion:false}],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Полный доступ'}))
+    const archive=within(modal).getByRole('checkbox',{name:/Разрешить архивировать и восстанавливать/}) as HTMLInputElement
+    const verified=within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}) as HTMLInputElement
+    expect(archive.checked).toBe(false)
+    const deletion=within(modal).getByRole('checkbox',{name:/Разрешить удаление этих чатов из списка/}) as HTMLInputElement
+    expect(deletion.checked).toBe(false)
+    expect(deletion.disabled).toBe(true)
+    expect(within(modal).getByText(/Архив сохраняет сообщения и журналы\. Обычные чаты не разрешены/)).toBeTruthy()
+    fireEvent.click(verified)
+    fireEvent.click(archive)
+    expect(verified.checked).toBe(false)
+    expect(deletion.disabled).toBe(false)
+    expect(deletion.checked).toBe(false)
+    fireEvent.click(deletion)
+    expect(deletion.checked).toBe(true)
+    fireEvent.click(archive)
+    expect(deletion.checked).toBe(false)
+    expect(deletion.disabled).toBe(true)
+    fireEvent.click(archive)
+    expect(deletion.checked).toBe(false)
+    fireEvent.click(verified)
+    fireEvent.click(within(modal).getByRole('button',{name:'Разрешить полный доступ'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_chat_management:true})
+    }))
+  })
+
+  it('sends deletion permission only after a separate explicit opt-in',()=>{
+    locale.value='en'
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[{...grant,allow_chat_management:false,allow_chat_deletion:false}],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:/Allow archiving and restoring/}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:/Allow removing these chats/}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    fireEvent.click(within(modal).getByRole('button',{name:'Allow full access'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_chat_management:true,allow_chat_deletion:true})
+    }))
+  })
+
+  it('combines three separate explicit consent flags without granting anything by default',()=>{
+    locale.value='en'
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[{...grant,allow_ui_snapshot:false,allow_chat_management:false,allow_chat_deletion:false}],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    const snapshot=within(modal).getByRole('checkbox',{name:/Allow visual snapshots/}) as HTMLInputElement
+    expect(snapshot.checked).toBe(false)
+    fireEvent.click(snapshot)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:/Allow archiving and restoring/}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:/Allow removing these chats/}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    fireEvent.click(within(modal).getByRole('button',{name:'Allow full access'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true,allow_chat_management:true,allow_chat_deletion:true})
+    }))
+  })
+
+  it('does not expose new archive consent to older Core and keeps existing ordinary permissions separate',()=>{
+    locale.value='en'
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[grant],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    expect(within(modal).queryByRole('checkbox',{name:/Allow archiving and restoring/})).toBeNull()
+    expect(within(modal).queryByRole('checkbox',{name:/Allow removing these chats/})).toBeNull()
+  })
+
 })

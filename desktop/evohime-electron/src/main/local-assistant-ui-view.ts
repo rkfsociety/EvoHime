@@ -104,6 +104,7 @@ export class LocalAssistantUiView {
   private epoch = 0
   private connectionWasLive = false
   private pending: PendingView | null = null
+  private settingsReceipt: { connectionId: string; grantRevision: number; operationId: string; generation: string; window: BrowserWindow; frame: WebFrameMain; epoch: number } | null = null
   private cancelRequest: (() => void) | null = null
 
   constructor(
@@ -116,6 +117,7 @@ export class LocalAssistantUiView {
   private readonly onState = (state: ShellState): void => {
     if (state.connection === 'connected' && state.capabilities.includes(CAPABILITY)) return
     this.connectionWasLive = false
+    this.settingsReceipt = null
     this.epoch++
     this.cancelRequest?.()
     this.pending?.finish(null)
@@ -129,6 +131,7 @@ export class LocalAssistantUiView {
   }
   stop(): void {
     this.stopped = true
+    this.settingsReceipt = null
     this.epoch++
     if (this.timer) clearInterval(this.timer)
     this.timer = null
@@ -199,11 +202,27 @@ export class LocalAssistantUiView {
     return { ...lease, lease_expires_at_ms: expiry }
   }
 
-  private async sendAck(lease: Lease, outcome: Outcome, epoch: number): Promise<void> {
-    if (!this.fresh(lease, epoch)) return
-    await this.request('local_bridge.owner_ui_view_ack', lease.connection_id, lease.grant_revision, {
+  private async sendAck(lease: Lease, outcome: Outcome, epoch: number): Promise<boolean> {
+    if (!this.fresh(lease, epoch)) return false
+    const reply = await this.request('local_bridge.owner_ui_view_ack', lease.connection_id, lease.grant_revision, {
       operation_id: lease.operation_id, view_generation: lease.view_generation, lease: lease.lease, outcome
     }, lease.lease_expires_at_ms - Date.now(), epoch)
+    const result = record(reply?.result)
+    return this.live(epoch) && reply?.accepted === true && result?.schema_version === 1
+      && result.operation_id === lease.operation_id && result.view_generation === lease.view_generation
+      && result.view === lease.view && result.chat_id === lease.chat_id && result.state === outcome
+  }
+
+  /** Exact current-process proof of the Core-accepted settings navigation.
+   * Renderer independently attests current presentation, not merely this historical receipt. */
+  snapshotFrame(connectionId: string, grantRevision: number, operationId: string, generation: string):
+      { window: BrowserWindow; frame: WebFrameMain } | null {
+    const receipt = this.settingsReceipt
+    if (!receipt || this.pending || !this.live(receipt.epoch) || receipt.connectionId !== connectionId
+      || receipt.grantRevision !== grantRevision || receipt.operationId !== operationId
+      || receipt.generation !== generation || !this.readyWindow(receipt.window)
+      || receipt.window.webContents.mainFrame !== receipt.frame) return null
+    return { window: receipt.window, frame: receipt.frame }
   }
 
   private async chatStillInSelectedProject(lease: Lease, path: string): Promise<boolean> {
@@ -261,10 +280,10 @@ export class LocalAssistantUiView {
   private async handle(lease: Lease, epoch: number, path: string | null): Promise<void> {
     let deliveryAttempted = false
     let acknowledged = false
-    const respond = async (outcome: Outcome): Promise<void> => {
-      if (acknowledged) return
+    const respond = async (outcome: Outcome): Promise<boolean> => {
+      if (acknowledged) return false
       acknowledged = true
-      await this.sendAck(lease, outcome, epoch)
+      return this.sendAck(lease, outcome, epoch)
     }
     try {
       const window = this.getWindow()
@@ -282,12 +301,19 @@ export class LocalAssistantUiView {
         await respond('blocked')
         return
       }
+      this.settingsReceipt = null
       deliveryAttempted = true
       const outcome = await this.deliver(lease, window, frame, epoch)
       if (!outcome || !this.fresh(lease, epoch)) return
       const stillExact = this.readyWindow(window) && window.webContents.mainFrame === frame
         && (path === null || await this.chatStillInSelectedProject(lease, path))
-      await respond(outcome === 'applied' && !stillExact ? 'stale' : outcome)
+      const actualOutcome = outcome === 'applied' && !stillExact ? 'stale' : outcome
+      const confirmed = await respond(actualOutcome)
+      if (confirmed && actualOutcome === 'applied' && lease.view === 'settings' && this.live(epoch)
+        && this.readyWindow(window) && window.webContents.mainFrame === frame) {
+        this.settingsReceipt = { connectionId: lease.connection_id, grantRevision: lease.grant_revision,
+          operationId: lease.operation_id, generation: lease.view_generation, window, frame, epoch }
+      }
     } catch {
       // Only a failure proven to precede any renderer delivery can be reported
       // blocked. Once delivery may have happened, preserve unknown state.

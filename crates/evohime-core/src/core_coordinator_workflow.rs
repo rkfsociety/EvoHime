@@ -160,7 +160,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             project_id,
             logical_path,
             content: _,
-            expected_hash: _,
+            expected_hash,
             idempotency_key: _,
             reply,
         } => {
@@ -169,6 +169,12 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     let journal = journal.ok_or_else(|| "storage journal is not configured".to_string())?;
                     let project = journal.get_project(&project_id).await.map_err(|e| e.to_string())?
                         .ok_or_else(|| "project not found".to_string())?;
+                    if operation == "source_preview" {
+                        let identity = crate::typed_agent_handoff_contract::resolve_project_identity(&project).map_err(|e| e.to_string())?;
+                        if !project.id.starts_with("shell-project-") || identity.identity_digest != expected_hash {
+                            return Err("stale project identity".into());
+                        }
+                    }
                     let ctx = evohime_tool_runtime::ToolContext {
                         workspace_root: project.workspace_path.into(),
                         task_id: uuid::Uuid::nil(),
@@ -183,6 +189,18 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         "read" => {
                             let (file_ref, text) = evohime_tool_runtime::revision_safe_workspace_files::read(&ctx, &logical_path).await.map_err(|e| e.to_string())?;
                             serde_json::json!({"status":"ok","ref":file_ref,"preview":text.chars().take(20000).collect::<String>()})
+                        }
+                        "source_preview" => {
+                            let path = logical_path.strip_prefix("workspace/").ok_or("invalid source reference")?;
+                            if !crate::workspace::valid_source_reference(path) {
+                                return Err("invalid source reference".into());
+                            }
+                            let (_, text) = evohime_tool_runtime::revision_safe_workspace_files::read(&ctx, &logical_path).await.map_err(|e| e.to_string())?;
+                            if crate::workspace::source_preview_contains_secret(&text) {
+                                return Err("source preview contains credential-like material".into());
+                            }
+                            let preview = text.chars().take(100_000).collect::<String>();
+                            serde_json::json!({"status":"ok","path":path,"truncated":preview.len()<text.len(),"preview":preview})
                         }
                         "write" => return Err("filesystem mutations must use the approved tool boundary".to_string()),
                         _ => return Err("unsupported revision-safe workspace files operation".to_string()),

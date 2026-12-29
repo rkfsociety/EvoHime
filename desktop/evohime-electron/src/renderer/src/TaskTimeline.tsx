@@ -3,7 +3,7 @@ import type { ThemeStyle } from './appearance'
 import { formatTime, translate, useAppLocale } from './i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { HIVE_SYSTEM_CHAT_ID, type ChatIsolationMode, type ChatMessage, type ChatProviderMode, type ChatRecord, type ChatSessionSettings, type ChatThinkingLevel, type ConnectionState, type CoreEvent, type ProviderProfileId } from '@shared/api'
+import { HIVE_SYSTEM_CHAT_ID, type ChatIsolationMode, type ChatMessage, type ChatProviderMode, type ChatRecord, type ChatSessionSettings, type ChatThinkingLevel, type ConnectionState, type ConversationEventProjection, type CoreEvent, type ProviderProfileId } from '@shared/api'
 
 import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
@@ -54,6 +54,46 @@ const MAX_COMPOSER_HEIGHT_PX = 200
 const MAX_COMPOSER_ATTACHMENT_BYTES = 64 * 1024 * 1024
 const CHAT_PROVIDER_STORAGE_KEY = 'evohime.chat-provider-mode'
 const CHAT_THINKING_STORAGE_KEY = 'evohime.chat-thinking-level'
+const ORDINARY_QUEUE_CAPABILITY = 'ordinary_chat_turn_queue'
+const QUEUE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+type QueueStatus = 'queued' | 'paused' | 'confirming' | 'unconfirmed' | 'unavailable'
+type QueueReceipt = 'queued' | 'dispatch_unknown' | 'dispatched' | 'settled'
+type LocalQueueReceipt = QueueReceipt | 'unconfirmed' | 'rejected'
+function definitiveQueueRejection(code: string): boolean {
+  return ['invalid-payload','workspace-unavailable','not-connected','queue-full','protocol-error'].includes(code)
+}
+
+/** A durable queue entry is not an executing task. Only the exact later
+ * acceptance/start or terminal event changes that turn's queue status. */
+export function ordinaryQueueStatuses(events: readonly ConversationEventProjection[], receipts: ReadonlyMap<string, LocalQueueReceipt>): ReadonlyMap<string, QueueStatus> {
+  const statuses = new Map<string, QueueStatus>()
+  for (const [id, receipt] of receipts) statuses.set(id, receipt === 'queued' ? 'queued' : receipt === 'unconfirmed' ? 'unconfirmed' : receipt === 'rejected' ? 'unavailable' : 'confirming')
+  for (const event of events) {
+    if (!QUEUE_UUID.test(event.taskId)) continue
+    const payload = event.payload as Record<string, unknown> | null
+    if (event.kind === 'task_queued' && payload?.['state'] === 'queued') {
+      if (!statuses.has(event.taskId) || statuses.get(event.taskId) === 'paused' || statuses.get(event.taskId) === 'unconfirmed') statuses.set(event.taskId, 'queued')
+    } else if (event.kind === 'task_queue_paused' && payload?.['state'] === 'paused') {
+      if (statuses.get(event.taskId) !== 'confirming') statuses.set(event.taskId, 'paused')
+    } else if (event.kind === 'task_failed' && payload?.['state'] === 'queue_dispatch_unavailable') {
+      statuses.set(event.taskId, 'unavailable')
+    } else if (['user_message_accepted','task_started','assistant_message_started','task_completed','task_failed','task_stopped'].includes(event.kind)) {
+      statuses.delete(event.taskId)
+    }
+  }
+  return statuses
+}
+function queueReceipt(value: unknown): QueueReceipt | null {
+  const result = value as Record<string, unknown> | null
+  if (result?.['accepted'] !== true || result['queued'] !== true) return null
+  const state = result['queueState']
+  return state === 'queued' || state === 'dispatch_unknown' || state === 'dispatched' || state === 'settled' ? state : null
+}
+function ordinaryQueueChat(chat: ChatRecord | null, chatId: string | null, workspace: string | null): boolean {
+  return !!chat && chatId !== null && QUEUE_UUID.test(chatId) && chat.id === chatId && workspace !== null
+    && chat.workspacePath !== null && chat.workspacePath.toLowerCase() === workspace.toLowerCase()
+    && !chat.archived && !chat.automationScheduleId && !chat.automationRunId
+}
 
 function loadChatThinkingLevel(): ChatThinkingLevel {
   const stored = window.localStorage.getItem(CHAT_THINKING_STORAGE_KEY)
@@ -71,6 +111,105 @@ function loadChatIsolationMode(workspace: string | null): ChatIsolationMode {
     : 'shared_workspace'
 }
 const attachmentPreviewCache = new Map<string, string>()
+
+type SignedTurnPhase = 'queued' | 'paused' | 'admitted' | 'running' | 'terminal' | 'unavailable'
+interface SignedChatTurnState {
+  readonly activeTaskId: string | null
+  readonly pendingTaskId: string | null
+  readonly queue: ReadonlyMap<string, QueueStatus>
+  readonly hasTerminal: boolean
+}
+
+function signedSeedTask(chatId: string | null): string | null {
+  if (!chatId?.startsWith('local-assistant-chat-')) return null
+  const suffix = chatId.slice('local-assistant-chat-'.length)
+  return QUEUE_UUID.test(suffix) ? 'local-assistant-task-' + suffix : null
+}
+function belongsToSignedChat(chatId: string, taskId: string): boolean {
+  const seed = signedSeedTask(chatId)
+  if (seed === null) return false
+  if (taskId === seed) return true
+  const prefix = 'local-assistant-task-followup-' + chatId.slice('local-assistant-chat-'.length) + '-'
+  return taskId.startsWith(prefix) && QUEUE_UUID.test(taskId.slice(prefix.length))
+}
+
+/** Select an executing signed turn only from that conversation's exact durable
+ * lifecycle, not from another runtime event or the last message's task id.
+ * The original seed has an exact legacy id for older Core compatibility. */
+export function signedChatTurnState(chatId: string | null, log: ConversationProjectionState | null, events: readonly CoreEvent[]): SignedChatTurnState {
+  const turns = new Map<string, SignedTurnPhase>()
+  const queue = new Map<string, QueueStatus>()
+  const seed = signedSeedTask(chatId)
+  if (chatId === null || seed === null) return {activeTaskId:null,pendingTaskId:null,queue,hasTerminal:false}
+  if (log?.conversationId === chatId) for (const event of conversationEvents(log)) {
+    if (event.conversationId !== chatId || event.persistenceClass !== 'durable' || !belongsToSignedChat(chatId,event.taskId)) continue
+    const payload = event.payload as Record<string, unknown> | null
+    const previous = turns.get(event.taskId)
+    if (previous === 'terminal' || previous === 'unavailable') continue
+    if (event.kind === 'task_queued' && payload?.['state'] === 'queued') turns.set(event.taskId,'queued')
+    else if (event.kind === 'task_queue_paused' && payload?.['state'] === 'paused') turns.set(event.taskId,'paused')
+    else if (event.kind === 'user_message_accepted' && previous !== 'running') turns.set(event.taskId,'admitted')
+    else if (event.kind === 'task_started') turns.set(event.taskId,'running')
+    else if (event.kind === 'task_failed' && payload?.['state'] === 'queue_dispatch_unavailable') turns.set(event.taskId,'unavailable')
+    else if (['task_completed','task_failed','task_stopped'].includes(event.kind)) turns.set(event.taskId,'terminal')
+  }
+  // Legacy Core may not yet have hydrated the durable seed lifecycle. Only
+  // the exact original seed is eligible for this fallback; never a followup.
+  if (!turns.has(seed) && ![...turns.entries()].some(([id,phase]) => id !== seed && phase === 'running')) {
+    const seedEvents = events.filter(event => event.taskId === seed)
+    if (seedEvents.some(event => ['task.completed','task.failed','task.stopped'].includes(event.eventType))) turns.set(seed,'terminal')
+    else if (seedEvents.some(event => event.eventType === 'task.started')) turns.set(seed,'running')
+  }
+  const active = [...turns].filter(([,phase])=>phase === 'running')
+  let pendingTaskId: string | null = null
+  for (const [id, phase] of turns) {
+    if (phase === 'queued' || phase === 'paused' || phase === 'admitted') {
+      queue.set(id, phase === 'admitted' ? 'confirming' : phase)
+      pendingTaskId ??= id
+    } else if (phase === 'unavailable') queue.set(id,'unavailable')
+  }
+  // Multiple executing turns violate the FIFO contract. Do not select one
+  // arbitrarily or expose a stop control for an unproven active turn.
+  return {activeTaskId: active.length === 1 ? active[0]![0] : null, pendingTaskId, queue,
+    hasTerminal: [...turns.values()].some(phase => phase === 'terminal' || phase === 'unavailable')}
+}
+
+function resolvedAssistantModel(
+  taskId: string | null, chatId: string | null, log: ConversationProjectionState | null, events: readonly CoreEvent[]
+): { model: string; route: string | null } | null {
+  if (taskId === null) return null
+  const safeIdentifier = (value: unknown): string | null =>
+    typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value)
+      && !value.includes('://') && !/^(?:sk-|key-|token-)/i.test(value) ? value : null
+  const parse = (payload: unknown) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+    const record = payload as Record<string, unknown>
+    if (record.phase !== 'request' && record.phase !== 'response') return null
+    const model = safeIdentifier(record.model)
+    return model === null ? null : { model, route: safeIdentifier(record.route) }
+  }
+  // Prefer the current Core epoch's latest exact-task trace. The event buffer
+  // is newest first; ignore old epochs and unrelated tasks.
+  const runtime = events.filter(event => event.taskId === taskId && event.eventType === 'model.trace')
+  const current = runtime[0]
+  if (current) for (const event of runtime) {
+    if (event.coreInstanceId !== current.coreInstanceId || event.sessionEpoch !== current.sessionEpoch) continue
+    try {
+      const payload = JSON.parse(event.payload) as Record<string, unknown>
+      const binding = parse(payload.ModelTrace ?? payload)
+      if (binding) return binding
+    } catch { /* Invalid metadata is not a resolved binding. */ }
+  }
+  // Durable conversation metadata remains available after reconnect or restart.
+  if (!log || log.conversationId !== chatId) return null
+  for (const event of [...conversationEvents(log)].reverse()) {
+    if (event.conversationId !== chatId || event.taskId !== taskId || event.kind !== 'model_trace') continue
+    const binding = parse(event.payload)
+    if (binding) return binding
+  }
+  return null
+}
+
 
 /**
  * Storage key for the model remembered for one composer route.
@@ -92,7 +231,7 @@ type AgentEntry = Extract<ReturnType<typeof buildTranscript>['entries'][number],
 
 type TimelineItemDescriptor =
   | { readonly key: string; readonly kind: 'progress'; readonly entries: readonly AgentEntry[]; readonly taskId: string }
-  | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null; readonly hasJournal: boolean }
+  | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null; readonly queueStatus: QueueStatus | null; readonly hasJournal: boolean }
   | {
       readonly key: string
       readonly kind: 'transcript'
@@ -267,11 +406,27 @@ export function TaskTimeline({
   const [sentPromptAtMs, setSentPromptAtMs] = useState<number | null>(null)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [queueCapability, setQueueCapability] = useState(false)
+  const [queueReceipts, setQueueReceipts] = useState<ReadonlyMap<string, LocalQueueReceipt>>(() => new Map())
+  const queueAttempts = useRef(new Set<string>())
+  const queueSubmitInFlight = useRef<symbol | null>(null)
+  const [queueBusy, setQueueBusy] = useState(false)
+  useEffect(() => {
+    setQueueCapability(false)
+    if (!api || connection !== 'connected') return
+    let live = true
+    const apply = (state: { connection?: unknown; capabilities?: unknown }) => {
+      if (live) setQueueCapability(state?.connection === 'connected' && Array.isArray(state.capabilities) && state.capabilities.includes(ORDINARY_QUEUE_CAPABILITY))
+    }
+    void api.invoke('shell.getState', {}).then(result => { if (result.ok) apply(result.value) }).catch(() => undefined)
+    const unsubscribe = api.subscribe(event => { if (event.kind === 'state') apply(event.state) })
+    return () => { live = false; unsubscribe() }
+  }, [api, connection])
   const loadedNavigationChat = chatId === null || (chat !== null && chat.id === chatId
     && (chat.workspacePath === workspace || (chat.workspacePath !== null && workspace !== null
       && chat.workspacePath.toLowerCase() === workspace.toLowerCase())))
   const uiNavigationSafe = loadedNavigationChat && prompt.length === 0 && attachments.length === 0
-    && !stagingAttachments && !goalMode && !webSearchEnabled && !toolsMenuOpen && !busy && startingTaskId === null
+    && !stagingAttachments && !goalMode && !webSearchEnabled && !toolsMenuOpen && !busy && !queueBusy && startingTaskId === null
     && delegationSource === null
   useLayoutEffect(() => {
     onUiNavigationSafetyChange?.({ chatId, workspace, safe: uiNavigationSafe })
@@ -293,21 +448,14 @@ export function TaskTimeline({
   const [chatThinkingLevel, setChatThinkingLevel] = useState<ChatThinkingLevel>(loadChatThinkingLevel)
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
   const [conversationLog, setConversationLog] = useState<ConversationProjectionState | null>(null)
-  // Core reserves this namespace for the independently enforced read-only task.
-  // Until an exact terminal event is observed, display its binding instead of
-  // loading or mutating workspace-wide defaults (also during chat loading).
-  const assistantTaskId = chatId?.startsWith('local-assistant-chat-')
-    ? chatId.replace('local-assistant-chat-', 'local-assistant-task-')
-    : null
-  const assistantTaskLocked = useMemo(() => {
-    if (assistantTaskId === null) return false
-    const terminal = events.some(event => event.taskId === assistantTaskId
-      && ['task.completed', 'task.failed', 'task.stopped'].includes(event.eventType))
-    const journalTerminal = conversationLog !== null && conversationLog.conversationId === chatId
-      && conversationEvents(conversationLog).some(event => event.taskId === assistantTaskId
-        && ['task_completed', 'task_failed', 'task_stopped'].includes(event.kind))
-    return !terminal && !journalTerminal
-  }, [assistantTaskId, chatId, conversationLog, events])
+  // A signed-owned test chat remains read-only. A terminal seed event is not
+  // proof that no followup may be admitted or queued. Local ordinary work uses
+  // an ordinary UUID chat, unless an authoritative native ownership retirement
+  // protocol is explicitly provided in a later version.
+  const assistantTaskLocked = chatId?.startsWith('local-assistant-chat-') === true
+  const signedTurn = useMemo(() => signedChatTurnState(chatId, conversationLog, events), [chatId, conversationLog, events])
+  const assistantTaskId = signedTurn.activeTaskId
+  const assistantModel = useMemo(() => assistantTaskLocked ? resolvedAssistantModel(assistantTaskId, chatId, conversationLog, events) : null, [assistantTaskLocked, assistantTaskId, chatId, conversationLog, events])
   const [loadingOlderHistory, setLoadingOlderHistory] = useState(false)
   const promptRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -365,8 +513,8 @@ export function TaskTimeline({
     // The composer owns its model selection. A previous chat record may still
     // be in flight, so never associate its model with another chat.
     const loaded = chatId === null || chat?.id === chatId
-    onContextSelection?.({chatId,workspace,model:loaded && !assistantTaskLocked && chatModel.length > 0 ? chatModel : null})
-  }, [chatId, chat?.id, chatModel, workspace, onContextSelection, assistantTaskLocked])
+    onContextSelection?.({chatId,workspace,model:loaded ? (assistantTaskLocked ? assistantModel?.model ?? null : chatModel.length > 0 ? chatModel : null) : null})
+  }, [chatId, chat?.id, chatModel, workspace, onContextSelection, assistantTaskLocked, assistantModel?.model])
 
   const persistChatSession = useCallback(
     (patch: Partial<ChatSessionSettings>) => {
@@ -511,6 +659,10 @@ export function TaskTimeline({
     setSentAttachments([])
     setStagingAttachments(false)
     setBusy(false)
+    setQueueReceipts(new Map())
+    queueAttempts.current.clear()
+    queueSubmitInFlight.current = null
+    setQueueBusy(false)
     setLoadingOlderHistory(false)
     loadingOlderHistoryRef.current = null
     setToolsMenuOpen(false)
@@ -718,26 +870,27 @@ export function TaskTimeline({
 
   // A chat shows only its own tasks; before the first prompt only the task
   // just started from here belongs to it.
-  const projectedConversationEvents = useMemo(
-    () => conversationLog === null ? [] : conversationEvents(conversationLog),
-    [conversationLog?.historyEvents, conversationLog?.liveEvents]
-  )
+  const projectedConversationEvents = useMemo(() => {
+    if (conversationLog === null) return []
+    const rows = conversationEvents(conversationLog)
+    return assistantTaskLocked && chatId !== null ? rows.filter(event => event.conversationId === chatId && belongsToSignedChat(chatId,event.taskId)) : rows
+  }, [conversationLog?.historyEvents, conversationLog?.liveEvents, assistantTaskLocked, chatId])
 
   const taskEvents = useMemo(() => {
     const known = new Set(chat?.taskIds ?? [])
     if (taskId) known.add(taskId)
     if (projectedConversationEvents.length) {
-      return [...conversationEventsToCoreEvents(projectedConversationEvents)]
-        .reverse()
+      const projected = conversationEventsToCoreEvents(projectedConversationEvents)
+      if (projected.length > 0) return [...projected].reverse()
     }
     return events
-      .filter((event) => event.taskId.length > 0 && known.has(event.taskId))
-  }, [chat?.taskIds, events, projectedConversationEvents, taskId])
+      .filter((event) => event.taskId.length > 0 && known.has(event.taskId)
+        && (!assistantTaskLocked || chatId !== null && belongsToSignedChat(chatId,event.taskId)))
+  }, [chat?.taskIds, events, projectedConversationEvents, taskId, assistantTaskLocked, chatId])
 
-  const activeTaskEvents = useMemo(
-    () => taskId === null ? taskEvents : taskEvents.filter((event) => event.taskId === taskId),
-    [taskEvents, taskId]
-  )
+  const queueScope = ordinaryQueueChat(chat, chatId, workspace)
+  const queueStatuses = useMemo(() => assistantTaskLocked ? signedTurn.queue : queueScope ? ordinaryQueueStatuses(projectedConversationEvents, queueReceipts) : new Map<string, QueueStatus>(), [assistantTaskLocked, signedTurn.queue, queueScope, projectedConversationEvents, queueReceipts])
+  const eligibleQueueChat = queueCapability && connection === 'connected' && queueScope
 
   const taskEventScope = JSON.stringify([
     chatId,
@@ -763,12 +916,28 @@ export function TaskTimeline({
         terminal.add(event.taskId)
         continue
       }
-      if (activeEventTypes.has(event.eventType) && !terminal.has(event.taskId)) return event.taskId
+      if (activeEventTypes.has(event.eventType) && !terminal.has(event.taskId) && !queueStatuses.has(event.taskId)) return event.taskId
     }
     return null
-  }, [taskEvents])
+  }, [taskEvents, queueStatuses])
 
-  const activeTaskId = taskId ?? startingTaskId ?? inferredRunningTaskId
+  const selectedTaskTerminal = taskId !== null && taskEvents.some(event => event.taskId === taskId
+    && ['task.completed','task.failed','task.stopped'].includes(event.eventType))
+  const queueAware = queueScope && (queueCapability || queueStatuses.size > 0)
+  const activeTaskId = assistantTaskLocked ? signedTurn.activeTaskId : queueAware ? (startingTaskId ?? (taskId !== null && !selectedTaskTerminal && !queueStatuses.has(taskId) ? taskId : inferredRunningTaskId ?? taskId)) : taskId ?? startingTaskId ?? inferredRunningTaskId
+  const eventTaskId = queueAware || assistantTaskLocked ? activeTaskId : taskId
+  const activeTaskEvents = useMemo(
+    () => eventTaskId === null ? (assistantTaskLocked ? [] : taskEvents) : taskEvents.filter(event => event.taskId === eventTaskId),
+    [taskEvents, eventTaskId, assistantTaskLocked]
+  )
+  const lastActiveTask = useRef<string | null>(null)
+  useEffect(() => {
+    if ((queueAware || assistantTaskLocked) && lastActiveTask.current !== activeTaskId) {
+      lastActiveTask.current = activeTaskId
+      setStopRequested(false)
+      if (cancelRequestedTaskId.current !== activeTaskId) cancelRequestedTaskId.current = null
+    }
+  }, [activeTaskId, queueAware, assistantTaskLocked])
 
   if (transcriptCacheRef.current.chatId !== chatId) {
     transcriptCacheRef.current = { chatId, tasks: new Map() }
@@ -810,6 +979,12 @@ export function TaskTimeline({
       }))
       .filter((message) => message.prompt.length > 0)
     const messages = [...(authoritativeMessages.length > 0 ? authoritativeMessages : chat?.messages ?? [])]
+    // Queue admission has no user_message_accepted yet. Retain the exact
+    // locally persisted prompt by task id without fabricating Core acceptance.
+    if (authoritativeMessages.length > 0) for (const message of chat?.messages ?? []) {
+      const signedHistory = assistantTaskLocked && chatId !== null && belongsToSignedChat(chatId,message.taskId)
+      if ((queueStatuses.has(message.taskId) || signedHistory) && !messages.some(existing => existing.taskId === message.taskId || (!!message.clientMessageId && existing.clientMessageId === message.clientMessageId))) messages.push(message)
+    }
     for (const optimistic of conversationLog?.optimistic ?? []) {
       // Legacy persisted messages may not have a clientMessageId yet. The
       // renderer allocated taskId before sending, so the same task is also
@@ -823,9 +998,17 @@ export function TaskTimeline({
         })
       }
     }
+    // Native admission is durable before the preview append. A crash or failed
+    // write must not hide a retained queue item or make exact native resume impossible.
+    for (const [id, status] of queueStatuses) {
+      if (status === 'unconfirmed' || messages.some(message => message.taskId === id)) continue
+      const metadata = projectedConversationEvents.find(event => event.taskId === id && (event.kind === 'task_queued' || event.kind === 'task_queue_paused'))
+      if (metadata) messages.push({taskId:id,prompt:'',atMs:metadata.timestampMs})
+    }
     if (sentPrompt !== null && taskId !== null && !messages.some((message) => message.taskId === taskId)) {
       messages.push({ taskId, prompt: sentPrompt, atMs: sentPromptAtMs ?? Date.now() })
     }
+    if (assistantTaskLocked) messages.sort((a,b) => a.atMs-b.atMs)
     const retainedTasks = new Set(messages.map((message) => message.taskId))
     for (const cachedTaskId of transcriptCacheRef.current.tasks.keys()) {
       if (!retainedTasks.has(cachedTaskId)) transcriptCacheRef.current.tasks.delete(cachedTaskId)
@@ -834,13 +1017,14 @@ export function TaskTimeline({
       const taskEventsForMessage = taskEventsByTask.get(message.taskId) ?? []
       return {
         message,
+        queueStatus: queueStatuses.get(message.taskId) ?? null,
         delivery: conversationLog?.optimistic.find(
           (item) => item.clientMessageId === message.clientMessageId
         ) ?? null,
         transcript: transcriptForTask(message.taskId, taskEventsForMessage)
       }
     })
-  }, [chatId, chat?.messages, conversationLog?.optimistic, projectedConversationEvents, sentPrompt, sentPromptAtMs, taskId, taskEvents, taskEventsByTask, transcriptForTask])
+  }, [chatId, chat?.messages, conversationLog?.optimistic, projectedConversationEvents, sentPrompt, sentPromptAtMs, taskId, taskEvents, taskEventsByTask, transcriptForTask, queueStatuses, assistantTaskLocked])
 
   useEffect(() => {
     if (!api || !workspace) return
@@ -896,7 +1080,98 @@ export function TaskTimeline({
     }
   }, [api, assistantTaskLocked, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace])
 
-  const running = activeTaskId !== null && (startingTaskId === activeTaskId || !finished)
+  const running = assistantTaskLocked ? signedTurn.activeTaskId !== null : activeTaskId !== null && !queueStatuses.has(activeTaskId) && (startingTaskId === activeTaskId || !finished)
+  const hasPendingQueue = [...queueStatuses.values()].some(status => status !== 'unavailable')
+  const queueMode = eligibleQueueChat && (running || hasPendingQueue)
+  const firstPendingTurn = conversation.find(turn => turn.queueStatus !== null && turn.queueStatus !== 'unavailable')
+  const firstQueuedTask = firstPendingTurn?.queueStatus === 'queued' || firstPendingTurn?.queueStatus === 'paused' ? firstPendingTurn.message.taskId : null
+
+  // Main/Core return exact durable queue admission; no optimistic row can
+  // become the active task or stop target.
+  const submitQueuedTurn = useCallback(async (text: string): Promise<boolean> => {
+    if (!api || !eligibleQueueChat || !chatId || !workspace || queueSubmitInFlight.current !== null || busy || text.trim().length === 0) return false
+    const scope = JSON.stringify([workspace, chatId])
+    const generation = chatScopeGeneration.current
+    const visible = () => activeChatScope.current === scope && chatScopeGeneration.current === generation
+    const turn = { taskId: makeTaskId(), clientMessageId: globalThis.crypto.randomUUID() }
+    if (!QUEUE_UUID.test(turn.taskId) || !QUEUE_UUID.test(turn.clientMessageId)) return false
+    const token = Symbol('queue-turn')
+    queueSubmitInFlight.current = token
+    setQueueBusy(true)
+    setCommandError(null)
+    queueAttempts.current.add(turn.taskId)
+    setConversationProjection(current => addOptimisticMessage(current?.conversationId === chatId ? current : createConversationProjection(chatId),
+      { ...turn, content: text, status: 'sending' }))
+    let admitted = false
+    try {
+      const outcome = await api.invoke('core.startTask', {
+        ...turn, prompt: text, workspacePath: workspace, conversationId: chatId,
+        preferredRouteHint: providerMode === 'codex_cli' ? 'codex_cli' : 'cloud',
+        executionKind: providerMode === 'codex_cli' ? 'coding' : 'dialogue',
+        ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
+        ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
+        ...(chatModel.length > 0 ? { model: chatModel } : {}),
+        ...(chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
+        ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {})
+      })
+      const receipt = outcome.ok ? queueReceipt(outcome.value) : null
+      if (!receipt) {
+        if (visible()) {
+          setQueueReceipts(current => new Map(current).set(turn.taskId, !outcome.ok && definitiveQueueRejection(outcome.code) ? 'rejected' : 'unconfirmed'))
+          setConversationProjection(current => current?.conversationId === chatId ? markOptimisticFailed(current, turn.clientMessageId) : current)
+          setCommandError(outcome.ok ? (locale === 'en' ? 'Queue admission was not confirmed. Wait for the recorded status.' : 'Постановка в очередь не подтверждена. Дождись статуса отправки.') : outcome.message)
+        }
+        return true // preserve stable local turn until authoritative status; never retry uncertain dispatch
+      }
+      admitted = true
+      if (visible()) setQueueReceipts(current => new Map(current).set(turn.taskId, receipt))
+      const stored = await api.invoke('chat.appendPrompt', { chatId, ...turn, prompt: text })
+      if (visible()) {
+        if (stored.ok && stored.value?.id === chatId) setChat(stored.value)
+        else setCommandError(locale === 'en' ? 'Queued message could not be saved in the chat.' : 'Не удалось сохранить сообщение очереди в чате.')
+      }
+      onChatTouched()
+      return true
+    } catch {
+      if (visible()) {
+        if (!admitted) {
+          setQueueReceipts(current => new Map(current).set(turn.taskId, 'unconfirmed'))
+          setConversationProjection(current => current?.conversationId === chatId ? markOptimisticFailed(current, turn.clientMessageId) : current)
+        }
+        setCommandError(admitted ? (locale === 'en' ? 'Queued message could not be saved in the chat.' : 'Не удалось сохранить сообщение очереди в чате.') : (locale === 'en' ? 'Queue admission was not confirmed. Wait for the recorded status.' : 'Постановка в очередь не подтверждена. Дождись статуса отправки.'))
+      }
+      return true
+    } finally {
+      if (queueSubmitInFlight.current === token) {
+        queueSubmitInFlight.current = null
+        if (visible()) setQueueBusy(false)
+      }
+    }
+  }, [api, eligibleQueueChat, chatId, workspace, busy, providerMode, chatProfileId, chatModel, chatIsolationMode, chatThinkingLevel, locale, setConversationProjection, onChatTouched])
+  // Resume the exact native frozen intent. ChatStore only keeps a bounded
+  // prompt preview, so never reconstruct the task or its route from that text.
+  const resumeQueuedTurn = useCallback(async (id: string) => {
+    if (!api || !eligibleQueueChat || !chatId || running || busy || queueSubmitInFlight.current !== null || id !== firstQueuedTask) return
+    const scope = JSON.stringify([workspace, chatId])
+    const generation = chatScopeGeneration.current
+    const token = Symbol('queue-resume')
+    queueSubmitInFlight.current = token
+    setQueueBusy(true)
+    setCommandError(null)
+    try {
+      const outcome = await api.invoke('chat.resumeQueuedTurn', {chatId, taskId:id})
+      if (activeChatScope.current === scope && chatScopeGeneration.current === generation && (!outcome.ok || !outcome.value.accepted)) {
+        setCommandError(outcome.ok ? (locale === 'en' ? 'Resume was not confirmed.' : 'Возобновление не подтверждено.') : outcome.message)
+      }
+    } catch {
+      if (activeChatScope.current === scope && chatScopeGeneration.current === generation) setCommandError(locale === 'en' ? 'Resume was not confirmed.' : 'Возобновление не подтверждено.')
+    } finally {
+      if (queueSubmitInFlight.current === token) {
+        queueSubmitInFlight.current = null
+        if (activeChatScope.current === scope && chatScopeGeneration.current === generation) setQueueBusy(false)
+      }
+    }
+  }, [api, eligibleQueueChat, chatId, workspace, running, busy, firstQueuedTask, locale])
   // Journal is a view of the existing scoped transcript, not a second event stream.
   const journalScope = JSON.stringify([workspace, chatId, activeTaskId])
   const [journalSelection, setJournalSelection] = useState<{ scope: string; taskId: string; open: boolean } | null>(null)
@@ -943,10 +1218,10 @@ export function TaskTimeline({
       return items
     }
     if (conversation.length > 0) {
-      return conversation.flatMap(({ message, transcript, delivery }): TimelineItemDescriptor[] => {
+      return conversation.flatMap(({ message, transcript, delivery, queueStatus }): TimelineItemDescriptor[] => {
         const messageId = `user-${message.taskId}-${message.atMs}`
         return [
-          { key: messageId, kind: 'user', message, delivery, hasJournal: transcript.entries.some(entry => entry.kind === 'activity') || (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 },
+          { key: messageId, kind: 'user', message, delivery, queueStatus, hasJournal: transcript.entries.some(entry => entry.kind === 'activity') || (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 },
           ...taskItems(transcript, message.taskId)
         ]
       })
@@ -1076,13 +1351,24 @@ export function TaskTimeline({
       return (
         <li key={messageId} className="message message--user" data-history-message-key={messageId}>
           {messageAttachments.length > 0 ? <AttachmentCards attachments={messageAttachments} /> : null}
-          {visiblePrompt ? <div className="message__bubble">{visiblePrompt}</div> : null}
-          {delivery ? (
+          {visiblePrompt ? <div className="message__bubble">{visiblePrompt}</div> : item.queueStatus ? <div className="message__bubble">{locale === 'en' ? 'Queued task · message preview unavailable' : 'Задача из очереди · текст сообщения недоступен'}</div> : null}
+          {item.queueStatus ? <small className="message__delivery" role="status">
+            {item.queueStatus === 'queued' ? (locale === 'en' ? 'Queued' : 'В очереди')
+              : item.queueStatus === 'paused' ? (locale === 'en' ? 'Queue paused' : 'Очередь приостановлена')
+              : item.queueStatus === 'confirming' ? (locale === 'en' ? 'Awaiting dispatch confirmation' : 'Ожидает подтверждения запуска')
+              : item.queueStatus === 'unconfirmed' ? (locale === 'en' ? 'Queue admission unconfirmed' : 'Постановка в очередь не подтверждена')
+              : (locale === 'en' ? 'Queue dispatch unavailable' : 'Не удалось запустить из очереди')}
+            {message.taskId === firstQueuedTask && !running && eligibleQueueChat ? (
+              <button type="button" disabled={queueBusy || busy} onClick={() => void resumeQueuedTurn(message.taskId)}>
+                {locale === 'en' ? 'Resume queued task' : 'Возобновить задачу из очереди'}</button>
+            ) : null}
+          </small> : delivery ? (
             <small className="message__delivery" role="status">
               {translate(delivery.status === 'sending' ? translate("Отправляется…") : null)}
               {translate(delivery.status === 'retry' ? translate("Повторная отправка…") : null)}
               {delivery.status === 'failed' ? (
-                <button type="button" onClick={() => void retryMessage(delivery.clientMessageId)}>
+                <button type="button" disabled={assistantTaskLocked || queueMode || queueBusy || busy || queueAttempts.current.has(message.taskId)}
+                  onClick={() => { if (!queueMode && !queueAttempts.current.has(message.taskId)) void retryMessage(delivery.clientMessageId) }}>
                   {translate("Повторить отправку")}</button>
               ) : null}
             </small>
@@ -1097,17 +1383,17 @@ export function TaskTimeline({
             <button type="button" className="message__journal-link" disabled={!CONNECTED_STATES.includes(connection)}
               onClick={() => setDelegationSource({taskId:message.taskId,objective:delegationDraft(displayUserPrompt(message.prompt))})}>{translate('Передать в проект')}</button>
           ) : null}
-          <MessageActions
+          {visiblePrompt ? <MessageActions
             id={messageId}
             text={visiblePrompt}
             atMs={message.atMs}
             copied={copiedMessageId === messageId}
             onCopy={setCopiedMessageId}
-          />
+          /> : null}
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError, acceptedPersonalTasks, delegationAnswerAnchors, connection, typingStarted, followTyping]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, renderedTimelineStart, timelineItems, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError, acceptedPersonalTasks, delegationAnswerAnchors, connection, typingStarted, followTyping, locale, firstQueuedTask, running, eligibleQueueChat, queueBusy, busy, queueMode, resumeQueuedTurn, assistantTaskLocked]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
@@ -1199,7 +1485,7 @@ export function TaskTimeline({
   }, [historyJumpRevision, historyScope, maxTimelineWindowStart, renderedTimelineStart, timelineItemKeys])
 
   const launchTask = useCallback(async (text: string, goalId?: string, chatIdOverride?: string): Promise<boolean> => {
-    if (!api || assistantTaskLocked || text.trim().length === 0) return false
+    if (!api || assistantTaskLocked || text.trim().length === 0 || queueSubmitInFlight.current !== null || (goalId && (running || hasPendingQueue || queueBusy))) return false
     const originScope = JSON.stringify([workspace, chatId])
     const originGeneration = chatScopeGeneration.current
     let targetScope = originScope
@@ -1208,8 +1494,10 @@ export function TaskTimeline({
     const nextTaskId = makeTaskId()
     const clientMessageId = globalThis.crypto.randomUUID()
     cancelRequestedTaskId.current = null
-    setTaskId(nextTaskId)
-    setStartingTaskId(nextTaskId)
+    const expectQueue = queueCapability && connection === 'connected' && workspace !== null
+      && (chatId === null || ordinaryQueueChat(chat, chatId, workspace))
+    setTaskId(expectQueue ? null : nextTaskId)
+    setStartingTaskId(expectQueue ? null : nextTaskId)
     setStopRequested(false)
     setBusy(true)
     setCommandError(null)
@@ -1269,21 +1557,40 @@ export function TaskTimeline({
       ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {}),
       ...(goalId ? { goalId } : {})
     })
-    if (visible()) setBusy(false)
+    if (visible() && !expectQueue) setBusy(false)
     if (!outcome.ok) {
       if (visible()) {
+        setBusy(false)
         setTaskId(null)
         setStartingTaskId(null)
         setStopRequested(false)
         cancelRequestedTaskId.current = null
+        if (expectQueue) {
+          queueAttempts.current.add(nextTaskId)
+          setQueueReceipts(current => new Map(current).set(nextTaskId, definitiveQueueRejection(outcome.code) ? 'rejected' : 'unconfirmed'))
+        }
         setConversationProjection((current) => current?.conversationId === targetChatId ? markOptimisticFailed(current, clientMessageId) : current)
         setCommandError(outcome.message)
       }
-      return false
+      return expectQueue
+    }
+    const receipt = queueReceipt(outcome.value)
+    if (expectQueue && !receipt) {
+      if (visible()) {
+        setBusy(false)
+        setStartingTaskId(null)
+        setTaskId(null)
+        queueAttempts.current.add(nextTaskId)
+        setQueueReceipts(current => new Map(current).set(nextTaskId, 'unconfirmed'))
+        setConversationProjection(current => current?.conversationId === targetChatId ? markOptimisticFailed(current, clientMessageId) : current)
+        setCommandError(locale === 'en' ? 'Queue admission was not confirmed. Wait for the recorded status.' : 'Постановка в очередь не подтверждена. Дождись статуса отправки.')
+      }
+      return true
     }
     if (visible()) {
       setStartingTaskId(null)
-      setTaskId(nextTaskId)
+      setTaskId(receipt ? null : nextTaskId)
+      if (receipt) setQueueReceipts(current => new Map(current).set(nextTaskId, receipt))
       setSentPrompt(text)
       setSentPromptAtMs(Date.now())
       setSentAttachments(attachments)
@@ -1295,19 +1602,33 @@ export function TaskTimeline({
       clientMessageId,
       prompt: text
     })
-    if (visible() && stored.ok && stored.value?.id === targetChatId) setChat(stored.value)
+    if (visible()) {
+      if (expectQueue) setBusy(false)
+      if (stored.ok && stored.value?.id === targetChatId) setChat(stored.value)
+    }
     onChatTouched()
-    if (cancelRequestedTaskId.current === nextTaskId) {
+    if (!receipt && cancelRequestedTaskId.current === nextTaskId) {
       await api.invoke('core.stopTask', { taskId: nextTaskId })
     }
     return true
-  }, [api, assistantTaskLocked, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, onChatOpened, onChatTouched, providerMode, setConversationProjection, workspace])
+  }, [api, assistantTaskLocked, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, onChatOpened, onChatTouched, providerMode, setConversationProjection, workspace, queueCapability, connection, chat, locale, running, hasPendingQueue, queueBusy])
 
   const start = useCallback(async () => {
     if (!api || assistantTaskLocked || (prompt.trim().length === 0 && (attachments.length === 0 || goalMode))) return
     const originScope = JSON.stringify([workspace, chatId])
     const rawPrompt = prompt.trim()
     const parsedGoal = parseGoalSlashCommand(rawPrompt)
+    if (queueMode || (eligibleQueueChat && !goalMode && !parsedGoal.isGoalCommand && attachments.length === 0 && !webSearchEnabled)) {
+      if (goalMode || parsedGoal.isGoalCommand || attachments.length > 0 || webSearchEnabled || !rawPrompt) return
+      const submitted = await submitQueuedTurn(rawPrompt)
+      if (submitted) {
+        const savedDraft = drafts.current.get(originScope)
+        if (savedDraft?.prompt === prompt) drafts.current.delete(originScope)
+        if (activeChatScope.current === originScope && draftSnapshot.current.prompt === prompt) setPrompt('')
+      }
+      return
+    }
+    if (running || hasPendingQueue || queueBusy || busy) return
     if (parsedGoal.isGoalCommand) {
       if (parsedGoal.objective.length === 0) {
         setComposerNotice('Укажи цель после /goal, например: /goal починить тесты')
@@ -1363,10 +1684,10 @@ export function TaskTimeline({
     setAttachments([])
     setWebSearchEnabled(false)
     if (goalMode) setGoalMode(false)
-  }, [api, assistantTaskLocked, attachments, chatId, goalMode, launchTask, onChatOpened, prompt, webSearchEnabled, workspace])
+  }, [api, assistantTaskLocked, attachments, chatId, goalMode, launchTask, onChatOpened, prompt, webSearchEnabled, workspace, queueMode, eligibleQueueChat, submitQueuedTurn, running, hasPendingQueue, queueBusy, busy])
 
   const selectFiles = useCallback((files: readonly File[]) => {
-    if (assistantTaskLocked || files.length === 0) return
+    if (assistantTaskLocked || queueMode || files.length === 0) return
     const attachmentScope = JSON.stringify([workspace, chatId])
     const root = workspace
     if (!root) {
@@ -1442,7 +1763,7 @@ export function TaskTimeline({
         if (activeChatScope.current === attachmentScope) setStagingAttachments(false)
       }
     })()
-  }, [api, assistantTaskLocked, workspace, chatId])
+  }, [api, assistantTaskLocked, workspace, chatId, queueMode])
 
   const stop = useCallback(async () => {
     if (!api || !activeTaskId) return
@@ -1479,7 +1800,8 @@ export function TaskTimeline({
 
   const personalChat = chatId === PERSONAL_CHAT_ID
   const connected = CONNECTED_STATES.includes(connection)
-  const canStart = connected && !assistantTaskLocked && !running && !busy && !stagingAttachments && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)
+  const canQueue = queueMode && !assistantTaskLocked && !busy && !queueBusy && !stagingAttachments && !goalMode && !webSearchEnabled && attachments.length === 0 && prompt.trim().length > 0 && !parseGoalSlashCommand(prompt).isGoalCommand
+  const canStart = connected && !assistantTaskLocked && !busy && !queueBusy && !stagingAttachments && (canQueue || (!running && !hasPendingQueue && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)))
   // Запрос разрешения может прийти раньше любой другой записи ленты.
   const empty =
     entries.length === 0 && sentPrompt === null && visibleApproval === null && conversation.length === 0
@@ -1628,7 +1950,7 @@ export function TaskTimeline({
           workspace={workspace}
           chatId={chatId}
           taskRunning={running}
-          disabled={busy || running || assistantTaskLocked}
+          disabled={busy || queueBusy || running || hasPendingQueue || assistantTaskLocked}
           onRunGoal={async (goalId, objective) => {
             await launchTask(objective, goalId)
           }}
@@ -1683,10 +2005,10 @@ export function TaskTimeline({
                     if (canStart) void start()
                   }
                 }}
-                placeholder={goalMode
+                placeholder={assistantTaskLocked ? (locale === 'en' ? 'API-owned chat · tasks come through the connection' : 'API-чат · задачи поступают через подключение') : goalMode
                   ? translate("Опиши цель — Ева закрепит её и будет выполнять до конца…")
                   : translate(personalChat ? "Напиши Еве…" : "Опиши задачу для агента или /goal <цель>…")}
-                disabled={!connected || busy}
+                disabled={assistantTaskLocked || !connected || busy || queueBusy}
                 rows={1}
               />
             </div>
@@ -1695,7 +2017,7 @@ export function TaskTimeline({
             <button
               type="button"
               className="composer__tool"
-              disabled={!connected || busy || assistantTaskLocked || !workspace}
+              disabled={!connected || busy || queueBusy || queueMode || assistantTaskLocked || !workspace}
               title={!workspace ? translate("Сначала выбери проект") : translate("Прикрепить любые файлы")}
               onClick={() => fileInputRef.current?.click()}
             >
@@ -1705,7 +2027,7 @@ export function TaskTimeline({
             <button
               type="button"
               className={`composer__tool${goalMode ? ' composer__tool--active' : ''}`}
-              disabled={!connected || busy || assistantTaskLocked || !workspace}
+              disabled={!connected || busy || queueBusy || (queueMode && !goalMode) || assistantTaskLocked || !workspace}
               aria-pressed={goalMode}
               title={!workspace ? translate("Сначала выбери проект") : translate("Поставить цель: закрепить в чате и выполнять до полного завершения")}
               onClick={() => setGoalMode((value) => !value)}
@@ -1716,7 +2038,7 @@ export function TaskTimeline({
             <button
               type="button"
               className={`composer__tool${webSearchEnabled ? ' composer__tool--active' : ''}`}
-              disabled={!connected || busy || assistantTaskLocked}
+              disabled={!connected || busy || queueBusy || (queueMode && !webSearchEnabled) || assistantTaskLocked}
               aria-pressed={webSearchEnabled}
               title={translate("Попросить Core использовать веб-поиск для этого запроса")}
               onClick={() => setWebSearchEnabled((value) => !value)}
@@ -1736,7 +2058,8 @@ export function TaskTimeline({
                 <UiIcon name="stop" size={15} />
                 <span>{stopRequested ? translate("Остановка задачи") : translate("Остановить")}</span>
               </button>
-            ) : (
+            ) : null}
+            {!running || queueMode ? (
               <span
                 className="composer__send-wrap"
                 title={`Enter ${translate("— отправить ·")} Shift + Enter ${translate("— новая строка ·")} Ctrl + V ${translate("— вставить файлы")}`}
@@ -1744,15 +2067,15 @@ export function TaskTimeline({
                 <button
                   type="button"
                   className="composer__tool composer__tool--send"
-                  aria-label={translate("Запустить задачу")}
+                  aria-label={queueMode ? (locale === 'en' ? 'Queue task' : 'Добавить задачу в очередь') : translate("Запустить задачу")}
                   onClick={() => { if (canStart) void start() }}
                   disabled={!canStart}
                 >
                   <ComposerIcon name="send" />
-                  <span>{translate("Отправить")}</span>
+                  <span>{queueMode ? (locale === 'en' ? 'Queue' : 'В очередь') : translate("Отправить")}</span>
                 </button>
               </span>
-            )}
+            ) : null}
           </div>
 
           {attachments.length > 0 ? (
@@ -1780,9 +2103,13 @@ export function TaskTimeline({
           <div className="composer__footer">
             <div className="composer__footer-start composer__settings-left" aria-label={translate("Маршрут модели")}>
               {assistantTaskLocked ? (
-                <div className="composer__control-group" title={translate("Провайдер, модель и рассуждения определяются ядром для этой задачи.")}>
+                <div className="composer__control-group" title={assistantModel ? [assistantModel.model, assistantModel.route].filter(Boolean).join(" · ") : translate("Провайдер, модель и рассуждения определяются ядром для этой задачи.")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
-                  <span>{translate("Маршрут по настройкам ядра")}</span>
+                  <span>{assistantModel ? [assistantModel.route, assistantModel.model].filter(Boolean).join(" · ")
+                    : signedTurn.activeTaskId ? (locale === 'en' ? 'Model not confirmed yet' : 'Модель пока не подтверждена')
+                    : signedTurn.pendingTaskId ? (locale === 'en' ? 'API task waiting for dispatch' : 'API-задача ожидает запуска')
+                    : signedTurn.hasTerminal ? (locale === 'en' ? 'No confirmed active API task' : 'Нет подтверждённой активной API-задачи')
+                    : (locale === 'en' ? 'API task status not confirmed' : 'Статус API-задачи не подтверждён')}</span>
                 </div>
               ) : <>
                 <div className="composer__control-group composer__control-group--provider" title={translate("Провайдер")}>

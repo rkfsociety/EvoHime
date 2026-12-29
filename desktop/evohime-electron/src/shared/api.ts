@@ -643,11 +643,54 @@ export interface UiViewRequest {
   readonly target: UiViewTarget
 }
 
+/** Private appearance-only attestation, correlated to a live owner request. */
+export interface UiSnapshotAttestationRequest {
+  readonly operationId: string
+  readonly navigationOperationId: string
+  readonly viewGeneration: string
+  readonly attestationId: string
+  readonly expiresAtMs: number
+}
+
+export interface UiSnapshotRegion {
+  readonly kind: 'appearance_theme_cards'
+  readonly navigationOperationId: string
+  readonly viewGeneration: string
+  readonly presentationEpoch: string
+  readonly rect: Readonly<{ x: number; y: number; width: number; height: number }>
+}
+
+export interface UiSnapshotAttestation {
+  readonly operationId: string
+  readonly navigationOperationId: string
+  readonly viewGeneration: string
+  readonly attestationId: string
+  readonly region: UiSnapshotRegion | null
+}
+
 export interface UiViewAck {
   readonly operationId: string
   readonly viewGeneration: string
   readonly target: UiViewTarget
   readonly outcome: 'applied' | 'blocked' | 'stale'
+}
+
+/** Private Main-to-renderer owner lifecycle readiness fence. */
+export interface ChatLifecycleReadinessRequest {
+  readonly operationId: string
+  readonly generation: string
+  readonly expiresAtMs: number
+  readonly chatId: string
+  readonly action: 'inspect' | 'archive' | 'unarchive' | 'delete'
+  readonly phase: 'reserve' | 'commit' | 'release'
+}
+export interface ChatLifecycleReadinessAck {
+  readonly operationId: string
+  readonly generation: string
+  readonly chatId: string
+  readonly action: 'inspect' | 'archive' | 'unarchive' | 'delete'
+  readonly phase: 'reserve' | 'commit'
+  readonly outcome: 'ready' | 'blocked' | 'stale'
 }
 
 export type ShellEvent =
@@ -656,6 +699,9 @@ export type ShellEvent =
   /** Live owner-Shell admission notification, never part of Core event replay. */
   | { readonly kind: 'ordinary-chat-admitted'; readonly chatId: string }
   | { readonly kind: 'ui-view-request'; readonly request: UiViewRequest }
+  | { readonly kind: 'ui-snapshot-attest'; readonly request: UiSnapshotAttestationRequest }
+  | { readonly kind: 'ui-snapshot-dispose'; readonly operationId: string; readonly viewGeneration: string }
+  | { readonly kind: 'chat-lifecycle-readiness'; readonly request: ChatLifecycleReadinessRequest }
   | { readonly kind: 'diagnostic'; readonly diagnostic: ShellDiagnostic }
   | { readonly kind: 'update'; readonly status: UpdateStatus }
   | { readonly kind: 'listener-runtime'; readonly status: ListenerRuntimeStatus }
@@ -1549,6 +1595,8 @@ export type PermissionMode = 'ask' | 'read_only' | 'full'
 export const RENDERER_COMMANDS = [
   'shell.getState',
   'uiView.ack',
+  'uiSnapshot.attest',
+  'chatLifecycle.ready',
   'shell.requestResync',
   'shell.exportDiagnostics',
   'shell.submitDiagnostics',
@@ -1566,7 +1614,9 @@ export const RENDERER_COMMANDS = [
   'workspace.forget',
   'workspace.openFolder',
   'workspace.stageAttachments',
+  'chat.previewSourceReference',
   'workspace.readAttachmentPreview',
+  'chat.resumeQueuedTurn',
   'core.startTask',
   'core.getConversationEvents',
   'core.subscribeConversationEvents',
@@ -1752,6 +1802,7 @@ export const RENDERER_COMMANDS = [
   'provider.selectLiteRouterKey',
   'provider.removeLiteRouterKey',
   'provider.verifyFreeAccess',
+  'provider.verifyCatalogFreeAccess',
   'codex.getStatus',
   'codex.refresh',
   'codex.install',
@@ -2057,6 +2108,8 @@ export interface ComposerAttachmentUpload {
 export interface CommandPayloads {
   'shell.getState': Record<string, never>
   'uiView.ack': UiViewAck
+  'uiSnapshot.attest': UiSnapshotAttestation
+  'chatLifecycle.ready': ChatLifecycleReadinessAck
   'shell.requestResync': Record<string, never>
   'shell.exportDiagnostics': { hours?: 1 | 24 | 168 | 336 }
   'shell.submitDiagnostics': Record<string, never>
@@ -2074,7 +2127,9 @@ export interface CommandPayloads {
   'workspace.forget': { path: string }
   'workspace.openFolder': { path: string }
   'workspace.stageAttachments': { workspacePath: string; files: readonly ComposerAttachmentUpload[] }
+  'chat.previewSourceReference': { chatId: string; reference: string }
   'workspace.readAttachmentPreview': { workspacePath: string; relativePath: string }
+  'chat.resumeQueuedTurn': { chatId: string; taskId: string }
   'core.startTask': { taskId: string; prompt: string; workspacePath: string; conversationId?: string; clientMessageId?: string; preferredRouteHint?: 'local' | 'cloud' | 'codex_cli' | 'hive' | null; executionKind?: 'dialogue' | 'coding'; goalId?: string; provider?: ProviderKind; profileId?: ProviderProfileId; model?: string; permissionMode?: PermissionMode; isolationMode?: ChatIsolationMode; reasoningEffort?: ChatThinkingLevel }
   'core.getConversationEvents': { conversationId: string; beforeSequence?: number; afterSequence?: number; limit?: number; kindsFilter?: readonly string[] }
   'core.subscribeConversationEvents': { conversationId: string; afterSequence: number; limit?: number; kindsFilter?: readonly string[] }
@@ -2407,6 +2462,7 @@ export interface CommandPayloads {
   'provider.selectLiteRouterKey': { keyId: string }
   'provider.removeLiteRouterKey': { keyId: string }
   'provider.verifyFreeAccess': { modelId: string; confirmPossibleCost: true }
+  'provider.verifyCatalogFreeAccess': { modelId: string; confirmCatalogCheck: true }
   'codex.getStatus': Record<string, never>
   'codex.refresh': Record<string, never>
   'codex.install': Record<string, never>
@@ -2730,6 +2786,8 @@ export interface CommandPayloads {
 export interface CommandResults {
   'shell.getState': ShellState
   'uiView.ack': { accepted: boolean }
+  'uiSnapshot.attest': { accepted: boolean }
+  'chatLifecycle.ready': { accepted: boolean }
   'shell.requestResync': { accepted: boolean }
   'shell.exportDiagnostics': { cancelled: boolean; path: string }
   'shell.submitDiagnostics': { url: string }
@@ -2749,8 +2807,10 @@ export interface CommandResults {
   'workspace.forget': WorkspaceSelection
   'workspace.openFolder': { opened: boolean }
   'workspace.stageAttachments': StagedComposerAttachments
+  'chat.previewSourceReference': { readonly content: string; readonly path: string; readonly truncated: boolean }
   'workspace.readAttachmentPreview': ComposerAttachmentPreview
-  'core.startTask': { accepted: boolean }
+  'chat.resumeQueuedTurn': { accepted: boolean }
+  'core.startTask': { accepted: boolean; queued?: true; queueState?: 'queued' | 'dispatch_unknown' | 'dispatched' | 'settled' }
   'core.getConversationEvents': { accepted: boolean }
   'core.subscribeConversationEvents': { accepted: boolean }
   'core.getConversationWorkbench': { accepted: boolean }
@@ -2944,6 +3004,7 @@ export interface CommandResults {
   'provider.selectLiteRouterKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
   'provider.removeLiteRouterKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
   'provider.verifyFreeAccess': { accepted: boolean }
+  'provider.verifyCatalogFreeAccess': { accepted: boolean }
   'codex.getStatus': CodexStatus
   'codex.refresh': CodexStatus
   'codex.install': CodexStatus

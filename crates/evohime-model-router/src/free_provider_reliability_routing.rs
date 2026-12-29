@@ -597,7 +597,16 @@ pub enum AllowanceProvenance {
         /// SHA-256 digest of the normalized typed price dimensions.
         source_hash: String,
     },
+    /// A fixed authenticated Rout catalog proved an account-specific, available
+    /// exact single-route model with numeric zero multiplier and no promotion.
+    RoutAuthenticatedCatalog {
+        /// Digest of the bounded normalized catalog pricing proof, not a key.
+        source_hash: String,
+    },
 }
+
+/// Rout catalog pricing is dynamic; never extend its proof from model usage.
+pub const ROUT_AUTHENTICATED_CATALOG_TTL_MS: u64 = 60_000;
 
 /// Units remain typed and opaque. In particular, credits are never converted
 /// to tokens or currency without an authoritative provider contract.
@@ -743,7 +752,9 @@ pub struct FreeAccessEvidence {
     pub allowance_provenance: AllowanceProvenance,
     /// Typed account/provider/model limits observed.
     pub limits: Vec<FreeAccessLimit>,
-    /// Number of successful calls supporting the observation.
+    /// Number of successful authoritative observations supporting the result.
+    /// OpenRouter uses a semantic completion; Rout uses one authenticated
+    /// catalog observation, with no synthetic inference.
     pub successful_sample_count: u32,
     /// Confidence score in basis points from 0 through 10,000.
     pub confidence_bps: u16,
@@ -786,7 +797,8 @@ impl FreeAccessEvidence {
             || self.limits.iter().any(|limit| limit.validate().is_err())
             || match &self.allowance_provenance {
                 AllowanceProvenance::Unknown => false,
-                AllowanceProvenance::OpenRouterModelPricing { source_hash } => {
+                AllowanceProvenance::OpenRouterModelPricing { source_hash }
+                | AllowanceProvenance::RoutAuthenticatedCatalog { source_hash } => {
                     !valid_content_hash(source_hash)
                 }
             }
@@ -798,11 +810,23 @@ impl FreeAccessEvidence {
             ObservedFreeAccessState::VerifiedFreeLimited => {
                 self.allowance == AllowanceKind::Recurring
                     && self.successful_sample_count > 0
-                    && self.provider_id == "openrouter"
-                    && matches!(
-                        &self.allowance_provenance,
-                        AllowanceProvenance::OpenRouterModelPricing { .. }
-                    )
+                    && match &self.allowance_provenance {
+                        AllowanceProvenance::OpenRouterModelPricing { .. } => {
+                            self.provider_id == "openrouter"
+                        }
+                        AllowanceProvenance::RoutAuthenticatedCatalog { .. } => {
+                            self.provider_id == "rout"
+                                && self.successful_sample_count == 1
+                                && self.expires_at_ms.saturating_sub(self.observed_at_ms)
+                                    <= ROUT_AUTHENTICATED_CATALOG_TTL_MS
+                                && self.model_id.contains('/')
+                                && !self.model_id.contains(',')
+                                && !self.model_id.to_ascii_lowercase().contains("@cheapest")
+                                && !self.model_id.to_ascii_lowercase().contains("@stable")
+                                && !self.model_id.to_ascii_lowercase().contains("@fastest")
+                        }
+                        AllowanceProvenance::Unknown => false,
+                    }
             }
             ObservedFreeAccessState::TrialOnly => self.allowance == AllowanceKind::TrialCredit,
             ObservedFreeAccessState::CreditOnly => self.allowance == AllowanceKind::OneTimeCredit,
@@ -1898,6 +1922,55 @@ impl RoutePreflight for ProviderCatalogRoutePreflight {
 
     fn prefers_verified_free_routes(&self) -> bool {
         self.free_access_mode == crate::free_access_probe::FreeAccessRoutingMode::PreferFree
+    }
+
+    fn verified_free_route_identity_matches(
+        &self,
+        route: &str,
+        model: &str,
+        identity: &str,
+    ) -> bool {
+        self.config.routes.get(route).is_some_and(|config| {
+            model == config.literouter.model
+                && evohime_model_gateway::ModelGateway::verified_free_route_identity_for_config(
+                    route, config,
+                )
+                .as_deref()
+                .ok()
+                    == Some(identity)
+        })
+    }
+
+    fn refresh_verified_free_route_async<'a>(
+        &'a self,
+        route: &'a str,
+        model: &'a str,
+        identity: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ProviderError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            if !self.verified_free_route_identity_matches(route, model, identity) {
+                return Err(ProviderError::Config(
+                    "verified_free_route_pin_rejected".into(),
+                ));
+            }
+            if self.is_verified_free_route(route, model, crate::now_millis()) {
+                return Ok(());
+            }
+            let probe = self.free_access_probe.as_ref().ok_or_else(|| {
+                ProviderError::Config("verified_free_refresh_not_authorized".into())
+            })?;
+            probe
+                .refresh_rout_catalog_for_active_route(route, model, identity)
+                .await?;
+            if self.is_verified_free_route(route, model, crate::now_millis()) {
+                Ok(())
+            } else {
+                Err(ProviderError::Config(
+                    "verified_free_catalog_refresh_unverified".into(),
+                ))
+            }
+        })
     }
 
     fn is_verified_free_route(&self, route: &str, model: &str, now_ms: u64) -> bool {

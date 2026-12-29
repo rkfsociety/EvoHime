@@ -18,6 +18,8 @@ fn seed(task_id: &str) -> Option<&str> {
 pub(crate) fn exact_conversation(task_id: &str, conversation_id: Option<&str>) -> bool {
     seed(task_id)
         .is_some_and(|id| conversation_id == Some(format!("local-assistant-chat-{id}").as_str()))
+        || conversation_id
+            .is_some_and(|chat| crate::local_assistant_followup::matches_chat(task_id, chat))
 }
 
 pub(crate) fn binding_allowed(binding: Option<&crate::SessionBinding>) -> bool {
@@ -32,6 +34,75 @@ pub(crate) fn binding_allowed(binding: Option<&crate::SessionBinding>) -> bool {
     })
 }
 
+pub(crate) fn binding_allowed_for_task(
+    task_id: &str,
+    binding: Option<&crate::SessionBinding>,
+) -> bool {
+    if crate::local_assistant_followup::task_ids(task_id).is_none() {
+        return binding_allowed(binding);
+    }
+    binding.is_some_and(|b| {
+        b.permission_mode == Some(evohime_permissions::PermissionMode::Deny)
+            && b.provider.as_deref() == Some("openai_compatible")
+            && b.profile_id.as_deref() == Some("rout")
+            && b.model.as_ref().is_some_and(|m| {
+                !m.is_empty() && m.len() <= 256 && !m.chars().any(char::is_control)
+            })
+            && b.reasoning_effort.is_none()
+            && b.pinned_workspace.is_none()
+            && b.isolation_mode == crate::IsolationMode::SharedWorkspace
+    })
+}
+pub(crate) async fn followup_authority(
+    journal: &crate::EventJournal,
+    task_id: &str,
+    chat: &str,
+    workspace: &std::path::Path,
+) -> Option<crate::local_assistant_followup::Authority> {
+    use crate::local_assistant_followup as provenance;
+    if !provenance::matches_chat(task_id, chat) {
+        return None;
+    }
+    let message = provenance::message_for(task_id)?;
+    let workspace = workspace.to_str()?;
+    let db = journal.database().lock().await;
+    if crate::local_assistant_chat_lifecycle::admission_fenced(db.connection(), Some(chat), task_id)
+        .unwrap_or(true)
+    {
+        return None;
+    }
+    let (a,project,digest,version)=db.connection().query_row("SELECT f.connection_id,f.operation_id,f.grant_revision,f.origin_task_id,f.route,f.model,f.route_identity,f.project_id,f.identity_digest,f.project_version FROM local_assistant_followup_requests f JOIN ordinary_chat_turn_queue q ON q.task_id=f.task_id WHERE f.task_id=?1 AND f.chat_id=?2 AND f.message_id=?3 AND q.conversation_id=?2 AND q.client_message_id=?3 AND q.state='dispatched'",rusqlite::params![task_id,chat,message],|r|Ok((provenance::Authority{connection_id:r.get(0)?,operation_id:r.get(1)?,grant_revision:r.get(2)?,origin_task_id:r.get(3)?,route:r.get(4)?,model:r.get(5)?,route_identity:r.get(6)?},r.get::<_,String>(7)?,r.get::<_,String>(8)?,r.get::<_,i64>(9)?))).ok()?;
+    let record = db.get_project(&project).ok().flatten()?;
+    let identity = crate::typed_agent_handoff_contract::resolve_project_identity(&record).ok()?;
+    if record.workspace_path != workspace
+        || identity.identity_digest != digest
+        || identity.project_version != version
+    {
+        return None;
+    }
+    let workspace_id = crate::task_memory::project_scope_id(workspace);
+    if !provenance::lineage(
+        db.connection(),
+        &a,
+        chat,
+        &project,
+        &digest,
+        version,
+        &workspace_id,
+    ) || !evohime_local_storage::domains::audit::is_bound_message_dispatched(
+        db.connection(),
+        task_id,
+        chat,
+        &message,
+        &workspace_id,
+    )
+    .unwrap_or(false)
+    {
+        return None;
+    }
+    Some(a)
+}
+
 /// Recheck the exact durable journal receipt before the first model call.
 /// A guessed task prefix, missing receipt or dispatch-unknown row cannot gain
 /// access. The prefix remains restrictive even if a legacy resume loses fields.
@@ -41,6 +112,11 @@ pub(crate) async fn admitted(
     conversation_id: &str,
     workspace: &std::path::Path,
 ) -> bool {
+    if crate::local_assistant_followup::task_ids(task_id).is_some() {
+        return followup_authority(journal, task_id, conversation_id, workspace)
+            .await
+            .is_some();
+    }
     let Some(id) = seed(task_id) else {
         return false;
     };
@@ -52,6 +128,15 @@ pub(crate) async fn admitted(
     };
     let message_id = format!("local-assistant-message-{id}");
     let db = journal.database().lock().await;
+    if crate::local_assistant_chat_lifecycle::admission_fenced(
+        db.connection(),
+        Some(conversation_id),
+        task_id,
+    )
+    .unwrap_or(true)
+    {
+        return false;
+    }
     let registration = db
         .connection()
         .query_row(
@@ -123,6 +208,30 @@ mod tests {
         assert!(!binding_allowed(Some(&binding)));
     }
 
+    #[test]
+    fn signed_followup_binding_is_independent_and_never_raises_access() {
+        let task="local-assistant-task-followup-11111111-1111-4111-8111-111111111111-22222222-2222-4222-8222-222222222222";
+        let chat = "local-assistant-chat-11111111-1111-4111-8111-111111111111";
+        assert!(exact_conversation(task, Some(chat)));
+        assert!(!exact_conversation(
+            task,
+            Some("local-assistant-chat-22222222-2222-4222-8222-222222222222")
+        ));
+        let mut binding = crate::SessionBinding {
+            provider: Some("openai_compatible".into()),
+            profile_id: Some("rout".into()),
+            model: Some("qwen/qwen4-35b".into()),
+            permission_mode: Some(evohime_permissions::PermissionMode::Deny),
+            ..Default::default()
+        };
+        assert!(binding_allowed_for_task(task, Some(&binding)));
+        assert!(!binding_allowed(Some(&binding)));
+        binding.permission_mode = Some(evohime_permissions::PermissionMode::Allow);
+        assert!(!binding_allowed_for_task(task, Some(&binding)));
+        binding.permission_mode = Some(evohime_permissions::PermissionMode::Deny);
+        binding.profile_id = Some("openrouter".into());
+        assert!(!binding_allowed_for_task(task, Some(&binding)));
+    }
     #[tokio::test]
     async fn forged_prefix_without_durable_receipt_never_authorizes_read() {
         let dir = tempfile::tempdir().unwrap();

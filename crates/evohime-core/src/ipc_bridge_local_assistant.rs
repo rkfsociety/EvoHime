@@ -11,10 +11,18 @@ use std::sync::{Mutex, OnceLock};
 
 #[path = "ipc_bridge_local_assistant_chat.rs"]
 mod chat_control;
+#[path = "ipc_bridge_local_assistant_chat_lifecycle.rs"]
+mod chat_lifecycle;
+#[path = "ipc_bridge_local_assistant_followup.rs"]
+mod followup_control;
 #[path = "ipc_bridge_local_assistant_lifecycle.rs"]
 mod lifecycle;
 #[path = "ipc_bridge_local_assistant_tasks.rs"]
 mod schedule_control;
+#[path = "ipc_bridge_local_assistant_snapshot.rs"]
+mod snapshot_control;
+#[path = "ipc_bridge_local_assistant_snapshot_transfer.rs"]
+mod snapshot_transfer;
 #[path = "ipc_bridge_local_assistant_ui_view.rs"]
 mod ui_view_control;
 #[path = "ipc_bridge_local_assistant_update.rs"]
@@ -26,6 +34,26 @@ const PENDING_SCOPE: &str = "local-assistant-pending";
 const MAX_NONCES: usize = 128;
 const NONCE_TTL_MS: i64 = 30_000;
 const MAX_INVENTORY_PROJECTS: usize = 64;
+const SIGNED_FOLLOWUP_CAPABILITY: &str = "ordinary_chat_signed_followup";
+fn signed_followup_negotiated(client: &AuthenticatedIpcClient) -> bool {
+    client
+        .client_capabilities
+        .iter()
+        .any(|cap| cap == SIGNED_FOLLOWUP_CAPABILITY)
+}
+/// Receipt visibility is independent of route/model/owner-worker readiness.
+/// Legacy clients receive no new fields; neither status nor enqueue is available.
+fn project_signed_followup_scope(
+    result: &mut Value,
+    ordinary: bool,
+    negotiated: bool,
+    enqueue_ready: bool,
+) {
+    if negotiated {
+        result["ordinary_followup_status_scope_allowed"] = json!(ordinary);
+        result["ordinary_followup_scope_allowed"] = json!(ordinary && enqueue_ready);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +111,12 @@ struct GrantScope {
     allow_app_updates: bool,
     #[serde(default, skip_serializing_if = "app_updates_disabled")]
     allow_ordinary_tasks: bool,
+    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    allow_ui_snapshot: bool,
+    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    allow_chat_management: bool,
+    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    allow_chat_deletion: bool,
 }
 fn app_updates_disabled(value: &bool) -> bool {
     !*value
@@ -108,6 +142,12 @@ struct ApproveRequest {
     allow_app_updates: bool,
     #[serde(default)]
     allow_ordinary_tasks: bool,
+    #[serde(default)]
+    allow_ui_snapshot: bool,
+    #[serde(default)]
+    allow_chat_management: bool,
+    #[serde(default)]
+    allow_chat_deletion: bool,
 }
 
 // Scope updates must explicitly select the new category combination. The
@@ -125,6 +165,12 @@ struct UpdateScopeRequest {
     allow_app_updates: bool,
     #[serde(default)]
     allow_ordinary_tasks: bool,
+    #[serde(default)]
+    allow_ui_snapshot: bool,
+    #[serde(default)]
+    allow_chat_management: bool,
+    #[serde(default)]
+    allow_chat_deletion: bool,
 }
 
 impl From<UpdateScopeRequest> for ApproveRequest {
@@ -136,6 +182,9 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             allow_proposals: value.allow_proposals,
             allow_app_updates: value.allow_app_updates,
             allow_ordinary_tasks: value.allow_ordinary_tasks,
+            allow_ui_snapshot: value.allow_ui_snapshot,
+            allow_chat_management: value.allow_chat_management,
+            allow_chat_deletion: value.allow_chat_deletion,
         }
     }
 }
@@ -157,6 +206,23 @@ struct OrdinaryTaskStatusRequest {
     signature: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FollowupRequest {
+    project_id: String,
+    chat_id: String,
+    operation_id: String,
+    goal: String,
+    signature: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FollowupStatusRequest {
+    project_id: String,
+    chat_id: String,
+    operation_id: String,
+    signature: String,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AppUpdateRequest {
@@ -304,6 +370,9 @@ fn project_scope(
         allow_proposals,
         allow_app_updates: false,
         allow_ordinary_tasks: false,
+        allow_ui_snapshot: false,
+        allow_chat_management: false,
+        allow_chat_deletion: false,
     })
 }
 
@@ -315,6 +384,9 @@ fn inventory_scope() -> GrantScope {
         allow_proposals: false,
         allow_app_updates: false,
         allow_ordinary_tasks: false,
+        allow_ui_snapshot: false,
+        allow_chat_management: false,
+        allow_chat_deletion: false,
     }
 }
 
@@ -329,6 +401,9 @@ fn all_projects_scope() -> GrantScope {
         allow_proposals: true,
         allow_app_updates: false,
         allow_ordinary_tasks: false,
+        allow_ui_snapshot: false,
+        allow_chat_management: false,
+        allow_chat_deletion: false,
     }
 }
 
@@ -354,8 +429,14 @@ fn approved_scope(
     settings: &crate::hive_settings::HiveSettings,
     input: &ApproveRequest,
 ) -> Result<GrantScope, &'static str> {
-    if (input.allow_app_updates || input.allow_ordinary_tasks)
-        && !input.scope_kind.has_all_projects()
+    if ((input.allow_app_updates
+        || input.allow_ordinary_tasks
+        || input.allow_ui_snapshot
+        || input.allow_chat_management
+        || input.allow_chat_deletion)
+        && !input.scope_kind.has_all_projects())
+        || (input.allow_chat_management && !input.allow_ordinary_tasks)
+        || (input.allow_chat_deletion && !input.allow_chat_management)
     {
         return Err("invalid_request");
     }
@@ -373,6 +454,9 @@ fn approved_scope(
             let mut scope = all_projects_scope();
             scope.allow_app_updates = input.allow_app_updates;
             scope.allow_ordinary_tasks = input.allow_ordinary_tasks;
+            scope.allow_ui_snapshot = input.allow_ui_snapshot;
+            scope.allow_chat_management = input.allow_chat_management;
+            scope.allow_chat_deletion = input.allow_chat_deletion;
             Ok(scope)
         }
         GrantScopeKind::FullControl => Err("invalid_request"),
@@ -536,6 +620,9 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
         GrantScopeKind::Project | GrantScopeKind::ProjectAndHiveInventory
             if !scope.allow_app_updates
                 && !scope.allow_ordinary_tasks
+                && !scope.allow_ui_snapshot
+                && !scope.allow_chat_management
+                && !scope.allow_chat_deletion
                 && valid_hex(&scope.binding_digest, 32)
                 && !scope.project_id.is_empty()
                 && scope.project_id.len() <= 128
@@ -544,7 +631,9 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
         GrantScopeKind::FullControl
             if scope.project_id.is_empty()
                 && scope.binding_digest.is_empty()
-                && scope.allow_proposals => {}
+                && scope.allow_proposals
+                && (!scope.allow_chat_management || scope.allow_ordinary_tasks)
+                && (!scope.allow_chat_deletion || scope.allow_chat_management) => {}
         _ => return Err("invalid_grant_record"),
     }
     Ok(scope)
@@ -576,6 +665,9 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
         "scope_kind":scope_kind,"project_id":project_id,"allow_proposals":allow_proposals,
         "allow_app_updates":scope.as_ref().is_some_and(|value|value.allow_app_updates),
         "allow_ordinary_tasks":scope.as_ref().is_some_and(|value|value.allow_ordinary_tasks),
+        "allow_ui_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_snapshot),
+        "allow_chat_management":scope.as_ref().is_some_and(|value|value.allow_chat_management),
+        "allow_chat_deletion":scope.as_ref().is_some_and(|value|value.allow_chat_deletion),
     }))
 }
 
@@ -590,6 +682,9 @@ fn public_pairing_projection(
         fields.remove("allow_proposals");
         fields.remove("allow_app_updates");
         fields.remove("allow_ordinary_tasks");
+        fields.remove("allow_ui_snapshot");
+        fields.remove("allow_chat_management");
+        fields.remove("allow_chat_deletion");
     }
     Ok(value)
 }
@@ -1089,6 +1184,9 @@ fn owner_proposal_target(
         allow_proposals: true,
         allow_app_updates: false,
         allow_ordinary_tasks: false,
+        allow_ui_snapshot: false,
+        allow_chat_management: false,
+        allow_chat_deletion: false,
     })
 }
 
@@ -1233,6 +1331,227 @@ fn read_settings_locked(
 }
 
 impl IpcBridge {
+    pub(crate) fn signed_followup_active_grant(
+        db: &rusqlite::Connection,
+        connection: &str,
+        revision: u64,
+    ) -> bool {
+        let now = crate::task_memory::now_millis() as i64;
+        load_active_connection(db, connection, now).is_ok_and(|record| {
+            record.revision == revision && authorize_ordinary_task_grant(db, &record).is_ok()
+        })
+    }
+    pub(crate) fn configured_signed_followup_gateway(
+        &self,
+    ) -> Result<
+        (
+            std::sync::Arc<evohime_model_gateway::ModelGateway>,
+            String,
+            String,
+            String,
+        ),
+        &'static str,
+    > {
+        use evohime_model_gateway::{providers::ProviderKind, ModelGateway};
+        let config = self
+            .gateway_config
+            .read()
+            .map_err(|_| "verified_free_route_unavailable")?;
+        let config = config.as_ref().ok_or("verified_free_route_unavailable")?;
+        let route = config.default_route.clone();
+        let candidate = config
+            .routes
+            .get(&route)
+            .ok_or("verified_free_route_unavailable")?;
+        if candidate.provider != ProviderKind::OpenAICompatible
+            || candidate.provider_profile_id.map(|p| p.as_str()) != Some("rout")
+        {
+            return Err("verified_free_route_unavailable");
+        }
+        let model = candidate.literouter.model.clone();
+        if model != "qwen/qwen4-35b" {
+            return Err("verified_free_route_unavailable");
+        }
+        if self
+            .selected_model
+            .get()
+            .is_some_and(|selected| selected.as_ref() != model.as_str())
+        {
+            return Err("verified_free_route_unavailable");
+        }
+        let identity = ModelGateway::verified_free_route_identity_for_config(&route, candidate)
+            .map_err(|_| "verified_free_route_unavailable")?;
+        let shared = self
+            .shared_gateway
+            .as_ref()
+            .ok_or("verified_free_route_unavailable")?;
+        let gateway = shared
+            .read()
+            .map_err(|_| "verified_free_route_unavailable")?
+            .clone();
+        if gateway.default_route_id() != route
+            || gateway
+                .verified_free_route_identity(&route, &model)
+                .ok()
+                .as_deref()
+                != Some(&identity)
+        {
+            return Err("verified_free_route_unavailable");
+        }
+        Ok((gateway, route, model, identity))
+    }
+    pub(crate) fn signed_followup_liveness(
+        &self,
+        a: &crate::local_assistant_followup::Authority,
+        chat: &str,
+        project: &str,
+        digest: &str,
+        version: i64,
+        workspace: &str,
+        source: std::sync::Arc<evohime_model_gateway::ModelGateway>,
+    ) -> Result<crate::local_assistant_followup::Liveness, &'static str> {
+        let shared = self
+            .shared_gateway
+            .clone()
+            .ok_or("verified_free_route_unavailable")?;
+        let config = self.gateway_config.clone();
+        let selection = self.selected_model.clone();
+        let a = a.clone();
+        let (chat, project, digest, workspace) = (
+            chat.to_owned(),
+            project.to_owned(),
+            digest.to_owned(),
+            workspace.to_owned(),
+        );
+        let journal = self.journal.clone();
+        let gate: crate::local_assistant_followup::Liveness = std::sync::Arc::new(move || {
+            let (shared, config, selection, source, a, chat, project, digest, workspace, journal) = (
+                shared.clone(),
+                config.clone(),
+                selection.clone(),
+                source.clone(),
+                a.clone(),
+                chat.clone(),
+                project.clone(),
+                digest.clone(),
+                workspace.clone(),
+                journal.clone(),
+            );
+            Box::pin(async move {
+                let current = || {
+                    if !shared
+                        .read()
+                        .ok()
+                        .is_some_and(|g| std::sync::Arc::ptr_eq(&g, &source))
+                        || selection
+                            .get()
+                            .is_some_and(|selected| selected.as_ref() != a.model.as_str())
+                    {
+                        return false;
+                    }
+                    let Ok(config) = config.read() else {
+                        return false;
+                    };
+                    let Some(config) = config.as_ref() else {
+                        return false;
+                    };
+                    if config.default_route != a.route {
+                        return false;
+                    }
+                    config.routes.get(&a.route).is_some_and(|candidate|candidate.literouter.model==a.model&&evohime_model_gateway::ModelGateway::verified_free_route_identity_for_config(&a.route,candidate).ok().as_deref()==Some(a.route_identity.as_str()))
+                };
+                if !current() {
+                    return false;
+                }
+                let db = journal.database().lock().await;
+                let Some(record) = db.get_project(&project).ok().flatten() else {
+                    return false;
+                };
+                let Ok(identity) =
+                    crate::typed_agent_handoff_contract::resolve_project_identity(&record)
+                else {
+                    return false;
+                };
+                if record.workspace_path != workspace
+                    || identity.identity_digest != digest
+                    || identity.project_version != version
+                {
+                    return false;
+                }
+                let valid = crate::local_assistant_followup::lineage(
+                    db.connection(),
+                    &a,
+                    &chat,
+                    &project,
+                    &digest,
+                    version,
+                    &crate::task_memory::project_scope_id(&workspace),
+                ) && !crate::local_assistant_chat_lifecycle::admission_fenced(
+                    db.connection(),
+                    Some(&chat),
+                    &a.origin_task_id,
+                )
+                .unwrap_or(true);
+                drop(db);
+                valid && current()
+            })
+        });
+        Ok(gate)
+    }
+    pub(crate) fn signed_followup_gateway_current(
+        &self,
+        turn: &crate::ordinary_chat_turn_queue::Turn,
+    ) -> bool {
+        turn.signed_authority.as_ref().is_none_or(|a| {
+            self.configured_signed_followup_gateway().is_ok_and(
+                |(gateway, route, model, identity)| {
+                    route == a.route
+                        && model == a.model
+                        && identity == a.route_identity
+                        && crate::local_assistant_followup::gateway_unchanged(
+                            &turn.task_id,
+                            &gateway,
+                        )
+                        && gateway
+                            .restricted_verified_free_route(&route, &model)
+                            .is_ok()
+                },
+            )
+        })
+    }
+    pub(crate) async fn refresh_signed_followup_gateway(
+        &self,
+        task: &str,
+        a: &crate::local_assistant_followup::Authority,
+    ) -> Result<(), &'static str> {
+        let (gateway, route, model, identity) = self.configured_signed_followup_gateway()?;
+        if route != a.route
+            || model != a.model
+            || identity != a.route_identity
+            || !crate::local_assistant_followup::gateway_unchanged(task, &gateway)
+        {
+            return Err("verified_free_route_unavailable");
+        }
+        let guard = crate::local_assistant_followup::gateway_guard(task)
+            .ok_or("verified_free_route_unavailable")?;
+        gateway
+            .refresh_verified_free_route_with_guard(&route, &model, guard)
+            .await
+            .map_err(|_| "verified_free_route_unavailable")?;
+        let (current, cur_route, cur_model, cur_identity) =
+            self.configured_signed_followup_gateway()?;
+        if cur_route != route
+            || cur_model != model
+            || cur_identity != identity
+            || !std::sync::Arc::ptr_eq(&gateway, &current)
+        {
+            return Err("verified_free_route_unavailable");
+        }
+        gateway
+            .restricted_verified_free_route(&route, &model)
+            .map_err(|_| "verified_free_route_unavailable")?;
+        Ok(())
+    }
     pub(super) async fn local_assistant_bridge(
         &self,
         request_id: &str,
@@ -1275,6 +1594,28 @@ impl IpcBridge {
             || uuid::Uuid::parse_str(&request.idempotency_key).is_err()
         {
             return Err("invalid_request");
+        }
+        if request
+            .operation
+            .starts_with("local_bridge.owner_snapshot_")
+            && (client.client_role != "shell"
+                || !client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_snapshot"))
+        {
+            return Err("permission_denied");
+        }
+        if request
+            .operation
+            .starts_with("local_bridge.owner_chat_lifecycle_")
+            && (client.client_role != "shell"
+                || !client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_chat_lifecycle"))
+        {
+            return Err("permission_denied");
         }
         let id = request.connection_id.as_str();
         let key = request.idempotency_key.as_str();
@@ -1700,6 +2041,15 @@ impl IpcBridge {
                 // task scope, not shell membership or an admission promise.
                 result["ordinary_task_settings"] = chat_control::effective_task_settings();
                 result["ordinary_task_scope_allowed"] = json!(scope.allow_ordinary_tasks);
+                project_signed_followup_scope(
+                    &mut result,
+                    scope.allow_ordinary_tasks,
+                    signed_followup_negotiated(client),
+                    crate::local_assistant_followup::owner_ready()
+                        && self.configured_signed_followup_gateway().is_ok(),
+                );
+                result["chat_management_scope_allowed"] = json!(scope.allow_chat_management);
+                result["chat_deletion_scope_allowed"] = json!(scope.allow_chat_deletion);
                 Ok(result)
             }
             ("cli", "local_bridge.control_task_submit") => {
@@ -1789,6 +2139,205 @@ impl IpcBridge {
                 status_admitted(id)?;
                 chat_control::status(self, &record, &input.project_id, &input.operation_id).await
             }
+            ("cli", "local_bridge.control_task_enqueue") => {
+                if !signed_followup_negotiated(client) {
+                    return Err("permission_denied");
+                }
+                let input: FollowupRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id)
+                    || !valid_goal(&input.goal)
+                    || crate::local_assistant_followup::chat_seed(&input.chat_id).is_none()
+                {
+                    return Err("invalid_request");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let now = crate::task_memory::now_millis() as i64;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_ordinary_tasks {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                // Canonical field order is explicit; never depend on map insertion.
+                #[derive(Serialize)]
+                struct Intent<'a> {
+                    chat_id: &'a str,
+                    goal_sha256: String,
+                }
+                let intent = serde_json::to_vec(&Intent {
+                    chat_id: &input.chat_id,
+                    goal_sha256: crate::sha256_hex(input.goal.as_bytes()),
+                })
+                .map_err(|_| "invalid_request")?;
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.control_task_enqueue",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &crate::sha256_hex(&intent),
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                followup_control::submit(
+                    self,
+                    &record,
+                    &input.project_id,
+                    &input.chat_id,
+                    &input.operation_id,
+                    &input.goal,
+                )
+                .await
+            }
+            ("cli", "local_bridge.control_task_queue_status") => {
+                if !signed_followup_negotiated(client) {
+                    return Err("permission_denied");
+                }
+                let input: FollowupStatusRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id)
+                    || crate::local_assistant_followup::chat_seed(&input.chat_id).is_none()
+                {
+                    return Err("invalid_request");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let now = crate::task_memory::now_millis() as i64;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_ordinary_tasks {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.control_task_queue_status",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &crate::sha256_hex(input.chat_id.as_bytes()),
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                followup_control::status(
+                    self,
+                    &record,
+                    &input.project_id,
+                    &input.chat_id,
+                    &input.operation_id,
+                )
+                .await
+            }
+            ("shell", "local_bridge.owner_queue_poll") => {
+                if !client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == "ordinary_chat_turn_queue")
+                    || id != "local-assistant-ordinary-queue"
+                    || request.expected_version != 0
+                    || !request.payload.is_empty()
+                {
+                    return Err("invalid_request");
+                }
+                let coordinator = self
+                    .coordinator
+                    .as_ref()
+                    .ok_or("task_runtime_unavailable")?;
+                if client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == "ordinary_chat_signed_followup")
+                {
+                    crate::local_assistant_followup::owner_seen()
+                }
+                crate::ordinary_chat_turn_queue::owner_poll(
+                    &self.journal,
+                    coordinator,
+                    &client.connection_generation,
+                    self,
+                    client
+                        .client_capabilities
+                        .iter()
+                        .any(|cap| cap == "ordinary_chat_signed_followup"),
+                )
+                .await
+            }
+            ("shell", "local_bridge.owner_queue_resume") => {
+                if !client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == "ordinary_chat_turn_queue")
+                    || id != "local-assistant-ordinary-queue"
+                    || request.expected_version != 0
+                {
+                    return Err("invalid_request");
+                }
+                let input: crate::ordinary_chat_turn_queue::Resume =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let coordinator = self
+                    .coordinator
+                    .as_ref()
+                    .ok_or("task_runtime_unavailable")?;
+                crate::ordinary_chat_turn_queue::owner_resume(&self.journal, coordinator, input)
+                    .await
+            }
+            ("shell", "local_bridge.owner_queue_ack") => {
+                if !client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == "ordinary_chat_turn_queue")
+                    || id != "local-assistant-ordinary-queue"
+                    || request.expected_version != 0
+                {
+                    return Err("invalid_request");
+                }
+                let input: crate::ordinary_chat_turn_queue::OwnerAck =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let coordinator = self
+                    .coordinator
+                    .as_ref()
+                    .ok_or("task_runtime_unavailable")?;
+                crate::ordinary_chat_turn_queue::owner_ack(
+                    &self.journal,
+                    coordinator,
+                    &client.connection_generation,
+                    input,
+                    self,
+                    client
+                        .client_capabilities
+                        .iter()
+                        .any(|cap| cap == "ordinary_chat_signed_followup"),
+                )
+                .await
+            }
             ("shell", "local_bridge.owner_task_requests") => {
                 if id != "local-assistant-list"
                     || request.expected_version != 0
@@ -1864,6 +2413,248 @@ impl IpcBridge {
                     &operation_id,
                     target.as_ref(),
                     now,
+                )
+            }
+            (
+                "cli",
+                operation @ ("local_bridge.ui_snapshot_request"
+                | "local_bridge.ui_snapshot_receipt"),
+            ) => {
+                let (operation_id, target, signature) = if operation
+                    == "local_bridge.ui_snapshot_request"
+                {
+                    let input: snapshot_control::SnapshotRequest =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    let target = input.target();
+                    (input.operation_id, Some(target), input.signature)
+                } else {
+                    let input: snapshot_control::SnapshotReceipt =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    (input.operation_id, None, input.signature)
+                };
+                if !valid_proposal_id(&operation_id) {
+                    return Err("invalid_request");
+                }
+                let digest = target
+                    .as_ref()
+                    .map(snapshot_control::Target::digest)
+                    .transpose()?
+                    .unwrap_or_default();
+                let nonce = take_nonce(&client.client_id, id)?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_ui_snapshot {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation,
+                        proposal_id: &operation_id,
+                        goal_sha256: &digest,
+                        signature: &signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                snapshot_control::submit_or_receipt(
+                    &db,
+                    &record,
+                    &operation_id,
+                    target.as_ref(),
+                    now,
+                )
+            }
+            ("shell", "local_bridge.owner_snapshot_poll") => {
+                if id != "local-assistant-list"
+                    || request.expected_version != 0
+                    || !request.payload.is_empty()
+                {
+                    return Err("invalid_request");
+                }
+                let db = self.journal.database().lock().await;
+                snapshot_control::owner_request(&db, &client.connection_generation)
+            }
+            ("shell", "local_bridge.owner_snapshot_authorize") => {
+                let input: snapshot_control::OwnerLease =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                snapshot_control::owner_authorize(
+                    &db,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
+            }
+            ("shell", "local_bridge.owner_snapshot_begin") => {
+                let input: snapshot_control::OwnerBegin =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                snapshot_control::owner_begin(
+                    &db,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
+            }
+            ("shell", "local_bridge.owner_snapshot_chunk") => {
+                let input: snapshot_control::OwnerChunk =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                snapshot_control::owner_chunk(
+                    &db,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
+            }
+            ("shell", "local_bridge.owner_snapshot_finish") => {
+                let input: snapshot_control::OwnerFinish =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                snapshot_control::owner_finish(
+                    &db,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
+            }
+            (
+                "cli",
+                operation @ ("local_bridge.chat_lifecycle_request"
+                | "local_bridge.chat_lifecycle_receipt"),
+            ) => {
+                let (operation_id, project_id, chat_id, target, signature) = if operation
+                    == "local_bridge.chat_lifecycle_request"
+                {
+                    let input: chat_lifecycle::Request =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    let target = input.target();
+                    (
+                        input.operation_id,
+                        input.project_id,
+                        target.chat_id.clone(),
+                        Some(target),
+                        input.signature,
+                    )
+                } else {
+                    let input: chat_lifecycle::Receipt =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    (
+                        input.operation_id,
+                        input.project_id,
+                        input.chat_id,
+                        None,
+                        input.signature,
+                    )
+                };
+                if !valid_proposal_id(&operation_id)
+                    || !valid_project_id(&project_id)
+                    || !chat_id
+                        .strip_prefix("local-assistant-chat-")
+                        .is_some_and(valid_proposal_id)
+                {
+                    return Err("invalid_request");
+                }
+                let digest = match target.as_ref() {
+                    Some(target) => target.digest()?,
+                    None => crate::sha256_hex(chat_id.as_bytes()),
+                };
+                let nonce = take_nonce(&client.client_id, id)?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let grant = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&grant, now)?;
+                if !scope.scope_kind.has_all_projects()
+                    || !scope.allow_ordinary_tasks
+                    || !scope.allow_chat_management
+                {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != grant.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &grant,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &project_id,
+                    &SignedProposal {
+                        operation,
+                        proposal_id: &operation_id,
+                        goal_sha256: &digest,
+                        signature: &signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                chat_lifecycle::submit_or_receipt(
+                    &db,
+                    &grant,
+                    &operation_id,
+                    &project_id,
+                    &chat_id,
+                    target.as_ref(),
+                    now,
+                )
+            }
+            ("shell", "local_bridge.owner_chat_lifecycle_poll") => {
+                if id != "local-assistant-list"
+                    || request.expected_version != 0
+                    || !request.payload.is_empty()
+                {
+                    return Err("invalid_request");
+                }
+                let db = self.journal.database().lock().await;
+                chat_lifecycle::owner_poll(&db, &client.connection_generation)
+            }
+            ("shell", "local_bridge.owner_chat_lifecycle_authorize") => {
+                let input: chat_lifecycle::Authorize =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                chat_lifecycle::owner_authorize(
+                    self,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
+                .await
+            }
+            ("shell", "local_bridge.owner_chat_lifecycle_ack") => {
+                let input: chat_lifecycle::Ack =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                chat_lifecycle::owner_ack(
+                    &db,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
+            }
+            ("shell", "local_bridge.owner_chat_lifecycle_reconcile") => {
+                let input: chat_lifecycle::Reconcile =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                chat_lifecycle::owner_reconcile(
+                    &db,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
                 )
             }
             ("shell", "local_bridge.owner_ui_view_poll") => {
@@ -2250,6 +3041,33 @@ impl IpcBridge {
 }
 
 #[cfg(test)]
+mod signed_followup_scope_tests {
+    use super::*;
+    #[test]
+    fn status_stays_visible_when_enqueue_route_or_owner_unavailable() {
+        let mut result = json!({"ordinary_task_scope_allowed":true});
+        project_signed_followup_scope(&mut result, true, true, false);
+        assert_eq!(result["ordinary_followup_status_scope_allowed"], true);
+        assert_eq!(result["ordinary_followup_scope_allowed"], false);
+        project_signed_followup_scope(&mut result, true, true, true);
+        assert_eq!(result["ordinary_followup_status_scope_allowed"], true);
+        assert_eq!(result["ordinary_followup_scope_allowed"], true);
+    }
+    #[test]
+    fn revoked_scope_and_legacy_handshake_do_not_expose_signed_tools() {
+        let mut revoked = json!({"ordinary_task_scope_allowed":false});
+        project_signed_followup_scope(&mut revoked, false, true, true);
+        assert_eq!(revoked["ordinary_followup_status_scope_allowed"], false);
+        assert_eq!(revoked["ordinary_followup_scope_allowed"], false);
+        let mut legacy = json!({"ordinary_task_scope_allowed":true});
+        project_signed_followup_scope(&mut legacy, true, false, true);
+        assert!(legacy
+            .get("ordinary_followup_status_scope_allowed")
+            .is_none());
+        assert!(legacy.get("ordinary_followup_scope_allowed").is_none());
+    }
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -2266,6 +3084,9 @@ mod tests {
             allow_proposals: false,
             allow_app_updates: false,
             allow_ordinary_tasks: false,
+            allow_ui_snapshot: false,
+            allow_chat_management: false,
+            allow_chat_deletion: false,
         }
     }
     fn db() -> rusqlite::Connection {
@@ -2273,6 +3094,99 @@ mod tests {
         store::install_schema(&db).unwrap();
         db
     }
+    #[test]
+    fn snapshot_scope_is_explicit_and_never_implicit_in_full_control() {
+        let legacy = all_projects_scope();
+        assert!(!legacy.allow_ui_snapshot);
+        let serialized = encode_scope(&legacy).unwrap();
+        assert!(!serialized.contains("allow_ui_snapshot"));
+        let decoded: GrantScope = serde_json::from_str(&serialized).unwrap();
+        assert!(!decoded.allow_ui_snapshot);
+        let mut explicit = legacy;
+        explicit.allow_ui_snapshot = true;
+        let encoded = encode_scope(&explicit).unwrap();
+        let recovered: GrantScope = serde_json::from_str(&encoded).unwrap();
+        assert!(recovered.allow_ui_snapshot);
+        let approved: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true
+        }))
+        .unwrap();
+        assert!(!approved.allow_ui_snapshot);
+        let update: UpdateScopeRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true
+        }))
+        .unwrap();
+        assert!(!ApproveRequest::from(update).allow_ui_snapshot);
+    }
+
+    #[test]
+    fn chat_management_requires_separate_full_control_ordinary_opt_in() {
+        let settings = crate::hive_settings::HiveSettings::default();
+        let mut input: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true,"allow_ordinary_tasks":true
+        })).unwrap();
+        assert!(
+            !approved_scope(&settings, &input)
+                .unwrap()
+                .allow_chat_management
+        );
+        input.allow_chat_management = true;
+        let scope = approved_scope(&settings, &input).unwrap();
+        assert!(scope.allow_chat_management);
+        assert!(!scope.allow_chat_deletion);
+        assert!(encode_scope(&scope).unwrap().len() <= 256);
+        input.allow_chat_deletion = true;
+        let scope = approved_scope(&settings, &input).unwrap();
+        assert!(scope.allow_chat_deletion);
+        assert!(encode_scope(&scope).unwrap().len() <= 256);
+        input.allow_chat_management = false;
+        assert_eq!(approved_scope(&settings, &input), Err("invalid_request"));
+        input.allow_chat_management = true;
+        input.allow_ordinary_tasks = false;
+        assert_eq!(approved_scope(&settings, &input), Err("invalid_request"));
+        input.scope_kind = GrantScopeKind::Project;
+        input.allow_ordinary_tasks = true;
+        assert_eq!(approved_scope(&settings, &input), Err("invalid_request"));
+    }
+
+    #[test]
+    fn combined_visual_archive_and_delete_scope_stays_bounded_and_owner_only() {
+        let settings = crate::hive_settings::HiveSettings::default();
+        let input: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true,
+            "allow_app_updates":true,"allow_ordinary_tasks":true,"allow_ui_snapshot":true,
+            "allow_chat_management":true,"allow_chat_deletion":true
+        }))
+        .unwrap();
+        let scope = approved_scope(&settings, &input).unwrap();
+        let encoded = encode_scope(&scope).unwrap();
+        assert!(encoded.len() <= 256);
+        assert_eq!(serde_json::from_str::<GrantScope>(&encoded).unwrap(), scope);
+        let database = db();
+        let kp = key();
+        let pending = request_pairing(
+            &database,
+            &hex::encode(kp.public_key().as_ref()),
+            "request",
+            10,
+        )
+        .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let fingerprint = pending["fingerprint"].as_str().unwrap();
+        approve_pairing(&database, id, 1, "approve", fingerprint, &scope, 11).unwrap();
+        let record = load_active_connection(&database, id, 12).unwrap();
+        let owner = projection(&record, 12).unwrap();
+        let public = public_pairing_projection(&record, 12).unwrap();
+        for field in [
+            "allow_ui_snapshot",
+            "allow_chat_management",
+            "allow_chat_deletion",
+        ] {
+            assert_eq!(owner[field], true);
+            assert!(public.get(field).is_none());
+        }
+    }
+
     #[test]
     fn full_scope_requires_explicit_target_and_preserves_old_project_history() {
         let dir = tempfile::tempdir().unwrap();

@@ -295,7 +295,7 @@ impl ModelGateway {
         contract.validate_schema()?;
         let native_supported = self
             .route_supports_structured_output(route)
-            .map_err(|error| ResponseError::Provider(provider_error_code(&error).into()))?;
+            .map_err(|_| ResponseError::Provider("provider_route_not_configured".into()))?;
         let strategy = match contract.strategy {
             ResponseStrategy::SyntheticTool => ResponseStrategy::SyntheticTool,
             ResponseStrategy::ProviderNative if native_supported => {
@@ -348,7 +348,30 @@ impl ModelGateway {
 
 fn provider_error_code(error: &ProviderError) -> &'static str {
     match error {
-        ProviderError::Config(_) => "provider_configuration",
+        ProviderError::Config(code) => match code.as_str() {
+            "provider_route_not_configured" => "provider_route_not_configured",
+            "provider_credential_not_configured" => "provider_credential_not_configured",
+            "provider_profile_invalid" => "provider_profile_invalid",
+            "provider_model_not_configured" => "provider_model_not_configured",
+            "provider_catalog_lock_failed" => "provider_catalog_lock_failed",
+            "provider_model_capability_unsupported" => "provider_model_capability_unsupported",
+            "provider_catalog_expired" => "provider_catalog_expired",
+            "provider_model_not_found" => "provider_model_not_found",
+            "provider_catalog_stale" => "provider_catalog_stale",
+            "provider_credential_rejected" => "provider_credential_rejected",
+            "provider_catalog_unavailable" => "provider_catalog_unavailable",
+            "free_access_not_verified" => "free_access_not_verified",
+            "verified_free_route_pin_rejected" => "verified_free_route_pin_rejected",
+            "verified_free_refresh_not_authorized" => "verified_free_refresh_not_authorized",
+            "verified_free_task_authority_stale" => "verified_free_task_authority_stale",
+            "verified_free_catalog_refresh_unverified" => {
+                "verified_free_catalog_refresh_unverified"
+            }
+            "free_access_fallback_not_allowed" => "free_access_fallback_not_allowed",
+            "provider_quota_usage_unavailable" => "provider_quota_usage_unavailable",
+            "provider_quota_exhausted" => "provider_quota_exhausted",
+            _ => "provider_configuration",
+        },
         ProviderError::Http(_) => "provider_http",
         ProviderError::Api(_) => "provider_api",
         ProviderError::ApiWithDiagnostics { .. } => error.failure_code(),
@@ -385,6 +408,42 @@ mod tests {
         let cases = [
             (
                 ProviderError::Config("https://provider.test/?token=secret".into()),
+                "provider_configuration",
+            ),
+            (
+                ProviderError::Config("free_access_not_verified".into()),
+                "free_access_not_verified",
+            ),
+            (
+                ProviderError::Config("provider_model_capability_unsupported".into()),
+                "provider_model_capability_unsupported",
+            ),
+            (
+                ProviderError::Config("provider_quota_usage_unavailable".into()),
+                "provider_quota_usage_unavailable",
+            ),
+            (
+                ProviderError::Config("verified_free_route_pin_rejected".into()),
+                "verified_free_route_pin_rejected",
+            ),
+            (
+                ProviderError::Config("verified_free_refresh_not_authorized".into()),
+                "verified_free_refresh_not_authorized",
+            ),
+            (
+                ProviderError::Config("verified_free_catalog_refresh_unverified".into()),
+                "verified_free_catalog_refresh_unverified",
+            ),
+            (
+                ProviderError::Config("verified_free_task_authority_stale".into()),
+                "verified_free_task_authority_stale",
+            ),
+            (
+                ProviderError::Config("verified_free_refresh_not_authorized token=secret".into()),
+                "provider_configuration",
+            ),
+            (
+                ProviderError::Config("free_access_not_verified token=secret".into()),
                 "provider_configuration",
             ),
             (
@@ -468,6 +527,118 @@ mod tests {
         assert_eq!(result.content, r#"{"ok":true}"#);
         assert!(result.tool_calls.is_empty());
         assert_eq!(result.usage.expect("usage").total_tokens, 13);
+    }
+
+    #[tokio::test]
+    async fn exact_route_review_fails_closed_then_accepts_valid_review_when_eligible() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct ReviewGate {
+            reject_tools: AtomicBool,
+            observed: Mutex<Vec<(String, Option<String>, bool)>>,
+        }
+        impl crate::RoutePreflight for ReviewGate {
+            fn check(
+                &self,
+                _route: &str,
+                _model: Option<&str>,
+                _now_ms: u64,
+            ) -> Result<(), ProviderError> {
+                Ok(())
+            }
+
+            fn check_for_request(
+                &self,
+                route: &str,
+                model: Option<&str>,
+                requires_tool_calls: bool,
+                _now_ms: u64,
+            ) -> Result<(), ProviderError> {
+                self.observed.lock().expect("lock").push((
+                    route.to_owned(),
+                    model.map(str::to_owned),
+                    requires_tool_calls,
+                ));
+                if requires_tool_calls && self.reject_tools.load(Ordering::SeqCst) {
+                    Err(ProviderError::Config("free_access_not_verified".into()))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let provider = crate::providers::mock::MockProvider::with_tool_call_sequence(
+            "route-model",
+            vec![
+                crate::ChatResult {
+                    content: "primary answer".into(),
+                    thinking: None,
+                    tool_calls: Vec::new(),
+                    usage: None,
+                },
+                crate::ChatResult {
+                    content: r#"{"complete":true,"reason":"confirmed","missing_requirements":[]}"#
+                        .into(),
+                    thinking: None,
+                    tool_calls: Vec::new(),
+                    usage: None,
+                },
+            ],
+        );
+        let gate = Arc::new(ReviewGate {
+            reject_tools: AtomicBool::new(true),
+            observed: Mutex::new(Vec::new()),
+        });
+        let gateway =
+            ModelGateway::from_provider(Arc::new(provider)).with_route_preflight(gate.clone());
+        let route = gateway.default_route_id().to_owned();
+        let model = gateway
+            .resolve_model_name(&route, Some("exact-model"))
+            .expect("model");
+        let primary = gateway
+            .chat_with_tools_for_route(&route, Some(&model), &[], &[])
+            .await
+            .expect("tool-free primary answer");
+        assert_eq!(primary.content, "primary answer");
+        let contract = ResponseContract::new(
+            "task-delivery-review",
+            1,
+            json!({
+                "type":"object", "required":["complete","reason","missing_requirements"],
+                "properties":{"complete":{"type":"boolean"},"reason":{"type":"string"},
+                    "missing_requirements":{"type":"array","items":{"type":"string"}}},
+                "additionalProperties":false
+            }),
+            ResponseStrategy::Auto,
+        )
+        .expect("contract");
+
+        let rejected = gateway
+            .structured_response(&route, Some(&model), &[], &contract)
+            .await;
+        assert_eq!(
+            rejected,
+            Err(ResponseError::Provider("free_access_not_verified".into()))
+        );
+        gate.reject_tools.store(false, Ordering::SeqCst);
+        let accepted = gateway
+            .structured_response(&route, Some(&model), &[], &contract)
+            .await
+            .expect("same exact route/model now eligible");
+        assert_eq!(accepted.value["complete"], true);
+        assert!(accepted.value["missing_requirements"]
+            .as_array()
+            .expect("list")
+            .is_empty());
+        assert_eq!(
+            gate.observed.lock().expect("lock").as_slice(),
+            &[
+                (route.clone(), Some(model.clone()), false),
+                (route.clone(), Some(model.clone()), true),
+                (route, Some(model), true),
+            ]
+        );
     }
 
     #[tokio::test]

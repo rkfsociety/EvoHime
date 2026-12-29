@@ -408,6 +408,66 @@ describe('renderer command surface', () => {
     expect(sent).toHaveLength(0)
   })
 
+  it('keeps snapshot pixel transport private and accepts only local correlated attestation', () => {
+    const operationId = '12345678-1234-4234-8234-123456789abc'
+    const payload = { operationId, navigationOperationId: '12345678-1234-4234-8234-123456789abd',
+      viewGeneration: '12345678-1234-4234-8234-123456789abe', attestationId: '12345678-1234-4234-8234-123456789abf', region: null }
+    expect(invoke('uiSnapshot.attest', payload)).toEqual({ ok: true, value: { accepted: false } })
+    const event = { sender: {}, senderFrame: {} }
+    const ownerAck = vi.fn((sender: unknown, raw: unknown) => sender === event && raw === payload)
+    registerShellBridge(shellBridgeOptions({ acknowledgeUiSnapshot: ownerAck }) as unknown as ShellBridgeOptions)
+    expect(handlers.get(INVOKE_CHANNEL)?.(event, 'uiSnapshot.attest', payload)).toEqual({ ok: true, value: { accepted: true } })
+    expect(ownerAck).toHaveBeenCalledWith(event, payload)
+    for (const operation of ['local_bridge.owner_snapshot_poll', 'local_bridge.owner_snapshot_authorize',
+      'local_bridge.owner_snapshot_begin', 'local_bridge.owner_snapshot_chunk', 'local_bridge.owner_snapshot_finish',
+      'local_bridge.ui_snapshot_request', 'local_bridge.ui_snapshot_receipt']) {
+      expect(invoke('core.remoteConversationChannels', {
+        operation, connectionId: 'local-assistant-list', payload: JSON.stringify(payload),
+        expectedVersion: 1, idempotencyKey: operationId
+      })).toMatchObject({ ok: false, code: 'invalid-payload' })
+    }
+    expect(sent).toHaveLength(0)
+  })
+
+  it('retires exact API chat markers before any renderer task start or permission dispatch',async()=>{
+    const suffix='12345678-1234-4234-8234-123456789abc'
+    const chatId='local-assistant-chat-'+suffix
+    const taskId='local-assistant-task-'+suffix
+    const clientMessageId='local-assistant-message-'+suffix
+    let release!:()=>void
+    const blocked=new Promise<void>(resolve=>{release=resolve})
+    const fence=vi.fn(async(_ids:readonly string[],forward:()=>unknown)=>{await blocked;return forward()})
+    registerShellBridge(shellBridgeOptions({chats:{withOrdinaryManualMutation:fence}}) as unknown as ShellBridgeOptions)
+    const result=invoke('core.startTask',{taskId,prompt:'manual retry',workspacePath:'C:\\work\\repo',conversationId:chatId,clientMessageId})
+    expect(fence).toHaveBeenCalledWith([chatId],expect.any(Function))
+    expect(sent).toHaveLength(0)
+    release()
+    expect(await result).toMatchObject({ok:true})
+    expect(sent.at(-1)).toMatchObject({startTask:{taskId,conversationId:chatId,clientMessageId}})
+    // A failed durable retirement must never forward the task.
+    const count=sent.length
+    registerShellBridge(shellBridgeOptions({chats:{withOrdinaryManualMutation:vi.fn(async()=>{throw new Error('disk failed')})}}) as unknown as ShellBridgeOptions)
+    expect(await invoke('core.startTask',{taskId,prompt:'manual retry',workspacePath:'C:\\work\\repo',conversationId:chatId,clientMessageId})).toMatchObject({ok:false,code:'protocol-error'})
+    expect(sent).toHaveLength(count)
+  })
+
+  it('accepts only local correlated lifecycle readiness and denies all owner/external lifecycle routes on generic bridge',()=>{
+    const payload={operationId:'12345678-1234-4234-8234-123456789abc',generation:'12345678-1234-4234-8234-123456789abd',
+      chatId:'local-assistant-chat-12345678-1234-4234-8234-123456789abc',phase:'reserve',action:'archive',outcome:'ready'}
+    expect(invoke('chatLifecycle.ready',payload)).toEqual({ok:true,value:{accepted:false}})
+    const event={sender:{},senderFrame:{}}
+    const ack=vi.fn((sender:unknown,raw:unknown)=>sender===event&&raw===payload)
+    registerShellBridge(shellBridgeOptions({acknowledgeChatLifecycle:ack}) as unknown as ShellBridgeOptions)
+    expect(handlers.get(INVOKE_CHANNEL)?.(event,'chatLifecycle.ready',payload)).toEqual({ok:true,value:{accepted:true}})
+    expect(ack).toHaveBeenCalledWith(event,payload)
+    for(const operation of ['local_bridge.owner_chat_lifecycle_poll','local_bridge.owner_chat_lifecycle_authorize',
+      'local_bridge.owner_chat_lifecycle_ack','local_bridge.owner_chat_lifecycle_reconcile','local_bridge.chat_lifecycle_request','local_bridge.chat_lifecycle_receipt']){
+      expect(invoke('core.remoteConversationChannels',{operation,connectionId:'local-assistant-list',payload:JSON.stringify(payload),
+        expectedVersion:1,idempotencyKey:payload.operationId})).toMatchObject({ok:false,code:'invalid-payload'})
+    }
+    expect(sent).toHaveLength(0)
+  })
+
   it('forwards only bounded owner bridge operations with exact request correlation', () => {
     const idempotencyKey='00000000-0000-4000-8000-000000000001'
     const connectionId='local-assistant-00000000-0000-4000-8000-000000000002'
@@ -830,6 +890,7 @@ describe('renderer command surface', () => {
   })
 
   it('requires one-shot cost consent before forwarding a free-access probe', () => {
+    providerSummary = {...providerSummary,provider:'openai_compatible',profileId:'openrouter',configured:true}
     expect(invoke('provider.verifyFreeAccess', {
       modelId: 'author/model:free',
       confirmPossibleCost: true
@@ -848,6 +909,28 @@ describe('renderer command surface', () => {
     }) as CommandFailure
     expect(rejected.ok).toBe(false)
     expect(sent).toHaveLength(1)
+  })
+
+  it('never forwards catalog-only RouteMy consent as synthetic inference', () => {
+    providerSummary = {...providerSummary,provider:'openai_compatible',profileId:'openrouter',configured:true}
+    expect(invoke('provider.verifyCatalogFreeAccess',{modelId:'qwen/qwen4-35b',confirmCatalogCheck:true})).toMatchObject({ok:false,code:'invalid-payload'})
+    providerSummary = {...providerSummary,profileId:'rout'}
+    expect(invoke('provider.verifyFreeAccess',{modelId:'qwen/qwen4-35b',confirmPossibleCost:true})).toMatchObject({ok:false,code:'invalid-payload'})
+    expect(invoke('provider.verifyCatalogFreeAccess',{modelId:'qwen/qwen4-35b',confirmCatalogCheck:false})).toMatchObject({ok:false,code:'invalid-payload'})
+    expect(sent).toHaveLength(0)
+    expect(invoke('provider.verifyCatalogFreeAccess',{modelId:'qwen/qwen4-35b',confirmCatalogCheck:true})).toEqual({ok:true,value:{accepted:true}})
+    expect(sent).toEqual([{modelCatalog:{mode:'verify_free_access_catalog_only',modelId:'qwen/qwen4-35b',provider:'openai_compatible',profileId:'rout',confirmPossibleCost:true}}])
+  })
+
+  it('requires the existing persistent consent for automatic RouteMy catalog checks', async () => {
+    const payload={provider:'openai_compatible',profileId:'rout',apiKey:'sk-rout-test',model:'qwen/qwen4-35b',
+      baseUrl:'https://api.rout.my/v1',tier:'free',freeAccessProbePolicy:'on_first_use'}
+    expect(await invoke('provider.save',payload)).toMatchObject({ok:false,code:'invalid-payload'})
+    expect(providerWrites).toHaveLength(0)
+    expect(await invoke('provider.save',{...payload,acknowledgeProbePossibleCost:true})).toMatchObject({ok:true})
+    expect(providerWrites[0]).toMatchObject({profileId:'rout',freeAccessProbePolicy:'on_first_use',acknowledgeProbePossibleCost:true})
+    expect(await invoke('provider.save',{...payload,profileId:'deepseek',baseUrl:'https://api.deepseek.com/v1',acknowledgeProbePossibleCost:true})).toMatchObject({ok:false,code:'invalid-payload'})
+    expect(providerWrites).toHaveLength(1)
   })
 
   it('stores a provider key locally and updates Core for new sessions without restarting', async () => {

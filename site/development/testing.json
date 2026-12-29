@@ -2,6 +2,84 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ordinary-api-readonly-moderate-core1009-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001009",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 5,
+        "toolCalls": 6
+      },
+      "source": "docs/local-assistant-ordinary-chat-admission.md",
+      "note": {
+        "ru": "Четыре файла сопоставлены в режиме чтения; 5 запросов с ответами и 6 успешных инструментов, 6 подтверждённых наблюдений. Проверка результата подтверждена, требования изменения, коммита, CI и релиза отсутствуют. API вернул partial из-за недоступной смысловой сверки (review_provider_configuration).",
+        "en": "Four files compared read-only; five answered model requests, six successful tools and six confirmed observations. Verification was recorded, with no mutation, commit, CI or release requirement. API reported partial because semantic review was unavailable (review_provider_configuration)."
+      }
+    },
+    {
+      "id": "ordinary-api-readonly-simple-core1009-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001009",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 7,
+        "toolCalls": 3
+      },
+      "source": "docs/local-assistant-ordinary-chat-admission.md",
+      "note": {
+        "ru": "Семь запросов с ответами, три успешных инструмента и три подтверждённых наблюдения. Проверка результата подтверждена, требований изменения, коммита, CI и релиза нет. API вернул точный partial; смысловая сверка недоступна (review_provider_configuration).",
+        "en": "Seven answered requests, three successful tools and three confirmed observations. Verification was recorded with no mutation, commit, CI or release requirement. API returned the exact partial outcome; semantic review was unavailable (review_provider_configuration)."
+      }
+    },
+    {
+      "id": "local-assistant-navigation-receipts-ui574-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.0574",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "note": {
+        "ru": "Четыре подписанных команды переключения между двумя тестовыми чатами, открытия контекста и возврата подтвердили фактическое применение renderer по отдельным поколениям навигации. Визуальная стабильность перехода не подтверждена снимком API.",
+        "en": "Four signed commands switching between two test chats, opening context and returning confirmed actual renderer application for distinct navigation generations. Visual transition stability was not confirmed by an API screenshot."
+      }
+    },
+    {
+      "id": "local-assistant-update-status-shell257-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/architecture/local-assistant-updater.md",
+      "note": {
+        "ru": "После ручной установки совместимого выпуска 1373 подписанное API вернуло фактически установленные Core 1009, оболочку 257, UI 574, CLI 117 и Updater 181. Фаза idle, список доступных модулей пуст, повторный запуск не требовался; удалённая установка не проверялась.",
+        "en": "After manual installation of compatible release 1373, the signed API returned the actual installed Core 1009, Shell 257, UI 574, CLI 117 and Updater 181. Phase idle, available modules empty, restart not required; remote installation was not tested."
+      }
+    },
+    {
       "id": "ordinary-api-readonly-review-core1008-2026-12-29",
       "date": "2026-12-29",
       "platform": "Windows",
@@ -4615,60 +4693,72 @@
     {
       "id": "local-assistant-update-status-stale-2026-12-29",
       "area": "updater",
-      "status": "open",
+      "status": "resolved",
       "title": {
         "ru": "Устаревшие установленные версии в ответе API обновлений",
         "en": "Stale installed versions in update API response"
       },
       "note": {
-        "ru": "Выпуск 1372 установлен локально, но два запроса продолжили возвращать версии выпуска 1371. Нужна актуальная сверка установленных модулей с сохранением семантики переустановки той же версии. Повтор после публикации.",
-        "en": "Release 1372 was installed locally, but two requests continued to return release 1371 versions. Installed modules must be observed afresh while retaining same-version repair semantics. Post-publication replay is required."
+        "ru": "Выпуск 1372 установлен локально, но два запроса продолжили возвращать версии выпуска 1371. Нужна актуальная сверка установленных модулей с сохранением семантики переустановки той же версии. Повтор после публикации. Повтор на выпуске 1373 подтвердил актуальные установленные версии и отсутствие ложного обновления; удалённая установка не проверялась.",
+        "en": "Release 1372 was installed locally, but two requests continued to return release 1371 versions. Installed modules must be observed afresh while retaining same-version repair semantics. Post-publication replay is required. Release 1373 replay confirmed current installed versions and no false available update; remote installation was not tested."
       },
       "source": "docs/architecture/local-assistant-updater.md",
       "history": [
         {
           "date": "2026-12-29",
           "status": "open"
+        },
+        {
+          "date": "2026-12-29",
+          "status": "resolved"
         }
       ]
     },
     {
       "id": "ordinary-api-readonly-delivery-contract-2026-12-29",
       "area": "core",
-      "status": "open",
+      "status": "resolved",
       "title": {
         "ru": "Лишние требования изменения при анализе через API",
         "en": "False mutation requirement for API analysis"
       },
       "note": {
-        "ru": "Core 1007 ошибочно потребовал изменение и запуск проверки в задаче только чтения. Нужен контракт подтверждённого режима с сохранением требований доказательств и финальной сверки; повтор установленной версии необходим.",
-        "en": "Core 1007 incorrectly required mutation and verification in a read-only request. The admitted mode must determine the delivery contract while preserving evidence and final review requirements; an installed-version replay is needed."
+        "ru": "Core 1007 ошибочно потребовал изменение и запуск проверки в задаче только чтения. Нужен контракт подтверждённого режима с сохранением требований доказательств и финальной сверки; повтор установленной версии необходим. Два прогона Core 1009 подтвердили отсутствие ложных требований изменения, коммита, CI и релиза. Проверка результата подтверждена; отдельная проблема смысловой сверки остаётся открытой.",
+        "en": "Core 1007 incorrectly required mutation and verification in a read-only request. The admitted mode must determine the delivery contract while preserving evidence and final review requirements; an installed-version replay is needed. Two Core 1009 runs confirmed no false mutation, commit, CI or release requirements. Verification was recorded; the separate semantic-review issue remains open."
       },
       "source": "docs/local-assistant-ordinary-chat-admission.md",
       "history": [
         {
           "date": "2026-12-29",
           "status": "open"
+        },
+        {
+          "date": "2026-12-29",
+          "status": "resolved"
         }
       ]
     },
     {
       "id": "ordinary-api-task-terminal-status-2026-12-29",
       "area": "core",
-      "status": "open",
+      "status": "resolved",
       "title": {
         "ru": "Завершённая задача имеет неизвестный внешний статус",
         "en": "Completed task has unknown external status"
       },
       "note": {
-        "ru": "На Core 1007 простое чтение завершилось, но API не подтвердил точный результат. Необходима проекция актуального типизированного события завершения, повтор после публикации.",
-        "en": "On Core 1007 a simple read completed but the API did not confirm the exact outcome. A projection of the current typed terminal event and a post-publication replay are required."
+        "ru": "На Core 1007 простое чтение завершилось, но API не подтвердил точный результат. Необходима проекция актуального типизированного события завершения, повтор после публикации. Core 1009 вернул точный partial в двух прогонах вместо неизвестного статуса; успешным результат не объявлен.",
+        "en": "On Core 1007 a simple read completed but the API did not confirm the exact outcome. A projection of the current typed terminal event and a post-publication replay are required. Core 1009 returned the exact partial outcome in two runs instead of unknown; the result was not falsely declared successful."
       },
       "source": "docs/local-assistant-ordinary-chat-admission.md",
       "history": [
         {
           "date": "2026-12-29",
           "status": "open"
+        },
+        {
+          "date": "2026-12-29",
+          "status": "resolved"
         }
       ]
     },
@@ -4681,11 +4771,15 @@
         "en": "Ordinary API task final review unavailable"
       },
       "note": {
-        "ru": "Два запроса сверки без учёта использования; точная причина пока неизвестна. Не помечать успех без результата проверки. Повтор на Core 1007 также не получил подтверждённую финальную сверку; причина остаётся открытой. На Core 1008 корректный простой отчёт с подтверждённым чтением снова остался partial из-за недоступной смысловой сверки.",
-        "en": "Two review requests lacked reported usage; the exact cause is still unknown. Do not mark success without verification. The Core 1007 replay also lacked confirmed final review; the cause remains open. On Core 1008 a correct simple report backed by confirmed reads again remained partial because semantic review was unavailable."
+        "ru": "Два запроса сверки без учёта использования; точная причина пока неизвестна. Не помечать успех без результата проверки. Повтор на Core 1007 также не получил подтверждённую финальную сверку; причина остаётся открытой. На Core 1008 корректный простой отчёт с подтверждённым чтением снова остался partial из-за недоступной смысловой сверки. Два прогона Core 1009 остались partial, в обоих подтверждён review_provider_configuration; итоговая сверка не подтверждена, повтор после исправления нужен.",
+        "en": "Two review requests lacked reported usage; the exact cause is still unknown. Do not mark success without verification. The Core 1007 replay also lacked confirmed final review; the cause remains open. On Core 1008 a correct simple report backed by confirmed reads again remained partial because semantic review was unavailable. Two Core 1009 runs remained partial, both with confirmed review_provider_configuration; final review was not confirmed and needs replay after a fix."
       },
       "source": "docs/architecture/local-assistant-bridge.md",
       "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        },
         {
           "date": "2026-12-29",
           "status": "open"

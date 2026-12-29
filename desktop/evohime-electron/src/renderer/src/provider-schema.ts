@@ -22,6 +22,8 @@ export interface ProviderUISchema {
   readonly supportsModelLimits: boolean
   readonly supportsEvidenceRouting: boolean
   readonly supportsAutoProbe: boolean
+  /** Authenticated model catalog only; never invoke model inference. */
+  readonly catalogOnlyProbe?: boolean
   readonly supportsLocalModelDownload: boolean
   readonly hideRateLimits?: boolean
   readonly supportsExtendedModelSpecs?: boolean
@@ -59,6 +61,7 @@ function buildOpenAICompatibleProfileSchema(profileId: ProviderProfileId): Provi
   const isCustom = profileId === 'custom'
   const isCloudflare = profileId === 'cloudflare_workers_ai'
   const isOpenRouter = profileId === 'openrouter'
+  const isRout = profileId === 'rout'
   const isDeepSeek = profileId === 'deepseek'
   const defaultTier: ModelTier = PAID_OPENAI_COMPATIBLE_PROFILES.has(profileId) ? 'paid' : 'free'
 
@@ -69,12 +72,13 @@ function buildOpenAICompatibleProfileSchema(profileId: ProviderProfileId): Provi
     requiresAccountId: isCloudflare,
     showTierSelector: profileId === 'unorouter',
     supportsRequestPacing: false,
-    supportsFreeAccessProbe: isOpenRouter || isCloudflare,
+    supportsFreeAccessProbe: isOpenRouter || isRout || isCloudflare,
     supportsModelLimits: true,
     hideRateLimits: isDeepSeek,
     supportsExtendedModelSpecs: isDeepSeek,
-    supportsEvidenceRouting: isOpenRouter,
-    supportsAutoProbe: isOpenRouter,
+    supportsEvidenceRouting: isOpenRouter || isRout,
+    supportsAutoProbe: isOpenRouter || isRout,
+    ...(isRout ? { catalogOnlyProbe: true } : {}),
     supportsLocalModelDownload: false,
     defaultTier,
     defaultProbePolicy: isOpenRouter ? 'on_first_use' : 'disabled',

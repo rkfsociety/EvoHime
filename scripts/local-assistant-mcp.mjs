@@ -1,5 +1,6 @@
 // Локальный MCP-адаптер для подтверждённого владельцем канала Eva.
 // Только stdio: никакого сетевого listener, shell, сырых инструментов или ключей в аргументах.
+import { projectSnapshotImage } from './local-assistant-snapshot-image.mjs'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { isAbsolute, basename, dirname } from 'node:path'
@@ -40,6 +41,12 @@ const proposalIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{
 const grantIdPattern = /^local-assistant-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const objectValue = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 let grantId = null
+let followupEnqueueAvailable = false
+let followupStatusAvailable = false
+const appliedSnapshotViews=new Map()
+const snapshotOperations=new Map()
+const rememberBounded=(map,key,value)=>{ if(map.size>=64&&!map.has(key))map.delete(map.keys().next().value);map.set(key,value) }
+
 // Не пересылаем в дочерний процесс переменные провайдеров или dev-подмену
 // EVOHIME_LAUNCH_CONTEXT. CLI использует обычный контекст текущего Windows-владельца.
 const inheritedNames=new Set(['PATH','SYSTEMROOT','WINDIR','LOCALAPPDATA','APPDATA','USERPROFILE','TEMP','TMP'])
@@ -117,6 +124,18 @@ const uiViewRequestSchema={type:'object',properties:{operation_id:proposalIdSche
   required:['operation_id','view'],additionalProperties:false,
   oneOf:[{properties:{view:{enum:globalViews}},not:{required:['chat_id']}},{properties:{view:{enum:chatViews}},required:['chat_id']}]}
 const uiViewReceiptSchema={type:'object',properties:{operation_id:proposalIdSchema},required:['operation_id'],additionalProperties:false}
+const snapshotRequestSchema={type:'object',properties:{operation_id:proposalIdSchema,navigation_operation_id:proposalIdSchema,view_generation:proposalIdSchema},
+  required:['operation_id','navigation_operation_id','view_generation'],additionalProperties:false}
+const chatLifecycleActions=['inspect','archive','unarchive','delete']
+const chatLifecycleProperties={operation_id:proposalIdSchema,project_id:ordinaryProjectSchema,chat_id:{type:'string',pattern:viewChatIdPattern.source}}
+const chatLifecycleRequestSchema={type:'object',properties:{...chatLifecycleProperties,action:{type:'string',enum:chatLifecycleActions}},required:['operation_id','project_id','chat_id','action'],additionalProperties:false}
+const chatLifecycleReceiptSchema={type:'object',properties:chatLifecycleProperties,required:['operation_id','project_id','chat_id'],additionalProperties:false}
+const followupStatusSchema={type:'object',properties:{operation_id:proposalIdSchema,project_id:ordinaryProjectSchema,chat_id:{type:'string',pattern:viewChatIdPattern.source}},required:['operation_id','project_id','chat_id'],additionalProperties:false}
+const followupEnqueueSchema={type:'object',properties:{...followupStatusSchema.properties,goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES}},required:['operation_id','project_id','chat_id','goal'],additionalProperties:false}
+const followupTools=[
+  {name:'control_task_enqueue',description:'Enqueue a read-only follow-up on an exact own existing API chat. Uses only verified-free Rout Qwen route; no override or fallback. Queued/paused is not dispatch. Keep the same operation_id and query control_task_queue_status after uncertainty.',inputSchema:followupEnqueueSchema},
+  {name:'control_task_queue_status',description:'Read the exact own follow-up receipt by project/chat/operation ID. No prompt, history, private route identity or automatic retry.',inputSchema:followupStatusSchema}
+]
 const toolList = [
   {name:'request_pairing',description:'Request local access. Compare the returned public fingerprint in Eva and let the owner explicitly choose one project, inventory, or the explicitly selected full-control scope. No automatic consent.',inputSchema:noArgsSchema},
   {name:'hive_inventory',description:'Read the bounded list and safe statuses of Hive projects only with explicit owner inventory access. Does not read files, open chats, submit proposals or start tasks.',inputSchema:noArgsSchema},
@@ -133,12 +152,23 @@ const toolList = [
   {name:'update_receipt',description:'Read an own updater operation receipt by exact ID. Completed means the status/check was observed, not necessarily installed or green. No automatic retry.',inputSchema:updateReceiptSchema},
   {name:'ui_view_request',description:'Request navigation to one allowlisted Eva view under the explicit owner full-control grant. Chat views require the exact previously admitted ordinary chat ID of this grant and the already selected project. Does not switch projects, modify permissions, start tasks, click controls or return screen/chat content. Pending is not applied; query ui_view_receipt with the same operation_id.',inputSchema:uiViewRequestSchema},
   {name:'ui_view_receipt',description:'Inspect the safe receipt for an own UI navigation operation by exact ID. Applied means the owner renderer confirmed the selected view and generation; other states are not proof of navigation. Does not start or retry work.',inputSchema:uiViewReceiptSchema},
+  {name:'ui_snapshot_request',description:'Request only the appearance theme-card region from the exact previously applied settings navigation and generation under explicit snapshot access. No arbitrary screen capture, coordinates, files or raw pixels from other views. Poll ui_snapshot_receipt for the same operation_id; never retry automatically.',inputSchema:snapshotRequestSchema},
+  {name:'ui_snapshot_receipt',description:'Read the exact own snapshot receipt; captured may return one validated PNG image of the appearance theme cards. Unknown is not success; no automatic retry.',inputSchema:uiViewReceiptSchema},
+  {name:'chat_lifecycle_request',description:'Inspect, archive, unarchive or delete one new disposable terminal ordinary chat belonging to this grant, with explicit chat management opt-in. Delete permanently removes that exact chat only with an additional explicit owner deletion grant; never use it for an ordinary user chat. No history access, task launch or project change. Query the same chat_lifecycle_receipt after uncertainty; never retry automatically.',inputSchema:chatLifecycleRequestSchema},
+  {name:'chat_lifecycle_receipt',description:'Read the exact own chat lifecycle receipt only. No chat content or automatic retry.',inputSchema:chatLifecycleReceiptSchema},
   {name:'cancel_proposal',description:'Cancel one own pending proposal, only with the owner-approved proposal scope. Does not stop running jobs or cancel other grants. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
 ]
 const write = value => process.stdout.write(JSON.stringify(value)+'\n')
 // Back-pressure avoids queuing unbounded output if the MCP host stops reading.
 const flushOutput = async () => { if (process.stdout.writableNeedDrain) await once(process.stdout,'drain') }
 const reply = (id,result) => write({jsonrpc:'2.0',id,result})
+const exposedTools=()=>[...toolList,...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
+function setFollowupAvailable(enqueue,status) {
+  if(followupEnqueueAvailable===enqueue&&followupStatusAvailable===status)return
+  followupEnqueueAvailable=enqueue
+  followupStatusAvailable=status
+  write({jsonrpc:'2.0',method:'notifications/tools/list_changed'})
+}
 const error = (id,code,message) => write({jsonrpc:'2.0',id,error:{code,message}})
 const resultText = (value,isError=false) => ({isError,content:[{type:'text',text:JSON.stringify(value)}]})
 const safeCode = value => value === null || (typeof value === 'string' && /^[a-z0-9_]{1,80}$/.test(value))
@@ -176,6 +206,21 @@ function updateProjection(value,args) {
   } else if(value.state==='completed')throw new Error('local_bridge_invalid_response')
   return {schema_version:1,operation_id:value.operation_id,action:value.action,state:value.state,created_at_ms:value.created_at_ms,updated_at_ms:value.updated_at_ms,result}
 }
+function snapshotProjection(value,operation,binding) {
+  if(value.schema_version!==1||value.operation_id!==operation||value.navigation_operation_id!==binding.navigation||
+    value.view_generation!==binding.generation||value.region!=='appearance_theme_cards'||
+    !['pending','leased','authorized','captured','blocked','stale','expired','unknown','consumed'].includes(value.state))
+    throw new Error('local_bridge_invalid_response')
+  if(value.state==='captured'){
+    const projected=projectSnapshotImage(value,operation,binding.navigation,binding.generation)
+    if(!projected)throw new Error('local_bridge_invalid_response')
+    return projected
+  }
+  if(!exactKeys(value,['schema_version','operation_id','navigation_operation_id','view_generation','state','region']))
+    throw new Error('local_bridge_invalid_response')
+  return resultText({schema_version:1,operation_id:operation,navigation_operation_id:binding.navigation,view_generation:binding.generation,
+    state:value.state,region:'appearance_theme_cards'})
+}
 function uiViewProjection(value,args) {
   const view=value.view, chatId=value.chat_id, generation=value.view_generation
   if(value.schema_version!==1||value.operation_id!==args.operation_id
@@ -189,6 +234,19 @@ function uiViewProjection(value,args) {
     throw new Error('local_bridge_invalid_response')
   return {schema_version:1,operation_id:value.operation_id,view,chat_id:chatId,state:value.state,
     created_at_ms:value.created_at_ms,updated_at_ms:value.updated_at_ms,view_generation:generation}
+}
+function chatLifecycleProjection(value,args) {
+  if(!objectValue(value)||value.schema_version!==1||value.operation_id!==args.operation_id
+    ||value.project_id!==args.project_id||value.chat_id!==args.chat_id
+    ||!validShellProject(value.project_id)||!validViewChatId(value.chat_id)
+    ||!chatLifecycleActions.includes(value.action)||(Object.hasOwn(args,'action')&&value.action!==args.action)
+    ||!['pending','leased','authorized','applied','blocked','stale','expired','unknown'].includes(value.state)
+    ||!safeCount(value.created_at_ms)||!safeCount(value.updated_at_ms)||value.updated_at_ms<value.created_at_ms
+    ||(value.state==='applied'?(value.action==='delete'?value.archived!==null||value.deleted!==true:typeof value.archived!=='boolean'||value.deleted!==false):value.archived!==null||value.deleted!==null)
+    ||(value.action==='archive'&&value.archived===false)||(value.action==='unarchive'&&value.archived===true))
+    throw new Error('local_bridge_invalid_response')
+  return {schema_version:1,operation_id:value.operation_id,project_id:value.project_id,chat_id:value.chat_id,
+    action:value.action,state:value.state,archived:value.archived,deleted:value.deleted,created_at_ms:value.created_at_ms,updated_at_ms:value.updated_at_ms}
 }
 const safeProjectId = value => typeof value === 'string' && value.length>0 && Buffer.byteLength(value,'utf8') <=128 && !/[\p{Cc}\p{Cs}]/u.test(value)
 const exactKeys = (value,keys) => objectValue(value) && Object.keys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k))
@@ -262,6 +320,36 @@ function ordinarySettingsValid(value) {
   return exactKeys(value,Object.keys(ordinaryFixedSettings))
     && Object.entries(ordinaryFixedSettings).every(([key,expected])=>value[key]===expected)
 }
+const validFollowupModel=model=>model==='qwen/qwen4-35b'
+function followupProjection(result,args) {
+  if(!objectValue(result)||result.schema_version!==1||result.project_id!==args.project_id||result.chat_id!==args.chat_id||result.operation_id!==args.operation_id
+    ||!validShellProject(result.project_id)||!validViewChatId(result.chat_id)
+    ||!['queued','paused','leased','dispatch_unknown','admitted','rejected','expired'].includes(result.state))
+    throw new Error('local_bridge_invalid_response')
+  const settings=result.effective_settings
+  const expected={permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',
+    model:settings?.model,reasoning_selection:'core_default',route_policy:'verified_free_only'}
+  if(!exactKeys(settings,Object.keys(expected))||!validFollowupModel(expected.model)||Object.entries(expected).some(([k,v])=>settings[k]!==v))
+    throw new Error('local_bridge_invalid_response')
+  const projected={schema_version:1,project_id:result.project_id,chat_id:result.chat_id,operation_id:result.operation_id,state:result.state,effective_settings:expected}
+  if(['dispatch_unknown','admitted'].includes(result.state)) {
+    const seed=result.chat_id.slice('local-assistant-chat-'.length), prefix='local-assistant-task-followup-'+seed+'-'
+    const turn=typeof result.task_id==='string'&&result.task_id.startsWith(prefix)?result.task_id.slice(prefix.length):null
+    if(turn===null||turn===seed||turn.length!==36||!proposalIdPattern.test(turn))throw new Error('local_bridge_invalid_response')
+    projected.task_id=result.task_id
+  }else if(Object.hasOwn(result,'task_id'))throw new Error('local_bridge_invalid_response')
+  if(result.state==='admitted') {
+    if(!['queued','started','completed','partial','failed','stopped','waiting_for_ci','budget_exhausted','unknown'].includes(result.execution_state))
+      throw new Error('local_bridge_invalid_response')
+    projected.execution_state=result.execution_state
+  }else if(Object.hasOwn(result,'execution_state'))throw new Error('local_bridge_invalid_response')
+  if(Object.hasOwn(result,'error_code')) {
+    if(!['paused','dispatch_unknown','rejected','expired'].includes(result.state)||!['verified_free_route_unavailable','followup_authority_changed','queue_dispatch_unavailable','core_restarted','owner_policy_changed','owner_lease_expired','project_changed'].includes(result.error_code))
+      throw new Error('local_bridge_invalid_response')
+    projected.error_code=result.error_code
+  }
+  return projected
+}
 function ordinaryTaskProjection(result,args) {
   const state=result.state
   if(result.schema_version!==1||result.project_id!==args.project_id||result.operation_id!==args.operation_id||
@@ -307,6 +395,11 @@ function ordinaryInventoryProjection(result) {
     projected.ordinary_task_settings={...ordinaryFixedSettings}
     projected.ordinary_task_scope_allowed=result.ordinary_task_scope_allowed
   }
+  for(const scope of ['chat_management_scope_allowed','chat_deletion_scope_allowed','ordinary_followup_scope_allowed','ordinary_followup_status_scope_allowed']) {
+    if(Object.hasOwn(result,scope)&&typeof result[scope]!=='boolean')throw new Error('local_bridge_invalid_response')
+    projected[scope]=result[scope]===true
+  }
+  if(projected.chat_deletion_scope_allowed&&!projected.chat_management_scope_allowed||projected.ordinary_followup_scope_allowed&&!projected.ordinary_followup_status_scope_allowed||projected.ordinary_followup_status_scope_allowed&&projected.ordinary_task_scope_allowed!==true)throw new Error('local_bridge_invalid_response')
   return projected
 }
 function scheduleRow(row) {
@@ -372,30 +465,36 @@ async function handle(request) {
     const supported=['2025-03-26','2024-11-05']
     const version=supported.includes(params?.protocolVersion) ? params.protocolVersion : supported[0]
     sawInitialize=true
-    reply(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'eva-local-assistant',version:'0.4.0'},
+    reply(id,{protocolVersion:version,capabilities:{tools:{listChanged:true}},serverInfo:{name:'eva-local-assistant',version:'0.4.0'},
       instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, Hive inventory, or full control. For full-control project calls provide the exact registered project_id; omit it for the old fixed-project grant. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. Full control currently permits typed direct pause/resume of a selected Hive project, existing schedule future-firing changes, and Core-registered ordinary project metadata only. The local owner Shell may separately reserve and admit a read-only ordinary task request under full control; pending is not started. It does not expose live chat membership, writable ordinary tasks or private history. Typed UI view navigation requires full control and is acknowledged by the owner renderer; exact chat target only in the already selected project. No raw commands or approval bypass.'})
     return
   }
   if (method === 'ping') { reply(id,{}); return }
   if (!initialized) { error(id,-32002,'Initialize first'); return }
-  if (method === 'tools/list') { reply(id,{tools:toolList}); return }
+  if (method === 'tools/list') { reply(id,{tools:exposedTools()}); return }
   if (method !== 'tools/call') { error(id,-32601,'Method not found'); return }
   if (!objectValue(params) || typeof params.name !== 'string') { error(id,-32602,'Invalid tool call'); return }
   const args = params.arguments ?? {}
   const name = params.name
-  if (!toolList.some(tool=>tool.name===name)) { error(id,-32602,'Unknown tool'); return }
+  if (!exposedTools().some(tool=>tool.name===name)) { error(id,-32602,'Unknown tool'); return }
   const isProposal=proposalCapabilities.includes(name)
+  const followupEnqueue=name==='control_task_enqueue'
+  const followupControl=followupEnqueue||name==='control_task_queue_status'
   const ordinarySubmit=name==='control_task_submit'
   const ordinaryTask=ordinarySubmit||name==='control_task_status'
   const lifecycle=name==='hive_lifecycle'
   const updateRequest=name==='update_request'
   const updateControl=updateRequest||name==='update_receipt'
+  const snapshotRequest=name==='ui_snapshot_request'
+  const snapshotControl=snapshotRequest||name==='ui_snapshot_receipt'
   const uiViewRequest=name==='ui_view_request'
   const uiViewControl=uiViewRequest||name==='ui_view_receipt'
+  const chatLifecycleRequest=name==='chat_lifecycle_request'
+  const chatLifecycleControl=chatLifecycleRequest||name==='chat_lifecycle_receipt'
   const scheduleSet=name==='schedule_set_enabled'
   const scheduleControl=scheduleSet||name==='schedule_inventory'
-  const expected=name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:
-    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
+  const expected=followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:
+    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:snapshotRequest?['operation_id','navigation_operation_id','view_generation']:snapshotControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
   const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
   if (targeted) expected.push('project_id')
   const explicitTaskSettings=ordinarySubmit&&objectValue(args)&&Object.hasOwn(args,'settings')
@@ -403,13 +502,18 @@ async function handle(request) {
   if(uiViewRequest&&objectValue(args)&&Object.hasOwn(args,'chat_id'))expected.push('chat_id')
   if (!exactKeys(args,expected) || (targeted && !safeProjectId(args.project_id)) ||
       ((scheduleControl||lifecycle||ordinaryTask) && !targeted) ||
-      ((scheduleSet||lifecycle||ordinaryTask||updateControl||uiViewControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
+      ((scheduleSet||lifecycle||ordinaryTask||updateControl||snapshotControl||uiViewControl||chatLifecycleControl||followupControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
       (lifecycle&&!['pause','resume'].includes(args.action)) ||
       (ordinaryTask&&!validShellProject(args.project_id)) ||
       (ordinarySubmit&&!validGoal(args.goal)) ||
       (explicitTaskSettings&&!ordinarySettingsValid(args.settings)) ||
       (updateRequest&&!['status','check'].includes(args.action)) ||
+      (snapshotRequest&&(![args.navigation_operation_id,args.view_generation].every(v=>typeof v==='string'&&v.length===36&&proposalIdPattern.test(v))||args.operation_id===args.navigation_operation_id)) ||
       (uiViewRequest&&!(globalViews.includes(args.view)?!Object.hasOwn(args,'chat_id'):chatViews.includes(args.view)&&validViewChatId(args.chat_id))) ||
+      (followupControl&&(!validShellProject(args.project_id)||!validViewChatId(args.chat_id))) ||
+      (followupEnqueue&&!validGoal(args.goal)) ||
+      (chatLifecycleControl&&(!validShellProject(args.project_id)||!validViewChatId(args.chat_id))) ||
+      (chatLifecycleRequest&&!chatLifecycleActions.includes(args.action)) ||
       (scheduleSet&&(!validScheduleId(args.schedule_id)||!validDigest(args.expected_revision)||typeof args.enabled!=='boolean')) ||
       (isProposal && (typeof args.proposal_id!=='string' || args.proposal_id.length!==36 || !proposalIdPattern.test(args.proposal_id))) ||
       (name==='submit_proposal' && !validGoal(args.goal))) {
@@ -424,6 +528,8 @@ async function handle(request) {
           || result.expires_at_ms===0 || !safeCount(result.version) || result.version===0) {
         throw new Error('local_bridge_invalid_response')
       }
+      if(grantId!==result.connection_id){appliedSnapshotViews.clear();snapshotOperations.clear()}
+      setFollowupAvailable(false,false)
       grantId=result.connection_id
       reply(id,resultText({connection_id:grantId,fingerprint:result.fingerprint,state:result.state,version:result.version,expires_at_ms:result.expires_at_ms}))
       return
@@ -434,7 +540,15 @@ async function handle(request) {
       return
     }
     if(name==='project_inventory') {
-      reply(id,resultText(ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId]))))
+      const inventory=ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId]))
+      setFollowupAvailable(inventory.ordinary_followup_scope_allowed===true,inventory.ordinary_followup_status_scope_allowed===true)
+      reply(id,resultText(inventory))
+      return
+    }
+    if(followupControl) {
+      const command=followupEnqueue?'task-enqueue':'task-queue-status'
+      const result=await usingKey(['bridge',command,grantId,args.operation_id,'--project',args.project_id,'--chat',args.chat_id],followupEnqueue?args.goal:undefined)
+      reply(id,resultText(followupProjection(result,args)))
       return
     }
     if(ordinaryTask) {
@@ -462,10 +576,36 @@ async function handle(request) {
       reply(id,resultText(updateProjection(await usingKey(cmd),args)))
       return
     }
+    if(snapshotControl) {
+      let binding=snapshotOperations.get(args.operation_id)
+      if(snapshotRequest) {
+        if(binding){reply(id,resultText({error:'snapshot_use_existing_receipt',operation_id:args.operation_id,next:'ui_snapshot_receipt'},true));return}
+        if(appliedSnapshotViews.get(args.navigation_operation_id)!==args.view_generation){
+          reply(id,resultText({error:'snapshot_navigation_not_confirmed'},true));return
+        }
+        binding={navigation:args.navigation_operation_id,generation:args.view_generation}
+        rememberBounded(snapshotOperations,args.operation_id,binding)
+      }
+      if(!binding){reply(id,resultText({error:'snapshot_binding_not_available'},true));return}
+      const cmd=['bridge',snapshotRequest?'ui-snapshot-request':'ui-snapshot-receipt',grantId,args.operation_id,
+        ...(snapshotRequest?[binding.navigation,binding.generation]:[])]
+      const receipt=await usingKey(cmd)
+      reply(id,snapshotProjection(receipt,args.operation_id,binding))
+      return
+    }
     if(uiViewControl) {
       const cmd=['bridge',uiViewRequest?'ui-view-request':'ui-view-receipt',grantId,args.operation_id,
         ...(uiViewRequest?[args.view,...(Object.hasOwn(args,'chat_id')?['--chat',args.chat_id]:[])]:[])]
-      reply(id,resultText(uiViewProjection(await usingKey(cmd),args)))
+      const view=uiViewProjection(await usingKey(cmd),args)
+      if(view.state==='applied'&&view.view==='settings') rememberBounded(appliedSnapshotViews,view.operation_id,view.view_generation)
+      else appliedSnapshotViews.delete(view.operation_id)
+      reply(id,resultText(view))
+      return
+    }
+    if(chatLifecycleControl) {
+      const cmd=['bridge',chatLifecycleRequest?'chat-lifecycle-request':'chat-lifecycle-receipt',grantId,args.operation_id,args.project_id,args.chat_id,
+        ...(chatLifecycleRequest?[args.action]:[])]
+      reply(id,resultText(chatLifecycleProjection(await usingKey(cmd),args)))
       return
     }
     const targetArg=targeted?['--project',args.project_id]:[]
@@ -492,13 +632,21 @@ async function handle(request) {
   } catch {
     // For mutating operations the response can disappear after Core saves it.
     // Return the request identity and never auto-retry or claim rejection/commit.
-    if(ordinarySubmit) {
+    if(name==='project_inventory')setFollowupAvailable(false,false)
+    if(followupEnqueue) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',project_id:args.project_id,chat_id:args.chat_id,operation_id:args.operation_id,next:'control_task_queue_status'},true))
+    } else if(ordinarySubmit) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'control_task_status'},true))
     } else if(updateRequest) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,action:args.action,next:'update_receipt'},true))
+    } else if(snapshotRequest) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,next:'ui_snapshot_receipt'},true))
     } else if(uiViewRequest) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,view:args.view,
         chat_id:args.chat_id??null,next:'ui_view_receipt'},true))
+    } else if(chatLifecycleRequest) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,
+        project_id:args.project_id,chat_id:args.chat_id,action:args.action,next:'chat_lifecycle_receipt'},true))
     } else if(scheduleSet) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'schedule_inventory'},true))
     } else if (lifecycle) {

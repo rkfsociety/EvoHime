@@ -68,7 +68,9 @@ export function AppearanceSettingsPanel({ settings, onChange }: Props): React.JS
         }}>{t('Сбросить')}</button>
       </div>
       <h4>{t('Тема')}</h4>
-      <div className="theme-cards" role="group" aria-label={t('Тема')}>
+      <div className="theme-cards" role="group" aria-label={t('Тема')}
+        data-eva-snapshot-region="appearance_theme_cards"
+        style={{ backgroundColor: 'light-dark(#f7f8fb, #151b26)', isolation: 'isolate', overflow: 'hidden' }}>
         {themes.map(([theme, label]) => (
           <button type="button" key={theme} aria-pressed={settings.theme === theme} onClick={() => patch({ theme })}>
             <span className={`theme-preview theme-preview--${theme}`} aria-hidden="true">

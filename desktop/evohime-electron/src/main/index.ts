@@ -6,8 +6,11 @@ import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_pro
 import type { AmbientHotkeyStatus, AppLocale, ListeningState, ShellDiagnostic, ShellState } from '@shared/api'
 
 import { ChatStore } from './chat-store'
+import { OrdinaryChatQueue } from './ordinary-chat-queue'
 import { LocalAssistantOrdinaryTasks, OWNER_TASK_REPLY } from './local-assistant-ordinary-tasks'
 import { LocalAssistantUiView, OWNER_UI_VIEW_REPLY } from './local-assistant-ui-view'
+import { LocalAssistantUiSnapshot, OWNER_SNAPSHOT_REPLY } from './local-assistant-ui-snapshot'
+import { LocalAssistantChatLifecycle, OWNER_CHAT_LIFECYCLE_REPLY } from './local-assistant-chat-lifecycle'
 import { materializeDelegatedChatReceipt } from './delegated-chat-receipt'
 import { CodexService } from './codex-service'
 import { JsonlLogger } from './diagnostics/logger'
@@ -90,7 +93,10 @@ let overlay: OverlayController | null = null
 let client: CorePipeClient | null = null
 let shellChats: ChatStore | null = null
 let ordinaryTasks: LocalAssistantOrdinaryTasks | null = null
+let ordinaryQueue: OrdinaryChatQueue | null = null
 let ownerUiView: LocalAssistantUiView | null = null
+let ownerUiSnapshot: LocalAssistantUiSnapshot | null = null
+let ownerChatLifecycle: LocalAssistantChatLifecycle | null = null
 let supervisorProcess: ChildProcess | null = null
 let supervisorLivenessTimer: NodeJS.Timeout | null = null
 const supervisorRecovery = new SupervisorRecovery()
@@ -241,7 +247,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       }
     })
     client.on('core-event', (event) => {
-      if (event.eventType === OWNER_TASK_REPLY || event.eventType === OWNER_UI_VIEW_REPLY || isLocalAssistantUpdateReply(event)) return
+      if (event.eventType === 'conversation.turn_queue.result' || event.eventType === 'workspace.source_preview' || event.eventType === OWNER_TASK_REPLY || event.eventType === OWNER_UI_VIEW_REPLY || event.eventType === OWNER_SNAPSHOT_REPLY || event.eventType === OWNER_CHAT_LIFECYCLE_REPLY || isLocalAssistantUpdateReply(event)) return
       lastCoreEventAtMs = Date.now()
       // Project instructions travel only through the correlated private IPC
       // request in main; never retain/broadcast the raw instruction text.
@@ -418,6 +424,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
       repair: repair!,
       chats: (shellChats = new ChatStore(ChatStore.defaultPath(dataDirectory()))),
       acknowledgeUiView: (event, payload) => ownerUiView?.acknowledge(event, payload) ?? false,
+      acknowledgeUiSnapshot: (event, payload) => ownerUiSnapshot?.acknowledge(event, payload) ?? false,
+      acknowledgeChatLifecycle: (event,payload)=>ownerChatLifecycle?.acknowledge(event,payload)??false,
       restartCore,
       updates,
       listenerRuntime: listenerRuntime!,
@@ -469,8 +477,14 @@ if (process.argv.includes('--evohime-browser-backend')) {
         broadcast({ kind: 'ordinary-chat-admitted', chatId })
       })
       ordinaryTasks.start()
+      ordinaryQueue = new OrdinaryChatQueue(client,workspaces,shellChats,()=>providers!.summary(),()=>codex?.getStatus()??Promise.resolve(null))
+      ordinaryQueue.start()
       ownerUiView = new LocalAssistantUiView(client, workspaces, shellChats, () => mainWindow)
       ownerUiView.start()
+      ownerUiSnapshot = new LocalAssistantUiSnapshot(client, ownerUiView, () => mainWindow)
+      ownerUiSnapshot.start()
+      ownerChatLifecycle=new LocalAssistantChatLifecycle(client,workspaces,shellChats,()=>mainWindow)
+      ownerChatLifecycle.start()
     }
 
     // Третья точка входа поднимается здесь, а не в панели: она глобальная и
@@ -551,8 +565,14 @@ if (process.argv.includes('--evohime-browser-backend')) {
     shutdownStarted = true
     supervisorRecovery.stop()
     ordinaryTasks?.stop()
+    ownerUiSnapshot?.stop()
+    ownerUiSnapshot = null
+    ordinaryQueue?.stop()
+    ordinaryQueue=null
     ownerUiView?.stop()
     ownerUiView = null
+    ownerChatLifecycle?.stop()
+    ownerChatLifecycle=null
     stopLocalAssistantUpdateControl?.()
     stopLocalAssistantUpdateControl = null
     client?.stop()

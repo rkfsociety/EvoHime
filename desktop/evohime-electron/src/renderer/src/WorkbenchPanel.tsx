@@ -1,3 +1,4 @@
+import { WorkbenchFileReference, useWorkbenchFileReference } from './FileReferencePreview'
 import { translate } from './i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -31,6 +32,7 @@ export function WorkbenchPanel({
   readonly events: readonly CoreEvent[]
   readonly onClose: () => void
 }): React.JSX.Element {
+  const fileReference = useWorkbenchFileReference()
   const api = useShellApi()
   const fallbackTelemetry = useContextTelemetry({chatId, events, enabled: telemetry === undefined})
   const { scopedChat: chat, analytics } = telemetry ?? fallbackTelemetry
@@ -118,7 +120,7 @@ export function WorkbenchPanel({
           <button type="button" onClick={onClose}>{translate("Скрыть")}</button>
         </div>
       </header>
-      {!presentation.collapsed ? <>
+      {fileReference ? <WorkbenchFileReference /> : !presentation.collapsed ? <>
         {notice && <p role="status" className="workbench__muted">{notice}</p>}
         <div className="workbench__tabs" role="tablist" aria-label={translate("Вкладки conversation")}>
           {(projection?.tabs ?? TAB_IDS.map((id) => ({ id, label: id, availability: 'unavailable', reason: 'projection_pending', badgeSource: 'core', persistence: 'presentation_only' }))).map((tab) => (

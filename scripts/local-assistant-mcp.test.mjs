@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
+import { deflateSync } from 'node:zlib'
+import { validSnapshotPng, projectSnapshotImage } from './local-assistant-snapshot-image.mjs'
 
 const id='local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const proposal='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -15,6 +17,8 @@ const caps=['project_status','submit_proposal','get_proposal_status','cancel_pro
 const ordinaryId='shell-project-'+'a'.repeat(64)
 const revision='b'.repeat(64)
 const viewChatId='local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const snapshotNav='12345678-1234-4234-8234-123456789abc'
+const snapshotOp='87654321-4321-4321-8321-cba987654321'
 const viewGeneration='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const ordinarySettings={permission_mode:'read_only',isolation_mode:'shared_workspace',
   provider_selection:'core_default',model_selection:'core_default',reasoning_selection:'core_default'}
@@ -35,6 +39,12 @@ const updaterFlag=path.join(__dirname,'owner-updater')
 const logFile=path.join(__dirname,'calls.jsonl')
 const proposalFile=path.join(__dirname,'proposals.json')
 const taskFile=path.join(__dirname,'tasks.json')
+const followupFlag=path.join(__dirname,'owner-followup')
+const followupRouteDownFlag=path.join(__dirname,'followup-route-down')
+const followupFile=path.join(__dirname,'followup.json')
+const chatLifecycleFile=path.join(__dirname,'chat-lifecycle.json')
+const chatManagementFlag=path.join(__dirname,'owner-chat-management')
+const chatDeletionFlag=path.join(__dirname,'owner-chat-deletion')
 const viewFile=path.join(__dirname,'views.json')
 const gateFile=path.join(__dirname,'signed-gate.txt')
 // Reproduce Core's shared signed-operation admission boundary.
@@ -71,6 +81,23 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(!['status','check'].includes(action))process.exit(7)
   const state=argv[1]==='update-request'?'queued':'completed'
   console.log(JSON.stringify({schema_version:1,operation_id:argv[3],action,state,created_at_ms:10,updated_at_ms:21,result:state==='queued'?null:{phase:'available',installed_modules:[{module:'core',version:'0.0.999',path:'PRIVATE_PATH_FIXTURE'}],available_modules:[],restart_required:false,observed_at_ms:20,check_outcome:'observed'},secret:'PRIVATE_SECRET_FIXTURE'}))
+}else if(argv[0]==='bridge'&&argv[2]==='${id}'&&['ui-snapshot-request','ui-snapshot-receipt'].includes(argv[1])){
+  validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[3]!=='${snapshotOp}')process.exit(7)
+  const request=argv[1]==='ui-snapshot-request'
+  if(request&&(argv.length!==6||argv[4]!=='${snapshotNav}'||argv[5]!=='${viewGeneration}')||!request&&argv.length!==4)process.exit(7)
+  console.log(JSON.stringify({schema_version:1,operation_id:argv[3],navigation_operation_id:'${snapshotNav}',view_generation:'${viewGeneration}',region:'appearance_theme_cards',state:request?'pending':'captured',...(!request?{mime_type:'image/png',width:1,height:1,image_base64:'PRIVATE_NOT_PNG'}:{})}))
+}else if(argv[0]==='bridge'&&argv[2]==='${id}'&&((argv[1]==='chat-lifecycle-request'&&argv.length===7)||(argv[1]==='chat-lifecycle-receipt'&&argv.length===6))){
+  validateKey(input);admit();log()
+  if(!fs.existsSync(fullFlag)||!fs.existsSync(chatManagementFlag)||argv[4]!=='${ordinaryId}'||argv[5]!=='${viewChatId}')process.exit(7)
+  const records=fs.existsSync(chatLifecycleFile)?JSON.parse(fs.readFileSync(chatLifecycleFile,'utf8')):{}
+  const operation_id=argv[3];let row=records[operation_id]
+  if(argv[1]==='chat-lifecycle-request'){
+    if(!['inspect','archive','unarchive','delete'].includes(argv[6])||argv[6]==='delete'&&!fs.existsSync(chatDeletionFlag)||row&&row.action!==argv[6])process.exit(7)
+    if(!row){row={schema_version:1,operation_id,project_id:argv[4],chat_id:argv[5],action:argv[6],state:'pending',archived:null,deleted:null,created_at_ms:10,updated_at_ms:10};records[operation_id]=row;fs.writeFileSync(chatLifecycleFile,JSON.stringify(records))}
+    if(operation_id==='${lostProposal}')process.exit(7)
+  }else if(!row)process.exit(7)
+  else row={...row,state:'applied',archived:row.action==='delete'?null:row.action==='archive',deleted:row.action==='delete',updated_at_ms:20}
+  console.log(JSON.stringify({...row,path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
 }else if(argv[0]==='bridge'&&argv[2]==='${id}'&&((['ui-view-request'].includes(argv[1])&&[5,7].includes(argv.length))||(argv[1]==='ui-view-receipt'&&argv.length===4))){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
   const records=fs.existsSync(viewFile)?JSON.parse(fs.readFileSync(viewFile,'utf8')):{}
@@ -84,11 +111,24 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
     if(operation_id==='${lostProposal}')process.exit(7)
   }else if(!row)process.exit(7)
   if(argv[1]==='ui-view-receipt')row={...row,state:'applied',updated_at_ms:20,view_generation:'${viewGeneration}'}
-  if(row.view==='settings')row={...row,state:'applied',view_generation:null}
+  if(row.view==='settings'&&operation_id!=='${snapshotNav}')row={...row,state:'applied',view_generation:null}
   console.log(JSON.stringify({...row,private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
+}else if(argv.length===8&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&argv[6]==='--chat'&&['task-enqueue','task-queue-status'].includes(argv[1])){
+  const submitting=argv[1]==='task-enqueue',data=submitting?JSON.parse(input):null
+  validateKey(submitting?data.private_key_pkcs8_hex:input);admit();log()
+  if(!fs.existsSync(fullFlag)||!fs.existsSync(followupFlag)||submitting&&fs.existsSync(followupRouteDownFlag)||argv[5]!=='${ordinaryId}'||argv[7]!=='${viewChatId}')process.exit(7)
+  const records=fs.existsSync(followupFile)?JSON.parse(fs.readFileSync(followupFile,'utf8')):{}
+  const operation_id=argv[3];let row=records[operation_id]
+  if(submitting){
+    if(Object.keys(data).sort().join(',')!=='goal,private_key_pkcs8_hex'||row&&row.goal!==data.goal)process.exit(7)
+    if(!row){row={schema_version:1,project_id:argv[5],chat_id:argv[7],operation_id,state:'queued',goal:data.goal};records[operation_id]=row;fs.writeFileSync(followupFile,JSON.stringify(records))}
+    if(operation_id==='${lostProposal}')process.exit(7)
+  }else if(!row)process.exit(7)
+  else row={...row,state:'admitted',task_id:'local-assistant-task-followup-'+argv[7].slice('local-assistant-chat-'.length)+'-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',execution_state:'completed'}
+  console.log(JSON.stringify({...row,effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default',route_policy:'verified_free_only'},private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
-  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag)}))
+  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
 }else if(argv.length===5&&argv[0]==='bridge'&&argv[1]==='schedule-inventory'&&argv[2]==='${id}'&&argv[3]==='--project'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[4]!=='other-project')process.exit(7)
   const schedule={schedule_id:'schedule-1',definition_id:'definition-1',definition_revision:1,expected_revision:'${revision}',enabled:true,kind:'daily',hour:12,minute:30,timezone_minutes:120,last_slot_present:false,path:'PRIVATE_PATH_FIXTURE'}
@@ -151,7 +191,7 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
 }else process.exit(4)
 `
 
-test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {skip:process.platform === 'win32',timeout:100_000},async()=>{
+test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {skip:process.platform === 'win32',timeout:150_000},async()=>{
   const root=await mkdtemp(join(tmpdir(),'eva-local-bridge-fixture-'))
   const executable=join(root,'eva')
   await writeFile(executable,fake)
@@ -165,11 +205,14 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
   async function rpc(method,params={}) {
     const id=++counter
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n')
-    const line=await lines.next()
-    assert.equal(line.done,false)
-    const result=JSON.parse(line.value)
-    assert.equal(result.id,id)
-    return result
+    for(;;) {
+      const line=await lines.next()
+      assert.equal(line.done,false)
+      const result=JSON.parse(line.value)
+      if(result.method==='notifications/tools/list_changed'&&result.id===undefined)continue
+      assert.equal(result.id,id)
+      return result
+    }
   }
   async function tool(name,args={}) {
     const response=await rpc('tools/call',{name,arguments:args})
@@ -180,7 +223,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await rpc('tools/list')).error.code,-32002)
     await rpc('initialize',{protocolVersion:'2025-03-26'})
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
-    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','control_task_submit','control_task_status','project_inventory','schedule_inventory','schedule_set_enabled','update_request','update_receipt','ui_view_request','ui_view_receipt',caps[3]])
+    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','control_task_submit','control_task_status','project_inventory','schedule_inventory','schedule_set_enabled','update_request','update_receipt','ui_view_request','ui_view_receipt','ui_snapshot_request','ui_snapshot_receipt','chat_lifecycle_request','chat_lifecycle_receipt',caps[3]])
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal:'test'})).value.error,'request_pairing_first')
     assert.equal((await tool('approve',{proposal_id:proposal})).rpcError,-32602)
@@ -338,6 +381,82 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.deepEqual(viewCalls.find(argv=>argv[1]==='ui-view-request'&&argv[3]===lostProposal),['bridge','ui-view-request',id,lostProposal,'chat_context','--chat',viewChatId])
     assert.deepEqual(viewCalls.find(argv=>argv[1]==='ui-view-receipt'&&argv[3]===lostProposal),['bridge','ui-view-receipt',id,lostProposal])
     assert(!JSON.stringify(viewCalls).includes('PRIVATE_'))
+    const snapArgs={operation_id:snapshotOp,navigation_operation_id:snapshotNav,view_generation:viewGeneration}
+    assert.equal((await tool('ui_snapshot_request',snapArgs)).isError,true)
+    assert.equal((await tool('ui_snapshot_receipt',{operation_id:snapshotOp})).isError,true)
+    assert.equal((await tool('ui_snapshot_request',{...snapArgs,coordinates:[0,0]})).rpcError,-32602)
+    assert.equal((await tool('ui_view_request',{operation_id:snapshotNav,view:'settings'})).value.state,'pending')
+    assert.equal((await tool('ui_view_receipt',{operation_id:snapshotNav})).value.view_generation,viewGeneration)
+    assert.equal((await tool('ui_snapshot_request',{...snapArgs,view_generation:proposal})).isError,true)
+    assert.equal((await tool('ui_snapshot_request',snapArgs)).value.state,'pending')
+    assert.equal((await tool('ui_snapshot_request',snapArgs)).value.error,'snapshot_use_existing_receipt')
+    assert.equal((await tool('ui_snapshot_receipt',{operation_id:snapshotOp})).isError,true)
+    const snapshotCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(argv=>argv[1].startsWith('ui-snapshot-'))
+    assert.deepEqual(snapshotCalls,[['bridge','ui-snapshot-request',id,snapshotOp,snapshotNav,viewGeneration],['bridge','ui-snapshot-receipt',id,snapshotOp]])
+    const chatArgs={operation_id:proposal,project_id:ordinaryId,chat_id:viewChatId}
+    assert.equal((await tool('chat_lifecycle_request',{...chatArgs,action:'purge'})).rpcError,-32602)
+    assert.equal((await tool('chat_lifecycle_request',{...chatArgs,chat_id:'foreign',action:'archive'})).rpcError,-32602)
+    assert.equal((await tool('chat_lifecycle_request',{...chatArgs,action:'archive'})).value.outcome,'unconfirmed')
+    await writeFile(join(root,'owner-chat-management'),'explicit fixture opt-in')
+    const archivePending=(await tool('chat_lifecycle_request',{...chatArgs,action:'archive'})).value
+    assert.equal(archivePending.state,'pending')
+    assert.equal(archivePending.archived,null)
+    const archiveApplied=(await tool('chat_lifecycle_receipt',chatArgs)).value
+    assert.equal(archiveApplied.state,'applied')
+    assert.equal(archiveApplied.archived,true)
+    assert.equal(archiveApplied.chat_text,undefined)
+    const lostArgs={...chatArgs,operation_id:lostProposal}
+    assert.equal((await tool('chat_lifecycle_request',{...lostArgs,action:'unarchive'})).value.next,'chat_lifecycle_receipt')
+    assert.equal((await tool('chat_lifecycle_receipt',lostArgs)).value.archived,false)
+    const deletionArgs={...chatArgs,operation_id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd'}
+    assert.equal((await tool('project_inventory')).value.chat_deletion_scope_allowed,false)
+    assert.equal((await tool('chat_lifecycle_request',{...deletionArgs,operation_id:'ffffffff-ffff-4fff-8fff-ffffffffffff',action:'delete'})).value.outcome,'unconfirmed')
+    await writeFile(join(root,'owner-chat-deletion'),'separate explicit fixture opt-in')
+    assert.equal((await tool('project_inventory')).value.chat_deletion_scope_allowed,true)
+    const deletionPending=(await tool('chat_lifecycle_request',{...deletionArgs,action:'delete'})).value
+    assert.equal(deletionPending.deleted,null)
+    assert.equal(deletionPending.archived,null)
+    const deletionApplied=(await tool('chat_lifecycle_receipt',deletionArgs)).value
+    assert.equal(deletionApplied.state,'applied')
+    assert.equal(deletionApplied.archived,null)
+    assert.equal(deletionApplied.deleted,true)
+    assert.equal((await tool('chat_lifecycle_request',{...deletionArgs,action:'archive'})).isError,true)
+    const followupArgs={project_id:ordinaryId,chat_id:viewChatId,operation_id:proposal}
+    assert.equal((await tool('control_task_enqueue',{...followupArgs,goal:'followup'})).rpcError,-32602)
+    assert.equal((await tool('project_inventory')).value.ordinary_followup_scope_allowed,false)
+    await writeFile(join(root,'owner-followup'),'supported signed backend')
+    assert.equal((await tool('project_inventory')).value.ordinary_followup_scope_allowed,true)
+    assert((await rpc('tools/list')).result.tools.some(row=>row.name==='control_task_enqueue'))
+    assert.equal((await tool('control_task_enqueue',{...followupArgs,goal:'followup',model:'other'})).rpcError,-32602)
+    assert.equal((await tool('control_task_enqueue',{...followupArgs,chat_id:'foreign',goal:'followup'})).rpcError,-32602)
+    const enqueued=(await tool('control_task_enqueue',{...followupArgs,goal:'followup'})).value
+    assert.equal(enqueued.state,'queued')
+    assert.equal(enqueued.goal,undefined)
+    assert.equal(enqueued.effective_settings.route_policy,'verified_free_only')
+    const completed=(await tool('control_task_queue_status',followupArgs)).value
+    assert.equal(completed.state,'admitted')
+    assert.equal(completed.execution_state,'completed')
+    assert.equal(completed.chat_text,undefined)
+    const lostFollowup={...followupArgs,operation_id:lostProposal}
+    assert.equal((await tool('control_task_enqueue',{...lostFollowup,goal:'lost followup'})).value.next,'control_task_queue_status')
+    assert.equal((await tool('control_task_queue_status',lostFollowup)).value.execution_state,'completed')
+    const followupCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(argv=>argv[1]==='task-enqueue'||argv[1]==='task-queue-status')
+    assert.deepEqual(followupCalls.filter(argv=>argv[3]===lostProposal),[
+      ['bridge','task-enqueue',id,lostProposal,'--project',ordinaryId,'--chat',viewChatId],
+      ['bridge','task-queue-status',id,lostProposal,'--project',ordinaryId,'--chat',viewChatId]
+    ])
+    await writeFile(join(root,'followup-route-down'),'route no longer available')
+    const down=(await tool('project_inventory')).value
+    assert.equal(down.ordinary_followup_scope_allowed,false)
+    assert.equal(down.ordinary_followup_status_scope_allowed,true)
+    const downTools=(await rpc('tools/list')).result.tools
+    assert(!downTools.some(row=>row.name==='control_task_enqueue'))
+    assert(downTools.some(row=>row.name==='control_task_queue_status'))
+    assert.equal((await tool('control_task_enqueue',{...followupArgs,goal:'followup'})).rpcError,-32602)
+    assert.equal((await tool('control_task_queue_status',lostFollowup)).value.execution_state,'completed')
+    await rm(join(root,'owner-followup'))
+    assert.equal((await tool('project_inventory')).value.ordinary_followup_scope_allowed,false)
+    assert(!(await rpc('tools/list')).result.tools.some(row=>row.name==='control_task_enqueue'||row.name==='control_task_queue_status'))
     const schedules=await tool('schedule_inventory',{project_id:'other-project'})
     assert.equal(schedules.value.schedules[0].path,undefined)
     assert.equal(schedules.value.schedules[0].expected_revision,revision)
@@ -351,4 +470,37 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     if(child.exitCode===null){child.kill();await closed}
     await rm(root,{recursive:true,force:true})
   }
+})
+
+test('snapshot PNG projection accepts one bounded exact RGB image, rejecting disguised chunks and trailing compressed bytes',()=>{
+  const chunk=(type,data)=>{
+    const code=Buffer.from(type,'latin1'), length=Buffer.alloc(4), checksum=Buffer.alloc(4)
+    length.writeUInt32BE(data.length)
+    let crc=0xffffffff
+    for(const byte of Buffer.concat([code,data])){
+      crc^=byte
+      for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)
+    }
+    checksum.writeUInt32BE((crc^0xffffffff)>>>0)
+    return Buffer.concat([length,code,data,checksum])
+  }
+  const header=Buffer.alloc(13)
+  header.writeUInt32BE(1,0);header.writeUInt32BE(1,4);header[8]=8;header[9]=2
+  const pixels=deflateSync(Buffer.from([0,24,42,60]))
+  const png=(type='IDAT',compressed=pixels)=>Buffer.concat([
+    Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk(type,compressed),chunk('IEND',Buffer.alloc(0))
+  ])
+  const bytes=png()
+  assert.equal(validSnapshotPng(bytes,1,1),true)
+  assert.equal(validSnapshotPng(bytes,2,1),false)
+  assert.equal(validSnapshotPng(png('\u00c9DAT'),1,1),false)
+  assert.equal(validSnapshotPng(png('IDAT',Buffer.concat([pixels,Buffer.from([1,2,3])])),1,1),false)
+  const receipt={schema_version:1,operation_id:snapshotOp,navigation_operation_id:snapshotNav,
+    view_generation:viewGeneration,region:'appearance_theme_cards',state:'captured',mime_type:'image/png',
+    width:1,height:1,image_base64:bytes.toString('base64')}
+  const projected=projectSnapshotImage(receipt,snapshotOp,snapshotNav,viewGeneration)
+  assert.equal(projected.isError,false)
+  assert.equal(projected.content[1].type,'image')
+  assert.equal(projected.content[1].data,receipt.image_base64)
+  assert.equal(projectSnapshotImage({...receipt,secret:'PRIVATE'},snapshotOp,snapshotNav,viewGeneration),null)
 })

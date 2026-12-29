@@ -58,6 +58,7 @@ pub struct LiteRouterProvider {
     /// Safe default when no explicit per-model concurrency limit is set.
     default_concurrency_limit: u32,
     hive_free_retry_gap: Option<Duration>,
+    verified_free_fence: Option<crate::verified_free_route::VerifiedFreeRouteFence>,
 }
 
 impl LiteRouterProvider {
@@ -211,7 +212,37 @@ impl LiteRouterProvider {
             model_rate_limits,
             default_concurrency_limit,
             hive_free_retry_gap: None,
+            verified_free_fence: None,
         })
+    }
+
+    pub(crate) fn with_verified_free_fence(
+        &self,
+        fence: crate::verified_free_route::VerifiedFreeRouteFence,
+    ) -> Result<Self, ProviderError> {
+        fence.check_send(self.config.model.as_str())?;
+        let client = crate::client_builder_with_identity()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|_| ProviderError::Config("verified_free_transport_unavailable".into()))?;
+        Ok(Self {
+            config: self.config.clone(),
+            client,
+            retry: self.retry.clone(),
+            reasoning_effort: self.reasoning_effort,
+            request_gate: Arc::clone(&self.request_gate),
+            pacing: self.pacing,
+            model_rate_limits: self.model_rate_limits.clone(),
+            default_concurrency_limit: self.default_concurrency_limit,
+            hive_free_retry_gap: None,
+            verified_free_fence: Some(fence),
+        })
+    }
+
+    pub(crate) fn is_verified_free_restricted(&self) -> bool {
+        self.verified_free_fence.is_some()
     }
 
     /// Keeps retries within one Hive model call from bypassing the Core cooldown.
@@ -342,6 +373,10 @@ impl LiteRouterProvider {
         options: ChatRequestOptions,
     ) -> Result<reqwest::Response, ProviderError> {
         let current_model = self.resolve_initial_model(Some(model));
+        if let Some(fence) = &self.verified_free_fence {
+            fence.check_send_async(&current_model).await?;
+            fence.check_send(&current_model)?;
+        }
         let tools = tools.map(wire_tools);
         let has_tools = tools.as_ref().is_some_and(|specs| !specs.is_empty());
         let is_deepseek = self
@@ -453,6 +488,12 @@ impl LiteRouterProvider {
             let mut request = self.client.post(self.config.chat_completions_url());
             if !self.config.api_key.is_empty() {
                 request = request.bearer_auth(&self.config.api_key);
+            }
+            // Final pricing fence follows all potentially long quota, RPM and
+            // concurrency waits. Every retry re-enters this boundary.
+            if let Some(fence) = &self.verified_free_fence {
+                fence.check_send_async(&current_model).await?;
+                fence.check_send(&current_model)?;
             }
             let request_started = Instant::now();
             let send_result = request.json(&body).send().await;
@@ -973,6 +1014,7 @@ impl ModelProvider for LiteRouterProvider {
             pacing: self.pacing,
             default_concurrency_limit: self.default_concurrency_limit,
             hive_free_retry_gap: self.hive_free_retry_gap,
+            verified_free_fence: self.verified_free_fence.clone(),
         };
         let request_messages = messages.to_vec();
         let model = model.to_string();
@@ -1062,6 +1104,7 @@ impl ModelProvider for LiteRouterProvider {
             pacing: self.pacing,
             default_concurrency_limit: self.default_concurrency_limit,
             hive_free_retry_gap: self.hive_free_retry_gap,
+            verified_free_fence: self.verified_free_fence.clone(),
         };
         let model = self.resolve_initial_model(None);
         let request_messages = messages.to_vec();
@@ -1152,6 +1195,7 @@ impl ModelProvider for LiteRouterProvider {
             pacing: self.pacing,
             default_concurrency_limit: self.default_concurrency_limit,
             hive_free_retry_gap: self.hive_free_retry_gap,
+            verified_free_fence: self.verified_free_fence.clone(),
         };
         let model = self.resolve_initial_model(model);
         let request_messages = messages.to_vec();
@@ -1208,6 +1252,7 @@ impl ModelProvider for LiteRouterProvider {
             pacing: self.pacing,
             default_concurrency_limit: self.default_concurrency_limit,
             hive_free_retry_gap: self.hive_free_retry_gap,
+            verified_free_fence: self.verified_free_fence.clone(),
         };
         let model = self.resolve_initial_model(model);
         let request_messages = messages.to_vec();

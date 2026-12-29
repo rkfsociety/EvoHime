@@ -156,7 +156,8 @@ async fn authenticates_and_sends_commands_over_duplex_transport() {
                 "headless-cli",
                 "replay",
                 "resync",
-                "local-assistant-bridge-v1"
+                "local-assistant-bridge-v1",
+                "ordinary_chat_signed_followup"
             ]
         );
         assert_eq!(

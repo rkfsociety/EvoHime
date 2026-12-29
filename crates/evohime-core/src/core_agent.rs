@@ -1479,6 +1479,13 @@ impl TaskExecutor for ToolAgent {
         cancellation: CancellationToken,
         events: EventSink,
     ) -> BoxFuture<'static, Result<String, AgentRunError>> {
+        if crate::local_assistant_read_only::is_task(&task_id) {
+            return Box::pin(async {
+                Err(AgentRunError::Internal(
+                    "local_assistant_read_only_boundary".into(),
+                ))
+            });
+        }
         if preferred_route_hint.as_deref() == Some("codex_cli") {
             return Box::pin(run_codex_cli(
                 task_id,
@@ -1541,8 +1548,89 @@ impl TaskExecutor for ToolAgent {
                 events,
             ));
         }
-        let agent = self.clone_for_task();
+        let mut agent = self.clone_for_task();
         Box::pin(async move {
+            if crate::local_assistant_followup::task_ids(&task_id).is_some() {
+                let journal = agent.journal.as_ref().ok_or_else(|| {
+                    AgentRunError::Internal("local_assistant_admission_missing".into())
+                })?;
+                let chat = context.conversation_id.as_deref().ok_or_else(|| {
+                    AgentRunError::Internal("local_assistant_admission_missing".into())
+                })?;
+                let a = crate::local_assistant_read_only::followup_authority(
+                    journal,
+                    &task_id,
+                    chat,
+                    &workspace_root,
+                )
+                .await
+                .ok_or_else(|| {
+                    AgentRunError::Internal("local_assistant_admission_missing".into())
+                })?;
+                let witness =
+                    crate::local_assistant_followup::take_gateway(&task_id).ok_or_else(|| {
+                        AgentRunError::Internal(
+                            "local_assistant_verified_free_route_required".into(),
+                        )
+                    })?;
+                let source = witness.gateway;
+                let expected = a.clone();
+                let bound_journal = journal.clone();
+                let bound_task = task_id.clone();
+                let bound_chat = chat.to_owned();
+                let bound_workspace = workspace_root.clone();
+                let cancel = cancellation.clone();
+                let original_guard = witness.guard;
+                let guard: crate::local_assistant_followup::Liveness = Arc::new(move || {
+                    let (expected, journal, task, chat, workspace, cancel, original_guard) = (
+                        expected.clone(),
+                        bound_journal.clone(),
+                        bound_task.clone(),
+                        bound_chat.clone(),
+                        bound_workspace.clone(),
+                        cancel.clone(),
+                        original_guard.clone(),
+                    );
+                    Box::pin(async move {
+                        if cancel.is_cancelled() || !(original_guard)().await {
+                            return false;
+                        }
+                        let valid = crate::local_assistant_read_only::followup_authority(
+                            &journal, &task, &chat, &workspace,
+                        )
+                        .await
+                        .as_ref()
+                            == Some(&expected);
+                        valid && !cancel.is_cancelled() && (original_guard)().await
+                    })
+                });
+                if !Arc::ptr_eq(&source, &agent.latest_gateway())
+                    || source
+                        .verified_free_route_identity(&a.route, &a.model)
+                        .ok()
+                        .as_deref()
+                        != Some(a.route_identity.as_str())
+                {
+                    return Err(AgentRunError::Internal(
+                        "local_assistant_verified_free_route_required".into(),
+                    ));
+                }
+                source
+                    .refresh_verified_free_route_with_guard(&a.route, &a.model, guard.clone())
+                    .await
+                    .map_err(AgentRunError::Provider)?;
+                if !Arc::ptr_eq(&source, &agent.latest_gateway()) {
+                    return Err(AgentRunError::Internal(
+                        "local_assistant_verified_free_route_required".into(),
+                    ));
+                }
+                agent.gateway = Arc::new(
+                    source
+                        .restricted_verified_free_route_with_guard(&a.route, &a.model, guard)
+                        .map_err(AgentRunError::Provider)?,
+                );
+                agent.gateway_slot = None;
+            }
             agent
                 .run_once_with_cancellation(
                     task_id,

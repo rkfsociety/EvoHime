@@ -474,9 +474,13 @@ describe.runIf(process.platform === 'win32')('core pipe client', () => {
   it('handshakes and reports the negotiated protocol', async () => {
     const pipeName = uniquePipeName()
     let requestedResync = false
+    let offeredCapabilities: readonly string[] = []
     server = await startStubCore(pipeName, {
       onCommand: (command) => {
-        if (command.handshake) return [readyFrame()]
+        if (command.handshake) {
+          offeredCapabilities = command.handshake.capabilities ?? []
+          return [readyFrame()]
+        }
         if (command.resyncRequest) {
           requestedResync = true
           return [resyncEndFrame(0, false)]
@@ -490,6 +494,7 @@ describe.runIf(process.platform === 'win32')('core pipe client', () => {
     target.start()
     const state = await connected
 
+    expect(offeredCapabilities).toEqual(expect.arrayContaining(['local_assistant_ui_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue']))
     expect(state.protocol).toEqual({ major: 1, minor: 0 })
     expect(state.coreVersion).toBe('0.1.0-test')
     expect(state.capabilities).toEqual(['conversation_event_log', 'conversation_workbench', 'goals', 'replay', 'resync', 'skills', 'task_checkpoint', 'workflow_builder'])

@@ -8,8 +8,10 @@
 ## Получение совместимого клиента
 
 `cli` — существующий нативный модуль `eva.exe`. Его артефакт содержит один
-исполняемый файл; MCP-скрипт `scripts/local-assistant-mcp.mjs` относится к
-исходникам соответствующего полного SHA, а не входит в установленную Еву.
+исполняемый файл; MCP-адаптер `scripts/local-assistant-mcp.mjs` и его
+обязательный соседний модуль `scripts/local-assistant-snapshot-image.mjs`
+относятся к исходникам одного соответствующего полного SHA и не входят в
+установленную Еву. Их нужно извлекать и проверять вместе.
 Не заменяйте вручную `eva.exe`, Core, файлы конфигурации или штатное обновление.
 Сначала установите официальный совместимый комплект обычным обновлением.
 
@@ -30,33 +32,35 @@ if ($sha -notmatch '^[0-9a-f]{40}$') { throw 'Нужен проверенный 
 $dest = Join-Path $env:LOCALAPPDATA "EvoHimeMcpClient\$sha"
 if (Test-Path -LiteralPath $dest) { throw 'Выберите новый пустой каталог клиента' }
 New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null
-$expected = git -C $repo rev-parse --verify "$($sha):scripts/local-assistant-mcp.mjs"
-if ($LASTEXITCODE -ne 0 -or $expected -notmatch '^[0-9a-f]{40}$') { throw 'Нет файла из выбранного SHA' }
-$script = Join-Path $dest 'local-assistant-mcp.mjs'
-$psi = [System.Diagnostics.ProcessStartInfo]::new()
-$psi.FileName = (Get-Command git -CommandType Application).Source
-$psi.UseShellExecute = $false
-$psi.RedirectStandardOutput = $true
-$psi.CreateNoWindow = $true
-foreach ($arg in @('-C', $repo, 'cat-file', 'blob', $expected)) {
-    $psi.ArgumentList.Add($arg)
+foreach ($name in @('local-assistant-mcp.mjs', 'local-assistant-snapshot-image.mjs')) {
+    $expected = git -C $repo rev-parse --verify "$($sha):scripts/$name"
+    if ($LASTEXITCODE -ne 0 -or $expected -notmatch '^[0-9a-f]{40}$') { throw 'Нет файла из выбранного SHA' }
+    $script = Join-Path $dest $name
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = (Get-Command git -CommandType Application).Source
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.CreateNoWindow = $true
+    foreach ($arg in @('-C', $repo, 'cat-file', 'blob', $expected)) {
+        $psi.ArgumentList.Add($arg)
+    }
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $output = [System.IO.File]::Open($script, [System.IO.FileMode]::CreateNew)
+        try { $proc.StandardOutput.BaseStream.CopyTo($output) }
+        finally { $output.Dispose() }
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { throw 'git cat-file failed' }
+    } finally { $proc.Dispose() }
+    $actual = git -C $repo hash-object --no-filters "$script"
+    if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Git blob скрипта не совпадает' }
+    Get-FileHash -Algorithm SHA256 -LiteralPath $script
 }
-$proc = [System.Diagnostics.Process]::Start($psi)
-try {
-    $output = [System.IO.File]::Open($script, [System.IO.FileMode]::CreateNew)
-    try { $proc.StandardOutput.BaseStream.CopyTo($output) }
-    finally { $output.Dispose() }
-    $proc.WaitForExit()
-    if ($proc.ExitCode -ne 0) { throw 'git cat-file failed' }
-} finally { $proc.Dispose() }
-$actual = git -C $repo hash-object --no-filters "$script"
-if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Git blob скрипта не совпадает' }
-Get-FileHash -Algorithm SHA256 -LiteralPath $script
 ```
 
-Сохраните выведенный SHA-256 и полный SHA публикации. При перемещении скрипта
-проверьте SHA-256 снова. Для нового выпуска не смешивайте непроверенный
-скрипт с прежним CLI. Скопируйте путь к настоящему установленному `eva.exe`
+Сохраните оба выведенных SHA-256 и полный SHA публикации. При перемещении
+клиента сохраняйте оба файла в одном каталоге и проверяйте их SHA-256 снова.
+Для нового выпуска не смешивайте файлы разных SHA или с прежним CLI. Скопируйте путь к настоящему установленному `eva.exe`
 из проверенной установки; не скачивайте одноимённые бинарники отдельно у
 третьих лиц.
 
@@ -166,6 +170,62 @@ CI проверяет протокол подписи, allowlist CLI и синт
   интерфейс не перехватывается. Принимаемая квитанция `applied` историческая,
   не изображение текущего экрана; `unknown`, `stale`, `blocked`, `expired`
   не успех и не повод отправлять новый UUID автоматически.
+- Кандидат ограниченного изображения: отдельное явное разрешение владельца на
+  снимки интерфейса необходимо даже при полном доступе. После подтверждённой
+  `applied` навигации `settings` вызовите
+  `ui_snapshot_request {operation_id,navigation_operation_id,view_generation}`
+  с новым UUID операции, точным ID навигации и её поколением из квитанции.
+  `ui_snapshot_receipt {operation_id}` читает ту же квитанцию без повторного
+  запроса. `captured` может вернуть одно проверенное PNG только карточек тем
+  оформления (до 960×720 и 160 КиБ); произвольные экраны, окна, координаты,
+  пути, DOM и историю чатов запрос не поддерживает. Нет сохранения снимков на диск
+  штатным мостом. `pending`, `blocked`, `stale`, `expired`, `unknown`,
+  `consumed` не означают получение изображения. После неопределённого
+  результата запросите квитанцию того же UUID, не повторяйте снимок автоматически.
+  Проверка формата PNG, точных полей, границ и отсутствия посторонних данных
+  покрывается синтетическим stdio и тестами проекции в CI; живое получение
+  изображения на соответствующем установленном комплекте ещё подлежит проверке.
+- Подписанная очередь продолжений: после подтверждения современной Core
+  возможности `ordinary_chat_signed_followup` и подписанного
+  `project_inventory` с `ordinary_followup_scope_allowed:true` клиент
+  показывает `control_task_enqueue {project_id,chat_id,operation_id,goal}`.
+  Отдельное `ordinary_followup_status_scope_allowed:true` разрешает
+  `control_task_queue_status {project_id,chat_id,operation_id}` даже при
+  недоступном маршруте; оно не разрешает enqueue. При отсутствии
+  подтверждения соответствующий инструмент недоступен, старый маршрут
+  `control_task_submit` не подставляется. Существующий собственный API-чат
+  текущего гранта сохраняет точную идентичность; новая очередь может принять
+  запрос во время работы предыдущей задачи, но не запускает его параллельно.
+  Действует только read-only, общий workspace и проверенный бесплатный
+  Rout.my / Qwen 4 35B без платной или автоматической альтернативы. Нельзя
+  задавать произвольный провайдер, модель, режим доступа, путь или ключ.
+  Квитанция `queued`, `paused`, `leased` не подтверждает запуск; только
+  `admitted` сообщает точный task ID и состояние выполнения именно его.
+  При неопределённом результате запросите ту же квитанцию, не отправляйте
+  новый UUID автоматически. После перезапуска очередь требует явного
+  возобновления владельцем. Никакой истории, текста запроса или закрытых
+  параметров маршрута в квитанции. Работа подтверждается совместимым CI и
+  отдельной живой проверкой, а не наличием кода.
+- Кандидат управления тестовыми чатами: `chat_lifecycle_request {operation_id,project_id,chat_id,action}` и
+  `chat_lifecycle_receipt {operation_id,project_id,chat_id}`. Доступны только
+  собственные новые специально помеченные одноразовые обычные API-чаты
+  текущего гранта после завершения задачи, с отдельно включённым владельцем
+  разрешением управления чатами. `inspect`, `archive`, `unarchive` не
+  удаляют данные. `delete` требует дополнительного явного разрешения
+  владельца на удаление (по умолчанию выключено; в `project_inventory` поля
+  `chat_management_scope_allowed` и `chat_deletion_scope_allowed` показывают
+  разрешённые категории, а не гарантируют успешную операцию)
+  и выполняется только для того же точного целевого чата. Чат пользователя,
+  произвольные старые чаты, историю задач, файлы и проекты удалять нельзя.
+  У каждой операции свой UUID v4, связанный подписью с проектом, чатом и действием.
+  При неопределённом результате запросите ту же квитанцию, не создавайте
+  новый запрос автоматически. Квитанция `applied` с `deleted:true` и
+  `archived:null` подтверждает только заявленную операцию на точном чате,
+  а не удаление всей истории или резервных копий. Для применённых остальных
+  действий `deleted:false`, `archived` — логическое состояние архива.
+  Для неприменённых действий оба поля `null`. После удаления не запрашивайте
+  новый `inspect`, используйте историческую точную квитанцию удаления.
+  Живое подтверждение на опубликованном Windows-комплекте пока отдельно.
 - `update_request {operation_id,action}` (`status` или `check`) и
   `update_receipt {operation_id}` требуют отдельную действующую категорию
   проверки обновлений. Проверка не применяет обновление и не перезапускает
@@ -180,6 +240,6 @@ CI проверяет протокол подписи, allowlist CLI и синт
 Запуск обычных задач требует подтверждённого Shell действующего членства и
 резервирования чата без вытеснения. Новый UI-контракт требует зелёного CI и
 живой проверки соответствующего Windows-комплекта. Управление конкретной
-моделью, изменение проекта, захват снимка окна и безопасное применение
+моделью, изменение проекта, произвольный захват окна и безопасное применение
 обновления с перезапуском остаются отдельными этапами. Полный автономный
 цикл «тест → исправление → обновление → повтор» не подтверждён.

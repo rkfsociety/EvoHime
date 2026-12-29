@@ -13,6 +13,46 @@ fn snapshot_matches_profile(
         && snapshot.profile_content_hash == profile.content_hash
 }
 
+fn manual_probe_mode_matches_profile(
+    catalog_only: bool,
+    profile: Option<evohime_model_gateway::ProviderProfileId>,
+) -> bool {
+    use evohime_model_gateway::ProviderProfileId;
+    if catalog_only {
+        profile == Some(ProviderProfileId::Rout)
+    } else {
+        profile == Some(ProviderProfileId::OpenRouter)
+    }
+}
+
+#[cfg(test)]
+mod manual_probe_mode_tests {
+    use super::*;
+    use evohime_model_gateway::ProviderProfileId;
+
+    #[test]
+    fn catalog_consent_cannot_dispatch_legacy_inference_after_profile_switch() {
+        assert!(manual_probe_mode_matches_profile(
+            true,
+            Some(ProviderProfileId::Rout)
+        ));
+        assert!(!manual_probe_mode_matches_profile(
+            true,
+            Some(ProviderProfileId::OpenRouter)
+        ));
+        assert!(!manual_probe_mode_matches_profile(true, None));
+        assert!(manual_probe_mode_matches_profile(
+            false,
+            Some(ProviderProfileId::OpenRouter)
+        ));
+        assert!(!manual_probe_mode_matches_profile(
+            false,
+            Some(ProviderProfileId::Rout)
+        ));
+        assert!(!manual_probe_mode_matches_profile(false, None));
+    }
+}
+
 impl IpcBridge {
     pub(crate) fn image_generation_runtime(
         &self,
@@ -294,12 +334,14 @@ impl IpcBridge {
         Ok(persisted)
     }
 
-    /// Runs one consented, bounded OpenRouter free-access probe for the active
-    /// provider profile and durably publishes only redacted evidence metadata.
+    /// Runs one consented, bounded free-access verification for the active
+    /// supported provider profile. Rout uses catalog metadata only; OpenRouter
+    /// retains its existing semantic probe. Only redacted evidence is published.
     pub(crate) async fn run_manual_free_access_probe(
         &self,
         model_id: &str,
         confirmed_possible_cost: bool,
+        catalog_only: bool,
     ) -> serde_json::Value {
         use crate::free_access_probe::{
             classify_provider_failure, collect_probe_evidence, failure_evidence,
@@ -325,7 +367,12 @@ impl IpcBridge {
         let Some(route) = config.routes.get(&route_name).cloned() else {
             return failure_payload(FreeProbeFailureCode::AuthorityUnavailable);
         };
-        if route.provider_profile_id != Some(evohime_model_gateway::ProviderProfileId::OpenRouter) {
+        let is_rout =
+            route.provider_profile_id == Some(evohime_model_gateway::ProviderProfileId::Rout);
+        // A catalog-only request must never become an inference probe after
+        // a concurrent profile switch. Conversely legacy inference consent
+        // does not implicitly opt into the new Rout verification operation.
+        if !manual_probe_mode_matches_profile(catalog_only, route.provider_profile_id) {
             return failure_payload(FreeProbeFailureCode::AuthorityUnavailable);
         }
         let Ok(profile) =
@@ -419,15 +466,38 @@ impl IpcBridge {
         if cancellation.is_cancelled() {
             return failure_payload(FreeProbeFailureCode::Cancelled);
         }
+        // A catalog response from a previous credential/profile generation
+        // must never become the current provider's successful proof.
+        if is_rout {
+            let Some(current) = self.gateway_config_snapshot() else {
+                return failure_payload(FreeProbeFailureCode::AuthorityUnavailable);
+            };
+            let current_profile = current.routes.get(&route_name).and_then(|current_route| {
+                crate::free_provider_reliability_routing::ProviderProfile::from_route_config(
+                    current_route,
+                )
+                .ok()
+            });
+            if current.default_route != route_name || current_profile.as_ref() != Some(&profile) {
+                return failure_payload(FreeProbeFailureCode::ConsentOrCredentialRequired);
+            }
+        }
         let state = evidence.observed_state;
         let failure_code = evidence.failure_reason.clone();
-        let strict_eligible = evidence.is_strictly_free_at(now_ms);
+        let strict_eligible = evidence.is_strictly_free_at(crate::task_memory::now_millis());
+        let probe_kind = if is_rout {
+            "catalog_only"
+        } else {
+            "semantic_completion"
+        };
         let observed_at_ms = evidence.observed_at_ms;
         let expires_at_ms = evidence.expires_at_ms;
         let confidence_bps = evidence.confidence_bps;
         match self.remember_free_access_evidence(evidence).await {
             Ok(true) => serde_json::json!({
                 "model": model_id,
+                "profile_id": profile.provider_id,
+                "probe_kind": probe_kind,
                 "state": state,
                 "strict_eligible": strict_eligible,
                 "failure_code": failure_code,
@@ -438,6 +508,8 @@ impl IpcBridge {
             }),
             _ => serde_json::json!({
                 "model": model_id,
+                "profile_id": profile.provider_id,
+                "probe_kind": probe_kind,
                 "state": "unknown",
                 "strict_eligible": false,
                 "failure_code": "evidence_storage_unavailable",

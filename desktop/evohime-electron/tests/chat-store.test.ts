@@ -1,10 +1,12 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { createHash } from 'node:crypto'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { ChatStore, HIVE_SYSTEM_CHAT_ID, MAX_CHATS_PER_WORKSPACE, titleFromPrompt } from '../src/main/chat-store'
+import { ChatStore, HIVE_SYSTEM_CHAT_ID, MAX_CHATS_PER_WORKSPACE, ownerOrdinaryChatIds, titleFromPrompt } from '../src/main/chat-store'
+import { shellProjectId } from '../src/main/workspace-store'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
 /**
@@ -39,6 +41,213 @@ afterEach(() => {
 })
 
 describe('chat store', () => {
+  function disposableFixture() {
+    const path=storePath(),store=newStore(path)
+    const suffix='12345678-1234-4234-8234-123456789abc'
+    const seed={chatId:'local-assistant-chat-'+suffix,taskId:'local-assistant-task-'+suffix,clientMessageId:'local-assistant-message-'+suffix,
+      workspacePath:'C:\\work\\project',prompt:'Review the existing project'}
+    const authority={connectionId:'local-assistant-22345678-1234-4234-8234-123456789abc',grantRevision:4,
+      projectId:shellProjectId(seed.workspacePath),projectVersion:2,identityDigest:'a'.repeat(64),
+      promptDigest:createHash('sha256').update(seed.prompt,'utf8').digest('hex')}
+    const target={chatId:seed.chatId,taskId:seed.taskId,clientMessageId:seed.clientMessageId,workspacePath:seed.workspacePath,...authority}
+    return {path,store,seed,authority,target}
+  }
+
+  it('creates a main-private exact disposable seed only on definite trusted admission',async()=>{
+    const f=disposableFixture()
+    expect(await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)).toBe('admitted')
+    expect(await f.store.withDisposableOrdinarySeed(f.target,async state=>state.archived)).toBe(false)
+    expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async()=>true)).toBe(true)
+    const row=await f.store.open(f.seed.chatId)
+    expect(row).not.toHaveProperty('disposableOrdinarySeeds')
+    expect(JSON.stringify(row)).not.toContain(f.authority.connectionId)
+    expect(JSON.stringify(await f.store.listAll())).not.toContain(f.authority.connectionId)
+    const doc=JSON.parse(readFileSync(f.path,'utf8'))
+    expect(doc.disposableOrdinarySeeds).toHaveLength(1)
+    expect(doc.disposableOrdinarySeeds[0]).toMatchObject(f.target)
+    expect(doc.disposableOrdinarySeeds[0]).not.toHaveProperty('prompt')
+    for(const changed of [{grantRevision:5},{connectionId:'local-assistant-32345678-1234-4234-8234-123456789abc'},
+      {identityDigest:'b'.repeat(64)},{promptDigest:'c'.repeat(64)},{projectVersion:3}]) {
+      expect(await f.store.withDisposableOrdinarySeed({...f.target,...changed},async()=>true)).toBeNull()
+    }
+    const other=await f.store.create(f.seed.workspacePath)
+    await f.store.renameChat(other!.id,'Other chat')
+    expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async()=>true)).toBe(true)
+  })
+
+  it('changes only the archive bit and marker atomically for a trusted lifecycle, preserves exact seed through restart/unarchive',async()=>{
+    const f=disposableFixture()
+    await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)
+    const original=await f.store.open(f.seed.chatId)
+    expect(await f.store.withDisposableOrdinarySeed(f.target,async state=>{
+      expect(state.archived).toBe(false)
+      return state.setArchived(true)
+    })).toBe(true)
+    const archived=await f.store.open(f.seed.chatId)
+    expect(archived).toEqual({...original,archived:true})
+    expect(await f.store.list(f.seed.workspacePath)).toEqual([])
+    const reopened=newStore(f.path)
+    expect(await reopened.withDisposableOrdinarySeed(f.target,async state=>state.archived,true)).toBe(true)
+    await expect(reopened.withDisposableOrdinarySeed(f.target,async state=>state.setArchived(false),true)).rejects.toThrow('Lifecycle mutation unavailable')
+    await expect(reopened.withOrdinaryManualMutation([f.seed.chatId],()=>true)).rejects.toThrow('Archived ordinary chat')
+    expect(await reopened.withDisposableOrdinarySeed(f.target,async state=>state.setArchived(false))).toBe(false)
+    expect(await reopened.open(f.seed.chatId)).toEqual(original)
+    expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async state=>state.archived,true)).toBe(false)
+  })
+
+  it('stores a non-content deletion tombstone atomically and reconciles only the exact operation after restart',async()=>{
+    const f=disposableFixture(),op='12345678-1234-4234-8234-123456789abe'
+    await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)
+    await f.store.withDisposableOrdinarySeed(f.target,async state=>{await state.deleteFromList(op,'12345678-1234-4234-8234-123456789abf');return true})
+    const reopened=newStore(f.path)
+    expect(await reopened.open(f.seed.chatId)).toBeNull()
+    expect(await reopened.withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+    expect(await reopened.withDisposableDeletionObservation(f.target,op,async()=>true)).toBe(true)
+    expect(await reopened.withDisposableDeletionObservation(f.target,'12345678-1234-4234-8234-123456789abf',async()=>true)).toBeNull()
+    expect(JSON.stringify(JSON.parse(readFileSync(f.path,'utf8')).disposableDeletionTombstones)).not.toContain(f.seed.prompt)
+    expect(await reopened.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)).toBe('reservation_failed')
+  })
+
+  it('rejects escaped and duplicated local lifecycle closures, and manual unarchive retires the marker',async()=>{
+    const f=disposableFixture()
+    await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)
+    let escaped:((archived:boolean)=>Promise<boolean>)|undefined
+    await f.store.withDisposableOrdinarySeed(f.target,async state=>{escaped=state.setArchived;return true})
+    await expect(escaped!(true)).rejects.toThrow('Lifecycle mutation unavailable')
+    await f.store.withDisposableOrdinarySeed(f.target,async state=>{
+      await state.setArchived(true)
+      await expect(state.setArchived(false)).rejects.toThrow('Lifecycle mutation unavailable')
+      return true
+    })
+    await f.store.setArchived(f.seed.chatId,false)
+    expect(await f.store.withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+  })
+
+  it('reconciliation bypasses cached state after prior mutation queue drains',async()=>{
+    const f=disposableFixture()
+    await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)
+    const other=newStore(f.path)
+    await other.withDisposableOrdinarySeed(f.target,async state=>state.setArchived(true))
+    // Simulation of disk state changed by a completed older-process mutation;
+    // reconciliation is read-only, exact disk observation, not a replay.
+    expect(await f.store.withDisposableOrdinarySeed(f.target,async state=>state.archived,true)).toBe(true)
+    expect(await f.store.withOrdinaryMutationDrain(async()=>true)).toBe(true)
+  })
+
+  it('reserves signed followups in the exact existing owner lineage, idempotently and without recreating a disposable marker',async()=>{
+    const f=disposableFixture()
+    await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)
+    const suffix=f.seed.chatId.slice('local-assistant-chat-'.length),turn='12345678-1234-4234-8234-123456789abf',goal='Exact signed followup'
+    const input={...f.authority,chatId:f.seed.chatId,workspacePath:f.seed.workspacePath,originTaskId:f.seed.taskId,
+      taskId:'local-assistant-task-followup-'+suffix+'-'+turn,clientMessageId:'local-assistant-message-followup-'+suffix+'-'+turn,
+      goal,promptDigest:createHash('sha256').update(goal,'utf8').digest('hex')}
+    let acked=0
+    const ack=async()=>{acked++;return true}
+    expect(await f.store.withSignedQueueAdmission({...input,grantRevision:99},async()=>true,ack)).toBeNull()
+    expect(await f.store.withSignedQueueAdmission(input,async()=>false,ack)).toBeNull()
+    expect(await f.store.withSignedQueueAdmission(input,async()=>true,ack)).toBe(true)
+    const reopened=newStore(f.path)
+    expect(await reopened.withSignedQueueAdmission(input,async()=>true,ack)).toBe(true)
+    expect(acked).toBe(2)
+    expect((await reopened.open(f.seed.chatId))?.messages.map(m=>m.prompt)).toEqual([f.seed.prompt,goal])
+    expect(await reopened.withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+    await reopened.withOrdinaryManualMutation([f.seed.chatId],()=>true)
+    expect(await reopened.withSignedQueueAdmission(input,async()=>true,ack)).toBeNull()
+  })
+
+  it('never promotes unknown, rejected, legacy or malformed external authority into a disposable marker',async()=>{
+    for(const kind of ['unknown','rejected','legacy','wrong-digest'] as const) {
+      const f=disposableFixture()
+      const outcome=kind==='unknown'||kind==='rejected'?kind:'admitted'
+      const authority=kind==='legacy'?undefined:kind==='wrong-digest'?{...f.authority,promptDigest:'f'.repeat(64)}:f.authority
+      expect(await f.store.withOrdinaryReservation(f.seed,async()=>outcome,authority)).toBe(outcome)
+      expect(await f.store.withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+      expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+    }
+  })
+
+  it.each(['append','rename-aba','archive-aba','session-aba','workbench-aba'] as const)('retires the marker on %s including metadata restored to its original value',async kind=>{
+    const f=disposableFixture()
+    await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)
+    if(kind==='append') await f.store.appendPrompt(f.seed.chatId,'manual-task','Manual message','manual-message')
+    else if(kind==='rename-aba') {
+      await f.store.renameChat(f.seed.chatId,'Changed')
+      await f.store.renameChat(f.seed.chatId,titleFromPrompt(f.seed.prompt))
+    } else if(kind==='archive-aba') {
+      await f.store.setArchived(f.seed.chatId,true)
+      await f.store.setArchived(f.seed.chatId,false)
+    } else if(kind==='session-aba') {
+      await f.store.saveSessionSettings(f.seed.chatId,{permissionMode:'full'})
+      await f.store.saveSessionSettings(f.seed.chatId,{permissionMode:'read_only'})
+    } else {
+      await f.store.saveWorkbenchPresentation(f.seed.chatId,{activeTab:'files',splitRatio:0.6,collapsed:true})
+      await f.store.saveWorkbenchPresentation(f.seed.chatId,{activeTab:'tasks',splitRatio:0.5,collapsed:false})
+    }
+    expect(await f.store.withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+    expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+  })
+
+  it('serializes the exact local proof and durable manual-start retirement before dispatch, even without appendPrompt',async()=>{
+    const f=disposableFixture()
+    await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)
+    let release!:()=>void, entered!:()=>void
+    const wait=new Promise<void>(resolve=>{release=resolve})
+    const started=new Promise<void>(resolve=>{entered=resolve})
+    const proof=f.store.withDisposableOrdinarySeed(f.target,async()=>{entered();await wait;return true})
+    await started
+    let dispatched=false
+    const ids=ownerOrdinaryChatIds(f.seed.chatId,f.seed.taskId,f.seed.clientMessageId,'other')
+    expect(ids).toEqual([f.seed.chatId])
+    const manual=f.store.withOrdinaryManualMutation(ids,()=>{
+      dispatched=true
+      expect(JSON.parse(readFileSync(f.path,'utf8')).disposableOrdinarySeeds).toBeUndefined()
+      return false // a rejected start still retires the marker
+    })
+    await Promise.resolve()
+    expect(dispatched).toBe(false)
+    release()
+    expect(await proof).toBe(true)
+    expect(await manual).toBe(false)
+    expect(dispatched).toBe(true)
+    expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+    expect((await f.store.open(f.seed.chatId))?.taskIds).toEqual([f.seed.taskId])
+  })
+
+  it('refuses malformed extra raw events or duplicate marker rows, even if the legacy parser drops them',async()=>{
+    for(const kind of ['extra-message','duplicate-marker','unknown-field','wrong-schema'] as const) {
+      const f=disposableFixture()
+      await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)
+      const doc=JSON.parse(readFileSync(f.path,'utf8'))
+      if(kind==='extra-message') doc.chats[0].messages.push({taskId:'bad',prompt:''})
+      else if(kind==='duplicate-marker') doc.disposableOrdinarySeeds.push({...doc.disposableOrdinarySeeds[0]})
+      else if(kind==='unknown-field') doc.chats[0].ownerEdited=true
+      else doc.version=99
+      writeFileSync(f.path,JSON.stringify(doc),'utf8')
+      expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+    }
+  })
+
+  it('reserves one durable ordinary queued message, deduplicates replay and keeps unknown receipt', async () => {
+    const path=storePath(),chatId='12345678-1234-4234-8234-123456789abc',workspacePath='C:\\work\\project'
+    const store=new ChatStore(path,()=>1,()=>chatId)
+    await store.create(workspacePath)
+    const seed={chatId,workspacePath,taskId:'task-queued',clientMessageId:'message-queued',prompt:'same message'}
+    const ack=async()=>({value:'unknown',rejected:false})
+    const foreignTask='local-assistant-task-12345678-1234-4234-8234-123456789abc'
+    expect(await store.withQueuedOrdinaryMessage({...seed,taskId:foreignTask},ack)).toBeNull()
+    expect(await store.withOrdinaryQueueAdmission('local-assistant-chat-'+chatId,seed.taskId,seed.clientMessageId,workspacePath,async()=>true)).toBeNull()
+    expect(await store.withQueuedOrdinaryMessage(seed,ack)).toBe('unknown')
+    expect(await store.withQueuedOrdinaryMessage(seed,ack)).toBe('unknown')
+    expect(await store.withQueuedOrdinaryMessage({...seed,prompt:'different'},ack)).toBeNull()
+    await store.appendPrompt(chatId,seed.taskId,seed.prompt,seed.clientMessageId)
+    const saved=await newStore(path).open(chatId)
+    expect(saved?.messages.map(m=>m.clientMessageId)).toEqual([seed.clientMessageId])
+    expect(await store.withOrdinaryQueueAdmission(chatId,seed.taskId,seed.clientMessageId,workspacePath,async()=>true)).toBe(true)
+    const rejected={...seed,taskId:'other-task',clientMessageId:'other-message'}
+    expect(await store.withQueuedOrdinaryMessage(rejected,async()=>({value:'rejected',rejected:true}))).toBe('rejected')
+    expect((await store.open(chatId))?.messages).toHaveLength(1)
+  })
+
   it('reserves an ordinary assistant chat before ack, never evicts, and keeps ambiguous admissions', async () => {
     const path = storePath()
     const store = newStore(path)

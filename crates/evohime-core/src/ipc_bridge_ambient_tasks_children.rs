@@ -461,6 +461,83 @@ impl IpcBridge {
                 } else {
                     None
                 };
+                // Normal project UUID chats take the owner-owned FIFO path.
+                // Reserved API/delegation/Hive/scheduled namespaces remain separate.
+                if crate::ordinary_chat_turn_queue::ordinary_chat_id(&start.conversation_id)
+                    && has_client_message
+                    && !start.workspace_path.is_empty()
+                    && authenticated_client.is_some_and(|client| {
+                        client
+                            .client_capabilities
+                            .iter()
+                            .any(|cap| cap == "ordinary_chat_turn_queue")
+                    })
+                {
+                    let verified = authenticated_client.is_some_and(|client| {
+                        client.client_role == "shell" && client.owner_shell_verified
+                    });
+                    let result = async {
+                        if !verified
+                            || !start.hive_project_id.is_empty()
+                            || !start.hive_project_root.is_empty()
+                        {
+                            return Err("permission_denied");
+                        }
+                        let coordinator = self
+                            .coordinator
+                            .as_ref()
+                            .ok_or("task_runtime_unavailable")?;
+                        let project_id = format!(
+                            "shell-project-{}",
+                            crate::task_memory::project_scope_id(&start.workspace_path)
+                        );
+                        let identity = {
+                            let db = self.journal.database().lock().await;
+                            let record = db
+                                .get_project(&project_id)
+                                .map_err(|_| "storage_failed")?
+                                .ok_or("project_not_available")?;
+                            crate::typed_agent_handoff_contract::resolve_project_identity(&record)
+                                .map_err(|_| "project_not_available")?
+                        };
+                        let mut binding = build_session_binding_from_start_task(&start);
+                        if let Some(receipt) = pinned_workspace {
+                            binding
+                                .get_or_insert_with(Default::default)
+                                .pinned_workspace = Some(receipt);
+                        }
+                        let turn = crate::ordinary_chat_turn_queue::Turn {
+                            conversation_id: start.conversation_id.clone(),
+                            task_id: start.task_id.clone(),
+                            client_message_id: start.client_message_id.clone(),
+                            prompt: start.prompt.clone(),
+                            workspace_path: start.workspace_path.clone(),
+                            canonical_workspace: identity.canonical_workspace,
+                            project_id,
+                            project_version: identity.project_version,
+                            identity_digest: identity.identity_digest,
+                            preferred_route_hint: start_task_route_hint(&start),
+                            goal_id: (!start.goal_id.is_empty()).then_some(start.goal_id.clone()),
+                            session_binding: binding,
+                            workspace_selection_version: start
+                                .workspace_selection
+                                .as_ref()
+                                .map(|value| value.version),
+                            signed_authority: None,
+                        };
+                        crate::ordinary_chat_turn_queue::accept(&self.journal, coordinator, &turn)
+                            .await
+                    }
+                    .await;
+                    let payload=serde_json::to_vec(&serde_json::json!({
+                        "request_id":request_id,"conversation_id":start.conversation_id,"task_id":start.task_id,
+                        "client_message_id":start.client_message_id,
+                        "accepted":result.is_ok(),"state":result.as_ref().ok(),"error_code":result.as_ref().err()
+                    })).map_err(|error|FrameError::Io(error.to_string()))?;
+                    self.write_response(writer, "conversation.turn_queue.result", payload)
+                        .await?;
+                    return Ok(());
+                }
                 let mut should_dispatch = true;
                 let mut conversation_context = None;
                 if has_conversation {

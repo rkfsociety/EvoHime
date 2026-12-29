@@ -77,6 +77,35 @@ impl IpcBridge {
                 } else {
                     request.operation.clone()
                 };
+                if operation == "source_preview" {
+                    let verified = authenticated_client.is_some_and(|client| {
+                        client.client_role == "shell" && client.owner_shell_verified
+                    });
+                    let project_id = request.owner_scope.clone();
+                    let logical_path = request.logical_path.clone();
+                    let result = if verified
+                        && request.request_id == request_id
+                        && request.content.is_empty()
+                        && request.expected_hash.len() == 64
+                        && request.expected_hash.bytes().all(|b| b.is_ascii_hexdigit())
+                        && request.idempotency_key == request_id
+                    {
+                        self.dispatch_revision_safe_workspace_files(operation, request)
+                            .await
+                            .ok()
+                            .and_then(|bytes| {
+                                serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+                            })
+                    } else {
+                        None
+                    };
+                    let payload = serde_json::to_vec(&serde_json::json!({
+                        "request_id":request_id,"project_id":project_id,"logical_path":logical_path,"result":result
+                    })).map_err(|error| FrameError::Io(error.to_string()))?;
+                    self.write_response(writer, "workspace.source_preview", payload)
+                        .await?;
+                    return Ok(());
+                }
                 let result = self
                     .dispatch_revision_safe_workspace_files(operation, request)
                     .await?;
@@ -805,15 +834,30 @@ impl IpcBridge {
                 if request.operation.starts_with("local_bridge.") =>
             {
                 let event_type = match request.operation.as_str() {
-                    "local_bridge.owner_task_requests" | "local_bridge.owner_task_ack" => {
-                        "local_assistant_owner_task.result"
-                    }
+                    "local_bridge.owner_task_requests"
+                    | "local_bridge.owner_task_ack"
+                    | "local_bridge.owner_queue_poll"
+                    | "local_bridge.owner_queue_ack"
+                    | "local_bridge.owner_queue_resume" => "local_assistant_owner_task.result",
                     "local_bridge.owner_update_poll" | "local_bridge.owner_update_ack" => {
                         "local_assistant_owner_update.result"
                     }
                     "local_bridge.owner_ui_view_poll"
                     | "local_bridge.owner_ui_view_authorize"
                     | "local_bridge.owner_ui_view_ack" => "local_assistant_owner_ui_view.result",
+                    "local_bridge.owner_snapshot_poll"
+                    | "local_bridge.owner_snapshot_authorize"
+                    | "local_bridge.owner_snapshot_begin"
+                    | "local_bridge.owner_snapshot_chunk"
+                    | "local_bridge.owner_snapshot_finish" => {
+                        "local_assistant_owner_snapshot.result"
+                    }
+                    "local_bridge.owner_chat_lifecycle_poll"
+                    | "local_bridge.owner_chat_lifecycle_authorize"
+                    | "local_bridge.owner_chat_lifecycle_ack"
+                    | "local_bridge.owner_chat_lifecycle_reconcile" => {
+                        "local_assistant_owner_chat_lifecycle.result"
+                    }
                     _ => "local_assistant_bridge.result",
                 };
                 let result = self

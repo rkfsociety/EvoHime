@@ -222,6 +222,102 @@ fn resolve_inside(root: &Path, relative_path: &str) -> std::io::Result<PathBuf> 
     }
 }
 
+/// Narrow user-clicked source preview paths; not a new filesystem permission.
+pub(crate) fn valid_source_reference(path: &str) -> bool {
+    if path.is_empty() || path.len() > 900 || path.starts_with('/') || path.contains('\\') {
+        return false;
+    }
+    let parts: Vec<_> = path.split('/').collect();
+    if parts.iter().any(|part| {
+        let lower = part.to_lowercase();
+        let base = lower.split('.').next().unwrap_or_default();
+        part.is_empty()
+            || part.starts_with('.')
+            || part.ends_with('.')
+            || part.trim() != *part
+            || !part
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
+            || ["con", "prn", "aux", "nul"].contains(&base)
+            || (base.len() == 4
+                && (base.starts_with("com") || base.starts_with("lpt"))
+                && matches!(base.as_bytes()[3], b'1'..=b'9'))
+            || [
+                "secret",
+                "credential",
+                "password",
+                "token",
+                "private-key",
+                "private_key",
+                "privatekey",
+                "api-key",
+                "api_key",
+                "apikey",
+                "keystore",
+            ]
+            .iter()
+            .any(|value| lower.contains(*value))
+    }) {
+        return false;
+    }
+    if [
+        "uploads",
+        "outputs",
+        "scratch",
+        "workspace",
+        "node_modules",
+        "target",
+    ]
+    .contains(&parts[0].to_ascii_lowercase().as_str())
+    {
+        return false;
+    }
+    let extension = parts
+        .last()
+        .and_then(|part| part.rsplit_once('.'))
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    extension.is_some_and(|ext| {
+        [
+            "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "java", "kt", "c", "h",
+            "cpp", "hpp", "cs", "swift", "wgsl", "glsl", "css", "scss", "html", "md", "mdx", "txt",
+            "sql",
+        ]
+        .contains(&ext.as_str())
+    })
+}
+
+/// Refuse obvious embedded credentials rather than rendering a partial key.
+pub(crate) fn source_preview_contains_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("-----begin") && lower.contains("private key-----") {
+        return true;
+    }
+    text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\\' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+            )
+    })
+    .any(|token| {
+        let value = token.trim_matches(|c: char| {
+            !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '/' | '+' | '=')
+        });
+        let lower = value.to_ascii_lowercase();
+        [
+            "sk-",
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "aiza",
+            "xoxb-",
+            "xoxp-",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(*prefix) && value.len() >= 24)
+    })
+}
+
 fn normalize_relative_path(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     if normalized.is_empty() {
@@ -620,5 +716,39 @@ mod tests {
 
         assert!(read_text_file(&root, "large.txt", MAX_READ_BYTES).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod source_reference_tests {
+    use super::{source_preview_contains_secret, valid_source_reference};
+    #[test]
+    fn source_reference_rejects_sensitive_and_escaping_paths() {
+        assert!(source_preview_contains_secret(
+            "-----BEGIN PRIVATE KEY-----"
+        ));
+        assert!(source_preview_contains_secret(&format!(
+            "ghp_{}",
+            "x".repeat(32)
+        )));
+        assert!(!source_preview_contains_secret("fn main() {}"));
+        assert!(valid_source_reference("crates/core/src/main.rs"));
+        assert!(valid_source_reference("README.md"));
+        for path in [
+            "../main.rs",
+            "src/../main.rs",
+            "C:/main.rs",
+            "/tmp/main.rs",
+            "uploads/file.txt",
+            "src/.env",
+            "src/private_key.txt",
+            "src/credentials.md",
+            "CON.txt",
+            "src//main.rs",
+            "src/file.rs:3",
+            "src\\main.rs",
+        ] {
+            assert!(!valid_source_reference(path), "{path}");
+        }
     }
 }

@@ -56,6 +56,18 @@ function sameOrigin(a: UiViewSnapshot, b: UiViewSnapshot): boolean {
   return a.view === b.view && a.chatId === b.chatId && a.workspace === b.workspace &&
     a.auxPanel === b.auxPanel && a.settingsOpen === b.settingsOpen
 }
+function samePresentation(a: UiViewSnapshot, b: UiViewSnapshot): boolean {
+  return sameOrigin(a, b) && a.settingsTab === b.settingsTab
+    && a.protectedState === b.protectedState && a.composerSafe === b.composerSafe
+}
+export interface SettingsPresentation {
+  readonly navigationOperationId: string
+  readonly viewGeneration: string
+}
+function settingsPresentationSafe(snapshot: UiViewSnapshot): boolean {
+  return matchesUiView(snapshot, { view: 'settings' }) && !snapshot.protectedState && snapshot.composerSafe
+    && document.visibilityState === 'visible' && document.hasFocus()
+}
 
 /** Single private UI transaction; user interaction invalidates proof of a pristine remote-opened pane. */
 export function canNavigateUiView(snapshot: UiViewSnapshot, pristine: boolean): boolean {
@@ -76,6 +88,7 @@ export function useUiViewNavigation(api: ShellApi | null, snapshot: UiViewSnapsh
   apply: (target: UiViewTarget) => void): {
     request: UiViewRequest | null
     presented: (request: UiViewRequest) => void
+    getSettingsPresentation: () => SettingsPresentation | null
   } {
   const snapshotRef = useRef(snapshot)
   const applyRef = useRef(apply)
@@ -85,15 +98,35 @@ export function useUiViewNavigation(api: ShellApi | null, snapshot: UiViewSnapsh
   const lastInteractionAt = useRef(-Infinity)
   const composing = useRef(false)
   const pristineRef = useRef<{ snapshot: UiViewSnapshot; epoch: number } | null>(null)
+  const presentationEpoch = useRef(0)
+  const settingsPresentation = useRef<{ identity: SettingsPresentation; snapshot: UiViewSnapshot } | null>(null)
+  const invalidatePresentation = useCallback(() => {
+    presentationEpoch.current += 1
+    settingsPresentation.current = null
+  }, [])
+  const getSettingsPresentation = useCallback((): SettingsPresentation | null => {
+    const record = settingsPresentation.current
+    const actual = snapshotRef.current
+    if (!record) return null
+    if (!samePresentation(record.snapshot, actual) || !settingsPresentationSafe(actual)) {
+      invalidatePresentation()
+      return null
+    }
+    return record.identity
+  }, [invalidatePresentation])
   useLayoutEffect(() => {
+    if (!samePresentation(snapshotRef.current, snapshot)) invalidatePresentation()
     snapshotRef.current = snapshot
     applyRef.current = apply
-  }, [snapshot, apply])
+  }, [snapshot, apply, invalidatePresentation])
 
-  const acknowledge = useCallback((req: UiViewRequest, outcome: UiViewAck['outcome']) => {
-    if (!api) return
-    void api.invoke('uiView.ack', { operationId: req.operationId, viewGeneration: req.viewGeneration,
-      target: req.target, outcome }).catch(() => undefined)
+  const acknowledge = useCallback(async (req: UiViewRequest, outcome: UiViewAck['outcome']): Promise<boolean> => {
+    if (!api) return false
+    try {
+      const result = await api.invoke('uiView.ack', { operationId: req.operationId, viewGeneration: req.viewGeneration,
+        target: req.target, outcome })
+      return result.ok && result.value.accepted === true
+    } catch { return false }
   }, [api])
 
   const finish = useCallback((pending: Pending, outcome: UiViewAck['outcome']) => {
@@ -101,7 +134,19 @@ export function useUiViewNavigation(api: ShellApi | null, snapshot: UiViewSnapsh
     pendingRef.current = null
     if (pending.timeout !== undefined) clearTimeout(pending.timeout)
     setRequest(null)
-    acknowledge(pending.request, outcome)
+    const actual = snapshotRef.current
+    const capturedEpoch = presentationEpoch.current
+    const req = pending.request
+    // Only an accepted ack for the actual safe appearance presentation may
+    // seed a later snapshot. A local change before the ack invalidates it.
+    void acknowledge(req, outcome).then(accepted => {
+      if (accepted && outcome === 'applied' && req.target.view === 'settings'
+        && presentationEpoch.current === capturedEpoch && samePresentation(actual, snapshotRef.current)
+        && settingsPresentationSafe(actual)) {
+        settingsPresentation.current = { identity: { navigationOperationId: req.operationId,
+          viewGeneration: req.viewGeneration }, snapshot: actual }
+      }
+    })
   }, [acknowledge])
 
   const presented = useCallback((req: UiViewRequest) => {
@@ -125,7 +170,7 @@ export function useUiViewNavigation(api: ShellApi | null, snapshot: UiViewSnapsh
   useEffect(() => {
     if (!api) return
     const seen = new Set<string>()
-    const markInteraction = () => { epoch.current += 1; lastInteractionAt.current = Date.now(); pristineRef.current = null }
+    const markInteraction = () => { epoch.current += 1; lastInteractionAt.current = Date.now(); pristineRef.current = null; invalidatePresentation() }
     const beginComposition = () => { composing.current = true; markInteraction() }
     const endComposition = () => { composing.current = false; markInteraction() }
     window.addEventListener('compositionstart', beginComposition, true)
@@ -134,10 +179,14 @@ export function useUiViewNavigation(api: ShellApi | null, snapshot: UiViewSnapsh
     // only invalidates the proof that a remotely opened editable pane is pristine.
     const interactions = ['pointerdown', 'click', 'keydown', 'beforeinput', 'change', 'drop', 'submit'] as const
     for (const type of interactions) window.addEventListener(type, markInteraction, { capture: true, passive: true })
+    const presentationEvents = ['scroll', 'resize', 'blur', 'focus'] as const
+    for (const type of presentationEvents) window.addEventListener(type, invalidatePresentation, true)
+    document.addEventListener('visibilitychange', invalidatePresentation)
     const unsubscribe = api.subscribe(event => {
       if (event.kind !== 'ui-view-request') return
       const req = parseUiViewRequest(event.request)
       if (!req || seen.has(req.viewGeneration)) return
+      invalidatePresentation()
       seen.add(req.viewGeneration)
       if (seen.size > 256) {
         const first = seen.values().next()
@@ -182,14 +231,17 @@ export function useUiViewNavigation(api: ShellApi | null, snapshot: UiViewSnapsh
       window.removeEventListener('compositionstart', beginComposition, true)
       window.removeEventListener('compositionend', endComposition, true)
       for (const type of interactions) window.removeEventListener(type, markInteraction, true)
+      for (const type of presentationEvents) window.removeEventListener(type, invalidatePresentation, true)
+      document.removeEventListener('visibilitychange', invalidatePresentation)
+      invalidatePresentation()
       const pending = pendingRef.current
       pendingRef.current = null
       if (pending?.timeout !== undefined) clearTimeout(pending.timeout)
       pristineRef.current = null
     }
-  }, [api, acknowledge, finish])
+  }, [api, acknowledge, finish, invalidatePresentation])
 
-  return { request, presented }
+  return { request, presented, getSettingsPresentation }
 }
 
 /** Mounted inside the actual view's Suspense boundary, not the navigation header. */

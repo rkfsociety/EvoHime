@@ -264,6 +264,162 @@ fn valid_shell_project(id: &str) -> bool {
         .is_some_and(|digest| valid_hex(digest, 32))
 }
 
+fn followup_chat_seed(chat_id: &str) -> Option<&str> {
+    chat_id
+        .strip_prefix("local-assistant-chat-")
+        .filter(|id| valid_uuid(id))
+}
+
+fn followup_task_matches(task_id: &str, chat_id: &str) -> bool {
+    let Some(seed) = followup_chat_seed(chat_id) else {
+        return false;
+    };
+    task_id
+        .strip_prefix("local-assistant-task-followup-")
+        .and_then(|id| id.strip_prefix(seed))
+        .and_then(|id| id.strip_prefix('-'))
+        .is_some_and(|turn| valid_uuid(turn) && turn != seed)
+}
+
+fn valid_followup_model(model: &str) -> bool {
+    model == "qwen/qwen4-35b"
+}
+
+fn safe_followup_settings(value: &Value) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let model = value["model"]
+        .as_str()
+        .filter(|model| valid_followup_model(model))
+        .ok_or(invalid)?;
+    let expected = json!({
+        "permission_mode":"read_only","isolation_mode":"shared_workspace",
+        "provider":"openai_compatible","profile_id":"rout","model":model,
+        "reasoning_selection":"core_default","route_policy":"verified_free_only"
+    });
+    if *value != expected {
+        return Err(invalid.into());
+    }
+    Ok(expected)
+}
+
+#[derive(serde::Serialize)]
+struct FollowupIntent<'a> {
+    chat_id: &'a str,
+    goal_sha256: &'a str,
+}
+
+fn followup_digest(chat_id: &str, goal: Option<&str>) -> Result<String, String> {
+    let invalid = "invalid_local_bridge_followup";
+    if followup_chat_seed(chat_id).is_none() || goal.is_some_and(|goal| !valid_goal(goal)) {
+        return Err(invalid.into());
+    }
+    let bytes = match goal {
+        Some(goal) => {
+            let hash =
+                hex::encode(ring::digest::digest(&ring::digest::SHA256, goal.as_bytes()).as_ref());
+            serde_json::to_vec(&FollowupIntent {
+                chat_id,
+                goal_sha256: &hash,
+            })
+            .map_err(|_| invalid.to_owned())?
+        }
+        None => chat_id.as_bytes().to_vec(),
+    };
+    Ok(hex::encode(
+        ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref(),
+    ))
+}
+
+fn safe_followup_receipt(
+    value: &Value,
+    project_id: &str,
+    chat_id: &str,
+    operation_id: &str,
+) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let state = value["state"].as_str().ok_or(invalid)?;
+    if value["schema_version"].as_u64() != Some(1)
+        || value["project_id"].as_str() != Some(project_id)
+        || value["chat_id"].as_str() != Some(chat_id)
+        || value["operation_id"].as_str() != Some(operation_id)
+        || !valid_shell_project(project_id)
+        || followup_chat_seed(chat_id).is_none()
+        || !valid_uuid(operation_id)
+        || !matches!(
+            state,
+            "queued"
+                | "paused"
+                | "leased"
+                | "dispatch_unknown"
+                | "admitted"
+                | "rejected"
+                | "expired"
+        )
+    {
+        return Err(invalid.into());
+    }
+    let mut result = json!({
+        "schema_version":1,"project_id":project_id,"chat_id":chat_id,"operation_id":operation_id,
+        "state":state,"effective_settings":safe_followup_settings(&value["effective_settings"])?
+    });
+    if matches!(state, "admitted" | "dispatch_unknown") {
+        let task = value["task_id"]
+            .as_str()
+            .filter(|task| followup_task_matches(task, chat_id))
+            .ok_or(invalid)?;
+        result["task_id"] = json!(task);
+    } else if value.get("task_id").is_some() {
+        return Err(invalid.into());
+    }
+    if state == "admitted" {
+        let execution = value["execution_state"]
+            .as_str()
+            .filter(|execution| {
+                matches!(
+                    *execution,
+                    "queued"
+                        | "started"
+                        | "completed"
+                        | "partial"
+                        | "failed"
+                        | "stopped"
+                        | "waiting_for_ci"
+                        | "budget_exhausted"
+                        | "unknown"
+                )
+            })
+            .ok_or(invalid)?;
+        result["execution_state"] = json!(execution);
+    } else if value.get("execution_state").is_some() {
+        return Err(invalid.into());
+    }
+    if let Some(error) = value.get("error_code") {
+        let error = error
+            .as_str()
+            .filter(|error| {
+                matches!(
+                    *error,
+                    "verified_free_route_unavailable"
+                        | "followup_authority_changed"
+                        | "queue_dispatch_unavailable"
+                        | "core_restarted"
+                        | "owner_policy_changed"
+                        | "owner_lease_expired"
+                        | "project_changed"
+                )
+            })
+            .ok_or(invalid)?;
+        if !matches!(
+            state,
+            "paused" | "dispatch_unknown" | "rejected" | "expired"
+        ) {
+            return Err(invalid.into());
+        }
+        result["error_code"] = json!(error);
+    }
+    Ok(result)
+}
+
 fn safe_control_task(value: &Value, project_id: &str, operation_id: &str) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
     let state = value["state"].as_str().ok_or(invalid)?;
@@ -411,6 +567,105 @@ fn ui_view_target_digest(view: &str, chat_id: Option<&str>) -> Result<String, St
     ))
 }
 
+fn valid_chat_lifecycle_target(project_id: &str, chat_id: &str) -> bool {
+    valid_shell_project(project_id)
+        && chat_id
+            .strip_prefix("local-assistant-chat-")
+            .is_some_and(valid_uuid)
+}
+
+fn valid_chat_lifecycle_action(action: &str) -> bool {
+    matches!(action, "inspect" | "archive" | "unarchive" | "delete")
+}
+
+#[derive(serde::Serialize)]
+struct ChatLifecycleTarget<'a> {
+    project_id: &'a str,
+    chat_id: &'a str,
+    action: &'a str,
+}
+
+fn chat_lifecycle_digest(
+    project_id: &str,
+    chat_id: &str,
+    action: Option<&str>,
+) -> Result<String, String> {
+    if !valid_chat_lifecycle_target(project_id, chat_id)
+        || action.is_some_and(|action| !valid_chat_lifecycle_action(action))
+    {
+        return Err("invalid_local_bridge_chat_lifecycle".into());
+    }
+    let bytes = match action {
+        Some(action) => serde_json::to_vec(&ChatLifecycleTarget {
+            project_id,
+            chat_id,
+            action,
+        })
+        .map_err(|_| "invalid_local_bridge_chat_lifecycle".to_owned())?,
+        None => chat_id.as_bytes().to_vec(),
+    };
+    Ok(hex::encode(
+        ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref(),
+    ))
+}
+
+fn safe_chat_lifecycle_receipt(
+    value: &Value,
+    id: &str,
+    project_id: &str,
+    chat_id: &str,
+    expected_action: Option<&str>,
+) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let action = value["action"].as_str().ok_or(invalid)?;
+    let state = value["state"].as_str().ok_or(invalid)?;
+    let time = |value: &Value| value.as_u64().filter(|time| *time <= 9_007_199_254_740_991);
+    let created = time(&value["created_at_ms"]).ok_or(invalid)?;
+    let updated = time(&value["updated_at_ms"])
+        .filter(|updated| *updated >= created)
+        .ok_or(invalid)?;
+    let archived = match value.get("archived") {
+        Some(Value::Bool(archived)) if state == "applied" && action != "delete" => Some(*archived),
+        Some(Value::Null) if state != "applied" || action == "delete" => None,
+        _ => return Err(invalid.into()),
+    };
+    let deleted = match value.get("deleted") {
+        Some(Value::Bool(deleted)) if state == "applied" && *deleted == (action == "delete") => {
+            Some(*deleted)
+        }
+        Some(Value::Null) if state != "applied" => None,
+        _ => return Err(invalid.into()),
+    };
+    if value["schema_version"].as_u64() != Some(1)
+        || value["operation_id"].as_str() != Some(id)
+        || value["project_id"].as_str() != Some(project_id)
+        || value["chat_id"].as_str() != Some(chat_id)
+        || !valid_chat_lifecycle_target(project_id, chat_id)
+        || !valid_chat_lifecycle_action(action)
+        || expected_action.is_some_and(|expected| expected != action)
+        || !matches!(
+            state,
+            "pending"
+                | "leased"
+                | "authorized"
+                | "applied"
+                | "blocked"
+                | "stale"
+                | "expired"
+                | "unknown"
+        )
+        || (action == "archive" && archived == Some(false))
+        || (action == "unarchive" && archived == Some(true))
+    {
+        return Err(invalid.into());
+    }
+    Ok(json!({
+        "schema_version":1,"operation_id":id,"project_id":project_id,"chat_id":chat_id,
+        "action":action,"state":state,"archived":archived,"deleted":deleted,
+        "created_at_ms":created,"updated_at_ms":updated
+    }))
+}
+
 fn safe_ui_view_receipt(
     value: &Value,
     id: &str,
@@ -468,6 +723,104 @@ fn safe_ui_view_receipt(
         "updated_at_ms":updated,
         "view_generation":generation
     }))
+}
+
+#[derive(serde::Serialize)]
+struct UiSnapshotTarget<'a> {
+    navigation_operation_id: &'a str,
+    view_generation: &'a str,
+}
+fn ui_snapshot_target_digest(navigation: &str, generation: &str) -> Result<String, String> {
+    if !valid_uuid(navigation) || !valid_uuid(generation) {
+        return Err("invalid_local_bridge_ui_snapshot".into());
+    }
+    let bytes = serde_json::to_vec(&UiSnapshotTarget {
+        navigation_operation_id: navigation,
+        view_generation: generation,
+    })
+    .map_err(|_| "invalid_local_bridge_ui_snapshot".to_owned())?;
+    Ok(hex::encode(
+        ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref(),
+    ))
+}
+fn safe_ui_snapshot_receipt(
+    value: &Value,
+    id: &str,
+    expected: Option<(&str, &str)>,
+) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let navigation = value["navigation_operation_id"]
+        .as_str()
+        .filter(|v| valid_uuid(v))
+        .ok_or(invalid)?;
+    let generation = value["view_generation"]
+        .as_str()
+        .filter(|v| valid_uuid(v))
+        .ok_or(invalid)?;
+    let state = value["state"]
+        .as_str()
+        .filter(|v| {
+            matches!(
+                *v,
+                "pending"
+                    | "leased"
+                    | "authorized"
+                    | "captured"
+                    | "blocked"
+                    | "stale"
+                    | "expired"
+                    | "unknown"
+                    | "consumed"
+            )
+        })
+        .ok_or(invalid)?;
+    let captured = state == "captured";
+    let fields = if captured { 10 } else { 6 };
+    if value["schema_version"] != 1
+        || value["operation_id"] != id
+        || value["region"] != "appearance_theme_cards"
+        || expected.is_some_and(|pair| pair != (navigation, generation))
+        || value.as_object().is_none_or(|obj| obj.len() != fields)
+    {
+        return Err(invalid.into());
+    }
+    let mut result = json!({"schema_version":1,"operation_id":id,"navigation_operation_id":navigation,
+        "view_generation":generation,"state":state,"region":"appearance_theme_cards"});
+    if captured {
+        let width = value["width"]
+            .as_u64()
+            .filter(|n| (1..=960).contains(n))
+            .ok_or(invalid)?;
+        let height = value["height"]
+            .as_u64()
+            .filter(|n| (1..=720).contains(n))
+            .ok_or(invalid)?;
+        let image = value["image_base64"]
+            .as_str()
+            .filter(|v| {
+                let pad = v.bytes().rev().take_while(|b| *b == b'=').count();
+                v.starts_with("iVBORw0KGgo")
+                    && v.len() >= 60
+                    && v.len() <= 218_456
+                    && v.len().is_multiple_of(4)
+                    && pad <= 2
+                    && v[..v.len() - pad]
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+                    && v.len() / 4 * 3 - pad <= 160 * 1024
+            })
+            .ok_or(invalid)?;
+        // Exact captured payload has four extra fields; image structure is
+        // independently checked by the MCP adapter before returning image data.
+        if value["mime_type"] != "image/png" {
+            return Err(invalid.into());
+        }
+        result["mime_type"] = json!("image/png");
+        result["width"] = json!(width);
+        result["height"] = json!(height);
+        result["image_base64"] = json!(image);
+    }
+    Ok(result)
 }
 
 fn safe_update_receipt(
@@ -603,6 +956,26 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
         result["ordinary_task_scope_allowed"] = json!(value["ordinary_task_scope_allowed"]
             .as_bool()
             .ok_or(invalid)?);
+    }
+    for scope in [
+        "chat_management_scope_allowed",
+        "chat_deletion_scope_allowed",
+        "ordinary_followup_scope_allowed",
+        "ordinary_followup_status_scope_allowed",
+    ] {
+        result[scope] = json!(match value.get(scope) {
+            Some(flag) => flag.as_bool().ok_or(invalid)?,
+            None => false,
+        });
+    }
+    if (result["chat_deletion_scope_allowed"] == true
+        && result["chat_management_scope_allowed"] != true)
+        || (result["ordinary_followup_scope_allowed"] == true
+            && result["ordinary_followup_status_scope_allowed"] != true)
+        || (result["ordinary_followup_status_scope_allowed"] == true
+            && result["ordinary_task_scope_allowed"] != true)
+    {
+        return Err(invalid.into());
     }
     Ok(result)
 }
@@ -1225,6 +1598,59 @@ where
         )
     }
 
+    /// Enqueue one signed follow-up on an exact own chat, or read its immutable receipt.
+    /// This operation is unavailable on Core generations without the explicit capability.
+    pub async fn local_bridge_control_task_followup(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        chat_id: &str,
+        operation_id: &str,
+        goal: Option<&str>,
+    ) -> Result<Value, String> {
+        if !self.signed_followup_supported {
+            return Err("local_bridge_followup_unavailable".into());
+        }
+        if !valid_connection(id) || !valid_shell_project(project_id) || !valid_uuid(operation_id) {
+            return Err("invalid_local_bridge_followup".into());
+        }
+        let hash = followup_digest(chat_id, goal)?;
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = if goal.is_some() {
+            "local_bridge.control_task_enqueue"
+        } else {
+            "local_bridge.control_task_queue_status"
+        };
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_project_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            project_id,
+            operation_id,
+            &hash,
+        );
+        let mut payload = json!({
+            "project_id":project_id,"chat_id":chat_id,"operation_id":operation_id,
+            "signature":hex::encode(keypair.sign(&message).as_ref())
+        });
+        if let Some(goal) = goal {
+            payload["goal"] = json!(goal);
+        }
+        Self::set_bridge_payload(&mut envelope, payload)?;
+        safe_followup_receipt(
+            &self.bridge_exchange(envelope).await?,
+            project_id,
+            chat_id,
+            operation_id,
+        )
+    }
+
     /// Lists bounded Core-registered ordinary project metadata without paths. Not live chat membership.
     pub async fn local_bridge_project_inventory(
         &mut self,
@@ -1252,7 +1678,12 @@ where
             &mut envelope,
             json!({"signature":hex::encode(keypair.sign(&message).as_ref())}),
         )?;
-        safe_ordinary_inventory(&self.bridge_exchange(envelope).await?)
+        let mut result = safe_ordinary_inventory(&self.bridge_exchange(envelope).await?)?;
+        if !self.signed_followup_supported {
+            result["ordinary_followup_scope_allowed"] = json!(false);
+            result["ordinary_followup_status_scope_allowed"] = json!(false);
+        }
+        Ok(result)
     }
 
     /// Lists only schedules/runs bound to an explicitly selected registered Hive project.
@@ -1356,6 +1787,51 @@ where
         safe_update_receipt(&self.bridge_exchange(envelope).await?, operation_id, action)
     }
 
+    /// Requests only the fixed appearance theme-card region for an exact prior navigation.
+    pub async fn local_bridge_ui_snapshot(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+        target: Option<(&str, &str)>,
+    ) -> Result<Value, String> {
+        if !valid_connection(id)
+            || !valid_uuid(operation_id)
+            || target.is_some_and(|(navigation, _)| navigation == operation_id)
+        {
+            return Err("invalid_local_bridge_ui_snapshot".into());
+        }
+        let (operation, digest) = match target {
+            Some((navigation, generation)) => (
+                "local_bridge.ui_snapshot_request",
+                ui_snapshot_target_digest(navigation, generation)?,
+            ),
+            None => ("local_bridge.ui_snapshot_receipt", String::new()),
+        };
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_proposal_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            operation_id,
+            &digest,
+        );
+        let signature = hex::encode(keypair.sign(&message).as_ref());
+        let body = match target {
+            Some((navigation, generation)) => {
+                json!({"operation_id":operation_id,"navigation_operation_id":navigation,"view_generation":generation,"signature":signature})
+            }
+            None => json!({"operation_id":operation_id,"signature":signature}),
+        };
+        Self::set_bridge_payload(&mut envelope, body)?;
+        safe_ui_snapshot_receipt(&self.bridge_exchange(envelope).await?, operation_id, target)
+    }
+
     /// Requests an owner-authorized typed UI view. This does not start work,
     /// change the selected project, modify permissions, or return chat content.
     pub async fn local_bridge_ui_view_request(
@@ -1422,6 +1898,56 @@ where
         };
         Self::set_bridge_payload(&mut envelope, body)?;
         safe_ui_view_receipt(&self.bridge_exchange(envelope).await?, operation_id, target)
+    }
+
+    /// Requests an exact lifecycle operation for one own disposable terminal chat, or reads its receipt.
+    pub async fn local_bridge_chat_lifecycle(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+        project_id: &str,
+        chat_id: &str,
+        action: Option<&str>,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) || !valid_uuid(operation_id) {
+            return Err("invalid_local_bridge_chat_lifecycle".into());
+        }
+        let digest = chat_lifecycle_digest(project_id, chat_id, action)?;
+        let operation = if action.is_some() {
+            "local_bridge.chat_lifecycle_request"
+        } else {
+            "local_bridge.chat_lifecycle_receipt"
+        };
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_project_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            project_id,
+            operation_id,
+            &digest,
+        );
+        let mut payload = json!({
+            "project_id":project_id,"chat_id":chat_id,"operation_id":operation_id,
+            "signature":hex::encode(keypair.sign(&message).as_ref())
+        });
+        if let Some(action) = action {
+            payload["action"] = json!(action);
+        }
+        Self::set_bridge_payload(&mut envelope, payload)?;
+        safe_chat_lifecycle_receipt(
+            &self.bridge_exchange(envelope).await?,
+            operation_id,
+            project_id,
+            chat_id,
+            action,
+        )
     }
 
     /// Enables/disables future firings only, using the exact observed revision.
@@ -1582,6 +2108,72 @@ mod projection_tests {
         assert!(!valid_uuid("aaaaaaaa-aaaa-1aaa-8aaa-aaaaaaaaaaaa"));
     }
     #[test]
+    fn followup_status_scope_is_independent_of_live_route_and_legacy_absence_is_false() {
+        let mut inventory = json!({"schema_version":1,"projects":[],"truncated":false});
+        let legacy = safe_ordinary_inventory(&inventory).unwrap();
+        assert_eq!(legacy["ordinary_followup_scope_allowed"], false);
+        assert_eq!(legacy["ordinary_followup_status_scope_allowed"], false);
+        inventory["ordinary_task_settings"] = json!({
+            "permission_mode":"read_only","isolation_mode":"shared_workspace",
+            "provider_selection":"core_default","model_selection":"core_default","reasoning_selection":"core_default"
+        });
+        inventory["ordinary_task_scope_allowed"] = json!(true);
+        inventory["ordinary_followup_scope_allowed"] = json!(false);
+        inventory["ordinary_followup_status_scope_allowed"] = json!(true);
+        let route_down = safe_ordinary_inventory(&inventory).unwrap();
+        assert_eq!(route_down["ordinary_followup_scope_allowed"], false);
+        assert_eq!(route_down["ordinary_followup_status_scope_allowed"], true);
+        inventory["ordinary_followup_scope_allowed"] = json!(true);
+        inventory["ordinary_followup_status_scope_allowed"] = json!(false);
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+    }
+
+    #[test]
+    fn signed_followup_digest_and_receipt_bound_stable_chat_and_independent_turn() {
+        let project = format!("shell-project-{}", "a".repeat(64));
+        let chat = "local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let hash =
+            |bytes: &[u8]| hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+        let goal = "read only";
+        let canonical = format!(
+            r#"{{"chat_id":"{chat}","goal_sha256":"{}"}}"#,
+            hash(goal.as_bytes())
+        );
+        assert_eq!(
+            followup_digest(chat, Some(goal)).unwrap(),
+            hash(canonical.as_bytes())
+        );
+        assert_eq!(followup_digest(chat, None).unwrap(), hash(chat.as_bytes()));
+        assert!(followup_digest("other-chat", Some(goal)).is_err());
+        let mut receipt = json!({
+            "schema_version":1,"project_id":project,"chat_id":chat,"operation_id":operation,
+            "state":"queued","effective_settings":{"permission_mode":"read_only","isolation_mode":"shared_workspace",
+            "provider":"openai_compatible","profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default",
+            "route_policy":"verified_free_only"},"goal":"private","credential_binding":"private"
+        });
+        let result = safe_followup_receipt(&receipt, &project, chat, operation).unwrap();
+        assert!(result.get("goal").is_none());
+        assert!(result.get("credential_binding").is_none());
+        receipt["task_id"] = json!("local-assistant-task-followup-dddddddd-dddd-4ddd-8ddd-dddddddddddd-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        receipt["state"] = json!("admitted");
+        receipt["execution_state"] = json!("completed");
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_ok());
+        receipt["task_id"] = json!("local-assistant-task-followup-ffffffff-ffff-4fff-8fff-ffffffffffff-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        receipt["task_id"] = json!("local-assistant-task-followup-dddddddd-dddd-4ddd-8ddd-dddddddddddd-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+        receipt["effective_settings"]["model"] = json!("qwen/qwen4-35b@cheapest");
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        receipt["effective_settings"]["model"] = json!("qwen/qwen4-35b@reserve");
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        receipt["effective_settings"]["model"] = json!("qwen/qwen4-35b");
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_ok());
+        receipt["effective_settings"]["api_key"] = json!("private");
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+    }
+
+    #[test]
     fn ordinary_task_receipt_rejects_mismatched_identity_and_pending_execution() {
         let project = format!("shell-project-{}", "a".repeat(64));
         let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -1609,6 +2201,10 @@ mod projection_tests {
         let digest = "b".repeat(64);
         let row = json!({"project_id":project_id,"label":"Fixture","identity_digest":digest,"path":"private"});
         let mut inventory = json!({"schema_version":1,"projects":[row.clone()],"truncated":false});
+        assert_eq!(
+            safe_ordinary_inventory(&inventory).unwrap()["chat_deletion_scope_allowed"],
+            false
+        );
         assert!(safe_ordinary_inventory(&inventory).unwrap()["projects"][0]
             .get("path")
             .is_none());
@@ -1642,6 +2238,22 @@ mod projection_tests {
             "ordinary_task_settings":settings,"ordinary_task_scope_allowed":true
         });
         let projected = safe_ordinary_inventory(&inventory).unwrap();
+        assert_eq!(projected["chat_deletion_scope_allowed"], false);
+        inventory["chat_management_scope_allowed"] = json!(true);
+        inventory["chat_deletion_scope_allowed"] = json!(true);
+        assert_eq!(
+            safe_ordinary_inventory(&inventory).unwrap()["chat_deletion_scope_allowed"],
+            true
+        );
+        inventory["chat_management_scope_allowed"] = json!(false);
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory["chat_management_scope_allowed"] = json!(true);
+        inventory["chat_deletion_scope_allowed"] = json!("true");
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory
+            .as_object_mut()
+            .unwrap()
+            .remove("chat_deletion_scope_allowed");
         assert_eq!(projected["ordinary_task_settings"], settings);
         assert_eq!(projected["ordinary_task_scope_allowed"], true);
         inventory["ordinary_task_settings"]["api_key"] = json!("never expose");
@@ -1671,6 +2283,92 @@ mod projection_tests {
         assert!(safe_update_receipt(&receipt, id, None).is_ok());
         receipt["state"] = json!("completed");
         assert!(safe_update_receipt(&receipt, id, None).is_err());
+    }
+
+    #[test]
+    fn snapshot_binds_exact_navigation_and_rejects_non_image_payloads() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let navigation = "22222222-2222-4222-8222-222222222222";
+        let generation = "33333333-3333-4333-8333-333333333333";
+        let canonical = format!(
+            r#"{{"navigation_operation_id":"{navigation}","view_generation":"{generation}"}}"#
+        );
+        assert_eq!(
+            ui_snapshot_target_digest(navigation, generation).unwrap(),
+            hex::encode(ring::digest::digest(&ring::digest::SHA256, canonical.as_bytes()).as_ref())
+        );
+        let mut receipt = json!({"schema_version":1,"operation_id":id,"navigation_operation_id":navigation,"view_generation":generation,"state":"pending","region":"appearance_theme_cards"});
+        assert!(safe_ui_snapshot_receipt(&receipt, id, Some((navigation, generation))).is_ok());
+        assert!(safe_ui_snapshot_receipt(&receipt, id, Some((generation, navigation))).is_err());
+        receipt["image_base64"] = json!("PRIVATE");
+        assert!(safe_ui_snapshot_receipt(&receipt, id, None).is_err());
+        receipt["state"] = json!("captured");
+        receipt["mime_type"] = json!("image/png");
+        receipt["width"] = json!(2);
+        receipt["height"] = json!(2);
+        assert!(safe_ui_snapshot_receipt(&receipt, id, None).is_err());
+        receipt["image_base64"]=json!("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII=");
+        assert!(safe_ui_snapshot_receipt(&receipt, id, Some((navigation, generation))).is_ok());
+        receipt["width"] = json!(961);
+        assert!(safe_ui_snapshot_receipt(&receipt, id, None).is_err());
+    }
+
+    #[test]
+    fn chat_lifecycle_digest_and_projection_are_exact() {
+        let project = format!("shell-project-{}", "a".repeat(64));
+        let id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let chat = "local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let canonical = format!(
+            r#"{{"project_id":"{}","chat_id":"{}","action":"archive"}}"#,
+            project, chat
+        );
+        let hash =
+            |bytes: &[u8]| hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+        assert_eq!(
+            chat_lifecycle_digest(&project, chat, Some("archive")).unwrap(),
+            hash(canonical.as_bytes())
+        );
+        assert_eq!(
+            chat_lifecycle_digest(&project, chat, None).unwrap(),
+            hash(chat.as_bytes())
+        );
+        let delete_canonical = format!(
+            r#"{{"project_id":"{}","chat_id":"{}","action":"delete"}}"#,
+            project, chat
+        );
+        assert_eq!(
+            chat_lifecycle_digest(&project, chat, Some("delete")).unwrap(),
+            hash(delete_canonical.as_bytes())
+        );
+        assert!(chat_lifecycle_digest(&project, chat, Some("purge")).is_err());
+        let mut receipt = json!({
+            "schema_version":1,"operation_id":id,"project_id":project,"chat_id":chat,
+            "action":"archive","state":"pending","archived":null,"deleted":null,"created_at_ms":10,
+            "updated_at_ms":10,"path":"private","secret":"private"
+        });
+        let result =
+            safe_chat_lifecycle_receipt(&receipt, id, &project, chat, Some("archive")).unwrap();
+        assert!(result.get("path").is_none());
+        assert!(result.get("secret").is_none());
+        assert!(
+            safe_chat_lifecycle_receipt(&receipt, id, &project, chat, Some("inspect")).is_err()
+        );
+        receipt["state"] = json!("applied");
+        receipt["deleted"] = json!(false);
+        assert!(safe_chat_lifecycle_receipt(&receipt, id, &project, chat, None).is_err());
+        receipt["archived"] = json!(false);
+        assert!(safe_chat_lifecycle_receipt(&receipt, id, &project, chat, None).is_err());
+        receipt["archived"] = json!(true);
+        assert!(safe_chat_lifecycle_receipt(&receipt, id, &project, chat, None).is_ok());
+        receipt["action"] = json!("delete");
+        assert!(safe_chat_lifecycle_receipt(&receipt, id, &project, chat, None).is_err());
+        receipt["archived"] = Value::Null;
+        receipt["deleted"] = json!(true);
+        assert!(safe_chat_lifecycle_receipt(&receipt, id, &project, chat, Some("delete")).is_ok());
+        receipt["state"] = json!("unknown");
+        assert!(safe_chat_lifecycle_receipt(&receipt, id, &project, chat, None).is_err());
+        receipt["deleted"] = Value::Null;
+        assert!(safe_chat_lifecycle_receipt(&receipt, id, &project, chat, None).is_ok());
     }
 
     #[test]

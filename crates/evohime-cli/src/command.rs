@@ -112,6 +112,19 @@ pub enum Command {
         /// Previously used operation UUID.
         operation_id: String,
     },
+    /// Enqueues one signed exact-chat follow-up or reads its receipt.
+    BridgeTaskFollowup {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Registered ordinary Shell project identity.
+        project_id: String,
+        /// Exact own previously admitted chat identity.
+        chat_id: String,
+        /// Stable operation UUID.
+        operation_id: String,
+        /// True for enqueue; false for receipt-only status.
+        enqueue: bool,
+    },
     /// Lists registered ordinary projects without workspace paths.
     BridgeProjectInventory {
         /// Exact owner-approved connection identifier.
@@ -155,6 +168,15 @@ pub enum Command {
         /// Previously requested operation identity.
         operation_id: String,
     },
+    /// Requests a fixed appearance snapshot or reads its exact receipt.
+    BridgeUiSnapshot {
+        /// Approved connection.
+        connection_id: String,
+        /// Operation UUID.
+        operation_id: String,
+        /// Exact navigation UUID and generation, absent for receipt.
+        target: Option<(String, String)>,
+    },
     /// Requests one typed existing owner UI view, without changing settings or starting work.
     BridgeUiViewRequest {
         /// Exact owner-approved connection identifier.
@@ -172,6 +194,19 @@ pub enum Command {
         connection_id: String,
         /// Previously requested operation identity.
         operation_id: String,
+    },
+    /// Requests or reads the receipt of a typed lifecycle operation on an own disposable chat.
+    BridgeChatLifecycle {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Stable operation identity.
+        operation_id: String,
+        /// Exact registered ordinary project.
+        project_id: String,
+        /// Exact own previously admitted chat.
+        chat_id: String,
+        /// Inspect/archive/unarchive/delete for requests; absent for receipt only.
+        action: Option<String>,
     },
     /// Reports local Core/client diagnostics.
     Doctor {
@@ -194,13 +229,16 @@ impl Command {
                 | Self::BridgeHiveLifecycle { .. }
                 | Self::BridgeTaskSubmit { .. }
                 | Self::BridgeTaskStatus { .. }
+                | Self::BridgeTaskFollowup { .. }
                 | Self::BridgeProjectInventory { .. }
                 | Self::BridgeScheduleInventory { .. }
                 | Self::BridgeScheduleSetEnabled { .. }
                 | Self::BridgeUpdateRequest { .. }
                 | Self::BridgeUpdateReceipt { .. }
+                | Self::BridgeUiSnapshot { .. }
                 | Self::BridgeUiViewRequest { .. }
                 | Self::BridgeUiViewReceipt { .. }
+                | Self::BridgeChatLifecycle { .. }
         )
     }
 }

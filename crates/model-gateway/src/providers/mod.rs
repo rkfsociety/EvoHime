@@ -600,6 +600,17 @@ fn classify_failure_message(error: &ProviderError, message: &str) -> &'static st
 
 /// Публичный trait `ModelProvider` для общего контракта поведения.
 pub trait ModelProvider: Send + Sync {
+    /// Constructs a transport bound to a verified-free fence, or fails closed.
+    #[doc(hidden)]
+    fn restrict_verified_free_route(
+        &self,
+        _fence: crate::verified_free_route::VerifiedFreeRouteFence,
+    ) -> Result<std::sync::Arc<dyn ModelProvider>, ProviderError> {
+        Err(ProviderError::Config(
+            "verified_free_transport_unsupported".into(),
+        ))
+    }
+
     /// Returns the provider kind implemented by this adapter.
     fn kind(&self) -> ProviderKind;
     /// Returns the configured default model name.

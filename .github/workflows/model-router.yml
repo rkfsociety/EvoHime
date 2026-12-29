@@ -7,6 +7,7 @@ on:
     paths:
       - 'crates/evohime-model-router/**'
       - 'crates/evohime-service-contract/**'
+      - 'crates/model-gateway/**'
       - 'release-versions/model-router.txt'
       - '.github/workflows/model-router.yml'
       - '.github/workflows/module-native.yml'

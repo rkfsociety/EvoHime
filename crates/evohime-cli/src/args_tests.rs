@@ -382,3 +382,108 @@ fn ui_view_bridge_accepts_only_typed_targets_and_own_receipt_identity() {
     let extra = ["bridge", "ui-view-receipt", id, operation, "hive"].map(str::to_owned);
     assert!(parse_args(&extra).is_err());
 }
+
+#[test]
+fn ui_snapshot_accepts_only_exact_navigation_binding_or_receipt() {
+    let grant = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let navigation = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let generation = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let mut args = [
+        "bridge",
+        "ui-snapshot-request",
+        grant,
+        operation,
+        navigation,
+        generation,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert!(matches!(
+        parse_args(&args),
+        Ok(Command::BridgeUiSnapshot { target: Some((nav, gen)), .. })
+            if nav == navigation && gen == generation
+    ));
+    args[5] = "desktop".into();
+    assert!(parse_args(&args).is_err());
+    args.pop();
+    assert!(parse_args(&args).is_err());
+    args.pop();
+    args[1] = "ui-snapshot-receipt".into();
+    assert!(matches!(
+        parse_args(&args),
+        Ok(Command::BridgeUiSnapshot { target: None, .. })
+    ));
+    args.push("settings".into());
+    assert!(parse_args(&args).is_err());
+}
+
+#[test]
+fn chat_lifecycle_parser_rejects_noncanonical_targets_and_generic_purge() {
+    let id = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let project = format!("shell-project-{}", "a".repeat(64));
+    let chat = "local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let mut args = [
+        "bridge",
+        "chat-lifecycle-request",
+        id,
+        operation,
+        &project,
+        chat,
+        "archive",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert!(matches!(
+        parse_args(&args),
+        Ok(Command::BridgeChatLifecycle { action: Some(action), .. }) if action == "archive"
+    ));
+    args[6] = "delete".into();
+    assert!(
+        matches!(parse_args(&args), Ok(Command::BridgeChatLifecycle { action: Some(action), .. }) if action == "delete")
+    );
+    args[6] = "purge".into();
+    assert!(parse_args(&args).is_err());
+    args.pop();
+    args[1] = "chat-lifecycle-receipt".into();
+    assert!(matches!(
+        parse_args(&args),
+        Ok(Command::BridgeChatLifecycle { action: None, .. })
+    ));
+    args[5] = "ordinary-chat".into();
+    assert!(parse_args(&args).is_err());
+}
+
+#[test]
+fn signed_followup_parser_requires_exact_project_chat_and_operation() {
+    let grant = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let project = format!("shell-project-{}", "a".repeat(64));
+    let chat = "local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let mut args = [
+        "bridge",
+        "task-enqueue",
+        grant,
+        operation,
+        "--project",
+        &project,
+        "--chat",
+        chat,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert!(
+        matches!(parse_args(&args), Ok(Command::BridgeTaskFollowup { enqueue:true, chat_id, .. }) if chat_id==chat)
+    );
+    args[1] = "task-queue-status".into();
+    assert!(matches!(
+        parse_args(&args),
+        Ok(Command::BridgeTaskFollowup { enqueue: false, .. })
+    ));
+    args.push("override".into());
+    assert!(parse_args(&args).is_err());
+    args.pop();
+    args[7] = "other-chat".into();
+    assert!(parse_args(&args).is_err());
+}

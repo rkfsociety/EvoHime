@@ -544,11 +544,14 @@ impl IpcBridge {
                     .await?;
                     return Ok(());
                 }
-                if request.mode == "verify_free_access" {
+                if request.mode == "verify_free_access"
+                    || request.mode == "verify_free_access_catalog_only"
+                {
                     let payload = self
                         .run_manual_free_access_probe(
                             &request.model_id,
                             request.confirm_possible_cost,
+                            request.mode == "verify_free_access_catalog_only",
                         )
                         .await;
                     self.write_response(

@@ -8,7 +8,7 @@ import { marked } from 'marked'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CommandOutcome, ConversationEventProjection, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
-import { TaskTimeline } from '../src/renderer/src/TaskTimeline'
+import { ordinaryQueueStatuses, TaskTimeline } from '../src/renderer/src/TaskTimeline'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
 const calls: Array<{ command: string; payload: unknown }> = []
@@ -115,6 +115,139 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('task timeline', () => {
+  describe('native ordinary-chat FIFO', () => {
+    const chatId = '12345678-1234-4234-8234-123456789abc'
+    const first = '12345678-1234-4234-8234-123456789abd'
+    const second = '12345678-1234-4234-8234-123456789abe'
+    const client = '12345678-1234-4234-8234-123456789abf'
+    const workspace = 'C:\\work\\repo'
+    const row = (sequence: number, kind: string, taskId: string, payload: unknown) =>
+      ({...conversationProjection(sequence, 'queue-'+sequence, kind, taskId, payload),conversationId:chatId})
+    const history = (rows: ConversationEventProjection[]): CoreEvent => {
+      const last = rows.at(-1)!
+      const page = conversationPage('history', last)
+      return {...page, conversationEventLog:{...page.conversationEventLog!, events:rows, oldestSequence:rows[0]!.sequence, newestSequence:last.sequence}}
+    }
+    const props = {connection:'connected' as const,workspace,chatId,onChatTouched:()=>{},onChatOpened:()=>{},identityName:null,chatRevision:0}
+    const record = (messages: Array<{taskId:string;clientMessageId:string;prompt:string;atMs:number}>) => ({
+      id:chatId,workspacePath:workspace,title:'Обычный чат',createdMs:0,updatedMs:0,taskIds:[first,...messages.map(message=>message.taskId)],messages
+    })
+
+    it('never counts queued or paused metadata as started and preserves unavailable state', () => {
+      const queued=row(1,'task_queued',second,{state:'queued'})
+      const paused=row(2,'task_queue_paused',second,{state:'paused',reason_code:'restart'})
+      expect(ordinaryQueueStatuses([queued,paused],new Map([[second,'dispatch_unknown']])).get(second)).toBe('confirming')
+      expect(ordinaryQueueStatuses([queued],new Map([[second,'unconfirmed']])).get(second)).toBe('queued')
+      expect(ordinaryQueueStatuses([queued,paused],new Map()).get(second)).toBe('paused')
+      expect(ordinaryQueueStatuses([queued,paused,row(3,'task_queued',second,{state:'queued'})],new Map()).get(second)).toBe('queued')
+      expect(ordinaryQueueStatuses([queued,row(2,'user_message_accepted',second,{content:'turn'})],new Map()).has(second)).toBe(false)
+      expect(ordinaryQueueStatuses([queued,row(2,'task_failed',second,{state:'queue_dispatch_unavailable'})],new Map()).get(second)).toBe('unavailable')
+      expect(ordinaryQueueStatuses([row(1,'task_queued',second,{state:'unknown'})],new Map()).size).toBe(0)
+    })
+
+    it('queues a second prompt only after durable receipt and keeps stop on the predecessor', async () => {
+      let release: ((value:unknown)=>void) | undefined
+      const chat=record([])
+      respond=command=>{
+        if(command==='shell.getState') return ok({connection:'connected',capabilities:['ordinary_chat_turn_queue']})
+        if(command==='chat.open') return ok(chat)
+        if(command==='core.startTask') return new Promise(resolve=>{release=resolve})
+        if(command==='chat.appendPrompt') {
+          const message=calls.at(-1)!.payload as {taskId:string;clientMessageId:string;prompt:string}
+          return ok(record([{...message,atMs:3}]))
+        }
+        return ok({accepted:true})
+      }
+      const events=[history([row(1,'user_message_accepted',first,{content:'Первая задача'}),row(2,'task_started',first,{})])]
+      render(<TaskTimeline {...props} events={events}/>)
+      await screen.findByRole('button',{name:'Добавить задачу в очередь'})
+      await userEvent.type(screen.getByLabelText('Задача'),'Вторая задача')
+      await userEvent.click(screen.getByRole('button',{name:'Добавить задачу в очередь'}))
+      await waitFor(()=>expect(release).toBeDefined())
+      const queued=calls.find(call=>call.command==='core.startTask')!.payload as {taskId:string;clientMessageId:string;prompt:string;conversationId:string}
+      expect(queued).toMatchObject({conversationId:chatId,prompt:'Вторая задача'})
+      expect(queued.taskId).not.toBe(first)
+      expect(calls.some(call=>call.command==='chat.appendPrompt')).toBe(false)
+      await act(async()=>release?.(ok({accepted:true,queued:true,queueState:'queued'})))
+      await waitFor(()=>expect(calls).toContainEqual({command:'chat.appendPrompt',payload:{chatId,taskId:queued.taskId,clientMessageId:queued.clientMessageId,prompt:'Вторая задача'}}))
+      expect(await screen.findAllByText('В очереди')).not.toHaveLength(0)
+      await userEvent.click(screen.getByRole('button',{name:'Остановить задачу'}))
+      expect(calls).toContainEqual({command:'core.stopTask',payload:{taskId:first}})
+    })
+
+    it('treats an idle initial goal as queued until Core confirms actual execution', async () => {
+      let release: ((value:unknown)=>void) | undefined
+      respond=command=>{
+        if(command==='shell.getState') return ok({connection:'connected',capabilities:['ordinary_chat_turn_queue']})
+        if(command==='chat.open') return ok(record([]))
+        if(command==='core.startTask') return new Promise(resolve=>{release=resolve})
+        if(command==='chat.appendPrompt') {
+          const message=calls.at(-1)!.payload as {taskId:string;clientMessageId:string;prompt:string}
+          return ok(record([{...message,atMs:3}]))
+        }
+        return ok({accepted:true})
+      }
+      render(<TaskTimeline {...props} events={[]}/>)
+      await userEvent.type(await screen.findByLabelText('Задача'),'/goal Проверить проект')
+      await userEvent.click(screen.getByRole('button',{name:'Запустить задачу'}))
+      await waitFor(()=>expect(release).toBeDefined())
+      const goal=calls.find(call=>call.command==='core.createGoal')?.payload as {goalId:string}
+      expect(calls.find(call=>call.command==='core.startTask')?.payload).toMatchObject({conversationId:chatId,goalId:goal.goalId,prompt:'Проверить проект'})
+      expect(screen.queryByRole('button',{name:'Остановить задачу'})).toBeNull()
+      await act(async()=>release?.(ok({accepted:true,queued:true,queueState:'queued'})))
+      expect(await screen.findAllByText('В очереди')).not.toHaveLength(0)
+      expect(screen.queryByRole('button',{name:'Остановить задачу'})).toBeNull()
+    })
+
+    it('restores a paused turn with an explicit native same-ID resume without resending the stored preview', async () => {
+      const chat=record([{taskId:second,clientMessageId:client,prompt:'Продолжить эту задачу',atMs:3}])
+      respond=command=>{
+        if(command==='shell.getState') return ok({connection:'connected',capabilities:['ordinary_chat_turn_queue']})
+        if(command==='chat.open'||command==='chat.appendPrompt') return ok(chat)
+        if(command==='chat.resumeQueuedTurn') return ok({accepted:true})
+        return ok({accepted:true})
+      }
+      const events=[history([row(1,'task_queued',second,{state:'queued'}),row(2,'task_queue_paused',second,{state:'paused',reason_code:'restart'})])]
+      render(<TaskTimeline {...props} events={events}/>)
+      const resume=await screen.findByRole('button',{name:'Возобновить задачу из очереди'})
+      expect(screen.queryByRole('button',{name:'Остановить задачу'})).toBeNull()
+      expect(calls.some(call=>call.command==='core.startTask')).toBe(false)
+      await userEvent.click(resume)
+      await waitFor(()=>expect(calls).toContainEqual({command:'chat.resumeQueuedTurn',payload:{chatId,taskId:second}}))
+      expect(calls.some(call=>call.command==='core.startTask')).toBe(false)
+      expect(calls.some(call=>call.command==='chat.appendPrompt')).toBe(false)
+    })
+
+    it('can resume a durable queue row after the native receipt arrived before local preview persistence', async()=>{
+      const chat=record([])
+      respond=command=>command==='shell.getState'?ok({connection:'connected',capabilities:['ordinary_chat_turn_queue']}):command==='chat.open'?ok(chat):ok({accepted:true})
+      render(<TaskTimeline {...props} events={[history([row(1,'task_queued',second,{state:'queued'}),row(2,'task_queue_paused',second,{state:'paused',reason_code:'restart'})])]}/>)
+      const resume=await screen.findByRole('button',{name:'Возобновить задачу из очереди'})
+      expect(screen.getByText('Задача из очереди · текст сообщения недоступен')).toBeTruthy()
+      await userEvent.click(resume)
+      await waitFor(()=>expect(calls).toContainEqual({command:'chat.resumeQueuedTurn',payload:{chatId,taskId:second}}))
+      expect(calls.some(call=>call.command==='core.startTask')).toBe(false)
+    })
+
+    it('keeps the existing stop-only controls on older Core and disallows goal/attachment escalation in a busy queue', async()=>{
+      const chat=record([])
+      let capability=false
+      respond=command=>command==='shell.getState'?ok({connection:'connected',capabilities:capability?['ordinary_chat_turn_queue']:[]}):command==='chat.open'?ok(chat):ok({accepted:true})
+      const events=[history([row(1,'user_message_accepted',first,{content:'Первая задача'}),row(2,'task_started',first,{})])]
+      const result=render(<TaskTimeline {...props} events={events}/>)
+      await screen.findByRole('button',{name:'Остановить задачу'})
+      expect(screen.queryByRole('button',{name:'Добавить задачу в очередь'})).toBeNull()
+      result.unmount();capability=true
+      render(<TaskTimeline {...props} events={events}/>)
+      const queue=await screen.findByRole('button',{name:'Добавить задачу в очередь'})
+      expect(screen.getByRole('button',{name:'Прикрепить файлы'}).hasAttribute('disabled')).toBe(true)
+      expect(screen.getByRole('button',{name:'Режим цели'}).hasAttribute('disabled')).toBe(true)
+      await userEvent.type(screen.getByLabelText('Задача'),'/goal обойти очередь')
+      expect(queue.hasAttribute('disabled')).toBe(true)
+      expect(calls.some(call=>call.command==='core.createGoal')).toBe(false)
+    })
+  })
+
   it('restores maximum effort and project isolation after remount', async () => {
     const props = {
       connection: 'connected' as const, events: [], workspace: 'C:\\work\\repo',

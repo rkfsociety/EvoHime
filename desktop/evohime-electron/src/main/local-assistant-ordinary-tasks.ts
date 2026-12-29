@@ -148,6 +148,9 @@ export class LocalAssistantOrdinaryTasks {
               if (Date.now() >= lease.lease_expires_at_ms || this.stopped) return 'rejected'
               attempted = true
               return await this.ack(lease, 'reserved')
+            }, {
+              connectionId:lease.connection_id, grantRevision:lease.grant_revision, projectId:lease.project_id,
+              projectVersion:lease.project_version, identityDigest:lease.identity_digest, promptDigest:lease.goal_digest
             })
           })
         if (result === 'admitted') this.onAdmitted(lease.chat_id)

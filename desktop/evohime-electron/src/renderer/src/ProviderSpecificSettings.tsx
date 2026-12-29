@@ -148,7 +148,7 @@ export function ProviderSpecificSettings({
           {probePolicy === 'on_first_use' || probePolicy === 'periodic_bounded' ? (
             <>
               <p className="provider-form__hint">
-                {translate('Автоматическая проверка отправляет короткий synthetic запрос через OpenRouter. Возможен расход кредитов или денег.')}
+                {translate(schema.catalogOnlyProbe ? 'Автоматическая проверка RouteMy читает авторизованный каталог моделей. Запрос к модели не отправляется.' : 'Автоматическая проверка отправляет короткий synthetic запрос через OpenRouter. Возможен расход кредитов или денег.')}
               </p>
               <label>
                 <input
@@ -157,7 +157,7 @@ export function ProviderSpecificSettings({
                   onChange={(event) => onAcknowledgeProbePossibleCostChange(event.target.checked)}
                   disabled={busy}
                 />
-                {translate('Я отдельно разрешаю автоматическую проверку с возможным расходом для этого профиля и ключа')}
+                {translate(schema.catalogOnlyProbe ? 'Я отдельно разрешаю автоматическую проверку каталога RouteMy для этого профиля и ключа' : 'Я отдельно разрешаю автоматическую проверку с возможным расходом для этого профиля и ключа')}
               </label>
             </>
           ) : null}

@@ -192,6 +192,59 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeTaskFollowup {
+            connection_id,
+            project_id,
+            chat_id,
+            operation_id,
+            enqueue,
+        } => {
+            if enqueue {
+                match read_bridge_stdin(16 * 1024) {
+                    Ok(input) => {
+                        let parsed = serde_json::from_str::<SubmitInput>(&input);
+                        input.into_bytes().fill(0);
+                        match parsed {
+                            Ok(input) => {
+                                let result = client
+                                    .local_bridge_control_task_followup(
+                                        &connection_id,
+                                        &input.private_key_pkcs8_hex,
+                                        &project_id,
+                                        &chat_id,
+                                        &operation_id,
+                                        Some(&input.goal),
+                                    )
+                                    .await;
+                                input.private_key_pkcs8_hex.into_bytes().fill(0);
+                                input.goal.into_bytes().fill(0);
+                                bridge_result(result)
+                            }
+                            Err(_) => ExitCode::InvalidInvocation,
+                        }
+                    }
+                    Err(()) => ExitCode::InvalidInvocation,
+                }
+            } else {
+                match read_bridge_stdin(1024) {
+                    Ok(key) => {
+                        let result = client
+                            .local_bridge_control_task_followup(
+                                &connection_id,
+                                &key,
+                                &project_id,
+                                &chat_id,
+                                &operation_id,
+                                None,
+                            )
+                            .await;
+                        key.into_bytes().fill(0);
+                        bridge_result(result)
+                    }
+                    Err(()) => ExitCode::InvalidInvocation,
+                }
+            }
+        }
         Command::BridgeProjectInventory { connection_id } => match read_bridge_stdin(1024) {
             Ok(key) => {
                 let result = client
@@ -267,6 +320,23 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeUiSnapshot {
+            connection_id,
+            operation_id,
+            target,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let target = target
+                    .as_ref()
+                    .map(|(navigation, generation)| (navigation.as_str(), generation.as_str()));
+                let result = client
+                    .local_bridge_ui_snapshot(&connection_id, &key, &operation_id, target)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::BridgeUiViewRequest {
             connection_id,
             operation_id,
@@ -295,6 +365,29 @@ pub async fn run(command: Command) -> ExitCode {
             Ok(key) => {
                 let result = client
                     .local_bridge_ui_view_receipt(&connection_id, &key, &operation_id)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeChatLifecycle {
+            connection_id,
+            operation_id,
+            project_id,
+            chat_id,
+            action,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_chat_lifecycle(
+                        &connection_id,
+                        &key,
+                        &operation_id,
+                        &project_id,
+                        &chat_id,
+                        action.as_deref(),
+                    )
                     .await;
                 key.into_bytes().fill(0);
                 bridge_result(result)

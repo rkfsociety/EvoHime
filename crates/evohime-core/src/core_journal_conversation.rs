@@ -80,6 +80,26 @@ impl EventJournal {
             .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
         let content_hash = hex::encode(Sha256::digest(content.as_bytes()));
         let database = self.database.lock().await;
+        if crate::local_assistant_chat_lifecycle::admission_fenced(
+            database.connection(),
+            Some(conversation_id),
+            task_id,
+        )? {
+            return Err(StorageError::InvalidInput(
+                "chat lifecycle reconciliation required".into(),
+            ));
+        }
+        if (crate::ordinary_chat_turn_queue::ordinary_chat_id(conversation_id)
+            || crate::local_assistant_followup::chat_seed(conversation_id).is_some())
+            && crate::ordinary_chat_turn_queue::has_unsettled(
+                database.connection(),
+                conversation_id,
+            )?
+        {
+            return Err(StorageError::InvalidInput(
+                "ordinary chat queue pending".into(),
+            ));
+        }
         let acceptance = evohime_local_storage::domains::audit::accept_message(
             database.connection(),
             evohime_local_storage::domains::audit::AcceptMessageInput {

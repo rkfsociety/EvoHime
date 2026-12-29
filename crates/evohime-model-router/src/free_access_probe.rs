@@ -4,13 +4,13 @@ use crate::free_provider_reliability_routing::{
     free_access_evidence_scope_key, ActivationState, AllowanceKind, AllowanceProvenance,
     EvidenceFreshness, EvidenceInvalidation, FreeAccessEvidence, FreeAccessEvidenceCache,
     FreeAccessState, ObservedFreeAccessState, ProviderProfile, FREE_ACCESS_EVIDENCE_SCHEMA_VERSION,
-    MAX_FREE_ACCESS_SAMPLES,
+    MAX_FREE_ACCESS_SAMPLES, ROUT_AUTHENTICATED_CATALOG_TTL_MS,
 };
 use crate::now_millis;
 use evohime_model_gateway::{
     providers::{ChatMessage, ChatRole, ProviderError},
     ChatRequestOptions, ChatResult, ModelGateway, ModelRouteConfig, OpenRouterPricingError,
-    OpenRouterPricingObservation, ToolSpec,
+    OpenRouterPricingObservation, RoutPricingObservation, ToolSpec,
 };
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -217,6 +217,11 @@ impl FreeAccessProbeCoordinator {
         if !self.has_persistent_consent(&route) {
             return;
         }
+        // A successful inference does not renew Rout's dynamic zero-price
+        // attestation. Only a fresh authenticated catalog read may do that.
+        if route.provider_profile_id == Some(evohime_model_gateway::ProviderProfileId::Rout) {
+            return;
+        }
         let key = cache_key(&profile, &model);
         let existing = self
             .cache
@@ -299,6 +304,7 @@ impl FreeAccessProbeCoordinator {
             Some(
                 evohime_model_gateway::ProviderProfileId::OpenRouter
                     | evohime_model_gateway::ProviderProfileId::CloudflareWorkersAi
+                    | evohime_model_gateway::ProviderProfileId::Rout
             )
         ) || !route.configured()
         {
@@ -317,6 +323,10 @@ impl FreeAccessProbeCoordinator {
             return None;
         }
         Some((route, profile, model))
+    }
+
+    fn active_rout_refresh_allowed(&self, route: &ModelRouteConfig) -> bool {
+        rout_active_refresh_policy_allowed(self.policy, self.consent_binding.as_deref(), route)
     }
 
     fn has_persistent_consent(&self, route: &ModelRouteConfig) -> bool {
@@ -346,6 +356,55 @@ impl FreeAccessProbeCoordinator {
     ) -> Option<FreeAccessEvidence> {
         let (_, profile, model) = self.route_scope(route_name, Some(model_id))?;
         self.cached_evidence(&profile, &model)
+    }
+
+    /// Refreshes stale price evidence only for an active, exact Rout task.
+    /// No new policy or idle polling is introduced; persistent credential
+    /// consent must already authorize automatic catalog checks.
+    pub(crate) async fn refresh_rout_catalog_for_active_route(
+        &self,
+        route_name: &str,
+        model_id: &str,
+        identity: &str,
+    ) -> Result<(), ProviderError> {
+        let (route, profile, model) = self
+            .route_scope(route_name, Some(model_id))
+            .ok_or_else(|| ProviderError::Config("verified_free_route_pin_rejected".into()))?;
+        if self.cancellation.is_cancelled()
+            || route.provider_profile_id != Some(evohime_model_gateway::ProviderProfileId::Rout)
+            || model_id != model
+            || model_id != route.literouter.model
+            || ModelGateway::verified_free_route_identity_for_config(route_name, &route)
+                .as_deref()
+                .ok()
+                != Some(identity)
+        {
+            return Err(ProviderError::Config(
+                "verified_free_route_pin_rejected".into(),
+            ));
+        }
+        let fresh = || {
+            self.cached_evidence(&profile, model_id)
+                .is_some_and(|evidence| evidence.is_strictly_free_at(now_millis()))
+        };
+        if fresh() {
+            return Ok(());
+        }
+        if !self.active_rout_refresh_allowed(&route) {
+            return Err(ProviderError::Config(
+                "verified_free_refresh_not_authorized".into(),
+            ));
+        }
+        // Existing shared single-flight/cooldown and durable publication are
+        // reused. In-flight or denied refresh never permits inference.
+        self.run_probe_and_publish(route_name, model_id).await;
+        if !self.cancellation.is_cancelled() && fresh() {
+            Ok(())
+        } else {
+            Err(ProviderError::Config(
+                "verified_free_catalog_refresh_unverified".into(),
+            ))
+        }
     }
 
     async fn run_probe_and_publish(&self, route_name: &str, model_id: &str) {
@@ -466,6 +525,19 @@ impl FreeAccessProbeCoordinator {
             cache.insert(key, evidence);
         }
     }
+}
+
+fn rout_active_refresh_policy_allowed(
+    policy: FreeAccessProbePolicy,
+    consent_binding: Option<&str>,
+    route: &ModelRouteConfig,
+) -> bool {
+    matches!(
+        policy,
+        FreeAccessProbePolicy::OnFirstUse | FreeAccessProbePolicy::PeriodicBounded
+    ) && route.provider_profile_id == Some(evohime_model_gateway::ProviderProfileId::Rout)
+        && consent_binding
+            .is_some_and(|binding| route.provider_credential_binding.as_deref() == Some(binding))
 }
 
 pub fn profile_scope_key(profile: &ProviderProfile) -> String {
@@ -617,6 +689,16 @@ pub trait FreeAccessProbeTransport: Send + Sync {
         model_id: &str,
     ) -> Result<OpenRouterPricingObservation, FreeProbeFailureCode>;
 
+    /// Fetches the fixed authenticated Rout models catalog. The default is
+    /// closed so existing adapters cannot accidentally attest Rout pricing.
+    async fn rout_pricing(
+        &self,
+        _route: &ModelRouteConfig,
+        _model_id: &str,
+    ) -> Result<RoutPricingObservation, FreeProbeFailureCode> {
+        Err(FreeProbeFailureCode::AuthorityUnavailable)
+    }
+
     /// Requests one bounded synthetic completion through the existing gateway.
     async fn completion(
         &self,
@@ -655,6 +737,16 @@ impl FreeAccessProbeTransport for GatewayProbeTransport<'_> {
                     FreeProbeFailureCode::ProviderProtocolDrift
                 }
             })
+    }
+
+    async fn rout_pricing(
+        &self,
+        route: &ModelRouteConfig,
+        model_id: &str,
+    ) -> Result<RoutPricingObservation, FreeProbeFailureCode> {
+        evohime_model_gateway::fetch_rout_pricing_observation(route, model_id)
+            .await
+            .map_err(|error| classify_gateway_error("rout", &error))
     }
 
     async fn completion(
@@ -706,12 +798,46 @@ pub async fn collect_probe_evidence<T: FreeAccessProbeTransport>(
     let cloudflare = route.provider_profile_id
         == Some(evohime_model_gateway::ProviderProfileId::CloudflareWorkersAi)
         && profile.provider_id == "cloudflare_workers_ai";
-    if (!openrouter && !cloudflare)
+    let rout = route.provider_profile_id == Some(evohime_model_gateway::ProviderProfileId::Rout)
+        && profile.provider_id == "rout";
+    if (!openrouter && !cloudflare && !rout)
         || !profile.has_stable_credential_binding()
         || model_id.trim().is_empty()
         || revision == 0
     {
         return Err(FreeProbeFailureCode::ConsentOrCredentialRequired);
+    }
+
+    // Rout documents current account/model quota multipliers in GET /v1/models.
+    // The gateway admits only an account-specific, available exact stable zero
+    // route without promotions; unlike OpenRouter this path never calls a model.
+    if rout {
+        if ProviderProfile::from_route_config(route).as_ref() != Ok(profile) {
+            return Err(FreeProbeFailureCode::ConsentOrCredentialRequired);
+        }
+        let pricing = tokio::select! {
+            _ = cancellation.cancelled() => return Err(FreeProbeFailureCode::Cancelled),
+            result = transport.rout_pricing(route, model_id) => result?,
+        };
+        if !pricing.available || pricing.model_id != model_id {
+            return Err(FreeProbeFailureCode::ProviderProtocolDrift);
+        }
+        return build_evidence(
+            profile,
+            model_id,
+            revision,
+            now_ms,
+            ObservedFreeAccessState::VerifiedFreeLimited,
+            AllowanceKind::Recurring,
+            AllowanceProvenance::RoutAuthenticatedCatalog {
+                source_hash: pricing.normalized_digest,
+            },
+            1,
+            9_000,
+            None,
+            None,
+        )
+        .map_err(|_| FreeProbeFailureCode::ProviderProtocolDrift);
     }
 
     let pricing = if openrouter {
@@ -952,7 +1078,13 @@ fn build_evidence(
     invalidation: Option<EvidenceInvalidation>,
     failure_reason: Option<String>,
 ) -> Result<FreeAccessEvidence, &'static str> {
-    let ttl = if observed_state == ObservedFreeAccessState::VerifiedFreeLimited {
+    let rout_catalog = matches!(
+        &allowance_provenance,
+        AllowanceProvenance::RoutAuthenticatedCatalog { .. }
+    );
+    let ttl = if observed_state == ObservedFreeAccessState::VerifiedFreeLimited && rout_catalog {
+        ROUT_AUTHENTICATED_CATALOG_TTL_MS
+    } else if observed_state == ObservedFreeAccessState::VerifiedFreeLimited {
         FREE_ACCESS_PROBE_TTL_MS
     } else {
         FREE_ACCESS_PROBE_FAILURE_TTL_MS
@@ -965,7 +1097,7 @@ fn build_evidence(
         region: profile.region.clone(),
         profile_revision: profile.revision,
         profile_content_hash: profile.content_hash.clone(),
-        advertised_state: if model_id.ends_with(":free") {
+        advertised_state: if model_id.ends_with(":free") || rout_catalog {
             FreeAccessState::FreeTierLimited
         } else {
             FreeAccessState::Unknown
@@ -1025,6 +1157,173 @@ mod tests {
         ) -> Result<ChatResult, FreeProbeFailureCode> {
             self.completion_calls.fetch_add(1, Ordering::SeqCst);
             self.completion.clone()
+        }
+    }
+
+    struct RoutCatalogTransport {
+        pricing: Result<RoutPricingObservation, FreeProbeFailureCode>,
+        catalog_calls: AtomicUsize,
+        model_calls: AtomicUsize,
+    }
+
+    impl FreeAccessProbeTransport for RoutCatalogTransport {
+        async fn pricing(
+            &self,
+            _route: &ModelRouteConfig,
+            _model_id: &str,
+        ) -> Result<OpenRouterPricingObservation, FreeProbeFailureCode> {
+            Err(FreeProbeFailureCode::AuthorityUnavailable)
+        }
+        async fn rout_pricing(
+            &self,
+            _route: &ModelRouteConfig,
+            _model_id: &str,
+        ) -> Result<RoutPricingObservation, FreeProbeFailureCode> {
+            self.catalog_calls.fetch_add(1, Ordering::SeqCst);
+            self.pricing.clone()
+        }
+        async fn completion(
+            &self,
+            _route: &ModelRouteConfig,
+            _model_id: &str,
+            _cancellation: &CancellationToken,
+        ) -> Result<ChatResult, FreeProbeFailureCode> {
+            self.model_calls.fetch_add(1, Ordering::SeqCst);
+            Err(FreeProbeFailureCode::AuthorityUnavailable)
+        }
+    }
+
+    fn rout_route_and_profile() -> (ModelRouteConfig, ProviderProfile) {
+        let route = ModelRouteConfig::openai_compatible(
+            "test-key",
+            "https://api.rout.my/v1",
+            "qwen/qwen4-35b",
+        )
+        .with_provider_profile(ProviderProfileId::Rout, None)
+        .with_credential_binding(Some(
+            "credential:01234567-89ab-4cde-8fab-0123456789ab".into(),
+        ));
+        let profile = ProviderProfile::from_route_config(&route).expect("profile");
+        (route, profile)
+    }
+
+    #[test]
+    fn active_rout_refresh_requires_exact_existing_automatic_consent() {
+        let (route, _) = rout_route_and_profile();
+        let consent = route.provider_credential_binding.as_deref();
+        assert!(rout_active_refresh_policy_allowed(
+            FreeAccessProbePolicy::OnFirstUse,
+            consent,
+            &route
+        ));
+        assert!(rout_active_refresh_policy_allowed(
+            FreeAccessProbePolicy::PeriodicBounded,
+            consent,
+            &route
+        ));
+        for policy in [
+            FreeAccessProbePolicy::Disabled,
+            FreeAccessProbePolicy::ManualOnly,
+            FreeAccessProbePolicy::PassiveOnly,
+        ] {
+            assert!(!rout_active_refresh_policy_allowed(policy, consent, &route));
+        }
+        assert!(!rout_active_refresh_policy_allowed(
+            FreeAccessProbePolicy::OnFirstUse,
+            None,
+            &route
+        ));
+        assert!(!rout_active_refresh_policy_allowed(
+            FreeAccessProbePolicy::OnFirstUse,
+            Some("credential:other"),
+            &route
+        ));
+    }
+
+    #[tokio::test]
+    async fn rout_verified_catalog_evidence_is_short_lived_without_any_inference() {
+        let (route, profile) = rout_route_and_profile();
+        let transport = RoutCatalogTransport {
+            pricing: Ok(RoutPricingObservation {
+                model_id: "qwen/qwen4-35b".into(),
+                available: true,
+                normalized_digest: "d".repeat(64),
+            }),
+            catalog_calls: AtomicUsize::new(0),
+            model_calls: AtomicUsize::new(0),
+        };
+        let evidence = collect_probe_evidence(
+            &transport,
+            &route,
+            &profile,
+            "qwen/qwen4-35b",
+            1,
+            1000,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transport.catalog_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.model_calls.load(Ordering::SeqCst), 0);
+        assert!(evidence.is_strictly_free_at(1001));
+        assert_eq!(
+            evidence.expires_at_ms,
+            1000 + ROUT_AUTHENTICATED_CATALOG_TTL_MS
+        );
+        assert!(!evidence.is_strictly_free_at(evidence.expires_at_ms));
+        assert!(matches!(
+            &evidence.allowance_provenance,
+            AllowanceProvenance::RoutAuthenticatedCatalog { .. }
+        ));
+        let mut stale = evidence.clone();
+        stale.expires_at_ms += 1;
+        assert!(stale.seal().is_err());
+        let mut wrong = evidence.clone();
+        wrong.provider_id = "openrouter".into();
+        assert!(wrong.seal().is_err());
+        let mut dynamic = evidence;
+        dynamic.model_id = "qwen/qwen4-35b@fastest".into();
+        assert!(dynamic.seal().is_err());
+    }
+
+    #[tokio::test]
+    async fn rout_ambiguous_or_mismatched_catalog_never_falls_through_to_inference() {
+        let (route, profile) = rout_route_and_profile();
+        for pricing in [
+            Err(FreeProbeFailureCode::AuthorityUnavailable),
+            Ok(RoutPricingObservation {
+                model_id: "qwen/qwen4-35b".into(),
+                available: false,
+                normalized_digest: "d".repeat(64),
+            }),
+            Ok(RoutPricingObservation {
+                model_id: "qwen/other".into(),
+                available: true,
+                normalized_digest: "d".repeat(64),
+            }),
+            Ok(RoutPricingObservation {
+                model_id: "qwen/qwen4-35b".into(),
+                available: true,
+                normalized_digest: "bad".into(),
+            }),
+        ] {
+            let transport = RoutCatalogTransport {
+                pricing,
+                catalog_calls: AtomicUsize::new(0),
+                model_calls: AtomicUsize::new(0),
+            };
+            assert!(collect_probe_evidence(
+                &transport,
+                &route,
+                &profile,
+                "qwen/qwen4-35b",
+                1,
+                1000,
+                &CancellationToken::new()
+            )
+            .await
+            .is_err());
+            assert_eq!(transport.model_calls.load(Ordering::SeqCst), 0);
         }
     }
 

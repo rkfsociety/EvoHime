@@ -259,6 +259,19 @@ describe('project sidebar', () => {
     expect(screen.getByRole('button', { name: 'Изучи проект' })).toBeTruthy()
   })
 
+  it('fences a lifecycle-reserved target before selecting its workspace or opening its action menu', async () => {
+    const guard = vi.fn(() => false)
+    const { props } = renderSidebar({ workspace: 'C:\\work\\other', onBeforeChatAction: guard })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Изучи проект' }))
+    expect(guard).toHaveBeenCalledWith('chat-1')
+    expect(props.onChatChange).not.toHaveBeenCalled()
+    expect(calls.some(({command}) => command === 'workspace.select')).toBe(false)
+    await user.click(screen.getByRole('button', {name:'Действия с чатом Изучи проект'}))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(calls.some(({command}) => ['chat.archive','chat.remove','chat.rename'].includes(command))).toBe(false)
+  })
+
   it('opens a chat from another project and switches the workspace with it', async () => {
     const { props } = renderSidebar({ workspace: 'C:\\work\\other' })
     await screen.findByRole('button', { name: 'repo' })

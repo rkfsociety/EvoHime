@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import type { CommandOutcome, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
+import type { CommandOutcome, ConversationEventProjection, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
 import { TaskTimeline } from '../src/renderer/src/TaskTimeline'
 
 afterEach(() => cleanup())
 
-it('keeps an API task read-only and shared regardless of workspace defaults until its own terminal event', async () => {
+it('keeps a reserved API chat read-only even after the original seed terminal event', async () => {
   const suffix = '12345678-1234-4234-8234-123456789abc'
   const chatId = 'local-assistant-chat-' + suffix
   const taskId = 'local-assistant-task-' + suffix
@@ -45,7 +45,7 @@ it('keeps an API task read-only and shared regardless of workspace defaults unti
     identityName: null, chatRevision: 0
   }
   const view = render(<TaskTimeline {...props} events={[event('task.started', taskId, 1)]} />)
-  await screen.findByText('Маршрут по настройкам ядра')
+  await screen.findByText('Модель пока не подтверждена')
   await screen.findByText('Проверь проект')
   const access = screen.getByRole('button', { name: 'Режим доступа' })
   expect(access.textContent).toContain('Только чтение')
@@ -54,9 +54,93 @@ it('keeps an API task read-only and shared regardless of workspace defaults unti
   expect(isolation.textContent).toContain('Общая папка')
   expect(isolation.hasAttribute('disabled')).toBe(true)
   expect(calls.some(call => call.command === 'core.setPermissionMode' || call.command === 'provider.select' || call.command === 'core.selectModel')).toBe(false)
+  const trace = (id: string, model: string, route: string | null, sequenceId: number): CoreEvent => ({ ...event('model.trace', id, sequenceId), payload: JSON.stringify({ModelTrace:{phase:'response',model,route}}) })
+  view.rerender(<TaskTimeline {...props} events={[trace('unrelated-task','foreign/model',null,4),trace(taskId,'qwen/qwen4-35b','rout',3),event('task.started',taskId,1)]} />)
+  expect(await screen.findByText('rout · qwen/qwen4-35b')).toBeTruthy()
+  expect(screen.queryByText('foreign/model')).toBeNull()
+  expect(screen.queryByText('Модель пока не подтверждена')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Режим доступа' }).hasAttribute('disabled')).toBe(true)
   view.rerender(<TaskTimeline {...props} events={[event('task.completed', 'unrelated-task', 2), event('task.started', taskId, 1)]} />)
   expect(screen.getByRole('button', { name: 'Режим доступа' }).hasAttribute('disabled')).toBe(true)
   view.rerender(<TaskTimeline {...props} events={[event('task.completed', taskId, 3), event('task.started', taskId, 1)]} />)
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Режим доступа' }).textContent).toContain('Полный доступ'))
-  expect(screen.queryByText('Маршрут по настройкам ядра')).toBeNull()
+  await screen.findByText('Нет подтверждённой активной API-задачи')
+  expect(screen.getByRole('button', { name: 'Режим доступа' }).textContent).toContain('Только чтение')
+  expect(screen.getByRole('button', { name: 'Режим доступа' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByLabelText('Задача').hasAttribute('disabled')).toBe(true)
+  expect(screen.queryByText('Модель пока не подтверждена')).toBeNull()
+})
+
+it('selects only the exact durable signed followup for execution, model and stop control', async () => {
+  const seedSuffix='12345678-1234-4234-8234-123456789abc'
+  const turnSuffix='12345678-1234-4234-8234-123456789abd'
+  const chatId='local-assistant-chat-'+seedSuffix
+  const seed='local-assistant-task-'+seedSuffix
+  const followup='local-assistant-task-followup-'+seedSuffix+'-'+turnSuffix
+  const foreign='local-assistant-task-followup-12345678-1234-4234-8234-123456789abe-'+turnSuffix
+  const workspace='C:\\work\\repo'
+  const calls:Array<{command:RendererCommand;payload:unknown}>=[]
+  let chat={id:chatId,title:'API test',workspacePath:workspace,createdMs:1,updatedMs:1,taskIds:[seed],
+    messages:[{taskId:seed,prompt:'Первая задача',atMs:1}],session:{permissionMode:'read_only'}}
+  const ok=<C extends RendererCommand>(value:unknown)=>({ok:true,value}) as CommandOutcome<C>
+  const api:EvoHimeApiV1={apiVersion:1,invoke:(async(command:RendererCommand,payload:unknown)=>{
+    calls.push({command,payload})
+    if(command==='chat.open')return ok(chat)
+    if(command==='chat.list')return ok([])
+    if(command==='workspace.list')return ok({selected:workspace,permissionMode:'full',options:[]})
+    return ok({accepted:true})
+  }) as EvoHimeApiV1['invoke'],subscribe:()=>()=>{},writeClipboardText:async()=>true,openExternal:async()=>true,pathForFile:()=>'',setLocale:vi.fn(),setTheme:vi.fn()}
+  Object.defineProperty(window,'evohime',{value:Object.freeze({v1:api}),configurable:true})
+  const row=(sequence:number,kind:string,taskId:string,payload:unknown):ConversationEventProjection=>({
+    schemaVersion:1,conversationId:chatId,eventId:'signed-'+sequence,sequence,timestampMs:sequence,
+    kind,category:'task',payload,correlationId:'',causationId:'',taskId,runId:taskId,turnId:taskId,
+    clientMessageId:'',persistenceClass:kind==='model_trace'?'compactable':'durable',sensitivity:'internal'
+  })
+  const page=(operation:string,rows:ConversationEventProjection[]):CoreEvent=>({
+    sequenceId:rows.at(-1)!.sequence,coreInstanceId:'signed-core',sessionEpoch:1,taskId:rows.at(-1)!.taskId,eventType:'conversation.event',payload:'',
+    executionEvent:null,conversationEventLog:{schemaVersion:1,operation,conversationId:chatId,events:rows,oldestSequence:rows[0]!.sequence,
+      newestSequence:rows.at(-1)!.sequence,hasOlder:false,hasNewer:false,earliestAvailableSequence:1,errorCode:''}
+  })
+  const props={connection:'connected' as const,workspace,chatId,onChatTouched:()=>{},onChatOpened:()=>{},identityName:null,chatRevision:0}
+  const queued=page('history',[
+    row(1,'task_started',seed,{}),
+    row(2,'model_trace',seed,{phase:'response',model:'seed/model',route:'seed-route'}),
+    row(3,'task_completed',seed,{}),
+    row(4,'task_queued',followup,{state:'queued'})
+  ])
+  const view=render(<TaskTimeline {...props} events={[queued]}/>)
+  await screen.findByText('API-задача ожидает запуска')
+  expect(screen.getByText('Задача из очереди · текст сообщения недоступен')).toBeTruthy()
+  expect(screen.queryByRole('button',{name:'Возобновить задачу из очереди'})).toBeNull()
+  expect(screen.queryByRole('button',{name:'Остановить задачу'})).toBeNull()
+  expect(screen.getByLabelText('Задача').hasAttribute('disabled')).toBe(true)
+  expect(screen.queryByText('seed-route · seed/model')).toBeNull()
+  const started=page('live',[
+    row(5,'user_message_accepted',foreign,{content:'Чужой запрос'}),
+    row(6,'task_started',foreign,{}),
+    row(7,'model_trace',foreign,{phase:'response',model:'foreign/model',route:'foreign-route'}),
+    row(8,'user_message_accepted',followup,{content:'Подписанная следующая задача'}),
+    row(9,'task_started',followup,{}),
+    row(10,'model_trace',followup,{phase:'response',model:'qwen/qwen4-35b',route:'rout'})
+  ])
+  view.rerender(<TaskTimeline {...props} events={[started,queued]}/>)
+  expect(await screen.findByText('rout · qwen/qwen4-35b')).toBeTruthy()
+  expect(screen.getByText('Первая задача')).toBeTruthy()
+  expect(screen.queryByText('foreign-route · foreign/model')).toBeNull()
+  expect(screen.queryByText('Чужой запрос')).toBeNull()
+  expect(screen.queryByText('seed-route · seed/model')).toBeNull()
+  expect(screen.getByLabelText('Задача').hasAttribute('disabled')).toBe(true)
+  fireEvent.click(screen.getByRole('button',{name:'Остановить задачу'}))
+  await waitFor(()=>expect(calls).toContainEqual({command:'core.stopTask',payload:{taskId:followup}}))
+  const finished=page('live',[row(11,'task_completed',followup,{})])
+  view.rerender(<TaskTimeline {...props} events={[finished,started,queued]}/>)
+  await screen.findByText('Нет подтверждённой активной API-задачи')
+  expect(screen.queryByText('rout · qwen/qwen4-35b')).toBeNull()
+  expect(screen.queryByRole('button',{name:'Остановить задачу'})).toBeNull()
+  expect(screen.getByLabelText('Задача').hasAttribute('disabled')).toBe(true)
+  expect(calls.some(call=>['core.startTask','core.setPermissionMode','provider.select','core.selectModel'].includes(call.command))).toBe(false)
+  const regular='12345678-1234-4234-8234-123456789abe'
+  chat={...chat,id:regular,taskIds:[],messages:[],session:{permissionMode:'full'}}
+  view.rerender(<TaskTimeline {...props} chatId={regular} events={[]}/>)
+  await waitFor(()=>expect(screen.getByLabelText('Задача').hasAttribute('disabled')).toBe(false))
+  expect(screen.getByRole('button',{name:'Режим доступа'}).hasAttribute('disabled')).toBe(false)
 })

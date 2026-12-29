@@ -287,7 +287,10 @@ pub(crate) mod agent_git_change_sets;
 pub use agent_git_change_sets::isolated_children;
 pub(crate) mod architect_editor_model_pipeline;
 mod core_protocol;
+mod local_assistant_chat_lifecycle;
+mod local_assistant_followup;
 mod local_assistant_read_only;
+mod ordinary_chat_turn_queue;
 pub mod plan_context;
 /// Read-only multi-model plan review re-exported from `evohime-receipts`.
 pub use evohime_receipts::plan_review;

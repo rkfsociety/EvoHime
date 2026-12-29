@@ -83,7 +83,7 @@ type ICommandEnvelope = evohime.desktop.v1.ICommandEnvelope
  * (plan 0, stage 1).
  */
 
-export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks', 'local_assistant_ui_view'] as const
+export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks', 'local_assistant_ui_view', 'local_assistant_ui_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_signed_followup'] as const
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5_000
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000
@@ -690,7 +690,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
         LOCAL_PROTOCOL,
         { major: Number(peer?.major ?? 0), minor: Number(peer?.minor ?? 0) },
         CLIENT_CAPABILITIES,
-        coreInfo?.capabilities?.length ? [...coreInfo.capabilities] : CLIENT_CAPABILITIES.filter((cap) => cap !== 'task_activity' && cap !== 'local_assistant_ordinary_tasks' && cap !== 'local_assistant_ui_view')
+        coreInfo?.capabilities?.length ? [...coreInfo.capabilities] : CLIENT_CAPABILITIES.filter((cap) => cap !== 'task_activity' && cap !== 'local_assistant_ordinary_tasks' && cap !== 'local_assistant_ui_view' && cap !== 'local_assistant_ui_snapshot' && cap !== 'local_assistant_chat_lifecycle' && cap !== 'ordinary_chat_turn_queue' && cap !== 'ordinary_chat_signed_followup')
       )
       this.protocol = negotiated.version
       this.capabilities = negotiated.capabilities

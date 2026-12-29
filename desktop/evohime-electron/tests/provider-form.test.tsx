@@ -461,6 +461,54 @@ describe('provider form', () => {
     confirm.mockRestore()
   })
 
+  it('verifies RouteMy prices through a distinct catalog-only command and requires exact current observation', async () => {
+    providerGetSummary = {
+      provider:'openai_compatible', profileId:'rout', configured:true,
+      model:'qwen/qwen4-35b', baseUrl:'https://api.rout.my/v1', tier:'free'
+    }
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    const result=render(<ProviderStateProvider><ProviderForm events={[]}/></ProviderStateProvider>)
+    const button=await screen.findByRole('button',{name:'Проверить цену модели'})
+    expect((button as HTMLButtonElement).disabled).toBe(false)
+    await userEvent.click(button)
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Запрос к модели не отправляется'))
+    expect(calls).toContainEqual({command:'provider.verifyCatalogFreeAccess',payload:{modelId:'qwen/qwen4-35b',confirmCatalogCheck:true}})
+    expect(calls.some(call=>call.command==='provider.verifyFreeAccess')).toBe(false)
+    const expiry=Date.now()+45_000
+    const event=(sequenceId:number,profileId:string,probeKind:string):CoreEvent=>({
+      sequenceId,taskId:'',eventType:'free_access.probe',
+      payload:JSON.stringify({profile_id:profileId,probe_kind:probeKind,model:'qwen/qwen4-35b',strict_eligible:true,state:'verified_free',expires_at_ms:expiry,redacted:true})
+    })
+    result.rerender(<ProviderStateProvider><ProviderForm events={[event(1,'openrouter','semantic_completion')]}/></ProviderStateProvider>)
+    expect(screen.queryByText(/Каталог RouteMy сообщил нулевые цены/)).toBeNull()
+    result.rerender(<ProviderStateProvider><ProviderForm events={[event(2,'rout','catalog_only')]}/></ProviderStateProvider>)
+    expect(await screen.findByText(/Каталог RouteMy сообщил нулевые цены/)).toBeTruthy()
+    expect(screen.getByText(/не гарантирует отсутствие будущих расходов/)).toBeTruthy()
+    expect(screen.queryByText(/Evidence сохранено на 24 часа/)).toBeNull()
+    await userEvent.type(screen.getByLabelText('Ключ API'),'new-unsaved-key')
+    expect((button as HTMLButtonElement).disabled).toBe(true)
+    confirm.mockRestore()
+  })
+
+  it('keeps RouteMy catalog checks disabled by default and requires separate persistent consent', async () => {
+    renderProviderForm()
+    await userEvent.selectOptions(await screen.findByLabelText('Провайдер'),'rout')
+    const policy=screen.getByLabelText('Как собирать данные') as HTMLSelectElement
+    expect(policy.value).toBe('disabled')
+    expect(screen.getByText('Маршрутизация по evidence')).toBeTruthy()
+    await userEvent.selectOptions(policy,'on_first_use')
+    await userEvent.type(screen.getByLabelText('Ключ API'),'sk-test-rout')
+    const save=screen.getByRole('button',{name:'Сохранить ключ и применить'}) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    expect(screen.getByText(/Запрос к модели не отправляется/)).toBeTruthy()
+    await userEvent.click(screen.getByLabelText(/отдельно разрешаю автоматическую проверку каталога RouteMy/i))
+    expect(save.disabled).toBe(false)
+    await userEvent.click(save)
+    expect(calls).toContainEqual(expect.objectContaining({command:'provider.save',payload:expect.objectContaining({
+      provider:'openai_compatible',profileId:'rout',freeAccessProbePolicy:'on_first_use',acknowledgeProbePossibleCost:true
+    })}))
+  })
+
   it('keeps an unconfigured provider selected as a local draft instead of calling provider.select', async () => {
     selectOutcome = { ok: false, code: 'invalid-payload', message: 'Сначала настрой ключ выбранного провайдера.' }
     renderProviderForm()

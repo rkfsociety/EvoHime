@@ -231,6 +231,27 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     })
                 }
             }
+            Some("task-enqueue" | "task-queue-status")
+                if args.len() == 8
+                    && valid_bridge_connection(&args[2])
+                    && valid_bridge_uuid(&args[3])
+                    && args[4] == "--project"
+                    && args[5]
+                        .strip_prefix("shell-project-")
+                        .is_some_and(valid_bridge_digest)
+                    && args[6] == "--chat"
+                    && args[7]
+                        .strip_prefix("local-assistant-chat-")
+                        .is_some_and(valid_bridge_uuid) =>
+            {
+                Ok(Command::BridgeTaskFollowup {
+                    connection_id: args[2].clone(),
+                    project_id: args[5].clone(),
+                    chat_id: args[7].clone(),
+                    operation_id: args[3].clone(),
+                    enqueue: args[1] == "task-enqueue",
+                })
+            }
             Some("project-inventory") if args.len() == 3 && valid_bridge_connection(&args[2]) => {
                 Ok(Command::BridgeProjectInventory {
                     connection_id: args[2].clone(),
@@ -264,6 +285,59 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                 Ok(Command::BridgeUpdateReceipt {
                     connection_id: args[2].clone(),
                     operation_id: args[3].clone(),
+                })
+            }
+            Some("ui-snapshot-request" | "ui-snapshot-receipt")
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id))
+                    && args.get(3).is_some_and(|id| valid_bridge_uuid(id)) =>
+            {
+                let target = match (args[1].as_str(), args.get(4..)) {
+                    ("ui-snapshot-request", Some([navigation, generation]))
+                        if navigation != &args[3]
+                            && valid_bridge_uuid(navigation)
+                            && valid_bridge_uuid(generation) =>
+                    {
+                        Some((navigation.clone(), generation.clone()))
+                    }
+                    ("ui-snapshot-receipt", Some([])) => None,
+                    _ => return Err(ParseError::InvalidValue),
+                };
+                Ok(Command::BridgeUiSnapshot {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                    target,
+                })
+            }
+            Some("chat-lifecycle-request" | "chat-lifecycle-receipt")
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id))
+                    && args.get(3).is_some_and(|id| valid_bridge_uuid(id))
+                    && args.get(4).is_some_and(|id| {
+                        id.strip_prefix("shell-project-")
+                            .is_some_and(valid_bridge_digest)
+                    })
+                    && args.get(5).is_some_and(|id| {
+                        id.strip_prefix("local-assistant-chat-")
+                            .is_some_and(valid_bridge_uuid)
+                    }) =>
+            {
+                let action = match (args[1].as_str(), args.get(6..)) {
+                    ("chat-lifecycle-request", Some([action]))
+                        if matches!(
+                            action.as_str(),
+                            "inspect" | "archive" | "unarchive" | "delete"
+                        ) =>
+                    {
+                        Some(action.clone())
+                    }
+                    ("chat-lifecycle-receipt", Some([])) => None,
+                    _ => return Err(ParseError::InvalidValue),
+                };
+                Ok(Command::BridgeChatLifecycle {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                    project_id: args[4].clone(),
+                    chat_id: args[5].clone(),
+                    action,
                 })
             }
             Some("ui-view-request")

@@ -40,6 +40,8 @@ pub mod providers;
 pub mod rate_limit_signal;
 /// Retry behavior for transient provider failures.
 pub mod retry;
+/// Metadata-only account-scoped pricing observations from Rout.my.
+pub mod rout_pricing;
 /// Evaluation catalog used to select routing candidates.
 pub mod routing_catalog;
 /// Privacy and capability rules for candidate selection.
@@ -52,6 +54,8 @@ pub mod routing_trace;
 pub mod structured_response;
 /// Tool call and chat response types exposed by the gateway.
 pub mod tools;
+/// Guarded single-route verified-free chat transport.
+pub mod verified_free_route;
 
 pub use crate::config::{
     ModelGatewayConfig, ModelRateLimitConfig, ModelRouteConfig, ProviderLimits, ProviderProfileId,
@@ -83,6 +87,7 @@ pub use crate::rate_limit_signal::{
     wait_for_any_request_cooldown, wait_for_request_cooldown, QuotaRecovery,
 };
 pub use crate::retry::RetryPolicy;
+pub use crate::rout_pricing::{fetch_rout_pricing_observation, RoutPricingObservation};
 pub use crate::routing_catalog::{CatalogError, CatalogStore, EvaluationCatalog, EvaluationRecord};
 pub use crate::routing_policy::{PrivacyClass, RouteCandidate, RoutingRequest};
 pub use crate::routing_runtime::{RoutingMode, RoutingRuntime, RuntimeError, RuntimeLimits};
@@ -268,6 +273,9 @@ pub struct ModelGateway {
     route_profiles: HashMap<String, Option<ProviderProfileId>>,
     route_rate_limits: HashMap<String, HashMap<String, ModelRateLimitConfig>>,
     route_preflight: Option<Arc<dyn RoutePreflight>>,
+    verified_free_route_identities: HashMap<String, String>,
+    verified_free_pin: bool,
+    verified_free_liveness: Option<verified_free_route::VerifiedFreeRouteLiveness>,
 }
 
 /// Core-owned gate evaluated after policy selection and immediately before a
@@ -332,6 +340,31 @@ pub trait RoutePreflight: Send + Sync {
     /// Reports whether verified-free candidates should rank ahead of paid routes.
     fn prefers_verified_free_routes(&self) -> bool {
         false
+    }
+
+    /// Verifies that the route policy belongs to the gateway's exact opaque credential/config identity.
+    fn verified_free_route_identity_matches(
+        &self,
+        _route: &str,
+        _model: &str,
+        _identity: &str,
+    ) -> bool {
+        false
+    }
+
+    /// Refreshes an exact active-use Rout catalog only under previously authorized metadata policy.
+    /// No default implementation may perform network work or relax a stale route.
+    fn refresh_verified_free_route_async<'a>(
+        &'a self,
+        _route: &'a str,
+        _model: &'a str,
+        _identity: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ProviderError>> + Send + 'a>> {
+        Box::pin(async {
+            Err(ProviderError::Config(
+                "verified_free_refresh_not_authorized".into(),
+            ))
+        })
     }
 
     /// Checks the current route/model against authoritative free-access evidence.
@@ -407,6 +440,9 @@ pub struct ModelRouteResponse {
 pub struct PolicyChatResult {
     /// Route that produced the result.
     pub selected_route: String,
+    /// Effective model identifier passed to that successful route dispatch.
+    /// This is a request binding, not a claim about a provider's internal model.
+    pub dispatched_model: String,
     /// Remaining route order available for fallback.
     pub fallback_chain: Vec<String>,
     /// Provider response from the selected route.
@@ -1166,8 +1202,13 @@ impl ModelGateway {
         let mut routes = HashMap::new();
         let mut route_profiles = HashMap::new();
         let mut route_rate_limits = HashMap::new();
+        let mut verified_free_route_identities = HashMap::new();
         for (name, route_config) in &config.routes {
             routes.insert(name.clone(), build_provider(name, route_config)?);
+            if let Ok(identity) = Self::verified_free_route_identity_for_config(name, route_config)
+            {
+                verified_free_route_identities.insert(name.clone(), identity);
+            }
             route_profiles.insert(name.clone(), route_config.provider_profile_id);
             if !route_config.model_rate_limits.is_empty() {
                 route_rate_limits.insert(name.clone(), route_config.model_rate_limits.clone());
@@ -1185,6 +1226,9 @@ impl ModelGateway {
             route_profiles,
             route_rate_limits,
             route_preflight: None,
+            verified_free_route_identities,
+            verified_free_pin: false,
+            verified_free_liveness: None,
         })
     }
 
@@ -1197,6 +1241,9 @@ impl ModelGateway {
             route_profiles: HashMap::new(),
             route_rate_limits: HashMap::new(),
             route_preflight: None,
+            verified_free_route_identities: HashMap::new(),
+            verified_free_pin: false,
+            verified_free_liveness: None,
         }
     }
 
@@ -1216,6 +1263,9 @@ impl ModelGateway {
             route_profiles: HashMap::new(),
             route_rate_limits: HashMap::new(),
             route_preflight: None,
+            verified_free_route_identities: HashMap::new(),
+            verified_free_pin: false,
+            verified_free_liveness: None,
         })
     }
 
@@ -1226,7 +1276,10 @@ impl ModelGateway {
 
     /// Adds a Core-owned gate checked after selection and before every provider call.
     pub fn with_route_preflight(mut self, preflight: Arc<dyn RoutePreflight>) -> Self {
-        self.route_preflight = Some(preflight);
+        // A signed route's immutable guard cannot be replaced by a global policy.
+        if !self.verified_free_pin {
+            self.route_preflight = Some(preflight);
+        }
         self
     }
 
@@ -1889,6 +1942,20 @@ impl ModelGateway {
         options: ChatRequestOptions,
         route_pin: Option<&str>,
     ) -> Result<PolicyChatResult, ProviderError> {
+        // A signed restricted gateway refreshes only on actual model use, before
+        // the routing snapshot can filter a now-expired exact candidate.
+        if self.verified_free_pin {
+            if route_pin.is_some_and(|pin| pin != self.default_route) {
+                return Err(ProviderError::Config(
+                    "verified_free_route_pin_rejected".into(),
+                ));
+            }
+            self.refresh_verified_free_route(
+                &self.default_route,
+                model.unwrap_or_else(|| self.model_name()),
+            )
+            .await?;
+        }
         #[cfg(not(test))]
         if request.task_class.is_some() || request.offline || request.estimated_input_tokens > 0 {
             let now_ms = current_time_ms();
@@ -2034,6 +2101,8 @@ impl ModelGateway {
                             trace.set_result(RunResult::Success);
                             trace.circuit_opened_during_run = overlay.circuit_opened_during_run();
                             return Ok(PolicyChatResult {
+                                dispatched_model: self
+                                    .resolve_model_name(&route, effective_model)?,
                                 selected_route: route,
                                 fallback_chain: if request.allow_fallback && route_pin.is_none() {
                                     decision.fallback_chain.clone()
@@ -2151,6 +2220,7 @@ impl ModelGateway {
                 .await;
         }
         Ok(PolicyChatResult {
+            dispatched_model: self.resolve_model_name(route, effective_model)?,
             selected_route: route.to_owned(),
             fallback_chain: if request.allow_fallback && route_pin.is_none() {
                 runtime.decision().fallback_chain.clone()
@@ -3170,12 +3240,17 @@ mod tests {
                 &self,
                 model: Option<&str>,
                 _messages: &[ChatMessage],
-                _tools: &[ToolSpec],
+                tools: &[ToolSpec],
             ) -> crate::providers::ChatFuture {
                 *self.seen_model.lock().expect("lock") = Some(model.map(str::to_owned));
-                Box::pin(async {
+                let content = if tools.is_empty() {
+                    "ok"
+                } else {
+                    r#"{"complete":true}"#
+                };
+                Box::pin(async move {
                     Ok(ChatResult {
-                        content: "ok".into(),
+                        content: content.into(),
                         thinking: None,
                         tool_calls: Vec::new(),
                         usage: None,
@@ -3217,7 +3292,31 @@ mod tests {
             .expect("hive chat succeeds");
 
         assert_eq!(result.selected_route, "hive");
+        assert_eq!(result.dispatched_model, "llama-3.3-70b-instruct-turbo-free");
         assert_eq!(*hive_seen.lock().expect("lock"), Some(None));
+        assert_eq!(*default_seen.lock().expect("lock"), None);
+
+        let contract = crate::structured_response::ResponseContract::new(
+            "route-review",
+            1,
+            serde_json::json!({"type":"object","required":["complete"],"properties":{"complete":{"type":"boolean"}}}),
+            crate::structured_response::ResponseStrategy::Auto,
+        )
+        .expect("contract");
+        let review = gateway
+            .structured_response(
+                &result.selected_route,
+                Some(&result.dispatched_model),
+                &[],
+                &contract,
+            )
+            .await
+            .expect("review on the actual alternate route");
+        assert_eq!(review.value["complete"], true);
+        assert_eq!(
+            *hive_seen.lock().expect("lock"),
+            Some(Some("llama-3.3-70b-instruct-turbo-free".into()))
+        );
         assert_eq!(*default_seen.lock().expect("lock"), None);
     }
 
@@ -3451,6 +3550,7 @@ mod tests {
             .expect("pinned route succeeds");
 
         assert_eq!(result.selected_route, "alt");
+        assert_eq!(result.dispatched_model, "alt-session-model");
         assert_eq!(
             seen_models.lock().expect("lock").as_slice(),
             &[Some("alt-session-model".to_string())]

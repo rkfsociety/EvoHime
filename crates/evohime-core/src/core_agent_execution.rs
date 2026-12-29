@@ -2908,6 +2908,27 @@ fn delivery_review_response_failure(error: &evohime_model_gateway::ResponseError
         ResponseError::RepairLimit => "review_repair_limit",
         ResponseError::Provider(code) => match code.as_str() {
             "provider_configuration" => "review_provider_configuration",
+            "provider_route_not_configured" => "review_provider_route_not_configured",
+            "provider_credential_not_configured" => "review_provider_credential_not_configured",
+            "provider_profile_invalid" => "review_provider_profile_invalid",
+            "provider_model_not_configured" => "review_provider_model_not_configured",
+            "provider_catalog_lock_failed" => "review_provider_catalog_lock_failed",
+            "provider_model_capability_unsupported" => {
+                "review_provider_model_capability_unsupported"
+            }
+            "provider_catalog_expired" => "review_provider_catalog_expired",
+            "provider_catalog_stale" => "review_provider_catalog_stale",
+            "provider_credential_rejected" => "review_provider_credential_rejected",
+            "provider_catalog_unavailable" => "review_provider_catalog_unavailable",
+            "free_access_not_verified" => "review_free_access_not_verified",
+            "verified_free_refresh_not_authorized" => "review_verified_free_refresh_not_authorized",
+            "verified_free_catalog_refresh_unverified" => {
+                "review_verified_free_catalog_refresh_unverified"
+            }
+            "verified_free_route_pin_rejected" => "review_verified_free_route_pin_rejected",
+            "verified_free_task_authority_stale" => "review_verified_free_task_authority_stale",
+            "free_access_fallback_not_allowed" => "review_free_access_fallback_not_allowed",
+            "provider_quota_usage_unavailable" => "review_provider_quota_usage_unavailable",
             "provider_http" => "review_provider_http",
             "provider_api" => "review_provider_api",
             "provider_stream" => "review_provider_stream",
@@ -3863,7 +3884,8 @@ impl ToolAgent {
                 || execution_context.preferred_route_hint.as_deref() != Some("cloud")
                 || execution_context.continuation_attempt.is_some()
                 || execution_context.benchmark_attempt.is_some()
-                || !crate::local_assistant_read_only::binding_allowed(
+                || !crate::local_assistant_read_only::binding_allowed_for_task(
+                    &task_id,
                     execution_context.session_binding.as_ref(),
                 )
             {
@@ -3886,6 +3908,38 @@ impl ToolAgent {
                 return Err(AgentRunError::Internal(
                     "local_assistant_admission_missing".into(),
                 ));
+            }
+            if crate::local_assistant_followup::task_ids(&task_id).is_some() {
+                let a = crate::local_assistant_read_only::followup_authority(
+                    journal,
+                    &task_id,
+                    chat,
+                    &workspace_root,
+                )
+                .await
+                .ok_or_else(|| {
+                    AgentRunError::Internal("local_assistant_admission_missing".into())
+                })?;
+                if self.gateway_slot.is_some()
+                    || execution_context
+                        .session_binding
+                        .as_ref()
+                        .and_then(|b| b.model.as_deref())
+                        != Some(a.model.as_str())
+                    || !self
+                        .gateway
+                        .is_restricted_verified_free_route(&a.route, &a.model)
+                    || self
+                        .gateway
+                        .verified_free_route_identity(&a.route, &a.model)
+                        .ok()
+                        .as_deref()
+                        != Some(a.route_identity.as_str())
+                {
+                    return Err(AgentRunError::Internal(
+                        "local_assistant_verified_free_route_required".into(),
+                    ));
+                }
             }
             execution_context.read_only_subagent = true;
         }
@@ -7227,6 +7281,7 @@ impl ToolAgent {
                 ProvenancedModelResult {
                     result: evohime_model_gateway::PolicyChatResult {
                         selected_route: "codex_cli".into(),
+                        dispatched_model: assignment.model.clone(),
                         fallback_chain: Vec::new(),
                         result,
                         decision: None,
@@ -7360,6 +7415,7 @@ impl ToolAgent {
                 })
                 .await;
             let selected_route = provenance_result.result.selected_route.clone();
+            let dispatched_model = provenance_result.result.dispatched_model.clone();
             let result = provenance_result.result.result;
             progress_cost.request(result.usage.as_ref().map(|usage| usage.prompt_tokens));
             if let Some(usage) = result.usage.as_ref() {
@@ -8196,7 +8252,7 @@ impl ToolAgent {
                             }
                         }
                         if standalone_text_visual {
-                            let Some(frame) = desktop_text_visual_receipt.review_message(&selected_route, &effective_model) else {
+                            let Some(frame) = desktop_text_visual_receipt.review_message(&selected_route, &dispatched_model) else {
                                 return Ok(DeliveryReview {
                                     complete: false,
                                     reason: "нет доступного свежего изображения после ввода".into(),
@@ -8258,11 +8314,12 @@ impl ToolAgent {
                                 .map_err(|_| "review_codex_output_validation")?;
                             parse_delivery_review(&value).map_err(|_| "review_result_invalid")
                         } else {
-                            let response = self
-                                .gateway
+                            // Review the same route/model that actually produced the answer.
+                            // The pre-policy display model may be a different route's default.
+                            let response = step_gateway
                                 .structured_response_observed(
                                     &selected_route,
-                                    Some(&effective_model),
+                                    Some(&dispatched_model),
                                     &review_messages,
                                     &contract,
                                     |usage| task_metrics.review_attempt(usage),
@@ -10371,10 +10428,10 @@ impl ToolAgent {
                                     parse_delivery_review(&value)
                                         .map_err(evohime_tool_runtime::ToolError::Execution)?
                                 } else {
-                                    self.gateway
+                                    step_gateway
                                         .structured_response_observed(
                                             &selected_route,
-                                            Some(&effective_model),
+                                            Some(&dispatched_model),
                                             &review_messages,
                                             &review_contract,
                                             |usage| task_metrics.review_attempt(usage),
@@ -15863,6 +15920,18 @@ mod tests {
             (
                 ResponseError::Provider("provider_request_rejected".into()),
                 "review_provider_request_rejected",
+            ),
+            (
+                ResponseError::Provider("free_access_not_verified".into()),
+                "review_free_access_not_verified",
+            ),
+            (
+                ResponseError::Provider("provider_model_capability_unsupported".into()),
+                "review_provider_model_capability_unsupported",
+            ),
+            (
+                ResponseError::Provider("provider_quota_usage_unavailable".into()),
+                "review_provider_quota_usage_unavailable",
             ),
             (
                 ResponseError::Provider("https://provider.test/?token=private".into()),

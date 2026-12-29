@@ -31,6 +31,10 @@ if ($shellWorkflow -notmatch 'shell-host\.zip') { throw 'Shell host workflow doe
 if ($shellWorkflow -notmatch 'resources\\app\.asar') { throw 'Shell host workflow does not assert app.asar delivery.' }
 $coreWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\core.yml') -Raw
 if ($coreWorkflow -notmatch "crates/model-gateway/\*\*") { throw 'Core workflow does not watch the model-gateway crate.' }
+foreach ($dependent in @('model-router.yml','model-adapters.yml')) {
+    $dependentWorkflow = Get-Content -LiteralPath (Join-Path $root ".github/workflows/$dependent") -Raw
+    if ($dependentWorkflow -notmatch "crates/model-gateway/\*\*") { throw "$dependent does not watch its model-gateway dependency." }
+}
 if ($coreWorkflow -notmatch "crates/permissions/\*\*") { throw 'Core workflow does not watch the permissions crate.' }
 if ($coreWorkflow -match 'crates/evohime-model-gateway|crates/evohime-permissions') { throw 'Core workflow contains stale crate paths.' }
 function Get-WorkflowJob([string]$workflow, [string]$job) {

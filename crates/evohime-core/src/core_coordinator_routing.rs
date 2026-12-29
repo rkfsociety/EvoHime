@@ -122,7 +122,10 @@ pub(super) async fn handle(
                     || goal_id.is_some()
                     || hive_project_id.is_some()
                     || hive_project_root.is_some()
-                    || !crate::local_assistant_read_only::binding_allowed(session_binding.as_ref())
+                    || !crate::local_assistant_read_only::binding_allowed_for_task(
+                        &task_id,
+                        session_binding.as_ref(),
+                    )
                     || !crate::local_assistant_read_only::exact_conversation(
                         &task_id,
                         conversation

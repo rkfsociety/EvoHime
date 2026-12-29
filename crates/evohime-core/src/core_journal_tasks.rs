@@ -136,6 +136,15 @@ impl EventJournal {
         intent_hash: &str,
     ) -> Result<RunEffectRecord, StorageError> {
         let database = self.database.lock().await;
+        if crate::local_assistant_chat_lifecycle::admission_fenced(
+            database.connection(),
+            None,
+            task_id,
+        )? {
+            return Err(StorageError::InvalidRunEffect(
+                "chat lifecycle reconciliation required".into(),
+            ));
+        }
         if database.task_has_unresolved_effect(task_id, run_id)? {
             return Err(StorageError::InvalidRunEffect(
                 "another run has an unresolved effect for this task".into(),
@@ -241,6 +250,15 @@ impl EventJournal {
         intent_hash: &str,
     ) -> Result<RunEffectRecord, StorageError> {
         let database = self.database.lock().await;
+        if crate::local_assistant_chat_lifecycle::admission_fenced(
+            database.connection(),
+            None,
+            task_id,
+        )? {
+            return Err(StorageError::InvalidRunEffect(
+                "chat lifecycle reconciliation required".into(),
+            ));
+        }
         if database.task_has_unresolved_effect(task_id, run_id)? {
             return Err(StorageError::InvalidRunEffect(
                 "another run has an unresolved effect for this task".into(),

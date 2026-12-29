@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react'
 
 import { ListenerRuntimeSection } from './ListenerRuntimeSection'
 import { ProviderForm } from './ProviderForm'
@@ -39,6 +39,7 @@ interface SettingsModalProps {
   readonly onAppearanceChange: (settings: AppearanceSettings) => void
   readonly saveFailed?: boolean
   readonly initialTab?: SettingsTab
+  readonly onTabPresented?: (tab: SettingsTab | null) => void
   readonly onClose: () => void
 }
 
@@ -72,9 +73,13 @@ function isAdvancedTab(id: SettingsTab): boolean {
   return TABS.some(item => item.id === id && item.advanced === true)
 }
 
-export function SettingsModal({ workspace, connection, events, repair, appearance, onAppearanceChange, update, onUpdate, saveFailed, initialTab = 'provider', onClose }: SettingsModalProps): React.JSX.Element {
+export function SettingsModal({ workspace, connection, events, repair, appearance, onAppearanceChange, update, onUpdate, saveFailed, initialTab = 'provider', onTabPresented, onClose }: SettingsModalProps): React.JSX.Element {
   const t = useT()
   const [tab, setTab] = useState<SettingsTab>(initialTab)
+  useLayoutEffect(() => {
+    onTabPresented?.(tab)
+    return () => onTabPresented?.(null)
+  }, [tab, onTabPresented])
   const [advancedOpen, setAdvancedOpen] = useState(() => isAdvancedTab(initialTab))
   const [lastBasicTab, setLastBasicTab] = useState<SettingsTab>(() => isAdvancedTab(initialTab) ? 'provider' : initialTab)
   const [search, setSearch] = useState('')
