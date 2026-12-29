@@ -1,6 +1,6 @@
 import { UiIcon } from '../../UiIcon'
 import { projectStudioStationTarget, type StudioSceneProfile, type StudioSceneTargets } from './pulse-studio-diagnostics'
-import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, createModuleMoonMaterial, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, type PlanetDetailCandidate } from './cosmic-art'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, createModuleMoonMaterial, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, getGlowSprite, getStarFlareSprite, type PlanetDetailCandidate } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -766,27 +766,45 @@ function drawCompactPlanet(
   const ring = (front: boolean): void => {
     if (!ringed) return
     ctx.beginPath()
-    ctx.ellipse(0, 0, planet * 1.08, planet * 1.08 * .32, tilt, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
-    ctx.strokeStyle = districtTint(hue, front ? .34 : .20)
-    ctx.lineWidth = 1.2
+    ctx.ellipse(0, 0, planet * 1.18, planet * 1.18 * .32, tilt, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
+    ctx.strokeStyle = districtTint(hue, front ? .38 : .22)
+    ctx.lineWidth = 1.4
+    ctx.stroke()
+    // Второе кольцо с просветом (щель Кассини).
+    ctx.beginPath()
+    ctx.ellipse(0, 0, planet * 1.05, planet * 1.05 * .32, tilt, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
+    ctx.strokeStyle = districtTint(hue + 14, front ? .24 : .12)
+    ctx.lineWidth = .85
     ctx.stroke()
   }
   ctx.save()
   ring(false)
   ctx.rotate(sunAngle)
   const light = ctx.createRadialGradient(planet * .47, 0, planet * .04, 0, 0, planet * 1.23)
-  light.addColorStop(0, `hsl(${hue + 9}, 48%, ${dark ? 76 : 71}%)`)
-  light.addColorStop(.43, `hsl(${hue}, 51%, ${dark ? 42 : 53}%)`)
-  light.addColorStop(.78, `hsl(${hue + 14}, 40%, ${dark ? 17 : 30}%)`)
-  light.addColorStop(1, dark ? '#070b18' : '#28304a')
+  light.addColorStop(0, `hsl(${hue + 9}, 52%, ${dark ? 78 : 71}%)`)
+  light.addColorStop(.43, `hsl(${hue}, 54%, ${dark ? 44 : 53}%)`)
+  light.addColorStop(.78, `hsl(${hue + 14}, 42%, ${dark ? 16 : 30}%)`)
+  light.addColorStop(1, dark ? '#050814' : '#28304a')
   ctx.beginPath(); ctx.arc(0, 0, planet, 0, Math.PI * 2)
   ctx.fillStyle = light; ctx.fill()
-  ctx.strokeStyle = districtTint(hue, dark ? .30 : .42)
-  ctx.lineWidth = .8; ctx.stroke()
-  // Светлый кант в сторону Евы, кольца сохраняют прежнюю ориентацию.
-  ctx.beginPath(); ctx.arc(0, 0, planet * .986, -.95, .95)
-  ctx.strokeStyle = districtTint(hue + 15, .55)
-  ctx.lineWidth = 1.15; ctx.stroke()
+  ctx.strokeStyle = districtTint(hue, dark ? .34 : .42)
+  ctx.lineWidth = .9; ctx.stroke()
+  // Огни ночной стороны планеты (со стороны тени от Евы).
+  if (dark && planet > 14) {
+    ctx.fillStyle = '#ffd58a99'
+    for (let k = 0; k < 4; k += 1) {
+      const a = 2.15 + ((hash >> (k * 4)) % 100) * 0.019
+      const r = planet * (0.45 + ((hash >> (k * 3 + 1)) % 40) * 0.01)
+      ctx.fillRect(Math.cos(a) * r, Math.sin(a) * r, 1.3, 1.3)
+    }
+  }
+  // Яркий атмосферный френель-обод в сторону Евы.
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  ctx.beginPath(); ctx.arc(0, 0, planet * .986, -1.05, 1.05)
+  ctx.strokeStyle = districtTint(hue + 18, .65)
+  ctx.lineWidth = 1.65; ctx.stroke()
+  ctx.restore()
   ctx.rotate(-sunAngle)
   ring(true)
   ctx.restore()
@@ -918,6 +936,19 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: Pulse
   ctx.restore()
 }
 
+const COSMIC_DUST_POOL = Array.from({ length: 28 }, (_, i) => {
+  const angle = i * 2.399963
+  const dist = 160 + ((i * 73) % 680)
+  return {
+    baseX: Math.cos(angle) * dist,
+    baseY: Math.sin(angle) * dist * 0.72,
+    speed: 0.25 + (i % 5) * 0.12,
+    size: 1.4 + (i % 3) * 0.7,
+    phase: i * 0.9,
+    color: i % 3 === 0 ? '#7cc8ff' : i % 3 === 1 ? '#c7a6ff' : '#ffd28a'
+  }
+})
+
 function drawPulseDot(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -925,6 +956,15 @@ function drawPulseDot(
   color: string,
   radius: number
 ): void {
+  const sprite = getGlowSprite(color)
+  if (sprite) {
+    const r = radius * 4.8
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2)
+    ctx.restore()
+    return
+  }
   const glow = ctx.createRadialGradient(x, y, 0, x, y, radius * 5.2)
   glow.addColorStop(0, color)
   glow.addColorStop(0.28, `${color}88`)
@@ -2155,6 +2195,18 @@ export function HivePulseScene({
           }
           if (star) ctx.drawImage(star, -extent, -extent, extent * 2, extent * 2)
           else drawQueen(ctx, cityLayout.queenRadius, palette)
+          // Кинематографический анаморфный линзовый блик звезды Ева (pre-baked + additive).
+          const flare = cosmicDark ? getStarFlareSprite() : null
+          if (flare) {
+            const flareBreath = animateActivity ? 0.94 + 0.08 * Math.sin(ambientTime * 1.9) : 1
+            const fw = cityLayout.queenRadius * 4.9 * flareBreath
+            const fh = cityLayout.queenRadius * 1.48 * flareBreath
+            ctx.save()
+            ctx.globalCompositeOperation = 'lighter'
+            ctx.globalAlpha = dim * (paused ? 0.35 : 0.78)
+            ctx.drawImage(flare, -fw / 2, -fh / 2, fw, fh)
+            ctx.restore()
+          }
           // Медленно вращающийся астрономический компас вокруг Евы.
           const compassRot = animateActivity ? ambientTime * 0.14 : 0
           ctx.save()
@@ -2389,19 +2441,20 @@ export function HivePulseScene({
             if (activeFiles.size > 0) {
               const beaconPulse = animateActivity ? 0.5 + 0.5 * Math.sin(ambientTime * 3.4 + index) : 0.65
               ctx.save()
+              ctx.globalCompositeOperation = 'lighter'
               // Энергетический луч от ядра планеты к активной луне-модулю.
               ctx.beginPath()
               ctx.moveTo(0, 0)
               ctx.lineTo(mx, my)
               ctx.strokeStyle = districtInk(hue, palette)
-              ctx.globalAlpha *= 0.26 + beaconPulse * 0.24
-              ctx.lineWidth = 2.2
+              ctx.globalAlpha *= 0.32 + beaconPulse * 0.28
+              ctx.lineWidth = 2.4
               ctx.stroke()
               ctx.beginPath()
               ctx.arc(mx, my, satelliteRadius + 4 + beaconPulse * 3.5, 0, Math.PI * 2)
               ctx.strokeStyle = districtInk(hue, palette)
-              ctx.globalAlpha *= 0.45 + beaconPulse * 0.35
-              ctx.lineWidth = 1.6
+              ctx.globalAlpha *= 0.5 + beaconPulse * 0.38
+              ctx.lineWidth = 1.7
               ctx.stroke()
               ctx.restore()
             }
@@ -2485,14 +2538,15 @@ export function HivePulseScene({
           opacity: index === 0 ? 1 : Math.max(0, 1 - (time - ('at' in point ? point.at : time)) / 200)
         }))
         ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
         ctx.lineCap = 'round'
         for (let i = 1; i < points.length; i += 1) {
           const a = points[i - 1]!
           const b = points[i]!
           const haloTrail = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
-          haloTrail.addColorStop(0, color + Math.round(a.opacity * 72).toString(16).padStart(2, '0'))
-          haloTrail.addColorStop(1, color + Math.round(b.opacity * 72).toString(16).padStart(2, '0'))
-          drawLine(ctx, a.x, a.y, b.x, b.y, haloTrail, 6.8)
+          haloTrail.addColorStop(0, color + Math.round(a.opacity * 86).toString(16).padStart(2, '0'))
+          haloTrail.addColorStop(1, color + Math.round(b.opacity * 86).toString(16).padStart(2, '0'))
+          drawLine(ctx, a.x, a.y, b.x, b.y, haloTrail, 7.2)
           const trail = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
           trail.addColorStop(0, color + Math.round(a.opacity * 255).toString(16).padStart(2, '0'))
           trail.addColorStop(1, color + Math.round(b.opacity * 255).toString(16).padStart(2, '0'))
@@ -2511,6 +2565,22 @@ export function HivePulseScene({
         const dx = pose.to.x - pose.from.x
         const dy = pose.to.y - pose.from.y
         if (dx || dy) drawPacket(ctx, pose, { x: dx, y: dy }, journey.pulseKind, radius, color)
+      }
+      if (cosmicDark && animateActivity) {
+        ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
+        for (const dust of COSMIC_DUST_POOL) {
+          const px = dust.baseX + Math.sin(ambientTime * dust.speed + dust.phase) * 24
+          const py = dust.baseY + Math.cos(ambientTime * dust.speed * 0.8 + dust.phase) * 18
+          const twinkle = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(ambientTime * 1.7 + dust.phase * 2))
+          const sprite = getGlowSprite(dust.color)
+          if (sprite) {
+            ctx.globalAlpha = dim * twinkle
+            const r = dust.size * 3.2
+            ctx.drawImage(sprite, px - r, py - r, r * 2, r * 2)
+          }
+        }
+        ctx.restore()
       }
       ctx.globalAlpha = dim
 

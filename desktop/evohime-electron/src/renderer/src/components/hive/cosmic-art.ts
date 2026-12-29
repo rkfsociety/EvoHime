@@ -69,10 +69,10 @@ export function paintNebula(ctx: CanvasRenderingContext2D, width: number, height
     const glow = filament * darkRift * (band + opposite) * edge
     const cold = clamp(fbm(px * .4 + 19, py * .9, seed + 65) * 1.65 - .28)
     const i = (y * w + x) * 4
-    image.data[i] = Math.round(clamp((mix(134, 54, cold) + glow * 88) / 255) * 255)
-    image.data[i + 1] = Math.round(clamp((mix(43, 102, cold) + glow * 44) / 255) * 255)
-    image.data[i + 2] = Math.round(clamp((mix(184, 197, cold) + glow * 51) / 255) * 255)
-    image.data[i + 3] = Math.round(clamp(glow * .82) * 255)
+    image.data[i] = Math.round(clamp((mix(142, 56, cold) + glow * 102) / 255) * 255)
+    image.data[i + 1] = Math.round(clamp((mix(48, 114, cold) + glow * 54) / 255) * 255)
+    image.data[i + 2] = Math.round(clamp((mix(196, 212, cold) + glow * 64) / 255) * 255)
+    image.data[i + 3] = Math.round(clamp(glow * .92) * 255)
   }
   material.putImageData(image, 0, 0)
   ctx.save()
@@ -621,4 +621,76 @@ export function paintAgentStation(ctx: CanvasRenderingContext2D, color: string, 
   ctx.beginPath(); ctx.arc(0, 0, 6.5, 0, Math.PI * 2); ctx.fillStyle = glass; ctx.fill()
   ctx.strokeStyle = '#b6c8dc'; ctx.lineWidth = .75; ctx.stroke()
   ctx.restore()
+}
+
+const glowSpriteCache = new Map<string, HTMLCanvasElement>()
+
+/** Pre-baked 64x64 HDR glow sprite for fast additive pulse/particle rendering (0 per-frame gradient allocations). */
+export function getGlowSprite(color: string): HTMLCanvasElement | null {
+  const cached = glowSpriteCache.get(color)
+  if (cached) return cached
+  const size = 64
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const gctx = canvas.getContext('2d')
+  if (!gctx) return null
+  const half = size / 2
+  const grad = gctx.createRadialGradient(half, half, 0, half, half, half)
+  grad.addColorStop(0, '#ffffff')
+  grad.addColorStop(0.14, color)
+  grad.addColorStop(0.38, color + '88')
+  grad.addColorStop(0.68, color + '22')
+  grad.addColorStop(1, 'transparent')
+  gctx.fillStyle = grad
+  gctx.fillRect(0, 0, size, size)
+  if (glowSpriteCache.size >= 48) {
+    const oldest = glowSpriteCache.keys().next().value
+    if (oldest !== undefined) glowSpriteCache.delete(oldest)
+  }
+  glowSpriteCache.set(color, canvas)
+  return canvas
+}
+
+let cachedStarFlare: HTMLCanvasElement | null | undefined
+
+/** Pre-baked anamorphic lens flare sprite for the central star Eva. */
+export function getStarFlareSprite(): HTMLCanvasElement | null {
+  if (cachedStarFlare !== undefined) return cachedStarFlare
+  const width = 280
+  const height = 84
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const fctx = canvas.getContext('2d')
+  if (!fctx) {
+    cachedStarFlare = null
+    return null
+  }
+  const cx = width / 2
+  const cy = height / 2
+  // Horizontal anamorphic streak.
+  fctx.save()
+  fctx.translate(cx, cy)
+  fctx.scale(1, 0.085)
+  const streak = fctx.createRadialGradient(0, 0, 0, 0, 0, cx)
+  streak.addColorStop(0, 'rgba(255, 246, 214, 0.92)')
+  streak.addColorStop(0.18, 'rgba(255, 198, 102, 0.55)')
+  streak.addColorStop(0.55, 'rgba(138, 196, 255, 0.16)')
+  streak.addColorStop(1, 'transparent')
+  fctx.fillStyle = streak
+  fctx.beginPath()
+  fctx.arc(0, 0, cx, 0, Math.PI * 2)
+  fctx.fill()
+  fctx.restore()
+
+  // Soft warm central core halo.
+  const halo = fctx.createRadialGradient(cx, cy, 0, cx, cy, height * 0.48)
+  halo.addColorStop(0, 'rgba(255, 250, 232, 0.85)')
+  halo.addColorStop(0.32, 'rgba(255, 192, 92, 0.36)')
+  halo.addColorStop(1, 'transparent')
+  fctx.fillStyle = halo
+  fctx.fillRect(0, 0, width, height)
+
+  cachedStarFlare = canvas
+  return canvas
 }
