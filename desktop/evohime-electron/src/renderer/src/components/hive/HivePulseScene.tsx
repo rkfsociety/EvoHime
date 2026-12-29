@@ -1148,20 +1148,25 @@ function computeCitySafePlanetRadius(
   return Math.max(22, Math.min(byPair, bySun))
 }
 
-/** Мировой радиус планеты, увеличенный так, чтобы фиксированный текст имени
- * целиком помещался внутри сферы с запасом по бокам, но без наложения на соседей.
+/** Мировой радиус планеты: постоянный физический размер в системе,
+ * подобранный под фиксированное имя внутри сферы (при опорном обзоре 0.46)
+ * и ограниченный реальным зазором между орбитами в неподвижном baseLayout.
+ * НЕ зависит от текущего зума и НЕ зависит от фазы вращения —
+ * планеты не меняют размер туда-сюда и не моргают.
  */
+const PLANET_REFERENCE_ZOOM = 0.46
+
 function sectorPlanetDrawRadius(
   ctx: CanvasRenderingContext2D,
   cluster: { readonly label: string; readonly radius: number; readonly modules: readonly unknown[] },
-  zoom: number,
+  _zoom: number,
   maxSafeRadius = 260
 ): number {
   const base = cosmicPlanetRadius(cluster as Parameters<typeof cosmicPlanetRadius>[0])
   const text = sectorLabelText(cluster.label)
   const textWidth = measurePlanetLabelWidth(ctx, text)
   const neededScreenPx = Math.max(30, textWidth / 2 + PLANET_LABEL_PADDING_PX)
-  const neededWorld = neededScreenPx / (0.96 * Math.max(0.05, zoom))
+  const neededWorld = neededScreenPx / (0.96 * PLANET_REFERENCE_ZOOM)
   const quantized = Math.ceil(neededWorld / 8) * 8
   const limit = Number.isFinite(maxSafeRadius) ? Math.max(22, Math.min(260, Math.floor(maxSafeRadius / 4) * 4)) : 260
   return Math.max(Math.min(base, limit), Math.min(limit, quantized))
@@ -2128,24 +2133,25 @@ export function HivePulseScene({
 
       const allCities = [effectivePrimary, ...effectiveSecondary]
 
-      // Выбираем растры по реальному экранному размеру и текущему выбору, а
-      // не по порядку обхода. Остальные планеты рисуются дешёвым материалом,
-      // без изменения геометрии, выбора, спутников, маршрутов или подписей.
-      const planetKeyFor = (id: string, radius: number, hue: number): string =>
-        `${id}:${radius}:${hue}:${palette.background}:${dpr}`
+      // Ключ кеша не зависит от радиуса/зума: планета растрируется один раз
+      // в стабильном высоком разрешении и плавно масштабируется drawImage (0 морганий).
+      const planetKeyFor = (id: string, _radius: number, hue: number): string =>
+        `${id}:${hue}:${palette.background}:${dpr}`
       const candidates: PlanetDetailCandidate[] = []
       const planetMaterials = new Map<string, { id: string; radius: number; hue: number; pixels: number; visible: boolean }>()
       const selectedDetail = selectedRef.current
       const hoveredDetail = hoveredRef.current
+      const staticCityById = new Map([baseLayout.primary, ...baseLayout.secondary].map(c => [c.city.id, c] as const))
       for (const cityLayout of allCities) {
-        const safePlanetLimit = computeCitySafePlanetRadius(cityLayout)
+        const staticCity = staticCityById.get(cityLayout.city.id) ?? cityLayout
+        const safePlanetLimit = computeCitySafePlanetRadius(staticCity)
         for (const cluster of cityLayout.clusters) {
           const pose = poses.get(cluster.id)
           if (!pose) continue
           const radius = sectorPlanetDrawRadius(ctx, cluster, cam.zoom, safePlanetLimit)
           const key = planetKeyFor(cluster.id, radius, cluster.accentHue)
           const extent = radius * 1.12
-          const pixels = Math.min(768, Math.max(32, Math.ceil(extent * 4 * dpr)))
+          const pixels = Math.min(512, Math.max(256, Math.ceil(280 * dpr)))
           const includes = (target: SelectedTarget | null): boolean =>
             (target?.kind === 'cluster' && target.id === cluster.id) ||
             (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
@@ -2540,21 +2546,22 @@ export function HivePulseScene({
         }
 
         // Королева (Солнце) в центре своей песочницы — крупнее самой большой планеты,
-        // но всегда оставляет зазор до ближайшей планеты.
-        const citySafePlanetLimit = computeCitySafePlanetRadius(cityLayout)
+        // но всегда оставляет зазор до ближайшей планеты. Считается от неподвижного baseLayout.
+        const staticCityForSizes = staticCityById.get(cityLayout.city.id) ?? cityLayout
+        const citySafePlanetLimit = computeCitySafePlanetRadius(staticCityForSizes)
         if (cityLayout.city.hasQueenCitadel) {
           const q = { x: cityLayout.centerX, y: cityLayout.centerY }
           const starSec = ambientTime / 1000
-          const maxPlanetRadius = cityLayout.clusters.reduce(
+          const maxPlanetRadius = staticCityForSizes.clusters.reduce(
             (max, cluster) => Math.max(max, sectorPlanetDrawRadius(ctx, cluster, cam.zoom, citySafePlanetLimit)),
             0
           )
-          const sx = cityLayout.orbitStretch?.x ?? 1
-          const sy = cityLayout.orbitStretch?.y ?? 1
+          const sx = staticCityForSizes.orbitStretch?.x ?? 1
+          const sy = staticCityForSizes.orbitStretch?.y ?? 1
           const minScale = Math.min(sx, sy)
-          const minSunClearance = cityLayout.clusters.reduce(
+          const minSunClearance = staticCityForSizes.clusters.reduce(
             (min, cluster) => {
-              const orbitDist = Math.hypot((cluster.x - q.x) / sx, (cluster.y - q.y) / sy) * minScale
+              const orbitDist = Math.hypot((cluster.x - staticCityForSizes.centerX) / sx, (cluster.y - staticCityForSizes.centerY) / sy) * minScale
               return Math.min(min, orbitDist - sectorPlanetDrawRadius(ctx, cluster, cam.zoom, citySafePlanetLimit))
             },
             Number.POSITIVE_INFINITY
@@ -2587,18 +2594,20 @@ export function HivePulseScene({
             ctx.restore()
           }
 
-          const starKey = `${queenDrawRadius}:${palette.working}:${dpr}`
+          const starKey = `${palette.working}:${dpr}`
           let star = getCosmicSprite(stellarSprites, starKey)
           const extent = queenDrawRadius * 2.85
           if (!star) {
             const sprite = document.createElement('canvas')
-            const pixels = Math.min(1024, Math.max(128, Math.ceil(extent * 4 * dpr)))
+            const pixels = Math.min(768, Math.max(384, Math.ceil(512 * dpr)))
             sprite.width = sprite.height = pixels
             const spriteCtx = sprite.getContext('2d')
             if (spriteCtx) {
+              const refRadius = 140
+              const refExtent = refRadius * 2.85
               spriteCtx.translate(pixels / 2, pixels / 2)
-              spriteCtx.scale(pixels / (extent * 2), pixels / (extent * 2))
-              drawQueen(spriteCtx, queenDrawRadius, palette)
+              spriteCtx.scale(pixels / (refExtent * 2), pixels / (refExtent * 2))
+              drawQueen(spriteCtx, refRadius, palette)
               rememberCosmicSprite(stellarSprites, starKey, sprite, 12)
               star = sprite
             }
