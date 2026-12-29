@@ -9,7 +9,7 @@ use crate::{
     architect_editor_model_pipeline_store, architecture_snapshot_store, automation_store,
     benchmark_store, browser_session_store, checkpoint_forking_store, context_ledger_store,
     conversation_bridge_adapters_store, conversation_event_log_store,
-    customization_inventory_store, durable_background_execution_store,
+    customization_inventory_store, device_hub_store, durable_background_execution_store,
     durable_remote_task_bridge_store, event_trigger_runtime_store, event_visualizer_registry_store,
     execution_environment_profiles_store, execution_ledger, github_repository_store, goal,
     human_work_items_store, incremental_change_protocol_store, integration_provider_store,
@@ -112,6 +112,7 @@ impl LocalDatabase {
         // The estimate table is additive; existing current-version journals
         // may predate it. Do not rely solely on older-version migrations.
         model_rate_limit_estimates_store::install_schema(&connection)?;
+        device_hub_store::install_schema(&connection)?;
         workflow_store::install_schema(&connection)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         automation_store::install_schema(&connection)?;

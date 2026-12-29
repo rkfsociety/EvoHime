@@ -192,6 +192,8 @@ pub(crate) mod conversation_workbench;
 pub mod conversational_workflow_composer {
     pub use evohime_workflow::conversational_workflow_composer::*;
 }
+/// Safe local device registry, contracts, grants, and fail-closed dispatch gate (plan 210.1).
+pub mod device_hub;
 /// Core diagnostics report contract consumed by the doctor and eval surfaces.
 pub mod doctor;
 /// Defines the bounded typed boundary between EvaPulse and the Hive.
@@ -337,6 +339,7 @@ pub mod workspace;
 pub(crate) mod workspace_rag;
 pub use core_protocol::*;
 mod core_journal;
+mod core_journal_device_hub;
 mod core_journal_hive_codex;
 pub use core_journal::*;
 /// Ambient persistence port of the durable journal (episodes, utterances,

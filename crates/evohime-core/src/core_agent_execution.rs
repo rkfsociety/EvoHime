@@ -1034,6 +1034,10 @@ async fn apply_read_only_subagent_modes(
         Permission::BrowserAccess,
         Permission::McpCall,
         Permission::MicrophoneListen,
+        Permission::DeviceRead,
+        Permission::DeviceWrite,
+        Permission::DeviceTransfer,
+        Permission::DevicePhysical,
     ] {
         permissions
             .set_session_mode(session_id, permission, PermissionMode::Deny)
@@ -15051,6 +15055,10 @@ mod tests {
             Permission::BrowserAccess,
             Permission::McpCall,
             Permission::MicrophoneListen,
+            Permission::DeviceRead,
+            Permission::DeviceWrite,
+            Permission::DeviceTransfer,
+            Permission::DevicePhysical,
         ] {
             assert_eq!(
                 permissions.check_scoped(permission, &check()).await,

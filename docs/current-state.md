@@ -1,11 +1,40 @@
 # EvoHime — текущее состояние
 
-Обновлено: 2026-12-25.
+Обновлено: 2026-12-29.
 
 Этот файл описывает подтверждённое состояние текущего checkout. Исторические
 release-gates и результаты отдельных завершённых планов находятся в
 [`release-evidence.md`](release-evidence.md); пошаговые незавершённые работы — в
 [`plans/README.md`](plans/README.md).
+
+### Eva Device Hub — этап 210.1: локальный реестр устройств и полномочия (29.12.2026)
+
+В checkout реализован первый этап плана [210.1](plans/210-1-android-device-hub.md)
+(сборка и тесты локально не запускались по правилам проекта; подтверждение
+ожидается в CI):
+
+- Разрешения: в `evohime-permissions` добавлены четыре отдельных права
+  `DeviceRead`, `DeviceWrite`, `DeviceTransfer`, `DevicePhysical` со значением
+  по умолчанию `Deny`, исключённые из `set_all_modes` и read-only сабагентов.
+- Хранилище и миграция: в `evohime-local-storage` добавлен `device_hub_store` и
+  транзакционная миграция `v191` (`SCHEMA_VERSION = 191`) с таблицами
+  `device_hub_devices`, отделённой `device_hub_discovery_candidates`,
+  `device_hub_grants`, `device_hub_journal`, `device_hub_idempotency` и
+  `device_hub_settings`. Сырые секреты в SQLite запрещены (допустим только
+  `secret_ref`), состояние `trusted` требует 64-символьный SHA-256 fingerprint.
+- Контракты и политика Core: в `evohime-core::device_hub` и `EventJournal`
+  реализованы `DeviceAction`, `DeviceObservation`, `DeviceEffect` (`ack` не
+  считается успехом), `DeviceHubService` и fail-closed gate `authorize_dispatch`
+  (проверка аварийной остановки, отключения исполнения, сопряжения,
+  криптографической identity, `generation`, capability, replay/idempotency,
+  `PermissionEngine` по каноническому `device_id`, и scoped grants с сужающим
+  делегированием Улья и каскадным отзывом). IP-адрес и имя устройства не дают
+  полномочий; до подтверждённого сопряжения команды не отправляются.
+- Android (0.0.245): в `android/native/src/modules.rs` и настройках Android UI
+  (`DeviceHubPresentation.java`, `MainActivity.java`) добавлен раздел
+  «Устройства» для добавления, просмотра, переименования, отзыва доступа,
+  аварийной остановки и удаления устройств с отображением состояния подключения
+  и доверия и сохранением после перезапуска.
 
 ### Автономное исправление задач: ложные отказы, бюджет и диагностика (28.12.2026)
 

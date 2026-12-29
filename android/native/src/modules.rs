@@ -1,11 +1,19 @@
 //! Mobile adapter for the existing Core memory store and Hive world owner.
+use evohime_core::device_hub::{
+    DeviceHubService, DeviceTransport, NewDeviceInput,
+};
 use evohime_core::EventJournal;
 use evohime_hive::honeycomb_engine::HoneycombEngine;
 use evohime_core::portable_memory::{PortableMemory,MAX_NOTE_BYTES};
+use evohime_local_storage::device_hub_store::{
+    is_valid_uuid, normalize_display_name, normalize_endpoint, MAX_DISPLAY_NAME_BYTES,
+};
 use evohime_local_storage::domains::memory::{MemoryRecord,MemoryScope};
 #[cfg(test)]
 use evohime_local_storage::domains::memory::{MemoryPrivacy,MemoryRecordInput};
 use serde_json::{json, Value};
+
+const MAX_DEVICE_PAYLOAD_BYTES: usize = 8 * 1024;
 
 const SCOPE_ID: &str = "android-local";
 const PROVENANCE: &str = "android-user-note";
@@ -17,6 +25,26 @@ pub(super) enum Action {
     ListMemory,
     SaveMemory { id: String, content: String },
     ForgetMemory { id: String },
+    ListDevices,
+    AddDevice {
+        display_name: String,
+        transport: DeviceTransport,
+        endpoint: String,
+        capabilities: Vec<String>,
+    },
+    RenameDevice {
+        device_id: String,
+        display_name: String,
+    },
+    RevokeDevice {
+        device_id: String,
+    },
+    RemoveDevice {
+        device_id: String,
+    },
+    SetDeviceEmergencyStop {
+        enabled: bool,
+    },
 }
 
 fn valid_note_id(id: &str) -> bool {
@@ -41,9 +69,73 @@ impl Action {
             "saveMemory" if valid_note_id(&id) && !content.trim().is_empty() && content.len() <= MAX_NOTE_BYTES =>
                 Ok(Self::SaveMemory { id, content }),
             "forgetMemory" if valid_note_id(&id) && content.is_empty() => Ok(Self::ForgetMemory { id }),
+            "listDevices" if id.is_empty() && content.is_empty() => Ok(Self::ListDevices),
+            "addDevice" if id.is_empty() => parse_add_device(&content),
+            "renameDevice" if is_valid_uuid(&id) && !content.trim().is_empty() && content.len() <= MAX_DISPLAY_NAME_BYTES => {
+                let display_name = normalize_display_name(&content)
+                    .map_err(|_| "Некорректное название устройства".to_owned())?;
+                Ok(Self::RenameDevice {
+                    device_id: id,
+                    display_name,
+                })
+            }
+            "revokeDevice" if is_valid_uuid(&id) && content.is_empty() => {
+                Ok(Self::RevokeDevice { device_id: id })
+            }
+            "removeDevice" if is_valid_uuid(&id) && content.is_empty() => {
+                Ok(Self::RemoveDevice { device_id: id })
+            }
+            "setDeviceEmergencyStop" if id.is_empty() && matches!(content.as_str(), "on" | "off") => {
+                Ok(Self::SetDeviceEmergencyStop {
+                    enabled: content == "on",
+                })
+            }
             _ => Err("Неверный запрос модуля".into()),
         }
     }
+}
+
+fn parse_add_device(content: &str) -> Result<Action, String> {
+    if content.is_empty() || content.len() > MAX_DEVICE_PAYLOAD_BYTES {
+        return Err("Некорректные данные устройства".into());
+    }
+    let value: Value =
+        serde_json::from_str(content).map_err(|_| "Некорректные данные устройства")?;
+    let name_raw = value["name"]
+        .as_str()
+        .ok_or("Укажите название устройства")?;
+    let transport_raw = value["transport"]
+        .as_str()
+        .ok_or("Укажите тип подключения")?;
+    let endpoint_raw = value["endpoint"]
+        .as_str()
+        .ok_or("Укажите адрес устройства")?;
+    let display_name =
+        normalize_display_name(name_raw).map_err(|_| "Некорректное название устройства")?;
+    let transport =
+        DeviceTransport::parse(transport_raw).map_err(|_| "Неподдерживаемый тип подключения")?;
+    let endpoint =
+        normalize_endpoint(endpoint_raw).map_err(|_| "Некорректный адрес устройства")?;
+    let capabilities = match value.get("capabilities") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) if items.len() <= 32 => {
+            let mut caps = Vec::with_capacity(items.len());
+            for item in items {
+                let cap = item
+                    .as_str()
+                    .ok_or("Некорректный список возможностей устройства")?;
+                caps.push(cap.to_owned());
+            }
+            caps
+        }
+        _ => return Err("Некорректный список возможностей устройства".into()),
+    };
+    Ok(Action::AddDevice {
+        display_name,
+        transport,
+        endpoint,
+        capabilities,
+    })
 }
 
 pub(super) fn valid_project_id(id: &str) -> bool {
@@ -231,8 +323,91 @@ pub(super) async fn handle(journal: &EventJournal, hive: &mut HoneycombEngine, r
             .map(|note| json!({"id": note.id, "content": note.content})).collect()),
         Action::SaveMemory { id, content } => { save(journal, id, content).await?; json!({}) }
         Action::ForgetMemory { id } => { forget(journal, &id).await?; json!({}) }
+        Action::ListDevices => device_hub_snapshot_json(journal).await?,
+        Action::AddDevice {
+            display_name,
+            transport,
+            endpoint,
+            capabilities,
+        } => {
+            let now = evohime_core::task_memory::now_millis() as i64;
+            let service = DeviceHubService::with_default_permissions(journal.clone());
+            service
+                .add_device(
+                    &NewDeviceInput {
+                        device_id: None,
+                        display_name,
+                        transport,
+                        endpoint,
+                        capabilities,
+                    },
+                    "android-user",
+                    now,
+                )
+                .await
+                .map_err(|_| "Не удалось добавить устройство")?;
+            device_hub_snapshot_json(journal).await?
+        }
+        Action::RenameDevice {
+            device_id,
+            display_name,
+        } => {
+            let now = evohime_core::task_memory::now_millis() as i64;
+            let service = DeviceHubService::with_default_permissions(journal.clone());
+            service
+                .rename_device(&device_id, &display_name, "android-user", now)
+                .await
+                .map_err(|_| "Не удалось переименовать устройство")?;
+            device_hub_snapshot_json(journal).await?
+        }
+        Action::RevokeDevice { device_id } => {
+            let now = evohime_core::task_memory::now_millis() as i64;
+            let service = DeviceHubService::with_default_permissions(journal.clone());
+            service
+                .revoke_device(&device_id, "user_revoked_from_android", "android-user", now)
+                .await
+                .map_err(|_| "Не удалось отозвать доступ к устройству")?;
+            device_hub_snapshot_json(journal).await?
+        }
+        Action::RemoveDevice { device_id } => {
+            let now = evohime_core::task_memory::now_millis() as i64;
+            let service = DeviceHubService::with_default_permissions(journal.clone());
+            service
+                .remove_device(&device_id, "user_removed_from_android", "android-user", now)
+                .await
+                .map_err(|_| "Не удалось удалить устройство")?;
+            device_hub_snapshot_json(journal).await?
+        }
+        Action::SetDeviceEmergencyStop { enabled } => {
+            let now = evohime_core::task_memory::now_millis() as i64;
+            let service = DeviceHubService::with_default_permissions(journal.clone());
+            service
+                .set_emergency_stop(
+                    enabled,
+                    if enabled {
+                        "user_emergency_stop"
+                    } else {
+                        "user_emergency_stop_cleared"
+                    },
+                    "android-user",
+                    now,
+                )
+                .await
+                .map_err(|_| "Не удалось обновить состояние аварийной остановки")?;
+            device_hub_snapshot_json(journal).await?
+        }
     };
     serde_json::to_string(&value).map_err(|_| "Не удалось подготовить данные модуля".into())
+}
+
+async fn device_hub_snapshot_json(journal: &EventJournal) -> Result<Value, String> {
+    let now = evohime_core::task_memory::now_millis() as i64;
+    let service = DeviceHubService::with_default_permissions(journal.clone());
+    let snapshot = service
+        .snapshot(now)
+        .await
+        .map_err(|_| "Реестр устройств недоступен")?;
+    serde_json::to_value(snapshot).map_err(|_| "Не удалось подготовить список устройств".into())
 }
 
 #[cfg(test)]
@@ -328,6 +503,71 @@ mod tests {
             assert!(notes(&reopened).await.unwrap().is_empty());
             assert!(memory_context(&reopened,"test preference").await.unwrap().is_none());
             assert!(!reopened.get_memory(foreign_id).await.unwrap().unwrap().forgotten);
+        });
+    }
+    #[test]
+    fn device_hub_actions_validate_persist_and_revoke_through_core_journal() {
+        assert!(Action::parse("addDevice", "".into(), r#"{"name":"","transport":"lan","endpoint":"10.0.0.1"}"#.into()).is_err());
+        assert!(Action::parse("addDevice", "".into(), r#"{"name":"Box","transport":"unknown","endpoint":"10.0.0.1"}"#.into()).is_err());
+        assert!(Action::parse("renameDevice", "bad-uuid".into(), "Box".into()).is_err());
+        assert!(Action::parse("revokeDevice", "bad-uuid".into(), "".into()).is_err());
+        assert!(Action::parse("removeDevice", "bad-uuid".into(), "".into()).is_err());
+        assert!(Action::parse("setDeviceEmergencyStop", "".into(), "maybe".into()).is_err());
+
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("evohime.db");
+        let hive_path = root.path().join("hive.db");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let registry = evohime_core::module_registry::ModuleRegistry::linked_portable().unwrap();
+            let mut hive = HoneycombEngine::open_logical_world(
+                evohime_hive::honeycomb_db::HiveDatabase::open(hive_path).unwrap(),
+            ).unwrap();
+            let journal = EventJournal::open(&db_path).unwrap();
+
+            let add = Action::parse(
+                "addDevice",
+                "".into(),
+                r#"{"name":"Home NAS","transport":"lan","endpoint":"192.168.1.25:7443"}"#.into(),
+            ).unwrap();
+            let added_raw = handle(&journal, &mut hive, &registry, add).await.unwrap();
+            let added: Value = serde_json::from_str(&added_raw).unwrap();
+            let devices = added["devices"].as_array().unwrap();
+            assert_eq!(devices.len(), 1);
+            let device_id = devices[0]["device_id"].as_str().unwrap().to_owned();
+            assert_eq!(devices[0]["trust_state"], "unpaired");
+            assert_eq!(devices[0]["connection_state"], "disconnected");
+            assert_eq!(devices[0]["commands_allowed"], false);
+
+            let rename = Action::parse("renameDevice", device_id.clone(), "Studio NAS".into()).unwrap();
+            let renamed_raw = handle(&journal, &mut hive, &registry, rename).await.unwrap();
+            let renamed: Value = serde_json::from_str(&renamed_raw).unwrap();
+            assert_eq!(renamed["devices"][0]["display_name"], "Studio NAS");
+            assert_eq!(renamed["devices"][0]["trust_state"], "unpaired");
+
+            let revoke = Action::parse("revokeDevice", device_id.clone(), "".into()).unwrap();
+            let revoked_raw = handle(&journal, &mut hive, &registry, revoke).await.unwrap();
+            let revoked: Value = serde_json::from_str(&revoked_raw).unwrap();
+            assert_eq!(revoked["devices"][0]["trust_state"], "revoked");
+
+            let stop = Action::parse("setDeviceEmergencyStop", "".into(), "on".into()).unwrap();
+            let stopped_raw = handle(&journal, &mut hive, &registry, stop).await.unwrap();
+            let stopped: Value = serde_json::from_str(&stopped_raw).unwrap();
+            assert_eq!(stopped["emergency_stop"], true);
+
+            // Reopen journal to confirm persistence across restart.
+            drop(journal);
+            let reopened = EventJournal::open(db_path).unwrap();
+            let listed_raw = handle(&reopened, &mut hive, &registry, Action::ListDevices).await.unwrap();
+            let listed: Value = serde_json::from_str(&listed_raw).unwrap();
+            assert_eq!(listed["emergency_stop"], true);
+            assert_eq!(listed["devices"][0]["display_name"], "Studio NAS");
+            assert_eq!(listed["devices"][0]["trust_state"], "revoked");
+
+            let remove = Action::parse("removeDevice", device_id, "".into()).unwrap();
+            let removed_raw = handle(&reopened, &mut hive, &registry, remove).await.unwrap();
+            let removed: Value = serde_json::from_str(&removed_raw).unwrap();
+            assert!(removed["devices"].as_array().unwrap().is_empty());
         });
     }
 }

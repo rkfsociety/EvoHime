@@ -28,13 +28,15 @@ public final class MainActivity extends Activity {
     private String hiveMapProjectId="";
     private boolean hiveMapEnglish;
     private long hiveMapAt;
-    private LinearLayout pages, moduleRows, moduleOverviewRows, hiveRows, agentRows, memoryRows;
+    private LinearLayout pages, moduleRows, moduleOverviewRows, hiveRows, agentRows, memoryRows, deviceRows;
     private LinearLayout developerContent;
     private EvaDialog developerDialog;
-    private TextView memoryStatus;
+    private TextView memoryStatus, deviceStatus;
     private EditText memoryInput;
-    private Button memoryAdd, memoryRefresh;
-    private boolean memoryBusy, memoryLoaded;
+    private Button memoryAdd, memoryRefresh, deviceAdd, deviceStop, deviceRefresh;
+    private boolean memoryBusy, memoryLoaded, deviceBusy, deviceLoaded;
+    private DeviceHubPresentation.Snapshot deviceSnapshot;
+    private Runnable deviceSummaryRefresh;
     private String githubSession="";
     private boolean githubAccountBusy;
 
@@ -433,6 +435,7 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         buildGithubPanel(settingsContent);
+        buildDeviceHubPanel(settingsContent);
         addGroupHeading(settingsContent,"Персонализация");buildCompanionSettings(settingsContent);buildNotificationSettings(settingsContent);buildMemoryPanel(settingsContent);
         developerContent=vertical();
         LinearLayout advanced=developerContent;
@@ -4626,7 +4629,7 @@ public final class MainActivity extends Activity {
             homeScroll.scrollTo(0,0);
         }
     }
-    private void selectPage(int index){boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){closeActivityJournal();rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==4)refreshProviderAccount();if(currentPage==1||currentPage==2)ensureCore();
+    private void selectPage(int index){boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){closeActivityJournal();rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?TEXT:MUTED);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==4&&deviceRefresh!=null)refreshDeviceHub();if(currentPage==4)refreshProviderAccount();if(currentPage==1||currentPage==2)ensureCore();
         if(currentPage==1)showHiveMapProject();
         if(currentPage==0)refreshScheduledChatCatalog();
         if(currentPage==MobileNavigation.TASKS)refreshTasks();else {coreHandler.removeCallbacks(taskListTick);pendingScheduledChat="";pendingScheduledProject="";pendingScheduledTurn="";closeTaskRunDetail(false);}
@@ -4675,6 +4678,7 @@ public final class MainActivity extends Activity {
                 int state=CoreReport.state(report);
                 showReport(report==null?"Состояние недоступно":report,moduleSnapshot);
                 if(state==1&&currentPage==4&&!memoryLoaded)refreshMemory();
+                if(state==1&&currentPage==4&&!deviceLoaded)refreshDeviceHub();
                 if(state==1&&currentPage==0)refreshScheduledChatCatalog();
                 coreSummary.setText(state==1?"●  Ядро работает":"●  Восстановление ядра…");
                 coreSummary.setTextColor(state==1?0xff80dfb4:0xffffc38a);
@@ -5751,6 +5755,237 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->runMemoryRequest("forgetMemory",id,"",false)).show();});
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(SMALL_SPACE);memoryRows.addView(row,lp);
         }
+    }
+
+    private void buildDeviceHubPanel(LinearLayout parent){
+        LinearLayout card=section(parent,"Устройства",3);
+        card.addView(label("Безопасный локальный реестр устройств Евы. Адрес или название не дают полномочий: до подтверждённого сопряжения команды не отправляются.",12,MUTED));
+        LinearLayout controls=new LinearLayout(this);
+        deviceAdd=action("Добавить устройство");
+        deviceRefresh=iconAction("↻","Обновить список устройств");
+        controls.addView(deviceAdd,new LinearLayout.LayoutParams(0,dp(TOUCH_SIZE),1));
+        LinearLayout.LayoutParams refreshLp=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));
+        refreshLp.leftMargin=dp(SMALL_SPACE);
+        controls.addView(deviceRefresh,refreshLp);
+        card.addView(controls);
+        deviceStop=action("Аварийная остановка команд");
+        LinearLayout.LayoutParams stopLp=new LinearLayout.LayoutParams(-1,-2);
+        stopLp.topMargin=dp(SMALL_SPACE);
+        card.addView(deviceStop,stopLp);
+        deviceStatus=label("",12,MUTED);
+        deviceStatus.setVisibility(View.GONE);
+        card.addView(deviceStatus);
+        deviceRows=vertical();
+        card.addView(deviceRows);
+        deviceAdd.setOnClickListener(v->showAddDeviceDialog());
+        deviceRefresh.setOnClickListener(v->refreshDeviceHub());
+        deviceStop.setOnClickListener(v->toggleDeviceEmergencyStop());
+        styleSection(card);
+        stylePrimaryButton(deviceAdd);
+        foldSection(card,false,()->DeviceHubPresentation.sectionSummary(deviceSnapshot),refresh->deviceSummaryRefresh=refresh);
+    }
+
+    private void refreshDeviceHub(){runDeviceHubRequest("listDevices","","");}
+
+    private void setDeviceHubBusy(boolean value){
+        deviceBusy=value;
+        if(deviceAdd!=null)deviceAdd.setEnabled(!value);
+        if(deviceRefresh!=null)deviceRefresh.setEnabled(!value);
+        if(deviceStop!=null)deviceStop.setEnabled(!value);
+    }
+
+    private void deviceHubMessage(String text){
+        if(deviceStatus==null)return;
+        deviceStatus.setText(text);
+        deviceStatus.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);
+    }
+
+    private void runDeviceHubRequest(String action,String id,String content){
+        if(deviceBusy||deviceRows==null||isDestroyed()||isFinishing())return;
+        setDeviceHubBusy(true);
+        deviceHubMessage("Обновление реестра устройств…");
+        new Thread(()->{
+            String reply;
+            try{reply=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),action,id,content);}
+            catch(LinkageError|RuntimeException e){reply=null;}
+            final String response=reply;
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                setDeviceHubBusy(false);
+                if(response==null||!response.startsWith("OK\n")){
+                    deviceHubMessage(response!=null&&response.startsWith("ERR\n")?response.substring(4):"Реестр устройств недоступен");
+                    return;
+                }
+                try{
+                    deviceSnapshot=DeviceHubPresentation.parseSnapshot(response.substring(3));
+                    deviceLoaded=true;
+                    deviceHubMessage("");
+                    renderDeviceHub(deviceSnapshot);
+                    if(deviceSummaryRefresh!=null)deviceSummaryRefresh.run();
+                }catch(JSONException e){
+                    deviceLoaded=false;
+                    deviceHubMessage("Не удалось прочитать список устройств");
+                }
+            });
+        }).start();
+    }
+
+    private void renderDeviceHub(DeviceHubPresentation.Snapshot snapshot){
+        deviceRows.removeAllViews();
+        if(deviceStop!=null){
+            deviceStop.setText(snapshot.emergencyStop?"Снять аварийную остановку":"Аварийная остановка команд");
+            if(snapshot.emergencyStop)styleDangerButton(deviceStop);
+            else stylePrimaryButton(deviceStop);
+        }
+        if(snapshot.emergencyStop){
+            deviceRows.addView(label("Аварийная остановка включена: отправка любых команд устройствам заблокирована.",12,0xffffb4a9));
+        }
+        if(snapshot.devices.isEmpty()){
+            deviceRows.addView(label("Нет добавленных устройств. Нажмите «Добавить устройство», чтобы зарегистрировать устройство локально.",13,MUTED));
+            return;
+        }
+        for(DeviceHubPresentation.DeviceItem item:snapshot.devices){
+            LinearLayout card=vertical();
+            card.setPadding(dp(SPACE),dp(SPACE),dp(SPACE),dp(SPACE));
+            card.setBackground(rounded(0x551b2940,0x30435676,ROW_RADIUS));
+            TextView title=label(item.displayName,15,TEXT);
+            card.addView(title);
+            card.addView(label(DeviceHubPresentation.transportLabel(item.transport)+" · "+item.endpoint,12,MUTED));
+            card.addView(label("Подключение: "+DeviceHubPresentation.connectionLabel(item.connectionState),12,0xffcfe2f7));
+            int trustColor="trusted".equals(item.trustState)?0xff80dfb4:("revoked".equals(item.trustState)?0xffffb4a9:0xffffd394);
+            card.addView(label("Доверие: "+DeviceHubPresentation.trustLabel(item.trustState),12,trustColor));
+            card.addView(label(DeviceHubPresentation.accessSummary(item,snapshot.emergencyStop),12,MUTED));
+            LinearLayout actions=new LinearLayout(this);
+            Button rename=action("Переименовать");
+            actions.addView(rename,new LinearLayout.LayoutParams(0,-2,1));
+            rename.setOnClickListener(v->showRenameDeviceDialog(item));
+            if(!"revoked".equals(item.trustState)){
+                Button revoke=action("Отозвать доступ");
+                LinearLayout.LayoutParams revokeLp=new LinearLayout.LayoutParams(0,-2,1);
+                revokeLp.leftMargin=dp(SMALL_SPACE);
+                actions.addView(revoke,revokeLp);
+                revoke.setOnClickListener(v->confirmRevokeDevice(item));
+            }
+            Button remove=iconAction("×","Удалить устройство");
+            LinearLayout.LayoutParams removeLp=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));
+            removeLp.leftMargin=dp(SMALL_SPACE);
+            actions.addView(remove,removeLp);
+            remove.setOnClickListener(v->confirmRemoveDevice(item));
+            LinearLayout.LayoutParams actionsLp=new LinearLayout.LayoutParams(-1,-2);
+            actionsLp.topMargin=dp(SMALL_SPACE);
+            card.addView(actions,actionsLp);
+            LinearLayout.LayoutParams cardLp=new LinearLayout.LayoutParams(-1,-2);
+            cardLp.topMargin=dp(SMALL_SPACE);
+            deviceRows.addView(card,cardLp);
+        }
+    }
+
+    private void showAddDeviceDialog(){
+        if(deviceBusy)return;
+        LinearLayout form=vertical();
+        form.addView(label("Новое устройство добавляется без доверия и разрешений. До подтверждённого сопряжения команды не отправляются.",12,MUTED));
+        EditText nameInput=new EditText(this);
+        nameInput.setHint("Название (например, Домашний ПК)");
+        nameInput.setSaveEnabled(false);
+        form.addView(nameInput);
+        Spinner transportSpinner=evaSpinner();
+        transportSpinner.setAdapter(pickerAdapter(DeviceHubPresentation.TRANSPORT_LABELS));
+        form.addView(transportSpinner);
+        EditText endpointInput=new EditText(this);
+        endpointInput.setHint("Адрес или ID (например, 192.168.1.20:7443)");
+        endpointInput.setSaveEnabled(false);
+        form.addView(endpointInput);
+        EvaDialog dialog=new EvaDialogBuilder()
+                .setTitle("Добавить устройство")
+                .setView(form)
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Добавить",null)
+                .create();
+        dialog.show();
+        Button confirm=dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+        if(confirm!=null){
+            confirm.setOnClickListener(v->{
+                String name=nameInput.getText().toString();
+                String endpoint=endpointInput.getText().toString();
+                String nameErr=DeviceHubPresentation.validateName(name);
+                if(!nameErr.isEmpty()){nameInput.setError(nameErr);return;}
+                String endpointErr=DeviceHubPresentation.validateEndpoint(endpoint);
+                if(!endpointErr.isEmpty()){endpointInput.setError(endpointErr);return;}
+                try{
+                    String payload=DeviceHubPresentation.buildAddPayload(name,transportSpinner.getSelectedItemPosition(),endpoint);
+                    dialog.dismiss();
+                    runDeviceHubRequest("addDevice","",payload);
+                }catch(JSONException e){
+                    endpointInput.setError("Не удалось подготовить данные устройства");
+                }
+            });
+        }
+    }
+
+    private void showRenameDeviceDialog(DeviceHubPresentation.DeviceItem item){
+        if(deviceBusy)return;
+        LinearLayout form=vertical();
+        form.addView(label("Переименование меняет только отображаемое имя и не изменяет статус доверия или разрешения.",12,MUTED));
+        EditText nameInput=new EditText(this);
+        nameInput.setText(item.displayName);
+        nameInput.setHint("Новое название");
+        nameInput.setSaveEnabled(false);
+        form.addView(nameInput);
+        EvaDialog dialog=new EvaDialogBuilder()
+                .setTitle("Переименовать устройство")
+                .setView(form)
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Сохранить",null)
+                .create();
+        dialog.show();
+        Button confirm=dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+        if(confirm!=null){
+            confirm.setOnClickListener(v->{
+                String nextName=nameInput.getText().toString();
+                String err=DeviceHubPresentation.validateName(nextName);
+                if(!err.isEmpty()){nameInput.setError(err);return;}
+                dialog.dismiss();
+                runDeviceHubRequest("renameDevice",item.deviceId,nextName.trim());
+            });
+        }
+    }
+
+    private void confirmRevokeDevice(DeviceHubPresentation.DeviceItem item){
+        if(deviceBusy)return;
+        new EvaDialogBuilder()
+                .setTitle("Отозвать доступ?")
+                .setDangerousPositive()
+                .setMessage("Все разрешения для «"+item.displayName+"» будут немедленно отозваны, подключение разорвано, а команды заблокированы до нового сопряжения.")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Отозвать",(dialog,which)->runDeviceHubRequest("revokeDevice",item.deviceId,""))
+                .show();
+    }
+
+    private void confirmRemoveDevice(DeviceHubPresentation.DeviceItem item){
+        if(deviceBusy)return;
+        new EvaDialogBuilder()
+                .setTitle("Удалить устройство?")
+                .setDangerousPositive()
+                .setMessage("Устройство «"+item.displayName+"» и все его разрешения будут удалены из реестра. Запись об удалении сохранится в журнале аудита.")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Удалить",(dialog,which)->runDeviceHubRequest("removeDevice",item.deviceId,""))
+                .show();
+    }
+
+    private void toggleDeviceEmergencyStop(){
+        if(deviceBusy)return;
+        boolean currentlyStopped=deviceSnapshot!=null&&deviceSnapshot.emergencyStop;
+        if(currentlyStopped){
+            runDeviceHubRequest("setDeviceEmergencyStop","","off");
+            return;
+        }
+        new EvaDialogBuilder()
+                .setTitle("Включить аварийную остановку?")
+                .setDangerousPositive()
+                .setMessage("Все команды ко всем устройствам будут немедленно заблокированы до ручного снятия остановки. Настройка сохраняется после перезапуска.")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Остановить",(dialog,which)->runDeviceHubRequest("setDeviceEmergencyStop","","on"))
+                .show();
     }
 
     private AndroidUpdate readUpdateMetadata() throws Exception {

@@ -1182,3 +1182,102 @@ fn microphone_listen_serializes_as_snake_case() {
         Permission::MicrophoneListen
     );
 }
+
+#[test]
+fn device_permissions_are_denied_by_default_and_untouched_by_set_all_modes() {
+    block_on(async {
+        let device_permissions = [
+            Permission::DeviceRead,
+            Permission::DeviceWrite,
+            Permission::DeviceTransfer,
+            Permission::DevicePhysical,
+        ];
+        for mode in [
+            PermissionMode::Allow,
+            PermissionMode::Ask,
+            PermissionMode::Deny,
+        ] {
+            let engine = PermissionEngine::new();
+            for permission in device_permissions {
+                assert!(engine.modes.read().await.contains_key(&permission));
+                assert_eq!(engine.mode(permission).await, PermissionMode::Deny);
+                assert_eq!(engine.check(permission).await, PermissionDecision::Denied);
+            }
+            engine.set_all_modes(mode).await;
+            for permission in device_permissions {
+                assert_eq!(
+                    engine.mode(permission).await,
+                    PermissionMode::Deny,
+                    "set_all_modes({mode:?}) must not change {permission:?}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn device_permissions_serialize_as_snake_case() {
+    for (permission, expected) in [
+        (Permission::DeviceRead, "\"device_read\""),
+        (Permission::DeviceWrite, "\"device_write\""),
+        (Permission::DeviceTransfer, "\"device_transfer\""),
+        (Permission::DevicePhysical, "\"device_physical\""),
+    ] {
+        assert_eq!(serde_json::to_string(&permission).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_str::<Permission>(expected).unwrap(),
+            permission
+        );
+    }
+}
+
+#[test]
+fn device_path_grant_uses_canonical_device_subject_not_ip_or_display_name() {
+    block_on(async {
+        let engine = PermissionEngine::new();
+        let trusted_subject = "device-hub/11111111-1111-4111-8111-111111111111/read/status";
+        engine
+            .set_path_grant(
+                Permission::DeviceRead,
+                trusted_subject,
+                PermissionMode::Allow,
+                None,
+                None,
+            )
+            .await;
+
+        assert_eq!(
+            engine
+                .check_scoped_with_subject(
+                    Permission::DeviceRead,
+                    &PermissionCheck {
+                        path: Some(trusted_subject),
+                        ..PermissionCheck::default()
+                    },
+                    trusted_subject,
+                )
+                .await,
+            PermissionDecision::Allowed
+        );
+        // Presenting an IP or friendly name never grants access.
+        for spoofed in [
+            "192.168.1.10",
+            "Home Server",
+            "device-hub/other/read/status",
+        ] {
+            assert_eq!(
+                engine
+                    .check_scoped_with_subject(
+                        Permission::DeviceRead,
+                        &PermissionCheck {
+                            path: Some(spoofed),
+                            ..PermissionCheck::default()
+                        },
+                        spoofed,
+                    )
+                    .await,
+                PermissionDecision::Denied
+            );
+        }
+    });
+}

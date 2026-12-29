@@ -64,6 +64,18 @@ pub enum Permission {
     /// Ambient microphone capture (plan 04).  Default `Deny`; never touched by
     /// [`PermissionEngine::set_all_modes`].
     MicrophoneListen,
+    /// Observe read-only state from a paired device (plan 210.1). Default
+    /// `Deny`; never touched by [`PermissionEngine::set_all_modes`].
+    DeviceRead,
+    /// Mutate configuration or state on a paired device (plan 210.1). Default
+    /// `Deny`; never touched by [`PermissionEngine::set_all_modes`].
+    DeviceWrite,
+    /// Transfer data to or from a paired device (plan 210.1). Default `Deny`;
+    /// never touched by [`PermissionEngine::set_all_modes`].
+    DeviceTransfer,
+    /// Trigger physical actuation on a paired device (plan 210.1). Default
+    /// `Deny`; never touched by [`PermissionEngine::set_all_modes`].
+    DevicePhysical,
 }
 
 /// Configured outcome when a permission check reaches this mode.
@@ -371,6 +383,12 @@ impl PermissionEngine {
         // Explicit, not omitted: `mode()` falls back to `Ask` for a missing
         // key, so "not listed" would mean "prompt for the microphone".
         modes.insert(Permission::MicrophoneListen, PermissionMode::Deny);
+        // Device Hub capabilities are strictly deny-by-default and isolated
+        // from global workspace mode switches (plan 210.1).
+        modes.insert(Permission::DeviceRead, PermissionMode::Deny);
+        modes.insert(Permission::DeviceWrite, PermissionMode::Deny);
+        modes.insert(Permission::DeviceTransfer, PermissionMode::Deny);
+        modes.insert(Permission::DevicePhysical, PermissionMode::Deny);
         Self {
             modes: Arc::new(RwLock::new(modes)),
             policy_rules: Arc::new(RwLock::new(PolicyRuleSet::default())),
@@ -403,7 +421,9 @@ impl PermissionEngine {
     }
 
     /// Sets the global mode for every permission **except**
-    /// [`Permission::MicrophoneListen`].
+    /// [`Permission::MicrophoneListen`] and Device Hub capabilities
+    /// ([`Permission::DeviceRead`], [`Permission::DeviceWrite`],
+    /// [`Permission::DeviceTransfer`], [`Permission::DevicePhysical`]).
     ///
     /// The exclusion lives here and only here.  Electron re-sends the stored
     /// workspace mode on every workspace open, and the `PermissionMode` branch

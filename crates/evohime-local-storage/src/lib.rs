@@ -95,6 +95,8 @@ pub mod declarative_runtime_components_store;
 pub mod dependency_aware_task_graph_store;
 /// Persistence for deterministic review execution plans.
 pub mod deterministic_review_execution_plan_store;
+/// Persistence for Eva Device Hub local device registry, grants, and redacted audit journal (plan 210.1).
+pub mod device_hub_store;
 mod diagnostics;
 /// Persistence for domain-specific workflow recipes.
 pub mod domain_workflow_recipes_store;
@@ -332,7 +334,7 @@ pub use backup::{
 };
 
 /// Current schema version installed by [`LocalDatabase`].
-pub const SCHEMA_VERSION: u32 = 189;
+pub const SCHEMA_VERSION: u32 = 191;
 
 pub use records::{
     EventRecord, ImportedTask, ProjectPolicyRecord, ProjectRecord, ProvenanceRecord,
