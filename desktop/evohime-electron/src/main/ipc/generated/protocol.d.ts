@@ -13445,6 +13445,9 @@ export namespace evohime {
                 /** SaveAutomationSchedule workspacePath. */
                 workspacePath: string;
 
+                /** SaveAutomationSchedule chatMode. */
+                chatMode: string;
+
                 /**
                  * Encodes the specified SaveAutomationSchedule message. Does not implicitly {@link evohime.desktop.v1.SaveAutomationSchedule.verify|verify} messages.
                  * @param message SaveAutomationSchedule message or plain object to encode
@@ -13514,6 +13517,9 @@ export namespace evohime {
 
                     /** SaveAutomationSchedule workspacePath */
                     workspacePath?: (string|null);
+
+                    /** SaveAutomationSchedule chatMode */
+                    chatMode?: (string|null);
 
                     /** Unknown fields preserved while decoding when enabled */
                     $unknowns?: Uint8Array[];

@@ -189,6 +189,7 @@ pub struct SnapshotInsert<'a> {
 /// Creates the automation definition, run, event, lease, snapshot, schedule, and archive tables.
 pub fn install_schema(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS automation_definitions (definition_id TEXT NOT NULL, revision INTEGER NOT NULL, owner_scope TEXT NOT NULL, definition_json TEXT NOT NULL, definition_hash TEXT NOT NULL, created_at_ms INTEGER NOT NULL, PRIMARY KEY(definition_id, revision, owner_scope)); CREATE TABLE IF NOT EXISTS automation_runs (run_id TEXT PRIMARY KEY, definition_id TEXT NOT NULL, revision INTEGER NOT NULL, owner_scope TEXT NOT NULL, idempotency_key TEXT NOT NULL, payload_hash TEXT NOT NULL, state TEXT NOT NULL, generation INTEGER NOT NULL, permission_snapshot TEXT NOT NULL, approval_snapshot TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, UNIQUE(owner_scope, definition_id, revision, idempotency_key)); CREATE INDEX IF NOT EXISTS idx_automation_runs_state ON automation_runs(state, updated_at_ms); CREATE TABLE IF NOT EXISTS automation_run_events (run_id TEXT NOT NULL REFERENCES automation_runs(run_id) ON DELETE CASCADE, run_sequence INTEGER NOT NULL, event_type TEXT NOT NULL, generation INTEGER NOT NULL, payload_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, PRIMARY KEY(run_id, run_sequence)); CREATE TABLE IF NOT EXISTS automation_leases (run_id TEXT PRIMARY KEY REFERENCES automation_runs(run_id) ON DELETE CASCADE, owner_id TEXT NOT NULL, generation INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS automation_snapshots (snapshot_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES automation_runs(run_id) ON DELETE CASCADE, definition_revision INTEGER NOT NULL, generation INTEGER NOT NULL, event_sequence INTEGER NOT NULL, snapshot_json TEXT NOT NULL, checksum_sha256 TEXT NOT NULL, created_at_ms INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS automation_schedules (schedule_id TEXT PRIMARY KEY, definition_id TEXT NOT NULL, revision INTEGER NOT NULL, owner_scope TEXT NOT NULL, hour INTEGER NOT NULL, minute INTEGER NOT NULL, timezone_minutes INTEGER NOT NULL, missed_grace_ms INTEGER NOT NULL, enabled INTEGER NOT NULL, last_slot TEXT, updated_at_ms INTEGER NOT NULL, preset_id TEXT, preset_revision INTEGER, preset_content_hash TEXT, FOREIGN KEY(definition_id, revision, owner_scope) REFERENCES automation_definitions(definition_id, revision, owner_scope)); CREATE TABLE IF NOT EXISTS automation_archives (archive_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE, archive_json TEXT NOT NULL, checksum_sha256 TEXT NOT NULL, created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL);")?;
+    install_schedule_chat_policy_schema(connection)?;
     for (column, definition) in [
         ("preset_id", "TEXT"),
         ("preset_revision", "INTEGER"),
@@ -587,7 +588,7 @@ pub fn upsert_schedule(
     now_ms: i64,
 ) -> rusqlite::Result<bool> {
     let changed = connection.execute(
-        "INSERT INTO automation_schedules (schedule_id, definition_id, revision, owner_scope, hour, minute, timezone_minutes, missed_grace_ms, enabled, last_slot, updated_at_ms, preset_id, preset_revision, preset_content_hash, workspace_path) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) ON CONFLICT(schedule_id) DO UPDATE SET definition_id=excluded.definition_id, revision=excluded.revision, owner_scope=excluded.owner_scope, hour=excluded.hour, minute=excluded.minute, timezone_minutes=excluded.timezone_minutes, missed_grace_ms=excluded.missed_grace_ms, enabled=excluded.enabled, preset_id=excluded.preset_id, preset_revision=excluded.preset_revision, preset_content_hash=excluded.preset_content_hash, workspace_path=excluded.workspace_path, updated_at_ms=excluded.updated_at_ms WHERE excluded.revision > automation_schedules.revision",
+        "INSERT INTO automation_schedules (schedule_id, definition_id, revision, owner_scope, hour, minute, timezone_minutes, missed_grace_ms, enabled, last_slot, updated_at_ms, preset_id, preset_revision, preset_content_hash, workspace_path) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) ON CONFLICT(schedule_id) DO UPDATE SET definition_id=excluded.definition_id, revision=excluded.revision, owner_scope=excluded.owner_scope, hour=excluded.hour, minute=excluded.minute, timezone_minutes=excluded.timezone_minutes, missed_grace_ms=excluded.missed_grace_ms, enabled=excluded.enabled, preset_id=excluded.preset_id, preset_revision=excluded.preset_revision, preset_content_hash=excluded.preset_content_hash, workspace_path=excluded.workspace_path, updated_at_ms=excluded.updated_at_ms WHERE excluded.revision > automation_schedules.revision AND excluded.owner_scope=automation_schedules.owner_scope AND excluded.preset_id IS NULL AND automation_schedules.preset_id IS NULL",
         params![
             record.schedule_id,
             record.definition_id,
@@ -607,6 +608,328 @@ pub fn upsert_schedule(
         ],
     )?;
     Ok(changed == 1)
+}
+
+/// Installs the additive Windows schedule presentation policy and immutable run links.
+/// The automation scheduler and workflow run store remain the execution owners.
+pub fn install_schedule_chat_policy_schema(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS automation_schedule_chat_policies (
+            schedule_id TEXT PRIMARY KEY REFERENCES automation_schedules(schedule_id) ON DELETE CASCADE,
+            chat_mode TEXT NOT NULL CHECK(chat_mode IN ('new_per_run','shared')),
+            updated_at_ms INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS automation_scheduled_workflow_links (
+            run_id TEXT PRIMARY KEY,
+            schedule_id TEXT NOT NULL,
+            start_payload_json TEXT NOT NULL,
+            terminal_emitted INTEGER NOT NULL DEFAULT 0 CHECK(terminal_emitted IN (0,1))
+         );
+         CREATE INDEX IF NOT EXISTS idx_automation_scheduled_workflow_pending
+         ON automation_scheduled_workflow_links(terminal_emitted,run_id);",
+    )
+}
+
+fn same_schedule_identity(
+    left: &AutomationScheduleRecord,
+    right: &AutomationScheduleRecord,
+) -> bool {
+    left.schedule_id == right.schedule_id
+        && left.definition_id == right.definition_id
+        && left.revision == right.revision
+        && left.owner_scope == right.owner_scope
+        && left.preset_id == right.preset_id
+        && left.preset_revision == right.preset_revision
+        && left.preset_content_hash == right.preset_content_hash
+        && left.workspace_path == right.workspace_path
+}
+
+/// Saves an invocation-preset schedule and its optional presentation policy atomically.
+/// A legacy omitted mode preserves the saved selection; only a new row defaults.
+/// An existing ID cannot be rebound, and a stale recurrence cursor cannot overwrite it.
+pub fn upsert_invocation_preset_schedule(
+    connection: &mut Connection,
+    record: &AutomationScheduleRecord,
+    chat_mode: Option<&str>,
+    now_ms: i64,
+) -> rusqlite::Result<bool> {
+    if chat_mode.is_some_and(|mode| !matches!(mode, "new_per_run" | "shared"))
+        || record.preset_id.is_none()
+        || record.preset_revision.is_none()
+        || record.preset_content_hash.is_none()
+        || record.workspace_path.is_empty()
+        || record.owner_scope != record.workspace_path
+    {
+        return Ok(false);
+    }
+    let transaction =
+        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(previous) = get_schedule(&transaction, &record.schedule_id)? {
+        if !same_schedule_identity(&previous, record) || previous.last_slot != record.last_slot {
+            return Ok(false);
+        }
+        // Always validate persisted policy, even when the new client requests a change.
+        let saved_mode = get_schedule_chat_mode(&transaction, &record.schedule_id)?;
+        let mode = chat_mode.unwrap_or(&saved_mode);
+        let changed = transaction.execute(
+            "UPDATE automation_schedules SET hour=?1,minute=?2,timezone_minutes=?3,
+             missed_grace_ms=?4,enabled=?5,updated_at_ms=?6 WHERE schedule_id=?7",
+            params![
+                record.hour as i64,
+                record.minute as i64,
+                record.timezone_minutes,
+                record.missed_grace_ms,
+                record.enabled as i64,
+                now_ms,
+                record.schedule_id
+            ],
+        )?;
+        if changed != 1 {
+            return Ok(false);
+        }
+        if chat_mode.is_some() {
+            transaction.execute(
+                "INSERT INTO automation_schedule_chat_policies(schedule_id,chat_mode,updated_at_ms)
+                 VALUES(?1,?2,?3) ON CONFLICT(schedule_id) DO UPDATE SET
+                 chat_mode=excluded.chat_mode,updated_at_ms=excluded.updated_at_ms",
+                params![record.schedule_id, mode, now_ms],
+            )?;
+        }
+    } else {
+        if record.last_slot.is_some() {
+            return Ok(false);
+        }
+        if !upsert_schedule(&transaction, record, now_ms)? {
+            return Ok(false);
+        }
+        transaction.execute(
+            "INSERT INTO automation_schedule_chat_policies(schedule_id,chat_mode,updated_at_ms)
+             VALUES(?1,?2,?3)",
+            params![
+                record.schedule_id,
+                chat_mode.unwrap_or("new_per_run"),
+                now_ms
+            ],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(true)
+}
+
+/// Loads one schedule's chat policy. Only an absent legacy row defaults;
+/// corrupted policy data or a storage failure is not an implicit mode switch.
+pub fn get_schedule_chat_mode(
+    connection: &Connection,
+    schedule_id: &str,
+) -> rusqlite::Result<String> {
+    let mode = connection
+        .query_row(
+            "SELECT chat_mode FROM automation_schedule_chat_policies WHERE schedule_id=?1",
+            [schedule_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    match mode.as_deref() {
+        None | Some("new_per_run") => Ok("new_per_run".into()),
+        Some("shared") => Ok("shared".into()),
+        _ => Err(rusqlite::Error::InvalidParameterName(
+            "invalid_schedule_chat_policy".into(),
+        )),
+    }
+}
+
+/// Claims exactly the schedule snapshot observed by the caller and freezes
+/// the chat mode in the same transaction. Any edit, disable, cursor advance
+/// or policy read failure stops this admission rather than guessing.
+pub fn claim_schedule_slot_with_chat_mode(
+    connection: &mut Connection,
+    expected: &AutomationScheduleRecord,
+    next_slot: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Option<String>> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let Some(actual) = get_schedule(&tx, &expected.schedule_id)? else {
+        return Ok(None);
+    };
+    if !actual.enabled
+        || actual != *expected
+        || next_slot.is_empty()
+        || actual.last_slot.as_deref() == Some(next_slot)
+    {
+        return Ok(None);
+    }
+    let mode = get_schedule_chat_mode(&tx, &actual.schedule_id)?;
+    if !advance_schedule_slot(
+        &tx,
+        &actual.schedule_id,
+        actual.last_slot.as_deref(),
+        next_slot,
+        now_ms,
+    )? {
+        return Ok(None);
+    }
+    tx.commit()?;
+    Ok(Some(mode))
+}
+
+/// Frozen attribution of an admitted scheduled workflow, not an execution grant.
+/// No preset input values, credential bindings, or tool output enter this link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledWorkflowLink {
+    /// Existing durable workflow run ID.
+    pub run_id: String,
+    /// Exact schedule ID.
+    pub schedule_id: String,
+    /// Schedule owner scope, equal to the exact Windows workspace binding.
+    pub owner_scope: String,
+    /// Immutable automation definition ID.
+    pub definition_id: String,
+    /// Immutable automation definition revision.
+    pub definition_revision: u64,
+    /// Invocation preset ID.
+    pub preset_id: String,
+    /// Frozen preset revision.
+    pub preset_revision: u64,
+    /// Frozen preset hash.
+    pub preset_content_hash: String,
+    /// The recurrence slot already claimed by the scheduler.
+    pub slot: String,
+    /// Exact workspace, never inferred from the current selected project.
+    pub workspace_path: String,
+    /// Frozen presentation mode from the atomic slot claim.
+    pub chat_mode: String,
+    /// Bounded user-facing preset label, not raw invocation inputs.
+    pub prompt: String,
+}
+
+fn invalid_link() -> rusqlite::Error {
+    rusqlite::Error::InvalidParameterName("scheduled_workflow_binding_mismatch".into())
+}
+
+fn link_matches_workflow(
+    link: &ScheduledWorkflowLink,
+    run: &crate::workflow_store::WorkflowRunRecord,
+) -> bool {
+    let policy = serde_json::from_str::<serde_json::Value>(&run.policy_json).ok();
+    link.run_id == run.run_id
+        && run.task_id == run.run_id
+        && policy
+            .as_ref()
+            .and_then(|value| value.get("workspace_path"))
+            .and_then(serde_json::Value::as_str)
+            == Some(link.workspace_path.as_str())
+}
+
+/// Inserts the exact schedule attribution and its start event in the workflow
+/// owner's existing run/node transaction. The caller has already claimed the slot.
+pub fn insert_scheduled_workflow_link(
+    tx: &rusqlite::Transaction<'_>,
+    run: &crate::workflow_store::WorkflowRunRecord,
+    link: &ScheduledWorkflowLink,
+) -> rusqlite::Result<()> {
+    if link.owner_scope != link.workspace_path
+        || link.prompt.is_empty()
+        || link.prompt.len() > 1024
+        || !matches!(link.chat_mode.as_str(), "new_per_run" | "shared")
+        || !link_matches_workflow(link, run)
+    {
+        return Err(invalid_link());
+    }
+    let schedule = get_schedule(tx, &link.schedule_id)?.ok_or_else(invalid_link)?;
+    if !schedule.enabled
+        || schedule.owner_scope != link.owner_scope
+        || schedule.workspace_path != link.workspace_path
+        || schedule.definition_id != link.definition_id
+        || schedule.revision != link.definition_revision
+        || schedule.preset_id.as_deref() != Some(link.preset_id.as_str())
+        || schedule.preset_revision != Some(link.preset_revision)
+        || schedule.preset_content_hash.as_deref() != Some(link.preset_content_hash.as_str())
+        || schedule.last_slot.as_deref() != Some(link.slot.as_str())
+    {
+        return Err(invalid_link());
+    }
+    let payload = serde_json::to_string(link).map_err(|_| invalid_link())?;
+    tx.execute("INSERT INTO automation_scheduled_workflow_links(run_id,schedule_id,start_payload_json) VALUES(?1,?2,?3)",
+        params![link.run_id,link.schedule_id,payload])?;
+    crate::LocalDatabase::append_event_in_transaction(
+        tx,
+        &link.run_id,
+        "automation.run_started",
+        payload.as_bytes(),
+    )
+    .map_err(|_| invalid_link())?;
+    Ok(())
+}
+
+/// Reads only the exact frozen attribution; an unrelated Workflow ID is not a match.
+pub fn get_scheduled_workflow_link(
+    connection: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<Option<ScheduledWorkflowLink>> {
+    let row: Option<(String, String)> = connection.query_row(
+        "SELECT schedule_id,start_payload_json FROM automation_scheduled_workflow_links WHERE run_id=?1",
+        [run_id], |row| Ok((row.get(0)?,row.get(1)?)),
+    ).optional()?;
+    let Some((schedule_id, payload)) = row else {
+        return Ok(None);
+    };
+    let link: ScheduledWorkflowLink = serde_json::from_str(&payload).map_err(|_| invalid_link())?;
+    if link.run_id != run_id || link.schedule_id != schedule_id {
+        return Err(invalid_link());
+    }
+    Ok(Some(link))
+}
+
+/// Projects only persisted terminal workflow states, atomically with an
+/// immutable delivery marker. Waiting/running/interrupted are not terminal.
+/// Reconciliation can run after CI, approval, cancellation, or process restart;
+/// it does not execute or retry a workflow, and emits each terminal event once.
+pub fn reconcile_scheduled_workflow_terminals(
+    connection: &mut Connection,
+) -> rusqlite::Result<usize> {
+    use crate::workflow_store::RunState;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ids = {
+        let mut statement = tx.prepare("SELECT l.run_id FROM automation_scheduled_workflow_links l
+             JOIN workflow_runs w ON w.run_id=l.run_id WHERE l.terminal_emitted=0
+             AND w.state IN ('completed','failed','cancelled','degraded') ORDER BY l.run_id LIMIT 256")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for id in &ids {
+        let link = get_scheduled_workflow_link(&tx, id)?.ok_or_else(invalid_link)?;
+        let run = crate::workflow_store::get_run(&tx, id)
+            .map_err(|_| invalid_link())?
+            .ok_or_else(invalid_link)?;
+        if !link_matches_workflow(&link, &run) {
+            return Err(invalid_link());
+        }
+        let (outcome, error_code) = match run.state {
+            RunState::Completed => ("succeeded", None),
+            RunState::Failed => ("failed", Some("workflow_failed")),
+            RunState::Cancelled => ("cancelled", Some("workflow_cancelled")),
+            RunState::Degraded => ("failed", Some("workflow_degraded")),
+            _ => return Err(invalid_link()),
+        };
+        let mut payload = serde_json::to_value(&link).map_err(|_| invalid_link())?;
+        payload["outcome"] = serde_json::json!(outcome);
+        payload["workflow_state"] = serde_json::json!(run.state.as_str());
+        if let Some(code) = error_code {
+            payload["error_code"] = serde_json::json!(code);
+        }
+        let bytes = serde_json::to_vec(&payload).map_err(|_| invalid_link())?;
+        crate::LocalDatabase::append_event_in_transaction(
+            &tx,
+            id,
+            "automation.run_finished",
+            &bytes,
+        )
+        .map_err(|_| invalid_link())?;
+        if tx.execute("UPDATE automation_scheduled_workflow_links SET terminal_emitted=1 WHERE run_id=?1 AND terminal_emitted=0", [id])? != 1 { return Err(invalid_link()); }
+    }
+    tx.commit()?;
+    Ok(ids.len())
 }
 
 /// Loads a schedule by identifier, returning `None` when it does not exist.

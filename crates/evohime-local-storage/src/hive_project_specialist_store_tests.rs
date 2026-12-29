@@ -759,7 +759,7 @@ fn schema_192_migrates_existing_191_and_preserves_device_hub() {
     let path = dir.path().join("migration-v191-to-v192.db");
     let backup = path.with_extension("db.bak");
     let database = LocalDatabase::open(&path).unwrap();
-    assert_eq!(database.schema_version().unwrap(), 192);
+    assert_eq!(database.schema_version().unwrap(), crate::SCHEMA_VERSION);
     assert_eq!(counts(database.connection()), [0; 7]);
     drop(database);
     {
@@ -767,6 +767,8 @@ fn schema_192_migrates_existing_191_and_preserves_device_hub() {
         connection
             .execute_batch(
                 "PRAGMA journal_mode = DELETE;
+             DROP TABLE automation_scheduled_workflow_links;
+             DROP TABLE automation_schedule_chat_policies;
              DROP TABLE hive_specialist_assignments;
              DROP TABLE hive_project_specialist_operations;
              DROP TABLE hive_project_specialist_revisions;
@@ -785,7 +787,7 @@ fn schema_192_migrates_existing_191_and_preserves_device_hub() {
     assert!(!backup.exists());
     assert!(LocalDatabase::open_prepared(&path).is_err());
     let mut database = LocalDatabase::open(&path).unwrap();
-    assert_eq!(database.schema_version().unwrap(), 192);
+    assert_eq!(database.schema_version().unwrap(), crate::SCHEMA_VERSION);
     assert!(backup.exists());
     let original =
         Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();

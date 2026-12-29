@@ -3213,6 +3213,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scheduled_chat_modes_keep_one_project_link_after_redelivery_and_restart() {
+        for mode in ["new_per_run", "shared"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("db");
+            let journal = EventJournal::open(&path).unwrap();
+            let mut def = definition();
+            def.project = format!("project-{mode}");
+            let schedule = create_with_chat_mode(&journal, def.clone(), mode)
+                .await
+                .unwrap();
+            let run = insert_chat_run(&journal, &schedule, 1, "queued").await;
+            claim(&journal, &run).await.unwrap();
+            // A repeated delivery cannot admit a second turn or change the link.
+            assert!(claim(&journal, &run).await.is_err());
+            let initial = run_history(&journal, &run).await.unwrap();
+            assert_eq!(initial["chat_mode"], mode);
+            assert_eq!(initial["definition"]["project"], def.project);
+            let chat_id = initial["chat_id"].as_str().unwrap().to_owned();
+            finish(&journal, &run, Ok("stable scheduled result"))
+                .await
+                .unwrap();
+
+            let reopened = EventJournal::open(path).unwrap();
+            scheduled_chats(&reopened, "").await.unwrap();
+            scheduled_chats(&reopened, "").await.unwrap();
+            let recovered = run_history(&reopened, &run).await.unwrap();
+            assert_eq!(recovered["chat_id"], chat_id);
+            assert_eq!(recovered["definition"]["project"], def.project);
+            assert_eq!(recovered["state"], "completed");
+            let transcript = reopened.hive_agent_history(&chat_id).await.unwrap();
+            assert_eq!(transcript.len(), 2);
+            assert_eq!(transcript[0].content, def.task);
+            assert!(transcript[1].content.contains("stable scheduled result"));
+        }
+    }
+
+    #[tokio::test]
     async fn scheduled_chat_terminal_projection_recovers_exactly_once_and_keeps_real_reason() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");

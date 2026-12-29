@@ -706,16 +706,39 @@ function observeAmbientEvent(eventType: string, payload: string): void {
 }
 
 function observeAutomationChatEvent(event: import('@shared/api').CoreEvent): void {
-  if (event.eventType !== 'automation.run_started' || !shellChats) return
+  if (!shellChats || !['automation.run_started', 'automation.run_finished'].includes(event.eventType)) return
   try {
     const value = JSON.parse(event.payload) as Record<string, unknown>
     const scheduleId = typeof value['schedule_id'] === 'string' ? value['schedule_id'] : ''
-    const runId = typeof value['run_id'] === 'string' ? value['run_id'] : event.taskId
-    const workspacePath = typeof value['workspace_path'] === 'string' ? value['workspace_path'] : null
-    const prompt = typeof value['prompt'] === 'string' ? value['prompt'] : `Запуск расписания ${scheduleId}`
-    void shellChats.createAutomationChat(workspacePath, scheduleId, runId, prompt)
+    const runId = typeof value['run_id'] === 'string' ? value['run_id'] : ''
+    const workspacePath = typeof value['workspace_path'] === 'string' ? value['workspace_path'] : ''
+    if (!scheduleId || !runId || !workspacePath) return
+    const modern = typeof value['owner_scope'] === 'string'
+    // New journal entries are exact run-scoped immutable linkage. The old
+    // event format was schedule-scoped and only the known Windows UI ID
+    // shape can be recovered without inventing a project association.
+    if (modern) {
+      if (value['owner_scope'] !== workspacePath || event.taskId !== runId || (value['chat_mode'] !== 'shared' && value['chat_mode'] !== 'new_per_run')) return
+    } else if (event.taskId !== scheduleId || !scheduleId.startsWith(`schedule:${workspacePath}:`) || value['chat_mode'] !== undefined) return
+    const chatMode = value['chat_mode'] === 'shared' ? 'shared' : 'new_per_run'
+    const prompt = typeof value['prompt'] === 'string' ? value['prompt'] : undefined
+    if (event.eventType === 'automation.run_finished') {
+      // Old drivers could label a nonterminal Ok as success. Only the new
+      // exact persisted workflow state is accepted as terminal evidence.
+      if (!modern) return
+      const outcome = value['outcome']
+      const state = value['workflow_state']
+      if ((outcome === 'succeeded' && state === 'completed') ||
+          (outcome === 'failed' && (state === 'failed' || state === 'degraded')) ||
+          (outcome === 'cancelled' && state === 'cancelled')) {
+        const errorCode = typeof value['error_code'] === 'string' ? value['error_code'] : undefined
+        void shellChats.completeAutomationChat(workspacePath, scheduleId, runId, chatMode, outcome, errorCode, prompt).catch(() => undefined)
+      }
+      return
+    }
+    void shellChats.createAutomationChat(workspacePath, scheduleId, runId, prompt ?? `Запуск расписания ${scheduleId}`, chatMode).catch(() => undefined)
   } catch {
-    // Keep the lifecycle event visible even when its optional chat metadata is malformed.
+    // Keep the durable lifecycle event visible on a malformed projection.
   }
 }
 

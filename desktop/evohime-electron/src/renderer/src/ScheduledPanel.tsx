@@ -23,6 +23,7 @@ interface ScheduleProjection {
   readonly enabled: boolean
   readonly last_slot?: string | null
   readonly workspace_path?: string | null
+  readonly chat_mode?: 'new_per_run' | 'shared'
 }
 
 interface ScheduleListProjection {
@@ -142,8 +143,9 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
 
       {schedules.length > 0 ? (
         <div className="scheduled-list">
-          {schedules.map((schedule) => (
-            <article className={`scheduled-card${schedule.enabled ? '' : ' scheduled-card--muted'}`} key={schedule.schedule_id}>
+          {schedules.map((schedule) => {
+            const terminal = latestTerminal(events, schedule)
+            return <article className={`scheduled-card${schedule.enabled ? '' : ' scheduled-card--muted'}`} key={schedule.schedule_id}>
               <div className="scheduled-card__icon" aria-hidden="true">◷</div>
               <div className="scheduled-card__body">
                 <div className="scheduled-card__title-row">
@@ -153,7 +155,11 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
                   </span>
                 </div>
                 <p>{translate(formatTime(schedule.hour, schedule.minute))} · {translate(formatTimezone(schedule.timezone_minutes))} {translate("· ревизия")} {translate(schedule.revision)}</p>
+                <small>{translate(schedule.chat_mode === 'shared' ? 'Один чат на расписание' : 'Отдельный чат на каждый запуск')}</small>
                 <small>{translate(schedule.last_slot ? `Последний слот: ${schedule.last_slot}` : translate("Ещё не запускалось"))}</small>
+                {terminal ? (
+                  <small role="status">{translate("Последний исход:")} {translate(terminal.outcome === "succeeded" ? "Выполнено" : terminal.outcome === "cancelled" ? "Отменено" : terminal.outcome === "blocked" ? "Заблокировано" : "Не выполнено")}{terminal.error_code ? ` · ${terminal.error_code}` : ''}</small>
+                ) : null}
               </div>
               <div className="scheduled-card__actions">
                 <button type="button" className="button" onClick={() => void setEnabled(schedule)}>
@@ -164,7 +170,7 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
                 <button type="button" className="button button--danger" onClick={() => void deleteSchedule(schedule)} disabled={!connected}>{translate("Удалить")}</button>
               </div>
             </article>
-          ))}
+          })}
         </div>
       ) : null}
 
@@ -216,6 +222,26 @@ function formatTimezone(minutes: number): string {
   const hours = Math.floor(absolute / 60)
   const rest = absolute % 60
   return `UTC${sign}${String(hours).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+}
+
+function latestTerminal(events: readonly CoreEvent[], schedule: ScheduleProjection): { outcome: string; error_code?: string } | null {
+  for (const event of [...events].reverse()) {
+    if (event.eventType !== 'automation.run_finished') continue
+    try {
+      const payload = JSON.parse(event.payload) as Record<string, unknown>
+      if (payload['schedule_id'] !== schedule.schedule_id) continue
+      if (typeof schedule.workspace_path === 'string') {
+        const eventWorkspace = payload['workspace_path']
+        if (typeof eventWorkspace !== 'string' || eventWorkspace.toLowerCase() !== schedule.workspace_path.toLowerCase()) continue
+      }
+      const outcome = payload['outcome']
+      if (outcome !== 'succeeded' && outcome !== 'failed' && outcome !== 'cancelled' && outcome !== 'blocked') continue
+      return { outcome, ...(typeof payload['error_code'] === 'string' ? { error_code: payload['error_code'] } : {}) }
+    } catch {
+      continue
+    }
+  }
+  return null
 }
 
 function basename(path: string): string {

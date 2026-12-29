@@ -257,3 +257,237 @@ fn archive_restore_is_atomic_checksum_verified_and_retention_bounded() {
     assert!(!restore_archive(&mut c, "archive-1", 31).unwrap());
     assert_eq!(sweep_expired_archives(&c, 100).unwrap(), 1);
 }
+
+#[test]
+fn scheduled_chat_policy_is_per_schedule_and_legacy_rows_default_to_per_run() {
+    let mut c = Connection::open_in_memory().unwrap();
+    install_schema(&c).unwrap();
+    insert_definition(
+        &c,
+        &AutomationDefinitionRecord {
+            definition_id: "d".into(),
+            revision: 1,
+            owner_scope: "C:/work".into(),
+            definition_json: "{}".into(),
+            definition_hash: "h".into(),
+        },
+        1,
+    )
+    .unwrap();
+    let schedule = AutomationScheduleRecord {
+        schedule_id: "schedule-a".into(),
+        definition_id: "d".into(),
+        revision: 1,
+        owner_scope: "C:/work".into(),
+        hour: 9,
+        minute: 0,
+        timezone_minutes: 0,
+        missed_grace_ms: 60_000,
+        enabled: true,
+        last_slot: None,
+        preset_id: Some("preset".into()),
+        preset_revision: Some(1),
+        preset_content_hash: Some("hash".into()),
+        workspace_path: "C:/work".into(),
+    };
+    assert!(upsert_invocation_preset_schedule(&mut c, &schedule, Some("shared"), 2).unwrap());
+    assert_eq!(get_schedule_chat_mode(&c, "schedule-a").unwrap(), "shared");
+    let other = AutomationScheduleRecord {
+        schedule_id: "schedule-b".into(),
+        ..schedule.clone()
+    };
+    assert!(upsert_invocation_preset_schedule(&mut c, &other, Some("shared"), 3).unwrap());
+    assert_eq!(get_schedule_chat_mode(&c, "schedule-b").unwrap(), "shared");
+    let muted = AutomationScheduleRecord {
+        enabled: false,
+        ..schedule.clone()
+    };
+    assert!(upsert_invocation_preset_schedule(&mut c, &muted, None, 3).unwrap());
+    assert_eq!(get_schedule_chat_mode(&c, "schedule-a").unwrap(), "shared");
+    assert!(set_schedule_enabled(&c, "schedule-a", true, 4).unwrap());
+    let claimed = get_schedule(&c, "schedule-a").unwrap().unwrap();
+    assert_eq!(
+        claim_schedule_slot_with_chat_mode(&mut c, &claimed, "slot-1", 5)
+            .unwrap()
+            .as_deref(),
+        Some("shared")
+    );
+    assert!(
+        claim_schedule_slot_with_chat_mode(&mut c, &claimed, "slot-2", 6)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!upsert_invocation_preset_schedule(&mut c, &schedule, Some("new_per_run"), 6).unwrap());
+    assert_eq!(get_schedule_chat_mode(&c, "schedule-a").unwrap(), "shared");
+    let current = get_schedule(&c, "schedule-a").unwrap().unwrap();
+    let rebound = AutomationScheduleRecord {
+        owner_scope: "C:/other".into(),
+        workspace_path: "C:/other".into(),
+        revision: 2,
+        ..current.clone()
+    };
+    assert!(!upsert_invocation_preset_schedule(&mut c, &rebound, Some("new_per_run"), 6).unwrap());
+    let wrong_definition = AutomationScheduleRecord {
+        definition_id: "other".into(),
+        ..current.clone()
+    };
+    assert!(
+        !upsert_invocation_preset_schedule(&mut c, &wrong_definition, Some("new_per_run"), 6)
+            .unwrap()
+    );
+    let updated = AutomationScheduleRecord {
+        hour: 10,
+        ..current
+    };
+    assert!(upsert_invocation_preset_schedule(&mut c, &updated, Some("new_per_run"), 7).unwrap());
+    assert_eq!(
+        get_schedule_chat_mode(&c, "schedule-a").unwrap(),
+        "new_per_run"
+    );
+    assert_eq!(get_schedule_chat_mode(&c, "schedule-b").unwrap(), "shared");
+
+    let legacy = AutomationScheduleRecord {
+        schedule_id: "legacy".into(),
+        preset_id: None,
+        preset_revision: None,
+        preset_content_hash: None,
+        ..schedule
+    };
+    assert!(upsert_schedule(&c, &legacy, 5).unwrap());
+    assert_eq!(get_schedule_chat_mode(&c, "legacy").unwrap(), "new_per_run");
+}
+
+#[test]
+fn schema_193_upgrade_preserves_legacy_schedule_and_installs_policy_before_prepared_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("schedule-upgrade.db");
+    let backup = path.with_extension("db.bak");
+    let schedule = AutomationScheduleRecord {
+        schedule_id: "legacy-windows".into(),
+        definition_id: "d".into(),
+        revision: 1,
+        owner_scope: "C:/work".into(),
+        hour: 9,
+        minute: 0,
+        timezone_minutes: 0,
+        missed_grace_ms: 60_000,
+        enabled: true,
+        last_slot: Some("old-slot".into()),
+        preset_id: Some("p".into()),
+        preset_revision: Some(1),
+        preset_content_hash: Some("hash".into()),
+        workspace_path: "C:/work".into(),
+    };
+    {
+        let database = crate::LocalDatabase::open(&path).unwrap();
+        assert_eq!(database.schema_version().unwrap(), crate::SCHEMA_VERSION);
+        insert_definition(
+            database.connection(),
+            &AutomationDefinitionRecord {
+                definition_id: "d".into(),
+                revision: 1,
+                owner_scope: "C:/work".into(),
+                definition_json: "{}".into(),
+                definition_hash: "hash".into(),
+            },
+            1,
+        )
+        .unwrap();
+        assert!(upsert_schedule(database.connection(), &schedule, 2).unwrap());
+    }
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=DELETE; DROP TABLE automation_scheduled_workflow_links; DROP TABLE automation_schedule_chat_policies; PRAGMA user_version=192;").unwrap();
+        assert!(get_schedule_chat_mode(&conn, &schedule.schedule_id).is_err());
+    }
+    assert!(crate::LocalDatabase::open_prepared(&path).is_err());
+    let mut database = crate::LocalDatabase::open(&path).unwrap();
+    assert_eq!(database.schema_version().unwrap(), 193);
+    assert_eq!(
+        get_schedule(database.connection(), &schedule.schedule_id).unwrap(),
+        Some(schedule.clone())
+    );
+    assert_eq!(
+        get_schedule_chat_mode(database.connection(), &schedule.schedule_id).unwrap(),
+        "new_per_run"
+    );
+    assert!(backup.exists());
+    let before =
+        Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        before
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+            .unwrap(),
+        192
+    );
+    assert_eq!(
+        get_schedule(&before, &schedule.schedule_id).unwrap(),
+        Some(schedule.clone())
+    );
+    assert!(upsert_invocation_preset_schedule(
+        database.connection_mut(),
+        &schedule,
+        Some("shared"),
+        3
+    )
+    .unwrap());
+    drop(database);
+    let prepared = crate::LocalDatabase::open_prepared(&path).unwrap();
+    assert_eq!(
+        get_schedule_chat_mode(prepared.connection(), &schedule.schedule_id).unwrap(),
+        "shared"
+    );
+    assert_eq!(
+        get_schedule(prepared.connection(), &schedule.schedule_id)
+            .unwrap()
+            .unwrap()
+            .last_slot
+            .as_deref(),
+        Some("old-slot")
+    );
+}
+
+#[test]
+fn schedule_policy_storage_failure_does_not_consume_slot() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    install_schema(&conn).unwrap();
+    let schedule = AutomationScheduleRecord {
+        schedule_id: "s".into(),
+        definition_id: "d".into(),
+        revision: 1,
+        owner_scope: "C:/work".into(),
+        hour: 9,
+        minute: 0,
+        timezone_minutes: 0,
+        missed_grace_ms: 60_000,
+        enabled: true,
+        last_slot: None,
+        preset_id: Some("p".into()),
+        preset_revision: Some(1),
+        preset_content_hash: Some("hash".into()),
+        workspace_path: "C:/work".into(),
+    };
+    insert_definition(
+        &conn,
+        &AutomationDefinitionRecord {
+            definition_id: "d".into(),
+            revision: 1,
+            owner_scope: "C:/work".into(),
+            definition_json: "{}".into(),
+            definition_hash: "hash".into(),
+        },
+        1,
+    )
+    .unwrap();
+    assert!(upsert_invocation_preset_schedule(&mut conn, &schedule, Some("shared"), 2).unwrap());
+    conn.execute_batch("DROP TABLE automation_schedule_chat_policies;")
+        .unwrap();
+    assert!(claim_schedule_slot_with_chat_mode(&mut conn, &schedule, "slot-a", 3).is_err());
+    assert_eq!(
+        get_schedule(&conn, &schedule.schedule_id)
+            .unwrap()
+            .unwrap()
+            .last_slot,
+        None
+    );
+}

@@ -8,6 +8,7 @@ import {
   HIVE_SYSTEM_WORKSPACE_ID,
   PROVIDER_KINDS,
   PROVIDER_PROFILE_IDS,
+  type AutomationChatMode,
   type ChatIsolationMode,
   type ChatMessage,
   type ChatRecord,
@@ -644,18 +645,63 @@ export class ChatStore {
     })
   }
 
-  /** Creates one chat for a scheduled run, or returns the existing one. */
-  async createAutomationChat(workspacePath: string | null, scheduleId: string, runId: string, prompt: string): Promise<ChatRecord | null> {
+  /** Creates a per-run journal or adds one task-scoped turn to its shared journal. */
+  async createAutomationChat(
+    workspacePath: string | null,
+    scheduleId: string,
+    runId: string,
+    prompt: string,
+    chatMode: AutomationChatMode = 'new_per_run'
+  ): Promise<ChatRecord | null> {
     const normalized = normalizeChatWorkspacePath(workspacePath)
     const text = prompt.trim().slice(0, MAX_PROMPT_CHARS)
-    if (normalized === undefined || scheduleId.trim().length === 0 || runId.trim().length === 0 || text.length === 0) return null
+    if (normalized === undefined || normalized === null || scheduleId.trim().length === 0 || runId.trim().length === 0 || text.length === 0
+      || (chatMode !== 'new_per_run' && chatMode !== 'shared')) return null
     return this.mutate(async () => {
       const current = (await this.read()).chats
-      const existing = current.find((chat) => chat.automationRunId === runId)
-      if (existing) return existing
+      // A schedule ID is already bound to its project; a different run ID
+      // cannot use the same schedule to materialize a chat in another project.
+      if (current.some((chat) => chat.automationScheduleId === scheduleId && !samePath(chat.workspacePath, normalized))) return null
+      const runOwner = current.find((chat) => chat.automationRunId === runId || chat.messages.some((message) => message.taskId === runId))
+      if (runOwner) {
+        if (!sameAutomationBinding(runOwner, normalized, scheduleId, chatMode)) return null
+        const message = runOwner.messages.find((item) => item.taskId === runId)
+        if (!message?.automationPromptPending) return runOwner
+        const next: ChatRecord = {
+          ...runOwner,
+          ...(runOwner.messages.length === 1 ? { title: `Автозадача · ${titleFromPrompt(text)}` } : {}),
+          updatedMs: this.now(),
+          messages: runOwner.messages.map((item) => {
+            if (item.taskId !== runId) return item
+            const { automationPromptPending, ...rest } = item
+            return automationPromptPending ? { ...rest, prompt: text } : item
+          })
+        }
+        await this.write({ chats: current.map((item) => item.id === runOwner.id ? next : item) }, [runOwner.id])
+        return next
+      }
+      const existing = chatMode === 'shared'
+        ? current.find((chat) => chat.automationScheduleId === scheduleId && samePath(chat.workspacePath, normalized)
+          && (chat.automationChatMode ?? 'new_per_run') === 'shared')
+        : undefined
+      if (existing) {
+        if (existing.messages.length >= MAX_MESSAGES_PER_CHAT) return null
+        const stamp = this.now()
+        const message: ChatMessage = { taskId: runId, clientMessageId: runId, prompt: text, atMs: stamp }
+        const next: ChatRecord = {
+          ...existing,
+          updatedMs: stamp,
+          taskIds: [...new Set([...existing.taskIds, runId])].slice(-MAX_MESSAGES_PER_CHAT),
+          messages: [...existing.messages, message].slice(-MAX_MESSAGES_PER_CHAT)
+        }
+        await this.write({ chats: current.map((item) => item.id === existing.id ? next : item) }, [existing.id])
+        return next
+      }
+      const id = automationChatId(normalized, scheduleId, runId, chatMode)
+      if (current.some((chat) => chat.id === id)) return null
       const stamp = this.now()
       const chat: ChatRecord = {
-        id: `automation:${runId}`,
+        id,
         workspacePath: normalized,
         title: `Автозадача · ${titleFromPrompt(text)}`,
         createdMs: stamp,
@@ -664,10 +710,81 @@ export class ChatStore {
         messages: [{ taskId: runId, clientMessageId: runId, prompt: text, atMs: stamp }],
         workbenchPresentation: DEFAULT_WORKBENCH,
         automationScheduleId: scheduleId,
-        automationRunId: runId
+        automationRunId: runId,
+        automationChatMode: chatMode
       }
       await this.write({ chats: [chat, ...current] })
       return chat
+    })
+  }
+
+  /** Atomically persists the first terminal result against its exact task and scope. */
+  async completeAutomationChat(
+    workspacePath: string | null,
+    scheduleId: string,
+    runId: string,
+    chatMode: AutomationChatMode,
+    outcome: 'succeeded' | 'failed' | 'cancelled' | 'blocked',
+    errorCode?: string,
+    prompt?: string
+  ): Promise<ChatRecord | null> {
+    const normalized = normalizeChatWorkspacePath(workspacePath)
+    if (scheduleId.trim().length === 0 || runId.trim().length === 0 || normalized === undefined || normalized === null
+      || (chatMode !== 'new_per_run' && chatMode !== 'shared')) return null
+    const authoritativePrompt = typeof prompt === 'string' ? prompt.trim().slice(0, MAX_PROMPT_CHARS) : ''
+    const placeholder = authoritativePrompt || `Запуск расписания ${scheduleId}`
+    const safeError = typeof errorCode === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(errorCode) ? errorCode : ''
+    const terminal: NonNullable<ChatMessage['automationOutcome']> = { outcome, ...(safeError ? { errorCode: safeError } : {}) }
+    return this.mutate(async () => {
+      const current = (await this.read()).chats
+      if (current.some((item) => item.automationScheduleId === scheduleId && !samePath(item.workspacePath, normalized))) return null
+      const runOwner = current.find((item) => item.automationRunId === runId || item.messages.some((message) => message.taskId === runId))
+      if (runOwner && !sameAutomationBinding(runOwner, normalized, scheduleId, chatMode)) return null
+      let chat = runOwner
+      if (!chat && chatMode === 'shared') {
+        chat = current.find((item) => item.automationScheduleId === scheduleId && samePath(item.workspacePath, normalized)
+          && (item.automationChatMode ?? 'new_per_run') === 'shared')
+      }
+      if (!chat) {
+        const id = automationChatId(normalized, scheduleId, runId, chatMode)
+        if (current.some((item) => item.id === id)) return null
+        const stamp = this.now()
+        const prompt = placeholder
+        chat = {
+          id,
+          workspacePath: normalized,
+          title: `Автозадача · ${titleFromPrompt(prompt)}`,
+          createdMs: stamp,
+          updatedMs: stamp,
+          taskIds: [runId],
+          messages: [{ taskId: runId, clientMessageId: runId, prompt, atMs: stamp, ...(!authoritativePrompt ? { automationPromptPending: true } : {}) }],
+          workbenchPresentation: DEFAULT_WORKBENCH,
+          automationScheduleId: scheduleId,
+          automationRunId: runId,
+          automationChatMode: chatMode
+        }
+      }
+      const existingMessage = chat.messages.find((message) => message.taskId === runId)
+      if (existingMessage?.automationOutcome) return chat
+      if (!existingMessage && chat.messages.length >= MAX_MESSAGES_PER_CHAT) return null
+      const stamp = this.now()
+      const message: ChatMessage = existingMessage
+        ? { ...existingMessage, automationOutcome: terminal }
+        : { taskId: runId, clientMessageId: runId, prompt: placeholder, atMs: stamp, automationOutcome: terminal, ...(!authoritativePrompt ? { automationPromptPending: true } : {}) }
+      const messages = existingMessage
+        ? chat.messages.map((item) => item.taskId === runId ? message : item)
+        : [...chat.messages, message].slice(-MAX_MESSAGES_PER_CHAT)
+      const next: ChatRecord = {
+        ...chat,
+        updatedMs: stamp,
+        taskIds: [...new Set([...chat.taskIds, runId])].slice(-MAX_MESSAGES_PER_CHAT),
+        messages
+      }
+      const chats = current.some((item) => item.id === chat!.id)
+        ? current.map((item) => item.id === chat!.id ? next : item)
+        : [next, ...current]
+      await this.write({ chats }, [chat.id])
+      return next
     })
   }
 
@@ -989,7 +1106,8 @@ function summarize(chat: ChatRecord): ChatSummary {
     ...(chat.archived ? { archived: true } : {}),
     ...(chat.session ? { session: chat.session } : {}),
     ...(chat.automationScheduleId ? { automationScheduleId: chat.automationScheduleId } : {}),
-    ...(chat.automationRunId ? { automationRunId: chat.automationRunId } : {})
+    ...(chat.automationRunId ? { automationRunId: chat.automationRunId } : {}),
+    ...(chat.automationChatMode ? { automationChatMode: chat.automationChatMode } : {})
   }
 }
 
@@ -1006,6 +1124,20 @@ function parseChat(value: unknown): ChatRecord | null {
     const prompt = typeof message['prompt'] === 'string' ? message['prompt'] : ''
     const taskId = typeof message['taskId'] === 'string' ? message['taskId'] : ''
     if (prompt.length === 0 || taskId.length === 0) continue
+    const rawOutcome = message['automationOutcome']
+    const outcomeRecord = typeof rawOutcome === 'object' && rawOutcome !== null && !Array.isArray(rawOutcome)
+      ? rawOutcome as Record<string, unknown>
+      : null
+    const automationOutcome = outcomeRecord &&
+      (outcomeRecord['outcome'] === 'succeeded' || outcomeRecord['outcome'] === 'failed' ||
+        outcomeRecord['outcome'] === 'cancelled' || outcomeRecord['outcome'] === 'blocked')
+      ? {
+        outcome: outcomeRecord['outcome'],
+        ...(typeof outcomeRecord['errorCode'] === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(outcomeRecord['errorCode'])
+          ? { errorCode: outcomeRecord['errorCode'] }
+          : {})
+      } as ChatMessage['automationOutcome']
+      : undefined
     messages.push({
       taskId,
       clientMessageId:
@@ -1013,7 +1145,9 @@ function parseChat(value: unknown): ChatRecord | null {
           ? message['clientMessageId'].slice(0, 128)
           : taskId,
       prompt: prompt.slice(0, MAX_PROMPT_CHARS),
-      atMs: numeric(message['atMs'])
+      atMs: numeric(message['atMs']),
+      ...(automationOutcome ? { automationOutcome } : {}),
+      ...(automationOutcome && message['automationPromptPending'] === true ? { automationPromptPending: true } : {})
     })
     if (messages.length >= MAX_MESSAGES_PER_CHAT) break
   }
@@ -1036,7 +1170,10 @@ function parseChat(value: unknown): ChatRecord | null {
     ...(record['archived'] === true && id !== PERSONAL_CHAT_ID ? { archived: true } : {}),
     ...(session !== undefined ? { session } : {}),
     ...(typeof record['automationScheduleId'] === 'string' ? { automationScheduleId: record['automationScheduleId'].slice(0, 256) } : {}),
-    ...(typeof record['automationRunId'] === 'string' ? { automationRunId: record['automationRunId'].slice(0, 256) } : {})
+    ...(typeof record['automationRunId'] === 'string' ? { automationRunId: record['automationRunId'].slice(0, 256) } : {}),
+    ...(record['automationChatMode'] === 'new_per_run' || record['automationChatMode'] === 'shared'
+      ? { automationChatMode: record['automationChatMode'] }
+      : {})
   }
 }
 
@@ -1114,4 +1251,15 @@ function samePath(left: string | null, right: string | null): boolean {
   // Windows paths are case-insensitive; raw comparison would split one
   // workspace into two.
   return left.toLowerCase() === right.toLowerCase()
+}
+
+function sameAutomationBinding(chat: ChatRecord, workspacePath: string | null, scheduleId: string, mode: AutomationChatMode): boolean {
+  return chat.automationScheduleId === scheduleId && samePath(chat.workspacePath, workspacePath)
+    && (chat.automationChatMode ?? 'new_per_run') === mode
+}
+
+function automationChatId(workspacePath: string | null, scheduleId: string, runId: string, mode: AutomationChatMode): string {
+  if (mode === 'new_per_run') return `automation:${runId}`
+  const digest = createHash('sha256').update(`${scheduleId}\0${workspacePath ?? ''}`, 'utf8').digest('hex').slice(0, 24)
+  return `automation:shared:${digest}`
 }

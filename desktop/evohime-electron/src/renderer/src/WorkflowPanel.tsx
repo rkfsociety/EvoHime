@@ -130,6 +130,7 @@ export function WorkflowPanel({ connection, events, workspace }: Props): React.J
   const [scheduleHour, setScheduleHour] = useState(9)
   const [scheduleMinute, setScheduleMinute] = useState(0)
   const [scheduleTimezone, setScheduleTimezone] = useState(-new Date().getTimezoneOffset())
+  const [scheduleChatMode, setScheduleChatMode] = useState<'new_per_run' | 'shared'>('new_per_run')
   const [workflowEvents, setWorkflowEvents] = useState<readonly WorkflowEventEntry[]>([])
   const workflowEventCursor = useRef(-1)
   const workflowEventMap = useRef(new Map<number, WorkflowEventEntry>())
@@ -331,11 +332,12 @@ export function WorkflowPanel({ connection, events, workspace }: Props): React.J
       presetId: preset.id,
       presetRevision: preset.revision,
       presetContentHash: preset.content_hash,
-      workspacePath: workspace
+      workspacePath: workspace,
+      chatMode: scheduleChatMode
     })
     setNotice(outcome.ok ? 'Расписание сохранено.' : outcome.message)
     if (outcome.ok) setSchedulingPreset(null)
-  }, [api, scheduleHour, scheduleMinute, scheduleTimezone, template, workspace])
+  }, [api, scheduleChatMode, scheduleHour, scheduleMinute, scheduleTimezone, template, workspace])
 
   const start = useCallback(async () => {
     if (!api || !template) return
@@ -475,6 +477,11 @@ export function WorkflowPanel({ connection, events, workspace }: Props): React.J
                   <label>{translate("Час")} <input type="number" min={0} max={23} value={scheduleHour} onChange={(event) => setScheduleHour(Number(event.target.value))} /></label>
                   <label>{translate("Минута")} <input type="number" min={0} max={59} value={scheduleMinute} onChange={(event) => setScheduleMinute(Number(event.target.value))} /></label>
                   <label>{translate("Timezone, минуты от UTC")} <input type="number" min={-1439} max={1439} value={scheduleTimezone} onChange={(event) => setScheduleTimezone(Number(event.target.value))} /></label>
+                  <fieldset>
+                    <legend>{translate("Как открывать запуски")}</legend>
+                    <label><input type="radio" name={`scheduled-chat-mode-${preset.id}`} checked={scheduleChatMode === 'new_per_run'} onChange={() => setScheduleChatMode('new_per_run')} /> {translate("Отдельный чат на каждый запуск")}</label>
+                    <label><input type="radio" name={`scheduled-chat-mode-${preset.id}`} checked={scheduleChatMode === 'shared'} onChange={() => setScheduleChatMode('shared')} /> {translate("Один чат на расписание")}</label>
+                  </fieldset>
                   <button type="button" onClick={() => void savePresetSchedule(preset)}>{translate("Сохранить расписание")}</button>
                   <button type="button" onClick={() => setSchedulingPreset(null)}>{translate("Отмена")}</button>
                 </div>

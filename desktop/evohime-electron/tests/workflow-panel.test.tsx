@@ -109,7 +109,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'evohime', { value: Object.freeze({ v1: api }), configurable: true })
 })
 
-afterEach(() => cleanup())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('панель составных задач', () => {
   it('запрашивает каталог у ядра и показывает версию и пригодность к расписанию', async () => {
@@ -120,6 +120,26 @@ describe('панель составных задач', () => {
     expect(screen.getByRole('button', { name: 'Исследование репозитория' })).toBeTruthy()
     expect(screen.getByText(/версия 1 · узлов 4 · расписание: только интервал/)).toBeTruthy()
     expect(screen.getByText(/расписание недоступно/)).toBeTruthy()
+  })
+
+  it('saves the selected scheduled chat policy with the ready preset', async () => {
+    vi.stubGlobal('crypto', { subtle: { digest: async () => new ArrayBuffer(32) } })
+    const presets = event('invocation_preset.result', {
+      status: 'ok',
+      presets: [{ id: 'repository-research:1', revision: 2, content_hash: 'a'.repeat(64), state: 'ready' }]
+    })
+    render(<WorkflowPanel connection="connected" events={[templates, presets]} workspace={WORKSPACE} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Настроить расписание' }))
+    expect(screen.getByRole('radio', { name: 'Отдельный чат на каждый запуск' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('radio', { name: 'Один чат на расписание' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить расписание' }))
+    await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({
+      command: 'automation.saveSchedule',
+      payload: expect.objectContaining({
+        presetId: 'repository-research:1',
+        chatMode: 'shared'
+      })
+    })))
   })
 
   it('не запускает шаблон без обязательного входа и без рабочей папки', async () => {

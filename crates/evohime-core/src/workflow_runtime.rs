@@ -178,6 +178,17 @@ impl EventJournal {
         store::insert_run_with_recipe(database.connection(), run, nodes, recipe_link)
     }
 
+    /// Persists an admitted workflow and its frozen schedule attribution atomically.
+    pub async fn insert_scheduled_workflow_run(
+        &self,
+        run: &WorkflowRunRecord,
+        nodes: &[WorkflowNodeRecord],
+        link: &evohime_local_storage::automation_store::ScheduledWorkflowLink,
+    ) -> Result<(), store::WorkflowStoreError> {
+        let database = self.database.lock().await;
+        store::insert_run_with_schedule_link(database.connection(), run, nodes, link)
+    }
+
     /// Looks up an immutable recipe attribution by workflow run id.
     pub async fn capability_recipe_run_by_workflow(
         &self,
@@ -433,7 +444,7 @@ impl WorkflowRuntime {
 
     /// Registers and persists an existing workflow snapshot.
     pub async fn start(&self, request: StartWorkflowRequest) -> Result<String, RuntimeError> {
-        self.start_inner(request, None).await
+        self.start_inner(request, None, None).await
     }
 
     /// Registers a workflow and its guided recipe link atomically before drive.
@@ -442,7 +453,17 @@ impl WorkflowRuntime {
         request: StartWorkflowRequest,
         recipe_link: evohime_local_storage::capability_recipe_store::RecipeRunLink,
     ) -> Result<String, RuntimeError> {
-        self.start_inner(request, Some(recipe_link)).await
+        self.start_inner(request, Some(recipe_link), None).await
+    }
+
+    /// Starts a schedule-owned run through the same workflow policy validation,
+    /// with immutable presentation attribution committed before dispatch.
+    pub async fn start_scheduled(
+        &self,
+        request: StartWorkflowRequest,
+        link: evohime_local_storage::automation_store::ScheduledWorkflowLink,
+    ) -> Result<String, RuntimeError> {
+        self.start_inner(request, None, Some(link)).await
     }
 
     /// Регистрирует запуск: проверяет контракт, реестр и родительские
@@ -451,6 +472,7 @@ impl WorkflowRuntime {
         &self,
         request: StartWorkflowRequest,
         recipe_link: Option<evohime_local_storage::capability_recipe_store::RecipeRunLink>,
+        schedule_link: Option<evohime_local_storage::automation_store::ScheduledWorkflowLink>,
     ) -> Result<String, RuntimeError> {
         request
             .graph
@@ -542,6 +564,10 @@ impl WorkflowRuntime {
         if let Some(recipe_link) = recipe_link {
             self.journal
                 .insert_guided_workflow_run(&record, &nodes, &recipe_link)
+                .await?;
+        } else if let Some(link) = schedule_link {
+            self.journal
+                .insert_scheduled_workflow_run(&record, &nodes, &link)
                 .await?;
         } else {
             self.journal.insert_workflow_run(&record, &nodes).await?;

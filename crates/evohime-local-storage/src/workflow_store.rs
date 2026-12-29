@@ -480,7 +480,7 @@ pub fn insert_run(
     run: &WorkflowRunRecord,
     nodes: &[WorkflowNodeRecord],
 ) -> Result<(), WorkflowStoreError> {
-    insert_run_inner(connection, run, nodes, None)
+    insert_run_inner(connection, run, nodes, None, None)
 }
 
 /// Inserts a workflow run, its node records, and a recipe link in one
@@ -516,7 +516,18 @@ pub fn insert_run_with_recipe(
             rusqlite::Error::InvalidParameterName("recipe_workflow_mismatch".into()),
         ));
     }
-    insert_run_inner(connection, run, nodes, Some(recipe_link))
+    insert_run_inner(connection, run, nodes, Some(recipe_link), None)
+}
+
+/// Inserts an admitted scheduled workflow, nodes, and presentation attribution
+/// atomically before a worker can run. This does not grant execution rights.
+pub fn insert_run_with_schedule_link(
+    connection: &Connection,
+    run: &WorkflowRunRecord,
+    nodes: &[WorkflowNodeRecord],
+    link: &crate::automation_store::ScheduledWorkflowLink,
+) -> Result<(), WorkflowStoreError> {
+    insert_run_inner(connection, run, nodes, None, Some(link))
 }
 
 fn insert_run_inner(
@@ -524,6 +535,7 @@ fn insert_run_inner(
     run: &WorkflowRunRecord,
     nodes: &[WorkflowNodeRecord],
     recipe_link: Option<&crate::capability_recipe_store::RecipeRunLink>,
+    schedule_link: Option<&crate::automation_store::ScheduledWorkflowLink>,
 ) -> Result<(), WorkflowStoreError> {
     bounded("run_id", &run.run_id, MAX_ID_BYTES, true)?;
     bounded("task_id", &run.task_id, MAX_ID_BYTES, true)?;
@@ -589,6 +601,9 @@ fn insert_run_inner(
     drop(insert_node);
     if let Some(recipe_link) = recipe_link {
         crate::capability_recipe_store::insert_link(&transaction, recipe_link)?;
+    }
+    if let Some(link) = schedule_link {
+        crate::automation_store::insert_scheduled_workflow_link(&transaction, run, link)?;
     }
     transaction.commit()?;
     Ok(())

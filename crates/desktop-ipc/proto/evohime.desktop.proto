@@ -1438,6 +1438,8 @@ message SaveAutomationSchedule {
   uint64 preset_revision = 11;
   string preset_content_hash = 12;
   string workspace_path = 13;
+  // Presentation-only scheduled chat policy. Empty from old clients means new_per_run.
+  string chat_mode = 14;
 }
 
 // Core-owned durable Goal. The workspace path is an input-only scope selector;

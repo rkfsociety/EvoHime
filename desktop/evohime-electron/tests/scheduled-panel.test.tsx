@@ -39,10 +39,13 @@ describe('scheduled panel', () => {
       <ScheduledPanel
         connection="connected"
         workspace={'C:\\work\\repo'}
-        events={[event('automation.schedules', {
-          schedules: [{ schedule_id: 'morning-review', definition_id: 'review', revision: 2, hour: 9, minute: 5, timezone_minutes: 120, enabled: true, last_slot: null }],
-          error_code: ''
-        })]}
+        events={[
+          event('automation.schedules', {
+            schedules: [{ schedule_id: 'morning-review', definition_id: 'review', revision: 2, hour: 9, minute: 5, timezone_minutes: 120, enabled: true, last_slot: null, workspace_path: 'C:\\work\\repo', chat_mode: 'shared' }],
+            error_code: ''
+          }),
+          event('automation.run_finished', { schedule_id: 'morning-review', run_id: 'run-1', workspace_path: 'C:\\work\\repo', outcome: 'failed', error_code: 'workflow_timeout' })
+        ]}
       />
     )
 
@@ -50,6 +53,8 @@ describe('scheduled panel', () => {
     expect(screen.getByRole('region', { name: 'Наблюдение за работой' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Локальное наблюдение' })).toBeTruthy()
     expect(screen.getByText('09:05 · UTC+02:00 · ревизия 2')).toBeTruthy()
+    expect(screen.getByText('Один чат на расписание')).toBeTruthy()
+    expect(screen.getByText('Последний исход: Не выполнено · workflow_timeout').getAttribute('role')).toBe('status')
     await waitFor(() => expect(calls).toContainEqual({
       command: 'automation.listSchedules',
       payload: { ownerScope: 'C:\\work\\repo', limit: 64 }

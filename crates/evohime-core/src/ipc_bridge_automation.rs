@@ -5,7 +5,11 @@ pub(crate) struct ScheduledPresetContext {
     pub(crate) preset_id: String,
     pub(crate) preset_revision: u64,
     pub(crate) definition_id: String,
+    pub(crate) definition_revision: u64,
+    pub(crate) owner_scope: String,
+    pub(crate) preset_content_hash: String,
     pub(crate) slot: String,
+    pub(crate) chat_mode: String,
 }
 
 impl IpcBridge {
@@ -65,6 +69,9 @@ impl IpcBridge {
         if template.version != preset.workflow_version {
             return Err("needs_migration".into());
         }
+        if scheduled.is_some() && template.schedule_eligibility.as_str() == "unavailable" {
+            return Err("schedule_ineligible".into());
+        }
         let inputs = preset
             .input_values
             .iter()
@@ -81,18 +88,75 @@ impl IpcBridge {
         if graph.canonical_hash() != preset.workflow_definition_hash {
             return Err("workflow_definition_drift".into());
         }
-        let digest = <sha2::Sha256 as sha2::Digest>::digest(
-            format!("{}|{}|{}", preset.id, preset.revision, idempotency_key).as_bytes(),
-        );
+        let identity = if let Some(context) = scheduled.as_ref() {
+            if context.owner_scope != workspace_path
+                || preset.owner_scope != context.owner_scope
+                || preset.id != context.preset_id
+                || preset.revision != context.preset_revision
+                || preset.content_hash != context.preset_content_hash
+            {
+                return Err("scheduled_run_binding_conflict".into());
+            }
+            serde_json::to_vec(&(
+                "scheduled-workflow-v1",
+                &context.owner_scope,
+                &workspace_path,
+                &context.schedule_id,
+                &context.definition_id,
+                context.definition_revision,
+                &preset.id,
+                preset.revision,
+                &preset.content_hash,
+                &context.slot,
+                &idempotency_key,
+            ))
+            .map_err(|_| "scheduled_run_binding_conflict".to_owned())?
+        } else {
+            format!("{}|{}|{}", preset.id, preset.revision, idempotency_key).into_bytes()
+        };
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&identity);
         let run_id = format!("preset-{}", hex_encode(&digest[..16]));
-        if self
+        let link = scheduled.map(|context| {
+            evohime_local_storage::automation_store::ScheduledWorkflowLink {
+                run_id: run_id.clone(),
+                schedule_id: context.schedule_id,
+                owner_scope: context.owner_scope,
+                definition_id: context.definition_id,
+                definition_revision: context.definition_revision,
+                preset_id: context.preset_id,
+                preset_revision: context.preset_revision,
+                preset_content_hash: context.preset_content_hash,
+                slot: context.slot,
+                workspace_path: workspace_path.clone(),
+                chat_mode: context.chat_mode,
+                prompt: format!("Запуск расписания: {}", preset.name),
+            }
+        });
+        let existing = self
             .journal
             .workflow_run(&run_id)
             .await
-            .ok()
-            .flatten()
-            .is_some()
-        {
+            .map_err(|_| "workflow_storage_unavailable".to_owned())?;
+        if let Some(existing) = existing {
+            if let Some(expected) = &link {
+                let database = self.journal.database().lock().await;
+                let actual = evohime_local_storage::automation_store::get_scheduled_workflow_link(
+                    database.connection(),
+                    &run_id,
+                )
+                .map_err(|_| "scheduled_run_binding_conflict".to_owned())?;
+                let policy = serde_json::from_str::<serde_json::Value>(&existing.policy_json).ok();
+                if actual.as_ref() != Some(expected)
+                    || existing.task_id != run_id
+                    || policy
+                        .as_ref()
+                        .and_then(|v| v.get("workspace_path"))
+                        .and_then(serde_json::Value::as_str)
+                        != Some(workspace_path.as_str())
+                {
+                    return Err("scheduled_run_binding_conflict".into());
+                }
+            }
             return Ok(run_id);
         }
         let runtime = self.workflow_runtime(&workspace_path);
@@ -106,67 +170,28 @@ impl IpcBridge {
             graph,
             parent: workflow_parent_capabilities(),
         };
-        let started = runtime
-            .start(start)
-            .await
-            .map_err(|error| error.code().to_string())?;
-        if let Some(context) = scheduled {
-            let run_id_for_event = started.clone();
-            let workspace_for_event = workspace_path.clone();
-            let journal = self.journal.clone();
-            let schedule_id = context.schedule_id;
-            let preset_id = context.preset_id;
-            let preset_revision = context.preset_revision;
-            let definition_id = context.definition_id;
-            let slot = context.slot;
-            let event_schedule_id = schedule_id.clone();
+        let is_scheduled = link.is_some();
+        let started = match link {
+            Some(link) => runtime.start_scheduled(start, link).await,
+            None => runtime.start(start).await,
+        }
+        .map_err(|error| error.code().to_string())?;
+        if is_scheduled {
             let runtime = self.workflow_runtime(&workspace_path);
-            let spawned = self
-                .background_tasks
-                .try_spawn(async move {
-                    let start_payload = serde_json::json!({
-                        "schedule_id": schedule_id,
-                        "run_id": run_id_for_event,
-                        "preset_id": preset_id,
-                        "preset_revision": preset_revision,
-                        "definition_id": definition_id,
-                        "slot": slot,
-                        "workspace_path": workspace_for_event,
-                    });
-                    {
-                        let database = journal.database().lock().await;
-                        let _ = database.append_event(
-                            &event_schedule_id,
-                            "automation.run_started",
-                            &serde_json::to_vec(&start_payload).unwrap_or_default(),
-                        );
-                    }
-                    let outcome = runtime
-                        .drive(start_payload["run_id"].as_str().unwrap_or_default())
-                        .await;
-                    let mut finish_payload = start_payload;
-                    finish_payload["outcome"] = serde_json::Value::String(
-                        if outcome.is_ok() {
-                            "succeeded"
-                        } else {
-                            "failed"
-                        }
-                        .into(),
-                    );
-                    if let Err(error) = outcome {
-                        finish_payload["error_code"] =
-                            serde_json::Value::String(error.code().into());
-                    }
-                    let database = journal.database().lock().await;
-                    let _ = database.append_event(
-                        finish_payload["schedule_id"].as_str().unwrap_or_default(),
-                        "automation.run_finished",
-                        &serde_json::to_vec(&finish_payload).unwrap_or_default(),
-                    );
-                })
-                .await;
+            let journal = self.journal.clone();
+            let actual_run = started.clone();
+            let spawned = self.background_tasks.try_spawn(async move {
+                let _ = runtime.drive(&actual_run).await;
+                // The durable workflow state, not the driver's Result, owns
+                // terminal classification. Approval/restart can leave it pending.
+                let mut database = journal.database().lock().await;
+                if evohime_local_storage::automation_store::reconcile_scheduled_workflow_terminals(database.connection_mut()).is_err() {
+                    tracing::warn!("scheduled workflow terminal projection unavailable");
+                }
+            }).await;
             if !spawned {
-                return Err("background task capacity is exhausted".into());
+                // No fabricated terminal outcome for a durable pending run.
+                return Err("background_capacity_exhausted".into());
             }
         } else if !self
             .spawn_workflow_drive(started.clone(), workspace_path)
@@ -195,25 +220,40 @@ impl IpcBridge {
             &owner_scope,
             limit,
         ) {
-            Ok(schedules) => serde_json::json!({
-                "schedules": schedules.into_iter().map(|schedule| serde_json::json!({
-                    "schedule_id": schedule.schedule_id,
-                    "definition_id": schedule.definition_id,
-                    "revision": schedule.revision,
-                    "owner_scope": schedule.owner_scope,
-                    "hour": schedule.hour,
-                    "minute": schedule.minute,
-                    "timezone_minutes": schedule.timezone_minutes,
-                    "missed_grace_ms": schedule.missed_grace_ms,
-                    "enabled": schedule.enabled,
-                    "last_slot": schedule.last_slot,
-                    "preset_id": schedule.preset_id,
-                    "preset_revision": schedule.preset_revision,
-                    "preset_content_hash": schedule.preset_content_hash,
-                    "workspace_path": schedule.workspace_path,
-                })).collect::<Vec<_>>(),
-                "error_code": "",
-            }),
+            Ok(schedules) => {
+                let mut projection = Vec::with_capacity(schedules.len());
+                for schedule in schedules {
+                    let chat_mode =
+                        match evohime_local_storage::automation_store::get_schedule_chat_mode(
+                            database.connection(),
+                            &schedule.schedule_id,
+                        ) {
+                            Ok(mode) => mode,
+                            Err(_) => {
+                                return serde_json::json!({"schedules":[],"error_code":"schedule_chat_policy_unavailable"})
+                            }
+                        };
+                    projection.push(serde_json::json!({
+                        "schedule_id": schedule.schedule_id,
+                        "definition_id": schedule.definition_id,
+                        "revision": schedule.revision,
+                        "owner_scope": schedule.owner_scope,
+                        "hour": schedule.hour,
+                        "minute": schedule.minute,
+                        "timezone_minutes": schedule.timezone_minutes,
+                        "missed_grace_ms": schedule.missed_grace_ms,
+                        "enabled": schedule.enabled,
+                        "last_slot": schedule.last_slot,
+                        "preset_id": schedule.preset_id,
+                        "preset_revision": schedule.preset_revision,
+                        "preset_content_hash": schedule.preset_content_hash,
+                        "workspace_path": schedule.workspace_path,
+                        "chat_mode": chat_mode,
+                    }));
+                }
+                let schedules = projection;
+                serde_json::json!({"schedules":schedules,"error_code":""})
+            }
             Err(error) => serde_json::json!({
                 "schedules": [],
                 "error_code": error.to_string(),
@@ -247,8 +287,15 @@ impl IpcBridge {
                 "error_code": "invalid_schedule_policy",
             });
         }
-        let database = self.journal.database().lock().await;
+        let chat_mode = (!request.chat_mode.is_empty()).then_some(request.chat_mode.as_str());
+        if chat_mode.is_some_and(|mode| !matches!(mode, "new_per_run" | "shared")) {
+            return serde_json::json!({ "saved": false, "error_code": "invalid_chat_mode" });
+        }
+        let mut database = self.journal.database().lock().await;
         if !request.preset_id.is_empty() {
+            if request.workspace_path.is_empty() || request.owner_scope != request.workspace_path {
+                return serde_json::json!({"saved":false,"error_code":"schedule_workspace_mismatch"});
+            }
             let valid_preset = evohime_local_storage::invocation_presets_store::read_revision(
                 database.connection(),
                 &request.owner_scope,
@@ -262,6 +309,8 @@ impl IpcBridge {
                     .ok()
                     .filter(|preset| {
                         state == "ready"
+                            && preset.owner_scope == request.owner_scope
+                            && preset.id == request.preset_id
                             && preset.content_hash == request.preset_content_hash
                             && preset.canonical_content_hash().ok().as_deref()
                                 == Some(hash.as_str())
@@ -270,6 +319,14 @@ impl IpcBridge {
             });
             if valid_preset.is_none() {
                 return serde_json::json!({"saved":false,"error_code":"invalid_preset_snapshot"});
+            }
+            let Some(preset) = valid_preset.as_ref() else {
+                return serde_json::json!({"saved":false,"error_code":"invalid_preset_snapshot"});
+            };
+            if crate::workflow_templates::template(&preset.workflow_id).map_or(true, |template| {
+                template.schedule_eligibility.as_str() == "unavailable"
+            }) {
+                return serde_json::json!({"saved":false,"error_code":"schedule_ineligible"});
             }
         }
         let mut definition = evohime_local_storage::automation_store::get_definition(
@@ -290,8 +347,9 @@ impl IpcBridge {
         } else {
             None
         };
-        if matches!(definition, Ok(None))
-            && expected_definition_id.as_deref() != Some(request.definition_id.as_str())
+        if (!request.preset_id.is_empty()
+            && expected_definition_id.as_deref() != Some(request.definition_id.as_str()))
+            || (matches!(definition, Ok(None)) && request.preset_id.is_empty())
         {
             return serde_json::json!({ "saved": false, "error_code": "unknown_definition" });
         }
@@ -336,13 +394,30 @@ impl IpcBridge {
                 "saved": false,
                 "error_code": error.to_string(),
             }),
-            Ok(Some(_)) => {
-                let previous = evohime_local_storage::automation_store::get_schedule(
+            Ok(Some(definition)) => {
+                if !request.preset_id.is_empty() {
+                    let expected = serde_json::json!({"kind":"invocation_preset","preset_id":request.preset_id,
+                        "preset_revision":request.preset_revision,"preset_content_hash":request.preset_content_hash});
+                    if serde_json::from_str::<serde_json::Value>(&definition.definition_json)
+                        .ok()
+                        .as_ref()
+                        != Some(&expected)
+                        || hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+                            definition.definition_json.as_bytes(),
+                        )) != definition.definition_hash
+                    {
+                        return serde_json::json!({"saved":false,"error_code":"schedule_definition_mismatch"});
+                    }
+                }
+                let previous = match evohime_local_storage::automation_store::get_schedule(
                     database.connection(),
                     &request.schedule_id,
-                )
-                .ok()
-                .flatten();
+                ) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return serde_json::json!({"saved":false,"error_code":"schedule_storage_unavailable"})
+                    }
+                };
                 let record = evohime_local_storage::automation_store::AutomationScheduleRecord {
                     schedule_id: request.schedule_id.clone(),
                     definition_id: request.definition_id.clone(),
@@ -357,6 +432,7 @@ impl IpcBridge {
                         (previous.definition_id == request.definition_id
                             && previous.revision == request.revision
                             && previous.owner_scope == request.owner_scope
+                            && previous.workspace_path == request.workspace_path
                             && previous.preset_id.as_deref()
                                 == (!request.preset_id.is_empty())
                                     .then_some(request.preset_id.as_str())
@@ -376,15 +452,27 @@ impl IpcBridge {
                         .then_some(request.preset_content_hash.clone()),
                     workspace_path: request.workspace_path.clone(),
                 };
-                match evohime_local_storage::automation_store::upsert_schedule(
-                    database.connection(),
-                    &record,
-                    now_ms(),
-                ) {
+                let result = if record.preset_id.is_some() {
+                    evohime_local_storage::automation_store::upsert_invocation_preset_schedule(
+                        database.connection_mut(),
+                        &record,
+                        chat_mode,
+                        now_ms(),
+                    )
+                } else if chat_mode.is_some() {
+                    return serde_json::json!({"saved":false,"error_code":"schedule_chat_policy_unavailable"});
+                } else {
+                    evohime_local_storage::automation_store::upsert_schedule(
+                        database.connection(),
+                        &record,
+                        now_ms(),
+                    )
+                };
+                match result {
                     Ok(saved) => serde_json::json!({
                         "saved": saved,
                         "schedule_id": record.schedule_id,
-                        "error_code": "",
+                        "error_code": if saved { "" } else { "schedule_conflict" },
                     }),
                     Err(error) => serde_json::json!({
                         "saved": false,
@@ -596,7 +684,14 @@ impl IpcBridge {
     pub async fn poll_automation_schedules(&self) {
         let now = now_ms();
         let schedules = {
-            let database = self.journal.database().lock().await;
+            let mut database = self.journal.database().lock().await;
+            if evohime_local_storage::automation_store::reconcile_scheduled_workflow_terminals(
+                database.connection_mut(),
+            )
+            .is_err()
+            {
+                tracing::warn!("scheduled workflow terminal projection unavailable");
+            }
             evohime_local_storage::automation_store::list_enabled_schedules(database.connection())
                 .unwrap_or_default()
         };
@@ -650,15 +745,34 @@ impl IpcBridge {
                 // poll должен повторить попытку, а не потерять слот.
                 continue;
             };
-            let advanced = evohime_local_storage::automation_store::advance_schedule_slot(
-                database.connection(),
-                &schedule.schedule_id,
-                schedule.last_slot.as_deref(),
-                &slot,
-                now,
-            )
-            .unwrap_or(false);
-            if !advanced {
+            let chat_mode =
+                match evohime_local_storage::automation_store::claim_schedule_slot_with_chat_mode(
+                    database.connection_mut(),
+                    &schedule,
+                    &slot,
+                    now,
+                ) {
+                    Ok(Some(mode)) => mode,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        tracing::warn!("schedule claim or chat policy unavailable");
+                        continue;
+                    }
+                };
+            if missed {
+                let payload = serde_json::json!({
+                    "schedule_id": schedule.schedule_id,
+                    "definition_id": schedule.definition_id,
+                    "revision": schedule.revision,
+                    "slot": slot,
+                    "idempotency_key": idempotency_key,
+                    "reason": "missed_tick",
+                });
+                let _ = database.append_event(
+                    &schedule.schedule_id,
+                    "automation.schedule_missed",
+                    &serde_json::to_vec(&payload).unwrap_or_default(),
+                );
                 continue;
             }
             if let (Some(preset_id), Some(preset_revision), Some(preset_hash)) = (
@@ -681,7 +795,12 @@ impl IpcBridge {
                     serde_json::from_str::<crate::invocation_presets::InvocationPreset>(&content)
                         .ok()
                         .filter(|preset| {
-                            preset.content_hash == preset_hash && preset.revision == preset_revision
+                            preset.owner_scope == schedule.owner_scope
+                                && preset.id == preset_id
+                                && preset.content_hash == preset_hash
+                                && preset.revision == preset_revision
+                                && preset.canonical_content_hash().ok().as_deref()
+                                    == Some(preset_hash.as_str())
                         })
                 });
                 let workspace_path = schedule.workspace_path.clone();
@@ -700,7 +819,11 @@ impl IpcBridge {
                                     preset_id: preset_id.clone(),
                                     preset_revision,
                                     definition_id: schedule.definition_id.clone(),
+                                    definition_revision: schedule.revision,
+                                    owner_scope: schedule.owner_scope.clone(),
+                                    preset_content_hash: preset_hash.clone(),
                                     slot: slot.clone(),
+                                    chat_mode,
                                 }),
                             )
                             .await;
@@ -724,22 +847,6 @@ impl IpcBridge {
                         );
                     }
                 }
-                continue;
-            }
-            if missed {
-                let payload = serde_json::json!({
-                    "schedule_id": schedule.schedule_id,
-                    "definition_id": schedule.definition_id,
-                    "revision": schedule.revision,
-                    "slot": slot,
-                    "idempotency_key": idempotency_key,
-                    "reason": "missed_tick",
-                });
-                let _ = database.append_event(
-                    &schedule.schedule_id,
-                    "automation.schedule_missed",
-                    &serde_json::to_vec(&payload).unwrap_or_default(),
-                );
                 continue;
             }
             let input_json = "{}".to_string();
@@ -781,5 +888,175 @@ impl IpcBridge {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scheduled_chat_mode_tests {
+    use evohime_local_storage::{automation_store as schedules, workflow_store as workflows};
+
+    #[tokio::test]
+    async fn terminal_scheduled_workflow_replays_after_reopen_only_once() {
+        let directory = tempfile::tempdir().expect("temporary journal directory");
+        let path = directory.path().join("scheduled-replay.db");
+        let workspace = "C:/work/repo";
+        let schedule = schedules::AutomationScheduleRecord {
+            schedule_id: "schedule-a".into(),
+            definition_id: "definition-a".into(),
+            revision: 1,
+            owner_scope: workspace.into(),
+            hour: 9,
+            minute: 0,
+            timezone_minutes: 0,
+            missed_grace_ms: 60_000,
+            enabled: true,
+            last_slot: None,
+            preset_id: Some("preset-a".into()),
+            preset_revision: Some(1),
+            preset_content_hash: Some("hash".into()),
+            workspace_path: workspace.into(),
+        };
+        let link = schedules::ScheduledWorkflowLink {
+            run_id: "run-a".into(),
+            schedule_id: schedule.schedule_id.clone(),
+            owner_scope: workspace.into(),
+            definition_id: schedule.definition_id.clone(),
+            definition_revision: 1,
+            preset_id: "preset-a".into(),
+            preset_revision: 1,
+            preset_content_hash: "hash".into(),
+            slot: "slot-a".into(),
+            workspace_path: workspace.into(),
+            chat_mode: "shared".into(),
+            prompt: "actual start label".into(),
+        };
+        {
+            let journal = crate::core_journal::EventJournal::open(&path).unwrap();
+            {
+                let mut database = journal.database.lock().await;
+                schedules::insert_definition(
+                    database.connection(),
+                    &schedules::AutomationDefinitionRecord {
+                        definition_id: schedule.definition_id.clone(),
+                        revision: 1,
+                        owner_scope: workspace.into(),
+                        definition_json: "{}".into(),
+                        definition_hash: "hash".into(),
+                    },
+                    1,
+                )
+                .unwrap();
+                assert!(schedules::upsert_invocation_preset_schedule(
+                    database.connection_mut(),
+                    &schedule,
+                    Some("shared"),
+                    2
+                )
+                .unwrap());
+                assert_eq!(
+                    schedules::claim_schedule_slot_with_chat_mode(
+                        database.connection_mut(),
+                        &schedule,
+                        "slot-a",
+                        3
+                    )
+                    .unwrap()
+                    .as_deref(),
+                    Some("shared")
+                );
+            }
+            let run = workflows::WorkflowRunRecord {
+                run_id: "run-a".into(),
+                task_id: "run-a".into(),
+                template_id: "template-a".into(),
+                template_version: 1,
+                graph_id: "graph-a".into(),
+                graph_version: 1,
+                graph_hash: "hash".into(),
+                graph_json: "{}".into(),
+                inputs_json: "{}".into(),
+                policy_json: serde_json::json!({"workspace_path":workspace}).to_string(),
+                state: workflows::RunState::Pending,
+                created_at_ms: 3,
+                updated_at_ms: 3,
+                terminal_reason: String::new(),
+                cancel_requested: false,
+                lease_owner: String::new(),
+                lease_expires_at_ms: 0,
+            };
+            let mut foreign = link.clone();
+            foreign.workspace_path = "C:/other".into();
+            assert!(journal
+                .insert_scheduled_workflow_run(&run, &[], &foreign)
+                .await
+                .is_err());
+            assert!(journal.workflow_run("run-a").await.unwrap().is_none());
+            journal
+                .insert_scheduled_workflow_run(&run, &[], &link)
+                .await
+                .unwrap();
+            let mut database = journal.database.lock().await;
+            workflows::update_run_state(
+                database.connection(),
+                "run-a",
+                workflows::RunState::WaitingApproval,
+                "",
+                4,
+            )
+            .unwrap();
+            assert_eq!(
+                schedules::reconcile_scheduled_workflow_terminals(database.connection_mut())
+                    .unwrap(),
+                0
+            );
+            workflows::update_run_state(
+                database.connection(),
+                "run-a",
+                workflows::RunState::Failed,
+                "fixture_failure",
+                5,
+            )
+            .unwrap();
+            // Deliberately leave terminal projection unmaterialized until restart.
+        }
+        let reopened = crate::core_journal::EventJournal::open(&path).unwrap();
+        {
+            let mut database = reopened.database.lock().await;
+            assert_eq!(
+                schedules::reconcile_scheduled_workflow_terminals(database.connection_mut())
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                schedules::reconcile_scheduled_workflow_terminals(database.connection_mut())
+                    .unwrap(),
+                0
+            );
+        }
+        let replay = reopened.replay_bounded(0, 64).await.unwrap();
+        let events: Vec<_> = replay
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.event_type.as_str(),
+                    "automation.run_started" | "automation.run_finished"
+                )
+            })
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event_type, "automation.run_started");
+        assert_eq!(events[1].event_type, "automation.run_finished");
+        assert_eq!(events[0].task_id, "run-a");
+        assert_eq!(events[1].task_id, "run-a");
+        let restored: serde_json::Value = serde_json::from_slice(&events[1].payload).unwrap();
+        assert_eq!(restored["owner_scope"], workspace);
+        assert_eq!(restored["workspace_path"], workspace);
+        assert_eq!(restored["run_id"], "run-a");
+        assert_eq!(restored["chat_mode"], "shared");
+        assert_eq!(restored["prompt"], "actual start label");
+        assert_eq!(restored["workflow_state"], "failed");
+        assert_eq!(restored["outcome"], "failed");
+        assert_eq!(restored["error_code"], "workflow_failed");
     }
 }

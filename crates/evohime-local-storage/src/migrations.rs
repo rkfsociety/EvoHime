@@ -164,6 +164,7 @@ pub(crate) mod v189;
 pub(crate) mod v190;
 pub(crate) mod v191;
 pub(crate) mod v192;
+pub(crate) mod v193;
 
 pub(crate) fn run(
     connection: &Connection,

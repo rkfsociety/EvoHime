@@ -1081,7 +1081,15 @@ export interface ChatMessage {
   readonly clientMessageId?: string
   readonly prompt: string
   readonly atMs: number
+  /** Terminal replay arrived before the authoritative start label. */
+  readonly automationPromptPending?: boolean
+  readonly automationOutcome?: {
+    readonly outcome: 'succeeded' | 'failed' | 'cancelled' | 'blocked'
+    readonly errorCode?: string
+  }
 }
+
+export type AutomationChatMode = 'new_per_run' | 'shared'
 
 /** Filesystem isolation mode for a chat session. */
 export type ChatIsolationMode = 'shared_workspace' | 'isolated_worktree'
@@ -1114,6 +1122,7 @@ export interface ChatRecord {
   readonly session?: ChatSessionSettings
   readonly automationScheduleId?: string
   readonly automationRunId?: string
+  readonly automationChatMode?: AutomationChatMode
 }
 
 export interface WorkbenchPresentation {
@@ -1133,6 +1142,7 @@ export interface ChatSummary {
   readonly session?: ChatSessionSettings
   readonly automationScheduleId?: string
   readonly automationRunId?: string
+  readonly automationChatMode?: AutomationChatMode
 }
 
 /**
@@ -2811,6 +2821,7 @@ export interface CommandPayloads {
     timezoneMinutes: number
     missedGraceMs: number
     enabled: boolean
+    chatMode?: AutomationChatMode
     presetId?: string
     presetRevision?: number
     presetContentHash?: string

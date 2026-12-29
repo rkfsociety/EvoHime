@@ -3,6 +3,13 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
+  "Один чат на расписание": "One chat per schedule",
+  "Отдельный чат на каждый запуск": "A separate chat for each run",
+  "Как открывать запуски": "How to open runs",
+  "Последний исход:": "Last result:",
+  "Выполнено": "Succeeded",
+  "Отменено": "Cancelled",
+  "Не выполнено": "Failed",
   "Завершение назначения не подтверждено. Изменения заблокированы до подтверждённого восстановления.":"Assignment termination is not confirmed. Changes are blocked until verified recovery.",
   "Состояние назначения изменилось. Перечитайте список; принудительное восстановление недоступно.":"Assignment state changed. Reload the list; forced recovery is unavailable.",
   "Назначение зарезервировано. Изменения пока недоступны.":"Assignment reserved. Changes are currently unavailable.",

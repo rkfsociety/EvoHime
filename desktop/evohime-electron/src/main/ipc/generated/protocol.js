@@ -33838,6 +33838,7 @@ export const evohime = $root.evohime = (() => {
                  * @property {number|null} [presetRevision] SaveAutomationSchedule presetRevision
                  * @property {string|null} [presetContentHash] SaveAutomationSchedule presetContentHash
                  * @property {string|null} [workspacePath] SaveAutomationSchedule workspacePath
+                 * @property {string|null} [chatMode] SaveAutomationSchedule chatMode
                  * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
                  */
 
@@ -33974,6 +33975,14 @@ export const evohime = $root.evohime = (() => {
                 SaveAutomationSchedule.prototype.workspacePath = "";
 
                 /**
+                 * SaveAutomationSchedule chatMode.
+                 * @member {string} chatMode
+                 * @memberof evohime.desktop.v1.SaveAutomationSchedule
+                 * @instance
+                 */
+                SaveAutomationSchedule.prototype.chatMode = "";
+
+                /**
                  * Encodes the specified SaveAutomationSchedule message. Does not implicitly {@link evohime.desktop.v1.SaveAutomationSchedule.verify|verify} messages.
                  * @function encode
                  * @memberof evohime.desktop.v1.SaveAutomationSchedule
@@ -34015,6 +34024,8 @@ export const evohime = $root.evohime = (() => {
                         writer.uint32(/* id 12, wireType 2 =*/98).string(message.presetContentHash);
                     if (message.workspacePath != null && $Object.hasOwnProperty.call(message, "workspacePath") && message.workspacePath !== "")
                         writer.uint32(/* id 13, wireType 2 =*/106).string(message.workspacePath);
+                    if (message.chatMode != null && $Object.hasOwnProperty.call(message, "chatMode") && message.chatMode !== "")
+                        writer.uint32(/* id 14, wireType 2 =*/114).string(message.chatMode);
                     if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
                         for (let i = 0; i < message.$unknowns.length; ++i)
                             writer.raw(message.$unknowns[i]);
@@ -34174,6 +34185,15 @@ export const evohime = $root.evohime = (() => {
                                     message.workspacePath = value;
                                 else
                                     delete message.workspacePath;
+                                continue;
+                            }
+                        case 14: {
+                                if (wireType !== 2)
+                                    break;
+                                if ((value = reader.stringVerify()).length)
+                                    message.chatMode = value;
+                                else
+                                    delete message.chatMode;
                                 continue;
                             }
                         }
