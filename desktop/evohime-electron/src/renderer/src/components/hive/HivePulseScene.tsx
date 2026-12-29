@@ -936,19 +936,6 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: Pulse
   ctx.restore()
 }
 
-const COSMIC_DUST_POOL = Array.from({ length: 28 }, (_, i) => {
-  const angle = i * 2.399963
-  const dist = 160 + ((i * 73) % 680)
-  return {
-    baseX: Math.cos(angle) * dist,
-    baseY: Math.sin(angle) * dist * 0.72,
-    speed: 0.25 + (i % 5) * 0.12,
-    size: 1.4 + (i % 3) * 0.7,
-    phase: i * 0.9,
-    color: i % 3 === 0 ? '#7cc8ff' : i % 3 === 1 ? '#c7a6ff' : '#ffd28a'
-  }
-})
-
 function drawPulseDot(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -2565,22 +2552,6 @@ export function HivePulseScene({
         const dx = pose.to.x - pose.from.x
         const dy = pose.to.y - pose.from.y
         if (dx || dy) drawPacket(ctx, pose, { x: dx, y: dy }, journey.pulseKind, radius, color)
-      }
-      if (cosmicDark && animateActivity) {
-        ctx.save()
-        ctx.globalCompositeOperation = 'lighter'
-        for (const dust of COSMIC_DUST_POOL) {
-          const px = dust.baseX + Math.sin(ambientTime * dust.speed + dust.phase) * 24
-          const py = dust.baseY + Math.cos(ambientTime * dust.speed * 0.8 + dust.phase) * 18
-          const twinkle = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(ambientTime * 1.7 + dust.phase * 2))
-          const sprite = getGlowSprite(dust.color)
-          if (sprite) {
-            ctx.globalAlpha = dim * twinkle
-            const r = dust.size * 3.2
-            ctx.drawImage(sprite, px - r, py - r, r * 2, r * 2)
-          }
-        }
-        ctx.restore()
       }
       ctx.globalAlpha = dim
 
