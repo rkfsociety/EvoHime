@@ -2631,7 +2631,7 @@ export function HivePulseScene({
           if (paused) {
             ctx.beginPath()
             ctx.arc(0, 0, queenDrawRadius * 1.18, 0, Math.PI * 2)
-            ctx.strokeStyle = palette.paused
+            ctx.strokeStyle = palette.muted
             ctx.globalAlpha = dim * 0.45
             ctx.lineWidth = 1.4
             ctx.setLineDash([6, 6])
