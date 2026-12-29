@@ -11738,6 +11738,8 @@ body {
 .hive-toolbar {
   grid-area: toolbar;
   margin-bottom: 6px;
+  isolation: isolate;
+  contain: layout style;
 }
 
 .hive-toolbar .hive-console__controls {
@@ -11753,6 +11755,9 @@ body {
   gap: 10px;
   white-space: nowrap;
   background: transparent;
+  isolation: isolate;
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 .hive-toolbar__status {
@@ -12237,7 +12242,7 @@ body {
 .hive-work-panel {
   grid-area: work;
   /* The selected pane owns its scroll area, not the map's grid track sizes. */
-  contain: size;
+  contain: size layout paint;
   display: flex;
   flex-direction: column;
   gap: 7px;
