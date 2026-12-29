@@ -8,8 +8,8 @@ on:
       - 'scripts/ci_actions_history_cleanup.py'
       - 'scripts/test_ci_actions_history_cleanup.py'
   schedule:
-    # Small batches spread the initial backlog and API load over time.
-    - cron: '23 */6 * * *'
+    # Hourly at minute 00; bounded batches spread API load over time.
+    - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -42,7 +42,7 @@ jobs:
       contents: read
     if: github.repository == 'rkfsociety/EvoHime' && github.ref == 'refs/heads/main' && github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
         with:

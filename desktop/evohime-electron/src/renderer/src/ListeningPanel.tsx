@@ -438,7 +438,7 @@ export function ListeningPanel({ connection, events }: Props): React.JSX.Element
         {proposalList ? (
           <p role="status">
             {t("Ждут решения:")} {proposalList.proposals.length}{t(". Потолок — не больше")}{' '}
-            {proposalList.max_per_hour} {t("в час и")} {proposalList.max_per_day} {t("в сутки, не чаще одного раз в")} {Math.round(proposalList.min_interval_ms / 60000)} {t("минут. Сверх потолка предложение отбрасывается, а не копится в очередь. Решать карточки — во вкладке «Память и автоматизация».")}
+            {proposalList.max_per_hour} {t("в час и")} {proposalList.max_per_day} {t("в сутки, не чаще одного раз в")} {Math.round(proposalList.min_interval_ms / 60000)} {t("минут. Сверх потолка предложение отбрасывается, а не копится в очередь. Решать карточки — во вкладке «Состояние Евы».")}
           </p>
         ) : (
           <p>{t("Состояние предложений ещё не получено.")}</p>

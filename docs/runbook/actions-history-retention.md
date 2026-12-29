@@ -1,10 +1,11 @@
 # Actions history retention
 
 The [Actions history cleanup](../../.github/workflows/actions-history-cleanup.yml)
-workflow runs every six hours and on changes to its implementation. It can
-also be dispatched manually (dry-run by default).
+workflow is scheduled at minute 00 of every hour (GitHub may delay scheduled runs).
+Changes to its implementation run the policy tests only; it can also be
+dispatched manually (dry-run by default).
 
-It deletes at most 300 completed runs per invocation, older than seven days
+It deletes at most 600 completed runs per invocation, older than seven days
 by both creation and last update. It preserves the latest five runs and most
 recent successful run per workflow, live artifacts, and run IDs linked from
 Markdown documentation. It never deletes GitHub releases, tags, release assets,

@@ -99,6 +99,21 @@ const REPAIR_PROVIDER_LABELS: Record<ChatProviderMode, string> = {
   codex_cli: 'Codex CLI'
 }
 
+const REPAIR_PHASE_LABELS: Record<RepairStatus['phase'], string> = {
+  idle: 'Ожидание ошибок',
+  available: 'Можно начать исправление',
+  preparing: 'Подготовка исправления',
+  diagnosing: 'Анализ ошибок',
+  ready_to_commit: 'Нужно подтвердить изменения',
+  committing: 'Сохранение изменений',
+  ready_to_push: 'Нужно отправить изменения',
+  pushing: 'Отправка изменений',
+  waiting_ci: 'Ожидание проверок',
+  ready_to_update: 'Можно подготовить обновление',
+  failed: 'Исправление не удалось',
+  cancelled: 'Исправление остановлено'
+}
+
 const REPAIR_SUMMARY_LIMIT = 220
 const REPAIR_EVIDENCE_LIMIT = 140
 
@@ -190,31 +205,15 @@ function RepairCard({ status, connection, events }: { readonly status: RepairSta
   return (
     <article className={`operations-card operations-card--repair${status.error ? ' operations-card--warning' : ''}`}>
       <div className="operations-card__topline">
-        <span className="operations-card__eyebrow">Repair queue</span>
-        <span className="operations-card__phase">{translate(status.phase)}</span>
+        <span className="operations-card__phase">{translate(REPAIR_PHASE_LABELS[status.phase] ?? status.phase)}</span>
       </div>
-      <h3>{translate("Самоисправление")}</h3>
+      <h3>{translate("Исправление ошибок")}</h3>
       <div className="operations-card__metric">
         <strong>{translate(status.errorCount)}</strong>
         <span>{translate("ошибок для анализа")}</span>
       </div>
       {(status.archivedErrorCount ?? 0) > 0 ? <small>{translate("В архиве:")} {status.archivedErrorCount}</small> : null}
-      {(status.failureGroups ?? []).length > 0 ? (
-        <details><summary>{translate("Группы ошибок")}</summary>
-          {(status.failureGroups ?? []).map((group) => <div key={group.fingerprint}>{group.code} · {group.count}</div>)}
-        </details>
-      ) : null}
-      {status.summary ? (
-        <div className="operations-card__diagnostic">
-          <small>{translate(boundedDiagnostic(status.summary))}</small>
-          {status.summary.length > REPAIR_SUMMARY_LIMIT ? (
-            <details>
-              <summary>{translate("Показать полный отчёт")}</summary>
-              <pre>{translate(status.summary)}</pre>
-            </details>
-          ) : null}
-        </div>
-      ) : null}
+      {status.summary ? <small>{translate(boundedDiagnostic(status.summary))}</small> : null}
       {status.error ? <small className="operations-card__error">{translate(boundedDiagnostic(status.error))}</small> : null}
       <div className="repair-selection" aria-label={translate("Провайдер и модель самоисправления")}>
         <span className="repair-selection__title">{translate("Чем анализировать")}</span>
@@ -233,17 +232,6 @@ function RepairCard({ status, connection, events }: { readonly status: RepairSta
         </div>
         {model ? <small>{translate("Выбрано:")} {translate(REPAIR_PROVIDER_LABELS[provider])} · {translate(model)}</small> : <small>{translate("Выбери доступную модель — без неё запуск запрещён.")}</small>}
       </div>
-      {status.provider && status.model ? <small>{translate("Последний run:")} {translate(REPAIR_PROVIDER_LABELS[status.provider])} · {translate(status.model)}</small> : null}
-      {status.commit ? <small>commit {translate(status.commit.slice(0, 12))} · CI: {translate(status.ciState)}</small> : null}
-      {status.evidence && status.evidence.length > 0 ? (
-        <div className="operations-card__evidence">
-          {status.evidence.slice(-4).map((entry) => (
-            <small key={`${entry.phase}-${entry.atMs}`} title={entry.detail}>
-              {translate(entry.phase)}: {translate(entry.result)} · {translate(boundedDiagnostic(entry.detail, REPAIR_EVIDENCE_LIMIT))}
-            </small>
-          ))}
-        </div>
-      ) : null}
       <div className="operations-card__actions">
         <button type="button" disabled={exporting || !api} onClick={() => void exportErrors()}>{translate("Экспорт ошибок")}</button>
         {canArchive ? <button type="button" onClick={() => {
@@ -258,6 +246,42 @@ function RepairCard({ status, connection, events }: { readonly status: RepairSta
       </div>
       {message ? <small>{translate(message)}</small> : null}
     </article>
+  )
+}
+
+function RepairDiagnostics({ status }: { readonly status: RepairStatus }): React.JSX.Element {
+  return (
+    <section className="operations-section" aria-label={translate("Подробности исправления ошибок")}>
+      <h3>{translate("Подробности исправления ошибок")}</h3>
+      <small>{translate("Состояние исправления:")} {translate(status.phase)}</small>
+      {(status.failureGroups ?? []).length > 0 ? (
+        <details><summary>{translate("Группы ошибок")}</summary>
+          {(status.failureGroups ?? []).map((group) => <div key={group.fingerprint}>{group.code} · {group.count}</div>)}
+        </details>
+      ) : null}
+      {status.summary ? (
+        <div className="operations-card__diagnostic">
+          <small>{translate(boundedDiagnostic(status.summary))}</small>
+          {status.summary.length > REPAIR_SUMMARY_LIMIT ? (
+            <details>
+              <summary>{translate("Показать полный отчёт")}</summary>
+              <pre>{translate(status.summary)}</pre>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
+      {status.provider && status.model ? <small>{translate("Последний run:")} {translate(REPAIR_PROVIDER_LABELS[status.provider])} · {translate(status.model)}</small> : null}
+      {status.commit ? <small>commit {translate(status.commit.slice(0, 12))} · CI: {translate(status.ciState)}</small> : null}
+      {status.evidence && status.evidence.length > 0 ? (
+        <div className="operations-card__evidence">
+          {status.evidence.slice(-4).map((entry) => (
+            <small key={`${entry.phase}-${entry.atMs}`} title={entry.detail}>
+              {translate(entry.phase)}: {translate(entry.result)} · {translate(boundedDiagnostic(entry.detail, REPAIR_EVIDENCE_LIMIT))}
+            </small>
+          ))}
+        </div>
+      ) : null}
+    </section>
   )
 }
 
@@ -6695,7 +6719,11 @@ export function HiveDashboard({
 /** Read-only projection of Core-owned memory/child/schedule state. */
 const EMPTY_ACTIVE_AGENTS: readonly never[] = []
 
-export function OperationsPanel({ connection, events, repair }: Props): React.JSX.Element {
+export function OperationsPanel({ connection, events, repair, mode = 'user', onOpenDiagnostics }: Props & {
+  readonly mode?: 'user' | 'diagnostics'
+  readonly onOpenDiagnostics?: () => void
+}): React.JSX.Element {
+  const diagnosticMode = mode === 'diagnostics'
   const api = useShellApi()
   const [workspacePath, setWorkspacePath] = useState<string | null>(null)
   const [selected, setSelected] = useState<readonly string[]>([])
@@ -6819,9 +6847,9 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
 
   useEffect(() => {
     if (!api || !connected) return
-    void api.invoke('core.listRetainedChildren', { limit: 16 })
+    if (diagnosticMode) void api.invoke('core.listRetainedChildren', { limit: 16 })
     void api.invoke('core.listRefinementCandidates', { ownerScope: 'workspace', limit: 32 })
-  }, [api, connected])
+  }, [api, connected, diagnosticMode])
 
   const refinementList = useMemo(
     () => latest(events, 'refinement.list')?.refinementList?.candidates ?? [],
@@ -6838,7 +6866,7 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
       approvalToken: action === 'activate' ? `user-${Date.now()}` : '',
       idempotencyKey: `refinement-${candidateId}-${revision}-${action}-${version}`
     })
-    setMessage(outcome.ok ? `Действие refinement «${action}» отправлено в Core.` : outcome.message)
+    setMessage(outcome.ok ? 'Решение по улучшению передано Еве.' : outcome.message)
     if (outcome.ok) void api.invoke('core.listRefinementCandidates', { ownerScope: 'workspace', limit: 32 })
   }, [api])
 
@@ -6856,10 +6884,10 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
   // рабочему каталогу, поэтому список запрашивается отдельно от очереди
   // памяти и не ждёт выбранной папки.
   const refreshProposals = useCallback(async () => {
-    if (!api || !connected) return
+    if (!api || !connected || diagnosticMode) return
     const outcome = await api.invoke('ambient.listProposals', { limit: 50 })
     if (!outcome.ok) setMessage(outcome.message)
-  }, [api, connected])
+  }, [api, connected, diagnosticMode])
 
   const updateIndex = useCallback(async (rebuild: boolean) => {
     if (!api || !workspacePath) return
@@ -7012,21 +7040,29 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
       current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]
     )
 
-  return (
-    <section className="panel operations-panel" aria-label={translate("Память и автоматизация")}>
-      <div className="panel__header operations-panel__header">
-        <div>
-          <p className="panel__eyebrow">Operations / Core state</p>
-          <h2>{translate("Память и автоматизация")}</h2>
-          <p>{translate("Только состояние, подтверждённое Core; локальные события не подменяются успехом.")}</p>
-        </div>
-        <span className={`status-pill status-pill--${connection}`}>{translate(connection)}</span>
-      </div>
-      {repair ? (
+  // Presentation only: all decisions, errors, counters and actions still come
+  // from the existing Core projections. Never turn absent data into success.
+  const repairAttention = repair != null && (repair.errorCount > 0 || Boolean(repair.error) ||
+    !['idle', 'cancelled'].includes(repair.phase))
+  const memoryAttention = pending.length > 0 || conflicts.length > 0 ||
+    (projectionReady && (counts['pending_confirmation'] ?? 0) > 0)
+  const refinementAttention = refinementList.some((candidate) => ['proposed', 'approved'].includes(candidate.status) || Boolean(candidate.errorCode))
+  const extractionNeedsAttention = latestExtraction !== null &&
+    ['failed', 'deferred', 'conflict', 'stale'].includes(latestExtraction.status)
+  const childNeedsAttention = childProjection.some(({ item }) => item.extension_requested === true)
+  const hasDiagnosticsWarning = Boolean(projectionReady && (pulseFailed || deadLetters || extractionNeedsAttention ||
+    childNeedsAttention || indexStatus?.dirty))
+  const visibleRefinements = diagnosticMode ? refinementList : refinementList.filter((candidate) => ['proposed', 'approved'].includes(candidate.status) || Boolean(candidate.errorCode))
+  const hasVisibleRequests = memoryAttention || openProposals.length > 0 || refinementAttention || repairAttention
+
+  const repairPanel = () => (
+      repair ? (
         <div className="operations-grid operations-grid--featured">
           <RepairCard status={repair} connection={connection} events={events} />
         </div>
-      ) : null}
+      ) : null
+  )
+  const metricsPanel = () => (
       <div className="operations-grid operations-grid--metrics">
         <article className={`operations-card ${projectionReady && pending.length ? 'operations-card--warning' : ''}`}>
           <div className="operations-card__topline">
@@ -7116,9 +7152,8 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
           <small>{translate(projectionReady ? `${toolOutputs} результатов · ${approvalRequests} запросов approval` : translate("Core недоступен — ожидается актуальная проекция"))}</small>
         </article>
       </div>
-
-
-
+  )
+  const knowledgePanel = () => (
       <section className="operations-section operations-section--knowledge" aria-label={translate("Локальный индекс workspace")}>
         <div className="operations-section__header">
           <div>
@@ -7175,26 +7210,23 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
           </p>
         ) : null}
       </section>
-
-      {message ? <p className="empty-state">{translate(message)}</p> : null}
-
-      <section className="operations-section" aria-label={translate("Кандидаты continual refinement")}>
+  )
+  const refinementPanel = () => (
+      <section className="operations-section" aria-label={translate("Предложения по улучшению")}>
         <div className="operations-section__header">
           <div>
-            <p className="panel__eyebrow">Learning loop</p>
-            <h3>Continual refinement</h3>
+            <h3>{translate("Предложения по улучшению")}</h3>
           </div>
-          <span className="operations-section__hint">bounded metadata</span>
         </div>
-        <p>{translate("Core показывает только bounded metadata. Содержимое и transcript в UI не передаются.")}</p>
-        {refinementList.length === 0 ? <p className="empty-state">{translate("Кандидатов refinement нет.")}</p> : (
+        <p>{translate("Здесь можно проверить и принять предлагаемые улучшения. Они не применяются этой панелью без вашего решения.")}</p>
+        {visibleRefinements.length === 0 ? <p className="empty-state">{translate("Предложений по улучшению пока нет.")}</p> : (
           <ol className="operations-timeline">
-            {refinementList.map((candidate) => (
+            {visibleRefinements.map((candidate) => (
               <li key={`${candidate.candidateId}-${candidate.revision}`}>
-                <code>{translate(candidate.kind)} · {translate(candidate.ownerScope)}</code>
-                <span>{candidate.title} · evidence {translate(candidate.evidenceCount)} · confidence {translate(candidate.confidence)}% · {translate(candidate.status)}</span>
-                <small>hash {translate(candidate.contentHash.slice(0, 12))} · policy {translate(candidate.policySnapshotHash.slice(0, 12))}</small>
-                {candidate.errorCode ? <small>{translate("ошибка:")}{translate(candidate.errorCode)}</small> : null}
+                <strong>{candidate.title}</strong>
+                <span>{translate("Статус:")} {translate(diagnosticMode ? candidate.status : ({ draft: 'Черновик', evaluating: 'Оценивается', proposed: 'Ждёт решения', approved: 'Одобрено', active: 'Применено', superseded: 'Заменено', rolled_back: 'Отменено', rejected: 'Отклонено', failed_evaluation: 'Ошибка оценки' } as Record<string, string>)[candidate.status] ?? 'Неизвестный статус')}</span>
+                {diagnosticMode ? <small>{translate("Уверенность:")} {formatNumber(candidate.confidence)}% · {translate("Подтверждения:")} {formatNumber(candidate.evidenceCount)}</small> : null}
+                {candidate.errorCode ? <small>{diagnosticMode ? <>{translate("ошибка:")}{translate(candidate.errorCode)}</> : translate("Не удалось оценить улучшение. Подробности в настройках.")}</small> : null}
                 <div className="operations-actions">
                   {candidate.status === 'proposed' ? <button type="button" onClick={() => void refinementAction(candidate.candidateId, candidate.revision, candidate.version, 'approve')}>{translate("Одобрить")}</button> : null}
                   {candidate.status === 'approved' ? <button type="button" onClick={() => void refinementAction(candidate.candidateId, candidate.revision, candidate.version, 'activate')}>{translate("Активировать")}</button> : null}
@@ -7206,19 +7238,16 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
           </ol>
         )}
       </section>
-
+  )
+  const proposalPanel = () => (
       <section className="operations-section" aria-label={translate("Предложения по услышанному")}>
         <div className="operations-section__header">
           <div>
-            <p className="panel__eyebrow">Ambient suggestions</p>
             <h3>{translate("Предложения по услышанному")}</h3>
           </div>
-          <span className="operations-section__hint">{translate("только после клика")}</span>
         </div>
         <p>
-          {translate("Ева может предложить, но не может сделать. Любое из этих действий выполняется только твоим кликом.")}{translate(proposals
-            ? ` Потолок: не больше ${proposals.max_per_hour} в час и ${proposals.max_per_day} в сутки.`
-            : '')}
+          {translate("Ева может предложить напоминание или задачу. Она выполнит действие только после вашего решения.")}{proposals ? <> {translate("Ограничение: не больше")} {formatNumber(proposals.max_per_hour)} {translate("в час и")} {formatNumber(proposals.max_per_day)} {translate("в сутки")}.</> : null}
         </p>
         {openProposals.length === 0 ? (
           <p className="empty-state">{translate("Предложений нет: Ева ничего не предлагает.")}</p>
@@ -7259,14 +7288,13 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
           </ol>
         )}
       </section>
-
+  )
+  const memoryPanel = () => (
       <section className="operations-section" aria-label={translate("Очередь памяти и конфликты")}>
         <div className="operations-section__header">
           <div>
-            <p className="panel__eyebrow">Memory review</p>
-            <h3>{translate("Очередь подтверждения и конфликты")}</h3>
+            <h3>{translate("Что сохранить в памяти")}</h3>
           </div>
-          <span className="operations-section__hint">{translate("только метаданные")}</span>
         </div>
         {pending.length > 0 ? (
           <>
@@ -7301,9 +7329,7 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
                   ) : null}
                   <span>
                     {translate(record.canonical_subject ?? translate("без темы"))} ·{translate(' ')}
-                    {translate(TRUST_LABELS[record.source_trust] ?? record.source_trust)} {translate("· уверенность")}{translate(' ')}
-                    {translate((record.model_confidence ?? 0).toFixed(2))} {translate("· проверка")} {translate(record.validation_status)}
-                    {translate(' · ')}{translate(record.authority ?? 'user_asserted')} · {translate(record.durability ?? 'durable')} · governance {translate((record.confidence ?? 1).toFixed(2))}
+                    {translate(TRUST_LABELS[record.source_trust] ?? record.source_trust)}
                     {translate(record.privacy_class === 'normal' ? '' : translate(" · содержимое скрыто"))}
                     {translate(record.source_trust === 'ambient' ? translate(" · говорящий не подтверждён") : '')}
                   </span>
@@ -7351,17 +7377,16 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
             </div>
           </>
         ) : (
-          <p className="empty-state">{translate("Кандидатов в память нет: Core ничего не ждёт от вас.")}</p>
+          <p className="empty-state">{translate("Пока нет полученных записей для подтверждения.")}</p>
         )}
 
+        {conflicts.length > 0 ? <h4>{translate("Конфликты памяти")}</h4> : null}
         {conflicts.length > 0 ? (
           <ol className="operations-timeline" aria-label={translate("Конфликты памяти")}>
             {conflicts.map((conflict) => (
               <li key={conflict.pending.id}>
-                <code>{translate(conflict.conflict_key)}</code>
-                <span>
-                  {translate("активная")} {translate(conflict.active.id)} {translate("· цепочка")} {translate(conflict.supersession_chain.join(' → '))}
-                </span>
+                <strong>{translate(conflict.pending.canonical_subject ?? conflict.active.canonical_subject ?? "без темы")}</strong>
+                <span>{translate("Старая запись остаётся активной, пока выбор не сделан")}</span>
                 <button type="button" onClick={() => void resolveConflict(conflict)}>
                   {translate("Заменить новой записью")}</button>
               </li>
@@ -7369,7 +7394,8 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
           </ol>
         ) : null}
       </section>
-
+  )
+  const childPanel = () => (
       <section className="operations-section" aria-label={translate("События и контексты child-задач")}>
         <div className="operations-section__header">
           <div>
@@ -7413,7 +7439,108 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
           </ol>
         ) : null}
       </section>
-      <AnalysisKernelPanel connection={connection} events={events} />
+  )
+
+  if (diagnosticMode) {
+    return (
+      <section className="operations-panel operations-panel--settings" aria-label={translate("Технические сведения Евы")}>
+        <div className="operations-section">
+          <h3>{translate("Технические сведения Евы")}</h3>
+          <p>{translate("Дополнительные сведения, журнал ошибок и инструменты обслуживания.")}</p>
+        </div>
+        {message ? <p className="empty-state" role="status">{translate(message)}</p> : null}
+          {repairPanel()}
+          {repair ? <RepairDiagnostics status={repair} /> : null}
+          {metricsPanel()}
+          {knowledgePanel()}
+          {refinementPanel()}
+          {pending.length > 0 || conflicts.length > 0 || refinementList.length > 0 ? (
+            <section className="operations-section" aria-label={translate("Подробности запросов")}>
+              <h3>{translate("Подробности запросов")}</h3>
+              <ol className="operations-timeline">
+                {pending.map((record) => (
+                  <li key={record.id}>
+                    <code>{translate(record.canonical_subject ?? "без темы")}</code>
+                    <span>{translate("· проверка")} {translate(record.validation_status)} · {translate(record.authority ?? 'user_asserted')} · {translate(record.durability ?? 'durable')} · governance {translate((record.confidence ?? 1).toFixed(2))} {translate("· уверенность")} {translate((record.model_confidence ?? 0).toFixed(2))}</span>
+                  </li>
+                ))}
+                {conflicts.map((conflict) => (
+                  <li key={`conflict-${conflict.pending.id}`}>
+                    <code>{translate(conflict.conflict_key)}</code>
+                    <span>{translate("активная")} {translate(conflict.active.id)} {translate("· цепочка")} {translate(conflict.supersession_chain.join(' → '))}</span>
+                  </li>
+                ))}
+                {refinementList.map((candidate) => (
+                  <li key={`${candidate.candidateId}-${candidate.revision}`}>
+                    <code>{translate(candidate.kind)} · {translate(candidate.ownerScope)}</code>
+                    <span>{candidate.title}</span>
+                    <small>hash {translate(candidate.contentHash.slice(0, 12))} · policy {translate(candidate.policySnapshotHash.slice(0, 12))}</small>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
+          {childPanel()}
+          <AnalysisKernelPanel connection={connection} events={events} />
+      </section>
+    )
+  }
+
+  return (
+    <section className="panel operations-panel" aria-label={translate("Состояние Евы")}>
+      <div className="panel__header operations-panel__header">
+        <div>
+          <h2>{translate("Состояние Евы")}</h2>
+          <p>{translate("Здесь собраны запросы, по которым Еве нужно ваше решение, и важные сведения о работе.")}</p>
+        </div>
+        <span className={`status-pill status-pill--${connection}`}>{translate(HIVE_CONNECTION_LABELS[connection])}</span>
+      </div>
+      <section className="operations-section operations-status" aria-label={translate("Сейчас")}>
+        <h3>{translate("Сейчас")}</h3>
+        <div className="operations-status__row">
+          <strong>{translate(!projectionReady ? "Состояние уточняется" : (hasVisibleRequests || hasDiagnosticsWarning) ? "Требуется внимание" : "Нет полученных запросов")}</strong>
+          <p>{translate(!projectionReady
+            ? "Дождитесь подключения и обновления данных. Состояние ещё не подтверждено."
+            : hasVisibleRequests
+              ? "Проверьте карточки ниже."
+              : hasDiagnosticsWarning
+                ? "Ева сообщила о проблеме; подробности в настройках."
+                : "Если Еве понадобится ваше решение, здесь появится новый запрос.")}</p>
+          {projectionReady && memoryAttention ? (
+            <p>{translate("Записи для подтверждения:")} {formatNumber(counts['pending_confirmation'] ?? pending.length)} · {translate("Конфликты памяти:")} {formatNumber(conflicts.length)}</p>
+          ) : null}
+          {workspacePath === null ? <p>{translate("Выберите проект, чтобы проверить его память и знания.")}</p> : null}
+        </div>
+        {hasDiagnosticsWarning ? (
+          <div className="operations-status__warning" role="status">
+            <strong>{translate("Есть технические замечания")}</strong>
+            <ul>
+              {pulseFailed > 0 ? <li>{translate("В журнале есть ошибки расписаний.")}</li> : null}
+              {deadLetters > 0 ? <li>{translate("В журнале есть необработанные ошибки подзадач.")}</li> : null}
+              {extractionNeedsAttention ? <li>{translate("Обработка памяти требует проверки.")}</li> : null}
+              {childNeedsAttention ? <li>{translate("В журнале есть запросы на расширение возможностей подзадач.")}</li> : null}
+              {indexStatus?.dirty ? <li>{translate("Знания проекта требуют обновления.")}</li> : null}
+            </ul>
+            <p>{translate("Подробности: Настройки → Расширенные настройки → Диагностика.")}</p>
+          </div>
+        ) : null}
+        {repairAttention && repair ? (
+          <div className="operations-status__warning" role="status">
+            <strong>{translate("Исправление ошибок")}</strong>
+            <p>{translate(REPAIR_PHASE_LABELS[repair.phase] ?? "Состояние уточняется")} · {formatNumber(repair.errorCount)} {translate("ошибок для анализа")}</p>
+          </div>
+        ) : null}
+        {(hasDiagnosticsWarning || repairAttention) && onOpenDiagnostics ? (
+          <div className="operations-actions">
+            <button type="button" onClick={onOpenDiagnostics}>{translate("Открыть диагностику")}</button>
+          </div>
+        ) : null}
+      </section>
+
+      {message ? <p className="empty-state" role="status">{translate(message)}</p> : null}
+      {memoryAttention ? memoryPanel() : null}
+      {openProposals.length > 0 ? proposalPanel() : null}
+      {refinementAttention ? refinementPanel() : null}
     </section>
   )
 }

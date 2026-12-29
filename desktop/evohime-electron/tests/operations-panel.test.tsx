@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CommandOutcome, CoreEvent, EvoHimeApiV1, RendererCommand, RepairStatus } from '../src/shared/api'
 import { OperationsPanel, formatRepairErrors } from '../src/renderer/src/OperationsPanel'
+import { setAppLocale } from '../src/renderer/src/i18n'
 
 const calls: Array<{ command: string; payload: unknown }> = []
 
@@ -109,9 +110,73 @@ beforeEach(() => {
   Object.defineProperty(window, 'evohime', { value: Object.freeze({ v1: api }), configurable: true })
 })
 
-afterEach(() => cleanup())
+afterEach(() => { cleanup(); setAppLocale('ru') })
 
 describe('operations panel', () => {
+
+  it('keeps an idle user page compact and does not ask for retained child diagnostics', async () => {
+    render(<OperationsPanel connection="connected" events={[]} />)
+    expect(screen.getByRole('heading', { name: 'Состояние Евы' })).toBeTruthy()
+    expect(screen.getByText('Нет полученных запросов')).toBeTruthy()
+    expect(screen.queryByText('Child jobs')).toBeNull()
+    expect(screen.queryByText('Локальные знания workspace')).toBeNull()
+    expect(screen.queryByText('Аналитические ядра')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Пересобрать полностью' })).toBeNull()
+    await waitFor(() => expect(calls.some(call => call.command === 'core.listMemoryPending')).toBe(true))
+    expect(calls.some(call => call.command === 'core.listRetainedChildren')).toBe(false)
+  })
+
+  it('reports observed issues on the user page without exposing raw diagnostics or pretending health', () => {
+    const view = render(<OperationsPanel connection="connected" events={[
+      event('runtime.schedule_failed', {}),
+      event('child.workflow', { child_task_id: 'private-id', dead_letter: true, extension_requested: true })
+    ]} />)
+    expect(screen.getByText('Есть технические замечания')).toBeTruthy()
+    expect(screen.getByText('В журнале есть ошибки расписаний.')).toBeTruthy()
+    expect(screen.getByText('В журнале есть необработанные ошибки подзадач.')).toBeTruthy()
+    expect(screen.getByText('Подробности: Настройки → Расширенные настройки → Диагностика.')).toBeTruthy()
+    expect(screen.queryByText(/private-id/)).toBeNull()
+    view.rerender(<OperationsPanel connection="reconnecting" events={[]} />)
+    expect(screen.getByText('Состояние уточняется')).toBeTruthy()
+    expect(screen.queryByText('ошибок не обнаружено')).toBeNull()
+  })
+
+  it('shows technical controls in diagnostics without starting a task or asking for voice proposals', async () => {
+    render(<OperationsPanel mode="diagnostics" connection="connected" events={[]} />)
+    expect(screen.getByRole('heading', { name: 'Технические сведения Евы' })).toBeTruthy()
+    expect(screen.getByText('Child jobs')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Пересобрать полностью' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Состояние Евы' })).toBeNull()
+    await waitFor(() => expect(calls.some(call => call.command === 'core.listRetainedChildren')).toBe(true))
+    expect(calls.some(call => call.command === 'ambient.listProposals')).toBe(false)
+    expect(calls.some(call => ['repair.start', 'core.rebuildIndex', 'core.indexWorkspace', 'core.refinementAction'].includes(call.command))).toBe(false)
+  })
+
+  it('localizes the everyday page in English', () => {
+    setAppLocale('en')
+    render(<OperationsPanel connection="connected" events={[]} />)
+    expect(screen.getByRole('heading', { name: 'Eva status' })).toBeTruthy()
+    expect(screen.getByText('No requests received')).toBeTruthy()
+    expect(screen.queryByText('Child jobs')).toBeNull()
+  })
+
+  it('preserves active improvement decisions while keeping technical hashes in Settings', async () => {
+    const candidate = {
+      schemaVersion: 1, candidateId: 'ref-1', revision: 1, ownerScope: 'workspace',
+      kind: 'tool', target: '', status: 'proposed', patternKey: 'pattern',
+      title: 'Улучшить обращение', evidenceCount: 2, conflictCount: 0, confidence: 90,
+      contentHash: '1234567890abcdef', policySnapshotHash: 'abcdef1234567890',
+      version: 1, errorCode: '', updatedAtMs: 1
+    }
+    const e: CoreEvent = { ...event('refinement.list', {}), refinementList: { candidates: [candidate], truncated: false, errorCode: '' } }
+    render(<OperationsPanel connection="connected" events={[e]} />)
+    expect(screen.getByText('Улучшить обращение')).toBeTruthy()
+    expect(screen.queryByText(/1234567890ab/)).toBeNull()
+    expect(calls.some(call => call.command === 'core.refinementAction')).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Одобрить' }))
+    expect(calls.find(call => call.command === 'core.refinementAction')?.payload).toMatchObject({ candidateId: 'ref-1', action: 'approve', expectedVersion: 1 })
+  })
+
   it('позволяет повторить repair-run после recoverable failure без workspace', async () => {
     const repair: RepairStatus = {
       phase: 'failed',
@@ -130,8 +195,19 @@ describe('operations panel', () => {
       error: 'Выбранный workspace не является исходным репозиторием EvoHime.',
       updatedAtMs: 1
     }
+    const openDiagnostics = vi.fn()
+    const user = render(
+      <OperationsPanel connection="connected" events={[]} repair={repair} onOpenDiagnostics={openDiagnostics} />
+    )
+    expect(screen.getByText('Исправление ошибок')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Экспорт ошибок' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Провайдер самоисправления' })).toBeNull()
+    expect(screen.queryByText('Выбранный workspace не является исходным репозиторием EvoHime.')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Открыть диагностику' }))
+    expect(openDiagnostics).toHaveBeenCalledOnce()
+    user.unmount()
     render(
-      <OperationsPanel
+      <OperationsPanel mode="diagnostics"
         connection="connected"
         events={[
           event('model.catalog', { models: ['gpt-4o-mini:free'] }),
@@ -177,7 +253,7 @@ describe('operations panel', () => {
     expect(calls.map((call) => call.command)).toContain('core.getMemoryConflicts')
   })
 
-  it('shows counters and confirms a selected candidate with an approval token', async () => {
+  it('shows pending decisions without technical counters and confirms a selected candidate with an approval token', async () => {
     render(
       <OperationsPanel
         connection="connected"
@@ -189,8 +265,8 @@ describe('operations panel', () => {
         ]}
       />
     )
-    expect(await screen.findByText('ждут решения')).toBeTruthy()
-    expect(screen.getByText(/4 активных · 2 истекло/)).toBeTruthy()
+    expect(await screen.findByText(/Записи для подтверждения: 1/)).toBeTruthy()
+    expect(screen.queryByText(/4 активных · 2 истекло/)).toBeNull()
 
     await userEvent.click(screen.getByRole('checkbox', { name: 'предпочтение' }))
     await userEvent.click(screen.getByRole('button', { name: 'Сохранить выбранные' }))
@@ -209,7 +285,7 @@ describe('operations panel', () => {
     // самое старое ещё не вытесненное совпадение — и на длинной сессии с
     // несколькими memory.pending показывал протухшие счётчики.
     render(
-      <OperationsPanel
+      <OperationsPanel mode="diagnostics"
         connection="connected"
         events={[
           event('memory.pending', {
@@ -230,7 +306,7 @@ describe('operations panel', () => {
 
   it('показывает bounded extraction lifecycle diagnostics без текста памяти', () => {
     render(
-      <OperationsPanel
+      <OperationsPanel mode="diagnostics"
         connection="connected"
         events={[
           event('memory.extraction', {
@@ -287,7 +363,7 @@ describe('operations panel', () => {
 
   it('fails closed when a memory extraction event has an unknown major payload', () => {
     render(
-      <OperationsPanel
+      <OperationsPanel mode="diagnostics"
         connection="connected"
         events={[event('memory.extraction', {
           MemoryExtractionDiagnostic: {
@@ -308,7 +384,7 @@ describe('operations panel', () => {
 
   it('не объявляет Наблюдение исправным во время переподключения Core', () => {
     render(
-      <OperationsPanel
+      <OperationsPanel mode="diagnostics"
         connection="reconnecting"
         events={[event('runtime.schedule_completed', {}), event('runtime.schedule_failed', {})]}
       />
@@ -441,7 +517,7 @@ describe('operations panel', () => {
         ]}
       />
     )
-    expect(await screen.findByText('неразрешённых')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Конфликты памяти' })).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Заменить новой записью' }))
     const supersede = calls.find((call) => call.command === 'core.supersedeMemory')
     expect(supersede?.payload).toMatchObject({
@@ -535,14 +611,15 @@ describe('operations panel', () => {
       />
     )
     await waitFor(() => {
-      expect(screen.getByText('Предложений нет: Ева ничего не предлагает.')).toBeTruthy()
+      expect(screen.getByText('Нет полученных запросов')).toBeTruthy()
+      expect(screen.queryByRole('heading', { name: 'Предложения по услышанному' })).toBeNull()
     })
     expect(screen.queryByText('Старое предложение')).toBeNull()
   })
 
   it('показывает глубину child-задачи и отдельный hop 2 в существующем timeline', async () => {
     render(
-      <OperationsPanel
+      <OperationsPanel mode="diagnostics"
         connection="connected"
         events={[
           event('child.workflow', {
@@ -574,7 +651,7 @@ describe('operations panel', () => {
 
   it('показывает ленивое порождение подагентов и ожидание расширения grant', async () => {
     render(
-      <OperationsPanel
+      <OperationsPanel mode="diagnostics"
         connection="connected"
         events={[
           event('child.workflow', {

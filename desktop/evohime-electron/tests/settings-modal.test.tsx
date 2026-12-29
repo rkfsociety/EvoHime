@@ -59,6 +59,18 @@ describe('settings modal', () => {
     expect(screen.getByRole('tab', { name: 'Диагностика', selected: true })).toBeTruthy()
   })
 
+  it('loads Eva technical information only in the existing diagnostics settings tab', async () => {
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
+      appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    expect(screen.queryByRole('heading', { name: 'Технические сведения Евы' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Расширенные настройки' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Диагностика' }))
+    expect(await screen.findByRole('heading', { name: 'Технические сведения Евы' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Пересобрать полностью' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('tab', { name: 'Внешний вид' }))
+    expect(screen.queryByRole('heading', { name: 'Технические сведения Евы' })).toBeNull()
+  })
+
   it('opens the advanced group when Settings is deep-linked to an expert tab', () => {
     render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
       initialTab="agents" appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)

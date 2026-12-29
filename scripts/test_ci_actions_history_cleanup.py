@@ -1,7 +1,7 @@
 """Offline retention policy tests (run by CI)."""
 import datetime as dt
 import unittest
-from ci_actions_history_cleanup import eligible, protected_runs, UTC
+from ci_actions_history_cleanup import eligible, protected_runs, MAX_DELETE, UTC
 
 
 def run(run_id, workflow=1, conclusion="failure", status="completed",
@@ -11,6 +11,9 @@ def run(run_id, workflow=1, conclusion="failure", status="completed",
 
 
 class RetentionTests(unittest.TestCase):
+    def test_batch_limit(self):
+        self.assertEqual(MAX_DELETE, 600)
+
     def test_latest_five_and_last_success_per_workflow(self):
         runs = [run(i) for i in range(2, 9)] + [
             run(1, conclusion="success"), run(10, workflow=2)]

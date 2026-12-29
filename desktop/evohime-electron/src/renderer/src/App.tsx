@@ -39,7 +39,6 @@ const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ d
 const ScheduledPanel = lazy(() => import('./ScheduledPanel').then((module) => ({ default: module.ScheduledPanel })))
 const OperationsPanel = lazy(() => import('./OperationsPanel').then((module) => ({ default: module.OperationsPanel })))
 const HivePanel = lazy(() => import('./OperationsPanel').then((module) => ({ default: module.HiveDashboard })))
-const PlanReviewPanel = lazy(() => import('./PlanReviewPanel').then((module) => ({ default: module.PlanReviewPanel })))
 const ListeningPanel = lazy(() => import('./ListeningPanel').then((module) => ({ default: module.ListeningPanel })))
 const TracePanel = lazy(() => import('./TracePanel').then((module) => ({ default: module.TracePanel })))
 const ChatSummaryPanel = lazy(() => import('./ChatSummaryPanel').then((module) => ({ default: module.ChatSummaryPanel })))
@@ -72,7 +71,7 @@ const STATE_LABELS: Record<ConnectionState, string> = {
 /** Transient startup phases that collapse into the calm «Запуск» pill on a cold start. */
 const COLD_START_PHASES: readonly ConnectionState[] = ['connecting', 'reconnecting', 'replaying', 'resyncing']
 
-type ViewId = 'chat' | 'scheduled' | 'reviews' | 'operations' | 'hive' | 'listening'
+type ViewId = 'chat' | 'scheduled' | 'operations' | 'hive' | 'listening'
 
 interface ViewDescriptor {
   readonly id: ViewId
@@ -85,9 +84,8 @@ interface ViewDescriptor {
  * scheduled work appear first in the persistent primary navigation.
  */
 const USER_VIEWS: readonly ViewDescriptor[] = [
-  { id: 'reviews', label: 'Ревью планов', icon: 'check-circle' },
   { id: 'hive', label: 'Улей', icon: 'workflow' },
-  { id: 'operations', label: 'Память и Pulse', icon: 'pulse' },
+  { id: 'operations', label: 'Состояние Евы', icon: 'pulse' },
   { id: 'listening', label: 'Слух', icon: 'mic' },
 ]
 
@@ -555,8 +553,17 @@ function AppContent(): React.JSX.Element {
               </div>
             ) : (
               <div className="main__scroll">
-                {translate(view === 'reviews' ? <PlanReviewPanel connection={connection} events={events} /> : null)}
-                {translate(view === 'operations' ? <OperationsPanel connection={connection} events={events} repair={repair} /> : null)}
+                {translate(view === 'operations' && !settingsOpen ? (
+                  <OperationsPanel
+                    connection={connection}
+                    events={events}
+                    repair={repair}
+                    onOpenDiagnostics={() => {
+                      setSettingsTab('diagnostics')
+                      setSettingsOpen(true)
+                    }}
+                  />
+                ) : null)}
                 {translate(view === 'hive' ? (
                   <HivePanel
                     connection={connection}
@@ -606,6 +613,7 @@ function AppContent(): React.JSX.Element {
           workspace={workspace}
           connection={connection}
           events={events}
+          repair={repair}
           appearance={appearance}
           saveFailed={saveFailed}
           onAppearanceChange={setAppearance}

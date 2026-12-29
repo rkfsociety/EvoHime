@@ -14,6 +14,20 @@ describe('navigation boundary', () => {
     expect(app).not.toContain("view === 'plan-artifacts'")
   })
 
+  it('retires standalone plan review while retaining the ordinary chat surface', () => {
+    const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
+
+    expect(app).not.toContain("id: 'reviews'")
+    expect(app).not.toContain("view === 'reviews'")
+    expect(app).not.toContain("import('./PlanReviewPanel')")
+    expect(app).not.toContain('Ревью планов')
+    expect(app).toContain("id: 'chat'")
+    expect(app).toContain('<TaskTimeline')
+    expect(app).toContain("id: 'operations', label: 'Состояние Евы'")
+    expect(app).toContain("view === 'operations' && !settingsOpen")
+    expect(app).toContain("setSettingsTab('diagnostics')")
+  })
+
   it('does not expose Core-only incremental change protocol in the UI', () => {
     const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
 

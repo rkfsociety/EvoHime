@@ -313,6 +313,7 @@ describe('панель «Слух»', () => {
     })
     expect(screen.getByText(/не больше 3 в час и 10 в сутки/)).toBeTruthy()
     expect(screen.getByText(/отбрасывается, а не копится в очередь/)).toBeTruthy()
+    expect(screen.getByText(/во вкладке «Состояние Евы»/)).toBeTruthy()
   })
 
   /**

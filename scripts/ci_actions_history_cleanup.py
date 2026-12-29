@@ -17,7 +17,7 @@ import urllib.request
 UTC = dt.timezone.utc
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 ROOT = f"https://api.github.com/repos/{REPO}"
-MAX_DELETE = 300
+MAX_DELETE = 600
 
 
 def stamp(value):

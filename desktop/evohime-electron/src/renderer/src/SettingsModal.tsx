@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { ListenerRuntimeSection } from './ListenerRuntimeSection'
 import { ProviderForm } from './ProviderForm'
@@ -15,7 +15,7 @@ import { LanguageIntelligencePanel } from './LanguageIntelligencePanel'
 import { PromptStrategyPanel } from './PromptStrategyPanel'
 import { ImageGenerationSettingsPanel } from './ImageGenerationSettingsPanel'
 
-import type { ConnectionState, CoreEvent } from '@shared/api'
+import type { ConnectionState, CoreEvent, RepairStatus } from '@shared/api'
 import { LocalAssistantAccessPanel } from './LocalAssistantAccessPanel'
 import type { UpdateStatus } from '@shared/update'
 import { AppearanceSettingsPanel } from './AppearanceSettingsPanel'
@@ -23,6 +23,8 @@ import { UiIcon, type UiIconName } from './UiIcon'
 import type { AppearanceSettings } from './appearance'
 import { translate, useT } from './i18n'
 import './general-settings-layout.css'
+
+const OperationsDiagnostics = lazy(() => import('./OperationsPanel').then(module => ({ default: module.OperationsPanel })))
 
 export type SettingsTab = 'provider' | 'image_generation' | 'agents' | 'integrations' | 'triggers' | 'speech' | 'skills' | 'tools' | 'diagnostics' | 'appearance' | 'security'
 
@@ -32,6 +34,7 @@ interface SettingsModalProps {
   readonly workspace: string | null
   readonly connection: ConnectionState
   readonly events: readonly CoreEvent[]
+  readonly repair?: RepairStatus | null
   readonly appearance: AppearanceSettings
   readonly onAppearanceChange: (settings: AppearanceSettings) => void
   readonly saveFailed?: boolean
@@ -69,7 +72,7 @@ function isAdvancedTab(id: SettingsTab): boolean {
   return TABS.some(item => item.id === id && item.advanced === true)
 }
 
-export function SettingsModal({ workspace, connection, events, appearance, onAppearanceChange, update, onUpdate, saveFailed, initialTab = 'provider', onClose }: SettingsModalProps): React.JSX.Element {
+export function SettingsModal({ workspace, connection, events, repair, appearance, onAppearanceChange, update, onUpdate, saveFailed, initialTab = 'provider', onClose }: SettingsModalProps): React.JSX.Element {
   const t = useT()
   const [tab, setTab] = useState<SettingsTab>(initialTab)
   const [advancedOpen, setAdvancedOpen] = useState(() => isAdvancedTab(initialTab))
@@ -250,7 +253,12 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
               {translate(tab === 'speech' ? <ListenerRuntimeSection /> : null)}
               {translate(tab === 'skills' ? <SkillCatalogPanel workspace={workspace} connection={connection} events={events} /> : null)}
               {translate(tab === 'tools' ? <AdaptiveToolCatalogPanel connection={connection} events={events} /> : null)}
-              {translate(tab === 'diagnostics' ? <DiagnosticsAndSupportBundlePanel connection={connection} events={events} update={update ?? null} onUpdate={onUpdate} /> : null)}
+              {tab === 'diagnostics' ? <>
+                {translate(<DiagnosticsAndSupportBundlePanel connection={connection} events={events} update={update ?? null} onUpdate={onUpdate} />)}
+                <Suspense fallback={<p role="status">{t('Загрузка')}</p>}>
+                  <OperationsDiagnostics mode="diagnostics" connection={connection} events={events} repair={repair ?? null} />
+                </Suspense>
+              </> : null}
               {translate(tab === 'appearance' ? <AppearanceSettingsPanel settings={appearance} onChange={onAppearanceChange} /> : null)}
               {translate(tab === 'security' ? <SafetyPanel connection={connection} events={events} /> : null)}
             </div>

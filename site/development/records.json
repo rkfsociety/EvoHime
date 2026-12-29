@@ -1,6 +1,20 @@
 {
-  "updated": "2026-12-28",
+  "updated": "2026-12-29",
   "items": [
+    {
+      "id": "simplify-user-status-and-review-2026-12-29",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Упрощение навигации и состояния Евы",
+        "en": "Simplified navigation and Eva status"
+      },
+      "summary": {
+        "ru": "Отдельный маршрут ревью планов убран: проверку Markdown-плана можно запросить в обычном чате. Состояние Евы показывает только важные предупреждения, запросы и действия; техническая информация, обслуживание и журнал ошибок перенесены в расширенные настройки → диагностика. Исторический журнал и Core-контракты сохраняются. Ожидается CI и проверка установленной версии.",
+        "en": "The standalone plan-review route is removed; Markdown plan review can be requested in ordinary chat. Eva status shows important warnings, requests and actions only; technical details, maintenance and error logs move to Advanced settings → Diagnostics. History and Core contracts are preserved. CI and installed-version verification are pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/shell-ui.md"
+    },
     {
       "id": "local-assistant-closed-prerequisites-2026-12-28",
       "kind": "analysis",
