@@ -3219,7 +3219,7 @@ mod tests {
             let path = dir.path().join("db");
             let journal = EventJournal::open(&path).unwrap();
             let mut def = definition();
-            def.project = format!("project-{mode}");
+            def.project = uuid::Uuid::new_v4().to_string();
             let schedule = create_with_chat_mode(&journal, def.clone(), mode)
                 .await
                 .unwrap();
