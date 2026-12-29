@@ -84,7 +84,8 @@
 }
 .hive-task-panel__facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .hive-task-panel__facts > div {
-  padding: 6px 8px; min-width: 0; background: var(--bg-sunken); border: 1px solid var(--border);
+  padding: 7px 9px; min-width: 0; background: linear-gradient(155deg, color-mix(in srgb, var(--accent) 5%, var(--bg-sunken)), var(--bg-sunken));
+  border: 1px solid var(--border);
   border-radius: 9px; display: grid; gap: 3px;
 }
 .hive-task-panel__facts strong { font-size: 18px; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--fg); }
@@ -98,19 +99,40 @@
 }
 .hive-task-checklist li {
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 6px; align-items: start;
-  border: 1px solid var(--border); border-radius: 8px; padding: 5px 7px; min-width: 0;
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
-.hive-task-checklist li[data-status="running"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.hive-task-checklist li[data-status="accepted"] {
+  border-color: color-mix(in srgb, #61cba4 32%, var(--border));
+  background: color-mix(in srgb, #61cba4 6%, transparent);
+}
+.hive-task-checklist li[data-status="running"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.hive-task-checklist li[data-status="failed"] {
+  border-color: color-mix(in srgb, #f1959b 42%, var(--border));
+  background: color-mix(in srgb, #f1959b 7%, transparent);
+}
 .hive-task-checklist__mark {
   border-radius: 50%; width: 18px; height: 18px; display: grid; place-items: center;
   color: var(--fg-muted); border: 1px solid var(--border); line-height: 1;
 }
-.hive-task-checklist li[data-status="accepted"] .hive-task-checklist__mark { color: #61cba4; border-color: #3a8069; }
-.hive-task-checklist li[data-status="failed"] .hive-task-checklist__mark { color: #f1959b; border-color: #a45b62; }
-.hive-task-checklist li[data-status="running"] .hive-task-checklist__mark { color: var(--accent); border-color: var(--accent); }
+.hive-task-checklist li[data-status="accepted"] .hive-task-checklist__mark {
+  color: #61cba4; border-color: #3a8069; background: color-mix(in srgb, #61cba4 14%, transparent);
+}
+.hive-task-checklist li[data-status="failed"] .hive-task-checklist__mark {
+  color: #f1959b; border-color: #a45b62; background: color-mix(in srgb, #f1959b 14%, transparent);
+}
+.hive-task-checklist li[data-status="running"] .hive-task-checklist__mark {
+  color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
 .hive-task-checklist li > div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .hive-task-checklist li strong { font-size: 12px; line-height: 1.3; }
-.hive-task-checklist li span:not(.hive-task-checklist__mark), .hive-task-checklist time { color: var(--fg-muted); font-size: 10px; line-height: 1.4; }
+.hive-task-checklist li span:not(.hive-task-checklist__mark), .hive-task-checklist time { color: var(--fg-muted); font-size: 10.5px; line-height: 1.4; }
+.hive-task-checklist li[data-status="accepted"] span:not(.hive-task-checklist__mark) { color: #61cba4; font-weight: 550; }
+.hive-task-checklist li[data-status="running"] span:not(.hive-task-checklist__mark) { color: color-mix(in srgb, var(--accent) 85%, var(--fg)); font-weight: 550; }
+.hive-task-checklist li[data-status="failed"] span:not(.hive-task-checklist__mark) { color: #f1959b; font-weight: 550; }
 .hive-task-checklist time { max-width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
 .hive-task-panel__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; }
 @media (max-width: 760px) {

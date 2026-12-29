@@ -5258,6 +5258,7 @@ export function HiveDashboard({
               onClick={() => setHiveChatOpen((open) => !open)}
             >
               <UiIcon name="message" size={16} />
+              <span className="hive-chat-icon-btn__label">{translate('Написать Еве')}</span>
               {effectiveActiveApprovals.length > 0 ? (
                 <span className="hive-chat-icon-btn__badge">{effectiveActiveApprovals.length}</span>
               ) : null}

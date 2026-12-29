@@ -78,7 +78,7 @@ export function fitPulseLayoutCamera(
     for (const agent of city.agents) includeCircle(agent.x, agent.y, viewportLabels ? 32 : 72)
     for (const cluster of city.clusters) {
       // Overview labels are placed in screen space; reserve the actual platform and its shallow bevel.
-      const extent = viewportLabels ? cluster.radius * 1.03 + 16 : cluster.radius + 42
+      const extent = viewportLabels ? cluster.radius * 1.03 + 6 : cluster.radius + 42
       if (stableOrbit && city.cityBlocks && city.orbitStretch) {
         // Reserve the entire ellipse, not just the current angular position.
         const { x: sx, y: sy } = city.orbitStretch
@@ -92,7 +92,7 @@ export function fitPulseLayoutCamera(
   }
 
   const x = center?.x ?? (minX + maxX) / 2
-  const y = center?.y ?? (minY + maxY) / 2
+  const y = center?.y ?? ((minY + maxY) / 2 + (viewportLabels ? 14 : 0))
   const boundsWidth = Math.max(1, 2 * Math.max(x - minX, maxX - x, center?.minimumRadius ?? 0))
   const boundsHeight = Math.max(1, 2 * Math.max(y - minY, maxY - y, center?.minimumRadius ?? 0))
   const width = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 800
@@ -114,7 +114,7 @@ export function fitPulseLayoutCamera(
 /** Подписи помещаются внутри viewport, без большой пустой рамки. */
 export function overviewScenePadding(width: number, height: number): number {
   const edge = Math.min(width, height)
-  return Number.isFinite(edge) && edge > 0 ? Math.max(14, Math.min(32, Math.round(edge * .045))) : 28
+  return Number.isFinite(edge) && edge > 0 ? Math.max(10, Math.min(20, Math.round(edge * .028))) : 18
 }
 
 /** Keeps real curved routes inside an automatic viewport without moving its center. */
@@ -983,7 +983,7 @@ function drawOrbitLabels(
   previous: ReadonlyMap<string, OrbitLabelSlot>, variantCache: Map<string, SceneLabelVariant | null>
 ): Map<string, OrbitLabelSlot> {
   const { width, height } = canvas
-  const viewport = { x: 8, y: 8, width: width - 16, height: height - 16 }
+  const viewport = { x: 8, y: 8, width: width - 16, height: Math.max(80, height - 52) }
   const maxTextWidth = Math.min(208, viewport.width - 22)
   if (maxTextWidth < 32 || viewport.height < 26) return new Map()
   const dense = cities.reduce((sum, city) => sum + city.clusters.length, 0) > 18 || camera.zoom < .26
@@ -1083,9 +1083,19 @@ function drawOrbitLabels(
     const { box } = item
     next.set(item.id, { variant: item.variant, slot: item.slot, priority: label.candidate.priority })
     ctx.globalAlpha = label.opacity
-    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 4)
+    ctx.save()
+    ctx.shadowColor = 'rgba(4, 6, 16, 0.72)'
+    ctx.shadowBlur = 8
+    ctx.shadowOffsetY = 2
+    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 7)
     ctx.fillStyle = palette.label; ctx.fill()
-    if (label.candidate.priority >= 6) { ctx.strokeStyle = label.color; ctx.lineWidth = 1; ctx.stroke() }
+    ctx.restore()
+    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 7)
+    ctx.strokeStyle = label.candidate.priority >= 6
+      ? label.color
+      : label.active ? `${label.color}55` : 'rgba(148, 163, 184, 0.24)'
+    ctx.lineWidth = label.candidate.priority >= 6 ? 1.2 : .8
+    ctx.stroke()
     ctx.beginPath(); ctx.arc(box.x + 7, box.y + 3 + variant.lineHeight / 2, label.active ? 2.8 : 2.2, 0, Math.PI * 2)
     ctx.fillStyle = label.color; ctx.fill()
     ctx.font = screenFont(variant.fontSize, 1, 600); ctx.fillStyle = palette.text
@@ -1845,8 +1855,11 @@ export function HivePulseScene({
           // The orbit itself conveys membership; only focused or working links
           // need a visible spoke. Real dispatches are drawn below.
           if (agentHomeLinkVisible(overview, selected, busy)) {
+            if (!selected) {
+              drawLine(ctx, cityLayout.centerX, cityLayout.centerY, agent.x, agent.y, base + '26', 3.5)
+            }
             drawLine(ctx, cityLayout.centerX, cityLayout.centerY, agent.x, agent.y,
-              selected ? palette.accent : base + '60', selected ? 2.3 : 1.1)
+              selected ? palette.accent : base + '8a', selected ? 2.3 : 1.4)
           }
         }
 
@@ -1931,8 +1944,8 @@ export function HivePulseScene({
           ctx.moveTo(from.x, from.y)
           ctx.lineTo(to.x, to.y)
         }
-        ctx.strokeStyle = palette.muted + '48'
-        ctx.lineWidth = 1.15
+        ctx.strokeStyle = palette.accent + '52'
+        ctx.lineWidth = 1.45
         ctx.lineCap = 'round'
         ctx.lineJoin = 'round'
         ctx.stroke()
