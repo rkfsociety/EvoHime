@@ -644,10 +644,9 @@ mod tests {
             .expect("expected DACL normalizes");
         assert_eq!(dacl, expected);
         let directory_dacl = file_dacl_sddl(&directory).expect("directory DACL reads back");
-        assert!(
-            directory_dacl.contains(&format!("(A;OICI;FA;;;{sid})")),
-            "directory must inherit to its contents: {directory_dacl}"
-        );
+        let expected = normalize_dacl_sddl(&format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)"))
+            .expect("expected directory DACL normalizes");
+        assert_eq!(directory_dacl, expected, "directory must inherit to its contents");
         let _ = std::fs::remove_dir_all(&directory);
         assert!(harden_directory_owner_only(&directory).is_err());
     }

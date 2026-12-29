@@ -233,9 +233,15 @@ pub fn receipt_matches(
            AND g.identity_digest=?6 AND g.owner_policy_epoch=?7 AND g.owner_policy_digest=?8
            AND g.expires_at_ms>?9 AND g.updated_at_ms<=?9)",
         params![
-            binding.connection_id, binding.project_id, receipt_revision, binding.parent_revision,
-            binding.project_version, binding.identity_digest, binding.owner_policy_epoch,
-            binding.owner_policy_digest, now_ms,
+            binding.connection_id,
+            binding.project_id,
+            receipt_revision,
+            binding.parent_revision,
+            binding.project_version,
+            binding.identity_digest,
+            binding.owner_policy_epoch,
+            binding.owner_policy_digest,
+            now_ms,
         ],
         |row| row.get(0),
     )
@@ -281,7 +287,9 @@ mod tests {
     }
 
     fn set(db: &mut Connection, b: WriteBinding<'_>, expected: u64) -> Option<u64> {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
         let now = if expected >= 3 { 12 } else { 10 };
         let result = grant(&tx, b, expected, now, 100, 200).unwrap();
         tx.commit().unwrap();
@@ -296,7 +304,16 @@ mod tests {
         assert!(!receipt_matches(&db, b, 1, 10).unwrap());
         assert_eq!(set(&mut db, b, 0), Some(1));
         assert!(receipt_matches(&db, b, 1, 10).unwrap());
-        assert!(!receipt_matches(&db, WriteBinding {project_id: OTHER_PROJECT,..b}, 1, 10).unwrap());
+        assert!(!receipt_matches(
+            &db,
+            WriteBinding {
+                project_id: OTHER_PROJECT,
+                ..b
+            },
+            1,
+            10
+        )
+        .unwrap());
         assert!(!receipt_matches(&db, b, 1, 100).unwrap());
         assert!(!receipt_matches(&db, b, 1, 9).unwrap());
     }
@@ -305,12 +322,16 @@ mod tests {
     fn cas_revocation_tombstone_and_regrant_never_revive_old_receipt() {
         let mut db = db();
         let b = binding();
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
         assert_eq!(revoke(&tx, CONNECTION, PROJECT, 0, 1).unwrap(), Some(1));
         tx.commit().unwrap();
         assert_eq!(set(&mut db, b, 0), None);
         assert_eq!(set(&mut db, b, 1), Some(2));
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
         assert_eq!(revoke(&tx, CONNECTION, PROJECT, 1, 11).unwrap(), None);
         assert_eq!(revoke(&tx, CONNECTION, PROJECT, 2, 11).unwrap(), Some(3));
         tx.commit().unwrap();
@@ -327,18 +348,41 @@ mod tests {
         let b = binding();
         assert_eq!(set(&mut db, b, 0), Some(1));
         for other in [
-            WriteBinding { parent_revision: 4, ..b },
-            WriteBinding { project_version: 8, ..b },
-            WriteBinding { identity_digest: DIFFERENT, ..b },
-            WriteBinding { owner_policy_epoch: 3, ..b },
-            WriteBinding { owner_policy_digest: DIFFERENT, ..b },
+            WriteBinding {
+                parent_revision: 4,
+                ..b
+            },
+            WriteBinding {
+                project_version: 8,
+                ..b
+            },
+            WriteBinding {
+                identity_digest: DIFFERENT,
+                ..b
+            },
+            WriteBinding {
+                owner_policy_epoch: 3,
+                ..b
+            },
+            WriteBinding {
+                owner_policy_digest: DIFFERENT,
+                ..b
+            },
         ] {
             assert!(!receipt_matches(&db, other, 1, 10).unwrap());
         }
-        db.execute("UPDATE remote_conversation_channels SET version=4 WHERE connection_id=?1", [CONNECTION]).unwrap();
+        db.execute(
+            "UPDATE remote_conversation_channels SET version=4 WHERE connection_id=?1",
+            [CONNECTION],
+        )
+        .unwrap();
         assert!(!receipt_matches(&db, b, 1, 10).unwrap());
         assert_eq!(set(&mut db, b, 1), None);
-        let fresh = WriteBinding { parent_revision: 4, owner_policy_epoch: 3, ..b };
+        let fresh = WriteBinding {
+            parent_revision: 4,
+            owner_policy_epoch: 3,
+            ..b
+        };
         assert_eq!(set(&mut db, fresh, 1), Some(2));
         assert!(!receipt_matches(&db, fresh, 1, 10).unwrap());
         assert!(receipt_matches(&db, fresh, 2, 10).unwrap());
@@ -348,15 +392,51 @@ mod tests {
     fn rejects_bad_identity_expiry_overflow_and_missing_parent() {
         let mut db = db();
         let b = binding();
-        assert_eq!(set(&mut db, WriteBinding { identity_digest:"bad", ..b }, 0), None);
-        assert_eq!(set(&mut db, WriteBinding { project_id:"foo", ..b }, 0), None);
-        assert_eq!(set(&mut db, WriteBinding { owner_policy_epoch:0, ..b }, 0), None);
+        assert_eq!(
+            set(
+                &mut db,
+                WriteBinding {
+                    identity_digest: "bad",
+                    ..b
+                },
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            set(
+                &mut db,
+                WriteBinding {
+                    project_id: "foo",
+                    ..b
+                },
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            set(
+                &mut db,
+                WriteBinding {
+                    owner_policy_epoch: 0,
+                    ..b
+                },
+                0
+            ),
+            None
+        );
         assert_eq!(set(&mut db, b, u64::MAX), None);
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
         assert_eq!(grant(&tx, b, 0, 10, 201, 200).unwrap(), None);
         assert_eq!(grant(&tx, b, 0, 10, 10, 200).unwrap(), None);
         tx.commit().unwrap();
-        db.execute("DELETE FROM remote_conversation_channels WHERE connection_id=?1", [CONNECTION]).unwrap();
+        db.execute(
+            "DELETE FROM remote_conversation_channels WHERE connection_id=?1",
+            [CONNECTION],
+        )
+        .unwrap();
         assert_eq!(set(&mut db, b, 0), None);
     }
 
@@ -365,13 +445,17 @@ mod tests {
         let mut db = db();
         for index in 0..MAX_PER_CONNECTION {
             let project = format!("shell-project-{index:064x}");
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
             assert_eq!(revoke(&tx, CONNECTION, &project, 0, 1).unwrap(), Some(1));
             tx.commit().unwrap();
         }
         assert_eq!(set(&mut db, binding(), 0), None);
         let project = format!("shell-project-{:064x}", 0);
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
         assert_eq!(revoke(&tx, CONNECTION, &project, 1, 2).unwrap(), Some(2));
         tx.commit().unwrap();
         assert_eq!(revision(&db, CONNECTION, &project).unwrap(), Some(2));

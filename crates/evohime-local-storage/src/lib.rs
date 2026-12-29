@@ -178,6 +178,8 @@ mod ledger_helpers;
 mod ledger_reconciliation_store;
 mod ledger_store;
 mod legacy_migration;
+/// Closed storage prerequisite for owner-attested project write capabilities.
+pub mod local_assistant_project_write_store;
 /// Persistence for metadata-only local-model adaptation jobs and publication journals.
 pub mod local_model_adaptation_store;
 /// Persistence for local model compatibility gateway state.
@@ -242,8 +244,6 @@ pub(crate) mod reconciliation_verifier;
 mod records;
 /// Persistence for refinement workflow state.
 pub mod refinement_store;
-/// Closed storage prerequisite for owner-attested project write capabilities.
-pub mod local_assistant_project_write_store;
 /// Persistence for remote conversation channel state.
 pub mod remote_conversation_channels_store;
 /// Persistence for research records.

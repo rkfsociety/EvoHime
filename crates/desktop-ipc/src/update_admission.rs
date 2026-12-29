@@ -83,7 +83,11 @@ impl ReservationBinding {
     fn record(&self) -> Vec<u8> {
         let mut record = RESERVED_PREFIX.to_vec();
         record.extend_from_slice(
-            format!("{}\n{}\n{}\n", self.operation_id, self.plan_id, self.generation).as_bytes(),
+            format!(
+                "{}\n{}\n{}\n",
+                self.operation_id, self.plan_id, self.generation
+            )
+            .as_bytes(),
         );
         record
     }

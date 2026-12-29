@@ -3,8 +3,10 @@
 //! the journal database lock; the future write gate also serializes live
 //! owner policy changes with each actual filesystem mutation.
 
-use super::{active_scope, load_active_connection, load_connection, public_fingerprint,
-    valid_hex, valid_id, valid_proposal_id, AuthenticatedIpcClient};
+use super::{
+    active_scope, load_active_connection, load_connection, public_fingerprint, valid_hex, valid_id,
+    valid_proposal_id, AuthenticatedIpcClient,
+};
 use evohime_local_storage::{local_assistant_project_write_store as grants, LocalDatabase};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
@@ -31,8 +33,11 @@ fn native_project_id(id: &str) -> bool {
 }
 
 fn owner(client: &AuthenticatedIpcClient) -> Result<(), &'static str> {
-    if client.client_role != "shell" || !client.owner_shell_verified || client.is_hive_daemon()
-        || client.connection_generation.is_empty() || client.connection_generation.len() > 256
+    if client.client_role != "shell"
+        || !client.owner_shell_verified
+        || client.is_hive_daemon()
+        || client.connection_generation.is_empty()
+        || client.connection_generation.len() > 256
     {
         return Err("permission_denied");
     }
@@ -53,7 +58,8 @@ pub(super) struct PolicySnapshot {
 
 impl PolicySnapshot {
     fn valid(&self) -> bool {
-        if !native_project_id(&self.project_id) || self.project_version <= 0
+        if !native_project_id(&self.project_id)
+            || self.project_version <= 0
             || self.project_version as u64 > MAX_SAFE_INTEGER
             || !valid_hex(&self.identity_digest, 32)
             || !safe_positive(self.owner_policy_epoch)
@@ -71,32 +77,47 @@ impl PolicySnapshot {
         crate::sha256_hex(canonical.as_bytes()) == self.owner_policy_digest
     }
 
-    fn exact_project(&self, project: &crate::typed_agent_handoff_contract::ProjectHandoffIdentity) -> bool {
+    fn exact_project(
+        &self,
+        project: &crate::typed_agent_handoff_contract::ProjectHandoffIdentity,
+    ) -> bool {
         self.project_id == project.project_id
             && self.project_version == project.project_version
             && self.identity_digest == project.identity_digest
     }
 
-    fn binding<'a>(&'a self, connection: &'a str, parent_revision: u64) -> grants::WriteBinding<'a> {
+    fn binding<'a>(
+        &'a self,
+        connection: &'a str,
+        parent_revision: u64,
+    ) -> grants::WriteBinding<'a> {
         grants::WriteBinding {
-            connection_id: connection, parent_revision, project_id: &self.project_id,
-            project_version: self.project_version, identity_digest: &self.identity_digest,
+            connection_id: connection,
+            parent_revision,
+            project_id: &self.project_id,
+            project_version: self.project_version,
+            identity_digest: &self.identity_digest,
             owner_policy_epoch: self.owner_policy_epoch,
             owner_policy_digest: &self.owner_policy_digest,
         }
     }
 }
 
-fn current_project(db: &LocalDatabase, id: &str)
-    -> Result<crate::typed_agent_handoff_contract::ProjectHandoffIdentity, &'static str>
-{
+fn current_project(
+    db: &LocalDatabase,
+    id: &str,
+) -> Result<crate::typed_agent_handoff_contract::ProjectHandoffIdentity, &'static str> {
     if !native_project_id(id) {
         return Err("project_not_available");
     }
-    let project = db.get_project(id).map_err(|_| "storage_failed")?.ok_or("project_not_available")?;
+    let project = db
+        .get_project(id)
+        .map_err(|_| "storage_failed")?
+        .ok_or("project_not_available")?;
     let identity = crate::typed_agent_handoff_contract::resolve_project_identity(&project)
         .map_err(|_| "project_not_available")?;
-    if identity.project_version <= 0 || identity.project_version as u64 > MAX_SAFE_INTEGER
+    if identity.project_version <= 0
+        || identity.project_version as u64 > MAX_SAFE_INTEGER
         || !valid_hex(&identity.identity_digest, 32)
     {
         return Err("project_not_available");
@@ -104,15 +125,22 @@ fn current_project(db: &LocalDatabase, id: &str)
     Ok(identity)
 }
 
-fn parent(db: &Connection, connection: &str, expected: u64, now: i64)
-    -> Result<evohime_service_contract::remote_conversation_channels::ChannelConnection, &'static str>
+fn parent(
+    db: &Connection,
+    connection: &str,
+    expected: u64,
+    now: i64,
+) -> Result<evohime_service_contract::remote_conversation_channels::ChannelConnection, &'static str>
 {
     if !valid_id(connection) || !safe_positive(expected) || now < 0 {
         return Err("invalid_request");
     }
     let record = load_active_connection(db, connection, now)?;
     let scope = active_scope(&record, now)?;
-    if record.revision != expected || !scope.scope_kind.has_all_projects() || !scope.allow_ordinary_tasks {
+    if record.revision != expected
+        || !scope.scope_kind.has_all_projects()
+        || !scope.allow_ordinary_tasks
+    {
         return Err("grant_not_active");
     }
     Ok(record)
@@ -169,21 +197,30 @@ fn write_revision(db: &Connection, connection: &str, project: &str) -> Result<u6
 }
 
 fn next_revision(revision: u64) -> Result<u64, &'static str> {
-    revision.checked_add(1).filter(|next| safe_positive(*next)).ok_or("revision_exhausted")
+    revision
+        .checked_add(1)
+        .filter(|next| safe_positive(*next))
+        .ok_or("revision_exhausted")
 }
 
 // Revocations and the new policy share the same transaction. Each old grant
 // becomes a retained tombstone, preventing a stale receipt from being restored.
-fn revoke_project_grants(tx: &Transaction<'_>, project: &str, keep: Option<&str>, now: i64)
-    -> Result<(), &'static str>
-{
+fn revoke_project_grants(
+    tx: &Transaction<'_>,
+    project: &str,
+    keep: Option<&str>,
+    now: i64,
+) -> Result<(), &'static str> {
     let bad: bool = storage(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM local_assistant_project_write_grants
            WHERE project_id=?1 AND enabled=1 AND (?2 IS NULL OR connection_id<>?2)
              AND (revision>=?3 OR updated_at_ms>?4))",
-        params![project, keep, MAX_SAFE_INTEGER, now], |r| r.get(0),
+        params![project, keep, MAX_SAFE_INTEGER, now],
+        |r| r.get(0),
     ))?;
-    if bad { return Err("revision_conflict"); }
+    if bad {
+        return Err("revision_conflict");
+    }
     storage(tx.execute(
         "UPDATE local_assistant_project_write_grants SET revision=revision+1,enabled=0,
           parent_revision=NULL,project_version=NULL,identity_digest=NULL,owner_policy_epoch=NULL,
@@ -198,10 +235,16 @@ fn revoke_project_grants(tx: &Transaction<'_>, project: &str, keep: Option<&str>
 // connection grants. A changed snapshot invalidates all prior grants; a
 // previously used non-current lineage can never be reactivated, even if a
 // valid old preference file reappears. A revoked epoch cannot be reactivated.
-fn attest_policy(tx: &Transaction<'_>, snapshot: &PolicySnapshot, expected: u64,
-    connection: &str, now: i64) -> Result<u64, &'static str>
-{
-    if !snapshot.valid() || now < 0 { return Err("invalid_policy"); }
+fn attest_policy(
+    tx: &Transaction<'_>,
+    snapshot: &PolicySnapshot,
+    expected: u64,
+    connection: &str,
+    now: i64,
+) -> Result<u64, &'static str> {
+    if !snapshot.valid() || now < 0 {
+        return Err("invalid_policy");
+    }
     let previous = policy(tx, &snapshot.project_id)?;
     if previous.as_ref().map_or(0, |row| row.revision) != expected {
         return Err("revision_conflict");
@@ -218,28 +261,42 @@ fn attest_policy(tx: &Transaction<'_>, snapshot: &PolicySnapshot, expected: u64,
             return Ok(old.revision);
         }
         if old.snapshot.owner_policy_lineage == snapshot.owner_policy_lineage
-            && snapshot.owner_policy_epoch <= old.snapshot.owner_policy_epoch {
+            && snapshot.owner_policy_epoch <= old.snapshot.owner_policy_epoch
+        {
             return Err("policy_stale");
         }
     } else {
         let count: u32 = storage(tx.query_row(
-            "SELECT COUNT(*) FROM local_assistant_owner_write_policies", [], |r| r.get(0),
+            "SELECT COUNT(*) FROM local_assistant_owner_write_policies",
+            [],
+            |r| r.get(0),
         ))?;
-        if count >= MAX_POLICIES { return Err("policy_limit"); }
+        if count >= MAX_POLICIES {
+            return Err("policy_limit");
+        }
     }
-    if previous.as_ref().is_none_or(|old| old.snapshot.owner_policy_lineage != snapshot.owner_policy_lineage) {
+    if previous
+        .as_ref()
+        .is_none_or(|old| old.snapshot.owner_policy_lineage != snapshot.owner_policy_lineage)
+    {
         let seen: bool = storage(tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM local_assistant_owner_write_lineages WHERE project_id=?1 AND lineage=?2)",
             params![snapshot.project_id, snapshot.owner_policy_lineage], |r|r.get(0),
         ))?;
-        if seen { return Err("policy_stale"); }
+        if seen {
+            return Err("policy_stale");
+        }
         let count: u32 = storage(tx.query_row(
-            "SELECT COUNT(*) FROM local_assistant_owner_write_lineages", [], |r| r.get(0),
+            "SELECT COUNT(*) FROM local_assistant_owner_write_lineages",
+            [],
+            |r| r.get(0),
         ))?;
-        if count >= MAX_LINEAGES { return Err("policy_limit"); }
+        if count >= MAX_LINEAGES {
+            return Err("policy_limit");
+        }
         storage(tx.execute(
             "INSERT INTO local_assistant_owner_write_lineages(project_id,lineage) VALUES(?1,?2)",
-            params![snapshot.project_id,snapshot.owner_policy_lineage],
+            params![snapshot.project_id, snapshot.owner_policy_lineage],
         ))?;
     }
     let next = next_revision(expected)?;
@@ -256,7 +313,9 @@ fn attest_policy(tx: &Transaction<'_>, snapshot: &PolicySnapshot, expected: u64,
         params![snapshot.project_id,next,snapshot.project_version,snapshot.identity_digest,
           snapshot.owner_policy_lineage,snapshot.owner_policy_epoch,snapshot.owner_policy_digest,now,expected],
     ))?;
-    if affected != 1 { return Err("revision_conflict"); }
+    if affected != 1 {
+        return Err("revision_conflict");
+    }
     Ok(next)
 }
 
@@ -298,10 +357,15 @@ pub(super) struct Confirm {
 impl OwnerWriteChallenges {
     /// Future trusted owner prepare: exact current grant and project; returns
     /// metadata for a native consent dialog, never a path or execution right.
-    pub(super) fn prepare(&mut self, db: &LocalDatabase, client: &AuthenticatedIpcClient,
-        connection: &str, parent_revision: u64, project: &str, clock: impl Fn() -> i64)
-        -> Result<Value, &'static str>
-    {
+    pub(super) fn prepare(
+        &mut self,
+        db: &LocalDatabase,
+        client: &AuthenticatedIpcClient,
+        connection: &str,
+        parent_revision: u64,
+        project: &str,
+        clock: impl Fn() -> i64,
+    ) -> Result<Value, &'static str> {
         owner(client)?;
         let identity = current_project(db, project)?;
         let now = clock();
@@ -312,16 +376,28 @@ impl OwnerWriteChallenges {
         next_revision(expected_write_revision)?;
         next_revision(expected_policy_revision)?;
         self.pending.retain(|_, item| item.expires_at_ms > now);
-        if self.pending.len() >= MAX_CHALLENGES { return Err("challenge_limit"); }
+        if self.pending.len() >= MAX_CHALLENGES {
+            return Err("challenge_limit");
+        }
         let challenge_id = uuid::Uuid::new_v4().to_string();
         let fingerprint = public_fingerprint(&record.external_identity)?;
-        let deadline = record.expires_at_ms.min(now.saturating_add(CHALLENGE_TTL_MS));
+        let deadline = record
+            .expires_at_ms
+            .min(now.saturating_add(CHALLENGE_TTL_MS));
         let challenge = Challenge {
-            owner_generation: client.connection_generation.clone(), owner_client: client.client_id.clone(),
-            connection: connection.into(), parent_revision, fingerprint: fingerprint.clone(),
-            project: project.into(), project_version: identity.project_version,
-            identity_digest: identity.identity_digest.clone(), expected_write_revision,
-            expected_policy_revision, issued_at_ms: now, expires_at_ms: deadline, parent_expires_at_ms: record.expires_at_ms,
+            owner_generation: client.connection_generation.clone(),
+            owner_client: client.client_id.clone(),
+            connection: connection.into(),
+            parent_revision,
+            fingerprint: fingerprint.clone(),
+            project: project.into(),
+            project_version: identity.project_version,
+            identity_digest: identity.identity_digest.clone(),
+            expected_write_revision,
+            expected_policy_revision,
+            issued_at_ms: now,
+            expires_at_ms: deadline,
+            parent_expires_at_ms: record.expires_at_ms,
         };
         self.pending.insert(challenge_id.clone(), challenge);
         Ok(json!({
@@ -337,23 +413,43 @@ impl OwnerWriteChallenges {
     /// Future owner commit: consume the exact same socket's one-time challenge,
     /// verify every fixed field and current active parent/project, then record
     /// policy + separate grant in one immediate transaction. No execution.
-    pub(super) fn confirm(&mut self, db: &LocalDatabase, client: &AuthenticatedIpcClient,
-        connection: &str, parent_revision: u64, input: Confirm, clock: impl Fn() -> i64)
-        -> Result<Value, &'static str>
-    {
+    pub(super) fn confirm(
+        &mut self,
+        db: &LocalDatabase,
+        client: &AuthenticatedIpcClient,
+        connection: &str,
+        parent_revision: u64,
+        input: Confirm,
+        clock: impl Fn() -> i64,
+    ) -> Result<Value, &'static str> {
         owner(client)?;
         let now = clock();
-        if !valid_proposal_id(&input.challenge) { return Err("invalid_request"); }
-        let challenge = self.pending.get(&input.challenge).ok_or("challenge_stale")?;
-        if challenge.owner_generation != client.connection_generation || challenge.owner_client != client.client_id {
+        if !valid_proposal_id(&input.challenge) {
+            return Err("invalid_request");
+        }
+        let challenge = self
+            .pending
+            .get(&input.challenge)
+            .ok_or("challenge_stale")?;
+        if challenge.owner_generation != client.connection_generation
+            || challenge.owner_client != client.client_id
+        {
             return Err("challenge_stale");
         }
-        let challenge = self.pending.remove(&input.challenge).ok_or("challenge_stale")?;
+        let challenge = self
+            .pending
+            .remove(&input.challenge)
+            .ok_or("challenge_stale")?;
         let snapshot = input.policy;
-        if !input.explicit_consent || !snapshot.valid() || now < challenge.issued_at_ms
-            || challenge.expires_at_ms <= now || challenge.connection != connection
-            || challenge.parent_revision != parent_revision || challenge.fingerprint != input.fingerprint
-            || challenge.project != snapshot.project_id || challenge.project_version != snapshot.project_version
+        if !input.explicit_consent
+            || !snapshot.valid()
+            || now < challenge.issued_at_ms
+            || challenge.expires_at_ms <= now
+            || challenge.connection != connection
+            || challenge.parent_revision != parent_revision
+            || challenge.fingerprint != input.fingerprint
+            || challenge.project != snapshot.project_id
+            || challenge.project_version != snapshot.project_version
             || challenge.identity_digest != snapshot.identity_digest
             || challenge.expected_write_revision != input.expected_write_revision
             || challenge.expected_policy_revision != input.expected_policy_revision
@@ -361,133 +457,238 @@ impl OwnerWriteChallenges {
             return Err("challenge_stale");
         }
         let identity = current_project(db, &snapshot.project_id)?;
-        if !snapshot.exact_project(&identity) { return Err("project_changed"); }
+        if !snapshot.exact_project(&identity) {
+            return Err("project_changed");
+        }
         schema(db.connection())?;
-        let tx = storage(Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate))?;
+        let tx = storage(Transaction::new_unchecked(
+            db.connection(),
+            TransactionBehavior::Immediate,
+        ))?;
         let now = clock();
-        if now < challenge.issued_at_ms || challenge.expires_at_ms <= now { return Err("challenge_stale"); }
+        if now < challenge.issued_at_ms || challenge.expires_at_ms <= now {
+            return Err("challenge_stale");
+        }
         let record = parent(&tx, connection, parent_revision, now)?;
         if record.expires_at_ms != challenge.parent_expires_at_ms
             || public_fingerprint(&record.external_identity)? != input.fingerprint
-            || write_revision(&tx, connection, &snapshot.project_id)? != input.expected_write_revision
+            || write_revision(&tx, connection, &snapshot.project_id)?
+                != input.expected_write_revision
         {
             return Err("revision_conflict");
         }
-        let policy_revision = attest_policy(&tx, &snapshot, input.expected_policy_revision, connection, now)?;
+        let policy_revision = attest_policy(
+            &tx,
+            &snapshot,
+            input.expected_policy_revision,
+            connection,
+            now,
+        )?;
         let write_revision = storage(grants::grant(
-            &tx, snapshot.binding(connection, parent_revision), input.expected_write_revision,
-            now, record.expires_at_ms, record.expires_at_ms,
-        ))?.filter(|revision| safe_positive(*revision)).ok_or("revision_conflict")?;
+            &tx,
+            snapshot.binding(connection, parent_revision),
+            input.expected_write_revision,
+            now,
+            record.expires_at_ms,
+            record.expires_at_ms,
+        ))?
+        .filter(|revision| safe_positive(*revision))
+        .ok_or("revision_conflict")?;
         storage(tx.commit())?;
-        Ok(json!({"schema_version":1,"state":"recorded","connection_id":connection,
+        Ok(
+            json!({"schema_version":1,"state":"recorded","connection_id":connection,
             "project_id":snapshot.project_id,"policy_revision":policy_revision,
             "write_revision":write_revision,"expires_at_ms":record.expires_at_ms,
-            "write_execution_available":false}))
+            "write_execution_available":false}),
+        )
     }
 }
 
 /// Future owner-only revocation of a separate connection/project capability.
 /// A revoked/expired parent is still sufficient to identify the fingerprint,
 /// not to grant. Tombstones fence outstanding confirmations.
-pub(super) fn revoke(db: &LocalDatabase, client: &AuthenticatedIpcClient,
-    connection: &str, fingerprint: &str, project: &str, expected_write_revision: u64, now: i64)
-    -> Result<Value, &'static str>
-{
+pub(super) fn revoke(
+    db: &LocalDatabase,
+    client: &AuthenticatedIpcClient,
+    connection: &str,
+    fingerprint: &str,
+    project: &str,
+    expected_write_revision: u64,
+    now: i64,
+) -> Result<Value, &'static str> {
     owner(client)?;
-    if !native_project_id(project) || now < 0 { return Err("invalid_request"); }
+    if !native_project_id(project) || now < 0 {
+        return Err("invalid_request");
+    }
     next_revision(expected_write_revision)?;
     schema(db.connection())?;
-    let tx = storage(Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate))?;
+    let tx = storage(Transaction::new_unchecked(
+        db.connection(),
+        TransactionBehavior::Immediate,
+    ))?;
     let (_, record) = load_connection(&tx, connection)?;
-    if public_fingerprint(&record.external_identity)? != fingerprint { return Err("fingerprint_mismatch"); }
-    let revision = storage(grants::revoke(&tx, connection, project, expected_write_revision, now))?
-        .ok_or("revision_conflict")?;
+    if public_fingerprint(&record.external_identity)? != fingerprint {
+        return Err("fingerprint_mismatch");
+    }
+    let revision = storage(grants::revoke(
+        &tx,
+        connection,
+        project,
+        expected_write_revision,
+        now,
+    ))?
+    .ok_or("revision_conflict")?;
     storage(tx.commit())?;
-    Ok(json!({"schema_version":1,"state":"revoked","connection_id":connection,"project_id":project,
-        "write_revision":revision,"write_execution_available":false}))
+    Ok(
+        json!({"schema_version":1,"state":"revoked","connection_id":connection,"project_id":project,
+        "write_revision":revision,"write_execution_available":false}),
+    )
 }
 
 /// Future owner main policy invalidation after a mode/config/membership change.
 /// This operation can only narrow. Its CAS binds the exact prior Core policy;
 /// any pending challenge using that revision fails at commit. A later owner
 /// decision needs a strictly newer epoch, or a previously unseen lineage.
-pub(super) fn invalidate(db: &LocalDatabase, client: &AuthenticatedIpcClient,
-    project: &str, expected_policy_revision: u64, expected_digest: &str, now: i64)
-    -> Result<u64, &'static str>
-{
+pub(super) fn invalidate(
+    db: &LocalDatabase,
+    client: &AuthenticatedIpcClient,
+    project: &str,
+    expected_policy_revision: u64,
+    expected_digest: &str,
+    now: i64,
+) -> Result<u64, &'static str> {
     owner(client)?;
-    if !native_project_id(project) || !valid_hex(expected_digest,32) || now < 0 {
+    if !native_project_id(project) || !valid_hex(expected_digest, 32) || now < 0 {
         return Err("invalid_request");
     }
     schema(db.connection())?;
-    let tx = storage(Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate))?;
+    let tx = storage(Transaction::new_unchecked(
+        db.connection(),
+        TransactionBehavior::Immediate,
+    ))?;
     let old = policy(&tx, project)?.ok_or("policy_stale")?;
-    if old.revision != expected_policy_revision || old.snapshot.owner_policy_digest != expected_digest
-        || old.updated_at_ms > now { return Err("revision_conflict"); }
-    if !old.enabled { return Ok(old.revision); }
+    if old.revision != expected_policy_revision
+        || old.snapshot.owner_policy_digest != expected_digest
+        || old.updated_at_ms > now
+    {
+        return Err("revision_conflict");
+    }
+    if !old.enabled {
+        return Ok(old.revision);
+    }
     let next = next_revision(old.revision)?;
     revoke_project_grants(&tx, project, None, now)?;
     let affected = storage(tx.execute(
         "UPDATE local_assistant_owner_write_policies SET enabled=0,revision=?2,updated_at_ms=?3
           WHERE project_id=?1 AND revision=?4 AND enabled=1",
-        params![project,next,now,old.revision],
+        params![project, next, now, old.revision],
     ))?;
-    if affected != 1 { return Err("revision_conflict"); }
+    if affected != 1 {
+        return Err("revision_conflict");
+    }
     storage(tx.commit())?;
     Ok(next)
 }
 
 /// Metadata-only owner inspection for recovery after an unknown confirmation
 /// result. It cannot grant or execute, and requires the exact fingerprint.
-pub(super) fn inspect(db: &LocalDatabase, client: &AuthenticatedIpcClient,
-    connection: &str, fingerprint: &str, project: &str, now: i64)
-    -> Result<Value, &'static str>
-{
+pub(super) fn inspect(
+    db: &LocalDatabase,
+    client: &AuthenticatedIpcClient,
+    connection: &str,
+    fingerprint: &str,
+    project: &str,
+    now: i64,
+) -> Result<Value, &'static str> {
     owner(client)?;
-    if !native_project_id(project) || now < 0 { return Err("invalid_request"); }
+    if !native_project_id(project) || now < 0 {
+        return Err("invalid_request");
+    }
     let (_, record) = load_connection(db.connection(), connection)?;
-    if public_fingerprint(&record.external_identity)? != fingerprint { return Err("fingerprint_mismatch"); }
+    if public_fingerprint(&record.external_identity)? != fingerprint {
+        return Err("fingerprint_mismatch");
+    }
     schema(db.connection())?;
-    let write = write_revision(db.connection(),connection,project)?;
-    let policy = policy(db.connection(),project)?;
-    let state: Option<(bool,i64)> = storage(db.connection().query_row(
-        "SELECT enabled,COALESCE(expires_at_ms,0) FROM local_assistant_project_write_grants
-          WHERE connection_id=?1 AND project_id=?2", params![connection,project],
-        |r|Ok((r.get(0)?,r.get(1)?)),
-    ).optional())?;
+    let write = write_revision(db.connection(), connection, project)?;
+    let policy = policy(db.connection(), project)?;
+    let state: Option<(bool, i64)> = storage(
+        db.connection()
+            .query_row(
+                "SELECT enabled,COALESCE(expires_at_ms,0) FROM local_assistant_project_write_grants
+          WHERE connection_id=?1 AND project_id=?2",
+                params![connection, project],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional(),
+    )?;
     let recorded = if let Some(p) = policy.as_ref() {
-        state.is_some_and(|(enabled,expiry)| enabled && expiry>now)
+        state.is_some_and(|(enabled, expiry)| enabled && expiry > now)
             && p.enabled
-            && receipt_matches(db,connection,record.revision,&p.snapshot,p.revision,write,now)?
-    } else { false };
-    Ok(json!({"schema_version":1,"connection_id":connection,"project_id":project,
+            && receipt_matches(
+                db,
+                connection,
+                record.revision,
+                &p.snapshot,
+                p.revision,
+                write,
+                now,
+            )?
+    } else {
+        false
+    };
+    Ok(
+        json!({"schema_version":1,"connection_id":connection,"project_id":project,
         "write_revision":write,"policy_revision":policy.as_ref().map_or(0,|p|p.revision),
         "state":if recorded {"recorded"} else if write==0 {"not_granted"} else {"inactive"},
-        "write_execution_available":false}))
+        "write_execution_available":false}),
+    )
 }
 
 /// Storage fence only. Even a matching receipt must not authorize execution
 /// without separately proving a live owner attestation and holding the shared
 /// policy/mutation gate through the actual operation.
-pub(super) fn receipt_matches(db: &LocalDatabase, connection: &str, parent_revision: u64,
-    live: &PolicySnapshot, authority_revision: u64, grant_revision: u64, now: i64)
-    -> Result<bool, &'static str>
-{
-    if !live.valid() || !safe_positive(authority_revision) || !safe_positive(grant_revision)
-        || parent(db.connection(),connection,parent_revision,now).is_err()
-        || !current_project(db,&live.project_id).is_ok_and(|project|live.exact_project(&project))
-    { return Ok(false); }
+pub(super) fn receipt_matches(
+    db: &LocalDatabase,
+    connection: &str,
+    parent_revision: u64,
+    live: &PolicySnapshot,
+    authority_revision: u64,
+    grant_revision: u64,
+    now: i64,
+) -> Result<bool, &'static str> {
+    if !live.valid()
+        || !safe_positive(authority_revision)
+        || !safe_positive(grant_revision)
+        || parent(db.connection(), connection, parent_revision, now).is_err()
+        || !current_project(db, &live.project_id).is_ok_and(|project| live.exact_project(&project))
+    {
+        return Ok(false);
+    }
     // A missing table/record is not an entitlement. Do not initialize state
     // on the eventual runtime authorization path.
-    let Some(current) = policy(db.connection(),&live.project_id)? else {return Ok(false)};
-    if !current.enabled || current.revision != authority_revision || current.snapshot != *live
-        || current.updated_at_ms > now { return Ok(false); }
+    let Some(current) = policy(db.connection(), &live.project_id)? else {
+        return Ok(false);
+    };
+    if !current.enabled
+        || current.revision != authority_revision
+        || current.snapshot != *live
+        || current.updated_at_ms > now
+    {
+        return Ok(false);
+    }
     let lineage: bool = storage(db.connection().query_row(
         "SELECT EXISTS(SELECT 1 FROM local_assistant_owner_write_lineages WHERE project_id=?1 AND lineage=?2)",
         params![live.project_id,live.owner_policy_lineage], |r|r.get(0),
     ))?;
-    if !lineage { return Ok(false); }
-    storage(grants::receipt_matches(db.connection(),live.binding(connection,parent_revision),grant_revision,now))
+    if !lineage {
+        return Ok(false);
+    }
+    storage(grants::receipt_matches(
+        db.connection(),
+        live.binding(connection, parent_revision),
+        grant_revision,
+        now,
+    ))
 }
 
 #[cfg(test)]
@@ -497,162 +698,373 @@ mod tests {
 
     fn owner_client() -> AuthenticatedIpcClient {
         AuthenticatedIpcClient {
-            connection_generation:"owner-socket".into(), owner_shell_verified:true,
-            client_id:"installed-owner".into(),client_role:"shell".into(),client_capabilities:vec![],
+            connection_generation: "owner-socket".into(),
+            owner_shell_verified: true,
+            client_id: "installed-owner".into(),
+            client_role: "shell".into(),
+            client_capabilities: vec![],
         }
     }
 
-    fn pair(db: &LocalDatabase, allow_tasks: bool, key: &str) -> (String,String) {
+    fn pair(db: &LocalDatabase, allow_tasks: bool, key: &str) -> (String, String) {
         let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
         let kp = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
-        let pending = super::super::request_pairing(db.connection(), &hex::encode(kp.public_key().as_ref()), key, 10).unwrap();
+        let pending = super::super::request_pairing(
+            db.connection(),
+            &hex::encode(kp.public_key().as_ref()),
+            key,
+            10,
+        )
+        .unwrap();
         let id = pending["connection_id"].as_str().unwrap().to_owned();
         let fingerprint = pending["fingerprint"].as_str().unwrap().to_owned();
         let mut scope = super::super::all_projects_scope();
         scope.allow_ordinary_tasks = allow_tasks;
-        super::super::approve_pairing(db.connection(), &id,1,&format!("approve-{key}"),&fingerprint,&scope,11).unwrap();
-        (id,fingerprint)
+        super::super::approve_pairing(
+            db.connection(),
+            &id,
+            1,
+            &format!("approve-{key}"),
+            &fingerprint,
+            &scope,
+            11,
+        )
+        .unwrap();
+        (id, fingerprint)
     }
 
-    fn snapshot(db:&LocalDatabase,project:&str,lineage:&str,epoch:u64) -> PolicySnapshot {
-        let identity=current_project(db,project).unwrap();
+    fn snapshot(db: &LocalDatabase, project: &str, lineage: &str, epoch: u64) -> PolicySnapshot {
+        let identity = current_project(db, project).unwrap();
         let digest=crate::sha256_hex(format!(
             "eva-local-assistant-source-write-policy-v1\0{lineage}\0{epoch}\0{project}\0{}\0{}\0full\0primary-root:write,edit",
             identity.project_version,identity.identity_digest
         ).as_bytes());
-        PolicySnapshot { project_id:project.into(),project_version:identity.project_version,
-            identity_digest:identity.identity_digest,owner_policy_epoch:epoch,owner_policy_lineage:lineage.into(),
-            owner_policy_digest:digest,permission_mode:"full".into() }
+        PolicySnapshot {
+            project_id: project.into(),
+            project_version: identity.project_version,
+            identity_digest: identity.identity_digest,
+            owner_policy_epoch: epoch,
+            owner_policy_lineage: lineage.into(),
+            owner_policy_digest: digest,
+            permission_mode: "full".into(),
+        }
     }
 
-    fn register(db:&LocalDatabase,path:&std::path::Path) -> String {
+    fn register(db: &LocalDatabase, path: &std::path::Path) -> String {
         std::fs::create_dir(path).unwrap();
-        let path=path.to_str().unwrap();
-        let id=format!("shell-project-{}",crate::task_memory::project_scope_id(path));
-        let input=serde_json::from_value(json!({"title":"Project","workspace_path":path})).unwrap();
-        crate::typed_agent_handoff_contract::register_shell_project(db,&id,0,input).unwrap();
+        let path = path.to_str().unwrap();
+        let id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(path)
+        );
+        let input =
+            serde_json::from_value(json!({"title":"Project","workspace_path":path})).unwrap();
+        crate::typed_agent_handoff_contract::register_shell_project(db, &id, 0, input).unwrap();
         id
     }
 
-    fn confirmation(prepared:&Value,policy:PolicySnapshot) -> Confirm {
-        Confirm { challenge:prepared["challenge"].as_str().unwrap().into(),
-            fingerprint:prepared["fingerprint"].as_str().unwrap().into(),
-            expected_write_revision:prepared["expected_write_revision"].as_u64().unwrap(),
-            expected_policy_revision:prepared["expected_policy_revision"].as_u64().unwrap(),
-            explicit_consent:true,policy }
+    fn confirmation(prepared: &Value, policy: PolicySnapshot) -> Confirm {
+        Confirm {
+            challenge: prepared["challenge"].as_str().unwrap().into(),
+            fingerprint: prepared["fingerprint"].as_str().unwrap().into(),
+            expected_write_revision: prepared["expected_write_revision"].as_u64().unwrap(),
+            expected_policy_revision: prepared["expected_policy_revision"].as_u64().unwrap(),
+            explicit_consent: true,
+            policy,
+        }
     }
 
     #[tokio::test]
     async fn only_same_attested_owner_can_record_one_explicit_cas_grant() {
-        let dir=tempfile::tempdir().unwrap();
-        let journal=crate::EventJournal::open(dir.path().join("events.db")).unwrap();
-        let db=journal.database().lock().await;
-        let project=register(&db,&dir.path().join("repo"));
-        let (connection,fingerprint)=pair(&db,true,"pair-a");
-        let (old,_)=pair(&db,false,"pair-old");
-        let client=owner_client();
-        let mut pending=OwnerWriteChallenges::default();
-        let cli=AuthenticatedIpcClient {client_role:"cli".into(),owner_shell_verified:false,..client.clone()};
-        assert_eq!(pending.prepare(&db,&cli,&connection,2,&project,|| 12),Err("permission_denied"));
-        assert_eq!(pending.prepare(&db,&client,&old,2,&project,|| 12),Err("grant_not_active"));
-        let prepared=pending.prepare(&db,&client,&connection,2,&project,|| 12).unwrap();
-        let p=snapshot(&db,&project,&uuid::Uuid::new_v4().to_string(),1);
-        let other_socket=AuthenticatedIpcClient {connection_generation:"other".into(),..client.clone()};
-        assert_eq!(pending.confirm(&db,&other_socket,&connection,2,confirmation(&prepared,p.clone()),|| 13),Err("challenge_stale"));
-        let result=pending.confirm(&db,&client,&connection,2,confirmation(&prepared,p.clone()),|| 13).unwrap();
-        assert_eq!(result["state"],"recorded");
-        assert_eq!(result["write_execution_available"],false);
-        assert!(receipt_matches(&db,&connection,2,&p,1,1,14).unwrap());
-        assert_eq!(pending.confirm(&db,&client,&connection,2,confirmation(&prepared,p.clone()),|| 14),Err("challenge_stale"));
-        let view=inspect(&db,&client,&connection,&fingerprint,&project,14).unwrap();
-        assert_eq!(view["state"],"recorded");
-        assert_eq!(view["write_execution_available"],false);
+        let dir = tempfile::tempdir().unwrap();
+        let journal = crate::EventJournal::open(dir.path().join("events.db")).unwrap();
+        let db = journal.database().lock().await;
+        let project = register(&db, &dir.path().join("repo"));
+        let (connection, fingerprint) = pair(&db, true, "pair-a");
+        let (old, _) = pair(&db, false, "pair-old");
+        let client = owner_client();
+        let mut pending = OwnerWriteChallenges::default();
+        let cli = AuthenticatedIpcClient {
+            client_role: "cli".into(),
+            owner_shell_verified: false,
+            ..client.clone()
+        };
+        assert_eq!(
+            pending.prepare(&db, &cli, &connection, 2, &project, || 12),
+            Err("permission_denied")
+        );
+        assert_eq!(
+            pending.prepare(&db, &client, &old, 2, &project, || 12),
+            Err("grant_not_active")
+        );
+        let prepared = pending
+            .prepare(&db, &client, &connection, 2, &project, || 12)
+            .unwrap();
+        let p = snapshot(&db, &project, &uuid::Uuid::new_v4().to_string(), 1);
+        let other_socket = AuthenticatedIpcClient {
+            connection_generation: "other".into(),
+            ..client.clone()
+        };
+        assert_eq!(
+            pending.confirm(
+                &db,
+                &other_socket,
+                &connection,
+                2,
+                confirmation(&prepared, p.clone()),
+                || 13
+            ),
+            Err("challenge_stale")
+        );
+        let result = pending
+            .confirm(
+                &db,
+                &client,
+                &connection,
+                2,
+                confirmation(&prepared, p.clone()),
+                || 13,
+            )
+            .unwrap();
+        assert_eq!(result["state"], "recorded");
+        assert_eq!(result["write_execution_available"], false);
+        assert!(receipt_matches(&db, &connection, 2, &p, 1, 1, 14).unwrap());
+        assert_eq!(
+            pending.confirm(
+                &db,
+                &client,
+                &connection,
+                2,
+                confirmation(&prepared, p.clone()),
+                || 14
+            ),
+            Err("challenge_stale")
+        );
+        let view = inspect(&db, &client, &connection, &fingerprint, &project, 14).unwrap();
+        assert_eq!(view["state"], "recorded");
+        assert_eq!(view["write_execution_available"], false);
         assert!(!view.to_string().contains(dir.path().to_str().unwrap()));
     }
 
     #[tokio::test]
     async fn stale_challenge_wrong_policy_and_parent_revocation_fail_closed() {
-        let dir=tempfile::tempdir().unwrap();
-        let journal=crate::EventJournal::open(dir.path().join("events.db")).unwrap();
-        let db=journal.database().lock().await;
-        let project=register(&db,&dir.path().join("repo"));
-        let (connection,_)=pair(&db,true,"pair-a");
-        let client=owner_client();
-        let mut pending=OwnerWriteChallenges::default();
-        let p=snapshot(&db,&project,&uuid::Uuid::new_v4().to_string(),1);
-        let prepared=pending.prepare(&db,&client,&connection,2,&project,|| 12).unwrap();
-        let mut bad=p.clone();bad.permission_mode="ask".into();
-        assert_eq!(pending.confirm(&db,&client,&connection,2,confirmation(&prepared,bad),|| 13),Err("challenge_stale"));
-        assert_eq!(pending.confirm(&db,&client,&connection,2,confirmation(&prepared,p.clone()),|| 13),Err("challenge_stale"));
-        let expired=pending.prepare(&db,&client,&connection,2,&project,|| 14).unwrap();
-        assert_eq!(pending.confirm(&db,&client,&connection,2,confirmation(&expired,p.clone()),|| 14+CHALLENGE_TTL_MS),Err("challenge_stale"));
-        let after_expiry=15+CHALLENGE_TTL_MS;
-        let prepared=pending.prepare(&db,&client,&connection,2,&project,|| after_expiry).unwrap();
-        super::super::revoke_grant(db.connection(),&connection,2,"revoke",after_expiry+1).unwrap();
-        assert!(pending.confirm(&db,&client,&connection,2,confirmation(&prepared,p.clone()),|| after_expiry+2).is_err());
-        assert!(!receipt_matches(&db,&connection,2,&p,1,1,after_expiry+2).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let journal = crate::EventJournal::open(dir.path().join("events.db")).unwrap();
+        let db = journal.database().lock().await;
+        let project = register(&db, &dir.path().join("repo"));
+        let (connection, _) = pair(&db, true, "pair-a");
+        let client = owner_client();
+        let mut pending = OwnerWriteChallenges::default();
+        let p = snapshot(&db, &project, &uuid::Uuid::new_v4().to_string(), 1);
+        let prepared = pending
+            .prepare(&db, &client, &connection, 2, &project, || 12)
+            .unwrap();
+        let mut bad = p.clone();
+        bad.permission_mode = "ask".into();
+        assert_eq!(
+            pending.confirm(
+                &db,
+                &client,
+                &connection,
+                2,
+                confirmation(&prepared, bad),
+                || 13
+            ),
+            Err("challenge_stale")
+        );
+        assert_eq!(
+            pending.confirm(
+                &db,
+                &client,
+                &connection,
+                2,
+                confirmation(&prepared, p.clone()),
+                || 13
+            ),
+            Err("challenge_stale")
+        );
+        let expired = pending
+            .prepare(&db, &client, &connection, 2, &project, || 14)
+            .unwrap();
+        assert_eq!(
+            pending.confirm(
+                &db,
+                &client,
+                &connection,
+                2,
+                confirmation(&expired, p.clone()),
+                || 14 + CHALLENGE_TTL_MS
+            ),
+            Err("challenge_stale")
+        );
+        let after_expiry = 15 + CHALLENGE_TTL_MS;
+        let prepared = pending
+            .prepare(&db, &client, &connection, 2, &project, || after_expiry)
+            .unwrap();
+        super::super::revoke_grant(db.connection(), &connection, 2, "revoke", after_expiry + 1)
+            .unwrap();
+        assert!(pending
+            .confirm(
+                &db,
+                &client,
+                &connection,
+                2,
+                confirmation(&prepared, p.clone()),
+                || after_expiry + 2
+            )
+            .is_err());
+        assert!(!receipt_matches(&db, &connection, 2, &p, 1, 1, after_expiry + 2).unwrap());
     }
 
     #[tokio::test]
     async fn newer_epoch_atomically_fences_other_grants_and_single_revoke_fences_pending_consent() {
-        let dir=tempfile::tempdir().unwrap();
-        let journal=crate::EventJournal::open(dir.path().join("events.db")).unwrap();
-        let db=journal.database().lock().await;
-        let project=register(&db,&dir.path().join("repo"));
-        let (a,af)=pair(&db,true,"pair-a");
-        let (b,_)=pair(&db,true,"pair-b");
-        let client=owner_client();
-        let mut pending=OwnerWriteChallenges::default();
-        let p=snapshot(&db,&project,&uuid::Uuid::new_v4().to_string(),1);
-        for connection in [&a,&b] {
-            let prepared=pending.prepare(&db,&client,connection,2,&project,|| 12).unwrap();
-            pending.confirm(&db,&client,connection,2,confirmation(&prepared,p.clone()),|| 13).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let journal = crate::EventJournal::open(dir.path().join("events.db")).unwrap();
+        let db = journal.database().lock().await;
+        let project = register(&db, &dir.path().join("repo"));
+        let (a, af) = pair(&db, true, "pair-a");
+        let (b, _) = pair(&db, true, "pair-b");
+        let client = owner_client();
+        let mut pending = OwnerWriteChallenges::default();
+        let p = snapshot(&db, &project, &uuid::Uuid::new_v4().to_string(), 1);
+        for connection in [&a, &b] {
+            let prepared = pending
+                .prepare(&db, &client, connection, 2, &project, || 12)
+                .unwrap();
+            pending
+                .confirm(
+                    &db,
+                    &client,
+                    connection,
+                    2,
+                    confirmation(&prepared, p.clone()),
+                    || 13,
+                )
+                .unwrap();
         }
-        let next=snapshot(&db,&project,&p.owner_policy_lineage,2);
-        let prepared=pending.prepare(&db,&client,&b,2,&project,|| 14).unwrap();
-        pending.confirm(&db,&client,&b,2,confirmation(&prepared,next.clone()),|| 15).unwrap();
-        assert!(!receipt_matches(&db,&a,2,&p,1,1,16).unwrap());
-        assert_eq!(write_revision(db.connection(),&a,&project),Ok(2));
-        assert!(receipt_matches(&db,&b,2,&next,2,2,16).unwrap());
-        let stale=pending.prepare(&db,&client,&a,2,&project,|| 17).unwrap();
-        revoke(&db,&client,&a,&af,&project,2,18).unwrap();
-        assert!(pending.confirm(&db,&client,&a,2,confirmation(&stale,next.clone()),|| 19).is_err());
-        assert!(receipt_matches(&db,&b,2,&next,2,2,19).unwrap());
-        assert!(!receipt_matches(&db,&a,2,&next,2,2,19).unwrap());
+        let next = snapshot(&db, &project, &p.owner_policy_lineage, 2);
+        let prepared = pending
+            .prepare(&db, &client, &b, 2, &project, || 14)
+            .unwrap();
+        pending
+            .confirm(
+                &db,
+                &client,
+                &b,
+                2,
+                confirmation(&prepared, next.clone()),
+                || 15,
+            )
+            .unwrap();
+        assert!(!receipt_matches(&db, &a, 2, &p, 1, 1, 16).unwrap());
+        assert_eq!(write_revision(db.connection(), &a, &project), Ok(2));
+        assert!(receipt_matches(&db, &b, 2, &next, 2, 2, 16).unwrap());
+        let stale = pending
+            .prepare(&db, &client, &a, 2, &project, || 17)
+            .unwrap();
+        revoke(&db, &client, &a, &af, &project, 2, 18).unwrap();
+        assert!(pending
+            .confirm(
+                &db,
+                &client,
+                &a,
+                2,
+                confirmation(&stale, next.clone()),
+                || 19
+            )
+            .is_err());
+        assert!(receipt_matches(&db, &b, 2, &next, 2, 2, 19).unwrap());
+        assert!(!receipt_matches(&db, &a, 2, &next, 2, 2, 19).unwrap());
     }
 
     #[tokio::test]
     async fn owner_policy_invalidation_and_retired_lineage_fence_all_connections() {
-        let dir=tempfile::tempdir().unwrap();
-        let journal=crate::EventJournal::open(dir.path().join("events.db")).unwrap();
-        let db=journal.database().lock().await;
-        let project=register(&db,&dir.path().join("repo"));
-        let (a,af)=pair(&db,true,"pair-a");
-        let (b,_)=pair(&db,true,"pair-b");
-        let client=owner_client();
-        let mut pending=OwnerWriteChallenges::default();
-        let p=snapshot(&db,&project,&uuid::Uuid::new_v4().to_string(),1);
-        for connection in [&a,&b] {
-            let prepared=pending.prepare(&db,&client,connection,2,&project,|| 12).unwrap();
-            pending.confirm(&db,&client,connection,2,confirmation(&prepared,p.clone()),|| 13).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let journal = crate::EventJournal::open(dir.path().join("events.db")).unwrap();
+        let db = journal.database().lock().await;
+        let project = register(&db, &dir.path().join("repo"));
+        let (a, af) = pair(&db, true, "pair-a");
+        let (b, _) = pair(&db, true, "pair-b");
+        let client = owner_client();
+        let mut pending = OwnerWriteChallenges::default();
+        let p = snapshot(&db, &project, &uuid::Uuid::new_v4().to_string(), 1);
+        for connection in [&a, &b] {
+            let prepared = pending
+                .prepare(&db, &client, connection, 2, &project, || 12)
+                .unwrap();
+            pending
+                .confirm(
+                    &db,
+                    &client,
+                    connection,
+                    2,
+                    confirmation(&prepared, p.clone()),
+                    || 13,
+                )
+                .unwrap();
         }
-        let stale=pending.prepare(&db,&client,&a,2,&project,|| 14).unwrap();
-        assert_eq!(invalidate(&db,&client,&project,1,&p.owner_policy_digest,15),Ok(2));
-        for connection in [&a,&b] {
-            assert!(!receipt_matches(&db,connection,2,&p,1,1,16).unwrap());
-            assert_eq!(write_revision(db.connection(),connection,&project),Ok(2));
+        let stale = pending
+            .prepare(&db, &client, &a, 2, &project, || 14)
+            .unwrap();
+        assert_eq!(
+            invalidate(&db, &client, &project, 1, &p.owner_policy_digest, 15),
+            Ok(2)
+        );
+        for connection in [&a, &b] {
+            assert!(!receipt_matches(&db, connection, 2, &p, 1, 1, 16).unwrap());
+            assert_eq!(write_revision(db.connection(), connection, &project), Ok(2));
         }
-        assert!(pending.confirm(&db,&client,&a,2,confirmation(&stale,p.clone()),|| 16).is_err());
-        let prepared=pending.prepare(&db,&client,&a,2,&project,|| 17).unwrap();
-        assert_eq!(pending.confirm(&db,&client,&a,2,confirmation(&prepared,p.clone()),|| 18),Err("policy_stale"));
-        let new=snapshot(&db,&project,&uuid::Uuid::new_v4().to_string(),1);
-        let prepared=pending.prepare(&db,&client,&a,2,&project,|| 19).unwrap();
-        pending.confirm(&db,&client,&a,2,confirmation(&prepared,new.clone()),|| 20).unwrap();
-        assert!(receipt_matches(&db,&a,2,&new,3,3,21).unwrap());
-        let rolled_back=snapshot(&db,&project,&p.owner_policy_lineage,2);
-        let prepared=pending.prepare(&db,&client,&a,2,&project,|| 22).unwrap();
-        assert_eq!(pending.confirm(&db,&client,&a,2,confirmation(&prepared,rolled_back),|| 23),Err("policy_stale"));
-        assert_eq!(revoke(&db,&client,&a,&af,&project,3,24).unwrap()["state"],"revoked");
-        assert!(!receipt_matches(&db,&a,2,&new,3,3,25).unwrap());
+        assert!(pending
+            .confirm(&db, &client, &a, 2, confirmation(&stale, p.clone()), || 16)
+            .is_err());
+        let prepared = pending
+            .prepare(&db, &client, &a, 2, &project, || 17)
+            .unwrap();
+        assert_eq!(
+            pending.confirm(
+                &db,
+                &client,
+                &a,
+                2,
+                confirmation(&prepared, p.clone()),
+                || 18
+            ),
+            Err("policy_stale")
+        );
+        let new = snapshot(&db, &project, &uuid::Uuid::new_v4().to_string(), 1);
+        let prepared = pending
+            .prepare(&db, &client, &a, 2, &project, || 19)
+            .unwrap();
+        pending
+            .confirm(
+                &db,
+                &client,
+                &a,
+                2,
+                confirmation(&prepared, new.clone()),
+                || 20,
+            )
+            .unwrap();
+        assert!(receipt_matches(&db, &a, 2, &new, 3, 3, 21).unwrap());
+        let rolled_back = snapshot(&db, &project, &p.owner_policy_lineage, 2);
+        let prepared = pending
+            .prepare(&db, &client, &a, 2, &project, || 22)
+            .unwrap();
+        assert_eq!(
+            pending.confirm(
+                &db,
+                &client,
+                &a,
+                2,
+                confirmation(&prepared, rolled_back),
+                || 23
+            ),
+            Err("policy_stale")
+        );
+        assert_eq!(
+            revoke(&db, &client, &a, &af, &project, 3, 24).unwrap()["state"],
+            "revoked"
+        );
+        assert!(!receipt_matches(&db, &a, 2, &new, 3, 3, 25).unwrap());
     }
 }
