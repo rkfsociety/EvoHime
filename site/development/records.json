@@ -392,6 +392,20 @@
         "en": "A cosmic map with stable orbits, real agents and routes is published; synthetic scenarios are verified. Dense live-project acceptance continues."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/219-0-hive-cinematic-cosmos.md"
+    },
+    {
+      "id": "220",
+      "kind": "roadmap",
+      "status": "planned",
+      "title": {
+        "ru": "Улей: постоянные специалисты проектов",
+        "en": "Hive: persistent project specialists"
+      },
+      "summary": {
+        "ru": "Ручное создание агентов с индивидуальными инструкциями, моделью и приоритетом для Королевы. Шаблоны отложены до реальной ручной проверки.",
+        "en": "Manually configure project specialists with instructions, model and Queen routing priority. Team templates are deferred until live manual acceptance."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/220-0-hive-project-specialists.md"
     }
   ]
 }
