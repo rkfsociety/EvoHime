@@ -2,16 +2,17 @@
 .hive-current-goal {
   box-sizing: border-box;
   min-width: 0;
-  block-size: 84px;
-  min-block-size: 0;
+  block-size: auto;
+  min-block-size: 52px;
+  max-block-size: 66px;
   overflow-y: auto;
   align-content: center;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 4px 10px;
-  padding: 6px 10px;
+  gap: 3px 10px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--hive-hud-border, var(--border));
   background: linear-gradient(110deg, color-mix(in srgb, var(--accent) 10%, var(--hive-hud-bg)), var(--hive-hud-bg) 70%);
 }
@@ -30,12 +31,12 @@
 }
 .hive-current-goal__main strong {
   color: var(--fg);
-  font-size: clamp(13px, 1.1vw, 16px);
+  font-size: clamp(13px, 1.05vw, 15px);
   line-height: 1.25;
   font-weight: 650;
   overflow-wrap: anywhere;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -52,10 +53,10 @@
 }
 .hive-current-goal__open-task { display: none; }
 @container hive-dashboard (max-width: 980px) {
-  .hive-current-goal { block-size: 104px; }
+  .hive-current-goal { max-block-size: 82px; }
 }
 @container hive-dashboard (max-width: 760px) {
-  .hive-current-goal { block-size: 122px; }
+  .hive-current-goal { max-block-size: 98px; }
   .hive-current-goal__open-task { display: inline-flex; flex: none; align-items: center; min-height: 30px; }
 }
 .hive-task-badge {
@@ -100,7 +101,27 @@
 .hive-task-checklist li {
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 6px; align-items: start;
   border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; min-width: 0;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.hive-task-checklist li[data-interactive="true"] {
+  cursor: pointer;
+}
+.hive-task-checklist li[data-interactive="true"]:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.hive-task-checklist__title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.hive-task-checklist__role-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hive-agent-color, var(--accent));
 }
 .hive-task-checklist li[data-status="accepted"] {
   border-color: color-mix(in srgb, #61cba4 32%, var(--border));

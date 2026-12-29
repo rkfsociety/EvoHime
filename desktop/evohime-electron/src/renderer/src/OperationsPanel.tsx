@@ -5047,6 +5047,7 @@ export function HiveDashboard({
     ),
     [hive?.activeAgents, hive?.projects.length, selectedHiveProject?.projectId]
   )
+  const [hoveredTaskChildId, setHoveredTaskChildId] = useState<string | null>(null)
   const selectedActivityAgentId = selectedHiveActiveAgents.some((agent) => agent.id === activityAgentId)
     ? activityAgentId : ''
   const selectActivityAgent = (id: string | null): void => {
@@ -5347,6 +5348,8 @@ export function HiveDashboard({
                       aria-label={cardLabel}
                       title={cardLabel}
                       aria-pressed={selectedActivityAgentId === agent.id}
+                      onMouseEnter={() => setHoveredTaskChildId(agent.id)}
+                      onMouseLeave={() => setHoveredTaskChildId(null)}
                       onClick={() => selectActivityAgent(selectedActivityAgentId === agent.id ? null : agent.id)}
                     >
                       <span className={`hive-agent-button__avatar hive-activity-row__agent--${hiveAgentColorIndex(agentName)}`} aria-hidden="true">
@@ -5403,7 +5406,7 @@ export function HiveDashboard({
             status={observationStatus}
             activeAgentsOnly
             overview
-            selectedAgentId={selectedActivityAgentId || null}
+            selectedAgentId={hoveredTaskChildId || selectedActivityAgentId || null}
             onAgentSelectionChange={selectActivityAgent}
             world={sceneWorld}
             projectMap={liveProjectMap}
@@ -5439,6 +5442,9 @@ export function HiveDashboard({
               connected={connected} waiting={waitingForRun(selectedRun)}
               onSelect={(id) => setSelectedTaskRun(id && selectedProjectIdForDetail ? { projectId: selectedProjectIdForDetail, id } : null)}
               onJournal={openRunJournal}
+              onHoverChild={setHoveredTaskChildId}
+              onSelectChild={(id) => selectActivityAgent(selectedActivityAgentId === id ? null : id)}
+              colorClassForChild={(_id, name) => `hive-activity-row__agent--${hiveAgentColorIndex(name)}`}
               nameForChild={(id) => {
                 const child = selectedHiveActiveAgents.find((agent) => agent.id === id)
                 return child?.displayName ? hiveAgentDisplayName(child.displayName) : null

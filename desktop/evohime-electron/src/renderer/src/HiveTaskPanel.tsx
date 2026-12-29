@@ -160,8 +160,24 @@ interface TaskPanelProps extends TaskViewProps {
   readonly onSelect: (id: string | null) => void
   readonly onJournal: (run: HiveTaskRun) => void
   readonly nameForChild: (id: string) => string | null
+  readonly onHoverChild?: (id: string | null) => void
+  readonly onSelectChild?: (id: string) => void
+  readonly colorClassForChild?: (id: string, name: string) => string
 }
-export function HiveTaskPanel({ data, run, selectedId, title, connected, waiting, onSelect, onJournal, nameForChild }: TaskPanelProps) {
+export function HiveTaskPanel({
+  data,
+  run,
+  selectedId,
+  title,
+  connected,
+  waiting,
+  onSelect,
+  onJournal,
+  nameForChild,
+  onHoverChild,
+  onSelectChild,
+  colorClassForChild
+}: TaskPanelProps) {
   const stale = isStale(data, connected)
   const locale = useAppLocale()
   const counts = useMemo(() => ({
@@ -198,9 +214,20 @@ export function HiveTaskPanel({ data, run, selectedId, title, connected, waiting
             {run.children.map((child) => {
               const childStatus = stale && child.status === 'running' ? 'unknown' : child.status
               const name = (child.receiptVerified ? nameForChild(child.id) : null) ?? translate((child.receiptVerified && child.role !== null && ROLE_LABELS[child.role]) || 'Агент')
-              return <li key={child.id} data-status={childStatus}>
+              const roleDotClass = colorClassForChild ? colorClassForChild(child.id, name) : ''
+              const interactive = Boolean(onHoverChild || (onSelectChild && child.receiptVerified))
+              return <li key={child.id} data-status={childStatus} data-interactive={interactive ? 'true' : undefined}
+                onMouseEnter={onHoverChild ? () => onHoverChild(child.id) : undefined}
+                onMouseLeave={onHoverChild ? () => onHoverChild(null) : undefined}
+                onClick={onSelectChild && child.receiptVerified ? () => onSelectChild(child.id) : undefined}>
                 <span className="hive-task-checklist__mark" aria-hidden="true">{childStatus === 'accepted' ? '✓' : childStatus === 'failed' ? '!' : childStatus === 'reported' ? '↗' : '·'}</span>
-                <div><strong title={name}>{name}</strong><span>{translate(child.receiptVerified ? CHILD_LABELS[childStatus] : 'Запись не подтверждена')}</span></div>
+                <div>
+                  <span className="hive-task-checklist__title-row">
+                    <span className={`hive-task-checklist__role-dot${roleDotClass ? ` ${roleDotClass}` : ''}`} aria-hidden="true" />
+                    <strong title={name}>{name}</strong>
+                  </span>
+                  <span>{translate(child.receiptVerified ? CHILD_LABELS[childStatus] : 'Запись не подтверждена')}</span>
+                </div>
                 <time>{formatHiveTimestamp(child.updatedAtMs, locale)}</time>
               </li>
             })}

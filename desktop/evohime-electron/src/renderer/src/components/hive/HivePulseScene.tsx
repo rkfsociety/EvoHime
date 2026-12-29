@@ -739,12 +739,14 @@ function drawDistrictPlatform(
 /** Реальная привязка агента: дешёвый локальный overlay, не новый растр. */
 function drawPlanetAccessHalo(ctx: CanvasRenderingContext2D, radius: number, hue: number): void {
   const planet = planetBodyRadius(radius)
-  const glow = ctx.createRadialGradient(0, 0, planet * .88, 0, 0, radius * 1.08)
+  const outer = radius * 1.24
+  const glow = ctx.createRadialGradient(0, 0, planet * .86, 0, 0, outer)
   glow.addColorStop(0, districtTint(hue, 0))
-  glow.addColorStop(.23, districtTint(hue, .26))
+  glow.addColorStop(.22, districtTint(hue, .36))
+  glow.addColorStop(.62, districtTint(hue, .12))
   glow.addColorStop(1, districtTint(hue, 0))
   ctx.fillStyle = glow
-  ctx.fillRect(-radius * 1.08, -radius * 1.08, radius * 2.16, radius * 2.16)
+  ctx.fillRect(-outer, -outer, outer * 2, outer * 2)
 }
 
 /** Дешёвая сфера того же физического радиуса; без создания растров. */
@@ -2107,6 +2109,16 @@ export function HivePulseScene({
           }
           if (star) ctx.drawImage(star, -extent, -extent, extent * 2, extent * 2)
           else drawQueen(ctx, cityLayout.queenRadius, palette)
+          if (cityLayout.city.queenWorking || currentWorld.queenWorking) {
+            const pulse = animateActivity ? 0.5 + 0.5 * Math.sin(ambientTime * 2.4) : 0.55
+            const ringRadius = cityLayout.queenRadius * (1.42 + pulse * 0.16)
+            ctx.beginPath()
+            ctx.arc(0, 0, ringRadius, 0, Math.PI * 2)
+            ctx.strokeStyle = palette.working
+            ctx.globalAlpha = dim * (0.22 + pulse * 0.18)
+            ctx.lineWidth = 1.4
+            ctx.stroke()
+          }
           ctx.restore()
         } else {
           ctx.beginPath()

@@ -11913,7 +11913,7 @@ body {
   min-block-size: calc(var(--hive-agent-card-height) + var(--hive-agent-scroll-space));
   grid-auto-flow: column;
   grid-template-rows: var(--hive-agent-card-height);
-  grid-auto-columns: clamp(172px, 15.5vw, 204px);
+  grid-auto-columns: minmax(210px, 280px);
   gap: 6px;
   align-content: start;
   align-items: stretch;
@@ -11925,6 +11925,10 @@ body {
   min-width: 0;
   mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
   -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
+}
+
+.hive-stage--dashboard .hive-hud-agents .hive-agent-list:has(> li:nth-child(3)) {
+  grid-auto-columns: clamp(172px, 15.5vw, 204px);
 }
 
 .hive-stage--dashboard .hive-hud-agents .hive-agent-list::-webkit-scrollbar {
@@ -12383,9 +12387,20 @@ body {
   --hive-provider-inline-inset: 10px;
   position: relative;
   grid-area: provider;
-  padding-inline: var(--hive-provider-inline-inset);
+  padding: 6px var(--hive-provider-inline-inset);
   margin-top: 6px;
-  font-size: 12px;
+  gap: 6px 10px;
+  font-size: 11.5px;
+}
+
+.hive-provider-bar .hive-budget-card__provider-tag {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-sunken));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .hive-provider-bar > span[title] {
@@ -12403,11 +12418,20 @@ body {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 9px;
-  padding: 3px 0;
+  gap: 8px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-sunken);
   color: var(--fg-muted);
   cursor: pointer;
   list-style: none;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.hive-provider-bar__details > summary:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--fg);
 }
 
 .hive-provider-bar__details > summary > span:first-child {
@@ -12434,8 +12458,8 @@ body {
 }
 
 .hive-provider-bar__meter {
-  width: 64px;
-  height: 5px;
+  width: 78px;
+  height: 7px;
   display: block;
   overflow: hidden;
   border-radius: 999px;
@@ -12508,8 +12532,11 @@ body {
   }
   .hive-stage--dashboard .hive-hud-agents h3 { font-size: 11px; }
   .hive-stage--dashboard .hive-hud-agents .hive-agent-list {
-    grid-auto-columns: clamp(204px, 28vw, 232px);
+    grid-auto-columns: minmax(200px, 260px);
     gap: 5px;
+  }
+  .hive-stage--dashboard .hive-hud-agents .hive-agent-list:has(> li:nth-child(3)) {
+    grid-auto-columns: clamp(168px, 22vw, 204px);
   }
   .hive-stage--dashboard .hive-agent-button {
     gap: 6px;
