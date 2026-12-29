@@ -888,7 +888,10 @@ mod tests {
                 "required_tool_calls",
                 serde_json::json!([{"name": "missing.tool"}]),
             ),
-            ("forbidden_tool_calls", serde_json::json!(["calculator.add"])),
+            (
+                "forbidden_tool_calls",
+                serde_json::json!(["calculator.add"]),
+            ),
             ("assertions", serde_json::json!(["impossible requirement"])),
         ] {
             let mut invalid = value.clone();
