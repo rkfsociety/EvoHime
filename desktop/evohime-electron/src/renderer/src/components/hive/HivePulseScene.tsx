@@ -2460,14 +2460,20 @@ export function HivePulseScene({
           ctx.globalAlpha = dim
         }
 
-        // Королева в центре своей песочницы.
+        // Королева (Солнце) в центре своей песочницы — всегда больше самой крупной планеты.
         if (cityLayout.city.hasQueenCitadel) {
           const q = { x: cityLayout.centerX, y: cityLayout.centerY }
+          const maxPlanetRadius = cityLayout.clusters.reduce(
+            (max, cluster) => Math.max(max, sectorPlanetDrawRadius(ctx, cluster, cam.zoom)),
+            0
+          )
+          const rawStarRadius = Math.max(cityLayout.queenRadius, maxPlanetRadius * 1.06)
+          const queenDrawRadius = Math.min(280, Math.ceil(rawStarRadius / 8) * 8)
           ctx.save()
           ctx.translate(q.x, q.y)
-          const starKey = `${cityLayout.queenRadius}:${palette.working}:${dpr}`
+          const starKey = `${queenDrawRadius}:${palette.working}:${dpr}`
           let star = getCosmicSprite(stellarSprites, starKey)
-          const extent = cityLayout.queenRadius * 2.85
+          const extent = queenDrawRadius * 2.85
           if (!star) {
             const sprite = document.createElement('canvas')
             const pixels = Math.min(1024, Math.max(128, Math.ceil(extent * 4 * dpr)))
@@ -2476,22 +2482,22 @@ export function HivePulseScene({
             if (spriteCtx) {
               spriteCtx.translate(pixels / 2, pixels / 2)
               spriteCtx.scale(pixels / (extent * 2), pixels / (extent * 2))
-              drawQueen(spriteCtx, cityLayout.queenRadius, palette)
+              drawQueen(spriteCtx, queenDrawRadius, palette)
               rememberCosmicSprite(stellarSprites, starKey, sprite, 12)
               star = sprite
             }
           }
           if (star) ctx.drawImage(star, -extent, -extent, extent * 2, extent * 2)
-          else drawQueen(ctx, cityLayout.queenRadius, palette)
+          else drawQueen(ctx, queenDrawRadius, palette)
           // Кинематографический анаморфный линзовый блик звезды Ева (pre-baked + additive).
           const flare = cosmicDark ? getStarFlareSprite() : null
           if (flare) {
             const flareBreath = animateActivity ? 0.94 + 0.08 * Math.sin(ambientTime * 1.9) : 1
-            const fw = cityLayout.queenRadius * 6.4 * flareBreath
-            const fh = cityLayout.queenRadius * 1.95 * flareBreath
+            const fw = queenDrawRadius * 4.4 * flareBreath
+            const fh = queenDrawRadius * 1.38 * flareBreath
             ctx.save()
             ctx.globalCompositeOperation = 'lighter'
-            ctx.globalAlpha = dim * (paused ? 0.35 : 0.88)
+            ctx.globalAlpha = dim * (paused ? 0.35 : 0.85)
             ctx.drawImage(flare, -fw / 2, -fh / 2, fw, fh)
             ctx.restore()
           }
@@ -2499,7 +2505,7 @@ export function HivePulseScene({
           const compassRot = animateActivity ? ambientTime * 0.14 : 0
           ctx.save()
           ctx.rotate(compassRot)
-          const compassRadius = cityLayout.queenRadius * 1.68
+          const compassRadius = queenDrawRadius * 1.32
           ctx.beginPath()
           ctx.arc(0, 0, compassRadius, 0, Math.PI * 2)
           ctx.setLineDash([12, 10, 3, 10])
@@ -2519,7 +2525,7 @@ export function HivePulseScene({
           ctx.restore()
           if (paused) {
             ctx.beginPath()
-            ctx.arc(0, 0, cityLayout.queenRadius * 1.38, 0, Math.PI * 2)
+            ctx.arc(0, 0, queenDrawRadius * 1.18, 0, Math.PI * 2)
             ctx.strokeStyle = palette.paused
             ctx.globalAlpha = dim * 0.45
             ctx.lineWidth = 1.4
@@ -2528,7 +2534,7 @@ export function HivePulseScene({
             ctx.setLineDash([])
           } else if (cityLayout.city.queenWorking || currentWorld.queenWorking) {
             const pulse = animateActivity ? 0.5 + 0.5 * Math.sin(ambientTime * 2.4) : 0.55
-            const ringRadius = cityLayout.queenRadius * (1.42 + pulse * 0.16)
+            const ringRadius = queenDrawRadius * (1.20 + pulse * 0.10)
             ctx.beginPath()
             ctx.arc(0, 0, ringRadius, 0, Math.PI * 2)
             ctx.strokeStyle = palette.working
@@ -2538,7 +2544,7 @@ export function HivePulseScene({
             if (animateActivity) {
               const waveT = (ambientTime * 0.45) % 1
               ctx.beginPath()
-              ctx.arc(0, 0, cityLayout.queenRadius * (1.35 + waveT * 1.6), 0, Math.PI * 2)
+              ctx.arc(0, 0, queenDrawRadius * (1.18 + waveT * 1.1), 0, Math.PI * 2)
               ctx.strokeStyle = palette.working
               ctx.globalAlpha = dim * (1 - waveT) * (1 - waveT) * 0.34
               ctx.lineWidth = 1.4
