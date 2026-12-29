@@ -2,6 +2,46 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "api-readonly-route-and-context-core1012-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001012",
+      "model": null,
+      "provider": "literouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 25,
+        "toolCalls": 36,
+        "completedTasks": 1
+      },
+      "source": "docs/audit-local-assistant-live-1375-2026-12-29.md",
+      "note": {
+        "ru": "Подписанный read-only чат завершён, 25 запросов и ответов, 36 инструментов; 5 событий чтения без прогресса. Маршрут literouter подтверждён, точная модель ответа не установлена. Ожидался Qwen через RouteMi, API seed использовал core_default. Панель контекста пуста.",
+        "en": "Signed read-only chat completed with 25 model requests and responses, 36 tool calls and five read-no-progress events. LiteRouter route confirmed; exact response model unverified. RouteMi Qwen was expected; API seed used core_default. Context panel remained empty."
+      }
+    },
+    {
+      "id": "api-navigation-snapshot-ui576-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.0576",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1375-2026-12-29.md",
+      "note": {
+        "ru": "Настройки открыты с подтверждением; другой экран недоступен до ручного закрытия. API не вернул подтверждённого снимка. Удаление прежних тестовых чатов не подтверждено.",
+        "en": "Settings opening confirmed; another view unavailable until manual close. No confirmed API screenshot. Deletion of previous test chats not confirmed."
+      }
+    },
+    {
       "id": "ordinary-api-readonly-scroll-core1011-2026-12-29",
       "date": "2026-12-29",
       "platform": "Windows",
@@ -4726,6 +4766,66 @@
     }
   ],
   "issues": [
+    {
+      "id": "api-navigation-settings-snapshot-2026-12-29",
+      "area": "ui",
+      "status": "open",
+      "title": {
+        "ru": "Навигация из настроек и снимок API не подтверждены",
+        "en": "Leaving settings and API screenshot unconfirmed"
+      },
+      "note": {
+        "ru": "UI 576: открытие настроек подтверждено, штатный выход заблокирован, снимок недоступен; нельзя ослаблять защиту несохранённых данных.",
+        "en": "UI 576: settings opening confirmed, normal exit blocked, snapshot unavailable; unsaved-data protection must remain intact."
+      },
+      "source": "docs/audit-local-assistant-live-1375-2026-12-29.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "api-chat-context-empty-2026-12-29",
+      "area": "ui",
+      "status": "open",
+      "title": {
+        "ru": "Контекст завершённого API-чата пуст",
+        "en": "Completed API chat context is empty"
+      },
+      "note": {
+        "ru": "UI 576: после 25 запросов модели ожидание обращения к модели сохраняется; требуется проверка привязки чата.",
+        "en": "UI 576: still awaiting first model request after 25 calls; chat binding must be verified."
+      },
+      "source": "docs/audit-local-assistant-live-1375-2026-12-29.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "api-core-default-route-selection-2026-12-29",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "API-чат не наследует выбранный явно маршрут",
+        "en": "API chat lacks explicit bound route"
+      },
+      "note": {
+        "ru": "Core 1012: literouter подтверждён при ожидаемом RouteMi/Qwen; нужен контракт выбора и проверка фактической модели.",
+        "en": "Core 1012: LiteRouter confirmed while RouteMi/Qwen expected; explicit binding and actual model verification required."
+      },
+      "source": "docs/audit-local-assistant-live-1375-2026-12-29.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "signed-followup-live-unconfirmed-core1011-2026-12-29",
       "area": "core",

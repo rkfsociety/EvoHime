@@ -13,10 +13,11 @@ try {
     $env:GITHUB_OUTPUT = $output
     $head = git rev-parse HEAD
     $cases = @(
-        @{ Event='push'; Base='3f1799696e536c58085c3c63280903217d6abef2'; Target='d6b7ba648059d22117db28e7bdfd3eb28381e00f'; Electron='true'; Rust='false' },
-        @{ Event='push'; Base=$head; Electron='false'; Rust='false' },
-        @{ Event='push'; Base=('0' * 40); Electron='true'; Rust='true' },
-        @{ Event='workflow_dispatch'; Base=$head; Electron='true'; Rust='true' }
+        @{ Event='push'; Base='3f1799696e536c58085c3c63280903217d6abef2'; Target='d6b7ba648059d22117db28e7bdfd3eb28381e00f'; Electron='true'; Rust='false'; SourceValidation='true' },
+        @{ Event='push'; Base=$head; Electron='false'; Rust='false'; SourceValidation='true' },
+        @{ Event='push'; Base=('0' * 40); Electron='true'; Rust='true'; SourceValidation='true' },
+        @{ Event='workflow_dispatch'; Base=$head; Electron='true'; Rust='true'; SourceValidation='false' },
+        @{ Event='push'; Base='0a70879cdcedb336dc15d11264262e96b35171ba'; Target='4d7fc53fe8db4ef90980a3216913e3ad8cae8d9f'; Electron='true'; Rust='true'; SourceValidation='false' }
     )
     foreach ($case in $cases) {
         Clear-Content -LiteralPath $output
@@ -25,13 +26,13 @@ try {
         & ([scriptblock]::Create($script))
         $values = @{}
         Get-Content $output | ForEach-Object { $key, $value = $_ -split '=', 2; $values[$key] = $value }
-        if ($values.electron -ne $case.Electron -or $values.rust -ne $case.Rust) { throw "Incorrect selection: $($case.Event) / $($case.Base)" }
+        if ($values.electron -ne $case.Electron -or $values.rust -ne $case.Rust -or $values.source_validation -ne $case.SourceValidation) { throw "Incorrect selection: $($case.Event) / $($case.Base)" }
         $manifests = @($values.rust_manifests | ConvertFrom-Json)
         foreach ($manifest in $manifests) {
             if ([IO.Path]::IsPathRooted($manifest) -or -not (Test-Path $manifest)) { throw "Nonportable manifest: $manifest" }
         }
     }
-    Write-Host 'CI selection: PASS (push, empty diff, missing base, manual release)'
+    Write-Host 'CI selection: PASS (push, release push, empty diff, missing base, manual release)'
 } finally {
     Pop-Location
     $env:GITHUB_WORKSPACE = $originalWorkspace

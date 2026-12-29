@@ -2,8 +2,28 @@ package com.evohime.android;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class DiagnosticLogTest {
-    @Test public void stableEventHasOnlyNumericMetadata(){
-        assertEquals("123 APK_ERROR 1\n",DiagnosticLog.line(123,DiagnosticLog.Event.APK_ERROR,1));
+    @Test public void exportRejectsMalformedEventsAndUiScopeTokens() throws Exception {
+        java.io.File directory=java.nio.file.Files.createTempDirectory("eva-invalid-logs").toFile();
+        java.io.File ui=new java.io.File(directory,"android-ui-diagnostics.log");
+        java.io.File core=new java.io.File(directory,"android-native-diagnostics.log");
+        try {
+            java.nio.file.Files.write(ui.toPath(),("100 APK_ERROR 1\n"+
+                "101 APK_ERROR 2 secret-provider-response\n"+
+                "102 CHAT_OK 0 123456789 987654321\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.write(core.toPath(),("103 provider_timeout 0\n"+
+                "104 run_started 1 0 987654321\n"+
+                "105 provider_api secret\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.io.ByteArrayOutputStream output=new java.io.ByteArrayOutputStream();
+            DiagnosticLog.export(directory,output,0);
+            String report=output.toString("UTF-8");
+            assertTrue(report.contains("[APK_ERROR 1]"));
+            assertTrue(report.contains("[provider_timeout 0]"));
+            assertFalse(report.contains("[APK_ERROR 2]"));
+            assertFalse(report.contains("[CHAT_OK 0]"));
+            assertFalse(report.contains("[run_started 1]"));
+            assertFalse(report.contains("secret-provider-response"));
+            assertFalse(report.contains("987654321"));
+        } finally {ui.delete();core.delete();directory.delete();}
     }
     @Test public void readableEventsPreserveMeaningWithoutInventingHttpStatus(){
         assertTrue(DiagnosticLog.describe("provider_api",0).contains("неизвестен"));

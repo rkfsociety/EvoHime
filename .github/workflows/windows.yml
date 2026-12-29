@@ -1,9 +1,19 @@
 name: native package acceptance
 
-# Полный native package acceptance запускается только вручную; на PR
-# выполняются только targeted-проверки затронутого графа.
+# Полный native package acceptance запускается только вручную. PR и push
+# без повышения версии проверяют затронутый граф без публикации релизов.
 on:
   pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'desktop/evohime-electron/**'
+      - 'scripts/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -22,13 +32,15 @@ concurrency:
 jobs:
   # Что именно затронул коммит.
   #
-  # На PR jobs включаются по затронутым путям; push-маршрутизация выполняется
-  # центральным module-router.yml.
+  # На PR и push без release version bump jobs включаются по затронутым путям.
+  # Публикацией на push по-прежнему управляет только module-router.yml.
   changes:
     name: Изменения
     runs-on: windows-latest
     timeout-minutes: 10
     outputs:
+      source_validation: ${{ steps.filter.outputs.source_validation }}
+      automation_gate: ${{ steps.filter.outputs.automation_gate }}
       rust: ${{ steps.filter.outputs.rust }}
       electron: ${{ steps.filter.outputs.electron }}
       native: ${{ steps.filter.outputs.native }}
@@ -76,13 +88,17 @@ jobs:
           $all = $files -contains 'ALL'
           function Match([string] $pattern) { return $all -or (($files | Where-Object { $_ -match $pattern }).Count -gt 0) }
 
-          $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
+          # Не запускаем дублирующий targeted graph при обычной публикации.
+          # Если базовый SHA неизвестен, проверяем всё вместо молчаливого пропуска.
+          $sourceValidation = '${{ github.event_name }}' -eq 'push' -and ($all -or -not (Match '^release-versions/'))
+          $automationGate = Match '^scripts/(automation-release-gate\.tests\.ps1|release-evidence\.tests\.ps1|cargo-lib-test-gate(\.tests)?\.ps1)$'
+          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
           $workspaceIds = [System.Collections.Generic.HashSet[string]]::new()
           $metadata.workspace_members | ForEach-Object { [void]$workspaceIds.Add($_) }
           $workspacePackages = @($metadata.packages | Where-Object { $workspaceIds.Contains($_.id) })
           $changedRust = [System.Collections.Generic.HashSet[string]]::new()
-          if ($all -or (Match '^Cargo\.(toml|lock)$')) {
+          if ($all -or (Match '^(Cargo\.(toml|lock)$|\.cargo/)')) {
             $workspacePackages | ForEach-Object { [void]$changedRust.Add($_.name) }
           } else {
             foreach ($package in $workspacePackages) {
@@ -104,7 +120,7 @@ jobs:
           } while ($selected.Count -ne $count)
 
           $rust = $selected.Count -gt 0
-          $electron = Match '^(desktop/evohime-electron/|crates/desktop-ipc/proto/)'
+          $electron = Match '^(desktop/evohime-electron/|crates/desktop-ipc/proto/|\.github/workflows/ui-bundle\.yml$)'
           $tooling = Match '^(scripts/|\.github/workflows/)'
           $native = $rust -or $electron -or $tooling
           $docs = Match '^(docs/|README\.md$|AGENTS\.md$|SECURITY\.md$|\.project/|installer/.*\.(md|txt)$|crates/.*/README\.md$|tests/.*/README\.md$)'
@@ -113,6 +129,8 @@ jobs:
           $manifestJson = ConvertTo-Json -InputObject @($workspacePackages | Where-Object { $selected.Contains($_.name) } | Sort-Object name | ForEach-Object { [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $_.manifest_path).Replace('\','/') }) -Compress
           if ($selected.Count -eq 0) { $rustJson = '[]' }
           if ($selected.Count -eq 0) { $manifestJson = '[]' }
+          "source_validation=$($sourceValidation.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "automation_gate=$($automationGate.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "rust=$($rust.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "electron=$($electron.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "native=$($native.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -134,13 +152,14 @@ jobs:
         shell: pwsh
         run: ./scripts/documentation.tests.ps1
 
-  # На PR проверяется только изменённый Rust-граф.
+  # На PR и source-only push проверяется изменённый Rust-граф.
   rust-targeted:
     name: Rust — изменённые компоненты
     needs: changes
     if: >-
       always()
-      && github.event_name == 'pull_request'
+      && needs.changes.result == 'success'
+      && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true')
       && needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
@@ -165,6 +184,7 @@ jobs:
         run: |
           $packages = @($env:RUST_PACKAGES | ConvertFrom-Json)
           $manifests = @($env:RUST_MANIFESTS | ConvertFrom-Json)
+          if ($packages.Count -eq 0 -or $packages.Count -ne $manifests.Count) { throw 'Empty or inconsistent Rust test selection' }
           for ($i = 0; $i -lt $packages.Count; $i++) {
             $package = $packages[$i]
             $manifest = $manifests[$i]
@@ -178,6 +198,64 @@ jobs:
             cargo build --locked -p $package
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+  rust-unix-security:
+    name: Rust — Unix security regressions
+    needs: changes
+    if: >-
+      always()
+      && needs.changes.result == 'success'
+      && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true')
+      && needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-linux-ci-unix-security-${{ runner.arch }}
+          cache-on-failure: true
+      - run: cargo fmt --all -- --check
+      - name: Verify Unix security regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in \
+            build::tests::symlinked_path_is_rejected_not_followed \
+            hive_delegation::tests::scoped_paths_reject_links_to_other_agent_directories \
+            workspace_sets::tests::search_never_follows_a_symlink_to_another_root \
+            unix_pipe_server::tests::creates_owner_only_socket_and_session_context
+          do
+            cargo test --locked -p evohime-core --lib "$name" -- --exact | tee "$RUNNER_TEMP/extra-unix-test.log"
+            grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/extra-unix-test.log"
+          done
+
+  automation-gate-validation:
+    name: Automation — проверка CI-гейта
+    needs: changes
+    if: needs.changes.result == 'success' && needs.changes.outputs.source_validation == 'true' && needs.changes.outputs.automation_gate == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUST_MIN_STACK: 33554432
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-windows-automation-validation-${{ runner.arch }}
+          cache-on-failure: true
+      - name: Регрессия учёта реально выполненных тестов
+        shell: pwsh
+        run: ./scripts/cargo-lib-test-gate.tests.ps1
+      - name: Граница runtime автоматизации
+        shell: pwsh
+        run: ./scripts/automation-release-gate.tests.ps1
 
   rust-heavy:
     name: Rust — тесты и security-гейты
@@ -280,13 +358,14 @@ jobs:
           path: artifacts/eval-gate/summary.jsonl
           if-no-files-found: ignore
 
-  # На PR проверяется и собирается только изменённый Electron shell.
+  # На PR и source-only push проверяется и собирается изменённый Electron shell.
   electron-targeted:
     name: Electron — изменённый shell
     needs: changes
     if: >-
       always()
-      && github.event_name == 'pull_request'
+      && needs.changes.result == 'success'
+      && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true')
       && needs.changes.outputs.electron == 'true'
     runs-on: windows-latest
     timeout-minutes: 30

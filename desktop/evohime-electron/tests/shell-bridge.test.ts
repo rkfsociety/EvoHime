@@ -1747,6 +1747,96 @@ describe('ambient listening bridge', () => {
   })
 })
 
+describe('agent role profile and human work item IPC contracts', () => {
+  // These are bridge contracts, not evidence that an unmounted profile panel
+  // is available or that Core has accepted a role or changed permissions.
+  const scope = {
+    requestId: 'request-1',
+    ownerScope: 'agent-role-profiles',
+    idempotencyKey: 'key-1'
+  }
+
+  it('sends a role profile list as a read request without renderer-supplied data', () => {
+    expect(invoke('agentRoleProfiles.list', {
+      ...scope,
+      raw_prompt: 'private prompt',
+      credentials: 'private credential',
+      executable_code: 'untrusted code'
+    })).toEqual({ ok: true, value: { accepted: true } })
+    expect(sent).toEqual([{
+      agentRoleProfilesList: {
+        schemaVersion: 1, ...scope, operation: 'list',
+        payload: Buffer.from('{}'), expectedRevision: 0
+      }
+    }])
+  })
+
+  it('forwards a role start with only the declared identifiers, revision and requested grants', () => {
+    const grants = Array.from({ length: 33 }, (_, index) => `grant-${index}`)
+    expect(invoke('agentRoleProfiles.start', {
+      ...scope, runId: 'run-1', profileId: 'profile-1', revision: 2,
+      requestedGrants: [...grants, 17], credentials: 'private credential',
+      raw_prompt: 'private prompt', executable_code: 'untrusted code'
+    })).toEqual({ ok: true, value: { accepted: true } })
+    expect(sent).toEqual([{
+      agentRoleProfilesAction: {
+        schemaVersion: 1, ...scope, operation: 'start',
+        payload: Buffer.from(JSON.stringify({
+          run_id: 'run-1', profile_id: 'profile-1', revision: 2,
+          requested_grants: grants.slice(0, 32)
+        })),
+        expectedRevision: 0
+      }
+    }])
+  })
+
+  it('rejects invalid role identifiers and revisions before sending anything', () => {
+    for (const payload of [
+      { ...scope, profileId: 'profile-1', runId: '', revision: 2 },
+      { ...scope, profileId: 'profile-1', runId: 'run-1', revision: 0 },
+      { ...scope, profileId: 'profile-1', runId: 'run-1', revision: 2, ownerScope: '' }
+    ]) {
+      expect(invoke('agentRoleProfiles.start', payload)).toMatchObject({ ok: false, code: 'invalid-payload' })
+    }
+    expect(sent).toEqual([])
+  })
+
+  it('sends human item list and typed answer without attaching approval or credentials', () => {
+    const humanScope = { ...scope, ownerScope: 'human-work-items' }
+    expect(invoke('humanWorkItems.list', {
+      ...humanScope, approval: true, credentials: 'private credential', raw_prompt: 'private prompt'
+    })).toEqual({ ok: true, value: { accepted: true } })
+    expect(invoke('humanWorkItems.submit', {
+      ...humanScope, itemId: 'question-1', expectedRevision: 3, response: 'allow',
+      approval: true, credentials: 'private credential', raw_prompt: 'private prompt'
+    })).toEqual({ ok: true, value: { accepted: true } })
+    expect(sent).toEqual([
+      { humanWorkItems: {
+        schemaVersion: 1, ...humanScope, operation: 'list',
+        payload: Buffer.from('{}'), expectedRevision: 0
+      } },
+      { humanWorkItems: {
+        schemaVersion: 1, ...humanScope, operation: 'submit',
+        payload: Buffer.from(JSON.stringify({ item_id: 'question-1', response: 'allow' })),
+        expectedRevision: 3
+      } }
+    ])
+  })
+
+  it('rejects malformed human answers and invalid revisions without sending commands', () => {
+    const valid = { ...scope, ownerScope: 'human-work-items', itemId: 'question-1', expectedRevision: 3, response: 'yes' }
+    for (const payload of [
+      { ...valid, response: { approval: true } },
+      { ...valid, response: '' },
+      { ...valid, itemId: '' },
+      { ...valid, expectedRevision: -1 }
+    ]) {
+      expect(invoke('humanWorkItems.submit', payload)).toMatchObject({ ok: false, code: 'invalid-payload' })
+    }
+    expect(sent).toEqual([])
+  })
+})
+
 describe('workflow orchestration bridge', () => {
   /**
    * Оболочка только пересылает намерение. Ни граф, ни порядок узлов, ни

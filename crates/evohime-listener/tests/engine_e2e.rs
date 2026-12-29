@@ -1,16 +1,15 @@
 //! Прогон настоящего движка распознавания.
 //!
 //! Тест по умолчанию не выполняется: CI обязан быть зелёным без DLL и без
-//! модели, а они весят сотни мегабайт и не лежат в репозитории. Включается он
-//! так же, как `EVOHIME_UPDATE_E2E` у обновления, — переменной окружения, но
-//! на стороне Rust: ранний выход вместо `#[ignore]`, чтобы включение не
-//! требовало ещё и отдельного флага `--ignored`.
+//! модели, а они весят сотни мегабайт и не лежат в репозитории. Ручной
+//! прогон явно помечен как ignored; без фикстуры и ожидаемого текста он
+//! завершится ошибкой, а не будет учтён как пройденный тест.
 //!
 //! ```text
-//! $env:EVOHIME_LISTENER_ENGINE_E2E='1'
 //! $env:EVOHIME_LISTENER_TOOLS_DIR='C:\...\tools\listener'
 //! $env:EVOHIME_LISTENER_ENGINE_FIXTURE='C:\...\utterance-16k-mono.wav'
-//! cargo test -p evohime-listener --test engine_e2e
+//! $env:EVOHIME_LISTENER_ENGINE_EXPECTED_TEXT='ожидаемый текст записи'
+//! cargo test -p evohime-listener --test engine_e2e real_engine_transcribes_a_fixture_when_enabled -- --ignored
 //! ```
 //!
 //! Без переменных остаётся детерминированный путь на `FixtureEngine`: он
@@ -21,9 +20,9 @@ use evohime_listener::EngineUnavailable;
 use evohime_listener::{EngineError, FixtureEngine, SpeechEngine};
 
 #[cfg(windows)]
-const ENABLE: &str = "EVOHIME_LISTENER_ENGINE_E2E";
-#[cfg(windows)]
 const FIXTURE: &str = "EVOHIME_LISTENER_ENGINE_FIXTURE";
+#[cfg(windows)]
+const EXPECTED_TEXT: &str = "EVOHIME_LISTENER_ENGINE_EXPECTED_TEXT";
 
 #[test]
 fn fixture_engine_satisfies_the_contract_without_any_runtime() {
@@ -40,13 +39,11 @@ fn fixture_engine_satisfies_the_contract_without_any_runtime() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "requires verified Windows whisper runtime, WAV and expected transcript"]
 fn real_engine_transcribes_a_fixture_when_enabled() {
     use evohime_listener::engine::whisper_dll::WhisperDllEngine;
     use evohime_listener::tools_dir;
 
-    if std::env::var(ENABLE).ok().as_deref() != Some("1") {
-        return;
-    }
     let runtime = tools_dir::resolve(&tools_dir::ProcessEnv)
         .expect("EVOHIME_LISTENER_TOOLS_DIR must point at a verified runtime");
     let mut engine = WhisperDllEngine::open(&runtime).expect("whisper runtime loads");
@@ -55,11 +52,13 @@ fn real_engine_transcribes_a_fixture_when_enabled() {
     let fixture = std::env::var_os(FIXTURE)
         .unwrap_or_else(|| panic!("{FIXTURE} must point at a 16 kHz mono WAV"));
     let samples = read_wav_mono_16k(std::path::Path::new(&fixture));
-    let recognition = engine.recognize(&samples).expect("engine transcribes");
+    let expected = std::env::var(EXPECTED_TEXT).expect("expected transcript is required");
     assert!(
-        !recognition.text.trim().is_empty(),
-        "engine returned an empty transcript"
+        !expected.trim().is_empty(),
+        "expected transcript must not be empty"
     );
+    let recognition = engine.recognize(&samples).expect("engine transcribes");
+    assert_eq!(recognition.text.trim(), expected.trim());
     assert!(recognition.duration_ms > 0);
 }
 
@@ -68,8 +67,11 @@ fn real_engine_transcribes_a_fixture_when_enabled() {
 #[test]
 fn a_missing_runtime_reports_a_code() {
     use evohime_listener::tools_dir;
-    let missing = std::env::temp_dir().join("evohime-listener-e2e-missing");
-    let _ = std::fs::remove_dir_all(&missing);
+    let missing = std::env::temp_dir().join(format!(
+        "evohime-listener-e2e-missing-{}",
+        uuid::Uuid::new_v4()
+    ));
+    assert!(!missing.exists());
     assert_eq!(
         tools_dir::resolve_in(&[missing]).err(),
         Some(EngineUnavailable::ToolsDirMissing)

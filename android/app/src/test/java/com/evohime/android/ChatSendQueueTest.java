@@ -26,7 +26,11 @@ public class ChatSendQueueTest {
         assertEquals("turn",item.turnId);assertEquals("prompt",item.prompt);
         assertTrue(item.persisted);assertEquals(0L,item.accessGrant);
         assertEquals(RouterProvider.UNOROUTER,item.provider);assertTrue(item.useTools);
-        assertEquals("draft",ChatSendQueue.recoverUnstored(java.util.Collections.singletonList(item),"draft"));
+        ChatSendQueue queue=new ChatSendQueue();
+        assertTrue(queue.offer(item));assertSame(item,queue.begin());
+        queue.fail(item);queue.resume();assertSame(item,queue.begin());
+        assertEquals("turn",item.turnId);assertTrue(item.persisted);assertEquals(0L,item.accessGrant);
+        queue.complete(item);assertTrue(queue.isEmpty());
     }
     @Test public void rejectsDuplicateTurnIdentityEvenWhileRunningOrPaused(){
         ChatSendQueue q=new ChatSendQueue();
@@ -37,30 +41,28 @@ public class ChatSendQueueTest {
         q.fail(a);assertFalse(q.offer(duplicate));assertEquals(1,q.size());
         q.resume();assertSame(a,q.begin());q.complete(a);assertTrue(q.isEmpty());
     }
-    @Test public void protectsOnlyTheQueuedConversationIncludingPausedTurns(){
+    @Test public void providerRemainsProtectedWhileItsQueuedOrPausedTurnExists(){
         ChatSendQueue q=new ChatSendQueue();
-        ChatSendQueue.Item a=item("chat","first"),b=item("chat","second");
-        assertFalse(q.containsChat("chat"));assertTrue(q.offer(a));assertTrue(q.offer(b));
-        assertTrue(q.containsChat("chat"));assertFalse(q.containsChat("other"));
-        assertSame(a,q.begin());assertTrue(q.containsChat("chat"));
-        q.fail(a);assertTrue(q.containsChat("chat"));
-        q.resume();assertSame(a,q.begin());q.complete(a);assertTrue(q.containsChat("chat"));
-        assertSame(b,q.begin());q.complete(b);assertFalse(q.containsChat("chat"));
+        ChatSendQueue.Item a=item("chat","first");
+        ChatSendQueue.Item b=new ChatSendQueue.Item("chat",RouterProvider.UNOROUTER,"model","second",ChatEffort.AUTO);
+        assertFalse(q.containsProvider(RouterProvider.LITEROUTER));assertTrue(q.offer(a));assertTrue(q.offer(b));
+        assertTrue(q.containsProvider(RouterProvider.LITEROUTER));assertTrue(q.containsProvider(RouterProvider.UNOROUTER));
+        assertSame(a,q.begin());q.fail(a);assertTrue(q.containsProvider(RouterProvider.LITEROUTER));
+        q.resume();assertSame(a,q.begin());q.complete(a);
+        assertFalse(q.containsProvider(RouterProvider.LITEROUTER));assertTrue(q.containsProvider(RouterProvider.UNOROUTER));
+        assertSame(b,q.begin());q.complete(b);assertFalse(q.containsProvider(RouterProvider.UNOROUTER));
     }
-    @Test public void catalogManagementIsIndependentOfAnotherRunningChat(){
-        ChatSendQueue q=new ChatSendQueue();
-        ChatSendQueue.Item active=item("active","work"),review=item("review","publish");
-        assertTrue(q.offer(active));assertSame(active,q.begin());
-        assertTrue(q.canManageChat("idle","active",true,false,false,active,review));
-        assertFalse(q.canManageChat("active","active",true,false,false,active,review));
-        assertFalse(q.canManageChat("review","active",true,false,false,active,review));
-        assertFalse(q.canManageChat("idle","active",true,true,false,active,review));
-        assertFalse(q.canManageChat("voice","active",true,false,true,active,review));
-        q.fail(active);
-        assertFalse(q.canManageChat("active","active",false,false,false,null,null));
-        assertTrue(q.canManageChat("idle","active",true,false,false,null,null));
-        q.clearPaused();
-        assertTrue(q.canManageChat("active","active",false,false,false,null,null));
+    @Test public void independentConversationQueuesDoNotShareDispatchOrProviderState(){
+        ChatSendQueue first=new ChatSendQueue(),second=new ChatSendQueue();
+        ChatSendQueue.Item a=item("active","work");
+        ChatSendQueue.Item b=new ChatSendQueue.Item("other",RouterProvider.UNOROUTER,"model","work",ChatEffort.AUTO);
+        assertTrue(first.offer(a));assertTrue(second.offer(b));
+        assertSame(a,first.begin());assertSame(b,second.begin());
+        first.fail(a);assertTrue(first.isPaused());assertFalse(second.isPaused());
+        assertFalse(first.containsProvider(RouterProvider.UNOROUTER));
+        assertFalse(second.containsProvider(RouterProvider.LITEROUTER));
+        second.complete(b);assertTrue(second.isEmpty());assertEquals(1,first.size());
+        first.resume();assertSame(a,first.begin());first.complete(a);assertTrue(first.isEmpty());
     }
     @Test public void acceptsDuringActiveTurnAndPreservesOrder(){
         ChatSendQueue q=new ChatSendQueue();
@@ -114,19 +116,25 @@ public class ChatSendQueueTest {
         assertTrue(q.isPaused());assertNull(q.begin());assertEquals(2,q.size());
         q.resume();assertSame(a,q.begin());q.complete(a);assertSame(b,q.begin());
     }
-    @Test public void cancellingKeepsAcceptedMessagesAndRecoversUnstoredDraft(){
+    @Test public void cancellingReturnsAcceptedAndUnacceptedTurnsSeparatelyInOrder(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=item("chat","accepted"),b=item("chat","not sent"),c=item("chat","also waiting");
         q.offer(a);q.offer(b);q.offer(c);q.begin();a.persisted=true;q.fail(a);
         java.util.List<ChatSendQueue.Item> cancelled=q.clearPaused();
-        assertEquals(3,cancelled.size());assertTrue(q.isEmpty());
-        assertEquals("not sent\n\nalso waiting\n\nnew draft",ChatSendQueue.recoverUnstored(cancelled,"new draft"));
+        assertEquals(java.util.List.of(a,b,c),cancelled);assertTrue(q.isEmpty());assertFalse(q.isPaused());
+        assertTrue(cancelled.get(0).persisted);
+        assertFalse(cancelled.get(1).persisted);assertFalse(cancelled.get(2).persisted);
+        assertEquals("not sent",cancelled.get(1).prompt);assertEquals("also waiting",cancelled.get(2).prompt);
     }
-    @Test public void cancellationBeforeAcceptanceRestoresTheFailedPrompt(){
+    @Test public void cancellationBeforeAcceptanceReturnsOriginalUnacceptedTurn(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=item("chat","failed before save");
-        q.offer(a);q.fail(q.begin());
-        assertEquals("failed before save",ChatSendQueue.recoverUnstored(q.clearPaused(),""));
+        assertTrue(q.offer(a));q.fail(q.begin());
+        java.util.List<ChatSendQueue.Item> cancelled=q.clearPaused();
+        assertEquals(java.util.List.of(a),cancelled);
+        assertFalse(cancelled.get(0).persisted);
+        assertEquals("failed before save",cancelled.get(0).prompt);
+        assertTrue(q.isEmpty());
     }
     @Test public void boundedAndCannotMixChats(){
         ChatSendQueue q=new ChatSendQueue();

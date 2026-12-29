@@ -356,14 +356,17 @@ mod tests {
     }
 
     /// Ручная проверка на реальном файле: `EVOHIME_LISTENER_SIGNATURE_FILE`
-    /// указывает на подписанный файл, и тест печатает распознанное состояние.
+    /// указывает на доверенный файл onnxruntime.dll с подписью Microsoft.
+    /// Запуск: cargo test -p evohime-listener inspects_a_real_file_when_asked -- --ignored
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires a trusted Microsoft-signed onnxruntime.dll fixture"]
     fn inspects_a_real_file_when_asked() {
-        let Some(path) = std::env::var_os("EVOHIME_LISTENER_SIGNATURE_FILE") else {
-            return;
-        };
-        let status = inspect(std::path::Path::new(&path));
-        assert_ne!(status, SignatureStatus::Unknown);
+        let path = std::env::var_os("EVOHIME_LISTENER_SIGNATURE_FILE")
+            .expect("trusted Microsoft-signed fixture is required");
+        let path = std::path::Path::new(&path);
+        assert!(path.is_file());
+        assert_eq!(inspect(path), SignatureStatus::Trusted { microsoft: true });
+        assert_eq!(require(FileRole::OnnxRuntimeDll, path), Ok(()));
     }
 }

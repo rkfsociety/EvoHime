@@ -78,20 +78,30 @@ mod tests {
     #[tokio::test]
     async fn caps_active_tasks_and_reaps_completed_tasks() {
         let group = BoundedTaskGroup::new(2);
-        let first = Arc::new(tokio::sync::Notify::new());
-        let second = Arc::clone(&first);
-        let notifier = Arc::clone(&first);
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel::<()>();
+        let (second_tx, second_rx) = tokio::sync::oneshot::channel::<()>();
         assert!(
             group
-                .try_spawn(async move { second.notified().await })
+                .try_spawn(async move { first_rx.await.unwrap() })
                 .await
         );
-        assert!(group.try_spawn(async move { first.notified().await }).await);
+        assert!(
+            group
+                .try_spawn(async move { second_rx.await.unwrap() })
+                .await
+        );
         assert!(!group.try_spawn(async {}).await);
 
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        notifier.notify_waiters();
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        first_tx.send(()).unwrap();
+        second_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut tasks = group.tasks.lock().await;
+            for _ in 0..2 {
+                tasks.join_next().await.unwrap().unwrap();
+            }
+        })
+        .await
+        .expect("both released tasks must complete");
         assert_eq!(group.active_tasks().await, 0);
         assert!(group.try_spawn(async {}).await);
     }

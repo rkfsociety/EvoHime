@@ -102,4 +102,24 @@ public class ChatPendingDraftsTest {
         catch(java.io.IOException expected){}
         assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",ChatImageDrafts.sha256(new byte[0]));
     }
+    @Test public void cancellingPausedQueueKeepsSeparateUnacceptedDraftsAfterReopen()throws Exception{
+        Store store=new Store();ChatPendingDrafts pending=new ChatPendingDrafts(store);
+        ChatSendQueue queue=new ChatSendQueue();
+        ChatSendQueue.Item accepted=ChatSendQueue.Item.retryAccepted("chat","accepted",RouterProvider.LITEROUTER,
+                "model","saved",ChatEffort.AUTO,false,false,false,"","","",0);
+        ChatSendQueue.Item b=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","second",ChatEffort.AUTO);
+        ChatSendQueue.Item c=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","third",ChatEffort.AUTO);
+        assertTrue(queue.offer(accepted));assertTrue(pending.enqueue("chat",b.turnId,b.prompt));assertTrue(queue.offer(b));
+        assertTrue(pending.enqueue("chat",c.turnId,c.prompt));assertTrue(queue.offer(c));
+        assertSame(accepted,queue.begin());queue.fail(accepted);
+        store.drafts.put("chat","new draft");
+        List<ChatSendQueue.Item> cancelled=queue.clearPaused();
+        assertEquals(List.of(accepted,b,c),cancelled);assertTrue(cancelled.get(0).persisted);
+        ChatPendingDrafts reopened=new ChatPendingDrafts(store);
+        List<ChatPendingDrafts.Entry> remaining=reopened.reconcile("chat",Set.of(accepted.turnId));
+        assertEquals(List.of(b.turnId,c.turnId),reopened.ids("chat"));
+        assertEquals("second",remaining.get(0).prompt);assertEquals("third",remaining.get(1).prompt);
+        assertEquals("new draft",store.draft("chat"));
+        assertTrue(queue.isEmpty());assertFalse(queue.isPaused());
+    }
 }

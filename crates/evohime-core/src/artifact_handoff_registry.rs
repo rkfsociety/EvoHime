@@ -185,9 +185,15 @@ mod tests {
     #[test]
     fn hash_is_deterministic_and_secret_is_rejected() {
         let a = sample();
-        assert_eq!(canonical_hash(&a), canonical_hash(&a));
+        let digest = canonical_hash(&a).unwrap();
+        assert!(digest.starts_with("sha256:"));
+        assert_eq!(digest.len(), "sha256:".len() + 64);
+        assert_eq!(canonical_hash(&a).unwrap(), digest);
         let mut b = a;
+        b.revision += 1;
+        assert_ne!(canonical_hash(&b).unwrap(), digest);
         b.metadata = serde_json::json!({"api_token":"x"});
         assert_eq!(validate(&b), Err(RegistryError::SecretField));
+        assert_eq!(canonical_hash(&b), Err(RegistryError::SecretField));
     }
 }

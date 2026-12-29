@@ -307,6 +307,12 @@ mod tests {
         }
     }
 
+    fn assert_denied(decision: NetworkDecision, reason: &str) {
+        assert_eq!(decision.kind, DecisionKind::Deny);
+        assert!(!decision.is_allowed());
+        assert_eq!(decision.reason, reason);
+    }
+
     #[test]
     fn allows_exact_and_subdomains_deterministically() {
         let p = policy();
@@ -323,18 +329,9 @@ mod tests {
     #[test]
     fn denies_non_https_credentials_and_unlisted_domains() {
         let p = policy();
-        assert_eq!(
-            p.evaluate(&request("http://example.com")).reason,
-            "https_required"
-        );
-        assert_eq!(
-            p.evaluate(&request("https://user@example.com")).reason,
-            "url_credentials_denied"
-        );
-        assert_eq!(
-            p.evaluate(&request("https://other.example")).reason,
-            "domain_not_allowlisted"
-        );
+        assert_denied(p.evaluate(&request("http://example.com")), "https_required");
+        assert_denied(p.evaluate(&request("https://user@example.com")), "url_credentials_denied");
+        assert_denied(p.evaluate(&request("https://other.example")), "domain_not_allowlisted");
     }
 
     #[test]
@@ -348,10 +345,7 @@ mod tests {
             RefreshPolicy::Never,
         )
         .unwrap();
-        assert_eq!(
-            p.evaluate(&request("https://localhost")).reason,
-            "ssrf_target_denied"
-        );
+        assert_denied(p.evaluate(&request("https://localhost")), "ssrf_target_denied");
         let p = NetworkCapabilityPolicy::new(
             ["example.com".to_owned()],
             1024,
@@ -361,10 +355,7 @@ mod tests {
             RefreshPolicy::Never,
         )
         .unwrap();
-        assert_eq!(
-            p.evaluate(&request("https://127.0.0.1")).reason,
-            "ssrf_target_denied"
-        );
+        assert_denied(p.evaluate(&request("https://127.0.0.1")), "ssrf_target_denied");
     }
 
     #[test]
@@ -372,13 +363,13 @@ mod tests {
         let p = policy();
         let mut r = request("https://example.com");
         r.expected_response_bytes = 1025;
-        assert_eq!(p.evaluate(&r).reason, "response_budget_exceeded");
+        assert_denied(p.evaluate(&r), "response_budget_exceeded");
         r.expected_response_bytes = 100;
         r.expected_latency_ms = 5001;
-        assert_eq!(p.evaluate(&r).reason, "latency_budget_exceeded");
+        assert_denied(p.evaluate(&r), "latency_budget_exceeded");
         r.expected_latency_ms = 100;
         r.estimated_cost_micros = 101;
-        assert_eq!(p.evaluate(&r).reason, "cost_budget_exceeded");
+        assert_denied(p.evaluate(&r), "cost_budget_exceeded");
     }
 
     #[test]
@@ -386,7 +377,7 @@ mod tests {
         let p = policy();
         let mut r = request("https://example.com");
         r.cancelled = true;
-        assert_eq!(p.evaluate(&r).reason, "cancelled");
+        assert_denied(p.evaluate(&r), "cancelled");
         r.cancelled = false;
         r.refresh = true;
         assert!(p.evaluate(&r).is_allowed());
@@ -399,7 +390,7 @@ mod tests {
             RefreshPolicy::Never,
         )
         .unwrap();
-        assert_eq!(no_refresh.evaluate(&r).reason, "refresh_denied");
+        assert_denied(no_refresh.evaluate(&r), "refresh_denied");
     }
 
     #[test]

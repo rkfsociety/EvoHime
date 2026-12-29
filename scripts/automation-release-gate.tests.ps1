@@ -2,13 +2,14 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'cargo-lib-test-gate.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $automationFiles = @(
-    (Join-Path $repo 'crates\evohime-core\src\automation.rs'),
-    (Join-Path $repo 'crates\evohime-core\src\automation_runtime.rs'),
-    (Join-Path $repo 'crates\evohime-core\src\automation_scheduler.rs'),
-    (Join-Path $repo 'crates\evohime-core\src\automation_simulation.rs'),
-    (Join-Path $repo 'crates\evohime-core\src\automation_acceptance.rs'),
+    (Join-Path $repo 'crates\evohime-workflow\src\automation.rs'),
+    (Join-Path $repo 'crates\evohime-workflow\src\automation_runtime.rs'),
+    (Join-Path $repo 'crates\evohime-workflow\src\automation_scheduler.rs'),
+    (Join-Path $repo 'crates\evohime-workflow\src\automation_simulation.rs'),
+    (Join-Path $repo 'crates\evohime-workflow\src\automation_acceptance.rs'),
     (Join-Path $repo 'crates\evohime-local-storage\src\automation_store.rs')
 )
 foreach ($path in $automationFiles) {
@@ -39,10 +40,13 @@ foreach ($path in $automationFiles) {
 
 Push-Location $repo
 try {
-    & cargo test --locked -p evohime-core automation_acceptance --lib
-    if ($LASTEXITCODE -ne 0) { throw "Automation acceptance tests failed with exit code $LASTEXITCODE" }
-    & cargo test --locked -p evohime-local-storage automation_store --lib
-    if ($LASTEXITCODE -ne 0) { throw "Automation storage tests failed with exit code $LASTEXITCODE" }
+    Invoke-AutomationAcceptanceTests
+    Invoke-VerifiedCargoLibTests -Package 'evohime-local-storage' -Filter 'automation_store::tests::' -Expected @(
+        'automation_store::tests::idempotency_is_durable_and_scoped',
+        'automation_store::tests::schedule_cursor_is_durable_and_compare_and_swap_fenced',
+        'automation_store::tests::schedule_keeps_immutable_preset_snapshot_reference',
+        'automation_store::tests::archive_restore_is_atomic_checksum_verified_and_retention_bounded'
+    )
     & cargo check --locked -p evohime-core -p evohime-local-storage
     if ($LASTEXITCODE -ne 0) { throw "Automation locked check failed with exit code $LASTEXITCODE" }
 } finally { Pop-Location }

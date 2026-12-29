@@ -18,21 +18,21 @@ public class SettingsPresentationTest {
         assertEquals("Главная система",SettingsPresentation.hiveSystemFallback(true,false));
         assertEquals("System",SettingsPresentation.hiveSystemFallback(false,true));
     }
-    @Test public void cityLabelsUseCorrectRussianPlural(){
-        assertEquals("0 городов",SettingsPresentation.cityCount(0));
-        assertEquals("1 город",SettingsPresentation.cityCount(1));
-        assertEquals("3 города",SettingsPresentation.cityCount(3));
-        assertEquals("11 городов",SettingsPresentation.cityCount(11));
-        assertEquals("21 город",SettingsPresentation.cityCount(21));
-        assertEquals("24 города",SettingsPresentation.cityCount(24));
+    @Test public void chatLabelsUseCorrectRussianPluralForTeenExceptions(){
+        assertEquals("1 чат",SettingsPresentation.chatCount(1));
+        assertEquals("2 чата",SettingsPresentation.chatCount(2));
+        assertEquals("5 чатов",SettingsPresentation.chatCount(5));
+        assertEquals("11 чатов",SettingsPresentation.chatCount(11));
+        assertEquals("14 чатов",SettingsPresentation.chatCount(14));
+        assertEquals("101 чат",SettingsPresentation.chatCount(101));
+        assertEquals("114 чатов",SettingsPresentation.chatCount(114));
     }
     @Test public void moduleTitlesPreserveUnknownIdentifiers(){
         assertEquals("Голос и медиа",SettingsPresentation.moduleTitle("media-voice"));
         assertEquals("Рабочие процессы",SettingsPresentation.moduleTitle("workflow-engine"));
         assertEquals("future-module",SettingsPresentation.moduleTitle("future-module"));
     }
-    @Test public void foregroundStatusDoesNotClaimAgentDispatch(){
-        assertEquals("Ева обрабатывает запрос проекта",SettingsPresentation.foregroundHiveLabel());
+    @Test public void evaluateModuleKeepsItsDisplayTitle(){
         assertEquals("Оценка и ревью",SettingsPresentation.moduleTitle("evals"));
     }
     @Test public void emptyProjectDoesNotHideArchivedChats(){

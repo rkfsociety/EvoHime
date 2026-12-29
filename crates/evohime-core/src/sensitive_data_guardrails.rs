@@ -1525,10 +1525,17 @@ mod tests {
 
     #[test]
     fn restart_is_ephemeral() {
-        let first = StreamingRedactor::new(default_policy("one"));
+        let mut first = StreamingRedactor::new(default_policy("one"));
+        assert!(first.push_chunk("user@").unwrap().value.is_empty());
+        assert_eq!(first.carry, "user@");
         drop(first);
-        let second = StreamingRedactor::new(default_policy("one"));
+
+        let mut second = StreamingRedactor::new(default_policy("one"));
         assert!(second.carry.is_empty());
+        let next = second.push_chunk("example.com ").unwrap();
+        assert_eq!(next.value, "example.com ");
+        assert_eq!(next.metadata.match_count, 0);
+        assert!(second.finish().unwrap().value.is_empty());
     }
 
     #[test]

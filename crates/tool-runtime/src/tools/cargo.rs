@@ -458,10 +458,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
-    async fn cargo_check_works() {
+    async fn cargo_check_rejects_invalid_input_and_reports_manifest_failure() {
+        let dir = tempfile::tempdir().expect("isolated cargo fixture");
         let ctx = ToolContext {
-            workspace_root: std::env::current_dir().expect("cwd"),
+            workspace_root: dir.path().to_path_buf(),
             task_id: Uuid::nil(),
             session_id: None,
             progress_tx: None,
@@ -473,9 +473,21 @@ mod tests {
             )),
         };
 
-        let result = check(&ctx, json!({})).await;
-        // Just check it doesn't panic
-        let _ = result;
+        let error = check(&ctx, json!({"package": 123})).await.unwrap_err();
+        assert!(matches!(
+            error,
+            ToolError::InvalidInput { tool, .. } if tool == CHECK_NAME
+        ));
+
+        // This fixture fails during manifest parsing, before dependency
+        // resolution or compilation. Never run cargo check against the
+        // repository that is currently executing the test suite.
+        std::fs::write(dir.path().join("Cargo.toml"), "[package\n").unwrap();
+        let error = check(&ctx, json!({})).await.unwrap_err();
+        assert!(matches!(&error, ToolError::Execution(_)));
+        let message = error.to_string();
+        assert!(message.contains("cargo check failed:\n"), "{message}");
+        assert!(message.contains("Cargo.toml"), "{message}");
     }
 
     #[tokio::test]

@@ -1147,6 +1147,14 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     })
     const layout = buildPulseLayout(world)
 
+    // This pipeline fixture has five busy agents, each with one active trip.
+    // Require every route class under test before checking its endpoints.
+    expect(world.activeDispatches).toHaveLength(5)
+    expect(new Set(world.activeDispatches.map((dispatch) => dispatch.agentId)).size).toBe(5)
+    expect(world.activeDispatches.map((dispatch) => dispatch.pulseKind)).toEqual(
+      expect.arrayContaining(['task', 'report', 'file_access', 'decision'])
+    )
+
     for (const dispatch of world.activeDispatches) {
       const agent = layout.primary.agents.find((a) => a.id === dispatch.agentId)
       expect(agent).toBeDefined()

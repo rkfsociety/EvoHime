@@ -1,7 +1,6 @@
 package com.evohime.android;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
@@ -11,29 +10,25 @@ import org.junit.Test;
 
 public final class ModelTierFilterTest {
     @Test
-    public void freeFilterKeepsOnlyLiteRouterFreeSuffix() {
-        assertEquals(
-                Arrays.asList("vendor/free-model:free", "vendor/another:free"),
-                ModelTierFilter.filter(
-                        Arrays.asList("vendor/free-model:free", "vendor/paid-model", "vendor/another:free"),
-                        ModelTierFilter.Tier.FREE));
+    public void liteRouterComposerIncludesKnownFreeSuffixesAndMetadata() {
+        assertEquals(Arrays.asList("vendor/a:free", "vendor/b@free", "metadata-only"),
+                ModelTierFilter.search(Arrays.asList("vendor/a:free", "vendor/b@free", "metadata-only", "paid"),
+                        RouterProvider.LITEROUTER, Collections.singleton("metadata-only"), ModelTierFilter.MenuTier.FREE, ""));
     }
-
     @Test
-    public void paidFilterKeepsModelsWithoutFreeSuffix() {
-        assertEquals(
-                Collections.singletonList("vendor/paid-model"),
-                ModelTierFilter.filter(
-                        Arrays.asList("vendor/free-model:free", "vendor/paid-model"),
-                        ModelTierFilter.Tier.PAID));
+    public void unoRouterComposerPaidFilterExcludesBothFreeSuffixes() {
+        assertEquals(Collections.singletonList("paid"),
+                ModelTierFilter.search(Arrays.asList("vendor/free:free", "vendor/free@free", "paid"),
+                        RouterProvider.UNOROUTER, Collections.emptySet(), ModelTierFilter.MenuTier.PAID, ""));
     }
-
     @Test
-    public void freeSuffixMustBeAtTheEndOfTheIdentifier() {
-        assertTrue(ModelTierFilter.isFree("vendor/model:free"));
-        assertFalse(ModelTierFilter.isFree("vendor/model:free-preview"));
+    public void deepSeekComposerDoesNotInferFreeFromSuffix() {
+        assertEquals(Arrays.asList("vendor/model:free", "vendor/model:free-preview"),
+                ModelTierFilter.search(Arrays.asList("vendor/model:free", "vendor/model:free-preview"),
+                        RouterProvider.DEEPSEEK, Collections.emptySet(), ModelTierFilter.MenuTier.PAID, ""));
+        assertTrue(ModelTierFilter.search(Arrays.asList("vendor/model:free"), RouterProvider.DEEPSEEK,
+                Collections.emptySet(), ModelTierFilter.MenuTier.FREE, "").isEmpty());
     }
-
     @Test
     public void keyStateExplainsThatTheSavedValueIsNotShownAgain() {
         assertEquals(

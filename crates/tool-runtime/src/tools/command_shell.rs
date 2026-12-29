@@ -486,15 +486,8 @@ mod tests {
         }
     }
 
-    /// Permission checks live in the registry, not in the tool itself, so
-    /// tool tests construct a plain context like the `bash` tool tests do.
-    fn shell_available() -> bool {
-        PLATFORM_SHELL
-            .candidates
-            .iter()
-            .any(|candidate| resolve_on_path(candidate) != *candidate)
-    }
-
+    // Runtime tests require the platform interpreter. A missing shell is
+    // a test failure, not a successful execution without assertions.
     fn platform_command(windows: &'static str, unix: &'static str) -> &'static str {
         if cfg!(windows) {
             windows
@@ -633,9 +626,6 @@ mod tests {
 
     #[tokio::test]
     async fn runs_platform_command_with_unicode_output_and_removes_the_script() {
-        if !shell_available() {
-            return;
-        }
         let result = run_command(
             platform_command("Write-Output \"Привет мир\"", "printf 'Привет мир'"),
             30_000,
@@ -660,9 +650,6 @@ mod tests {
 
     #[tokio::test]
     async fn failing_last_command_returns_its_exit_code() {
-        if !shell_available() {
-            return;
-        }
         let result = run_command(platform_command("cmd /c exit 3", "exit 3"), 30_000)
             .await
             .expect("a failing command is still a structural success");
@@ -671,11 +658,9 @@ mod tests {
         assert_eq!(result.structured["ok"], Value::Bool(false));
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn failing_cmdlet_and_stderr_output_report_the_real_outcome() {
-        if cfg!(not(windows)) || !shell_available() {
-            return;
-        }
         let failed = run_command("Get-ChildItem -LiteralPath definitely-missing-dir", 30_000)
             .await
             .expect("a failing cmdlet is still a structural success");
@@ -700,9 +685,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_that_does_not_parse_fails_with_plain_text() {
-        if !shell_available() {
-            return;
-        }
         let failed = run_command("echo \"unterminated", 30_000)
             .await
             .expect("a command that does not parse is still a structural success");
@@ -758,9 +740,6 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_ends_the_run() {
-        if !shell_available() {
-            return;
-        }
         let error = run_command(platform_command("Start-Sleep -Seconds 30", "sleep 30"), 500)
             .await
             .expect_err("a hanging command must time out");

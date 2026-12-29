@@ -2,6 +2,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'cargo-lib-test-gate.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $required = @(
     (Join-Path $repo 'docs\release-evidence.md'),
@@ -19,10 +20,9 @@ Push-Location $repo
 try {
     & cargo test --locked -p evohime-local-storage backup::tests --lib
     if ($LASTEXITCODE -ne 0) { throw "Backup/restore evidence tests failed with exit code $LASTEXITCODE" }
-    & cargo test --locked -p evohime-local-storage automation_store::tests::archive_restore_is_atomic_checksum_verified_and_retention_bounded --lib
-    if ($LASTEXITCODE -ne 0) { throw "Automation archive/restore evidence tests failed with exit code $LASTEXITCODE" }
-    & cargo test --locked -p evohime-core automation_acceptance --lib
-    if ($LASTEXITCODE -ne 0) { throw "Automation evidence tests failed with exit code $LASTEXITCODE" }
+    $archiveTest = 'automation_store::tests::archive_restore_is_atomic_checksum_verified_and_retention_bounded'
+    Invoke-VerifiedCargoLibTests -Package 'evohime-local-storage' -Filter $archiveTest -Expected @($archiveTest) -Exact
+    Invoke-AutomationAcceptanceTests
     & cargo test --locked -p evohime-core analysis_kernel --lib
     if ($LASTEXITCODE -ne 0) { throw "Analysis kernel Core evidence tests failed with exit code $LASTEXITCODE" }
     & cargo test --locked -p evohime-supervisor

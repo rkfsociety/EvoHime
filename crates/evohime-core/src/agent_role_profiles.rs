@@ -420,9 +420,12 @@ mod tests {
     }
     #[test]
     fn profile_hash_is_deterministic_and_versioned() {
-        let p = profile();
-        assert_eq!(canonical_hash(&p), canonical_hash(&p));
-        assert!(validate_profile(&p).is_ok());
+        let mut p = profile();
+        let digest = canonical_hash(&p).unwrap();
+        assert_eq!(digest.len(), 64);
+        assert_eq!(canonical_hash(&p).unwrap(), digest);
+        p.revision += 1;
+        assert_ne!(canonical_hash(&p).unwrap(), digest);
     }
     #[test]
     fn grants_are_intersection_and_never_expansion() {

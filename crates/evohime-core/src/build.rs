@@ -744,29 +744,27 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    // Symlink creation requires optional privileges on Windows. The Linux CI
+    // test is mandatory: a missing fixture must fail the test, not pass it.
+    #[cfg(unix)]
     #[test]
     fn symlinked_path_is_rejected_not_followed() {
-        let root = root("symlink");
-        let _ = fs::remove_dir_all(&root);
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("workspace");
+        let outside = fixture.path().join("outside");
         fs::create_dir_all(root.join("src")).unwrap();
-        fs::create_dir_all(root.join("outside")).unwrap();
-        fs::write(root.join("outside/secret.rs"), "secret").unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let target = outside.join("secret.rs");
+        fs::write(&target, "secret").unwrap();
 
-        #[cfg(windows)]
-        let created = std::os::windows::fs::symlink_file(
-            root.join("outside/secret.rs"),
-            root.join("src/linked.rs"),
+        std::os::unix::fs::symlink(&target, root.join("src/linked.rs"))
+            .expect("test must create a real symlink");
+        assert!(
+            fs::symlink_metadata(root.join("src/linked.rs"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
         );
-        #[cfg(not(windows))]
-        let created =
-            std::os::unix::fs::symlink(root.join("outside/secret.rs"), root.join("src/linked.rs"));
-
-        if created.is_err() {
-            // Creating a symlink requires elevated privilege / Developer Mode
-            // on Windows; skip rather than fail the suite when unavailable.
-            fs::remove_dir_all(root).unwrap();
-            return;
-        }
 
         let change = BuildChange {
             relative_path: "src/linked.rs".into(),
@@ -784,10 +782,9 @@ mod tests {
         let result = prepare_build(&root, &proposal);
         assert!(matches!(result, Err(super::BuildError::InvalidPath(_))));
         assert_eq!(
-            fs::read_to_string(root.join("outside/secret.rs")).unwrap(),
+            fs::read_to_string(&target).unwrap(),
             "secret",
             "a symlink must never be followed to write outside the workspace"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

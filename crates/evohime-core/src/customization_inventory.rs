@@ -83,9 +83,19 @@ mod tests {
     }
     #[test]
     fn normalized_sort_is_deterministic() {
-        let mut x = vec![i()];
+        let mut a = i();
+        a.id = "a".into();
+        let mut integration = i();
+        integration.kind = CustomizationKind::Integration;
+        integration.id = "a".into();
+        let expected = vec![a.clone(), i(), integration.clone()];
+        let mut x = vec![integration, i(), a];
+        let mut y = x.clone();
+        y.reverse();
         sort(&mut x).unwrap();
-        assert_eq!(x[0].id, "x")
+        sort(&mut y).unwrap();
+        assert_eq!(x, expected);
+        assert_eq!(y, expected);
     }
     #[test]
     fn invalid_version_rejected() {

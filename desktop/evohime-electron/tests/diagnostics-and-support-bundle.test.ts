@@ -39,7 +39,8 @@ describe('support bundle v2', () => {
     })
     const archive = serializeSupportBundle(files)
     expect(archive.subarray(0, 4).toString('hex')).toBe('504b0304')
-    expect(Object.keys(unzipSync(archive)).sort()).toEqual([
+    const entries = unzipSync(archive)
+    expect(Object.keys(entries).sort()).toEqual([
       'errors.jsonl',
       'events.jsonl',
       'health.json',
@@ -49,19 +50,35 @@ describe('support bundle v2', () => {
       'redaction-report.json',
       'runtime.json'
     ])
-    expect(files.manifest.schema).toBe('evohime-support-bundle-v2')
-    expect(files.redactionReport.raw_values_included).toBe(false)
-    expect(files.issueDraft).toContain('### Problem')
-    expect(archive.toString('utf8')).not.toContain('ghp_should-not-leak')
+    // Scan actual ZIP entries after decompression, including the manifest.
+    // A plaintext search of compressed bytes can miss a leaked credential.
+    for (const [name, bytes] of Object.entries(entries)) {
+      expect(Buffer.from(bytes).toString('utf8'), name).not.toContain('ghp_should-not-leak')
+    }
 
-    const entries = unzipSync(archive)
-    const manifestEntry = entries['manifest.json']
-    expect(manifestEntry).toBeDefined()
-    const manifest = JSON.parse(Buffer.from(manifestEntry ?? new Uint8Array()).toString('utf8')) as { file_hashes: Record<string, string> }
-    for (const [name, expected] of Object.entries(manifest.file_hashes)) {
-      const entry = entries[name]
-      expect(entry, name).toBeDefined()
-      if (entry) expect(createHash('sha256').update(entry).digest('hex'), name).toBe(expected)
+    const readEntry = (name: string): string => {
+      const bytes = entries[name]
+      if (!bytes) throw new Error(`Missing support bundle entry: ${name}`)
+      return Buffer.from(bytes).toString('utf8')
+    }
+    const manifest = JSON.parse(readEntry('manifest.json')) as {
+      schema: string
+      included_sections: string[]
+      file_hashes: Record<string, string>
+    }
+    expect(manifest.schema).toBe('evohime-support-bundle-v2')
+    expect(JSON.parse(readEntry('redaction-report.json'))).toMatchObject({ raw_values_included: false })
+    expect(readEntry('issue-draft.md')).toContain('### Problem')
+
+    // Every non-manifest entry must be listed and hashed exactly once.
+    // Iterate actual required entries, not a possibly empty manifest map.
+    const expectedNames = Object.keys(entries).filter((name) => name !== 'manifest.json').sort()
+    expect(manifest.included_sections.slice().sort()).toEqual(expectedNames)
+    expect(Object.keys(manifest.file_hashes).sort()).toEqual(expectedNames)
+    for (const name of expectedNames) {
+      const bytes = entries[name]
+      if (!bytes) throw new Error(`Missing support bundle entry: ${name}`)
+      expect(manifest.file_hashes[name], name).toBe(createHash('sha256').update(bytes).digest('hex'))
     }
   })
 

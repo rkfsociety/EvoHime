@@ -68,6 +68,19 @@ jobs:
           shared-key: rust-linux-core-runtime-${{ runner.arch }}
           cache-on-failure: true
       - run: cargo test --locked -p evohime-desktop-ipc
+      - name: Verify Unix security regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in \
+            build::tests::symlinked_path_is_rejected_not_followed \
+            hive_delegation::tests::scoped_paths_reject_links_to_other_agent_directories \
+            workspace_sets::tests::search_never_follows_a_symlink_to_another_root \
+            unix_pipe_server::tests::creates_owner_only_socket_and_session_context
+          do
+            cargo test --locked -p evohime-core --lib "$name" -- --exact | tee "$RUNNER_TEMP/extra-unix-test.log"
+            grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/extra-unix-test.log"
+          done
       - run: cargo build --locked --release -p evohime-core -p evohime-cli
       - name: Verify Linux Core autostart and private IPC endpoint
         shell: bash
@@ -225,6 +238,10 @@ jobs:
           -p evohime-model-gateway
           -p evohime-permissions
           -p evohime-tool-runtime
+          -p evohime-hive-contract
+          -p evohime-model-provenance
+          -p evohime-service-contract
+          -p evohime-listener-contract
       - name: Support crate tests
         timeout-minutes: 30
         run: >-
@@ -235,6 +252,10 @@ jobs:
           -p evohime-model-gateway
           -p evohime-permissions
           -p evohime-tool-runtime
+          -p evohime-hive-contract
+          -p evohime-model-provenance
+          -p evohime-service-contract
+          -p evohime-listener-contract
 
   core-lint:
     name: Core — lint

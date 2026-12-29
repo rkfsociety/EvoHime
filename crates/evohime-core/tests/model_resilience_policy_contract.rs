@@ -1,6 +1,6 @@
 use evohime_core::model_resilience_policy::{
-    builtin_policy, normalize_provider_error, AttemptOutcome, DataResidency,
-    ModelResiliencePolicyRules, PolicyError,
+    builtin_policy, normalize_provider_error, AttemptOutcome, ModelResiliencePolicyRules,
+    PolicyError,
 };
 use evohime_model_gateway::providers::ProviderError;
 
@@ -19,7 +19,6 @@ fn contract_is_versioned_bounded_and_ephemeral() {
         evohime_core::model_resilience_policy::ModelResiliencePolicyDefinition { rules, ..policy };
     assert!(matches!(invalid.validate(), Err(PolicyError::Invalid(_))));
     const { assert!(evohime_local_storage::SCHEMA_VERSION >= 61) };
-    assert_eq!(DataResidency::Any, DataResidency::Any);
 }
 
 #[test]

@@ -1867,11 +1867,31 @@ mod tests {
         assert!(result.selected.iter().any(|value| value.node_id == "child"));
     }
     #[test]
-    fn retrieved_memory_is_not_user_evidence() {
-        assert_ne!(
-            ProvenanceClass::RetrievedMemory,
-            ProvenanceClass::UserAuthored
-        );
+    fn explicit_reference_and_provenance_label_cannot_expand_view() {
+        let root = node("root", None, NodeKind::Namespace);
+        let hidden = node("hidden", None, NodeKind::MemoryRecord);
+        let allowed_projection = projection("root", ProjectionLevel::Detail);
+        let mut hidden_projection = projection("hidden", ProjectionLevel::Detail);
+        hidden_projection.provenance_class = ProvenanceClass::UserAuthored;
+        let mut p = plan();
+        p.explicit_refs = vec!["ref:hidden".into(), "ref:root".into()];
+        let result = retrieve(
+            &[root, hidden],
+            &[allowed_projection.clone(), hidden_projection],
+            &view(),
+            &p,
+            "trace".into(),
+            3,
+        )
+        .unwrap();
+        assert_eq!(result.status, FailureStatus::Ok);
+        assert_eq!(result.selected, vec![allowed_projection]);
+        assert_eq!(result.trace.final_context_refs, vec!["source:detail:root"]);
+        assert!(result.trace.visited_nodes.iter().any(|visit| {
+            visit.node_id == "hidden"
+                && visit.action == VisitAction::Rejected
+                && visit.reason_code == ReasonCode::PermissionFiltered
+        }));
     }
     #[test]
     fn invalid_node_hash_is_rejected() {

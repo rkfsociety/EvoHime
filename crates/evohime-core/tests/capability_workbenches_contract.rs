@@ -1,7 +1,7 @@
 use evohime_core::capability_workbenches::{
-    validate_descriptor, validate_snapshot, CancellationOutcome, Concurrency, Lifecycle,
-    SharedResource, ToolDescriptor, WorkbenchDescriptor, WorkbenchError, WorkbenchScope,
-    WorkbenchSnapshot, MAX_IN_FLIGHT, MAX_SNAPSHOT_BYTES, MAX_TOOLS, SCHEMA_VERSION,
+    validate_descriptor, validate_snapshot, Concurrency, Lifecycle, SharedResource, ToolDescriptor,
+    WorkbenchDescriptor, WorkbenchError, WorkbenchInstance, WorkbenchScope, WorkbenchSnapshot,
+    MAX_IN_FLIGHT, MAX_SNAPSHOT_BYTES, MAX_TOOLS, SCHEMA_VERSION,
 };
 
 fn descriptor() -> WorkbenchDescriptor {
@@ -41,7 +41,56 @@ fn bounds_and_dynamic_capability_filter_are_enforced() {
         })
         .collect();
     assert_eq!(validate_descriptor(&invalid), Err(WorkbenchError::Bounds));
-    assert_eq!(CancellationOutcome::Unknown, CancellationOutcome::Unknown);
+    let mut valid = descriptor();
+    valid.tools.push(ToolDescriptor {
+        id: "write".into(),
+        capability: "repo.write".into(),
+        title: "Write".into(),
+    });
+    let mut instance =
+        WorkbenchInstance::new("instance".into(), "owner".into(), valid, 1).unwrap();
+    instance.transition(Lifecycle::Starting, 1).unwrap();
+    instance.transition(Lifecycle::Ready, 2).unwrap();
+
+    let read = vec!["repo.read".into()];
+    assert!(instance.visible_tools(&[]).is_empty());
+    assert_eq!(
+        instance
+            .visible_tools(&read)
+            .iter()
+            .map(|tool| tool.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["read"]
+    );
+    assert_eq!(
+        instance.admit_call("repo.write", &read),
+        Err(WorkbenchError::CapabilityDenied)
+    );
+    assert_eq!(
+        instance.admit_call("repo.unknown", &["repo.unknown".into()]),
+        Err(WorkbenchError::CapabilityDenied)
+    );
+    assert_eq!(instance.in_flight, 0);
+    instance.admit_call("repo.read", &read).unwrap();
+    assert_eq!(instance.in_flight, 1);
+    instance.finish_call();
+    assert_eq!(instance.in_flight, 0);
+
+    let write = vec!["repo.write".into()];
+    assert_eq!(
+        instance
+            .visible_tools(&write)
+            .iter()
+            .map(|tool| tool.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["write"]
+    );
+    assert_eq!(
+        instance.admit_call("repo.read", &write),
+        Err(WorkbenchError::CapabilityDenied)
+    );
+    instance.admit_call("repo.write", &write).unwrap();
+    assert_eq!(instance.in_flight, 1);
 }
 
 #[test]
