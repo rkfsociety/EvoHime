@@ -8,9 +8,12 @@ function Get-ModuleRouterApiObject {
         'X-GitHub-Api-Version' = '2022-11-28'
         'User-Agent' = 'EvoHime-module-router'
     }
+    # Invoke-WithRetry has its own $AllowNotFound switch. PowerShell's
+    # dynamic scope would otherwise read that (unset) switch inside the block.
+    $allowMissingModuleRouterResource = $AllowNotFound.IsPresent
     return Invoke-WithRetry -FailureMessage "Не удалось проверить точный ресурс GitHub: $Path." -Command {
         $response = Invoke-WebRequest -Uri "https://api.github.com/repos/$Repository/$Path" -Headers $headers -SkipHttpErrorCheck -TimeoutSec 30 -ErrorAction Stop
-        if ([int]$response.StatusCode -eq 404 -and $AllowNotFound) { return $null }
+        if ([int]$response.StatusCode -eq 404 -and $allowMissingModuleRouterResource) { return $null }
         if ([int]$response.StatusCode -ne 200) { throw "GitHub API HTTP $($response.StatusCode)" }
         $json = if ($response.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
         if ([string]::IsNullOrWhiteSpace($json)) { throw 'Пустой ответ GitHub API.' }

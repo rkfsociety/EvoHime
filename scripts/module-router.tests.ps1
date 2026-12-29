@@ -266,4 +266,62 @@ $fixtureRelease.assets[1].digest = "sha256:$hash"
 $fixtureRelease.draft = $true
 Assert-AutoRouterRejects { Test-AutoRouterCandidate { $fixtureRelease } { $null } { $fixtureManifest } } 'Draft release was treated as published.'
 
+
+# Exercise the real transport adapter and shared retry function with HTTP
+# response envelopes. The previous regression's injected ReadRelease=$null
+# bypassed the dynamic-scoping collision with Invoke-WithRetry.AllowNotFound.
+. (Join-Path $PSScriptRoot 'gh-retry.ps1')
+$script:routerHttpFixtures = [System.Collections.Generic.Queue[object]]::new()
+$script:routerHttpPaths = [System.Collections.Generic.List[string]]::new()
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [hashtable]$Headers, [switch]$SkipHttpErrorCheck, [int]$TimeoutSec)
+    if (-not $SkipHttpErrorCheck -or $TimeoutSec -ne 30 -or $script:routerHttpFixtures.Count -eq 0) { throw 'Unexpected mocked HTTP request.' }
+    $fixture = $script:routerHttpFixtures.Dequeue()
+    [void]$script:routerHttpPaths.Add($Uri)
+    return $fixture
+}
+# The real retry loop still executes five attempts; only avoid real sleeps.
+function Start-Sleep { param([int]$Seconds) }
+function Add-RouterHttpFixture([int]$Status, [string]$Content = '{}') {
+    $script:routerHttpFixtures.Enqueue([PSCustomObject]@{ StatusCode = $Status; Content = $Content })
+}
+function Assert-RouterHttpPaths([string[]]$Expected) {
+    if ($script:routerHttpFixtures.Count -ne 0 -or ($script:routerHttpPaths -join '|') -cne ($Expected -join '|')) {
+        throw 'Exact module release HTTP requests did not match the fixture.'
+    }
+    $script:routerHttpPaths.Clear()
+}
+$fixtureRepository = 'example/EvoHime'
+$fixtureTag = 'module-ui-bundle-v0.0.0576'
+$fixtureApiRoot = "https://api.github.com/repos/$fixtureRepository"
+function Test-NewModuleRouterVersion {
+    Test-ModuleRouterReleaseAbsent -Module 'ui-bundle' -Version '0.0.0576' -ExpectedArtifact 'ui-bundle.zip' -ReadRelease {
+        param($tag)
+        Get-ModuleRouterApiObject -Repository $fixtureRepository -Path "releases/tags/$tag" -AllowNotFound
+    } -ReadTag {
+        param($tag)
+        Get-ModuleRouterApiObject -Repository $fixtureRepository -Path "git/ref/tags/$tag" -AllowNotFound
+    } -ReadManifest {
+        throw 'Missing release must never request manifest.'
+    }
+}
+Add-RouterHttpFixture 404
+Add-RouterHttpFixture 404
+if (-not (Test-NewModuleRouterVersion)) { throw 'Actual dual HTTP 404 responses must permit a new version.' }
+Assert-RouterHttpPaths @("$fixtureApiRoot/releases/tags/$fixtureTag", "$fixtureApiRoot/git/ref/tags/$fixtureTag")
+
+Add-RouterHttpFixture 404
+Add-RouterHttpFixture 200 '{"ref":"refs/tags/module-ui-bundle-v0.0.0576"}'
+Assert-AutoRouterRejects { Test-NewModuleRouterVersion } 'Existing Git tag after exact release HTTP 404 must fail closed.'
+Assert-RouterHttpPaths @("$fixtureApiRoot/releases/tags/$fixtureTag", "$fixtureApiRoot/git/ref/tags/$fixtureTag")
+
+for ($i = 0; $i -lt 5; $i++) { Add-RouterHttpFixture 404 }
+Assert-AutoRouterRejects { Get-ModuleRouterApiObject -Repository $fixtureRepository -Path 'releases/assets/1' -Accept 'application/octet-stream' } 'Manifest HTTP 404 must not be interpreted as permitted absence.'
+Assert-RouterHttpPaths (@("$fixtureApiRoot/releases/assets/1") * 5)
+
+for ($i = 0; $i -lt 5; $i++) { Add-RouterHttpFixture 403 }
+Assert-AutoRouterRejects { Get-ModuleRouterApiObject -Repository $fixtureRepository -Path "releases/tags/$fixtureTag" -AllowNotFound } 'HTTP 403 must never be treated as absence.'
+Assert-RouterHttpPaths (@("$fixtureApiRoot/releases/tags/$fixtureTag") * 5)
+
 Write-Host 'module-router smoke tests passed.'
