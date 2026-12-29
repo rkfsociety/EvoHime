@@ -12762,6 +12762,27 @@ body {
     justify-content: flex-start;
   }
 }
+/* Only the side-by-side dashboard needs this compact single-row layout.
+   Preserve the wrapped controls and legend in the narrow stacked layout. */
+@container hive-dashboard (min-width: 761px) and (max-width: 980px) {
+  .hive-toolbar__status {
+    flex: 1 1 0;
+    order: 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .hive-map-heading { flex-wrap: nowrap; gap: 6px; padding: 4px 8px; }
+  .hive-map-heading h3 { flex: none; white-space: nowrap; }
+  .hive-map-legend {
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+}
 @container hive-dashboard (max-width: 760px) {
   .hive-stage--dashboard {
     grid-template-columns: minmax(0, 1fr);
