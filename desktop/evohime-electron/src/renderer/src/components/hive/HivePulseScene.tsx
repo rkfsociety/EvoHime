@@ -1065,6 +1065,43 @@ const SECTOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   worker: 'Воркеры'
 }
 
+const PLANET_LABEL_FONT_PX = 12
+const PLANET_LABEL_PADDING_PX = 22
+const planetLabelWidthCache = new Map<string, number>()
+
+function sectorLabelText(label: string): string {
+  return SECTOR_DISPLAY_NAMES[label.trim().toLowerCase()] ?? label
+}
+
+function measurePlanetLabelWidth(ctx: CanvasRenderingContext2D, text: string): number {
+  const cached = planetLabelWidthCache.get(text)
+  if (cached !== undefined) return cached
+  ctx.save()
+  ctx.font = `600 ${PLANET_LABEL_FONT_PX}px "Segoe UI", sans-serif`
+  const width = ctx.measureText(text).width
+  ctx.restore()
+  if (planetLabelWidthCache.size > 128) planetLabelWidthCache.clear()
+  planetLabelWidthCache.set(text, width)
+  return width
+}
+
+/** Мировой радиус планеты, увеличенный так, чтобы фиксированный текст имени
+ * целиком помещался внутри сферы с запасом по бокам.
+ */
+function sectorPlanetDrawRadius(
+  ctx: CanvasRenderingContext2D,
+  cluster: { readonly label: string; readonly radius: number; readonly modules: readonly unknown[] },
+  zoom: number
+): number {
+  const base = cosmicPlanetRadius(cluster as Parameters<typeof cosmicPlanetRadius>[0])
+  const text = sectorLabelText(cluster.label)
+  const textWidth = measurePlanetLabelWidth(ctx, text)
+  const neededScreenPx = Math.max(30, textWidth / 2 + PLANET_LABEL_PADDING_PX)
+  const neededWorld = neededScreenPx / (0.96 * Math.max(0.05, zoom))
+  const quantized = Math.ceil(neededWorld / 8) * 8
+  return Math.max(base, Math.min(260, quantized))
+}
+
 /** Все надписи проходят единый collision admission в экранном пространстве. */
 function drawOrbitLabels(
   ctx: CanvasRenderingContext2D, cities: readonly PulseCityLayout[], poses: ReadonlyMap<string, AnimatedPose>,
@@ -1140,24 +1177,33 @@ function drawOrbitLabels(
     for (const cluster of city.clusters) {
       const pose = poses.get(cluster.id)
       if (!pose) continue
-      const position = point(pose.x, pose.y), radius = Math.max(4, cluster.radius * 1.03 * pose.scale * camera.zoom)
+      const drawRadius = sectorPlanetDrawRadius(ctx, cluster, camera.zoom)
+      const position = point(pose.x, pose.y), radius = Math.max(4, drawRadius * 1.03 * pose.scale * camera.zoom)
       reserve(position.x, position.y, radius)
       if (!visible(position.x, position.y, radius)) continue
       const owns = (target: SelectedTarget | null): boolean =>
         (target?.kind === 'cluster' && target.id === cluster.id) ||
         (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
       const isSelected = owns(selected), isHovered = owns(hovered), active = cluster.accessAgentIds.length > 0
-      const sectorDisplay = SECTOR_DISPLAY_NAMES[cluster.label.trim().toLowerCase()] ?? cluster.label
-      // Подпись планеты жёстко закреплена в одной точке — строго над планетой,
-      // без переключения слотов и без реакции на пролетающих мимо агентов.
-      const variant = makeVariant(sectorDisplay, '', dense && !isSelected && !isHovered)
-      if (!variant) continue
-      const x = Math.max(viewport.x, Math.min(viewport.x + viewport.width - variant.width, position.x - variant.width / 2))
-      const y = Math.max(viewport.y, Math.min(viewport.y + viewport.height - variant.height, position.y - radius - 8 - variant.height))
-      const box: LabelBox = { x, y, width: variant.width, height: variant.height }
-      reserved.push(box)
+      const sectorDisplay = sectorLabelText(cluster.label)
+      const width = measurePlanetLabelWidth(ctx, sectorDisplay)
+      const box: LabelBox = {
+        x: position.x - width / 2 - 4,
+        y: position.y - PLANET_LABEL_FONT_PX / 2 - 2,
+        width: width + 8,
+        height: PLANET_LABEL_FONT_PX + 4
+      }
+      const textVariant: SceneLabelVariant = {
+        lines: [sectorDisplay],
+        detail: '',
+        fontSize: PLANET_LABEL_FONT_PX,
+        lineHeight: PLANET_LABEL_FONT_PX,
+        width: width + 8,
+        height: PLANET_LABEL_FONT_PX + 4
+      }
       pinnedLabels.push({
-        box, variant,
+        box,
+        variant: textVariant,
         color: districtTint(cluster.accentHue, 1),
         active,
         opacity: selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1,
@@ -1188,8 +1234,25 @@ function drawOrbitLabels(
       ctx.fillText(variant.detail, box.x + box.width / 2 + 5, box.y + 3 + variant.lines.length * variant.lineHeight + 6)
     }
   }
+  // Имена планет-секторов рисуются строго по центру своей планеты
+  // фиксированным шрифтом, без плашки и без смещения.
   for (const pinned of pinnedLabels) {
-    paintLabelPill(pinned.box, pinned.variant, pinned.color, pinned.active, pinned.opacity, pinned.emphasized)
+    const cx = pinned.box.x + pinned.box.width / 2
+    const cy = pinned.box.y + pinned.box.height / 2
+    ctx.save()
+    ctx.globalAlpha = pinned.opacity
+    ctx.font = `600 ${pinned.variant.fontSize}px "Segoe UI", sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = pinned.emphasized ? 4 : 3.4
+    ctx.strokeStyle = 'rgba(4, 6, 16, 0.88)'
+    ctx.shadowColor = 'rgba(2, 4, 14, 0.9)'
+    ctx.shadowBlur = 6
+    ctx.strokeText(pinned.variant.lines[0] ?? '', cx, cy)
+    ctx.fillStyle = pinned.emphasized ? '#ffffff' : '#f1f5f9'
+    ctx.fillText(pinned.variant.lines[0] ?? '', cx, cy)
+    ctx.restore()
   }
   const budget = dense ? Math.max(8, Math.min(24, Math.floor(viewport.width * viewport.height / 18_000))) : 32
   const placed = admitOrbitLabels(labels.map(label => label.candidate), viewport, reserved, previous, budget)
@@ -2001,7 +2064,7 @@ export function HivePulseScene({
       for (const cityLayout of allCities) for (const cluster of cityLayout.clusters) {
         const pose = poses.get(cluster.id)
         if (!pose) continue
-        const radius = cosmicPlanetRadius(cluster)
+        const radius = sectorPlanetDrawRadius(ctx, cluster, cam.zoom)
         const key = planetKeyFor(cluster.id, radius, cluster.accentHue)
         const extent = radius * 1.12
         const pixels = Math.min(768, Math.max(32, Math.ceil(extent * 4 * dpr)))
@@ -2528,7 +2591,7 @@ export function HivePulseScene({
           const tint = (alpha: number): string => districtTint(hue, alpha)
           // An orbital group of actual module satellites, not a sector box.
           // Routing still uses the conservative bounds from the layout.
-          const platformRadius = cosmicPlanetRadius(cluster)
+          const platformRadius = sectorPlanetDrawRadius(ctx, cluster, cam.zoom)
           const planetKey = planetKeyFor(cluster.id, platformRadius, hue)
           // За пределами холста culling касается только материала;
           // спутники, маршруты, выбор и подписи остаются в общей проекции.
@@ -2571,11 +2634,22 @@ export function HivePulseScene({
             ctx.stroke()
           }
 
-          // Satellites occupy the same module cells used by hit tests and routes.
+          // Satellites occupy the same module cells used by hit tests and routes,
+          // pushed outward if the planet sphere grew to fit its fixed-size label.
           const modules = cluster.modules
+          const rawOffsets = modules.map((module, index) => [module.id, clusterModuleOffset(cluster, index)] as const)
+          const minMoonDist = rawOffsets.length
+            ? Math.min(...rawOffsets.map(([, p]) => Math.hypot(p.x, p.y)))
+            : 0
+          const requiredMoonDist = platformRadius * 1.04 + 18
+          const moonPush = minMoonDist > 0 && minMoonDist < requiredMoonDist ? requiredMoonDist - minMoonDist : 0
           // Draw only actual intra-district dependencies, never invented links.
-          const localOffsets = new Map(modules.map((module, index) =>
-            [module.id, clusterModuleOffset(cluster, index)] as const))
+          const localOffsets = new Map(rawOffsets.map(([id, p]) => {
+            if (moonPush <= 0) return [id, p] as const
+            const dist = Math.hypot(p.x, p.y) || 1
+            const nextDist = dist + moonPush
+            return [id, { x: (p.x / dist) * nextDist, y: (p.y / dist) * nextDist }] as const
+          }))
           const orbitRadii = [...new Set([...localOffsets.values()].map(point => Math.round(Math.hypot(point.x, point.y))))]
           for (const orbitRadius of orbitRadii) {
             ctx.beginPath()
