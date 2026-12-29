@@ -216,7 +216,7 @@ export function admitOrbitLabels(
 ): OrbitLabelPlacement[] {
   const occupied = [...reserved], placements: OrbitLabelPlacement[] = []
   if (!Number.isFinite(maxLabels) || maxLabels < 1 || viewport.width <= 0 || viewport.height <= 0) return placements
-  const offsets = [0, -Math.PI / 4, Math.PI / 4, -Math.PI / 2, Math.PI / 2, -Math.PI * .75, Math.PI * .75, Math.PI]
+  const offsets = [0, Math.PI, Math.PI / 2, -Math.PI / 2, -Math.PI / 4, Math.PI / 4, -Math.PI * .75, Math.PI * .75]
   const seen = new Set<string>()
   const ordered = [...candidates].sort((a, b) => b.priority - a.priority ||
     Number(previous.has(b.id)) - Number(previous.has(a.id)) || b.anchor.radius - a.anchor.radius ||

@@ -1117,9 +1117,12 @@ function drawOrbitLabels(
     if (visible(center.x, center.y, radius)) {
       const queenSelected = selected?.kind === 'queen' && selected.cityId === city.city.id
       const queenHovered = hovered?.kind === 'queen' && hovered.cityId === city.city.id
-      const queenLabel = city.city.hasQueenCitadel && cities.length === 1 ? translate('Ева') : city.city.projectName
-      add(`queen:${city.city.id}`, { ...center, radius: Math.max(5, radius) }, { x: 0, y: -1 }, queenLabel, '',
-        queenSelected ? 7 : queenHovered ? 6 : 4, palette.working, false, 1)
+      const isSingleEva = city.city.hasQueenCitadel && cities.length === 1
+      if (!isSingleEva || queenSelected || queenHovered) {
+        const queenLabel = isSingleEva ? translate('Ева') : city.city.projectName
+        add(`queen:${city.city.id}`, { ...center, radius: Math.max(5, radius) }, { x: 0, y: -1 }, queenLabel, '',
+          queenSelected ? 7 : queenHovered ? 6 : 4, palette.working, false, 1)
+      }
     }
     for (const agent of city.agents) {
       const position = point(agent.x, agent.y), radius = Math.max(5, 24 * camera.zoom)
@@ -1146,7 +1149,9 @@ function drawOrbitLabels(
       const sectorDisplay = SECTOR_DISPLAY_NAMES[cluster.label.trim().toLowerCase()] ?? cluster.label
       const detail = camera.zoom > .32 || isSelected || isHovered
         ? `${cluster.modules.length} ${translate('мод.')} · ${cluster.fileCount} ${translate('файлов')}` : ''
-      add(`cluster:${cluster.id}`, { ...position, radius }, { x: pose.x - city.centerX, y: pose.y - city.centerY },
+      // Фиксированное вертикальное направление (над планетой): подпись плавно
+      // едет вместе с планетой и не прыгает вокруг орбиты при её вращении.
+      add(`cluster:${cluster.id}`, { ...position, radius }, { x: 0, y: -1 },
         sectorDisplay, detail, planetLabelPriority(isSelected, isHovered),
         districtTint(cluster.accentHue, 1), active, selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1)
     }
