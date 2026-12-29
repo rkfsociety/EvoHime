@@ -134,6 +134,203 @@ pub struct ConversationExecutionContext {
     pub(crate) benchmark_max_steps: Option<usize>,
     /// Per-request output token cap for a benchmark attempt.
     pub(crate) benchmark_max_output_tokens: Option<u32>,
+    /// Immutable, admitted manual-specialist transport selection, never model input.
+    pub(crate) hive_specialist_execution: Option<HiveSpecialistExecutionPin>,
+}
+
+/// A Core-owned, immutable model gateway snapshot for an admitted Hive specialist.
+///
+/// This is a transport pin, not a specialist membership or execution receipt.
+/// It deliberately supports only the already configured Hive route and exact
+/// configured model. An owner-admission layer must validate the specialist
+/// and project before constructing it. Credentials are retained only inside
+/// the existing gateway and are never formatted here.
+pub(crate) struct HiveSpecialistExecutionPin {
+    gateway: Arc<ModelGateway>,
+    pub(super) route: String,
+    pub(super) model: String,
+    pub(super) effort: Option<evohime_model_gateway::ReasoningEffort>,
+    pub(super) assignment: Option<HiveSpecialistAssignmentContext>,
+}
+
+/// Verified owner instruction and immutable intended assignment.
+pub(crate) struct HiveSpecialistAssignmentContext {
+    pub(super) assignment: evohime_hive_contract::project_specialists::SpecialistAssignmentPin,
+    pub(super) reservation:
+        evohime_local_storage::hive_project_specialist_store::AssignmentReservation,
+    /// Full ordered system guidance: registered project instruction first,
+    /// specialist instruction second. No raw content enters audit metadata.
+    pub(super) instruction: String,
+    pub(super) instruction_digest: String,
+    pub(super) registered_guidance: crate::hive_project_instruction::SpecialistProjectGuidance,
+    pub(super) project_root: std::path::PathBuf,
+    pub(super) project_policy_digest: String,
+    pub(super) budget: SpecialistModelBudget,
+}
+
+struct SpecialistBudgetState {
+    remaining_attempts: u32,
+    remaining_bytes: usize,
+}
+
+/// One shared, conservative budget across primary calls and structured
+/// reviews. Reserve before egress; failed or unknown calls consume the entire
+/// reservation, and only measured successful output can return unused bytes.
+pub(crate) struct SpecialistModelBudget {
+    state: std::sync::Mutex<SpecialistBudgetState>,
+}
+
+pub(super) struct SpecialistBudgetPermit<'a> {
+    owner: &'a SpecialistModelBudget,
+    bytes: usize,
+    pub(super) options: evohime_model_gateway::ChatRequestOptions,
+}
+
+impl SpecialistModelBudget {
+    pub(super) fn new(max_attempts: u32, max_bytes: usize) -> Self {
+        Self {
+            state: std::sync::Mutex::new(SpecialistBudgetState {
+                remaining_attempts: max_attempts,
+                remaining_bytes: max_bytes,
+            }),
+        }
+    }
+
+    pub(super) fn reserve(
+        &self,
+        effort: Option<evohime_model_gateway::ReasoningEffort>,
+        other_token_cap: Option<u32>,
+    ) -> Result<SpecialistBudgetPermit<'_>, AgentRunError> {
+        let mut state = self.state.lock().map_err(|_| {
+            AgentRunError::Internal("hive_specialist_model_budget_unavailable".into())
+        })?;
+        // Reserve a fair positive share, so a failed review cannot spend
+        // bytes budgeted for other attempts. A token cap is a provider request
+        // limit; measured UTF-8 bytes are independently checked on return.
+        if state.remaining_attempts == 0 || state.remaining_bytes < 4 {
+            return Err(AgentRunError::Internal(
+                "hive_specialist_model_budget_exhausted".into(),
+            ));
+        }
+        let bytes = (state.remaining_bytes / state.remaining_attempts as usize)
+            .max(4)
+            .min(state.remaining_bytes);
+        let token_cap = (bytes / 4).min(u32::MAX as usize) as u32;
+        let token_cap = other_token_cap.map_or(token_cap, |cap| cap.min(token_cap));
+        if token_cap == 0 {
+            return Err(AgentRunError::Internal(
+                "hive_specialist_model_budget_exhausted".into(),
+            ));
+        }
+        state.remaining_attempts -= 1;
+        state.remaining_bytes -= bytes;
+        Ok(SpecialistBudgetPermit {
+            owner: self,
+            bytes,
+            options: evohime_model_gateway::ChatRequestOptions {
+                max_output_tokens: Some(token_cap),
+                max_output_bytes: Some(bytes),
+                max_retries: Some(0),
+                reasoning_effort: effort,
+                strict_single_attempt: true,
+            },
+        })
+    }
+}
+
+impl SpecialistBudgetPermit<'_> {
+    pub(super) fn complete(self, measured_bytes: usize) -> Result<(), AgentRunError> {
+        let unused = self.bytes.checked_sub(measured_bytes).ok_or_else(|| {
+            AgentRunError::Internal("hive_specialist_model_output_budget_exceeded".into())
+        })?;
+        let mut state = self.owner.state.lock().map_err(|_| {
+            AgentRunError::Internal("hive_specialist_model_budget_unavailable".into())
+        })?;
+        state.remaining_bytes = state.remaining_bytes.saturating_add(unused);
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for HiveSpecialistExecutionPin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HiveSpecialistExecutionPin")
+            .field("route", &self.route)
+            .field("model", &self.model)
+            .field("effort", &self.effort)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HiveSpecialistExecutionPin {
+    pub(super) fn gateway_if_current(
+        &self,
+        current: Arc<ModelGateway>,
+    ) -> Result<Arc<ModelGateway>, AgentRunError> {
+        if !Arc::ptr_eq(&self.gateway, &current) {
+            return Err(AgentRunError::Internal(
+                "hive_specialist_gateway_changed".into(),
+            ));
+        }
+        Ok(Arc::clone(&self.gateway))
+    }
+
+    pub(super) fn matches_response(&self, route: &str, model: &str) -> bool {
+        self.route == route && self.model == model
+    }
+}
+
+impl ConversationExecutionContext {
+    /// Attaches a transport pin to a registered Hive child context only.
+    ///
+    /// The caller must first admit the exact specialist using the canonical
+    /// project/member revisions. This helper grants no authority, and it
+    /// never reads or changes the live gateway or model settings.
+    /// Explicit effort is accepted only where the current adapter can send it
+    /// without its compatibility retry stripping the parameter. Default effort
+    /// remains the fixed configuration of the captured gateway.
+    pub fn with_hive_specialist_execution(
+        mut self,
+        gateway: Arc<ModelGateway>,
+        route: &str,
+        model: &str,
+        effort: Option<evohime_model_gateway::ReasoningEffort>,
+    ) -> Result<Self, AgentRunError> {
+        if self.agent_depth != 1
+            || self.child_role.as_deref().is_none_or(str::is_empty)
+            || self.hive_project_id.as_deref().is_none_or(str::is_empty)
+            || self.hive_project_root.is_none()
+            || self.dispatch_traffic_scope
+                != evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive
+            || self.preferred_route_hint.as_deref() != Some(route)
+            || !matches!(route, "hive" | "hive_fallback")
+            || model.is_empty()
+            || gateway.route_model_name(route).ok() != Some(model)
+            || self.hive_specialist_execution.is_some()
+        {
+            return Err(AgentRunError::Internal(
+                "hive_specialist_execution_pin_invalid".into(),
+            ));
+        }
+        if effort.is_some_and(|effort| {
+            gateway.route_provider_kind(route).ok()
+                != Some(evohime_model_gateway::providers::ProviderKind::OpenAIResponses)
+                || effort == evohime_model_gateway::ReasoningEffort::Off
+                || effort.for_model(model) != effort
+        }) {
+            return Err(AgentRunError::Internal(
+                "hive_specialist_effort_unavailable".into(),
+            ));
+        }
+        self.hive_specialist_execution = Some(HiveSpecialistExecutionPin {
+            gateway,
+            route: route.to_owned(),
+            model: model.to_owned(),
+            effort,
+            assignment: None,
+        });
+        Ok(self)
+    }
 }
 
 /// A positive publication receipt from the authorized Git tool, not from model text.
@@ -1126,6 +1323,9 @@ struct CallModelInput<'a> {
     route_pin: Option<&'a str>,
     selected_model: Option<&'a str>,
     reasoning_effort: Option<evohime_model_gateway::ReasoningEffort>,
+    required_specialist_instruction: Option<&'a str>,
+    specialist_budget: Option<&'a SpecialistModelBudget>,
+    specialist_assignment: Option<&'a HiveSpecialistAssignmentContext>,
 }
 
 pub(crate) struct ModelRequestEnvelopeInput<'a> {
@@ -1291,7 +1491,7 @@ mod context;
 #[path = "core_agent_execution.rs"]
 mod execution;
 #[path = "hive_delegation.rs"]
-mod hive_delegation;
+pub(crate) mod hive_delegation;
 #[path = "core_agent_memory.rs"]
 mod memory;
 #[path = "core_agent_receipts.rs"]
@@ -1665,5 +1865,170 @@ impl TaskExecutor for ToolAgent {
                 .run_ambient_memory_extraction(&episode_id, &events)
                 .await;
         })
+    }
+}
+
+#[cfg(test)]
+mod hive_specialist_pin_tests {
+    use super::*;
+    use evohime_model_gateway::providers::mock::MockProvider;
+
+    fn gateway(model: &str) -> Arc<ModelGateway> {
+        Arc::new(
+            ModelGateway::from_routes(
+                "hive",
+                [(
+                    "hive".to_owned(),
+                    Arc::new(MockProvider::with_tool_call_sequence(model, Vec::new()))
+                        as Arc<dyn evohime_model_gateway::providers::ModelProvider>,
+                )]
+                .into(),
+            )
+            .expect("exact route"),
+        )
+    }
+
+    fn child() -> ConversationExecutionContext {
+        ConversationExecutionContext {
+            dispatch_traffic_scope:
+                evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive,
+            preferred_route_hint: Some("hive".into()),
+            hive_project_id: Some("project-a".into()),
+            hive_project_root: Some(std::path::PathBuf::from("project-a")),
+            child_role: Some("reviewer".into()),
+            agent_depth: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn exact_specialist_pin_rejects_replaced_gateway_and_response_drift() {
+        let captured = gateway("chosen-model");
+        let context = child()
+            .with_hive_specialist_execution(Arc::clone(&captured), "hive", "chosen-model", None)
+            .expect("pin");
+        let pin = context.hive_specialist_execution.expect("pin stored");
+        assert!(Arc::ptr_eq(
+            &captured,
+            &pin.gateway_if_current(Arc::clone(&captured))
+                .expect("same gateway"),
+        ));
+        // An identical visible model is insufficient: this is a distinct
+        // gateway instance, possibly with another provider credential.
+        assert!(pin.gateway_if_current(gateway("chosen-model")).is_err());
+        assert!(pin.gateway_if_current(gateway("different-model")).is_err());
+        assert!(pin.matches_response("hive", "chosen-model"));
+        assert!(!pin.matches_response("hive_fallback", "chosen-model"));
+        assert!(!pin.matches_response("hive", "different-model"));
+    }
+
+    #[tokio::test]
+    async fn actual_gateway_pinned_request_reports_exact_model_and_no_fallback() {
+        use evohime_model_gateway::{
+            ChatRequestOptions, PrivacyClass, RoutingMode, RoutingRequest,
+        };
+        let captured = Arc::new(
+            ModelGateway::from_routes(
+                "hive",
+                [(
+                    "hive".to_owned(),
+                    Arc::new(MockProvider::with_tool_call_sequence(
+                        "chosen-model",
+                        vec![evohime_model_gateway::ChatResult {
+                            content: "exact result".into(),
+                            ..Default::default()
+                        }],
+                    ))
+                        as Arc<dyn evohime_model_gateway::providers::ModelProvider>,
+                )]
+                .into(),
+            )
+            .expect("gateway"),
+        );
+        let pin = child()
+            .with_hive_specialist_execution(Arc::clone(&captured), "hive", "chosen-model", None)
+            .unwrap()
+            .hive_specialist_execution
+            .unwrap();
+        let request = RoutingRequest {
+            required_capabilities: vec!["chat".into()],
+            max_cost_micros_per_1k_tokens: None,
+            max_latency_ms: None,
+            required_privacy: PrivacyClass::Internal,
+            allow_fallback: true,
+            preferred_route: Some(pin.route.clone()),
+            task_class: None,
+            offline: false,
+            allow_cloud: true,
+            estimated_input_tokens: 0,
+            quality_delta: 0.05,
+        };
+        let response = pin
+            .gateway_if_current(captured)
+            .unwrap()
+            .chat_with_tools_with_policy_and_route_hook_options(
+                RoutingMode::Balanced,
+                &request,
+                Some(&pin.model),
+                &[ChatMessage::text(
+                    ChatRole::System,
+                    "Owner specialist instruction",
+                )],
+                &[],
+                None,
+                ChatRequestOptions::default(),
+                Some(&pin.route),
+            )
+            .await
+            .expect("exact pinned route");
+        assert!(pin.matches_response(&response.selected_route, &response.dispatched_model));
+        assert!(response.fallback_chain.is_empty());
+        assert_eq!(response.result.content, "exact result");
+    }
+
+    #[test]
+    fn specialist_budget_is_shared_by_primary_and_review_and_charges_unknown_attempt() {
+        let budget = SpecialistModelBudget::new(3, 120);
+        let primary = budget.reserve(None, None).unwrap();
+        assert_eq!(primary.options.max_retries, Some(0));
+        assert!(primary.options.strict_single_attempt);
+        assert_eq!(primary.options.max_output_bytes, Some(40));
+        assert_eq!(primary.options.max_output_tokens, Some(10));
+        primary.complete(20).unwrap();
+        let review = budget.reserve(None, None).unwrap();
+        assert_eq!(review.options.max_output_bytes, Some(50));
+        // Unknown/failed response consumes its reservation, not a refund.
+        drop(review);
+        let last = budget.reserve(None, None).unwrap();
+        assert_eq!(last.options.max_output_bytes, Some(50));
+        assert!(last.complete(51).is_err());
+        assert!(budget.reserve(None, None).is_err());
+    }
+
+    #[test]
+    fn pin_rejects_unregistered_context_wrong_model_and_unsupported_effort() {
+        let capture = gateway("chosen-model");
+        assert!(ConversationExecutionContext::default()
+            .with_hive_specialist_execution(Arc::clone(&capture), "hive", "chosen-model", None,)
+            .is_err());
+        assert!(child()
+            .with_hive_specialist_execution(Arc::clone(&capture), "hive", "wrong-model", None,)
+            .is_err());
+        assert!(child()
+            .with_hive_specialist_execution(
+                Arc::clone(&capture),
+                "hive_fallback",
+                "chosen-model",
+                None,
+            )
+            .is_err());
+        assert!(child()
+            .with_hive_specialist_execution(
+                capture,
+                "hive",
+                "chosen-model",
+                Some(evohime_model_gateway::ReasoningEffort::High),
+            )
+            .is_err());
     }
 }

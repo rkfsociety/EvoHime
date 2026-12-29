@@ -119,6 +119,7 @@ export interface PipeClientOptions {
 export interface PipeClientEvents {
   state: [ShellState]
   'core-event': [CoreEvent]
+  'project-specialists-result': [string]
 }
 
 export class CorePipeClient extends EventEmitter<PipeClientEvents> {
@@ -569,6 +570,21 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     }
     if (event.ready) {
       this.onReady(event)
+      return
+    }
+    // Owner-only specialist instructions must never enter replay, general
+    // core-event subscribers, logs, or the renderer broadcast stream.
+    if (event.eventType === 'hive.project_specialists.result') {
+      if (this.isEpochChanged(event)) {
+        this.onEpochChanged(event)
+        return
+      }
+      if (this.authenticated && this.connection === 'connected' && this.coreInstanceId.length > 0 && this.sessionEpoch > 0
+        && event.coreInstanceId === this.coreInstanceId && Number(event.sessionEpoch ?? 0) === this.sessionEpoch
+        && Number(event.sequenceId ?? 0) === 0) {
+        const payload = decodePayload(event.payload)
+        if (Buffer.byteLength(payload, 'utf8') <= 512 * 1024) this.emit('project-specialists-result', payload)
+      }
       return
     }
     if (this.isEpochChanged(event)) {

@@ -373,6 +373,28 @@ impl LiteRouterProvider {
         options: ChatRequestOptions,
     ) -> Result<reqwest::Response, ProviderError> {
         let current_model = self.resolve_initial_model(Some(model));
+        if options.strict_single_attempt
+            && (options.max_retries != Some(0)
+                || options.max_output_tokens.is_none_or(|value| value == 0)
+                || options.max_output_bytes.is_none_or(|value| value == 0))
+        {
+            return Err(ProviderError::Config(
+                "strict_model_budget_unavailable".into(),
+            ));
+        }
+        let strict_client = if options.strict_single_attempt {
+            Some(
+                crate::client_builder_with_identity()
+                    .https_only(self.verified_free_fence.is_some())
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never())
+                    .connect_timeout(Duration::from_secs(15))
+                    .build()
+                    .map_err(|_| ProviderError::Config("strict_model_budget_unavailable".into()))?,
+            )
+        } else {
+            None
+        };
         if let Some(fence) = &self.verified_free_fence {
             fence.check_send_async(&current_model).await?;
             fence.check_send(&current_model)?;
@@ -485,7 +507,10 @@ impl LiteRouterProvider {
             {
                 body.prompt_cache_key = None;
             }
-            let mut request = self.client.post(self.config.chat_completions_url());
+            let mut request = strict_client
+                .as_ref()
+                .unwrap_or(&self.client)
+                .post(self.config.chat_completions_url());
             if !self.config.api_key.is_empty() {
                 request = request.bearer_auth(&self.config.api_key);
             }
@@ -531,7 +556,8 @@ impl LiteRouterProvider {
                     let mut diagnostics = error_body.diagnostics;
                     diagnostics.provider_attempts = attempt.saturating_add(1);
                     let text = error_body.text;
-                    if matches!(status.as_u16(), 400 | 422)
+                    if !options.strict_single_attempt
+                        && matches!(status.as_u16(), 400 | 422)
                         && body.prompt_cache_key.is_some()
                         && text.to_ascii_lowercase().contains("prompt_cache_key")
                     {
@@ -542,7 +568,8 @@ impl LiteRouterProvider {
                             .insert(current_model.clone());
                         continue;
                     }
-                    if status.as_u16() == 400
+                    if !options.strict_single_attempt
+                        && status.as_u16() == 400
                         && !stripped_reasoning_param
                         && (body.reasoning_effort.is_some() || body.thinking.is_some())
                     {
@@ -2197,6 +2224,100 @@ mod tests {
                 .expect("fallback");
             assert_eq!(result.content, "ok");
         }
+    }
+
+    #[tokio::test]
+    async fn strict_budget_never_resends_rejected_cache_hint() {
+        use crate::providers::ChatRole;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|req: &wiremock::Request| {
+                let body = req.body_json::<Value>().expect("request");
+                assert!(body.get("prompt_cache_key").is_some());
+                assert_eq!(body["max_tokens"], 32);
+                ResponseTemplate::new(400)
+                    .set_body_json(json!({"error":{"message":"unsupported prompt_cache_key"}}))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider = LiteRouterProvider::with_pacing(
+            LiteRouterConfig {
+                api_key: "lr_test_strict".into(),
+                base_url: server.uri(),
+                model: "gpt-4o".into(),
+            },
+            RetryPolicy::default(),
+            RequestPacingConfig::disabled(),
+        )
+        .expect("provider");
+        let result = provider
+            .chat_with_tools_with_options(
+                Some("gpt-4o"),
+                &[
+                    ChatMessage::text(ChatRole::System, "policy"),
+                    ChatMessage::text(ChatRole::User, "hello"),
+                ],
+                &[],
+                ChatRequestOptions {
+                    max_output_tokens: Some(32),
+                    max_output_bytes: Some(128),
+                    max_retries: Some(0),
+                    strict_single_attempt: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn strict_budget_does_not_follow_redirect() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}/redirect", server.uri())),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/redirect"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let provider = LiteRouterProvider::with_pacing(
+            LiteRouterConfig {
+                api_key: "lr_test_strict_redirect".into(),
+                base_url: server.uri(),
+                model: "fixture-model".into(),
+            },
+            RetryPolicy::default(),
+            RequestPacingConfig::disabled(),
+        )
+        .expect("provider");
+        let result = provider
+            .chat_with_tools_with_options(
+                Some("fixture-model"),
+                &[],
+                &[],
+                ChatRequestOptions {
+                    max_output_tokens: Some(32),
+                    max_output_bytes: Some(128),
+                    max_retries: Some(0),
+                    strict_single_attempt: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]

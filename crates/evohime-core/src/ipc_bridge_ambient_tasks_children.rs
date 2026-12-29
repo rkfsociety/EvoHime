@@ -893,6 +893,32 @@ impl IpcBridge {
                     .await?;
             }
             Some(generated::command_envelope::Command::SetHiveSetting(request))
+                if request.key == "project_specialists" =>
+            {
+                let owner_shell = authenticated_client.is_some_and(|identity| {
+                    identity.client_role == "shell" && identity.owner_shell_verified
+                });
+                let gateway = if owner_shell {
+                    self.gateway_config_snapshot()
+                } else {
+                    None
+                };
+                let projection = crate::hive_project_specialists::handle(
+                    &self.journal,
+                    gateway.as_ref(),
+                    &request.value,
+                    &request_id,
+                    owner_shell,
+                )
+                .await;
+                self.write_response(
+                    writer,
+                    "hive.project_specialists.result",
+                    serde_json::to_vec(&projection)?,
+                )
+                .await?;
+            }
+            Some(generated::command_envelope::Command::SetHiveSetting(request))
                 if request.key == "project_instruction" =>
             {
                 let authenticated_shell =

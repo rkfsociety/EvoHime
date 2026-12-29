@@ -303,6 +303,12 @@ pub struct ChatRequestOptions {
     pub max_retries: Option<u32>,
     /// Optional thinking / reasoning effort override for this request.
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Opt-in hard local accounting: no adapter retries or compatibility resend.
+    /// Requires an explicit positive token cap and zero retries.
+    pub strict_single_attempt: bool,
+    /// Optional maximum bytes of returned model content/reasoning/tool calls.
+    /// Validated before returning the result to the owning executor.
+    pub max_output_bytes: Option<usize>,
 }
 
 /// Configuration, transport, API, or stream failure returned by a provider adapter.
@@ -713,7 +719,13 @@ pub trait ModelProvider: Send + Sync {
         tools: &[ToolSpec],
         options: ChatRequestOptions,
     ) -> ChatFuture {
-        let _ = options;
+        if options.strict_single_attempt {
+            return Box::pin(async {
+                Err(ProviderError::Config(
+                    "strict_model_budget_unavailable".into(),
+                ))
+            });
+        }
         self.chat_with_tools(model, messages, tools)
     }
 }

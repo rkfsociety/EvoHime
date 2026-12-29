@@ -157,6 +157,8 @@ pub mod guided_calibration_sessions_store;
 pub mod hardware_fit_evidence_store;
 /// Метаданные изолированных Codex-сессий Улья.
 pub mod hive_codex_session_store;
+/// Manual project specialists and atomic canonical record publication.
+pub mod hive_project_specialist_store;
 /// Persistence for human work item state.
 pub mod human_work_items_store;
 /// Persistence for IDE companion bridge state.
@@ -334,7 +336,7 @@ pub use backup::{
 };
 
 /// Current schema version installed by [`LocalDatabase`].
-pub const SCHEMA_VERSION: u32 = 191;
+pub const SCHEMA_VERSION: u32 = 192;
 
 pub use records::{
     EventRecord, ImportedTask, ProjectPolicyRecord, ProjectRecord, ProvenanceRecord,

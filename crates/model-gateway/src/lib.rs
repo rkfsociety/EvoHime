@@ -115,6 +115,23 @@ use std::{
     time::Duration,
 };
 
+/// Measured UTF-8 bytes produced by one model result, including reasoning
+/// and structured tool calls, but not request text or provider metadata.
+pub fn measured_chat_output_bytes(result: &ChatResult) -> usize {
+    result.tool_calls.iter().fold(
+        result
+            .content
+            .len()
+            .saturating_add(result.thinking.as_ref().map_or(0, String::len)),
+        |bytes, tool| {
+            bytes
+                .saturating_add(tool.id.len())
+                .saturating_add(tool.name.len())
+                .saturating_add(tool.arguments.len())
+        },
+    )
+}
+
 /// Default `User-Agent` header sent on all model-gateway HTTP requests.
 pub const CLIENT_USER_AGENT: &str = concat!("EvoHime/", env!("CARGO_PKG_VERSION"));
 /// Default `HTTP-Referer` attribution header sent on model-gateway requests.
@@ -1807,8 +1824,7 @@ impl ModelGateway {
                 .await?;
         }
         let result = self
-            .provider_for_route(route)?
-            .chat_with_tools_with_options(model, messages, tools, options)
+            .dispatch_chat_with_options(route, model, messages, tools, options)
             .await?;
         if let Some(preflight) = &self.route_preflight {
             preflight
@@ -1882,6 +1898,37 @@ impl ModelGateway {
             .await
     }
 
+    /// Only adapters that implement an actual explicit token bound and
+    /// opt-in single HTTP attempt may execute a strict model budget.
+    pub fn strict_model_budget_supported(&self, route: &str) -> bool {
+        self.route_provider_kind(route).is_ok_and(|kind| {
+            matches!(
+                kind,
+                ProviderKind::LiteRouter
+                    | ProviderKind::OpenAICompatible
+                    | ProviderKind::OpenAIResponses
+            ) || (cfg!(test) && kind == ProviderKind::Mock)
+        })
+    }
+
+    fn validate_strict_model_budget(
+        &self,
+        route: &str,
+        options: ChatRequestOptions,
+    ) -> Result<(), ProviderError> {
+        if options.strict_single_attempt
+            && (!self.strict_model_budget_supported(route)
+                || options.max_retries != Some(0)
+                || options.max_output_tokens.is_none_or(|value| value == 0)
+                || options.max_output_bytes.is_none_or(|value| value == 0))
+        {
+            return Err(ProviderError::Config(
+                "strict_model_budget_unavailable".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn dispatch_chat_with_options(
         &self,
         route: &str,
@@ -1890,9 +1937,21 @@ impl ModelGateway {
         tools: &[ToolSpec],
         options: ChatRequestOptions,
     ) -> Result<ChatResult, ProviderError> {
-        self.provider_for_route(route)?
+        self.validate_strict_model_budget(route, options)?;
+        let result = self
+            .provider_for_route(route)?
             .chat_with_tools_with_options(model, messages, tools, options)
-            .await
+            .await?;
+        if options.strict_single_attempt
+            && options
+                .max_output_bytes
+                .is_some_and(|limit| measured_chat_output_bytes(&result) > limit)
+        {
+            return Err(ProviderError::Config(
+                "strict_model_output_budget_exceeded".into(),
+            ));
+        }
+        Ok(result)
     }
 
     /// Policy entry point used by Core's agent loop. The caller supplies only
@@ -1960,6 +2019,12 @@ impl ModelGateway {
         options: ChatRequestOptions,
         route_pin: Option<&str>,
     ) -> Result<PolicyChatResult, ProviderError> {
+        if options.strict_single_attempt {
+            let route = route_pin.ok_or_else(|| {
+                ProviderError::Config("strict_model_budget_route_required".into())
+            })?;
+            self.validate_strict_model_budget(route, options)?;
+        }
         // A signed restricted gateway refreshes only on actual model use, before
         // the routing snapshot can filter a now-expired exact candidate.
         if self.verified_free_pin {
@@ -2083,6 +2148,11 @@ impl ModelGateway {
                             structured_output: None,
                         }
                     };
+                    if options.strict_single_attempt && prepared.structured_output.is_some() {
+                        return Err(ProviderError::Config(
+                            "strict_model_budget_strategy_unavailable".into(),
+                        ));
+                    }
                     let dispatched = match prepared.structured_output.as_ref() {
                         Some(contract) => {
                             self.structured_chat_once(
@@ -2216,6 +2286,11 @@ impl ModelGateway {
                 structured_output: None,
             }
         };
+        if options.strict_single_attempt && prepared.structured_output.is_some() {
+            return Err(ProviderError::Config(
+                "strict_model_budget_strategy_unavailable".into(),
+            ));
+        }
         let result = match prepared.structured_output.as_ref() {
             Some(contract) => {
                 self.structured_chat_once(route, effective_model, &prepared.messages, contract)

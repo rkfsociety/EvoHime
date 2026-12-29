@@ -44,6 +44,8 @@ import type { CodexService } from './codex-service'
 import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
 import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } from './hive-project-instruction'
+import { requestHiveProjectSpecialists } from './hive-project-specialists'
+import { validateSpecialistRequest } from '@shared/hive-project-specialists'
 import { ChatStoreError, ownerOrdinaryChatIds, type ChatStore } from './chat-store'
 import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
 import { parseProjectRegistration } from './project-registration'
@@ -273,6 +275,7 @@ export interface ShellBridgeOptions {
   readonly repair: RepairService
   readonly chats: ChatStore
   /** Correlation-only local renderer acknowledgment; not a forwarded Core command. */
+  readonly ownerProjectSpecialistsWindow?: () => BrowserWindow | null
   readonly acknowledgeUiView?: (event: IpcMainInvokeEvent, payload: unknown) => boolean
   readonly acknowledgeUiSnapshot?: (event: IpcMainInvokeEvent, payload: unknown) => boolean
   /** Correlation-only local renderer readiness, never a forwarded Core command. */
@@ -323,6 +326,14 @@ export function registerShellBridge(options: ShellBridgeOptions): void {
     // Only the owning main process can match a fresh pending view request, its
     // exact BrowserWindow/frame and target. The renderer cannot forward this
     // acknowledgment or choose an arbitrary Core operation.
+    if (command === 'core.hiveProjectSpecialists') {
+      const owner = options.ownerProjectSpecialistsWindow?.()
+      try {
+        if (!owner || owner.isDestroyed() || _event.sender !== owner.webContents || _event.senderFrame !== owner.webContents.mainFrame) {
+          return failure('protocol-error', 'Операция доступна только в основном окне Евы.')
+        }
+      } catch { return failure('protocol-error', 'Операция доступна только в основном окне Евы.') }
+    }
     if (command === 'uiView.ack') {
       return { ok: true, value: { accepted: options.acknowledgeUiView?.(_event, payload) ?? false } }
     }
@@ -1560,11 +1571,17 @@ function dispatch(
           ? 'Инструкция изменилась. Обновите её перед сохранением.' : 'Core не подтвердил операцию с инструкцией.'))
     }
 
+    case 'core.hiveProjectSpecialists': {
+      const request = validateSpecialistRequest(payload)
+      if (!request) return failure('invalid-payload', 'Некорректная операция со специалистами проекта.')
+      return requestHiveProjectSpecialists(client, request).then(value => ({ok:true as const,value}))
+    }
+
     case 'core.setHiveSetting': {
       const record = asRecord(payload)
       const key = asBoundedString(record['key'])
       const value = record['value']
-      if (key === null || key === 'project_instruction' || key.length > 128 || typeof value !== 'string' || value.length > 4_096) {
+      if (key === null || (key === 'project_instruction' || key === 'project_specialists') || key.length > 128 || typeof value !== 'string' || value.length > 4_096) {
         return failure('invalid-payload', 'Некорректный параметр настройки улья.')
       }
       if (key === 'hive_api_key' || key === 'hive_fallback_api_key') {

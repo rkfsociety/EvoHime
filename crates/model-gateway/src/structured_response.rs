@@ -290,8 +290,27 @@ impl ModelGateway {
         model: Option<&str>,
         messages: &[ChatMessage],
         contract: &ResponseContract,
-        mut observe: impl FnMut(Option<crate::LlmUsage>),
+        observe: impl FnMut(Option<crate::LlmUsage>),
     ) -> Result<ResponseResult, ResponseError> {
+        self.structured_response_observed_with_options(
+            route, model, messages, contract, None, observe,
+        )
+        .await
+        .map(|(response, _)| response)
+    }
+
+    /// Requests the same exact-route schema response with optional immutable
+    /// request options. Existing callers retain the original dispatch path
+    /// when no options are supplied.
+    pub async fn structured_response_observed_with_options(
+        &self,
+        route: &str,
+        model: Option<&str>,
+        messages: &[ChatMessage],
+        contract: &ResponseContract,
+        options: Option<crate::ChatRequestOptions>,
+        mut observe: impl FnMut(Option<crate::LlmUsage>),
+    ) -> Result<(ResponseResult, usize), ResponseError> {
         contract.validate_schema()?;
         let native_supported = self
             .route_supports_structured_output(route)
@@ -311,13 +330,29 @@ impl ModelGateway {
             contract.schema.clone(),
         );
         tool.function.strict = Some(strategy == ResponseStrategy::ProviderNative);
-        for attempt in 1..=MAX_TOTAL_ATTEMPTS {
-            let result = self
-                .chat_with_tools_for_route(route, model, messages, std::slice::from_ref(&tool))
-                .await;
+        let max_attempts = if options.is_some_and(|value| value.strict_single_attempt) {
+            1
+        } else {
+            MAX_TOTAL_ATTEMPTS
+        };
+        for attempt in 1..=max_attempts {
+            let result = if let Some(options) = options {
+                self.chat_with_tools_for_route_bounded(
+                    route,
+                    model,
+                    messages,
+                    std::slice::from_ref(&tool),
+                    options,
+                )
+                .await
+            } else {
+                self.chat_with_tools_for_route(route, model, messages, std::slice::from_ref(&tool))
+                    .await
+            };
             observe(result.as_ref().ok().and_then(|result| result.usage));
             let result = result
                 .map_err(|error| ResponseError::Provider(provider_error_code(&error).into()))?;
+            let output_bytes = crate::measured_chat_output_bytes(&result);
             let calls = result
                 .tool_calls
                 .iter()
@@ -333,13 +368,16 @@ impl ModelGateway {
                 .ok_or(ResponseError::Parse)?;
             let value: Value = serde_json::from_str(&raw).map_err(|_| ResponseError::Parse)?;
             if contract.validate_value(&value).is_ok() {
-                return Ok(ResponseResult {
-                    contract_id: contract.contract_id.clone(),
-                    contract_hash: contract.contract_hash.clone(),
-                    strategy,
-                    attempts: attempt,
-                    value,
-                });
+                return Ok((
+                    ResponseResult {
+                        contract_id: contract.contract_id.clone(),
+                        contract_hash: contract.contract_hash.clone(),
+                        strategy,
+                        attempts: attempt,
+                        value,
+                    },
+                    output_bytes,
+                ));
             }
         }
         Err(ResponseError::RepairLimit)
@@ -639,6 +677,128 @@ mod tests {
                 (route, Some(model), true),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn exact_structured_review_preserves_model_and_reasoning_options() {
+        use crate::providers::{ChatFuture, ModelProvider, ProviderKind, TokenStream};
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingProvider {
+            calls: Mutex<Vec<(String, crate::ChatRequestOptions)>>,
+            content: &'static str,
+        }
+
+        impl ModelProvider for RecordingProvider {
+            fn kind(&self) -> ProviderKind {
+                ProviderKind::Mock
+            }
+
+            fn model_name(&self) -> &str {
+                "other-default"
+            }
+
+            fn base_url(&self) -> &str {
+                "mock://specialist-review"
+            }
+
+            fn stream_chat(&self, _messages: &[ChatMessage]) -> TokenStream {
+                Box::pin(futures_util::stream::empty())
+            }
+
+            fn chat_with_tools_with_options(
+                &self,
+                model: Option<&str>,
+                _messages: &[ChatMessage],
+                _tools: &[ToolSpec],
+                options: crate::ChatRequestOptions,
+            ) -> ChatFuture {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((model.unwrap().to_owned(), options));
+                let content = self.content;
+                Box::pin(async move {
+                    Ok(ChatResult {
+                        content: content.into(),
+                        ..ChatResult::default()
+                    })
+                })
+            }
+        }
+
+        let provider = Arc::new(RecordingProvider {
+            calls: Mutex::new(Vec::new()),
+            content: r#"{"ok":true}"#,
+        });
+        let gateway = ModelGateway::from_provider(provider.clone());
+        let contract = ResponseContract::new(
+            "specialist-review",
+            1,
+            json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}),
+            ResponseStrategy::Auto,
+        )
+        .expect("contract");
+        let options = crate::ChatRequestOptions {
+            reasoning_effort: Some(crate::ReasoningEffort::High),
+            max_output_tokens: Some(32),
+            max_output_bytes: Some(128),
+            max_retries: Some(0),
+            strict_single_attempt: true,
+        };
+        let response = gateway
+            .structured_response_observed_with_options(
+                gateway.default_route_id(),
+                Some("exact-model"),
+                &[],
+                &contract,
+                Some(options),
+                |_| {},
+            )
+            .await
+            .expect("exact options path");
+        assert_eq!(response.0.value["ok"], true);
+        assert!(response.1 > 0);
+        assert_eq!(
+            provider.calls.lock().unwrap().as_slice(),
+            &[("exact-model".to_owned(), options)]
+        );
+
+        let invalid = Arc::new(RecordingProvider {
+            calls: Mutex::new(Vec::new()),
+            content: "{}",
+        });
+        let invalid_gateway = ModelGateway::from_provider(invalid.clone());
+        assert_eq!(
+            invalid_gateway
+                .structured_response_observed_with_options(
+                    invalid_gateway.default_route_id(),
+                    Some("exact-model"),
+                    &[],
+                    &contract,
+                    Some(options),
+                    |_| {},
+                )
+                .await,
+            Err(ResponseError::RepairLimit),
+        );
+        assert_eq!(invalid.calls.lock().unwrap().len(), 1);
+        let short = crate::ChatRequestOptions {
+            max_output_bytes: Some(4),
+            ..options
+        };
+        assert!(gateway
+            .structured_response_observed_with_options(
+                gateway.default_route_id(),
+                Some("exact-model"),
+                &[],
+                &contract,
+                Some(short),
+                |_| {},
+            )
+            .await
+            .is_err());
+        assert_eq!(provider.calls.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

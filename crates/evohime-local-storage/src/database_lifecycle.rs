@@ -156,6 +156,7 @@ impl LocalDatabase {
         reasoning_operator_library_store::install_schema(&connection)?;
         output_guardrail_pipeline_store::install_schema(&connection)?;
         persistent_agent_registry_store::install_schema(&connection)?;
+        crate::hive_project_specialist_store::install_schema(&connection)?;
         execution_environment_profiles_store::install_schema(&connection)?;
         customization_inventory_store::install_schema(&connection)?;
         standing_approval_profiles_store::install_schema(&connection)?;

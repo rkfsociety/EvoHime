@@ -58,6 +58,7 @@ mod hive_codex_process;
 mod hive_codex_protocol;
 mod hive_codex_session;
 pub(crate) mod hive_project_instruction;
+pub(crate) mod hive_project_specialists;
 pub mod local_model_adaptation;
 pub mod minimal_change_policy;
 pub(crate) mod privacy_and_telemetry_governance;

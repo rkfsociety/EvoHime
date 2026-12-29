@@ -3,12 +3,15 @@ use crate::persistent_agent_registry::{
     self, LifecycleStatus, OrganizationScope, OrganizationScopeKind, PersistentAgent,
     ResponsibilityKind, ResponsibilityScope, RoleProfileRef,
 };
+use evohime_local_storage::hive_project_specialist_store as specialist_storage;
 use evohime_tool_runtime::{ToolContext, ToolError, ToolResult};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 #[path = "hive_delegation/direct_admission.rs"]
 mod direct_admission;
+#[path = "hive_delegation/manual_specialists.rs"]
+mod manual_specialists;
 pub(super) use direct_admission::{Capacity, DirectPermit};
 
 /// Tools of delegated Hive child agents that emit best-effort visual pulses.
@@ -1440,6 +1443,15 @@ impl HiveDelivery {
     }
 }
 
+/// True only if the actual child future returned within the cancellation
+/// grace period; timeout is not proof of worker or effect quiescence.
+async fn bounded_specialist_drain<F: std::future::Future>(
+    run: F,
+    grace: std::time::Duration,
+) -> bool {
+    tokio::time::timeout(grace, run).await.is_ok()
+}
+
 /// Parameters for [`ToolAgent::execute_hive_delegate_agent`].
 #[derive(Clone)]
 pub(super) struct HiveDelegateRequest<'a> {
@@ -1759,7 +1771,21 @@ impl ToolAgent {
         validate_hive_workspace(&context.workspace_root).await?;
         let parsed = evohime_tool_runtime::agent::parse_hive_delegate_input(&input)?;
         let role = validate_role_slug(&parsed.role)?;
-        let allowed_tools = if let Some(builtin) = builtin_role_allowed_tools(&role) {
+        let mut specialist = self
+            .select_manual_specialist(
+                delivery,
+                project_id,
+                project_root.unwrap_or(&context.workspace_root),
+                &role,
+            )
+            .await?;
+        let manual_project_id = specialist
+            .as_ref()
+            .map(|manual| manual.project_id().to_owned());
+        let project_id = manual_project_id.as_deref().or(project_id);
+        let allowed_tools = if let Some(manual) = specialist.as_ref() {
+            manual.tools.clone()
+        } else if let Some(builtin) = builtin_role_allowed_tools(&role) {
             builtin
         } else if let Some(custom) = self.resolve_custom_role_tools(&role, project_id).await {
             custom
@@ -1786,6 +1812,9 @@ impl ToolAgent {
         } else {
             effective_hive_child_max_steps(&role, parsed.max_steps)
         };
+        let max_steps = specialist
+            .as_ref()
+            .map_or(max_steps, |manual| max_steps.min(manual.budget_steps()));
         let project_key = hive_agent_project_key(project_id, project_root, &context.workspace_root);
         let mut allowed_tools = allowed_tools;
         let scoped_boundary = scoped_implementer
@@ -1809,14 +1838,23 @@ impl ToolAgent {
             });
         }
         let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
-        let agent_session_id = if delivery.codex.is_some() {
+        let agent_session_id = if let Some(manual) = specialist.as_ref() {
+            hive_agent_session_id(
+                manual.project_id(),
+                &manual.session_key(),
+                scoped_implementer.as_deref(),
+            )
+        } else if delivery.codex.is_some() {
             child_task_id.clone()
         } else {
             hive_agent_session_id(&project_key, &role, scoped_implementer.as_deref())
         };
         let workspace_id =
             hive_agent_workspace_id(project_id, project_root, &context.workspace_root);
-        let display_name = resolve_agent_display_name(parsed.agent_name.as_deref(), &role);
+        let display_name = specialist.as_ref().map_or_else(
+            || resolve_agent_display_name(parsed.agent_name.as_deref(), &role),
+            |manual| manual.display_name().to_owned(),
+        );
         let Some(_display_name_reservation) = AgentDisplayNameReservation::reserve(&display_name)
         else {
             return Err(ToolError::Execution(format!(
@@ -1864,30 +1902,6 @@ impl ToolAgent {
                 .pop()
                 .ok_or_else(|| ToolError::Execution("hive_direct_admission_unavailable".into()))?,
         };
-        reservation.mark_started();
-        write_model_trace(
-            "hive.agent_session",
-            serde_json::json!({
-                "agent_session_id": &agent_session_id,
-                "workspace_id": &workspace_id,
-                "role": &role,
-                "display_name": &display_name,
-                "child_task_id": &child_task_id,
-            }),
-        );
-        // Keep the reservation alive until this child future completes or is
-        // dropped. No provider/OS quiescence is inferred from the slot count.
-        let child_started_at = std::time::Instant::now();
-        self.record_child_workflow_projection(
-            parent_task_id,
-            &child_task_id,
-            project_id,
-            &role,
-            &display_name,
-            ("running", child_started_at, None),
-        )
-        .await;
-
         let child_file_gate = Arc::new(HiveChildPulseGate::new());
         let agent = Self {
             gateway: Arc::clone(&self.gateway),
@@ -1914,8 +1928,19 @@ impl ToolAgent {
         let execution_context = ConversationExecutionContext {
             dispatch_traffic_scope: traffic_scope,
             preferred_route_hint: Some("hive".to_owned()),
-            hive_project_root: project_root.map(std::path::Path::to_path_buf),
-            hive_project_id: project_id.map(str::to_owned),
+            hive_project_root: if specialist.is_some() {
+                Some(
+                    project_root
+                        .unwrap_or(&context.workspace_root)
+                        .to_path_buf(),
+                )
+            } else {
+                project_root.map(std::path::Path::to_path_buf)
+            },
+            hive_project_id: specialist
+                .as_ref()
+                .map(|manual| manual.project_id().to_owned())
+                .or_else(|| project_id.map(str::to_owned)),
             history: agent_history,
             continuation_attempt: None,
             delivery_checkpoint: None,
@@ -1939,7 +1964,123 @@ impl ToolAgent {
             benchmark_attempt: None,
             benchmark_max_steps: None,
             benchmark_max_output_tokens: None,
+            hive_specialist_execution: None,
         };
+        let execution_context = if let Some(manual) = specialist.as_ref() {
+            let journal = self.journal.as_ref().ok_or_else(|| {
+                ToolError::Execution("hive_specialist_inventory_unavailable".into())
+            })?;
+            let (rules, _, _) = self
+                .compile_project_instruction_context(&context.workspace_root, &child_task_id)
+                .await
+                .map_err(|_| {
+                    ToolError::Execution("hive_specialist_project_rules_unavailable".into())
+                })?;
+            let settings = journal
+                .hive_settings()
+                .await
+                .map_err(ToolError::Execution)?;
+            let guidance = crate::hive_project_instruction::specialist_guidance_snapshot(
+                journal,
+                &settings,
+                manual.project_id(),
+                project_root.unwrap_or(&context.workspace_root),
+            )
+            .await
+            .map_err(|_| {
+                ToolError::Execution("hive_specialist_project_rules_unavailable".into())
+            })?;
+            let digest =
+                crate::hive_project_instruction::specialist_rules_digest(&rules, &guidance);
+            manual
+                .admit(
+                    journal,
+                    parent_task_id,
+                    &child_task_id,
+                    &digest,
+                    guidance,
+                    max_steps,
+                    execution_context,
+                )
+                .await?
+        } else {
+            execution_context
+        };
+        let specialist_assignment = execution_context
+            .hive_specialist_execution
+            .as_ref()
+            .and_then(|pin| pin.assignment.as_ref())
+            .map(|context| context.assignment.clone());
+        let specialist_ledger = execution_context
+            .hive_specialist_execution
+            .as_ref()
+            .and_then(|pin| pin.assignment.as_ref())
+            .map(|context| context.reservation.clone());
+        if let (Some(ledger), Some(journal)) = (specialist_ledger.as_ref(), self.journal.as_ref()) {
+            let mut database = journal.database().lock().await;
+            if cancellation.is_cancelled() {
+                specialist_storage::finish_assignment(
+                    database.connection_mut(),
+                    ledger,
+                    specialist_storage::AssignmentTerminal::Cancelled,
+                    crate::task_memory::now_millis() as i64,
+                )
+                .map_err(|_| ToolError::Execution("hive_specialist_receipt_unavailable".into()))?;
+                return Err(ToolError::Execution(
+                    "hive_direct_admission_cancelled".into(),
+                ));
+            }
+            if specialist_storage::mark_assignment_running(
+                database.connection_mut(),
+                ledger,
+                crate::task_memory::now_millis() as i64,
+            )
+            .is_err()
+            {
+                let _ = specialist_storage::finish_assignment(
+                    database.connection_mut(),
+                    ledger,
+                    specialist_storage::AssignmentTerminal::Failed,
+                    crate::task_memory::now_millis() as i64,
+                );
+                return Err(ToolError::Execution(
+                    "hive_specialist_assignment_conflict".into(),
+                ));
+            }
+            // After durable running, an abruptly dropped outer future is
+            // unknown, not proof of child quiescence. Release these process
+            // claims only on explicit confirmed return/drain below.
+            if let Some(manual) = specialist.as_mut() {
+                manual.retain_unknown();
+            }
+            reservation.retain_unknown();
+        }
+        reservation.mark_started();
+        write_model_trace(
+            "hive.agent_session",
+            serde_json::json!({
+                "agent_session_id": &agent_session_id,
+                "workspace_id": &workspace_id,
+                "role": &role,
+                "display_name": &display_name,
+                "child_task_id": &child_task_id,
+                "specialist_id": specialist_assignment.as_ref().map(|pin| &pin.specialist_id),
+                "specialist_assignment_id": specialist_assignment.as_ref().map(|pin| &pin.assignment_id),
+            }),
+        );
+        // Keep the reservation alive until this child future completes or is
+        // dropped. No provider/OS quiescence is inferred from the slot count.
+        let child_started_at = std::time::Instant::now();
+        self.record_child_workflow_projection(
+            parent_task_id,
+            &child_task_id,
+            project_id,
+            &role,
+            &display_name,
+            ("running", child_started_at, None),
+        )
+        .await;
+
         let tool_guidance = if read_only || scoped_boundary.is_some() {
             ""
         } else {
@@ -1982,6 +2123,48 @@ impl ToolAgent {
                 ("cancelled", child_started_at, None),
             )
             .await;
+            if let (Some(assignment), Some(ledger), Some(journal)) = (
+                specialist_assignment.as_ref(),
+                specialist_ledger.as_ref(),
+                self.journal.as_ref(),
+            ) {
+                {
+                    let mut database = journal.database().lock().await;
+                    // No child future was started, so the process claims can
+                    // release even if durable terminal storage is unavailable.
+                    if let Some(manual) = specialist.as_mut() {
+                        manual.release_confirmed();
+                    }
+                    reservation.release_confirmed();
+                    specialist_storage::finish_assignment(
+                        database.connection_mut(),
+                        ledger,
+                        specialist_storage::AssignmentTerminal::Cancelled,
+                        crate::task_memory::now_millis() as i64,
+                    )
+                    .map_err(|_| {
+                        ToolError::Execution("hive_specialist_receipt_unavailable".into())
+                    })?;
+                }
+                let payload = serde_json::json!({
+                    "assignment_id": assignment.assignment_id,
+                    "specialist_id": assignment.specialist_id,
+                    "child_id": assignment.child_id,
+                    "project_id": assignment.project_id,
+                    "runtime_returned": false,
+                    "terminal_status": "cancelled",
+                });
+                journal
+                    .record_audit(
+                        parent_task_id,
+                        "hive.specialist.terminal",
+                        payload.to_string().as_bytes(),
+                    )
+                    .await
+                    .map_err(|_| {
+                        ToolError::Execution("hive_specialist_receipt_unavailable".into())
+                    })?;
+            }
             return Err(ToolError::Execution(
                 "hive_delegate_agent was cancelled before execution".into(),
             ));
@@ -2007,15 +2190,144 @@ impl ToolAgent {
         };
 
         let session_prompt = child_prompt.clone();
-        let result = Box::pin(agent.run_once_with_cancellation(
+        let mut run = Box::pin(agent.run_once_with_cancellation(
             child_task_id.clone(),
             child_prompt,
             context.workspace_root.clone(),
             events,
-            run_cancel,
+            run_cancel.clone(),
             execution_context,
-        ))
-        .await;
+        ));
+        let mut unknown_after_drain = false;
+        let result = if let Some(manual) = specialist.as_ref() {
+            let timeout_ms = manual.budget_timeout_ms();
+            let interrupted = tokio::select! {
+                result = &mut run => Ok(result),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms)) =>
+                    Err(AgentRunError::Timeout(timeout_ms.div_ceil(1000))),
+                _ = cancellation.cancelled() => Err(AgentRunError::Cancelled),
+            };
+            match interrupted {
+                Ok(result) => result,
+                Err(reason) => {
+                    run_cancel.cancel();
+                    // A non-cooperative executor must not hang this Queen
+                    // forever or be falsely declared stopped. A retained
+                    // durable assignment and both process fences block reuse.
+                    unknown_after_drain =
+                        !bounded_specialist_drain(&mut run, std::time::Duration::from_secs(5))
+                            .await;
+                    Err(reason)
+                }
+            }
+        } else {
+            (&mut run).await
+        };
+        drop(run);
+        if unknown_after_drain {
+            if let Some(manual) = specialist.as_mut() {
+                manual.retain_unknown();
+            }
+            reservation.retain_unknown();
+            if let (Some(ledger), Some(journal)) =
+                (specialist_ledger.as_ref(), self.journal.as_ref())
+            {
+                let mut database = journal.database().lock().await;
+                // Failure to mark unknown leaves the previously running
+                // assignment sticky. Never record a terminal in this path.
+                let _ = specialist_storage::mark_assignment_unknown(
+                    database.connection_mut(),
+                    ledger,
+                    crate::task_memory::now_millis() as i64,
+                );
+                let payload = serde_json::json!({
+                    "assignment_id": ledger.assignment_id,
+                    "child_id": child_task_id,
+                    "reason_code": "hive_specialist_drain_unknown",
+                });
+                let _ = database.append_event(
+                    parent_task_id,
+                    "hive.specialist.unknown_outcome",
+                    payload.to_string().as_bytes(),
+                );
+            }
+            self.record_child_workflow_projection(
+                parent_task_id,
+                &child_task_id,
+                project_id,
+                &role,
+                &display_name,
+                (
+                    "unknown_after_timeout",
+                    child_started_at,
+                    Some(serde_json::json!({
+                        "error_code": "hive_specialist_drain_unknown",
+                    })),
+                ),
+            )
+            .await;
+            return Err(ToolError::Execution("hive_specialist_drain_unknown".into()));
+        }
+
+        if let Some(assignment) = specialist_assignment.as_ref() {
+            let journal = self.journal.as_ref().ok_or_else(|| {
+                ToolError::Execution("hive_specialist_receipt_unavailable".into())
+            })?;
+            let ledger = specialist_ledger.as_ref().ok_or_else(|| {
+                ToolError::Execution("hive_specialist_receipt_unavailable".into())
+            })?;
+            let terminal = match &result {
+                Ok(_)
+                    if completion_status
+                        .get()
+                        .copied()
+                        .flatten()
+                        .is_none_or(|status| status == "completed") =>
+                {
+                    specialist_storage::AssignmentTerminal::Completed
+                }
+                Err(AgentRunError::Cancelled) => specialist_storage::AssignmentTerminal::Cancelled,
+                _ => specialist_storage::AssignmentTerminal::Failed,
+            };
+            {
+                let mut database = journal.database().lock().await;
+                // The actual child future has returned or drained. Release
+                // process capacity even if the durable transition fails;
+                // storage remains sticky and prevents specialist reuse.
+                if let Some(manual) = specialist.as_mut() {
+                    manual.release_confirmed();
+                }
+                reservation.release_confirmed();
+                if specialist_storage::finish_assignment(
+                    database.connection_mut(),
+                    ledger,
+                    terminal,
+                    crate::task_memory::now_millis() as i64,
+                )
+                .is_err()
+                {
+                    return Err(ToolError::Execution(
+                        "hive_specialist_receipt_unavailable".into(),
+                    ));
+                }
+            }
+            let payload = serde_json::json!({
+                "assignment_id": assignment.assignment_id,
+                "specialist_id": assignment.specialist_id,
+                "child_id": assignment.child_id,
+                "project_id": assignment.project_id,
+                "runtime_returned": result.is_ok(),
+                "terminal_status": completion_status.get().copied().flatten(),
+            });
+            journal
+                .record_audit(
+                    parent_task_id,
+                    "hive.specialist.terminal",
+                    payload.to_string().as_bytes(),
+                )
+                .await
+                .map_err(|_| ToolError::Execution("hive_specialist_receipt_unavailable".into()))?;
+        }
 
         match result {
             Ok(summary) => {
@@ -2035,7 +2347,11 @@ impl ToolAgent {
                     } else {
                         "delegated role finished without a final answer"
                     },
-                    HIVE_CHILD_OUTPUT_BYTES,
+                    specialist
+                        .as_ref()
+                        .map_or(HIVE_CHILD_OUTPUT_BYTES, |manual| {
+                            HIVE_CHILD_OUTPUT_BYTES.min(manual.budget_output_bytes())
+                        }),
                 );
                 if let Some(journal) = self.journal.as_ref().filter(|_| delivery.codex.is_none()) {
                     let turn_id = format!("{agent_session_id}:turn-{}", uuid::Uuid::new_v4());
@@ -2215,6 +2531,8 @@ impl ToolAgent {
                         "display_name": display_name,
                         "agent_session_id": agent_session_id,
                         "child_task_id": child_task_id,
+                        "specialist_id": specialist_assignment.as_ref().map(|pin| &pin.specialist_id),
+                        "specialist_assignment_id": specialist_assignment.as_ref().map(|pin| &pin.assignment_id),
                         "status": report_state,
                         "terminal_status": terminal_status,
                         "survey_blueprint_error": blueprint_error,
@@ -3164,5 +3482,17 @@ mod tests {
             resolve_agent_display_name(Some(agent_name), "researcher"),
             resolve_agent_display_name(Some("Исследователь отчётов"), "researcher")
         );
+    }
+}
+
+#[cfg(test)]
+mod specialist_drain_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn noncooperative_drain_is_unknown_and_completed_drain_is_known() {
+        let grace = std::time::Duration::from_millis(1);
+        assert!(bounded_specialist_drain(std::future::ready(()), grace).await);
+        assert!(!bounded_specialist_drain(std::future::pending::<()>(), grace).await);
     }
 }

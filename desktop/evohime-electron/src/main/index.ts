@@ -251,7 +251,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       lastCoreEventAtMs = Date.now()
       // Project instructions travel only through the correlated private IPC
       // request in main; never retain/broadcast the raw instruction text.
-      if (event.eventType === 'hive.project_instruction.result') return
+      if (event.eventType === 'hive.project_instruction.result' || event.eventType === 'hive.project_specialists.result') return
       if (event.eventType === 'typed_agent_handoff_contract.result') {
         // Source history is consumed only by the correlated main-process
         // request. Never broadcast final answer excerpts to other windows.
@@ -423,6 +423,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       codex: codex!,
       repair: repair!,
       chats: (shellChats = new ChatStore(ChatStore.defaultPath(dataDirectory()))),
+      ownerProjectSpecialistsWindow: () => mainWindow,
       acknowledgeUiView: (event, payload) => ownerUiView?.acknowledge(event, payload) ?? false,
       acknowledgeUiSnapshot: (event, payload) => ownerUiSnapshot?.acknowledge(event, payload) ?? false,
       acknowledgeChatLifecycle: (event,payload)=>ownerChatLifecycle?.acknowledge(event,payload)??false,

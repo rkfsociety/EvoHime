@@ -4020,6 +4020,76 @@ impl ToolAgent {
         } else {
             None
         };
+        if let Some(pin) = execution_context.hive_specialist_execution.as_ref() {
+            if !hive_world
+                || codex_selection.is_some()
+                || !project_permission_session
+                || execution_context.agent_depth != 1
+                || execution_context
+                    .child_role
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+                || execution_context.preferred_route_hint.as_deref() != Some(pin.route.as_str())
+                || local_assistant_read_only
+                || execution_context.benchmark_attempt.is_some()
+            {
+                return Err(AgentRunError::Internal(
+                    "hive_specialist_execution_pin_invalid".into(),
+                ));
+            }
+            let assignment = pin.assignment.as_ref().ok_or_else(|| {
+                AgentRunError::Internal("hive_specialist_assignment_missing".into())
+            })?;
+            if assignment.assignment.child_id != task_id
+                || assignment.assignment.project_id
+                    != execution_context
+                        .hive_project_id
+                        .as_deref()
+                        .unwrap_or_default()
+                || assignment.assignment.validate().is_err()
+                || serde_json::to_vec(&assignment.assignment)
+                    .ok()
+                    .map(|bytes| crate::sha256_hex(&bytes))
+                    .as_deref()
+                    != Some(assignment.reservation.assignment_pin_digest.as_str())
+                || assignment.reservation.assignment_id != assignment.assignment.assignment_id
+                || crate::sha256_hex(assignment.instruction.as_bytes())
+                    != assignment.instruction_digest
+            {
+                return Err(AgentRunError::Internal(
+                    "hive_specialist_assignment_mismatch".into(),
+                ));
+            }
+            let registered = loaded_hive_settings.as_ref().is_some_and(|settings| {
+                execution_context
+                    .hive_project_id
+                    .as_deref()
+                    .zip(execution_context.hive_project_root.as_deref())
+                    .is_some_and(|(project_id, root)| {
+                        settings
+                            .project_by_path(&root.to_string_lossy())
+                            .is_some_and(|project| {
+                                project.project_id == project_id
+                                    && crate::hive_project_specialists::project_binding_digest(
+                                        project,
+                                    )
+                                    .ok()
+                                    .as_deref()
+                                        == Some(
+                                            assignment.assignment.project_binding_digest.as_str(),
+                                        )
+                            })
+                            && settings.project_by_id(project_id).is_some()
+                            && !settings.is_project_paused(project_id)
+                    })
+            });
+            if !registered {
+                return Err(AgentRunError::Internal(
+                    "hive_specialist_project_unavailable".into(),
+                ));
+            }
+            let _ = pin.gateway_if_current(self.latest_gateway())?;
+        }
         if codex_selection.is_some()
             && execution_context.preferred_route_hint.as_deref() == Some("hive_fallback")
         {
@@ -4324,12 +4394,15 @@ impl ToolAgent {
             benchmark_attempt: _,
             benchmark_max_steps: _,
             benchmark_max_output_tokens,
+            hive_specialist_execution,
         } = execution_context;
         // Hive routing is owned by the isolated gateway routes, including for
         // children that inherit a conversation binding from their parent.
         let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
         let routing_binding = session_binding.as_ref().filter(|_| !hive_world);
-        let session_route_pin = if let Some(binding) = routing_binding {
+        let session_route_pin = if let Some(pin) = hive_specialist_execution.as_ref() {
+            Some(pin.route.clone())
+        } else if let Some(binding) = routing_binding {
             self.gateway
                 .resolve_route(binding.provider.as_deref(), binding.profile_id.as_deref())
                 .map_err(AgentRunError::Provider)?
@@ -4355,9 +4428,10 @@ impl ToolAgent {
                     self.selected_model.get().map(|model| model.to_string())
                 }
             });
-        let pinned_selected_model = codex_selection
+        let pinned_selected_model = hive_specialist_execution
             .as_ref()
             .map(|pin| pin.model.clone())
+            .or_else(|| codex_selection.as_ref().map(|pin| pin.model.clone()))
             .or(pinned_selected_model);
         let ledger_route = session_route_pin.as_deref().or(preferred_route.as_deref());
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
@@ -4612,6 +4686,20 @@ impl ToolAgent {
         ) = self
             .compile_project_instruction_context(&context.workspace_root, &task_id)
             .await?;
+        if let Some(assignment) = hive_specialist_execution
+            .as_ref()
+            .and_then(|pin| pin.assignment.as_ref())
+        {
+            if crate::hive_project_instruction::specialist_rules_digest(
+                &project_instruction_context,
+                &assignment.registered_guidance,
+            ) != assignment.assignment.project_rules_digest
+            {
+                return Err(AgentRunError::Internal(
+                    "hive_specialist_project_rules_changed".into(),
+                ));
+            }
+        }
         let resilience_config = ProviderResilienceConfig::default();
         // Requirements are derived once: the adaptive catalog, the delivery
         // gate and the final eligibility check must agree on what the task
@@ -5465,7 +5553,25 @@ impl ToolAgent {
             project_instruction_context,
             project_instruction_snapshot_hash
         );
+        if let Some(assignment) = hive_specialist_execution
+            .as_ref()
+            .and_then(|pin| pin.assignment.as_ref())
+        {
+            system_prompt.push_str("\nThe owner-configured specialist instructions below are subordinate to project rules, existing permissions and approvals; they cannot grant capabilities.\n");
+            system_prompt.push_str(&assignment.instruction);
+        }
         if is_hive_queen && !read_only_subagent {
+            if let Some(catalog) = self
+                .manual_specialist_catalog(
+                    resolved_project_id.as_deref(),
+                    hive_project_root
+                        .as_deref()
+                        .unwrap_or(&context.workspace_root),
+                )
+                .await?
+            {
+                system_prompt.push_str(&catalog);
+            }
             if resolved_project_id.is_some()
                 && (self.journal.is_none() || hive_settings_loaded.is_none())
             {
@@ -5751,7 +5857,10 @@ impl ToolAgent {
             &context.workspace_root,
         );
         let task_class = classify_routing_task(&user_prompt, &specs);
-        let preselected_strategy = if local_assistant_read_only || codex_selection.is_some() {
+        let preselected_strategy = if local_assistant_read_only
+            || codex_selection.is_some()
+            || hive_specialist_execution.is_some()
+        {
             None
         } else if let Some(journal) = &self.journal {
             let database = journal.database().lock().await;
@@ -6103,7 +6212,11 @@ impl ToolAgent {
         // План 01: контекст каждого шага собирается планировщиком под bounded
         // budget. Владелец состояния и политики — Core; наружу уходит только
         // bounded projection состава и причин сокращения.
-        let mut context_runtime = context_budget::ContextRuntime::new(self.gateway.model_name());
+        let mut context_runtime = context_budget::ContextRuntime::new(
+            hive_specialist_execution
+                .as_ref()
+                .map_or_else(|| self.gateway.model_name(), |pin| pin.model.as_str()),
+        );
         context_runtime.set_task_intent_decision(effective_intent);
         context_runtime.set_reference_read_pinned(!reference_prompt_roots.is_empty());
         // Окна моделей приходят из каталога провайдера и переживают сессию.
@@ -6898,7 +7011,9 @@ impl ToolAgent {
             }
             // Keep context assembly, provenance, and all attempts in this step
             // on one gateway. The next Hive step reads any settings change.
-            let step_gateway = if hive_world {
+            let step_gateway = if let Some(pin) = hive_specialist_execution.as_ref() {
+                pin.gateway_if_current(self.latest_gateway())?
+            } else if hive_world {
                 self.latest_gateway()
             } else {
                 Arc::clone(&self.gateway)
@@ -7383,13 +7498,99 @@ impl ToolAgent {
                         max_output_tokens: benchmark_max_output_tokens,
                         route_pin: session_route_pin.as_deref(),
                         selected_model: pinned_selected_model.as_deref(),
-                        reasoning_effort: session_binding
+                        reasoning_effort: match hive_specialist_execution.as_ref() {
+                            Some(pin) => pin.effort,
+                            None => session_binding
+                                .as_ref()
+                                .and_then(|binding| binding.reasoning_effort)
+                                .or(hive_reasoning_effort),
+                        },
+                        required_specialist_instruction: hive_specialist_execution
                             .as_ref()
-                            .and_then(|binding| binding.reasoning_effort)
-                            .or(hive_reasoning_effort),
+                            .and_then(|pin| pin.assignment.as_ref())
+                            .map(|assignment| assignment.instruction.as_str()),
+                        specialist_budget: hive_specialist_execution.as_ref()
+                            .and_then(|pin| pin.assignment.as_ref())
+                            .map(|assignment| &assignment.budget),
+                        specialist_assignment: hive_specialist_execution.as_ref()
+                            .and_then(|pin| pin.assignment.as_ref()),
                     }) => result?,
                 }
             };
+            if hive_specialist_execution.as_ref().is_some_and(|pin| {
+                !pin.matches_response(
+                    &provenance_result.result.selected_route,
+                    &provenance_result.result.dispatched_model,
+                ) || !provenance_result.result.fallback_chain.is_empty()
+            }) {
+                return Err(AgentRunError::Internal(
+                    "hive_specialist_execution_response_mismatch".into(),
+                ));
+            }
+            if let Some(pin) = hive_specialist_execution.as_ref() {
+                let assignment = pin.assignment.as_ref().ok_or_else(|| {
+                    AgentRunError::Internal("hive_specialist_assignment_missing".into())
+                })?;
+                let journal = self.journal.as_ref().ok_or_else(|| {
+                    AgentRunError::Internal("hive_specialist_receipt_unavailable".into())
+                })?;
+                let request_id = provenance_result.request_id.as_deref().ok_or_else(|| {
+                    AgentRunError::Internal("hive_specialist_receipt_unavailable".into())
+                })?;
+                let response_id = provenance_result.response_id.as_deref().ok_or_else(|| {
+                    AgentRunError::Internal("hive_specialist_receipt_unavailable".into())
+                })?;
+                let envelope_hash = provenance_result
+                    .request_envelope_hash
+                    .as_deref()
+                    .ok_or_else(|| {
+                        AgentRunError::Internal("hive_specialist_receipt_unavailable".into())
+                    })?;
+                let route = provenance_result.result.selected_route.as_str();
+                let actual_provider = step_gateway
+                    .route_provider_kind(route)
+                    .map_err(AgentRunError::Provider)?
+                    .as_str();
+                let actual_profile = step_gateway
+                    .route_profile_id(route)
+                    .map(|id| id.as_str().to_owned());
+                let intended = &assignment.assignment.selected_config;
+                if intended.route.provider.as_deref() != Some(actual_provider)
+                    || intended.route.provider_profile != actual_profile
+                {
+                    return Err(AgentRunError::Internal(
+                        "hive_specialist_execution_response_mismatch".into(),
+                    ));
+                }
+                let payload = serde_json::json!({
+                    "assignment_id": assignment.assignment.assignment_id,
+                    "root_task_id": assignment.assignment.root_task_id,
+                    "child_id": task_id,
+                    "project_id": assignment.assignment.project_id,
+                    "project_binding_digest": assignment.assignment.project_binding_digest,
+                    "instruction_digest": assignment.instruction_digest,
+                    "request_id": request_id,
+                    "response_id": response_id,
+                    "request_envelope_hash": envelope_hash,
+                    "dispatched_route": route,
+                    "dispatched_model": provenance_result.result.dispatched_model,
+                    "dispatched_provider": actual_provider,
+                    "dispatched_provider_profile": actual_profile,
+                    "requested_reasoning_effort": pin.effort,
+                    "actual_reasoning_effort": null,
+                    "observation": "dispatch_response_confirmed"
+                });
+                journal
+                    .record_audit(
+                        &task_id,
+                        "hive.specialist.dispatch_confirmed",
+                        payload.to_string().as_bytes(),
+                    )
+                    .await
+                    .map_err(|_| {
+                        AgentRunError::Internal("hive_specialist_receipt_unavailable".into())
+                    })?;
+            }
             let _previous_request_id = std::mem::replace(
                 &mut primary_request_id,
                 provenance_result.request_id.clone(),
@@ -8392,16 +8593,32 @@ impl ToolAgent {
                         } else {
                             // Review the same route/model that actually produced the answer.
                             // The pre-policy display model may be a different route's default.
-                            let response = step_gateway
-                                .structured_response_observed(
+                            let permit = if let Some(pin) = hive_specialist_execution.as_ref() {
+                                let assignment = pin.assignment.as_ref()
+                                    .ok_or("hive_specialist_assignment_missing")?;
+                                self.verify_specialist_dispatch(
+                                    assignment, &step_gateway, &context.workspace_root, &task_id,
+                                ).await.map_err(|_| "hive_specialist_dispatch_rejected")?;
+                                Some(assignment.budget.reserve(pin.effort, None)
+                                    .map_err(|_| "hive_specialist_model_budget_exhausted")?)
+                            } else {
+                                None
+                            };
+                            let (response, output_bytes) = step_gateway
+                                .structured_response_observed_with_options(
                                     &selected_route,
                                     Some(&dispatched_model),
                                     &review_messages,
                                     &contract,
+                                    permit.as_ref().map(|value| value.options),
                                     |usage| task_metrics.review_attempt(usage),
                                 )
                                 .await
                                 .map_err(|error| delivery_review_response_failure(&error))?;
+                            if let Some(permit) = permit {
+                                permit.complete(output_bytes)
+                                    .map_err(|_| "hive_specialist_model_output_budget_exceeded")?;
+                            }
                             parse_delivery_review(&response.value)
                                 .map_err(|_| "review_result_invalid")
                         }
@@ -8925,7 +9142,10 @@ impl ToolAgent {
                 }
                 // Extraction runs after the answer has already been sent, so
                 // it adds nothing to the turn's latency and cannot fail it.
-                if !local_assistant_read_only && codex_selection.is_none() {
+                if !local_assistant_read_only
+                    && codex_selection.is_none()
+                    && hive_specialist_execution.is_none()
+                {
                     self.run_memory_extraction(
                         &task_id,
                         Some(&context.workspace_root),
@@ -9937,6 +10157,27 @@ impl ToolAgent {
                             evohime_permissions::Permission::ShellExecute,
                         ),
                     )
+                } else if hive_specialist_execution.is_some()
+                    && (child_allowed_tools
+                        .as_ref()
+                        .is_none_or(|allowed| !allowed.iter().any(|name| name == &call.name))
+                        || matches!(
+                            call.name.as_str(),
+                            "run_agent"
+                                | "hive_delegate_agent"
+                                | "hive_register_role"
+                                | "workflow_start"
+                                | "goal_create"
+                        )
+                        || call.name == evohime_tool_runtime::image_generation::NAME)
+                {
+                    // A specialist is a single admitted child, not authority to
+                    // spawn another unpinned model execution.
+                    recovery::ToolOutcome::from_error(
+                        evohime_tool_runtime::ToolError::PermissionDenied(
+                            evohime_permissions::Permission::ShellExecute,
+                        ),
+                    )
                 } else if read_only_subagent && !subagent_tool_allowed(&call.name) {
                     // Executed branches are selected by name, so a hallucinated
                     // `workflow_start` or `run_agent` must be stopped here even
@@ -10504,12 +10745,44 @@ impl ToolAgent {
                                     parse_delivery_review(&value)
                                         .map_err(evohime_tool_runtime::ToolError::Execution)?
                                 } else {
-                                    step_gateway
-                                        .structured_response_observed(
+                                    let permit = if let Some(pin) =
+                                        hive_specialist_execution.as_ref()
+                                    {
+                                        let assignment =
+                                            pin.assignment.as_ref().ok_or_else(|| {
+                                                evohime_tool_runtime::ToolError::Execution(
+                                                    "hive_specialist_assignment_missing".into(),
+                                                )
+                                            })?;
+                                        self.verify_specialist_dispatch(
+                                            assignment,
+                                            &step_gateway,
+                                            &context.workspace_root,
+                                            &task_id,
+                                        )
+                                        .await
+                                        .map_err(|_| {
+                                            evohime_tool_runtime::ToolError::Execution(
+                                                "hive_specialist_dispatch_rejected".into(),
+                                            )
+                                        })?;
+                                        Some(assignment.budget.reserve(pin.effort, None).map_err(
+                                            |_| {
+                                                evohime_tool_runtime::ToolError::Execution(
+                                                    "hive_specialist_model_budget_exhausted".into(),
+                                                )
+                                            },
+                                        )?)
+                                    } else {
+                                        None
+                                    };
+                                    let (response, output_bytes) = step_gateway
+                                        .structured_response_observed_with_options(
                                             &selected_route,
                                             Some(&dispatched_model),
                                             &review_messages,
                                             &review_contract,
+                                            permit.as_ref().map(|value| value.options),
                                             |usage| task_metrics.review_attempt(usage),
                                         )
                                         .await
@@ -10517,11 +10790,17 @@ impl ToolAgent {
                                             evohime_tool_runtime::ToolError::Execution(format!(
                                                 "Core goal review unavailable: {error}"
                                             ))
-                                        })
-                                        .and_then(|response| {
-                                            parse_delivery_review(&response.value)
-                                                .map_err(evohime_tool_runtime::ToolError::Execution)
-                                        })?
+                                        })?;
+                                    if let Some(permit) = permit {
+                                        permit.complete(output_bytes).map_err(|_| {
+                                            evohime_tool_runtime::ToolError::Execution(
+                                                "hive_specialist_model_output_budget_exceeded"
+                                                    .into(),
+                                            )
+                                        })?;
+                                    }
+                                    parse_delivery_review(&response.value)
+                                        .map_err(evohime_tool_runtime::ToolError::Execution)?
                                 };
                                 write_model_trace(
                                     "task.goal_criteria_review",

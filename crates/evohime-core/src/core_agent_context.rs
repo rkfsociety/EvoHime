@@ -146,6 +146,13 @@ fn quota_error_can_wait(error_code: &str, recovery: evohime_model_gateway::Quota
 /// Bounds repeated automatic waits for server-confirmed quota resets.
 const MAX_QUOTA_RECOVERY_WAITS: u32 = 3;
 
+fn specialist_instruction_present(messages: &[ChatMessage], required: &str) -> bool {
+    !required.is_empty()
+        && messages.iter().any(|message| {
+            matches!(&message.role, ChatRole::System) && message.content.contains(required)
+        })
+}
+
 /// Bounds repeated cooldown waits for provider rate/concurrency limits.
 const MAX_RATE_LIMIT_WAITS: u32 = 3;
 
@@ -851,6 +858,11 @@ struct CorePromptStrategyRouteHook<'a> {
     call_id_prefix: String,
     route_attempt: std::sync::atomic::AtomicU64,
     dispatch_marked: std::sync::atomic::AtomicBool,
+    specialist_dispatch: Option<(
+        &'a ToolAgent,
+        &'a HiveSpecialistAssignmentContext,
+        &'a std::path::Path,
+    )>,
 }
 
 impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
@@ -1039,6 +1051,35 @@ impl RouteAttemptHook for CorePromptStrategyRouteHook<'_> {
                 );
             }
             drop(database);
+            if let Some((agent, assignment, workspace_root)) = self.specialist_dispatch {
+                if structured_output.is_some()
+                    || capabilities.route_id
+                        != assignment.assignment.selected_config.route.route_ref
+                    || capabilities.model_id != assignment.assignment.selected_config.model
+                    || Some(capabilities.provider_kind.as_str())
+                        != assignment
+                            .assignment
+                            .selected_config
+                            .route
+                            .provider
+                            .as_deref()
+                {
+                    return Err(ProviderError::Config(
+                        "strict_model_budget_strategy_or_route_unavailable".into(),
+                    ));
+                }
+                agent
+                    .verify_specialist_dispatch(
+                        assignment,
+                        self.gateway,
+                        workspace_root,
+                        &self.task_id,
+                    )
+                    .await
+                    .map_err(|_| {
+                        ProviderError::Config("hive_specialist_dispatch_rejected".into())
+                    })?;
+            }
             if !self
                 .dispatch_marked
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -1141,6 +1182,9 @@ impl ToolAgent {
                     }),
                     selected_model: input.selected_model,
                     reasoning_effort: input.reasoning_effort,
+                    required_specialist_instruction: input.required_specialist_instruction,
+                    specialist_budget: input.specialist_budget,
+                    specialist_assignment: input.specialist_assignment,
                 })
                 .await?;
             let usage = sample.result.result.usage.ok_or_else(|| {
@@ -1246,6 +1290,9 @@ impl ToolAgent {
                 route_pin: input.route_pin,
                 selected_model: input.selected_model,
                 reasoning_effort: input.reasoning_effort,
+                required_specialist_instruction: input.required_specialist_instruction,
+                specialist_budget: input.specialist_budget,
+                specialist_assignment: input.specialist_assignment,
             })
             .await?;
         if planning.result.result.has_tool_calls()
@@ -1322,6 +1369,9 @@ impl ToolAgent {
                     route_pin: input.route_pin.or(Some(&expected_route)),
                     selected_model: input.selected_model,
                     reasoning_effort: input.reasoning_effort,
+                    required_specialist_instruction: input.required_specialist_instruction,
+                    specialist_budget: input.specialist_budget,
+                    specialist_assignment: input.specialist_assignment,
                 })
                 .await?;
             if child.result.result.has_tool_calls()
@@ -1795,6 +1845,9 @@ impl ToolAgent {
             route_pin,
             selected_model,
             reasoning_effort,
+            required_specialist_instruction,
+            specialist_budget,
+            specialist_assignment,
         } = input;
         let resilience_policy = model_resilience_policy::builtin_policy();
         let purpose = model_purpose_routing::purpose_for_task_class(task_class);
@@ -1848,6 +1901,12 @@ impl ToolAgent {
 
         let mut attempt = 0_u32;
         loop {
+            let specialist_permit = specialist_budget
+                .map(|budget| budget.reserve(reasoning_effort, max_output_tokens))
+                .transpose()?;
+            let max_output_tokens = specialist_permit
+                .as_ref()
+                .map_or(max_output_tokens, |permit| permit.options.max_output_tokens);
             if attempt > 0 {
                 let backoff = provider_resilience::provider_backoff(attempt - 1, config);
                 write_model_trace(
@@ -2032,6 +2091,15 @@ impl ToolAgent {
                 Some(redacted) => redacted,
                 None => guarded_provider_messages(task_id, messages)?,
             };
+            if required_specialist_instruction.is_some_and(|required| {
+                !specialist_instruction_present(&provider_messages, required)
+            }) {
+                // Refuse rather than claim delivery of a dropped or redacted
+                // owner specialist instruction. Do not send the altered task.
+                return Err(AgentRunError::Internal(
+                    "hive_specialist_instruction_not_delivered".into(),
+                ));
+            }
             let strategy_hook = match (&self.journal, request_id.as_ref()) {
                 (Some(journal), Some(request_id)) => Some(CorePromptStrategyRouteHook {
                     gateway,
@@ -2050,6 +2118,8 @@ impl ToolAgent {
                     call_id_prefix: request_id.clone(),
                     route_attempt: std::sync::atomic::AtomicU64::new(0),
                     dispatch_marked: std::sync::atomic::AtomicBool::new(false),
+                    specialist_dispatch: specialist_assignment
+                        .map(|assignment| (self, assignment, workspace_root)),
                 }),
                 _ => None,
             };
@@ -2074,6 +2144,15 @@ impl ToolAgent {
             } else {
                 None
             };
+            if let Some(assignment) = specialist_assignment {
+                if strategy_hook.is_none() {
+                    return Err(AgentRunError::Internal(
+                        "hive_specialist_receipt_unavailable".into(),
+                    ));
+                }
+                self.verify_specialist_dispatch(assignment, gateway, workspace_root, task_id)
+                    .await?;
+            }
             let model_request = gateway.chat_with_tools_with_policy_and_route_hook_options(
                 RoutingMode::Balanced,
                 &routing_request,
@@ -2083,11 +2162,15 @@ impl ToolAgent {
                 strategy_hook
                     .as_ref()
                     .map(|hook| hook as &dyn RouteAttemptHook),
-                evohime_model_gateway::ChatRequestOptions {
-                    max_output_tokens,
-                    max_retries: max_output_tokens.map(|_| 0),
-                    reasoning_effort,
-                },
+                specialist_permit.as_ref().map_or(
+                    evohime_model_gateway::ChatRequestOptions {
+                        max_output_tokens,
+                        max_retries: max_output_tokens.map(|_| 0),
+                        reasoning_effort,
+                        ..Default::default()
+                    },
+                    |permit| permit.options,
+                ),
                 effective_route_pin,
             );
             let request_started_ms = task_memory::now_millis() as i64;
@@ -2180,6 +2263,12 @@ impl ToolAgent {
                                 evohime_model_provenance::RequestStatus::Failed,
                             )
                             .await;
+                    }
+                    if specialist_assignment.is_some() && matches!(&error, ProviderError::Config(_))
+                    {
+                        // A strict budget/route/instruction failure is not
+                        // permission to make another model request.
+                        return Err(AgentRunError::Provider(error));
                     }
                     let error_code = provider_error_code(&error);
                     let quota_recovery = evohime_model_gateway::quota_recovery();
@@ -2307,6 +2396,11 @@ impl ToolAgent {
                     attempt = attempt.saturating_add(1);
                 }
                 Ok(result) => {
+                    if let Some(permit) = specialist_permit {
+                        permit.complete(evohime_model_gateway::measured_chat_output_bytes(
+                            &result.result,
+                        ))?;
+                    }
                     let mut response_id = None;
                     if let (Some(journal), Some(request_id)) =
                         (&self.journal, request_id.as_deref())
@@ -2733,5 +2827,31 @@ mod prompt_strategy_fanout_tests {
         )
         .expect_err("single line exceeding MAX_INPUT_BYTES must return payload too large");
         assert!(err.to_string().contains("egress_payload_too_large"));
+    }
+}
+
+#[cfg(test)]
+mod specialist_instruction_tests {
+    use super::*;
+
+    #[test]
+    fn exact_owner_instruction_must_survive_in_system_message() {
+        let marker = "\n[Owner specialist]\nexact instruction\n[End]\n";
+        let valid = vec![ChatMessage::text(
+            ChatRole::System,
+            format!("rules{marker}"),
+        )];
+        assert!(specialist_instruction_present(&valid, marker));
+        assert!(!specialist_instruction_present(
+            &[ChatMessage::text(ChatRole::User, marker)],
+            marker,
+        ));
+        assert!(!specialist_instruction_present(
+            &[ChatMessage::text(
+                ChatRole::System,
+                "rules [Owner specialist] [redacted]"
+            )],
+            marker,
+        ));
     }
 }

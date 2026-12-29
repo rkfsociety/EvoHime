@@ -106,6 +106,11 @@ pub fn save_agent_revision(
         return Ok(false);
     }
     let tx = connection.unchecked_transaction()?;
+    if crate::hive_project_specialist_store::is_managed_specialist(&tx, input.id)? {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "managed_specialist_owner_required".into(),
+        ));
+    }
     let current: Option<u64> = tx
         .query_row(
             "SELECT revision FROM persistent_agents WHERE id = ?1",
@@ -183,7 +188,13 @@ pub fn save_reporting_history(
     actor: &str,
     now_ms: i64,
 ) -> Result<(), rusqlite::Error> {
-    connection.execute(
+    let tx = connection.unchecked_transaction()?;
+    if crate::hive_project_specialist_store::is_managed_specialist(&tx, agent_id)? {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "managed_specialist_owner_required".into(),
+        ));
+    }
+    tx.execute(
         "INSERT INTO persistent_agent_reporting_history
          (agent_id, revision, parent_agent_id, event_type, actor, created_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -197,6 +208,7 @@ pub fn save_reporting_history(
             now_ms
         ],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -252,7 +264,13 @@ pub fn save_goal_binding(
     if input.binding_json.len() > MAX_RECORD_BYTES {
         return Ok(false);
     }
-    Ok(connection.execute(
+    let tx = connection.unchecked_transaction()?;
+    if crate::hive_project_specialist_store::is_managed_specialist(&tx, input.agent_id)? {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "managed_specialist_owner_required".into(),
+        ));
+    }
+    let changed = tx.execute(
         "INSERT INTO persistent_agent_goal_bindings
          (agent_id, goal_id, goal_revision, responsibility, scope_json, binding_json, created_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -269,7 +287,9 @@ pub fn save_goal_binding(
             input.binding_json,
             input.now_ms
         ],
-    )? == 1)
+    )? == 1;
+    tx.commit()?;
+    Ok(changed)
 }
 
 /// Removes one goal binding and reports whether a row was deleted.
@@ -280,11 +300,19 @@ pub fn remove_goal_binding(
     goal_revision: u64,
     responsibility: &str,
 ) -> Result<bool, rusqlite::Error> {
-    Ok(connection.execute(
+    let tx = connection.unchecked_transaction()?;
+    if crate::hive_project_specialist_store::is_managed_specialist(&tx, agent_id)? {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "managed_specialist_owner_required".into(),
+        ));
+    }
+    let changed = tx.execute(
         "DELETE FROM persistent_agent_goal_bindings
          WHERE agent_id=?1 AND goal_id=?2 AND goal_revision=?3 AND responsibility=?4",
         params![agent_id, goal_id, goal_revision as i64, responsibility],
-    )? == 1)
+    )? == 1;
+    tx.commit()?;
+    Ok(changed)
 }
 
 /// Lists an agent's serialized goal bindings in stable goal order, capped at 256 rows.
@@ -332,7 +360,26 @@ pub fn save_assignment(
     if input.assignment_json.len() > MAX_RECORD_BYTES {
         return Ok(false);
     }
-    Ok(connection.execute(
+    let tx = connection.unchecked_transaction()?;
+    let previous_agent: Option<String> = tx
+        .query_row(
+            "SELECT agent_id FROM persistent_agent_assignments WHERE id=?1",
+            [input.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if crate::hive_project_specialist_store::is_managed_specialist(&tx, input.agent_id)?
+        || previous_agent
+            .as_deref()
+            .map(|id| crate::hive_project_specialist_store::is_managed_specialist(&tx, id))
+            .transpose()?
+            .unwrap_or(false)
+    {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "managed_specialist_owner_required".into(),
+        ));
+    }
+    let changed = tx.execute(
         "INSERT INTO persistent_agent_assignments
          (id, revision, agent_id, status, source_kind, source_ref, assignment_json, updated_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -350,7 +397,9 @@ pub fn save_assignment(
             input.assignment_json,
             input.now_ms
         ],
-    )? == 1)
+    )? == 1;
+    tx.commit()?;
+    Ok(changed)
 }
 
 /// Loads one serialized assignment by ID.

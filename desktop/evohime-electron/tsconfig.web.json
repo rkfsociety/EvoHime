@@ -20,5 +20,5 @@
     "noEmit": true,
     "composite": true
   },
-  "include": ["src/renderer/**/*.ts", "src/renderer/**/*.tsx", "src/shared/**/*.ts", "tests/window-snapshot-attestor.test.ts", "tests/app-shortcuts.test.tsx"]
+  "include": ["src/renderer/**/*.ts", "src/renderer/**/*.tsx", "src/shared/**/*.ts", "tests/window-snapshot-attestor.test.ts", "tests/app-shortcuts.test.tsx", "tests/hive-project-specialists-ui.test.tsx"]
 }

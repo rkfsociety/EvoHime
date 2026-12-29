@@ -168,6 +168,7 @@ impl DirectRunAdmission {
                 run: self.clone(),
                 project: limits.project.clone(),
                 started: false,
+                retained_unknown: false,
             })
             .collect())
     }
@@ -180,6 +181,7 @@ pub(crate) struct DirectPermit {
     run: Arc<DirectRunAdmission>,
     project: ProjectKey,
     started: bool,
+    retained_unknown: bool,
 }
 
 impl DirectPermit {
@@ -190,10 +192,24 @@ impl DirectPermit {
     pub(crate) fn mark_started(&mut self) {
         self.started = true;
     }
+
+    /// The child did not cooperatively drain. Preserve its active claim
+    /// rather than advertise this slot as available.
+    pub(crate) fn retain_unknown(&mut self) {
+        self.retained_unknown = true;
+    }
+
+    /// The actual child has returned or cooperatively drained.
+    pub(crate) fn release_confirmed(&mut self) {
+        self.retained_unknown = false;
+    }
 }
 
 impl Drop for DirectPermit {
     fn drop(&mut self) {
+        if self.retained_unknown {
+            return;
+        }
         let Ok(mut state) = self.run.slots.state.lock() else {
             return;
         };
@@ -281,6 +297,25 @@ mod tests {
         assert_eq!(capacity.static_batch_limit, 16);
         assert_eq!(capacity.available, 11);
         assert!(run.reserve(&policy, 12).is_err());
+    }
+
+    #[test]
+    fn unresolved_drain_retains_active_slot_after_permit_drop() {
+        let run = Arc::new(DirectRunAdmission::new(Arc::new(DirectSlots::default())));
+        let policy = limits("unknown", 1, 16, 64);
+        let mut permit = run.reserve(&policy, 1).unwrap().pop().unwrap();
+        permit.mark_started();
+        permit.retain_unknown();
+        drop(permit);
+        assert_eq!(run.available(&policy).unwrap().project_active, 1);
+        assert!(run.reserve(&policy, 1).is_err());
+        let other_policy = limits("confirmed", 1, 16, 64);
+        let mut confirmed = run.reserve(&other_policy, 1).unwrap().pop().unwrap();
+        confirmed.mark_started();
+        confirmed.retain_unknown();
+        confirmed.release_confirmed();
+        drop(confirmed);
+        assert_eq!(run.available(&other_policy).unwrap().project_active, 0);
     }
 
     #[test]

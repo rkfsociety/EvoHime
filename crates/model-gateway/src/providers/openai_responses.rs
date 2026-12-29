@@ -212,6 +212,28 @@ impl OpenAIResponsesProvider {
         stream: bool,
         options: ChatRequestOptions,
     ) -> Result<reqwest::Response, ProviderError> {
+        if options.strict_single_attempt
+            && (options.max_retries != Some(0)
+                || options.max_output_tokens.is_none_or(|value| value == 0)
+                || options.max_output_bytes.is_none_or(|value| value == 0))
+        {
+            return Err(ProviderError::Config(
+                "strict_model_budget_unavailable".into(),
+            ));
+        }
+        let strict_client = if options.strict_single_attempt {
+            Some(
+                crate::client_builder_with_identity()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never())
+                    .connect_timeout(Duration::from_secs(15))
+                    .timeout(Duration::from_secs(120))
+                    .build()
+                    .map_err(|_| ProviderError::Config("strict_model_budget_unavailable".into()))?,
+            )
+        } else {
+            None
+        };
         let mut body = json!({
             "model": model,
             "input": messages.iter().map(response_input).collect::<Vec<_>>(),
@@ -242,8 +264,9 @@ impl OpenAIResponsesProvider {
             )
             .await;
             let request_started = Instant::now();
-            let response = self
-                .client
+            let response = strict_client
+                .as_ref()
+                .unwrap_or(&self.client)
                 .post(self.responses_url())
                 .bearer_auth(&self.config.api_key)
                 .json(&body)

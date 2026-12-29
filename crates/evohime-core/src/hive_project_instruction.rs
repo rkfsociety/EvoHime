@@ -221,6 +221,62 @@ pub(crate) async fn handle(
     }
 }
 
+/// Immutable registered project guidance used by manual specialists. Only
+/// the rendered text enters the system prompt; revision/digest may be audited.
+pub(crate) struct SpecialistProjectGuidance {
+    pub(crate) revision: u64,
+    pub(crate) digest: String,
+    pub(crate) rendered: String,
+}
+
+pub(crate) async fn specialist_guidance_snapshot(
+    journal: &EventJournal,
+    settings: &HiveSettings,
+    project_id: &str,
+    project_root: &Path,
+) -> Result<SpecialistProjectGuidance, &'static str> {
+    let project = registered_project(settings, project_id)?;
+    if !settings
+        .project_by_path(&project_root.to_string_lossy())
+        .is_some_and(|resolved| resolved.project_id == project.project_id)
+    {
+        return Err("instruction_project_changed");
+    }
+    let view = read(journal, project).await?;
+    let quoted = serde_json::to_string(&view.text).map_err(|_| "instruction_invalid_record")?;
+    let digest = crate::sha256_hex(
+        serde_json::to_vec(&(view.revision, &view.binding_digest, &view.text))
+            .map_err(|_| "instruction_invalid_record")?
+            .as_slice(),
+    );
+    let rendered = format!(
+        "\n[Owner project instructions, revision {}]\n{}\n[End owner project instructions]\n",
+        view.revision, quoted,
+    );
+    Ok(SpecialistProjectGuidance {
+        revision: view.revision,
+        digest,
+        rendered,
+    })
+}
+
+/// Effective filesystem rules and the separate registered owner guidance are
+/// both required parts of the specialist's frozen project-rule identity.
+pub(crate) fn specialist_rules_digest(
+    filesystem_rules: &str,
+    registered: &SpecialistProjectGuidance,
+) -> String {
+    crate::sha256_hex(
+        format!(
+            "eva-hive-specialist-rules-v1\0{}\0{}\0{}",
+            crate::sha256_hex(filesystem_rules.as_bytes()),
+            registered.revision,
+            registered.digest,
+        )
+        .as_bytes(),
+    )
+}
+
 /// A Queen receives only its own registered project's instruction, once per
 /// new run. Other agents get relevant guidance via the existing delegation
 /// prompt; neither instruction text nor any cross-project fallback is copied.
@@ -372,6 +428,49 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn specialist_rules_detect_changed_registered_instruction_without_file_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let journal = EventJournal::open(directory.path().join("journal.db")).unwrap();
+        let mut settings = HiveSettings::default();
+        let id = settings
+            .register_project(&root.to_string_lossy(), Some("Project"), Default::default())
+            .unwrap()
+            .project_id
+            .clone();
+        let project = settings.project_by_id(&id).unwrap();
+        let binding = binding_digest(project);
+        save(&journal, project, "Never write files".into(), 0, &binding)
+            .await
+            .unwrap();
+        let before = specialist_guidance_snapshot(&journal, &settings, &id, &root)
+            .await
+            .unwrap();
+        let frozen = specialist_rules_digest("same filesystem rules", &before);
+        assert!(before.rendered.contains("Never write files"));
+        save(
+            &journal,
+            project,
+            "Read only approved source".into(),
+            1,
+            &binding,
+        )
+        .await
+        .unwrap();
+        let after = specialist_guidance_snapshot(&journal, &settings, &id, &root)
+            .await
+            .unwrap();
+        assert_ne!(before.revision, after.revision);
+        assert_ne!(before.digest, after.digest);
+        assert_ne!(
+            frozen,
+            specialist_rules_digest("same filesystem rules", &after)
+        );
+        assert!(!after.rendered.contains("Never write files"));
     }
 
     #[test]

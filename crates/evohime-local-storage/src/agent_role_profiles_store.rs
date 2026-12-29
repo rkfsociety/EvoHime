@@ -34,6 +34,11 @@ pub fn save_revision(
         return Ok(false);
     }
     let tx = connection.unchecked_transaction()?;
+    if crate::hive_project_specialist_store::is_managed_profile(&tx, id)? {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "managed_specialist_owner_required".into(),
+        ));
+    }
     let current: Option<u64> = tx
         .query_row(
             "SELECT revision FROM agent_role_profiles WHERE id = ?1",
@@ -72,8 +77,15 @@ pub fn load_json(
 ///
 /// Returns the underlying SQLite query error.
 pub fn load_all_json(connection: &Connection) -> Result<Vec<Vec<u8>>, rusqlite::Error> {
-    let mut statement =
-        connection.prepare("SELECT profile_json FROM agent_role_profiles ORDER BY id LIMIT ?1")?;
+    let managed_table: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='hive_project_specialists')", [], |row| row.get(0),
+    )?;
+    let sql = if managed_table {
+        "SELECT p.profile_json FROM agent_role_profiles p WHERE NOT EXISTS (SELECT 1 FROM hive_project_specialists s WHERE s.profile_id=p.id) ORDER BY p.id LIMIT ?1"
+    } else {
+        "SELECT profile_json FROM agent_role_profiles ORDER BY id LIMIT ?1"
+    };
+    let mut statement = connection.prepare(sql)?;
     let rows = statement
         .query_map([MAX_LIST_ROWS as i64], |row| row.get(0))?
         .collect();

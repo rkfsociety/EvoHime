@@ -1,3 +1,4 @@
+import type { SpecialistRequest, SpecialistReply } from './hive-project-specialists'
 /**
  * Contract shared by preload and renderer.
  *
@@ -1772,6 +1773,7 @@ export const RENDERER_COMMANDS = [
   'core.getHiveObservationStatus',
   'core.setHiveSetting',
   'core.hiveProjectInstruction',
+  'core.hiveProjectSpecialists',
   'core.hiveProjectLifecycle',
   'core.hiveProjectDetail',
   'core.stopTask',
@@ -2330,6 +2332,7 @@ export interface CommandPayloads {
   'core.getHiveObservationStatus': Record<string, never>
   'core.setHiveSetting': { key: string; value: string; provider?: string }
   'core.hiveProjectInstruction': HiveProjectInstructionRequest
+  'core.hiveProjectSpecialists': SpecialistRequest
   'core.hiveProjectLifecycle': {
     operation: 'register' | 'update' | 'remove' | 'pause' | 'resume'
     projectId?: string
@@ -2971,6 +2974,7 @@ export interface CommandResults {
   'core.getHiveObservationStatus': { accepted: boolean }
   'core.setHiveSetting': { accepted: boolean }
   'core.hiveProjectInstruction': HiveProjectInstructionResult
+  'core.hiveProjectSpecialists': SpecialistReply
   'core.hiveProjectLifecycle': { accepted: boolean }
   'core.hiveProjectDetail': { accepted: boolean }
   'core.stopTask': { accepted: boolean }

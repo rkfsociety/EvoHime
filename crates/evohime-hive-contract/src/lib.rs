@@ -23,6 +23,8 @@ pub mod city_blueprint;
 pub mod composable_termination_conditions;
 pub mod control;
 pub mod honeycomb;
+/// Project-scoped manual specialist bindings and immutable assignment evidence.
+pub mod project_specialists;
 pub mod pulse_boundary;
 pub mod settings;
 pub mod state;

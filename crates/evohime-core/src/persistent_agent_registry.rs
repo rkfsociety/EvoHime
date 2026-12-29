@@ -918,6 +918,31 @@ fn execute(
         serde_json::from_slice(&command.payload)?
     };
     let now_ms = crate::task_memory::now_millis() as i64;
+    if matches!(
+        command.operation.as_str(),
+        "create"
+            | "revise"
+            | "activate"
+            | "pause"
+            | "suspend"
+            | "resume"
+            | "retire"
+            | "reporting_set"
+            | "goal_bind"
+            | "goal_unbind"
+            | "assignment_create"
+            | "assignment_cancel"
+            | "resolve"
+    ) && evohime_local_storage::hive_project_specialist_store::is_managed_specialist(
+        connection,
+        &command.agent_id,
+    )
+    .map_err(map_storage_error)?
+    {
+        return Err(crate::StorageError::InvalidInput(
+            "managed_specialist_owner_required".into(),
+        ));
+    }
     match command.operation.as_str() {
         "list" => {
             let mut agents = Vec::new();

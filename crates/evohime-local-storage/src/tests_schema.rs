@@ -919,7 +919,7 @@ fn migrates_schema_189_to_device_hub_schema_191_with_backup_and_no_blob_columns(
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("migration-189-to-191-device-hub.db");
     let backup = path.with_extension("db.bak");
-    // Versions 190 and 191 add tables only. Start from the complete installed
+    // Versions 190–192 add tables only. Start from the complete installed
     // schema, then remove exactly those additions to recreate the v189 layout.
     // Marking an otherwise empty database v189 would skip required migrations.
     let database = LocalDatabase::open(&path).expect("complete schema opens");
@@ -929,6 +929,10 @@ fn migrates_schema_189_to_device_hub_schema_191_with_backup_and_no_blob_columns(
         connection
             .execute_batch(
                 "PRAGMA journal_mode = DELETE;
+                 DROP TABLE hive_specialist_assignments;
+                 DROP TABLE hive_project_specialist_operations;
+                 DROP TABLE hive_project_specialist_revisions;
+                 DROP TABLE hive_project_specialists;
                  DROP TABLE device_hub_idempotency;
                  DROP TABLE device_hub_grants;
                  DROP TABLE device_hub_journal;

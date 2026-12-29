@@ -16,6 +16,28 @@ impl IpcBridge {
         {
             return serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"rejected","state":"failed","error_code":"invalid_request","projection_json":{"raw_prompt":false,"credentials":false}});
         }
+        // Manual specialist profile IDs have a dedicated owner-only CRUD path.
+        // Never create a competing process-local profile or generic run under
+        // the deterministic reserved namespace, even if persistence is busy.
+        if matches!(
+            request.operation.as_str(),
+            "create" | "revise" | "get" | "start"
+        ) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&request.payload) {
+                let field = if matches!(request.operation.as_str(), "create" | "revise") {
+                    "id"
+                } else {
+                    "profile_id"
+                };
+                if value
+                    .get(field)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(crate::hive_project_specialists::is_specialist_profile_namespace)
+                {
+                    return serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"rejected","state":"failed","error_code":"managed_specialist_owner_required","projection_json":{"raw_prompt":false,"credentials":false}});
+                }
+            }
+        }
         let mut registry = self.role_profiles.lock().await;
         if request.operation == "list" && registry.profiles.is_empty() {
             if let Ok(database) = self.journal.database().try_lock() {

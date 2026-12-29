@@ -23,6 +23,7 @@ import { HiveCodexLimitView, HiveExecutionBackendSettings, hiveCodexEffortLabel,
 import type { HiveCodexAdmissionView, HiveExecutionBackend } from './HiveExecutionBackendSettings'
 import './hive-settings.css'
 import { HiveProjectInstructionEditor } from './HiveProjectInstructionEditor'
+import { HiveProjectSpecialists } from './HiveProjectSpecialists'
 import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
@@ -2907,10 +2908,13 @@ export function HiveDashboard({
   const [hiveBackendDraft, setHiveBackendDraft] = useState<HiveExecutionBackend>('model_gateway')
   const [hiveSettingsTab, setHiveSettingsTab] = useState<'projects' | 'providers' | 'limits'>('projects')
   const hiveSettingsTriggerRef = useRef<HTMLButtonElement>(null)
+  const hiveSettingsDialogRef = useRef<HTMLElement>(null)
+  const specialistNavigationBlocked = useCallback(() => Boolean(hiveSettingsDialogRef.current?.querySelector('[data-specialist-navigation-blocked="true"]')), [])
   const closeHiveSettings = useCallback(() => {
+    if (specialistNavigationBlocked()) return
     setHiveSettingsOpen(false)
     requestAnimationFrame(() => hiveSettingsTriggerRef.current?.focus())
-  }, [])
+  }, [specialistNavigationBlocked])
   const [hiveChatOpen, setHiveChatOpen] = useState(false)
   useEffect(() => {
     if (!openChatRequested) return
@@ -6001,6 +6005,7 @@ export function HiveDashboard({
         >
           <section
             className="settings-modal__window hive-settings-modal hive-settings-redesign"
+            ref={hiveSettingsDialogRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="hive-settings-title"
@@ -6057,6 +6062,7 @@ export function HiveDashboard({
                     : event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : undefined
                 if (!next) return
                 event.preventDefault()
+                if (specialistNavigationBlocked()) return
                 setHiveSettingsTab(next)
                 event.currentTarget.querySelector<HTMLButtonElement>(`[data-hive-settings-tab="${next}"]`)?.focus()
               }}
@@ -6076,7 +6082,7 @@ export function HiveDashboard({
                   aria-controls="hive-settings-panel"
                   tabIndex={hiveSettingsTab === id ? 0 : -1}
                   className={`hive-settings-tab${hiveSettingsTab === id ? ' hive-settings-tab--active' : ''}`}
-                  onClick={() => setHiveSettingsTab(id)}
+                  onClick={() => { if (!specialistNavigationBlocked()) setHiveSettingsTab(id) }}
                 >
                   <UiIcon name={icon} size={16} />
                   <span>{translate(label)}</span>
@@ -6173,7 +6179,7 @@ export function HiveDashboard({
                                 className="hive-watched-repos__remove"
                                 aria-label={`${translate('Удалить проект')} ${repo}`}
                                 disabled={!connected || watchedReposBusy}
-                                onClick={() => void removeWatchedRepository(repo)}
+                                onClick={() => { if (!specialistNavigationBlocked()) void removeWatchedRepository(repo) }}
                               >
                                 <UiIcon name="x" size={14} />
                                 {translate('Удалить')}
@@ -6206,6 +6212,8 @@ export function HiveDashboard({
                             ) : null}
                             {coreProject ? <HiveProjectInstructionEditor key={coreProject.projectId}
                               projectId={coreProject.projectId} projectName={projectName} enabled={connected && !watchedReposBusy} /> : null}
+                            {coreProject ? <HiveProjectSpecialists key={coreProject.projectId+':specialists'} projectId={coreProject.projectId}
+                              projectName={projectName} enabled={connected && !watchedReposBusy} /> : null}
                             <div className="hive-project-card__publication">
                               <label className="hive-project-push-policy">
                                 <span>{translate('Публикация изменений в Git')}</span>
