@@ -1091,13 +1091,40 @@ function measurePlanetLabelWidth(ctx: CanvasRenderingContext2D, text: string): n
   return width
 }
 
+/** Максимальный безопасный мировой радиус планеты для данного города:
+ * гарантирует видимый зазор между соседними планетами и центральной звездой
+ * на любом масштабе (включая сильное отдаление).
+ */
+function computeCitySafePlanetRadius(
+  city: { readonly centerX: number; readonly centerY: number; readonly clusters: readonly { readonly id: string; readonly x: number; readonly y: number }[] }
+): number {
+  const pts = city.clusters
+  if (pts.length === 0) return Number.POSITIVE_INFINITY
+  let minPair = Number.POSITIVE_INFINITY
+  for (let i = 0; i < pts.length; i += 1) {
+    for (let j = i + 1; j < pts.length; j += 1) {
+      const d = Math.hypot(pts[i]!.x - pts[j]!.x, pts[i]!.y - pts[j]!.y)
+      if (d < minPair) minPair = d
+    }
+  }
+  let minSun = Number.POSITIVE_INFINITY
+  for (const p of pts) {
+    const d = Math.hypot(p.x - city.centerX, p.y - city.centerY)
+    if (d < minSun) minSun = d
+  }
+  const byPair = Number.isFinite(minPair) ? minPair * 0.41 : Number.POSITIVE_INFINITY
+  const bySun = Number.isFinite(minSun) ? minSun * 0.42 : Number.POSITIVE_INFINITY
+  return Math.max(22, Math.min(byPair, bySun))
+}
+
 /** Мировой радиус планеты, увеличенный так, чтобы фиксированный текст имени
- * целиком помещался внутри сферы с запасом по бокам.
+ * целиком помещался внутри сферы с запасом по бокам, но без наложения на соседей.
  */
 function sectorPlanetDrawRadius(
   ctx: CanvasRenderingContext2D,
   cluster: { readonly label: string; readonly radius: number; readonly modules: readonly unknown[] },
-  zoom: number
+  zoom: number,
+  maxSafeRadius = 260
 ): number {
   const base = cosmicPlanetRadius(cluster as Parameters<typeof cosmicPlanetRadius>[0])
   const text = sectorLabelText(cluster.label)
@@ -1105,7 +1132,8 @@ function sectorPlanetDrawRadius(
   const neededScreenPx = Math.max(30, textWidth / 2 + PLANET_LABEL_PADDING_PX)
   const neededWorld = neededScreenPx / (0.96 * Math.max(0.05, zoom))
   const quantized = Math.ceil(neededWorld / 8) * 8
-  return Math.max(base, Math.min(260, quantized))
+  const limit = Number.isFinite(maxSafeRadius) ? Math.max(22, Math.min(260, Math.floor(maxSafeRadius / 4) * 4)) : 260
+  return Math.max(Math.min(base, limit), Math.min(limit, quantized))
 }
 
 /** Все надписи проходят единый collision admission в экранном пространстве. */
@@ -1180,10 +1208,11 @@ function drawOrbitLabels(
         isSelected ? 7 : 6, agentColor(agent.role), agent.busy,
         selected?.kind === 'agent' && selected.id !== agent.id ? .36 : 1)
     }
+    const safePlanetLimit = computeCitySafePlanetRadius(city)
     for (const cluster of city.clusters) {
       const pose = poses.get(cluster.id)
       if (!pose) continue
-      const drawRadius = sectorPlanetDrawRadius(ctx, cluster, camera.zoom)
+      const drawRadius = sectorPlanetDrawRadius(ctx, cluster, camera.zoom, safePlanetLimit)
       const position = point(pose.x, pose.y), radius = Math.max(4, drawRadius * 1.03 * pose.scale * camera.zoom)
       reserve(position.x, position.y, radius)
       if (!visible(position.x, position.y, radius)) continue
@@ -1192,7 +1221,17 @@ function drawOrbitLabels(
         (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
       const isSelected = owns(selected), isHovered = owns(hovered), active = cluster.accessAgentIds.length > 0
       const sectorDisplay = sectorLabelText(cluster.label)
-      const width = measurePlanetLabelWidth(ctx, sectorDisplay)
+      const innerDiameter = Math.max(0, radius * 1.84)
+      const rawWidth = measurePlanetLabelWidth(ctx, sectorDisplay)
+      // На рабочем и увеличенном масштабе показываем полное имя фиксированным 12px.
+      // При экстремальном отдалении, когда сфера ограничена зазором между орбитами,
+      // аккуратно скрываем переполняющий текст, чтобы не наползать на соседние планеты.
+      if (innerDiameter < 24 && !isSelected && !isHovered) continue
+      const displayText = rawWidth <= innerDiameter || isSelected || isHovered
+        ? sectorDisplay
+        : compactOrbitLabel(sectorDisplay, Math.max(12, innerDiameter), (v) => measurePlanetLabelWidth(ctx, v))
+      if (!displayText) continue
+      const width = measurePlanetLabelWidth(ctx, displayText)
       const box: LabelBox = {
         x: position.x - width / 2 - 4,
         y: position.y - PLANET_LABEL_FONT_PX / 2 - 2,
@@ -1200,7 +1239,7 @@ function drawOrbitLabels(
         height: PLANET_LABEL_FONT_PX + 4
       }
       const textVariant: SceneLabelVariant = {
-        lines: [sectorDisplay],
+        lines: [displayText],
         detail: '',
         fontSize: PLANET_LABEL_FONT_PX,
         lineHeight: PLANET_LABEL_FONT_PX,
@@ -2067,25 +2106,28 @@ export function HivePulseScene({
       const planetMaterials = new Map<string, { id: string; radius: number; hue: number; pixels: number; visible: boolean }>()
       const selectedDetail = selectedRef.current
       const hoveredDetail = hoveredRef.current
-      for (const cityLayout of allCities) for (const cluster of cityLayout.clusters) {
-        const pose = poses.get(cluster.id)
-        if (!pose) continue
-        const radius = sectorPlanetDrawRadius(ctx, cluster, cam.zoom)
-        const key = planetKeyFor(cluster.id, radius, cluster.accentHue)
-        const extent = radius * 1.12
-        const pixels = Math.min(768, Math.max(32, Math.ceil(extent * 4 * dpr)))
-        const includes = (target: SelectedTarget | null): boolean =>
-          (target?.kind === 'cluster' && target.id === cluster.id) ||
-          (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
-        const x = (pose.x - cam.x) * cam.zoom + width / 2
-        const y = (pose.y - cam.y) * cam.zoom + height / 2
-        const projectedRadius = planetBodyRadius(radius) * pose.scale * cam.zoom
-        const projectedExtent = extent * pose.scale * cam.zoom
-        const visible = x + projectedExtent >= 0 && x - projectedExtent <= width &&
-          y + projectedExtent >= 0 && y - projectedExtent <= height
-        candidates.push({ key, x, y, projectedRadius, spritePixels: pixels * pixels * 4,
-          priority: includes(selectedDetail) ? 2 : includes(hoveredDetail) ? 1 : 0 })
-        planetMaterials.set(key, { id: cluster.id, radius, hue: cluster.accentHue, pixels, visible })
+      for (const cityLayout of allCities) {
+        const safePlanetLimit = computeCitySafePlanetRadius(cityLayout)
+        for (const cluster of cityLayout.clusters) {
+          const pose = poses.get(cluster.id)
+          if (!pose) continue
+          const radius = sectorPlanetDrawRadius(ctx, cluster, cam.zoom, safePlanetLimit)
+          const key = planetKeyFor(cluster.id, radius, cluster.accentHue)
+          const extent = radius * 1.12
+          const pixels = Math.min(768, Math.max(32, Math.ceil(extent * 4 * dpr)))
+          const includes = (target: SelectedTarget | null): boolean =>
+            (target?.kind === 'cluster' && target.id === cluster.id) ||
+            (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
+          const x = (pose.x - cam.x) * cam.zoom + width / 2
+          const y = (pose.y - cam.y) * cam.zoom + height / 2
+          const projectedRadius = planetBodyRadius(radius) * pose.scale * cam.zoom
+          const projectedExtent = extent * pose.scale * cam.zoom
+          const visible = x + projectedExtent >= 0 && x - projectedExtent <= width &&
+            y + projectedExtent >= 0 && y - projectedExtent <= height
+          candidates.push({ key, x, y, projectedRadius, spritePixels: pixels * pixels * 4,
+            priority: includes(selectedDetail) ? 2 : includes(hoveredDetail) ? 1 : 0 })
+          planetMaterials.set(key, { id: cluster.id, radius, hue: cluster.accentHue, pixels, visible })
+        }
       }
       const rankedDetails = selectPlanetDetail(candidates, previousPlanetDetail, width, height)
       const activeDetails = new Set(rankedDetails)
@@ -2466,15 +2508,22 @@ export function HivePulseScene({
           ctx.globalAlpha = dim
         }
 
-        // Королева (Солнце) в центре своей песочницы — всегда больше самой крупной планеты.
+        // Королева (Солнце) в центре своей песочницы — крупнее самой большой планеты,
+        // но всегда оставляет зазор до ближайшей планеты.
+        const citySafePlanetLimit = computeCitySafePlanetRadius(cityLayout)
         if (cityLayout.city.hasQueenCitadel) {
           const q = { x: cityLayout.centerX, y: cityLayout.centerY }
           const starSec = ambientTime / 1000
           const maxPlanetRadius = cityLayout.clusters.reduce(
-            (max, cluster) => Math.max(max, sectorPlanetDrawRadius(ctx, cluster, cam.zoom)),
+            (max, cluster) => Math.max(max, sectorPlanetDrawRadius(ctx, cluster, cam.zoom, citySafePlanetLimit)),
             0
           )
-          const rawStarRadius = Math.max(cityLayout.queenRadius, maxPlanetRadius * 1.06)
+          const minSunClearance = cityLayout.clusters.reduce(
+            (min, cluster) => Math.min(min, Math.hypot(cluster.x - q.x, cluster.y - q.y) - sectorPlanetDrawRadius(ctx, cluster, cam.zoom, citySafePlanetLimit)),
+            Number.POSITIVE_INFINITY
+          )
+          const starClearCap = Number.isFinite(minSunClearance) ? Math.max(cityLayout.queenRadius, minSunClearance * 0.80) : 280
+          const rawStarRadius = Math.max(cityLayout.queenRadius, Math.min(maxPlanetRadius * 1.12, starClearCap))
           const queenDrawRadius = Math.min(280, Math.ceil(rawStarRadius / 8) * 8)
           ctx.save()
           ctx.translate(q.x, q.y)
@@ -2598,7 +2647,7 @@ export function HivePulseScene({
           const tint = (alpha: number): string => districtTint(hue, alpha)
           // An orbital group of actual module satellites, not a sector box.
           // Routing still uses the conservative bounds from the layout.
-          const platformRadius = sectorPlanetDrawRadius(ctx, cluster, cam.zoom)
+          const platformRadius = sectorPlanetDrawRadius(ctx, cluster, cam.zoom, citySafePlanetLimit)
           const planetKey = planetKeyFor(cluster.id, platformRadius, hue)
           // За пределами холста culling касается только материала;
           // спутники, маршруты, выбор и подписи остаются в общей проекции.
