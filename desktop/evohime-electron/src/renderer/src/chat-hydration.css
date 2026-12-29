@@ -1,0 +1,37 @@
+/* A selected chat is pending, not the Home route. Keep its layout anchored
+   while the exact record and history arrive, including narrow windows. */
+.chat.chat--loading {
+  min-width: 0;
+  min-height: 0;
+}
+.chat--loading .chat-history-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.chat--loading .chat__scroll {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--fg-muted);
+}
+.chat--loading .chat__loading-composer {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 68px;
+  resize: none;
+  opacity: .7;
+}
+.chat__empty-personal {
+  text-align: center;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.chat__empty-personal h2 {
+  color: var(--fg);
+}
+@media (max-width: 600px) {
+  .chat--loading .chat__loading-composer { min-height: 52px; }
+}

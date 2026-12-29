@@ -48,10 +48,11 @@ describe('navigation boundary', () => {
 
   it('scopes context and ordinary activity to the chat surface and opens Hive through its own drawer', () => {
     const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
-    expect(app).toContain("const traceOpen = view === 'chat' && chatId !== null && auxPanel === 'context'")
+    expect(app).toContain("const traceOpen = view === 'chat' && chatId !== null && dockPanel === 'context'")
     expect(app).toContain("enabled: view === 'chat' && chatId !== null")
-    expect(app).toContain("{view === 'chat' && chatId !== null ? <ContextIndicator")
-    expect(app).toMatch(/\{view !== 'hive' \? <>\s*<ActivityIndicator/)
+    expect(app).toMatch(/\{view === 'chat' \? \([\s\S]*?<ChatUtilityDock[\s\S]*?contextControl=\{chatId !== null \? <ContextIndicator/)
+    expect(app).toContain("onToggle={() => toggleDockPanel('context')}")
+    expect(app).toMatch(/\{view !== 'hive' \? <>\s*<div className="topbar__observation"><ActivityIndicator/)
     expect(app).toContain('openChatRequested={hiveChatRequested}')
     expect(app).toContain('onChatRequestHandled={() => setHiveChatRequested(false)}')
   })
@@ -59,6 +60,6 @@ describe('navigation boundary', () => {
   it('returns to the chat surface when starting a new chat', () => {
     const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
 
-    expect(app).toMatch(/onChatChange=\{\(id\) => \{\s*setChatId\(id\)\s*\/\/ Starting or picking a chat means going back to the conversation\.\s*setView\('chat'\)\s*\}\}/)
+    expect(app).toMatch(/onChatChange=\{\(id, selectedWorkspace\) => \{\s*if \(selectedWorkspace !== undefined\) \{\s*workspaceRef\.current = selectedWorkspace\s*setWorkspace\(selectedWorkspace\)\s*\}\s*setChatId\(id\)\s*\/\/ Starting or picking a chat means going back to the conversation\.\s*setView\('chat'\)\s*\}\}/)
   })
 })

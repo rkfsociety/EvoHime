@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CoreEvent } from '../src/shared/api'
 import { LocalAssistantAccessPanel, LocalAssistantAccessProvider, LocalAssistantHiveProposals } from '../src/renderer/src/LocalAssistantAccessPanel'
@@ -377,7 +378,7 @@ describe('local assistant owner consent',()=>{
   })
 
   it('keeps pairing scroll bounded and actions outside the scrolling content on narrow layouts',()=>{
-    const css=readFileSync(new URL('../src/renderer/src/local-assistant-pairing.css',import.meta.url),'utf8')
+    const css=readFileSync(resolve(__dirname,'../src/renderer/src/local-assistant-pairing.css'),'utf8')
     expect(css).toMatch(/\.local-assistant-pairing-dialog\[open\]\s*\{[^}]*max-height:\s*min\(700px, calc\(100dvh - 24px\)\)/)
     expect(css).toMatch(/\.local-assistant-pairing-dialog\s+\.local-assistant-pairing-content\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/)
     expect(css).toMatch(/@media\s*\(max-width:\s*560px\)[\s\S]*grid-template-columns:\s*minmax\(0, 1fr\)/)

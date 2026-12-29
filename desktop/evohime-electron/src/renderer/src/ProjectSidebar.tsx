@@ -7,6 +7,7 @@ import { projectChatActivity } from './chat-activity'
 import { useShellApi } from './shell-api'
 import { useT } from './i18n'
 import { UiIcon } from './UiIcon'
+import { ChatStatusIcon } from './ChatStatusIcon'
 import { ProjectSettingsDialog } from './ProjectSettingsDialog'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
 
@@ -36,7 +37,7 @@ export interface ProjectSidebarProps {
   readonly workspace: string | null
   readonly chatId: string | null
   readonly onWorkspaceChange: (workspace: string | null) => void
-  readonly onChatChange: (chatId: string | null) => void
+  readonly onChatChange: (chatId: string | null, selectedWorkspace?: string | null) => void
   /** The Hive system chat is a dedicated view, not a local project path. */
   readonly onOpenHiveChat?: () => void
   readonly onUiNavigationBlockedChange?: (blocked: boolean) => void
@@ -62,6 +63,8 @@ export function ProjectSidebar({
 }: ProjectSidebarProps): React.JSX.Element {
   const t = useT()
   const api = useShellApi()
+  const selectionGeneration = useRef(0)
+  const selectionQueue = useRef<Promise<unknown>>(Promise.resolve())
   const [projects, setProjects] = useState<readonly WorkspaceOption[]>([])
   const [chats, setChats] = useState<readonly ChatSummary[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -195,7 +198,9 @@ export function ProjectSidebar({
       setError('Мост оболочки недоступен.')
       return
     }
+    const generation = selectionGeneration.current
     const outcome = await api.invoke('workspace.list', {})
+    if (generation !== selectionGeneration.current) return
     if (!outcome.ok) {
       setError(outcome.message)
       return
@@ -235,19 +240,32 @@ export function ProjectSidebar({
     if (materializedDelegatedChat) void loadChats()
   }, [loadChats, materializedDelegatedChat])
 
-  const selectWorkspace = useCallback(async (path: string | null): Promise<boolean> => {
-    if (!api) return false
-    const outcome = await api.invoke('workspace.select', { path })
-    if (outcome.ok && !Array.isArray(outcome.value)) {
-      setProjects(outcome.value.options)
-      onWorkspaceChange(outcome.value.selected)
-      setError(null)
-      return true
-    } else if (!outcome.ok) {
-      setError(outcome.message)
-    }
-    return false
-  }, [api, onWorkspaceChange])
+  const selectWorkspace = useCallback((path: string | null, nextChat?: string | null, generation = ++selectionGeneration.current): Promise<boolean> => {
+    if (!api) return Promise.resolve(false)
+    // Serialize the native selection itself, not just its UI acknowledgement:
+    // a slow older click must not overwrite the latest selected workspace on disk.
+    const selecting = selectionQueue.current.catch(() => undefined).then(async () => {
+      if (generation !== selectionGeneration.current) return false
+      const outcome = await api.invoke('workspace.select', { path })
+      if (generation !== selectionGeneration.current) return false
+      if (outcome.ok && !Array.isArray(outcome.value)) {
+        setProjects(outcome.value.options)
+        setError(null)
+        const selected = outcome.value.selected
+        if (nextChat !== undefined) {
+          if (!(selected === null && path === null) && !(selected !== null && path !== null && samePath(selected, path))) return false
+          onChatChange(nextChat, selected)
+        } else {
+          onWorkspaceChange(selected)
+        }
+        return true
+      }
+      if (!outcome.ok) setError(outcome.message)
+      return false
+    })
+    selectionQueue.current = selecting
+    return selecting
+  }, [api, onChatChange, onWorkspaceChange])
 
   const forgetWorkspace = useCallback(async (path: string) => {
     if (!api) return
@@ -281,42 +299,29 @@ export function ProjectSidebar({
     })
   }, [search])
 
-  const startNewChatInGroup = useCallback(
-    async (path: string | null) => {
-      setOpenProjectMenu(null)
-      setExpandedGroups((current) => new Set(current).add(path === null ? '' : path.toLowerCase()))
-      if (path === null || workspace === null || !samePath(workspace, path)) {
-        if (!(await selectWorkspace(path))) return
-      }
-      onChatChange(null)
-    },
-    [onChatChange, onWorkspaceChange, selectWorkspace, workspace]
-  )
+  const startNewChatInGroup = useCallback(async (path: string | null) => {
+    setOpenProjectMenu(null)
+    setExpandedGroups((current) => new Set(current).add(path === null ? '' : path.toLowerCase()))
+    await selectWorkspace(path, null)
+  }, [selectWorkspace])
 
-  const openChat = useCallback(
-    async (chat: ChatSummary) => {
-      // Чат живёт в своём проекте: открытие попутно переключает оболочку
-      // на этот проект, чтобы новая задача пошла в правильной папке.
-      if (chat.workspacePath === null || workspace === null || !samePath(workspace, chat.workspacePath)) {
-        if (!(await selectWorkspace(chat.workspacePath))) return
-      }
-      onChatChange(chat.id)
-    },
-    [onChatChange, onWorkspaceChange, selectWorkspace, workspace]
-  )
+  const openChat = useCallback(async (chat: ChatSummary) => {
+    // Publish the verified project and chat together. Never visit the Home
+    // route between a clicked chat and its actual workspace selection.
+    await selectWorkspace(chat.workspacePath, chat.id)
+  }, [selectWorkspace])
 
   const openPersonalChat = useCallback(async () => {
     if (!api) return
-    // Resolve the stable local identity before changing the current project.
+    const generation = ++selectionGeneration.current
     const result = await api.invoke('chat.open', { chatId: PERSONAL_CHAT_ID })
+    if (generation !== selectionGeneration.current) return
     if (!result.ok || !result.value) {
       if (!result.ok) setError(result.message)
       return
     }
-    if (!(await selectWorkspace(null))) return
-    onChatChange(PERSONAL_CHAT_ID)
-    onChatsChanged?.()
-  }, [api, onChatChange, onChatsChanged, selectWorkspace])
+    if (await selectWorkspace(null, PERSONAL_CHAT_ID, generation)) onChatsChanged?.()
+  }, [api, onChatsChanged, selectWorkspace])
 
   const removeChat = useCallback(
     async (id: string) => {
@@ -487,7 +492,7 @@ export function ProjectSidebar({
                       </span>
                       <span className="chat-rail__project-name">{name}</span>
                       {group.chats.some(chat => (activity.get(chat.id)?.running ?? 0) > 0) && (
-                        <span role="img" className="chat-rail__state chat-rail__state--running" title={t('Агент работает')} aria-label={t('Агент работает')} />
+                        <ChatStatusIcon status="running" />
                       )}
                       {unread && (
                         <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')}>
@@ -581,10 +586,10 @@ export function ProjectSidebar({
                                     <span className="chats__item-icon" aria-hidden="true"><UiIcon name="message" size={13} /></span>
                                     <span className="chats__item-title">{chat.title}</span>
                                     <span className="chat-rail__activity">
-                                      {((activity.get(chat.id)?.running ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--running" title={t('Агент работает')} aria-label={t('Агент работает')} />}
-                                      {((activity.get(chat.id)?.queued ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--queued" title={t('В очереди')} aria-label={t('В очереди')} />}
-                                      {((activity.get(chat.id)?.failed ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--failed" title={t('Ошибка')} aria-label={t('Ошибка')} />}
-                                      {((activity.get(chat.id)?.completed ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--completed" title={t('Есть завершённые задачи')} aria-label={t('Есть завершённые задачи')} />}
+                                      {((activity.get(chat.id)?.running ?? 0) > 0) && <ChatStatusIcon status="running" />}
+                                      {((activity.get(chat.id)?.queued ?? 0) > 0) && <ChatStatusIcon status="queued" />}
+                                      {((activity.get(chat.id)?.failed ?? 0) > 0) && <ChatStatusIcon status="failed" />}
+                                      {((activity.get(chat.id)?.completed ?? 0) > 0) && <ChatStatusIcon status="completed" />}
                                       {chatUnread && <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')}>
                                         <UiIcon name="message" size={11} />
                                       </span>}

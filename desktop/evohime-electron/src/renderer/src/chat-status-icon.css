@@ -1,0 +1,68 @@
+/* Compact durable-state icons. Geometry is constant across states; no text,
+   no inferred percentage and no activity animation for terminal outcomes. */
+.chat-status-icon {
+  display: inline-flex;
+  flex: 0 0 18px;
+  inline-size: 18px;
+  block-size: 18px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  vertical-align: middle;
+  color: var(--chat-status-violet, #b5a7ff);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.chat-status-icon > svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  overflow: visible;
+}
+.chat-status-icon--queued { color: var(--chat-status-amber, #edbb5b); }
+.chat-status-icon--failed { color: var(--chat-status-coral, #ff9292); }
+.chat-status-icon--completed { color: var(--chat-status-teal, #58dfb5); }
+
+:root[data-theme='light'] {
+  --chat-status-violet: #6249c2;
+  --chat-status-amber: #92610a;
+  --chat-status-coral: #ba3948;
+  --chat-status-teal: #167954;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] {
+    --chat-status-violet: #6249c2;
+    --chat-status-amber: #92610a;
+    --chat-status-coral: #ba3948;
+    --chat-status-teal: #167954;
+  }
+}
+.chat-status-icon__bar {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+/* Static by default. Animate the running state only when both the OS and
+   Eva's own motion preference allow it. Queued and terminal states stay still. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-reduce-motion='false'] .chat-status-icon__bar {
+    animation: chat-status-wave 1.15s ease-in-out infinite alternate;
+  }
+  :root[data-reduce-motion='false'] .chat-status-icon__bar:nth-child(2) { animation-delay: -.35s; }
+  :root[data-reduce-motion='false'] .chat-status-icon__bar:nth-child(3) { animation-delay: -.7s; }
+  :root[data-reduce-motion='false'] .chat-status-icon__bar:nth-child(4) { animation-delay: -.95s; }
+}
+@keyframes chat-status-wave {
+  from { transform: scaleY(.55); opacity: .73; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-status-icon__bar {
+    animation: none;
+    transform: none;
+    opacity: 1;
+  }
+}
+:root[data-reduce-motion='true'] .chat-status-icon__bar {
+  animation: none;
+  transform: none;
+  opacity: 1;
+}

@@ -9,7 +9,7 @@ import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
 import { ThinkingEffortPicker } from './ThinkingEffortPicker'
 import { HomeScreen, HomeSuggestions } from './HomeScreen'
-import { PERSONAL_CHAT_ID } from '@shared/personal-chat'
+import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
 import { delegationDraft, PersonalProjectDelegationDialog } from './PersonalProjectDelegationDialog'
 import { ActivityLine } from './ActivityLine'
 import { AgentExecutionDetails } from './AgentExecutionDetails'
@@ -27,6 +27,7 @@ import { PinnedGoalBar } from './PinnedGoalBar'
 import { HumanChatQuestions } from './HumanWorkItemsPanel'
 import { UiIcon } from './UiIcon'
 import './chat-history-navigation.css'
+import './chat-hydration.css'
 import { collectResolvedApprovalIds } from './approval-state'
 import {
   addOptimisticMessage,
@@ -238,6 +239,11 @@ export function TaskTimeline({
   const api = useShellApi()
   const locale = useAppLocale()
   const [chat, setChat] = useState<ChatRecord | null>(null)
+  const chatScope = JSON.stringify([workspace, chatId])
+  const activeChatScope = useRef(chatScope)
+  const chatScopeGeneration = useRef(0)
+  const [chatOpenError, setChatOpenError] = useState<string | null>(null)
+  const [chatOpenRetry, setChatOpenRetry] = useState(0)
   const [delegationSource, setDelegationSource] = useState<{taskId:string;objective:string}|null>(null)
   useEffect(() => { setDelegationSource(null) }, [chatId])
   const [prompt, setPrompt] = useState('')
@@ -247,6 +253,11 @@ export function TaskTimeline({
   const [stagingAttachments, setStagingAttachments] = useState(false)
   const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const [goalMode, setGoalMode] = useState(false)
+  const drafts = useRef(new Map<string, { prompt: string; attachments: readonly ComposerAttachment[]; goalMode: boolean; webSearchEnabled: boolean }>())
+  const draftSnapshot = useRef({ prompt, attachments, goalMode, webSearchEnabled })
+  useLayoutEffect(() => {
+    if (activeChatScope.current === chatScope) draftSnapshot.current = { prompt, attachments, goalMode, webSearchEnabled }
+  }, [chatScope, prompt, attachments, goalMode, webSearchEnabled])
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
   const [composerNotice, setComposerNotice] = useState<string | null>(null)
   const [taskId, setTaskId] = useState<string | null>(null)
@@ -307,6 +318,8 @@ export function TaskTimeline({
   const [historyJumpRevision, setHistoryJumpRevision] = useState(0)
   const [timelineWindowStart, setTimelineWindowStart] = useState(0)
   const followLiveRef = useRef(true)
+  const scrollSnapshots = useRef(new Map<string, { top: number; follow: boolean; start: number }>())
+  const restoreScroll = useRef<{ top: number; follow: boolean; start: number } | null>(null)
   const previousTimelineRef = useRef<{ firstKey: string | null; length: number; scrollHeight: number }>({
     firstKey: null,
     length: 0,
@@ -370,8 +383,9 @@ export function TaskTimeline({
         ...patch
       }
       if (!api || !chatId) return
+      const generation = chatScopeGeneration.current
       void api.invoke('chat.saveSessionSettings', { chatId, session: nextSession }).then((outcome) => {
-        if (outcome.ok && outcome.value) setChat(outcome.value)
+        if (chatScopeGeneration.current === generation && activeChatScope.current === JSON.stringify([workspace, chatId]) && outcome.ok && outcome.value?.id === chatId) setChat(outcome.value)
       })
     },
     [api, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, providerMode, workspace]
@@ -474,16 +488,31 @@ export function TaskTimeline({
     })
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Restore only the exact destination's draft and view state before paint.
+    if (activeChatScope.current !== chatScope) {
+      drafts.current.set(activeChatScope.current, draftSnapshot.current)
+      if (drafts.current.size > 64) drafts.current.delete(drafts.current.keys().next().value!)
+      const draft = drafts.current.get(chatScope)
+      setPrompt(draft?.prompt ?? '')
+      setAttachments(draft?.attachments ?? [])
+      setGoalMode(draft?.goalMode ?? false)
+      setWebSearchEnabled(draft?.webSearchEnabled ?? false)
+      restoreScroll.current = scrollSnapshots.current.get(chatScope) ?? null
+      activeChatScope.current = chatScope
+      chatScopeGeneration.current += 1
+    }
     // Chat-local transient state must not leak into another conversation.
     // Without this reset an empty chat still rendered the previous prompt and
     // task because both were kept outside the persisted ChatRecord.
-    setChat(null)
-    setGoalMode(false)
+    setChat(current => current?.id === chatId ? current : null)
+    setChatOpenError(null)
     setChatIsolationMode(loadChatIsolationMode(workspace))
-    setAttachments([])
     setSentAttachments([])
-    setWebSearchEnabled(false)
+    setStagingAttachments(false)
+    setBusy(false)
+    setLoadingOlderHistory(false)
+    loadingOlderHistoryRef.current = false
     setToolsMenuOpen(false)
     setComposerNotice(null)
     setTaskId(null)
@@ -493,10 +522,10 @@ export function TaskTimeline({
     setSentPrompt(null)
     setSentPromptAtMs(null)
     setCommandError(null)
-    setTimelineWindowStart(0)
+    setTimelineWindowStart(restoreScroll.current?.start ?? 0)
     pendingHistoryJumpRef.current = null
     historyJumpScrollTopRef.current = null
-    followLiveRef.current = true
+    followLiveRef.current = restoreScroll.current?.follow ?? true
     previousTimelineRef.current = { firstKey: null, length: 0, scrollHeight: 0 }
     eventCursorRef.current.firstKey = null
     eventCursorRef.current.length = 0
@@ -517,7 +546,11 @@ export function TaskTimeline({
     void api.invoke('chat.open', { chatId }).then((outcome) => {
       // A fast second click may complete before the first open request. Never
       // let an older response restore a previously selected chat.
-      if (!cancelled && outcome.ok) setChat(outcome.value)
+      if (cancelled || activeChatScope.current !== chatScope) return
+      if (outcome.ok && outcome.value?.id === chatId && (outcome.value.workspacePath === workspace || (outcome.value.workspacePath !== null && workspace !== null && outcome.value.workspacePath.toLowerCase() === workspace.toLowerCase()))) setChat(outcome.value)
+      else setChatOpenError(outcome.ok ? 'Чат не найден в выбранном проекте.' : outcome.message)
+    }).catch(() => {
+      if (!cancelled && activeChatScope.current === chatScope) setChatOpenError('Не удалось открыть чат.')
     })
     void api.invoke('core.getConversationEvents', {
       conversationId: chatId,
@@ -527,7 +560,7 @@ export function TaskTimeline({
     return () => {
       cancelled = true
     }
-  }, [api, chatId, workspace])
+  }, [api, chatId, workspace, chatScope, chatOpenRetry])
 
   useEffect(() => {
     const previous = previousConnectionRef.current
@@ -1091,13 +1124,24 @@ export function TaskTimeline({
       Math.max(0, estimatedFirstVisible - TIMELINE_WINDOW_OVERSCAN)
     ))
     followLiveRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= TIMELINE_BOTTOM_THRESHOLD_PX
-  }, [loadOlderHistory, timelineItems.length])
+    scrollSnapshots.current.set(chatScope, { top: element.scrollTop, follow: followLiveRef.current, start: Math.min(maxStart, Math.max(0, estimatedFirstVisible - TIMELINE_WINDOW_OVERSCAN)) })
+    if (scrollSnapshots.current.size > 64) scrollSnapshots.current.delete(scrollSnapshots.current.keys().next().value!)
+  }, [chatScope, loadOlderHistory, timelineItems.length])
 
   useLayoutEffect(() => {
     const element = scrollRef.current
     const firstKey = timelineItemKeys[0] ?? null
     const previous = previousTimelineRef.current
-    if (element && timelineItems.length > 0) {
+    if (element && timelineItems.length > 0 && loadedNavigationChat) {
+      const restored = restoreScroll.current
+      if (restored) {
+        restoreScroll.current = null
+        followLiveRef.current = restored.follow
+        setTimelineWindowStart(restored.follow ? maxTimelineWindowStart : Math.min(maxTimelineWindowStart, restored.start))
+        element.scrollTop = restored.follow ? element.scrollHeight : restored.top
+        previousTimelineRef.current = { firstKey, length: timelineItems.length, scrollHeight: element.scrollHeight }
+        return
+      }
       const previousFirstIndex = previous.firstKey === null ? -1 : timelineItemKeys.indexOf(previous.firstKey)
       const prependedCount = previous.firstKey !== null && previousFirstIndex >= 0
         ? previousFirstIndex
@@ -1115,7 +1159,7 @@ export function TaskTimeline({
     } else {
       previousTimelineRef.current = { firstKey, length: timelineItems.length, scrollHeight: element?.scrollHeight ?? 0 }
     }
-  }, [historyScope, maxTimelineWindowStart, timelineItemKeys, timelineItems.length])
+  }, [historyScope, loadedNavigationChat, maxTimelineWindowStart, timelineItemKeys, timelineItems.length])
 
   const jumpToHistoryMessage = useCallback((key: string) => {
     const index = timelineItemKeys.indexOf(key)
@@ -1154,6 +1198,11 @@ export function TaskTimeline({
 
   const launchTask = useCallback(async (text: string, goalId?: string, chatIdOverride?: string): Promise<boolean> => {
     if (!api || assistantTaskLocked || text.trim().length === 0) return false
+    const originScope = JSON.stringify([workspace, chatId])
+    const originGeneration = chatScopeGeneration.current
+    let targetScope = originScope
+    const visible = () => (activeChatScope.current === originScope && chatScopeGeneration.current === originGeneration)
+      || (targetScope !== originScope && activeChatScope.current === targetScope && chatScopeGeneration.current === originGeneration + 1)
     const nextTaskId = makeTaskId()
     const clientMessageId = globalThis.crypto.randomUUID()
     cancelRequestedTaskId.current = null
@@ -1169,13 +1218,16 @@ export function TaskTimeline({
     if (targetChatId === null) {
       const created = await api.invoke('chat.create', { workspacePath: workspace })
       if (!created.ok) {
-        setTaskId(null)
-        setStartingTaskId(null)
-        setBusy(false)
-        setCommandError(created.message)
+        if (visible()) {
+          setTaskId(null)
+          setStartingTaskId(null)
+          setBusy(false)
+          setCommandError(created.message)
+        }
         return false
       }
       targetChatId = created.value.id
+      targetScope = JSON.stringify([workspace, targetChatId])
       let initialChat = created.value
       const initialSession: ChatSessionSettings = {
         ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
@@ -1189,11 +1241,13 @@ export function TaskTimeline({
         session: initialSession
       })
       if (savedSession.ok && savedSession.value) initialChat = savedSession.value
-      setChat(initialChat)
-      onChatOpened(targetChatId)
+      if (visible()) {
+        setChat(initialChat)
+        onChatOpened(targetChatId)
+      }
     }
 
-    setConversationProjection((current) => addOptimisticMessage(
+    if (visible()) setConversationProjection((current) => addOptimisticMessage(
       current?.conversationId === targetChatId ? current : createConversationProjection(targetChatId),
       { clientMessageId, taskId: nextTaskId, content: text, status: 'sending' }
     ))
@@ -1213,29 +1267,33 @@ export function TaskTimeline({
       ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {}),
       ...(goalId ? { goalId } : {})
     })
-    setBusy(false)
+    if (visible()) setBusy(false)
     if (!outcome.ok) {
-      setTaskId(null)
-      setStartingTaskId(null)
-      setStopRequested(false)
-      cancelRequestedTaskId.current = null
-      setConversationProjection((current) => current ? markOptimisticFailed(current, clientMessageId) : current)
-      setCommandError(outcome.message)
+      if (visible()) {
+        setTaskId(null)
+        setStartingTaskId(null)
+        setStopRequested(false)
+        cancelRequestedTaskId.current = null
+        setConversationProjection((current) => current?.conversationId === targetChatId ? markOptimisticFailed(current, clientMessageId) : current)
+        setCommandError(outcome.message)
+      }
       return false
     }
-    setStartingTaskId(null)
-    setTaskId(nextTaskId)
-    setSentPrompt(text)
-    setSentPromptAtMs(Date.now())
-    setSentAttachments(attachments)
-    setComposerNotice(null)
+    if (visible()) {
+      setStartingTaskId(null)
+      setTaskId(nextTaskId)
+      setSentPrompt(text)
+      setSentPromptAtMs(Date.now())
+      setSentAttachments(attachments)
+      setComposerNotice(null)
+    }
     const stored = await api.invoke('chat.appendPrompt', {
       chatId: targetChatId,
       taskId: nextTaskId,
       clientMessageId,
       prompt: text
     })
-    if (stored.ok && stored.value) setChat(stored.value)
+    if (visible() && stored.ok && stored.value?.id === targetChatId) setChat(stored.value)
     onChatTouched()
     if (cancelRequestedTaskId.current === nextTaskId) {
       await api.invoke('core.stopTask', { taskId: nextTaskId })
@@ -1245,6 +1303,7 @@ export function TaskTimeline({
 
   const start = useCallback(async () => {
     if (!api || assistantTaskLocked || (prompt.trim().length === 0 && (attachments.length === 0 || goalMode))) return
+    const originScope = JSON.stringify([workspace, chatId])
     const rawPrompt = prompt.trim()
     const parsedGoal = parseGoalSlashCommand(rawPrompt)
     if (parsedGoal.isGoalCommand) {
@@ -1272,6 +1331,7 @@ export function TaskTimeline({
           return
         }
         targetChatId = createdChat.value.id
+        if (activeChatScope.current !== originScope) return
         setChat(createdChat.value)
         onChatOpened(targetChatId)
       }
@@ -1294,6 +1354,9 @@ export function TaskTimeline({
     }
     const launched = await launchTask(text, goalId, targetChatId)
     if (!launched) return
+    const savedDraft = drafts.current.get(originScope)
+    if (savedDraft?.prompt === prompt) drafts.current.delete(originScope)
+    if (activeChatScope.current !== originScope && (targetChatId === undefined || activeChatScope.current !== JSON.stringify([workspace, targetChatId]))) return
     setPrompt('')
     setAttachments([])
     setWebSearchEnabled(false)
@@ -1302,6 +1365,7 @@ export function TaskTimeline({
 
   const selectFiles = useCallback((files: readonly File[]) => {
     if (assistantTaskLocked || files.length === 0) return
+    const attachmentScope = JSON.stringify([workspace, chatId])
     const root = workspace
     if (!root) {
       setComposerNotice('Сначала выбери проект, чтобы прикрепить файл.')
@@ -1361,6 +1425,7 @@ export function TaskTimeline({
             }
           }
         }
+        if (activeChatScope.current !== attachmentScope) return
         if (selected.length > 0) {
           setAttachments((current) => {
             const next = [...current]
@@ -1372,10 +1437,10 @@ export function TaskTimeline({
         }
         setComposerNotice(rejected.length > 0 ? `${translate('Не удалось прикрепить файлы:')} ${rejected.join(', ')}` : null)
       } finally {
-        setStagingAttachments(false)
+        if (activeChatScope.current === attachmentScope) setStagingAttachments(false)
       }
     })()
-  }, [api, assistantTaskLocked, workspace])
+  }, [api, assistantTaskLocked, workspace, chatId])
 
   const stop = useCallback(async () => {
     if (!api || !activeTaskId) return
@@ -1417,12 +1482,23 @@ export function TaskTimeline({
   const empty =
     entries.length === 0 && sentPrompt === null && visibleApproval === null && conversation.length === 0
   const scopedHistory = chatId === null ? chat === null : chat?.id === chatId || conversationLog?.conversationId === chatId
+  const showHome = chatId === null && empty
   const showHistoryMarkers = !empty && scopedHistory && historyMarkers.length > 0
   const beforeSequence = projectedConversationEvents[0]?.sequence
   const hasOlderHistory = scopedHistory && beforeSequence !== undefined && beforeSequence > 1
 
+  if (activeChatScope.current !== chatScope || (chatId !== null && !loadedNavigationChat)) {
+    return <section className="chat chat--loading" aria-label={translate("Ход задачи")} aria-busy={activeChatScope.current !== chatScope || !chatOpenError}>
+      <div className="chat-history-viewport"><div className="chat__scroll">
+        <p role={activeChatScope.current === chatScope && chatOpenError ? 'alert' : 'status'}>{activeChatScope.current === chatScope && chatOpenError ? chatOpenError : translate('Загрузка чата…')}</p>
+        {activeChatScope.current === chatScope && chatOpenError ? <button type="button" onClick={() => setChatOpenRetry(value => value + 1)}>{translate('Повторить')}</button> : null}
+      </div></div>
+      <div className="composer" aria-hidden="true" inert><div className="composer__content"><textarea disabled className="chat__loading-composer" placeholder={translate('Загрузка чата…')}/></div></div>
+    </section>
+  }
+
   return (
-    <section className={`chat${empty ? ' chat--empty' : ''}`} aria-label={translate("Ход задачи")}>
+    <section className={`chat${showHome ? ' chat--empty' : ''}`} aria-label={translate("Ход задачи")}>
       {personalChat && delegationSource !== null && <PersonalProjectDelegationDialog key={delegationSource.taskId}
         sourceTaskId={delegationSource.taskId} initialObjective={delegationSource.objective} onClose={() => setDelegationSource(null)} onChatCreated={onChatTouched}
         {...(onDelegatedChatOpened ? {onOpenChat:onDelegatedChatOpened} : {})} />}
@@ -1450,7 +1526,7 @@ export function TaskTimeline({
       ) : null}
       <div className={`chat-history-viewport${empty ? ' chat-history-viewport--empty' : ''}${showHistoryMarkers ? ' chat-history-viewport--marked' : ''}`}>
       <div ref={scrollRef} className="chat__scroll" onScroll={handleTimelineScroll}>
-        {empty ? (
+        {showHome ? (
           <>
             <HomeScreen
               pendingApprovals={pendingApprovals}
@@ -1464,6 +1540,8 @@ export function TaskTimeline({
               revision={chatRevision}
             />
           </>
+        ) : empty ? (
+          personalChat ? <div className="chat__empty-personal"><h2>{translate(PERSONAL_CHAT_TITLE)}</h2><p>{translate('Здесь можно общаться с Евой без проекта. История беседы сохраняется.')}</p></div> : <p role="status">{conversationLog?.historyReady === true || !connected ? translate('В этом чате пока нет сообщений.') : translate('Загрузка истории…')}</p>
         ) : (
           <>
             <ol className="chat__stream">
@@ -1555,7 +1633,7 @@ export function TaskTimeline({
         />
         <div className="composer__content">
           <div className="composer__eva-stage">
-            <EvaCompanion prominent={empty} appearance={companionAppearance}
+            <EvaCompanion prominent={showHome} appearance={companionAppearance}
               mood={evaMood(connected, running, activeTaskId, taskEvents, Boolean(visibleApproval))}
               {...(hasJournal ? { journalOpen, onJournalToggle: () => setJournalOpen(!journalOpen) } : {})} />
             {hasJournal ? (
@@ -1766,7 +1844,7 @@ export function TaskTimeline({
           {commandError ? <p role="alert" className="shell__reason">{translate(commandError)}</p> : null}
           </div>
         </div>
-        {empty && !personalChat && workspace !== null ? <HomeSuggestions onPickSuggestion={setPrompt} /> : null}
+        {showHome && !personalChat && workspace !== null ? <HomeSuggestions onPickSuggestion={setPrompt} /> : null}
         {!connected ? <div className="composer__status composer__status--offline" role="status" aria-live="polite">
           <span className="composer__status-dot" aria-hidden="true" />
           <span>{translate('Core недоступен')}</span>

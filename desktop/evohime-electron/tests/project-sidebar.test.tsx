@@ -110,8 +110,7 @@ describe('project sidebar', () => {
     chats.push({ id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE, updatedMs: 1, messageCount: 0 })
     const { props } = renderSidebar()
     await user.click(screen.getByRole('button', { name: PERSONAL_CHAT_TITLE }))
-    await waitFor(() => expect(props.onChatChange).toHaveBeenCalledWith(PERSONAL_CHAT_ID))
-    expect(props.onWorkspaceChange).toHaveBeenCalledWith(null)
+    await waitFor(() => expect(props.onChatChange).toHaveBeenCalledWith(PERSONAL_CHAT_ID, null))
     expect(calls).toContainEqual({ command: 'chat.open', payload: { chatId: PERSONAL_CHAT_ID } })
     expect(calls.some(call => call.command === 'chat.create')).toBe(false)
     expect(screen.getAllByRole('button', { name: PERSONAL_CHAT_TITLE })).toHaveLength(1)
@@ -162,16 +161,23 @@ describe('project sidebar', () => {
     ])
     const { props, container, rerender } = renderSidebar({ events: [first], viewingChatId: 'chat-1' })
     await waitFor(() => {
-      expect(container.querySelectorAll('.chat-rail__project-btn .chat-rail__state--running')).toHaveLength(1)
-      expect(container.querySelectorAll('.chats__item .chat-rail__state--running')).toHaveLength(1)
+      expect(container.querySelectorAll('.chat-rail__project-btn .chat-status-icon--running')).toHaveLength(1)
+      expect(container.querySelectorAll('.chats__item .chat-status-icon--running')).toHaveLength(1)
     })
-    expect(container.querySelectorAll('.chats__item .chat-rail__state--queued')).toHaveLength(1)
-    expect(container.querySelectorAll('.chats__item .chat-rail__state--failed')).toHaveLength(1)
-    expect(container.querySelectorAll('.chats__item .chat-rail__state--completed')).toHaveLength(1)
+    expect(container.querySelectorAll('.chats__item .chat-status-icon--queued')).toHaveLength(1)
+    expect(container.querySelectorAll('.chats__item .chat-status-icon--failed')).toHaveLength(1)
+    expect(container.querySelectorAll('.chats__item .chat-status-icon--completed')).toHaveLength(1)
+    for (const [status, label] of [['running','Агент работает'], ['queued','В очереди'], ['failed','Ошибка'], ['completed','Есть завершённые задачи']] as const) {
+      const icon = container.querySelector(`.chats__item .chat-status-icon--${status}`)
+      expect(icon?.getAttribute('aria-label')).toBe(label)
+      expect(icon?.querySelector('svg')).toBeTruthy()
+      expect(icon?.textContent).toBe('')
+    }
+    expect(container.querySelector('.chats__item .chat-status-icon--running svg')?.querySelectorAll('path')).toHaveLength(4)
     const done = activityPage('chat-1', [{ taskId: 'running', kind: 'task_completed', sequence: 5 }])
     rerender(<ProjectSidebar {...props} events={[first, done]} />)
-    await waitFor(() => expect(container.querySelectorAll('.chat-rail__state--running')).toHaveLength(0))
-    expect(container.querySelectorAll('.chats__item .chat-rail__state--queued')).toHaveLength(1)
+    await waitFor(() => expect(container.querySelectorAll('.chat-status-icon--running')).toHaveLength(0))
+    expect(container.querySelectorAll('.chats__item .chat-status-icon--queued')).toHaveLength(1)
   })
 
   it('shows unread results as separate badges on the project and chat until opened', async () => {
@@ -260,8 +266,7 @@ describe('project sidebar', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Развернуть чаты проекта repo' }))
     await userEvent.click(screen.getByRole('button', { name: 'Изучи проект' }))
     expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: 'C:\\work\\repo' } })
-    expect(props.onWorkspaceChange).toHaveBeenCalledWith('C:\\work\\repo')
-    expect(props.onChatChange).toHaveBeenCalledWith('chat-1')
+    await waitFor(() => expect(props.onChatChange).toHaveBeenCalledWith('chat-1', 'C:\\work\\repo'))
   })
 
   it('keeps the project order alphabetical when a project is selected', async () => {
@@ -321,15 +326,14 @@ describe('project sidebar', () => {
     expect(calls).toContainEqual({ command: 'workspace.openFolder', payload: { path: 'C:\\work\\repo' } })
 
     await userEvent.click(screen.getByRole('button', { name: 'Создать чат в проекте repo' }))
-    expect(props.onChatChange).toHaveBeenCalledWith(null)
+    await waitFor(() => expect(props.onChatChange).toHaveBeenCalledWith(null, 'C:\\work\\repo'))
   })
 
   it('opens a project-scoped empty chat using its plus action', async () => {
     const { props } = renderSidebar()
     await userEvent.click(await screen.findByRole('button', { name: 'Создать чат в проекте other' }))
     expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: 'C:\\work\\other' } })
-    expect(props.onWorkspaceChange).toHaveBeenCalledWith('C:\\work\\other')
-    expect(props.onChatChange).toHaveBeenCalledWith(null)
+    await waitFor(() => expect(props.onChatChange).toHaveBeenCalledWith(null, 'C:\\work\\other'))
     expect(calls.some(({ command }) => command === 'chat.create')).toBe(false)
   })
 
@@ -338,8 +342,7 @@ describe('project sidebar', () => {
     await screen.findByRole('button', { name: 'repo' })
     await userEvent.click(screen.getByRole('button', { name: name === 'Новый чат' ? /Новый чат/ : name }))
     expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: null } })
-    expect(props.onWorkspaceChange).toHaveBeenCalledWith(null)
-    expect(props.onChatChange).toHaveBeenCalledWith(null)
+    await waitFor(() => expect(props.onChatChange).toHaveBeenCalledWith(null, null))
     expect(calls.some(({ command }) => command === 'chat.create')).toBe(false)
   })
 
@@ -349,8 +352,7 @@ describe('project sidebar', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Развернуть чаты проекта Без проекта' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Отдельный чат' }))
     expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: null } })
-    expect(props.onWorkspaceChange).toHaveBeenCalledWith(null)
-    expect(props.onChatChange).toHaveBeenCalledWith('chat-solo')
+    await waitFor(() => expect(props.onChatChange).toHaveBeenCalledWith('chat-solo', null))
   })
 
   it('notifies the shell when a chat is removed so the home screen refreshes', async () => {
@@ -376,5 +378,28 @@ describe('project sidebar', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Архивировать чат Новое имя' }))
     expect(calls).toContainEqual({ command: 'chat.archive', payload: { chatId: 'chat-1', archived: true } })
     expect(props.onChatChange).toHaveBeenCalledWith(null)
+  })
+
+  it('commits only the last rapid chat selection with its workspace', async () => {
+    chats.push({id:'chat-2',workspacePath:'C:\\work\\repo',title:'Другой чат',updatedMs:3,messageCount:1})
+    const api=window.evohime!.v1
+    let releaseFirst: (() => void) | undefined
+    let first=true
+    const delayed: EvoHimeApiV1 = {...api, invoke:(async (command: RendererCommand,payload: unknown) => {
+      if (command==='workspace.select' && first) {
+        first=false
+        await new Promise<void>(resolve => { releaseFirst=resolve })
+      }
+      return (api.invoke as (command: RendererCommand,payload: unknown)=>Promise<unknown>)(command,payload)
+    }) as EvoHimeApiV1['invoke']}
+    Object.defineProperty(window,'evohime',{value:{v1:delayed},configurable:true})
+    const {props}=renderSidebar()
+    await userEvent.click(await screen.findByRole('button',{name:'Изучи проект'}))
+    await waitFor(()=>expect(releaseFirst).toBeDefined())
+    await userEvent.click(screen.getByRole('button',{name:'Другой чат'}))
+    expect(props.onChatChange).not.toHaveBeenCalled()
+    releaseFirst?.()
+    await waitFor(()=>expect(props.onChatChange).toHaveBeenCalledWith('chat-2','C:\\work\\repo'))
+    expect(props.onChatChange).toHaveBeenCalledTimes(1)
   })
 })

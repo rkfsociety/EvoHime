@@ -36,7 +36,7 @@ import { setAppLocale, translate, useT } from './i18n'
 import { REASON_TEXTS, STATE_TITLES } from './listening-labels'
 import { prependCoreEvents } from './core-event-buffer'
 import { createOrdinaryChatNavigator } from './ordinary-chat-navigation'
-import { isUiChatTarget, matchesUiView, UiViewPresented, useUiViewNavigation } from './ui-view-navigation'
+import { isUiChatTarget, matchesUiView, UiViewPresented, useUiViewNavigation, type UiViewSnapshot } from './ui-view-navigation'
 import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds, collectSessionStartSequence } from './approval-state'
 
 const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ default: module.SettingsModal })))
@@ -135,7 +135,7 @@ function AppContent(): React.JSX.Element {
   // Сводка перекрывает чат, но не закрывает и не изменяет ширину правой панели.
   const [summaryOpen, setSummaryOpen] = useState(false)
   const [dockPanel, setDockPanel] = useState<ChatDockPanel | null>(null)
-  const auxPanel = summaryOpen ? 'summary' : dockPanel
+  const auxPanel: UiViewSnapshot['auxPanel'] = summaryOpen ? 'summary' : dockPanel
   const toggleDockPanel = (panel: ChatDockPanel): void => {
     setSummaryOpen(false)
     setDockPanel(current => current === panel ? null : panel)
@@ -318,7 +318,7 @@ function AppContent(): React.JSX.Element {
   const [composerNavigation, setComposerNavigation] = useState<{ chatId: string | null; workspace: string | null; safe: boolean } | null>(null)
   const composerSafe = composerNavigation !== null && composerNavigation.chatId === chatId
     && composerNavigation.workspace === workspace && composerNavigation.safe
-  const uiViewSnapshot = {
+  const uiViewSnapshot: UiViewSnapshot = {
     view, chatId, workspace, auxPanel, settingsOpen, settingsTab, composerSafe,
     protectedState: state?.connection !== 'connected' || !everConnected || pendingApprovals > 0
       || sidebarNavigationBlocked !== false || accessNavigationBlocked !== false || updateNavigationBlocked !== false
@@ -450,7 +450,11 @@ function AppContent(): React.JSX.Element {
             workspace={workspace}
             chatId={chatId}
             onWorkspaceChange={changeWorkspace}
-            onChatChange={(id) => {
+            onChatChange={(id, selectedWorkspace) => {
+              if (selectedWorkspace !== undefined) {
+                workspaceRef.current = selectedWorkspace
+                setWorkspace(selectedWorkspace)
+              }
               setChatId(id)
               // Starting or picking a chat means going back to the conversation.
               setView('chat')

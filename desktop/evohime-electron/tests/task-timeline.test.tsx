@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import userEvent from '@testing-library/user-event'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
@@ -132,7 +134,7 @@ describe('task timeline', () => {
       const restarted = render(<TaskTimeline {...props} />)
       expect(screen.getByRole('button', {name:'Усилие размышления'}).textContent).toContain('Максимальный')
       expect(screen.getByRole('button', {name:'Изоляция файлов'}).textContent).toContain('Изолированный worktree')
-      restarted.rerender(<TaskTimeline {...props} workspace="C:\\work\\other" />)
+      restarted.rerender(<TaskTimeline {...props} workspace="C:\work\other" />)
       expect(screen.getByRole('button', {name:'Изоляция файлов'}).textContent).toContain('Общая папка')
     } finally {
       if (original === null) window.localStorage.removeItem('evohime.chat-thinking-level')
@@ -201,7 +203,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={initialEvents}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -221,7 +223,7 @@ describe('task timeline', () => {
           event('agent.message.delta', { content: ' продолжение.' }, 'task-2'),
           ...initialEvents
         ]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -243,7 +245,7 @@ describe('task timeline', () => {
           { ...event('agent.message.delta', { content: ' продолжение.' }, 'task-2'), sequenceId: 3 },
           ...initialEvents
         ]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -286,7 +288,7 @@ describe('task timeline', () => {
           { ...event('task.completed', { final_message: fullAnswer }, 'task-1'), sequenceId: 101 },
           ...firstAnswer.slice().reverse()
         ]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -358,7 +360,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={initial}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -377,7 +379,7 @@ describe('task timeline', () => {
           { sequenceId: 2, taskId: 'task-1', eventType: 'task.started', payload: '{}', conversationEventLog: page, coreInstanceId: 'core-a', sessionEpoch: 1 },
           { sequenceId: 3, taskId: 'task-1', eventType: 'task.completed', payload: '{}' }
         ]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -395,7 +397,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[history]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -409,7 +411,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="disconnected"
         events={[history]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -421,7 +423,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[history]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -443,7 +445,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[history]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -487,7 +489,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -551,7 +553,7 @@ describe('task timeline', () => {
   it('marks only loaded user messages and uses existing pagination for earlier history', async () => {
     const history = conversationPage('history', conversationProjection(4, 'user-4', 'user_message_accepted', 'task-1', { content: 'Загруженный запрос' }))
     const live = conversationPage('live', conversationProjection(5, 'reply-5', 'assistant_message_delta', 'task-1', { content: 'Ответ агента' }))
-    render(<TaskTimeline connection="connected" events={[history, live]} workspace="C:\\work\\repo" chatId="chat-1"
+    render(<TaskTimeline connection="connected" events={[history, live]} workspace="C:\work\repo" chatId="chat-1"
       onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
     await screen.findByRole('button', { name: '1. Загруженный запрос' })
     expect(document.querySelectorAll('[data-history-marker]')).toHaveLength(1)
@@ -597,7 +599,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[initial]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -619,7 +621,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[initial, live]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -693,7 +695,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId={null}
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -843,7 +845,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -876,7 +878,7 @@ describe('task timeline', () => {
     render(
       <TaskTimeline
         events={[]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         connection="connected"
         chatId="chat-1"
         onChatTouched={() => {}}
@@ -921,7 +923,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -937,7 +939,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-2"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -947,7 +949,8 @@ describe('task timeline', () => {
     )
 
     await waitFor(() => expect(screen.queryByText('Старый вопрос')).toBeNull())
-    expect(screen.getByText('Чем займёмся?')).toBeTruthy()
+    expect(screen.queryByText('Чем займёмся?')).toBeNull()
+    expect(await screen.findByText('Загрузка истории…')).toBeTruthy()
   })
 
   it('keeps each next prompt after the previous agent response', async () => {
@@ -973,7 +976,7 @@ describe('task timeline', () => {
           { ...event('task.completed', { final_message: 'Ответ на второй вопрос' }, 'task-2'), sequenceId: 2 },
           event('task.completed', { final_message: 'Ответ на первый вопрос' }, 'task-1')
         ]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1098,9 +1101,10 @@ describe('task timeline', () => {
   it('offers stop while Core is still accepting the task', async () => {
     let resolveStart: (() => void) | undefined
     const startPending = new Promise<void>((resolve) => { resolveStart = resolve })
-    respond = (command) => command === 'core.startTask' ? startPending.then(() => ok({ accepted: true })) : ok([])
+    const fallback = respond
+    respond = (command) => command === 'core.startTask' ? startPending.then(() => ok({ accepted: true })) : fallback(command)
 
-    render(<TaskTimeline connection="connected" events={[]} workspace="C:\\work\\repo" chatId="chat-1" onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
+    render(<TaskTimeline connection="connected" events={[]} workspace="C:\work\repo" chatId="chat-1" onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
     await userEvent.type(await screen.findByLabelText('Задача'), 'Останови запуск')
     await userEvent.click(screen.getByRole('button', { name: 'Запустить задачу' }))
 
@@ -1118,7 +1122,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[event('task.started', { prompt: 'Продолжи работу' }, 'task-1')]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1175,7 +1179,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1193,7 +1197,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[event('tool.started', { tool_name: 'read' }, taskId)]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1225,7 +1229,7 @@ describe('task timeline', () => {
           event('tool.output', { tool_name: 'read', output: 'ok' }, taskId),
           event('tool.started', { tool_name: 'read' }, taskId)
         ]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1249,7 +1253,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1267,7 +1271,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[event('agent.message.delta', { content: 'Проверяю результаты…' }, taskId)]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1290,7 +1294,7 @@ describe('task timeline', () => {
           { ...event('tool.output', { tool_name: 'read', output: 'ok' }, taskId), sequenceId: 2 },
           event('agent.message.delta', { content: 'Проверяю результаты…' }, taskId)
         ]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1460,7 +1464,7 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[page]}
-        workspace="C:\\work\\repo"
+        workspace="C:\work\repo"
         chatId="chat-thought"
         onChatTouched={() => {}}
         onChatOpened={() => {}}
@@ -1496,5 +1500,55 @@ describe('task timeline', () => {
     expect(execution?.textContent).not.toContain('README.md')
     expect(execution?.querySelector('summary')).toBeNull()
     expect(document.querySelector('.composer__status')).toBeNull()
+  })
+
+  it('keeps chat hydration separate from Home and ignores a late previous chat with active tasks', async () => {
+    const chat = (id: string, prompt: string) => ({
+      id, title: id, workspacePath: 'C:\\work\\repo', createdMs: 1, updatedMs: 1,
+      taskIds: [id], messages: [{ taskId: id, prompt, atMs: 1 }]
+    })
+    let resolveSecond: ((value: unknown) => void) | undefined
+    let response: unknown = ok(chat('chat-1','Первый текущий запрос'))
+    respond=(command)=>command==='chat.open' ? response : ok([])
+    const props={connection:'connected' as const, workspace:'C:\\work\\repo',
+      onChatTouched:()=>{},onChatOpened:()=>{},identityName:null,chatRevision:0,
+      events:[event('task.started',{},'chat-1'),event('task.started',{},'chat-3')]}
+    const view=render(<TaskTimeline {...props} chatId="chat-1"/>)
+    await screen.findByText('Первый текущий запрос')
+    response=new Promise(resolve=>{resolveSecond=resolve})
+    view.rerender(<TaskTimeline {...props} chatId="chat-2"/>)
+    expect(screen.queryByText('Первый текущий запрос')).toBeNull()
+    expect(screen.queryByText('Чем займёмся?')).toBeNull()
+    expect(view.container.querySelector('.chat--loading')).toBeTruthy()
+    response=ok(chat('chat-3','Последний выбранный запрос'))
+    view.rerender(<TaskTimeline {...props} chatId="chat-3"/>)
+    await screen.findByText('Последний выбранный запрос')
+    resolveSecond?.(ok(chat('chat-2','Запоздалый запрос')))
+    await waitFor(()=>expect(screen.queryByText('Запоздалый запрос')).toBeNull())
+    expect(screen.queryByText('Чем займёмся?')).toBeNull()
+    expect(screen.getByText('Последний выбранный запрос')).toBeTruthy()
+  })
+
+  it('restores a draft only in its original chat after switching', async () => {
+    const record = (id: string) => ({id, title:id, workspacePath:'C:\\work\\repo',createdMs:0,updatedMs:0,taskIds:[],messages:[]})
+    let selected=record('chat-1')
+    respond=command=>command==='chat.open' ? ok(selected) : ok([])
+    const props={connection:'connected' as const,events:[],workspace:selected.workspacePath,onChatTouched:()=>{},onChatOpened:()=>{},identityName:null,chatRevision:0}
+    const view=render(<TaskTimeline {...props} chatId="chat-1"/>)
+    fireEvent.change(await screen.findByLabelText('Задача'),{target:{value:'Черновик первого чата'}})
+    selected=record('chat-2')
+    view.rerender(<TaskTimeline {...props} chatId="chat-2"/>)
+    await waitFor(()=>expect((screen.getByLabelText('Задача') as HTMLTextAreaElement).value).toBe(''))
+    fireEvent.change(screen.getByLabelText('Задача'),{target:{value:'Черновик второго чата'}})
+    selected=record('chat-1')
+    view.rerender(<TaskTimeline {...props} chatId="chat-1"/>)
+    await waitFor(()=>expect((screen.getByLabelText('Задача') as HTMLTextAreaElement).value).toBe('Черновик первого чата'))
+  })
+
+  it('keeps the loading composer within a narrow chat column', () => {
+    const css=readFileSync(resolve(__dirname,'../src/renderer/src/chat-hydration.css'),'utf8')
+    expect(css).toMatch(/\.chat\.chat--loading\s*\{[^}]*min-width:\s*0;/)
+    expect(css).toMatch(/\.chat--loading\s+\.chat__loading-composer\s*\{[^}]*width:\s*100%;/)
+    expect(css).toMatch(/@media\s*\(max-width:\s*600px\)[\s\S]*min-height:\s*52px;/)
   })
 })

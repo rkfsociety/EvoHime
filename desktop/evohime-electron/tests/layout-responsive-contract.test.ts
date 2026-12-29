@@ -11,6 +11,7 @@ const updaterSurface = readFileSync(resolve(testDirectory, '../src/renderer/src/
 const workspaceTheme = readFileSync(resolve(testDirectory, '../src/renderer/src/workspace-theme.css'), 'utf8')
 const interfaceFinish = readFileSync(resolve(testDirectory, '../src/renderer/src/interface-finish.css'), 'utf8')
 const projectSidebar = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSidebar.tsx'), 'utf8')
+const chatStatusIcon = readFileSync(resolve(testDirectory, '../src/renderer/src/chat-status-icon.css'), 'utf8')
 const projectSettingsDialog = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSettingsDialog.tsx'), 'utf8')
 const taskTimeline = readFileSync(resolve(testDirectory, '../src/renderer/src/TaskTimeline.tsx'), 'utf8')
 const appSource = readFileSync(resolve(testDirectory, '../src/renderer/src/App.tsx'), 'utf8')
@@ -47,13 +48,19 @@ describe('responsive shell layout contract', () => {
   })
 
   it('animates only the running marker when both motion preferences permit it', () => {
-    expect(interfaceFinish).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*:root\[data-reduce-motion='false'\] \.chat-rail__state--running \{\s*animation: chat-rail-running-pulse/)
-    expect(interfaceFinish).toMatch(/\.chat-rail__state--queued \{ background: var\(--warning\); \}/)
-    expect(interfaceFinish).toMatch(/\.chat-rail__state--failed \{ background: var\(--danger\); \}/)
-    expect(interfaceFinish).toMatch(/\.chat-rail__state--completed \{ background: var\(--success\); \}/)
-    const pulse = interfaceFinish.match(/@keyframes chat-rail-running-pulse \{[\s\S]*?\n\}/)?.[0] ?? ''
-    expect(pulse).toContain('box-shadow:')
-    expect(pulse).not.toMatch(/transform:|width:|height:|margin:|padding:/)
+    expect(chatStatusIcon).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*:root\[data-reduce-motion='false'\] \.chat-status-icon__bar \{\s*animation: chat-status-wave/)
+    expect(chatStatusIcon).toMatch(/:root\[data-reduce-motion='true'\] \.chat-status-icon__bar \{\s*animation: none;/)
+    expect(chatStatusIcon).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.chat-status-icon__bar \{\s*animation: none;/)
+    expect(chatStatusIcon).toMatch(/\.chat-status-icon--queued \{ color: var\(--chat-status-amber,/)
+    expect(chatStatusIcon).toMatch(/\.chat-status-icon--failed \{ color: var\(--chat-status-coral,/)
+    expect(chatStatusIcon).toMatch(/\.chat-status-icon--completed \{ color: var\(--chat-status-teal,/)
+    expect(chatStatusIcon).toMatch(/\.chat-status-icon \{[^}]*flex: 0 0 18px;[^}]*inline-size: 18px;[^}]*block-size: 18px;/)
+    expect(chatStatusIcon).not.toMatch(/\.chat-status-icon__(?:sand|queued|failed|completed)\s*\{[^}]*animation:/)
+    const wave = chatStatusIcon.match(/@keyframes chat-status-wave \{[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(wave).toContain('transform: scaleY')
+    expect(wave).not.toMatch(/width:|height:|margin:|padding:/)
+    expect(projectSidebar).toContain('<ChatStatusIcon status="running" />')
+    expect(projectSidebar).not.toContain('chat-rail__state--running')
     expect(interfaceFinish).toMatch(/\.chat-rail__unread \{[^}]*flex: 0 0 14px;[^}]*background: var\(--fg\);/)
     expect(interfaceFinish).toMatch(/\.chats__item--unread \.chats__item-title \{[^}]*font-weight: 650;/)
   })
@@ -290,7 +297,7 @@ describe('responsive shell layout contract', () => {
 
   it('keeps one dock destination and independent summary state, with no tool buttons in the header', () => {
     expect(appSource).toContain('useState<ChatDockPanel | null>(null)')
-    expect(appSource).toContain("const auxPanel = summaryOpen ? 'summary' : dockPanel")
+    expect(appSource).toContain("const auxPanel: UiViewSnapshot['auxPanel'] = summaryOpen ? 'summary' : dockPanel")
     expect(appSource).toContain('const showSidePanels = workbenchVisible || browserVisible || traceOpen')
     expect(appSource).toContain('setDockPanel(current => current === panel ? null : panel)')
     expect(appSource).toMatch(/<TaskTimeline[\s\S]*?className="conversation-summary-toggle"[\s\S]*?className="conversation-summary-overlay"[\s\S]*?<ChatSummaryPanel[\s\S]*?<ChatUtilityDock/)
