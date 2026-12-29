@@ -1,3 +1,3 @@
-## 0.0.000263
+## 0.0.000264
 
-- Журнал автозадач сохраняет сообщения и исходы после перезапуска.
+- Reuse the existing cancellation translation for scheduled runs.

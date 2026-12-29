@@ -8,7 +8,6 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "Как открывать запуски": "How to open runs",
   "Последний исход:": "Last result:",
   "Выполнено": "Succeeded",
-  "Отменено": "Cancelled",
   "Не выполнено": "Failed",
   "Завершение назначения не подтверждено. Изменения заблокированы до подтверждённого восстановления.":"Assignment termination is not confirmed. Changes are blocked until verified recovery.",
   "Состояние назначения изменилось. Перечитайте список; принудительное восстановление недоступно.":"Assignment state changed. Reload the list; forced recovery is unavailable.",
