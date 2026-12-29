@@ -15,6 +15,7 @@ import {
   type FreeAccessRoutingMode,
   type ProviderProfileSummary,
   type ProviderSummary,
+  type ProviderCredentialFamilySummary,
   type RequestPacingSettings,
   type ProviderModelRateLimits,
   type ModelRateLimitSettings,
@@ -35,7 +36,9 @@ export const MAX_KEY_CHARS = 512
 export const MAX_MODEL_CHARS = 128
 export const MAX_URL_CHARS = 512
 export const MAX_KEY_NAME_CHARS = 80
-const STORE_VERSION = 10
+const STORE_VERSION = 11
+const MAX_CREDENTIALS_PER_FAMILY = 32
+const MAX_CREDENTIALS_TOTAL = 256
 const MAX_STORED_SECRET_CHARS = 8_192
 const MAX_REVOKED_CREDENTIAL_BINDINGS = 128
 
@@ -87,12 +90,27 @@ interface StoredLiteRouterKey {
   readonly credentialBinding: string
 }
 
+type CredentialProvider = Exclude<ProviderKind, 'ollama'>
+interface StoredCredential extends StoredLiteRouterKey {
+  readonly baseUrl: string
+  readonly accountId: string
+  readonly freeAccessProbePolicy: FreeAccessProbePolicy
+}
+interface StoredCredentialFamily {
+  readonly provider: CredentialProvider
+  readonly profileId?: ProviderProfileId
+  readonly revision: number
+  readonly selectedKeyId: string | null
+  readonly keys: readonly StoredCredential[]
+}
+
 interface StoredDocument {
   readonly provider: ProviderKind
   readonly profiles: Readonly<Partial<Record<ProviderKind, StoredProfile>>>
   readonly compatibleProfiles: Readonly<Partial<Record<ProviderProfileId, StoredProfile>>>
   readonly liteRouterKeys: readonly StoredLiteRouterKey[]
   readonly selectedLiteRouterKeyId: string
+  readonly credentialFamilies: Readonly<Record<string, StoredCredentialFamily>>
   readonly codexModel: string
   readonly hiveApiKeys: Readonly<Partial<Record<string, string>>>
   readonly hiveFallbackApiKeys: Readonly<Partial<Record<string, string>>>
@@ -107,6 +125,7 @@ const EMPTY: StoredDocument = {
   compatibleProfiles: {},
   liteRouterKeys: [],
   selectedLiteRouterKeyId: '',
+  credentialFamilies: {},
   codexModel: '',
   hiveApiKeys: {},
   hiveFallbackApiKeys: {},
@@ -410,7 +429,7 @@ export class ProviderStore {
       model: active.model,
       baseUrl: active.baseUrl,
       tier: active.tier,
-      configured: configuredProfile(document.provider, active),
+      configured: configuredProfile(document.provider, active) && (document.provider === 'ollama' || this.decryptSecret(active.secret).length > 0),
       profileId: active.profileId,
       ...(active.accountId ? { accountId: active.accountId } : {}),
       freeAccessRoutingMode: document.freeAccessRoutingMode,
@@ -422,6 +441,17 @@ export class ProviderStore {
       requestPacing: active.requestPacing,
       modelRateLimits: active.modelRateLimits,
       ...(active.removedModelLimitCards.length > 0 ? { removedModelLimitCards: active.removedModelLimitCards } : {}),
+      credentialFamilies: Object.values(document.credentialFamilies).map((family): ProviderCredentialFamilySummary => ({
+        provider: family.provider,
+        ...(family.profileId ? { profileId: family.profileId } : {}),
+        revision: family.revision,
+        selectedKeyId: family.selectedKeyId,
+        keys: family.keys.map(key => ({
+          id: key.id, name: key.name, selected: key.id === family.selectedKeyId,
+          configured: this.decryptSecret(key.secret).length > 0,
+          credentialBinding: key.credentialBinding
+        }))
+      })),
       ...(document.liteRouterKeys.length > 0
         ? {
             liteRouterKeys: document.liteRouterKeys.map((key) => ({
@@ -433,13 +463,13 @@ export class ProviderStore {
           }
         : {}),
       profiles: Object.fromEntries(PROVIDER_KINDS.map((kind) => (
-        [kind, profileSummary(kind, profileFor(document, kind))] as const
+        [kind, { ...profileSummary(kind, profileFor(document, kind)), configured: configuredProfile(kind, profileFor(document, kind)) && (kind === 'ollama' || this.decryptSecret(profileFor(document, kind).secret).length > 0) }] as const
       ))) as Readonly<Record<ProviderKind, ProviderProfileSummary>>,
       // Unsaved vendor profiles stay absent so the renderer can tell a stored
       // credential apart from its defaults.
       compatibleProfiles: Object.fromEntries(PROVIDER_PROFILE_IDS.flatMap((profileId) => {
         const profile = document.compatibleProfiles[profileId]
-        return profile ? [[profileId, profileSummary('openai_compatible', profile)] as const] : []
+        return profile ? [[profileId, { ...profileSummary('openai_compatible', profile), configured: configuredProfile('openai_compatible', profile) && this.decryptSecret(profile.secret).length > 0 }] as const] : []
       })) as Partial<Record<ProviderProfileId, ProviderProfileSummary>>
     }
   }
@@ -474,13 +504,21 @@ export class ProviderStore {
     if (baseUrl === null || (profileId === 'cloudflare_workers_ai' && accountId.length === 0)) {
       return null
     }
+    const familyId = credentialFamilyId(update.provider, update.provider === 'openai_compatible' ? profileId : undefined)
+    const previousFamily = familyId === null ? undefined : current.credentialFamilies[familyId]
+    // A named credential is bound to the exact saved endpoint/account. Do
+    // not migrate its secret to a different endpoint as a side effect of Save.
+    if (previousFamily?.keys.length && (baseUrl !== previous.baseUrl || accountId !== previous.accountId)) return null
+    if (requestedKey.length > 0 && previousFamily?.keys.length && previousFamily.selectedKeyId === null) return null
     const previousKey = this.decryptSecret(previous.secret)
     const hasCredential = secret.length > 0 && this.decryptSecret(secret).length > 0
-    const credentialBinding = hasCredential
-      ? (requestedKey.length > 0 && requestedKey !== previousKey
-          ? newCredentialBinding()
-          : normalizeCredentialBinding(previous.credentialBinding) ?? newCredentialBinding())
-      : ''
+    const credentialBinding = requestedKey.length === 0 && secret.length > 0
+      ? normalizeCredentialBinding(previous.credentialBinding) ?? newCredentialBinding()
+      : hasCredential
+        ? (requestedKey !== previousKey
+            ? newCredentialBinding()
+            : normalizeCredentialBinding(previous.credentialBinding) ?? newCredentialBinding())
+        : ''
     const credentialChanged = credentialBinding !== previous.credentialBinding
     const profileChanged = profileId !== previous.profileId
       || accountId !== previous.accountId
@@ -553,6 +591,7 @@ export class ProviderStore {
         : current.compatibleProfiles,
       liteRouterKeys: current.liteRouterKeys,
       selectedLiteRouterKeyId: current.selectedLiteRouterKeyId,
+      credentialFamilies: current.credentialFamilies,
       codexModel: current.codexModel,
       hiveApiKeys: current.hiveApiKeys,
       hiveFallbackApiKeys: current.hiveFallbackApiKeys,
@@ -565,107 +604,139 @@ export class ProviderStore {
       revokedCredentialBindings
     }
     let document = next
-    if (update.provider === 'literouter') {
-      let keys = current.liteRouterKeys
-      let selectedId = current.selectedLiteRouterKeyId
-      if (requestedKey.length > 0) {
-        const selected = keys.find((key) => key.id === selectedId)
-        if (selected) {
-          keys = keys.map((key) => key.id === selected.id
-            ? { ...key, secret, credentialBinding }
-            : key)
-        } else {
-          const id = keys.length === 0 ? 'default' : randomUUID()
-          keys = [...keys, { id, name: '', secret, credentialBinding }]
-          selectedId = id
+    if (familyId !== null && update.provider !== 'ollama') {
+      const initial: StoredCredentialFamily = previousFamily ?? {
+        provider: update.provider,
+        ...(update.provider === 'openai_compatible' ? { profileId } : {}),
+        revision: 0, selectedKeyId: null, keys: []
+      }
+      const selected = initial.keys.find(key => key.id === initial.selectedKeyId)
+      let family = initial
+      if (requestedKey.length > 0 || selected) {
+        const id = selected?.id ?? 'default'
+        const entry: StoredCredential = {
+          id, name: selected?.name ?? '', secret, credentialBinding,
+          baseUrl, accountId, freeAccessProbePolicy
+        }
+        const keys = selected ? initial.keys.map(key => key.id === id ? entry : key) : [...initial.keys, entry]
+        if (!selected || !sameCredential(selected, entry)) {
+          if (!Number.isSafeInteger(initial.revision + 1)) return null
+          family = { ...initial, revision: initial.revision + 1, selectedKeyId: id, keys }
         }
       }
-      if (selectedId === '' && keys.length > 0) selectedId = keys[0]!.id
-      document = syncLiteRouterSelection(next, keys, selectedId)
+      document = syncCredentialFamily(next, familyId, family)
     }
     this.write(document)
     return this.summaryFor(document)
   }
 
-  /** Adds or updates one named LiteRouter credential without touching other keys. */
-  saveLiteRouterKey(name: string, apiKey: string, keyId?: string): ProviderSummary | null {
+  /** Creates or edits one exact named chat credential; never changes the active provider. */
+  saveCredential(provider: ProviderKind, profileId: ProviderProfileId | undefined, expectedRevision: number,
+    name: string, apiKey: string, keyId?: string): ProviderSummary | null {
     const current = this.readDocument()
+    const familyId = credentialFamilyId(provider, profileId)
+    if (familyId === null) return null
+    const family = current.credentialFamilies[familyId]
+    if (!family || family.revision !== expectedRevision || !Number.isSafeInteger(family.revision + 1)) return null
+    const profile = savedCredentialProfile(current, family)
+    if (!profile) return null
     const normalizedName = normalizeLiteRouterKeyName(name)
     const normalizedKey = normalizeApiKey(apiKey)
-    if (normalizedName === null || normalizedKey === null) return null
-    const requestedId = keyId === undefined ? null : normalizeLiteRouterKeyId(keyId)
-    if (keyId !== undefined && requestedId === null) return null
-    if (requestedId === null) {
-      if (normalizedName.length === 0 || normalizedKey.length === 0) return null
-      if (!this.cipher.isAvailable()) return null
-      const id = randomUUID()
-      const secret = this.cipher.encrypt(normalizedKey).toString('base64')
-      const entry: StoredLiteRouterKey = {
-        id,
-        name: normalizedName,
-        secret,
-        credentialBinding: newCredentialBinding()
+    const id = keyId === undefined ? null : normalizeLiteRouterKeyId(keyId)
+    if (normalizedName === null || normalizedKey === null || (keyId !== undefined && id === null)) return null
+    const existing = id === null ? undefined : family.keys.find(key => key.id === id)
+    if (id !== null && !existing) return null
+    let revoked = current.revokedCredentialBindings
+    let entry: StoredCredential
+    if (!existing) {
+      if (!normalizedName || !normalizedKey || !this.cipher.isAvailable()
+        || family.keys.length >= MAX_CREDENTIALS_PER_FAMILY
+        || Object.values(current.credentialFamilies).reduce((count, item) => count + item.keys.length, 0) >= MAX_CREDENTIALS_TOTAL) return null
+      entry = {
+        id: randomUUID(), name: normalizedName,
+        secret: this.cipher.encrypt(normalizedKey).toString('base64'),
+        credentialBinding: newCredentialBinding(),
+        baseUrl: profile.baseUrl, accountId: profile.accountId,
+        freeAccessProbePolicy: 'disabled'
       }
-      const next = syncLiteRouterSelection(current, [...current.liteRouterKeys, entry], id)
-      this.write(next)
-      return this.summaryFor(next)
+    } else {
+      entry = { ...existing, name: normalizedName }
+      if (normalizedKey && normalizedKey !== this.decryptSecret(existing.secret)) {
+        if (!this.cipher.isAvailable()) return null
+        entry = {
+          ...entry, secret: this.cipher.encrypt(normalizedKey).toString('base64'),
+          credentialBinding: newCredentialBinding(),
+          baseUrl: profile.baseUrl, accountId: profile.accountId,
+          freeAccessProbePolicy: 'disabled'
+        }
+        revoked = appendRevokedBinding(revoked, existing.credentialBinding)
+      }
+      if (sameCredential(existing, entry)) return this.summaryFor(current)
     }
-    const existing = current.liteRouterKeys.find((key) => key.id === requestedId)
-    if (!existing) return null
-    let secret = existing.secret
-    let credentialBinding = existing.credentialBinding
-    let revokedCredentialBindings = current.revokedCredentialBindings
-    if (normalizedKey.length > 0 && normalizedKey !== this.decryptSecret(existing.secret)) {
-      if (!this.cipher.isAvailable()) return null
-      secret = this.cipher.encrypt(normalizedKey).toString('base64')
-      credentialBinding = newCredentialBinding()
-      revokedCredentialBindings = appendRevokedBinding(revokedCredentialBindings, existing.credentialBinding)
-    }
-    const keys = current.liteRouterKeys.map((key) => key.id === requestedId
-      ? { ...key, name: normalizedName, secret, credentialBinding }
-      : key)
-    const selectedId = current.selectedLiteRouterKeyId || requestedId
-    const next = syncLiteRouterSelection(
-      { ...current, revokedCredentialBindings },
-      keys,
-      selectedId
-    )
+    const keys = existing ? family.keys.map(key => key.id === existing.id ? entry : key) : [...family.keys, entry]
+    const next = syncCredentialFamily({ ...current, revokedCredentialBindings: revoked }, familyId,
+      { ...family, revision: family.revision + 1, keys })
     this.write(next)
     return this.summaryFor(next)
   }
 
-  /** Selects one stored named LiteRouter credential for future requests. */
+  /** Selects a named credential for future sessions of just this exact family. */
+  selectCredential(provider: ProviderKind, profileId: ProviderProfileId | undefined, expectedRevision: number,
+    keyId: string): ProviderSummary | null {
+    const current = this.readDocument()
+    const familyId = credentialFamilyId(provider, profileId)
+    if (familyId === null) return null
+    const family = current.credentialFamilies[familyId]
+    const id = normalizeLiteRouterKeyId(keyId)
+    if (!family || family.revision !== expectedRevision || !id || !Number.isSafeInteger(family.revision + 1)) return null
+    const key = family.keys.find(key => key.id === id)
+    const profile = savedCredentialProfile(current, family)
+    if (!key || !profile || key.baseUrl !== profile.baseUrl || key.accountId !== profile.accountId
+      || !this.decryptSecret(key.secret)) return null
+    if (family.selectedKeyId === id) return this.summaryFor(current)
+    const next = syncCredentialFamily(current, familyId, { ...family, revision: family.revision + 1, selectedKeyId: id })
+    this.write(next)
+    return this.summaryFor(next)
+  }
+
+  /** Removes one credential, revokes its binding, and never selects a replacement. */
+  removeCredential(provider: ProviderKind, profileId: ProviderProfileId | undefined, expectedRevision: number,
+    keyId: string): ProviderSummary | null {
+    const current = this.readDocument()
+    const familyId = credentialFamilyId(provider, profileId)
+    if (familyId === null) return null
+    const family = current.credentialFamilies[familyId]
+    const id = normalizeLiteRouterKeyId(keyId)
+    if (!family || family.revision !== expectedRevision || !id || !Number.isSafeInteger(family.revision + 1)) return null
+    const removed = family.keys.find(key => key.id === id)
+    if (!removed) return null
+    const next = syncCredentialFamily({
+      ...current, revokedCredentialBindings: appendRevokedBinding(current.revokedCredentialBindings, removed.credentialBinding)
+    }, familyId, {
+      ...family, revision: family.revision + 1,
+      selectedKeyId: family.selectedKeyId === id ? null : family.selectedKeyId,
+      keys: family.keys.filter(key => key.id !== id)
+    })
+    this.write(next)
+    return this.summaryFor(next)
+  }
+
+  /** Compatibility wrapper for older renderers. No implicit key selection. */
+  saveLiteRouterKey(name: string, apiKey: string, keyId?: string): ProviderSummary | null {
+    const family = this.readDocument().credentialFamilies.literouter
+    return family ? this.saveCredential('literouter', undefined, family.revision, name, apiKey, keyId) : null
+  }
+
+  /** Compatibility wrapper for older renderers. */
   selectLiteRouterKey(keyId: string): ProviderSummary | null {
-    const current = this.readDocument()
-    const id = normalizeLiteRouterKeyId(keyId)
-    if (id === null || !current.liteRouterKeys.some((key) => key.id === id)) return null
-    const next = syncLiteRouterSelection(current, current.liteRouterKeys, id)
-    this.write(next)
-    return this.summaryFor(next)
+    const family = this.readDocument().credentialFamilies.literouter
+    return family ? this.selectCredential('literouter', undefined, family.revision, keyId) : null
   }
 
-  /** Deletes one stored named LiteRouter credential and revokes its binding. */
+  /** Compatibility wrapper for older renderers. */
   removeLiteRouterKey(keyId: string): ProviderSummary | null {
-    const current = this.readDocument()
-    const id = normalizeLiteRouterKeyId(keyId)
-    if (id === null) return null
-    const existing = current.liteRouterKeys.find((key) => key.id === id)
-    if (!existing) return null
-    const keys = current.liteRouterKeys.filter((key) => key.id !== id)
-    const selectedId = current.selectedLiteRouterKeyId === id
-      ? (keys[0]?.id ?? '')
-      : current.selectedLiteRouterKeyId
-    const revokedCredentialBindings = appendRevokedBinding(
-      current.revokedCredentialBindings,
-      existing.credentialBinding
-    )
-    const next = syncLiteRouterSelection(
-      { ...current, revokedCredentialBindings },
-      keys,
-      selectedId
-    )
-    this.write(next)
-    return this.summaryFor(next)
+    const family = this.readDocument().credentialFamilies.literouter
+    return family ? this.removeCredential('literouter', undefined, family.revision, keyId) : null
   }
 
   /** Changes the active API profile without touching any stored credential. */
@@ -695,33 +766,15 @@ export class ProviderStore {
     return this.summaryFor(next)
   }
 
-  /** Forgets the stored key while keeping the provider choice. */
+  /** Legacy single-key action removes only the explicitly selected credential. */
   clearKey(provider = this.readDocument().provider, profileId?: ProviderProfileId): ProviderSummary {
     const current = this.readDocument()
-    const selectedProfileId = provider === 'openai_compatible'
-      ? profileId ?? (current.provider === 'openai_compatible' ? profileFor(current, provider).profileId : 'openai')
-      : undefined
-    const active = selectedProfileId
-      ? compatibleProfileFor(current, selectedProfileId)
-      : profileFor(current, provider)
-    const cleared = { ...active, secret: '', credentialBinding: '', freeAccessProbePolicy: 'disabled' as const }
-    const next: StoredDocument = {
-      ...current,
-      provider,
-      profiles: selectedProfileId && current.profiles.openai_compatible?.profileId !== selectedProfileId
-        ? current.profiles
-        : { ...current.profiles, [provider]: cleared },
-      compatibleProfiles: selectedProfileId
-        ? { ...current.compatibleProfiles, [selectedProfileId]: cleared }
-        : current.compatibleProfiles,
-      liteRouterKeys: provider === 'literouter' ? [] : current.liteRouterKeys,
-      selectedLiteRouterKeyId: provider === 'literouter' ? '' : current.selectedLiteRouterKeyId,
-      revokedCredentialBindings: active.credentialBinding
-        ? appendRevokedBinding(current.revokedCredentialBindings, active.credentialBinding)
-        : current.revokedCredentialBindings
-    }
-    this.write(next)
-    return this.summaryFor(next)
+    const exactProfile = provider === 'openai_compatible'
+      ? profileId ?? profileFor(current, provider).profileId : undefined
+    const familyId = credentialFamilyId(provider, exactProfile)
+    const family = familyId === null ? undefined : current.credentialFamilies[familyId]
+    if (!family?.selectedKeyId) return this.summaryFor(current)
+    return this.removeCredential(provider, exactProfile, family.revision, family.selectedKeyId) ?? this.summaryFor(current)
   }
 
   codexModel(): string {
@@ -850,16 +903,14 @@ export class ProviderStore {
       }
     }
     const additionalRoutes = this.collectAdditionalRoutes(document)
-    if (Object.keys(additionalRoutes).length > 0) {
-      environment['MODEL_ADDITIONAL_ROUTES_JSON'] = JSON.stringify(additionalRoutes)
-    }
+    environment['MODEL_ADDITIONAL_ROUTES_JSON'] = JSON.stringify(additionalRoutes)
     if (document.provider === 'ollama') {
       environment['OLLAMA_BASE_URL'] = profile.baseUrl || OLLAMA_DEFAULT_BASE_URL
       if (profile.model) environment['OLLAMA_MODEL'] = profile.model
       return environment
     }
     if (document.provider === 'openai_compatible' || document.provider === 'openai_responses') {
-      if (key) environment['OPENAI_API_KEY'] = key
+      environment['OPENAI_API_KEY'] = key
       if (profile.baseUrl) environment['OPENAI_BASE_URL'] = profile.baseUrl
       if (profile.model) environment['OPENAI_MODEL'] = profile.model
       if (document.provider === 'openai_compatible') {
@@ -882,7 +933,7 @@ export class ProviderStore {
         environment['MODEL_PROVIDER_FREE_ACCESS_PROBE_CONSENT_BINDING'] = profile.credentialBinding
       }
     }
-    if (key) environment['LITEROUTER_API_KEY'] = key
+    environment['LITEROUTER_API_KEY'] = key
     if (profile.baseUrl) environment['LITEROUTER_BASE_URL'] = profile.baseUrl
     if (profile.model) environment['LITEROUTER_MODEL'] = profile.model
     const routProfile = document.compatibleProfiles['rout']
@@ -993,21 +1044,49 @@ export class ProviderStore {
     let raw: string
     try {
       raw = readFileSync(this.filePath, 'utf8')
-    } catch {
-      return EMPTY
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return EMPTY
+      throw new Error('provider_store_unavailable')
     }
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
     } catch {
-      return EMPTY
+      throw new Error('provider_store_corrupt')
     }
-    if (typeof parsed !== 'object' || parsed === null) {
-      return EMPTY
+    if (!isRecord(parsed)) {
+      throw new Error('provider_store_corrupt')
     }
     const record = parsed as Record<string, unknown>
     const provider = isProviderKind(record['provider']) ? record['provider'] : EMPTY.provider
     const previousVersion = typeof record['version'] === 'number' ? record['version'] : 0
+    if (previousVersion > STORE_VERSION) throw new Error('provider_store_version_unsupported')
+    if (previousVersion < STORE_VERSION) {
+      // Do not turn malformed nonempty legacy ciphertext into a missing key
+      // and then overwrite the only original file during migration.
+      const checkSecret = (value: unknown): void => {
+        if (value !== undefined && value !== '' && !normalizeStoredSecret(value)) throw new Error('provider_credential_migration_corrupt')
+      }
+      checkSecret(record['secret'])
+      for (const rawProfiles of [record['profiles'], record['compatibleProfiles']]) {
+        if (!isRecord(rawProfiles)) continue
+        for (const rawProfile of Object.values(rawProfiles)) {
+          if (isRecord(rawProfile)) checkSecret(rawProfile['secret'])
+        }
+      }
+      if (record['liteRouterKeys'] !== undefined) {
+        if (!Array.isArray(record['liteRouterKeys'])) throw new Error('provider_credential_migration_corrupt')
+        const ids = new Set<string>()
+        for (const rawKey of record['liteRouterKeys']) {
+          if (!isRecord(rawKey)) throw new Error('provider_credential_migration_corrupt')
+          const id = normalizeLiteRouterKeyId(rawKey['id'])
+          if (!id || ids.has(id) || normalizeLiteRouterKeyName(rawKey['name']) === null) throw new Error('provider_credential_migration_corrupt')
+          checkSecret(rawKey['secret'])
+          if (!normalizeStoredSecret(rawKey['secret'])) throw new Error('provider_credential_migration_corrupt')
+          ids.add(id)
+        }
+      }
+    }
     const profiles: Partial<Record<ProviderKind, StoredProfile>> = {}
     const compatibleProfiles: Partial<Record<ProviderProfileId, StoredProfile>> = {}
     let needsMigration = record['version'] !== STORE_VERSION
@@ -1033,7 +1112,7 @@ export class ProviderStore {
         const credentialBinding = secret.length > 0
           ? existingBinding ?? newCredentialBinding()
           : ''
-        if (credentialBinding !== existingBinding) needsMigration = true
+        if (credentialBinding !== (existingBinding ?? '')) needsMigration = true
         const freeAccessProbePolicy = isFreeAccessProbePolicy(value['freeAccessProbePolicy'])
           ? value['freeAccessProbePolicy']
           : 'disabled'
@@ -1064,7 +1143,7 @@ export class ProviderStore {
       const credentialBinding = secret.length > 0
         ? existingBinding ?? newCredentialBinding()
         : ''
-      if (credentialBinding !== existingBinding) needsMigration = true
+      if (credentialBinding !== (existingBinding ?? '')) needsMigration = true
       const freeAccessProbePolicy = isFreeAccessProbePolicy(record['freeAccessProbePolicy'])
         ? record['freeAccessProbePolicy']
         : 'disabled'
@@ -1118,7 +1197,7 @@ export class ProviderStore {
         const storedPacing = normalizeRequestPacing(value['requestPacing'])
         const modelRateLimits = normalizeModelRateLimits(value['modelRateLimits'])
         const removedModelLimitCards = normalizeRemovedModelLimitCards(value['removedModelLimitCards'])
-        if (credentialBinding !== existingBinding || freeAccessProbePolicy !== value['freeAccessProbePolicy'] ||
+        if (credentialBinding !== (existingBinding ?? '') || freeAccessProbePolicy !== value['freeAccessProbePolicy'] ||
           storedPacing === null || modelRateLimits === null || removedModelLimitCards === null || value['modelRateLimits'] === undefined || baseUrl !== value['baseUrl']) needsMigration = true
         const compatModel = normalizeModel(value['model']) ?? ''
         compatibleProfiles[profileId] = {
@@ -1209,7 +1288,7 @@ export class ProviderStore {
           }
           const existingBinding = normalizeCredentialBinding(raw['credentialBinding'])
           const credentialBinding = existingBinding ?? newCredentialBinding()
-          if (credentialBinding !== existingBinding) needsMigration = true
+          if (credentialBinding !== (existingBinding ?? '')) needsMigration = true
           seen.add(id)
           liteRouterKeys.push({ id, name, secret, credentialBinding })
         }
@@ -1220,15 +1299,22 @@ export class ProviderStore {
     let selectedLiteRouterKeyId = normalizeLiteRouterKeyId(record['selectedLiteRouterKeyId']) ?? ''
     if (record['selectedLiteRouterKeyId'] === undefined) needsMigration = true
     if (liteRouterKeys.length > 0 && !liteRouterKeys.some((key) => key.id === selectedLiteRouterKeyId)) {
-      selectedLiteRouterKeyId = liteRouterKeys[0]!.id
-      needsMigration = true
+      // Preserve the exact old selected mirror if it independently identifies
+      // one key; never choose the first unrelated credential.
+      const legacy = profiles.literouter
+      const matches = legacy && legacy.secret && legacy.credentialBinding
+        ? liteRouterKeys.filter(key => key.secret === legacy.secret && key.credentialBinding === legacy.credentialBinding)
+        : []
+      const recovered = previousVersion < STORE_VERSION && matches.length === 1 ? matches[0]!.id : ''
+      if (selectedLiteRouterKeyId !== recovered) needsMigration = true
+      selectedLiteRouterKeyId = recovered
     }
     if (liteRouterKeys.length === 0 && selectedLiteRouterKeyId !== '') {
       selectedLiteRouterKeyId = ''
       needsMigration = true
     }
     const legacyLiteRouterProfile = profiles.literouter
-    if (liteRouterKeys.length === 0 && legacyLiteRouterProfile && legacyLiteRouterProfile.secret.length > 0) {
+    if (previousVersion < STORE_VERSION && liteRouterKeys.length === 0 && legacyLiteRouterProfile && legacyLiteRouterProfile.secret.length > 0) {
       const credentialBinding = legacyLiteRouterProfile.credentialBinding || newCredentialBinding()
       liteRouterKeys.push({
         id: 'default',
@@ -1239,16 +1325,16 @@ export class ProviderStore {
       selectedLiteRouterKeyId = 'default'
       needsMigration = true
     }
-    if (liteRouterKeys.length > 0) {
-      const selected = liteRouterKeys.find((key) => key.id === selectedLiteRouterKeyId) ?? liteRouterKeys[0]!
-      selectedLiteRouterKeyId = selected.id
+    if (liteRouterKeys.length > 0 && previousVersion < STORE_VERSION) {
+      const selected = liteRouterKeys.find((key) => key.id === selectedLiteRouterKeyId)
       const baseProfile = profiles.literouter ?? profileFor(EMPTY, 'literouter')
-      if (baseProfile.secret !== selected.secret || baseProfile.credentialBinding !== selected.credentialBinding) {
+      if (!profiles.literouter || baseProfile.secret !== (selected?.secret ?? '') || baseProfile.credentialBinding !== (selected?.credentialBinding ?? '')) {
         needsMigration = true
         profiles.literouter = {
           ...baseProfile,
-          secret: selected.secret,
-          credentialBinding: selected.credentialBinding
+          secret: selected?.secret ?? '',
+          credentialBinding: selected?.credentialBinding ?? '',
+          freeAccessProbePolicy: 'disabled'
         }
       }
     }
@@ -1275,7 +1361,12 @@ export class ProviderStore {
       JSON.stringify(revokedCredentialBindings) !== JSON.stringify(record['revokedCredentialBindings'] ?? [])) {
       needsMigration = true
     }
-    const document = { provider, profiles, compatibleProfiles, liteRouterKeys, selectedLiteRouterKeyId, codexModel, hiveApiKeys, hiveFallbackApiKeys, freeAccessRoutingMode, allowPaidFallback, revokedCredentialBindings }
+    let document: StoredDocument = { provider, profiles, compatibleProfiles, liteRouterKeys, selectedLiteRouterKeyId,
+      credentialFamilies: {}, codexModel, hiveApiKeys, hiveFallbackApiKeys, freeAccessRoutingMode, allowPaidFallback, revokedCredentialBindings }
+    const families = previousVersion === STORE_VERSION
+      ? parseCredentialFamilies(record['credentialFamilies'], document)
+      : migrateCredentialFamilies(document)
+    for (const [familyId, family] of Object.entries(families)) document = syncCredentialFamily(document, familyId, family)
     if (needsMigration) this.write(document)
     return document
   }
@@ -1300,27 +1391,153 @@ export class ProviderStore {
   }
 }
 
-function syncLiteRouterSelection(
-  document: StoredDocument,
-  keys: readonly StoredLiteRouterKey[],
-  selectedId: string
-): StoredDocument {
-  const selected = keys.find((key) => key.id === selectedId) ?? keys[0]
-  const currentProfile = document.profiles.literouter ?? profileFor(document, 'literouter')
-  const changed = currentProfile.secret !== (selected?.secret ?? '')
-    || currentProfile.credentialBinding !== (selected?.credentialBinding ?? '')
+/** Exact family key; no cross-provider or profile alias except legacy migration. */
+function credentialFamilyId(provider: ProviderKind, profileId?: ProviderProfileId): string | null {
+  if (provider === 'ollama') return null
+  if (provider === 'openai_compatible') return profileId && isProviderProfileId(profileId) ? `openai_compatible:${profileId}` : null
+  return profileId === undefined ? provider : null
+}
+
+function savedCredentialProfile(document: StoredDocument, family: Pick<StoredCredentialFamily, 'provider' | 'profileId'>): StoredProfile | undefined {
+  if (family.provider === 'openai_compatible' && family.profileId) {
+    return document.compatibleProfiles[family.profileId]
+      ?? (document.profiles.openai_compatible?.profileId === family.profileId ? document.profiles.openai_compatible : undefined)
+  }
+  return document.profiles[family.provider]
+}
+
+function sameCredential(left: StoredCredential, right: StoredCredential): boolean {
+  return left.id === right.id && left.name === right.name && left.secret === right.secret
+    && left.credentialBinding === right.credentialBinding && left.baseUrl === right.baseUrl
+    && left.accountId === right.accountId && left.freeAccessProbePolicy === right.freeAccessProbePolicy
+}
+
+/** Maintains old selected-profile projections without inventing a selected key. */
+function syncCredentialFamily(document: StoredDocument, familyId: string, family: StoredCredentialFamily): StoredDocument {
+  const prior = savedCredentialProfile(document, family)
+  if (!prior || credentialFamilyId(family.provider, family.profileId) !== familyId) throw new Error('provider_credential_family_corrupt')
+  const selected = family.keys.find(key => key.id === family.selectedKeyId)
+  if (family.selectedKeyId !== null && (!selected || selected.baseUrl !== prior.baseUrl || selected.accountId !== prior.accountId)) {
+    throw new Error('provider_credential_selection_corrupt')
+  }
   const profile: StoredProfile = {
-    ...currentProfile,
-    secret: selected?.secret ?? '',
-    credentialBinding: selected?.credentialBinding ?? '',
-    ...(changed || !selected ? { freeAccessProbePolicy: 'disabled' as const } : {})
+    ...prior,
+    secret: selected?.secret ?? '', credentialBinding: selected?.credentialBinding ?? '',
+    freeAccessProbePolicy: selected?.freeAccessProbePolicy ?? 'disabled'
   }
+  const profiles = family.provider === 'openai_compatible' && document.profiles.openai_compatible?.profileId !== family.profileId
+    ? document.profiles : { ...document.profiles, [family.provider]: profile }
   return {
-    ...document,
-    liteRouterKeys: keys,
-    selectedLiteRouterKeyId: selected?.id ?? '',
-    profiles: { ...document.profiles, literouter: profile }
+    ...document, profiles,
+    compatibleProfiles: family.provider === 'openai_compatible' && family.profileId
+      ? { ...document.compatibleProfiles, [family.profileId]: profile } : document.compatibleProfiles,
+    credentialFamilies: { ...document.credentialFamilies, [familyId]: family },
+    ...(family.provider === 'literouter' ? {
+      liteRouterKeys: family.keys.map(({ id, name, secret, credentialBinding }) => ({ id, name, secret, credentialBinding })),
+      selectedLiteRouterKeyId: family.selectedKeyId ?? ''
+    } : {})
   }
+}
+
+function emptyCredentialFamilies(document: StoredDocument): Record<string, StoredCredentialFamily> {
+  const families: Record<string, StoredCredentialFamily> = {}
+  for (const provider of ['literouter', 'openai_responses'] as const) {
+    if (document.profiles[provider]) families[provider] = { provider, revision: 0, selectedKeyId: null, keys: [] }
+  }
+  for (const profileId of PROVIDER_PROFILE_IDS) {
+    const familyId = credentialFamilyId('openai_compatible', profileId)!
+    const profile = savedCredentialProfile(document, { provider: 'openai_compatible', profileId })
+    if (profile) families[familyId] = { provider: 'openai_compatible', profileId, revision: 0, selectedKeyId: null, keys: [] }
+  }
+  return families
+}
+
+/** V10 and older single-key profiles become named default entries. Existing
+ * LiteRouter IDs, names, ciphertext and exact selected identity are retained.
+ * No decrypt/re-encrypt or cross-profile adoption occurs during migration.
+ */
+function migrateCredentialFamilies(document: StoredDocument): Record<string, StoredCredentialFamily> {
+  const families = emptyCredentialFamilies(document)
+  const bindings = new Set<string>()
+  let count = 0
+  for (const [familyId, family] of Object.entries(families)) {
+    const profile = savedCredentialProfile(document, family)!
+    const keys: StoredCredential[] = family.provider === 'literouter' && document.liteRouterKeys.length > 0
+      ? document.liteRouterKeys.map(key => ({
+          ...key, baseUrl: profile.baseUrl, accountId: profile.accountId,
+          freeAccessProbePolicy: key.id === document.selectedLiteRouterKeyId
+            && key.secret === profile.secret && key.credentialBinding === profile.credentialBinding
+            ? profile.freeAccessProbePolicy : 'disabled'
+        }))
+      : profile.secret ? [{
+          id: 'default', name: '', secret: profile.secret, credentialBinding: profile.credentialBinding,
+          baseUrl: profile.baseUrl, accountId: profile.accountId, freeAccessProbePolicy: profile.freeAccessProbePolicy
+        }] : []
+    if (keys.length > MAX_CREDENTIALS_PER_FAMILY) throw new Error('provider_credential_migration_bounds')
+    for (const key of keys) {
+      if (!normalizeCredentialBinding(key.credentialBinding) || bindings.has(key.credentialBinding)
+        || document.revokedCredentialBindings.includes(key.credentialBinding)) throw new Error('provider_credential_migration_conflict')
+      bindings.add(key.credentialBinding)
+      if (++count > MAX_CREDENTIALS_TOTAL) throw new Error('provider_credential_migration_bounds')
+    }
+    const selectedKeyId = family.provider === 'literouter' && document.liteRouterKeys.length > 0
+      ? keys.some(key => key.id === document.selectedLiteRouterKeyId) ? document.selectedLiteRouterKeyId : null
+      : keys[0]?.id ?? null
+    families[familyId] = { ...family, revision: keys.length > 0 ? 1 : 0, selectedKeyId, keys }
+  }
+  return families
+}
+
+/** V11 is authoritative: do not fall back to duplicated legacy profile
+ * mirrors after a selected key was removed, or rewrite malformed key data.
+ */
+function parseCredentialFamilies(raw: unknown, document: StoredDocument): Record<string, StoredCredentialFamily> {
+  if (!isRecord(raw)) throw new Error('provider_credential_store_corrupt')
+  const families = emptyCredentialFamilies(document)
+  const bindings = new Set<string>()
+  let count = 0
+  for (const [id, value] of Object.entries(raw)) {
+    if (!isRecord(value) || !isProviderKind(value['provider']) || value['provider'] === 'ollama') throw new Error('provider_credential_family_corrupt')
+    const provider = value['provider']
+    const profileId = value['profileId'] === undefined ? undefined : isProviderProfileId(value['profileId']) ? value['profileId'] : null
+    const revision = value['revision']
+    const selectedKeyId = value['selectedKeyId']
+    if (profileId === null || credentialFamilyId(provider, profileId) !== id || !Object.hasOwn(families, id)
+      || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0
+      || (selectedKeyId !== null && (typeof selectedKeyId !== 'string' || normalizeLiteRouterKeyId(selectedKeyId) !== selectedKeyId))
+      || !Array.isArray(value['keys']) || value['keys'].length > MAX_CREDENTIALS_PER_FAMILY) {
+      throw new Error('provider_credential_family_corrupt')
+    }
+    const profile = savedCredentialProfile(document, families[id]!)!
+    const keys: StoredCredential[] = []
+    const ids = new Set<string>()
+    for (const key of value['keys']) {
+      if (!isRecord(key)) throw new Error('provider_credential_entry_corrupt')
+      const keyId = normalizeLiteRouterKeyId(key['id'])
+      const name = normalizeLiteRouterKeyName(key['name'])
+      const secret = normalizeStoredSecret(key['secret'])
+      const credentialBinding = normalizeCredentialBinding(key['credentialBinding'])
+      if (!keyId || keyId !== key['id'] || name === null || name !== key['name'] || !secret
+        || secret !== key['secret'] || !credentialBinding || credentialBinding !== key['credentialBinding']
+        || bindings.has(credentialBinding) || ids.has(keyId) || document.revokedCredentialBindings.includes(credentialBinding)
+        || key['baseUrl'] !== profile.baseUrl || key['accountId'] !== profile.accountId
+        || !isFreeAccessProbePolicy(key['freeAccessProbePolicy']) || ++count > MAX_CREDENTIALS_TOTAL) {
+        throw new Error('provider_credential_entry_corrupt')
+      }
+      ids.add(keyId); bindings.add(credentialBinding)
+      keys.push({ id: keyId, name, secret, credentialBinding, baseUrl: profile.baseUrl,
+        accountId: profile.accountId, freeAccessProbePolicy: key['freeAccessProbePolicy'] })
+    }
+    if (selectedKeyId !== null && !keys.some(key => key.id === selectedKeyId)) throw new Error('provider_credential_selection_corrupt')
+    families[id] = { provider, ...(profileId ? { profileId } : {}), revision, selectedKeyId, keys }
+  }
+  // Existing secret-bearing mirrors without a corresponding authoritative
+  // family are inconsistent; do not adopt/recreate them or overwrite the file.
+  for (const [id, family] of Object.entries(families)) {
+    const profile = savedCredentialProfile(document, family)!
+    if (!Object.hasOwn(raw, id) && profile.secret) throw new Error('provider_credential_store_corrupt')
+  }
+  return families
 }
 
 function normalizeHiveProviderKey(provider?: string): string | null {

@@ -113,6 +113,13 @@ struct GrantScope {
     allow_ordinary_tasks: bool,
     #[serde(default, skip_serializing_if = "app_updates_disabled")]
     allow_ui_snapshot: bool,
+    #[serde(
+        default,
+        rename = "w",
+        alias = "allow_ui_window_snapshot",
+        skip_serializing_if = "app_updates_disabled"
+    )]
+    allow_ui_window_snapshot: bool,
     #[serde(default, skip_serializing_if = "app_updates_disabled")]
     allow_chat_management: bool,
     #[serde(default, skip_serializing_if = "app_updates_disabled")]
@@ -145,6 +152,8 @@ struct ApproveRequest {
     #[serde(default)]
     allow_ui_snapshot: bool,
     #[serde(default)]
+    allow_ui_window_snapshot: bool,
+    #[serde(default)]
     allow_chat_management: bool,
     #[serde(default)]
     allow_chat_deletion: bool,
@@ -168,6 +177,8 @@ struct UpdateScopeRequest {
     #[serde(default)]
     allow_ui_snapshot: bool,
     #[serde(default)]
+    allow_ui_window_snapshot: bool,
+    #[serde(default)]
     allow_chat_management: bool,
     #[serde(default)]
     allow_chat_deletion: bool,
@@ -183,6 +194,7 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             allow_app_updates: value.allow_app_updates,
             allow_ordinary_tasks: value.allow_ordinary_tasks,
             allow_ui_snapshot: value.allow_ui_snapshot,
+            allow_ui_window_snapshot: value.allow_ui_window_snapshot,
             allow_chat_management: value.allow_chat_management,
             allow_chat_deletion: value.allow_chat_deletion,
         }
@@ -371,6 +383,7 @@ fn project_scope(
         allow_app_updates: false,
         allow_ordinary_tasks: false,
         allow_ui_snapshot: false,
+        allow_ui_window_snapshot: false,
         allow_chat_management: false,
         allow_chat_deletion: false,
     })
@@ -385,6 +398,7 @@ fn inventory_scope() -> GrantScope {
         allow_app_updates: false,
         allow_ordinary_tasks: false,
         allow_ui_snapshot: false,
+        allow_ui_window_snapshot: false,
         allow_chat_management: false,
         allow_chat_deletion: false,
     }
@@ -402,6 +416,7 @@ fn all_projects_scope() -> GrantScope {
         allow_app_updates: false,
         allow_ordinary_tasks: false,
         allow_ui_snapshot: false,
+        allow_ui_window_snapshot: false,
         allow_chat_management: false,
         allow_chat_deletion: false,
     }
@@ -432,6 +447,7 @@ fn approved_scope(
     if ((input.allow_app_updates
         || input.allow_ordinary_tasks
         || input.allow_ui_snapshot
+        || input.allow_ui_window_snapshot
         || input.allow_chat_management
         || input.allow_chat_deletion)
         && !input.scope_kind.has_all_projects())
@@ -455,6 +471,7 @@ fn approved_scope(
             scope.allow_app_updates = input.allow_app_updates;
             scope.allow_ordinary_tasks = input.allow_ordinary_tasks;
             scope.allow_ui_snapshot = input.allow_ui_snapshot;
+            scope.allow_ui_window_snapshot = input.allow_ui_window_snapshot;
             scope.allow_chat_management = input.allow_chat_management;
             scope.allow_chat_deletion = input.allow_chat_deletion;
             Ok(scope)
@@ -621,6 +638,7 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
             if !scope.allow_app_updates
                 && !scope.allow_ordinary_tasks
                 && !scope.allow_ui_snapshot
+                && !scope.allow_ui_window_snapshot
                 && !scope.allow_chat_management
                 && !scope.allow_chat_deletion
                 && valid_hex(&scope.binding_digest, 32)
@@ -666,6 +684,7 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
         "allow_app_updates":scope.as_ref().is_some_and(|value|value.allow_app_updates),
         "allow_ordinary_tasks":scope.as_ref().is_some_and(|value|value.allow_ordinary_tasks),
         "allow_ui_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_snapshot),
+        "allow_ui_window_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_window_snapshot),
         "allow_chat_management":scope.as_ref().is_some_and(|value|value.allow_chat_management),
         "allow_chat_deletion":scope.as_ref().is_some_and(|value|value.allow_chat_deletion),
     }))
@@ -683,6 +702,7 @@ fn public_pairing_projection(
         fields.remove("allow_app_updates");
         fields.remove("allow_ordinary_tasks");
         fields.remove("allow_ui_snapshot");
+        fields.remove("allow_ui_window_snapshot");
         fields.remove("allow_chat_management");
         fields.remove("allow_chat_deletion");
     }
@@ -1185,6 +1205,7 @@ fn owner_proposal_target(
         allow_app_updates: false,
         allow_ordinary_tasks: false,
         allow_ui_snapshot: false,
+        allow_ui_window_snapshot: false,
         allow_chat_management: false,
         allow_chat_deletion: false,
     })
@@ -2418,32 +2439,43 @@ impl IpcBridge {
                 operation @ ("local_bridge.ui_snapshot_request"
                 | "local_bridge.ui_snapshot_receipt"),
             ) => {
-                let (operation_id, target, signature) = if operation
+                let (operation_id, target, receipt_window, signature) = if operation
                     == "local_bridge.ui_snapshot_request"
                 {
                     let input: snapshot_control::SnapshotRequest =
                         serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
                     let target = input.target()?;
-                    (input.operation_id, Some(target), input.signature)
+                    (input.operation_id, Some(target), false, input.signature)
                 } else {
                     let input: snapshot_control::SnapshotReceipt =
                         serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                    (input.operation_id, None, input.signature)
+                    let receipt_window = input.window_requested()?;
+                    (input.operation_id, None, receipt_window, input.signature)
                 };
                 if !valid_proposal_id(&operation_id) {
                     return Err("invalid_request");
                 }
-                let digest = target
-                    .as_ref()
-                    .map(snapshot_control::Target::digest)
-                    .transpose()?
-                    .unwrap_or_default();
+                let digest = if receipt_window {
+                    snapshot_control::Target::AppWindow.digest()?
+                } else {
+                    target
+                        .as_ref()
+                        .map(snapshot_control::Target::digest)
+                        .transpose()?
+                        .unwrap_or_default()
+                };
                 let nonce = take_nonce(&client.client_id, id)?;
                 let db = self.journal.database().lock().await;
                 let now = crate::task_memory::now_millis() as i64;
                 let record = load_active_connection(db.connection(), id, now)?;
                 let scope = active_scope(&record, now)?;
-                if !scope.scope_kind.has_all_projects() || !scope.allow_ui_snapshot {
+                let region_allowed = match target.as_ref() {
+                    Some(snapshot_control::Target::AppWindow) => scope.allow_ui_window_snapshot,
+                    Some(snapshot_control::Target::Appearance { .. }) => scope.allow_ui_snapshot,
+                    None if receipt_window => scope.allow_ui_window_snapshot,
+                    None => scope.allow_ui_snapshot,
+                };
+                if !scope.scope_kind.has_all_projects() || !region_allowed {
                     return Err("permission_denied");
                 }
                 if request.expected_version != record.revision {
@@ -2468,6 +2500,7 @@ impl IpcBridge {
                     &record,
                     &operation_id,
                     target.as_ref(),
+                    receipt_window,
                     now,
                 )
             }
@@ -2478,14 +2511,20 @@ impl IpcBridge {
                 {
                     return Err("invalid_request");
                 }
-                let supports_window = false;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_request(&db, &client.connection_generation, supports_window)
             }
             ("shell", "local_bridge.owner_snapshot_authorize") => {
                 let input: snapshot_control::OwnerLease =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                let supports_window = false;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_authorize(
                     &db,
@@ -2499,7 +2538,10 @@ impl IpcBridge {
             ("shell", "local_bridge.owner_snapshot_begin") => {
                 let input: snapshot_control::OwnerBegin =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                let supports_window = false;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_begin(
                     &db,
@@ -2513,7 +2555,10 @@ impl IpcBridge {
             ("shell", "local_bridge.owner_snapshot_chunk") => {
                 let input: snapshot_control::OwnerChunk =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                let supports_window = false;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_chunk(
                     &db,
@@ -2527,7 +2572,10 @@ impl IpcBridge {
             ("shell", "local_bridge.owner_snapshot_finish") => {
                 let input: snapshot_control::OwnerFinish =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                let supports_window = false;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_finish(
                     &db,
@@ -3092,6 +3140,7 @@ mod tests {
             allow_app_updates: false,
             allow_ordinary_tasks: false,
             allow_ui_snapshot: false,
+            allow_ui_window_snapshot: false,
             allow_chat_management: false,
             allow_chat_deletion: false,
         }
@@ -3124,6 +3173,112 @@ mod tests {
         }))
         .unwrap();
         assert!(!ApproveRequest::from(update).allow_ui_snapshot);
+    }
+
+    #[test]
+    fn window_snapshot_scope_is_independent_explicit_and_revision_fenced() {
+        let settings = crate::hive_settings::HiveSettings::default();
+        let mut input: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true,
+            "allow_app_updates":true,"allow_ordinary_tasks":true,"allow_ui_snapshot":true,
+            "allow_chat_management":true,"allow_chat_deletion":true
+        }))
+        .unwrap();
+        let legacy = approved_scope(&settings, &input).unwrap();
+        assert!(legacy.allow_ui_snapshot);
+        assert!(!legacy.allow_ui_window_snapshot);
+        let serialized = encode_scope(&legacy).unwrap();
+        assert!(!serde_json::from_str::<Value>(&serialized)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("w"));
+        assert!(
+            !serde_json::from_str::<GrantScope>(&serialized)
+                .unwrap()
+                .allow_ui_window_snapshot
+        );
+        let unchanged: UpdateScopeRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true
+        }))
+        .unwrap();
+        assert!(!ApproveRequest::from(unchanged).allow_ui_window_snapshot);
+        input.allow_ui_window_snapshot = true;
+        input.allow_ui_snapshot = false;
+        let independent = approved_scope(&settings, &input).unwrap();
+        assert!(independent.allow_ui_window_snapshot);
+        assert!(!independent.allow_ui_snapshot);
+        input.allow_ui_snapshot = true;
+        let both = approved_scope(&settings, &input).unwrap();
+        let encoded = encode_scope(&both).unwrap();
+        assert!(encoded.len() <= 256);
+        assert_eq!(serde_json::from_str::<Value>(&encoded).unwrap()["w"], true);
+        assert_eq!(serde_json::from_str::<GrantScope>(&encoded).unwrap(), both);
+        input.scope_kind = GrantScopeKind::Project;
+        assert_eq!(approved_scope(&settings, &input), Err("invalid_request"));
+        input.scope_kind = GrantScopeKind::HiveInventory;
+        assert_eq!(approved_scope(&settings, &input), Err("invalid_request"));
+
+        let database = db();
+        let kp = key();
+        let pending = request_pairing(
+            &database,
+            &hex::encode(kp.public_key().as_ref()),
+            "request-window",
+            10,
+        )
+        .unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let fingerprint = pending["fingerprint"].as_str().unwrap();
+        approve_pairing(
+            &database,
+            id,
+            1,
+            "approve-window-old",
+            fingerprint,
+            &legacy,
+            11,
+        )
+        .unwrap();
+        let before = load_active_connection(&database, id, 12).unwrap();
+        assert!(!active_scope(&before, 12).unwrap().allow_ui_window_snapshot);
+        assert_eq!(
+            projection(&before, 12).unwrap()["allow_ui_window_snapshot"],
+            false
+        );
+        assert!(public_pairing_projection(&before, 12)
+            .unwrap()
+            .get("allow_ui_window_snapshot")
+            .is_none());
+        assert_eq!(
+            update_grant_scope(&database, id, 2, "wrong", "mismatch", &both, 13),
+            Err("fingerprint_mismatch")
+        );
+        assert_eq!(
+            update_grant_scope(&database, id, 2, "approve-window", fingerprint, &both, 13).unwrap()
+                ["allow_ui_window_snapshot"],
+            true
+        );
+        let granted = load_active_connection(&database, id, 14).unwrap();
+        assert_eq!(granted.revision, 3);
+        assert_eq!(granted.expires_at_ms, before.expires_at_ms);
+        assert!(active_scope(&granted, 14).unwrap().allow_ui_window_snapshot);
+        assert!(public_pairing_projection(&granted, 14)
+            .unwrap()
+            .get("allow_ui_window_snapshot")
+            .is_none());
+        assert_eq!(
+            update_grant_scope(&database, id, 2, "stale-window", fingerprint, &legacy, 15),
+            Err("revision_conflict")
+        );
+        update_grant_scope(&database, id, 3, "remove-window", fingerprint, &legacy, 15).unwrap();
+        let removed = load_active_connection(&database, id, 16).unwrap();
+        assert!(!active_scope(&removed, 16).unwrap().allow_ui_window_snapshot);
+        assert!(active_scope(&removed, 16).unwrap().allow_ui_snapshot);
+        update_grant_scope(&database, id, 4, "restore-window", fingerprint, &both, 17).unwrap();
+        revoke_grant(&database, id, 5, "revoke-window", 18).unwrap();
+        let (_, revoked) = load_connection(&database, id).unwrap();
+        assert_eq!(active_scope(&revoked, 19), Err("grant_not_active"));
     }
 
     #[test]

@@ -4,13 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EvoHimeApiV1, ShellEvent } from '../src/shared/api'
 import { parseSnapshotAttestation, useUiSnapshotAttestation } from '../src/renderer/src/ui-snapshot-attestation'
 
-const mock = vi.hoisted(() => ({ create: vi.fn(), attest: vi.fn(), dispose: vi.fn() }))
+const mock = vi.hoisted(() => ({ create: vi.fn(), attest: vi.fn(), dispose: vi.fn(), createWindow: vi.fn(), disposeWindow: vi.fn() }))
 vi.mock('../src/renderer/src/appearance-snapshot-attestor', () => ({createAppearanceSnapshotAttestor: mock.create}))
+vi.mock('../src/renderer/src/window-snapshot-attestor', () => ({createWindowSnapshotAttestor: mock.createWindow}))
 const operationId='12345678-1234-4234-8234-123456789abc'
 const navigationOperationId='12345678-1234-4234-8234-123456789abd'
 const viewGeneration='12345678-1234-4234-8234-123456789abe'
 const state={navigationOperationId,viewGeneration,settingsOpen:true,settingsTab:'appearance',protectedState:false,composerSafe:true}
 const region={kind:'appearance_theme_cards',navigationOperationId,viewGeneration,presentationEpoch:'lifetime:0',rect:{x:10,y:20,width:200,height:100}}
+const windowRegion={kind:'app_window',navigationOperationId:null,viewGeneration:null,presentationEpoch:'window:0',rect:null} as const
 let leaseDeadline=0
 const request=(suffix:string)=>({operationId,navigationOperationId,viewGeneration,
   attestationId:'12345678-1234-4234-8234-123456789ab'+suffix,expiresAtMs:leaseDeadline})
@@ -25,6 +27,10 @@ beforeEach(()=>{
   vi.spyOn(document,'visibilityState','get').mockReturnValue('visible')
   vi.spyOn(document,'hasFocus').mockReturnValue(true)
   mock.create.mockReset();mock.attest.mockReset();mock.dispose.mockReset()
+  mock.createWindow.mockReset();mock.disposeWindow.mockReset()
+  mock.createWindow.mockImplementation((ready:()=>boolean)=>({
+    attest:async()=>ready()?windowRegion:null,dispose:mock.disposeWindow
+  }))
   mock.attest.mockResolvedValue(region)
   mock.create.mockReturnValue({attest:mock.attest,dispose:mock.dispose})
 })
@@ -73,6 +79,20 @@ describe('private snapshot attestation lifetime',()=>{
     act(()=>emit({kind:'ui-snapshot-attest',request:request('2')}))
     expect(invoke).toHaveBeenLastCalledWith('uiSnapshot.attest',expect.objectContaining({region:null}))
     expect(mock.create).toHaveBeenCalledOnce()
+  })
+
+  it('invalidates a window operation on a protected-state pulse even without a DOM mutation',async()=>{
+    const {api,invoke,emit}=setup()
+    const {rerender}=renderHook(({current})=>useUiSnapshotAttestation(api,()=>current),{initialProps:{current:state}})
+    const first={...request('1'),region:'app_window' as const,navigationOperationId:null,viewGeneration:null}
+    act(()=>emit({kind:'ui-snapshot-attest',request:first}))
+    await waitFor(()=>expect(invoke).toHaveBeenLastCalledWith('uiSnapshot.attest',expect.objectContaining({region:windowRegion})))
+    rerender({current:{...state,protectedState:true}})
+    rerender({current:state})
+    const second={...first,attestationId:request('2').attestationId}
+    act(()=>emit({kind:'ui-snapshot-attest',request:second}))
+    await waitFor(()=>expect(invoke).toHaveBeenLastCalledWith('uiSnapshot.attest',expect.objectContaining({attestationId:second.attestationId,region:null})))
+    expect(mock.disposeWindow).toHaveBeenCalledOnce()
   })
 
   it('refuses and disposes if the actual appearance presentation becomes protected during attestation',async()=>{

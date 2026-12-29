@@ -57,6 +57,23 @@ public class HiveJobServiceTest {
         assertTrue(tasks>=0&&refresh>tasks);
         assertTrue(code.substring(tasks,refresh).contains("createHiveSchedule()"));
     }
+    @Test public void credentialChangesRequireCompleteExactProviderScheduleInventory()throws Exception{
+        org.json.JSONObject view=new org.json.JSONObject().put("schedules",new org.json.JSONArray()).put("enabled_schedule_count",0);
+        assertFalse(HiveJobService.providerScheduleBlocks(view,RouterProvider.ROUTMY));
+        org.json.JSONObject rout=new org.json.JSONObject().put("id","rout-1").put("enabled",true)
+            .put("definition",new org.json.JSONObject().put("provider","routmy"));
+        view.put("schedules",new org.json.JSONArray().put(rout)).put("enabled_schedule_count",1);
+        assertTrue(HiveJobService.providerScheduleBlocks(view,RouterProvider.ROUTMY));
+        assertFalse(HiveJobService.providerScheduleBlocks(view,RouterProvider.DEEPSEEK));
+        rout.put("enabled",false);view.put("enabled_schedule_count",0);
+        assertFalse(HiveJobService.providerScheduleBlocks(view,RouterProvider.ROUTMY));
+        rout.put("enabled",true).put("definition",org.json.JSONObject.NULL);view.put("enabled_schedule_count",1);
+        assertTrue(HiveJobService.providerScheduleBlocks(view,RouterProvider.DEEPSEEK));
+        org.json.JSONArray capped=new org.json.JSONArray();
+        for(int i=0;i<256;i++)capped.put(new org.json.JSONObject().put("id","s-"+i).put("enabled",false));
+        view.put("schedules",capped).put("enabled_schedule_count",0);
+        assertTrue(HiveJobService.providerScheduleBlocks(view,RouterProvider.ROUTMY));
+    }
     @Test public void refusedBackgroundJobCannotCrashActivity(){
         assertFalse(HiveJobService.scheduleWithGuard(()->{throw new SecurityException("platform denial");}));
         assertFalse(HiveJobService.scheduleWithGuard(()->{throw new IllegalStateException("scheduler unavailable");}));

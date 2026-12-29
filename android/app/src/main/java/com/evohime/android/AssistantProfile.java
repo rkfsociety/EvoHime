@@ -23,6 +23,10 @@ final class AssistantProfile {
             if(route.id.equals(ownProvider))
                 return new AssistantProfile(route,ownModel==null?"":ownModel.trim(),ChatEffort.fromId(ownEffort),true);
         }
+        // A nonempty unknown independent profile must not silently use
+        // another vendor's selected account. Keep a display fallback only.
+        if(ownProvider!=null&&!ownProvider.isEmpty())
+            return new AssistantProfile(globalProvider,"",globalEffort,true);
         return new AssistantProfile(globalProvider,globalModel==null?"":globalModel.trim(),globalEffort,false);
     }
 
@@ -32,9 +36,11 @@ final class AssistantProfile {
 
     static AssistantProfile read(Context context){
         SharedPreferences p=preferences(context);
-        RouterProvider global=RouterProvider.fromId(p.getString("active_provider","literouter"));
+        String stored=p.getString("active_provider","literouter");
+        RouterProvider global=RouterProvider.fromId(stored);
+        String model=global.id.equals(stored)?p.getString(global.modelPref(),""):"";
         return resolve(p.getString(PROVIDER,""),p.getString(MODEL,""),p.getString(EFFORT,"auto"),
-            global,p.getString(global.modelPref(),""),ChatEffort.fromId(p.getString("chat_reasoning_effort","auto")));
+            global,model,ChatEffort.fromId(p.getString("chat_reasoning_effort","auto")));
     }
 
     /** Fast mode disables developer utilities, not independently authorized public search. */

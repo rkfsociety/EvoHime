@@ -18,6 +18,7 @@ import {
   type PermissionMode,
   type ProviderKind,
   type ProviderProfileId,
+  type ProviderSummary,
   type FreeAccessProbePolicy,
   type FreeAccessRoutingMode,
   type RejectedComposerAttachment,
@@ -1580,7 +1581,7 @@ function dispatch(
           : providers.saveHiveApiKey(normalized, providerRaw)
         if (!saved) {
           log('error', 'shell.hive_provider_encryption_unavailable', {})
-          return failure('protocol-error', 'Windows не даёт зашифровать ключ — он не сохранён.')
+          return failure('protocol-error', 'Настройки не сохранены. Проверь ключ, профиль и адрес. Для смены адреса сначала удали связанные ключи.')
         }
         // Never log the key value, only whether a credential is configured.
         log('info', key === 'hive_fallback_api_key' ? 'shell.hive_fallback_api_key_saved' : 'shell.hive_api_key_saved', {
@@ -2615,6 +2616,70 @@ function dispatch(
         }
       })
       return { ok: true, value: { summary, restarted: false, appliedLive: liveUpdate === 'queued' } }
+    }
+
+    case 'provider.credentials.save':
+    case 'provider.credentials.select':
+    case 'provider.credentials.remove': {
+      const value = asRecord(payload)
+      const provider = asProviderKind(value['provider'])
+      const profileId = value['profileId'] === undefined ? undefined : asProviderProfileId(value['profileId'])
+      const expectedRevision = asNonNegativeInteger(value['expectedRevision'])
+      const keyId = value['keyId'] === undefined ? undefined : asBoundedString(value['keyId'])
+      if (!provider || provider === 'ollama' || profileId === null
+        || (provider === 'openai_compatible' ? profileId === undefined : profileId !== undefined)
+        || expectedRevision === null
+        || (value['keyId'] !== undefined && (!keyId || keyId.length > 64))
+        || (command !== 'provider.credentials.save' && !keyId)) {
+        return failure('invalid-payload', 'Проверь профиль, ключ и актуальность списка.')
+      }
+      const before = providers.environment()
+      let summary: ProviderSummary | null
+      if (command === 'provider.credentials.save') {
+        const name = normalizeLiteRouterKeyName(value['name'])
+        const apiKey = normalizeApiKey(value['apiKey'])
+        if (name === null || apiKey === null || (keyId === undefined && (!name || !apiKey))) {
+          return failure('invalid-payload', 'Укажи название и ключ.')
+        }
+        summary = providers.saveCredential(provider, profileId, expectedRevision, name, apiKey, keyId ?? undefined)
+      } else if (command === 'provider.credentials.select') {
+        summary = providers.selectCredential(provider, profileId, expectedRevision, keyId!)
+      } else {
+        summary = providers.removeCredential(provider, profileId, expectedRevision, keyId!)
+      }
+      if (!summary) return failure('invalid-payload', 'Ключ или профиль изменился. Обнови список и повтори действие.')
+      const after = providers.environment()
+      // A rename or an unselected key addition must not rebuild the running
+      // gateway or interrupt a bound task. Never log either environment.
+      if (JSON.stringify(before) === JSON.stringify(after)) return { ok: true, value: { summary, restarted: false } }
+      const saved = summary
+      const requestId = randomUUID()
+      // Only a correlated Core response proves application. A disconnected
+      // or older Core is explicitly unconfirmed, never silently retried.
+      return new Promise(resolve => {
+        const finish = (appliedLive: boolean): void => {
+          clearTimeout(timer)
+          client.removeListener('core-event', receive)
+          resolve({ ok: true, value: { summary: saved, restarted: false, appliedLive } })
+        }
+        const receive = (event: CoreEvent): void => {
+          if (event.eventType !== 'provider.config.updated' || event.sequenceId !== 0 || event.payload.length > 16_384) return
+          try {
+            const reply = asRecord(JSON.parse(event.payload))
+            if (reply['request_id'] === requestId && typeof reply['applied'] === 'boolean') finish(reply['applied'])
+          } catch { /* malformed or unmatched response does not prove application */ }
+        }
+        const timer = setTimeout(() => finish(false), 10_000)
+        client.on('core-event', receive)
+        if (!client.sendConnectedOnly({
+          requestId,
+          updateProviderConfig: {
+            schemaVersion: 1,
+            requestId,
+            envJson: Buffer.from(JSON.stringify(after), 'utf8')
+          }
+        })) finish(false)
+      })
     }
 
     case 'provider.saveLiteRouterKey': {

@@ -644,26 +644,40 @@ export interface UiViewRequest {
 }
 
 /** Private appearance-only attestation, correlated to a live owner request. */
-export interface UiSnapshotAttestationRequest {
+export type UiSnapshotAttestationRequest = {
+  readonly region?: 'appearance_theme_cards'
   readonly operationId: string
   readonly navigationOperationId: string
   readonly viewGeneration: string
   readonly attestationId: string
   readonly expiresAtMs: number
+} | {
+  readonly region: 'app_window'
+  readonly operationId: string
+  readonly navigationOperationId: null
+  readonly viewGeneration: null
+  readonly attestationId: string
+  readonly expiresAtMs: number
 }
 
-export interface UiSnapshotRegion {
+export type UiSnapshotRegion = {
   readonly kind: 'appearance_theme_cards'
   readonly navigationOperationId: string
   readonly viewGeneration: string
   readonly presentationEpoch: string
   readonly rect: Readonly<{ x: number; y: number; width: number; height: number }>
+} | {
+  readonly kind: 'app_window'
+  readonly navigationOperationId: null
+  readonly viewGeneration: null
+  readonly presentationEpoch: string
+  readonly rect: null
 }
 
 export interface UiSnapshotAttestation {
   readonly operationId: string
-  readonly navigationOperationId: string
-  readonly viewGeneration: string
+  readonly navigationOperationId: string | null
+  readonly viewGeneration: string | null
   readonly attestationId: string
   readonly region: UiSnapshotRegion | null
 }
@@ -700,7 +714,7 @@ export type ShellEvent =
   | { readonly kind: 'ordinary-chat-admitted'; readonly chatId: string }
   | { readonly kind: 'ui-view-request'; readonly request: UiViewRequest }
   | { readonly kind: 'ui-snapshot-attest'; readonly request: UiSnapshotAttestationRequest }
-  | { readonly kind: 'ui-snapshot-dispose'; readonly operationId: string; readonly viewGeneration: string }
+  | { readonly kind: 'ui-snapshot-dispose'; readonly operationId: string; readonly viewGeneration: string | null }
   | { readonly kind: 'chat-lifecycle-readiness'; readonly request: ChatLifecycleReadinessRequest }
   | { readonly kind: 'diagnostic'; readonly diagnostic: ShellDiagnostic }
   | { readonly kind: 'update'; readonly status: UpdateStatus }
@@ -930,6 +944,36 @@ export interface ProviderProfileSummary {
 }
 
 
+/** Credential-backed provider; local Ollama is intentionally keyless. */
+export type CredentialProviderKind = Exclude<ProviderKind, 'ollama'>
+
+/** Secret-free identity of one named credential in an exact provider/profile family. */
+export interface ProviderCredentialKeySummary {
+  readonly id: string
+  readonly name: string
+  readonly selected: boolean
+  readonly configured: boolean
+  /** Opaque randomly generated binding, never a secret or a digest of a secret. */
+  readonly credentialBinding?: string
+}
+
+/** Chat credential family. Hive's isolated primary/fallback keys remain separate. */
+export interface ProviderCredentialFamilySummary {
+  readonly provider: CredentialProviderKind
+  /** Required for openai_compatible, absent for other providers. */
+  readonly profileId?: ProviderProfileId
+  readonly revision: number
+  readonly selectedKeyId: string | null
+  readonly keys: readonly ProviderCredentialKeySummary[]
+}
+
+/** Exact named credential mutation scope; expected revision prevents stale writes. */
+export interface ProviderCredentialMutation {
+  readonly provider: CredentialProviderKind
+  readonly profileId?: ProviderProfileId
+  readonly expectedRevision: number
+}
+
 /** Secret-free identity of one saved named LiteRouter API key. */
 export interface LiteRouterKeySummary {
   readonly id: string
@@ -954,7 +998,9 @@ export interface ProviderSummary {
   readonly profiles: Readonly<Record<ProviderKind, ProviderProfileSummary>>
   /** Saved settings for each vendor sharing the OpenAI-compatible transport. */
   readonly compatibleProfiles?: Readonly<Partial<Record<ProviderProfileId, ProviderProfileSummary>>>
-  /** Saved named LiteRouter credentials, without their secret values. */
+  /** Authoritative named chat credential families, including saved empty families. */
+  readonly credentialFamilies?: readonly ProviderCredentialFamilySummary[]
+  /** Legacy LiteRouter projection for older renderers. */
   readonly liteRouterKeys?: readonly LiteRouterKeySummary[]
   readonly freeAccessRoutingMode?: FreeAccessRoutingMode
   readonly allowPaidFallback?: boolean
@@ -1801,6 +1847,9 @@ export const RENDERER_COMMANDS = [
   'provider.saveLiteRouterKey',
   'provider.selectLiteRouterKey',
   'provider.removeLiteRouterKey',
+  'provider.credentials.save',
+  'provider.credentials.select',
+  'provider.credentials.remove',
   'provider.verifyFreeAccess',
   'provider.verifyCatalogFreeAccess',
   'codex.getStatus',
@@ -2461,6 +2510,9 @@ export interface CommandPayloads {
   'provider.saveLiteRouterKey': { keyId?: string; name: string; apiKey: string }
   'provider.selectLiteRouterKey': { keyId: string }
   'provider.removeLiteRouterKey': { keyId: string }
+  'provider.credentials.save': ProviderCredentialMutation & { keyId?: string; name: string; apiKey: string }
+  'provider.credentials.select': ProviderCredentialMutation & { keyId: string }
+  'provider.credentials.remove': ProviderCredentialMutation & { keyId: string }
   'provider.verifyFreeAccess': { modelId: string; confirmPossibleCost: true }
   'provider.verifyCatalogFreeAccess': { modelId: string; confirmCatalogCheck: true }
   'codex.getStatus': Record<string, never>
@@ -3003,6 +3055,9 @@ export interface CommandResults {
   'provider.saveLiteRouterKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
   'provider.selectLiteRouterKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
   'provider.removeLiteRouterKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
+  'provider.credentials.save': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
+  'provider.credentials.select': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
+  'provider.credentials.remove': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
   'provider.verifyFreeAccess': { accepted: boolean }
   'provider.verifyCatalogFreeAccess': { accepted: boolean }
   'codex.getStatus': CodexStatus

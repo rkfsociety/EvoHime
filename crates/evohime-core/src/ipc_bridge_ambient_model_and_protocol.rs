@@ -696,7 +696,12 @@ impl IpcBridge {
                 transport::write_frame(writer, &event.encode_to_vec()).await?;
             }
             Some(generated::command_envelope::Command::UpdateProviderConfig(request)) => {
-                let outcome = self.apply_live_provider_config(&request.env_json).await;
+                let mut outcome = self.apply_live_provider_config(&request.env_json).await;
+                // Correlate a bounded, opaque request ID; no credential data is
+                // added to the response. Legacy clients ignore this field.
+                if uuid::Uuid::parse_str(&request.request_id).is_ok() {
+                    outcome["request_id"] = serde_json::json!(request.request_id);
+                }
                 let payload = serde_json::to_vec(&outcome)
                     .map_err(|error| FrameError::Io(error.to_string()))?;
                 self.write_response(writer, "provider.config.updated", payload)
@@ -1157,14 +1162,24 @@ fn resolve_catalog_route<'a>(
 ) -> Option<&'a evohime_model_gateway::ModelRouteConfig> {
     let requested_provider = provider.map(str::trim).filter(|value| !value.is_empty());
     let requested_profile = profile_id.map(str::trim).filter(|value| !value.is_empty());
+    let inspection_only = |route_id: &str, route: &evohime_model_gateway::ModelRouteConfig| {
+        route_id.starts_with("literouter-key-")
+            && route.provider == evohime_model_gateway::providers::ProviderKind::LiteRouter
+    };
     if requested_provider.is_none() && requested_profile.is_none() {
-        return config.routes.get(&config.default_route);
+        return config
+            .routes
+            .get(&config.default_route)
+            .filter(|route| !inspection_only(&config.default_route, route));
     }
 
     let requested_kind =
         requested_provider.and_then(evohime_model_gateway::providers::ProviderKind::parse);
     let matches_provider =
         |route_id: &str, route: &evohime_model_gateway::ModelRouteConfig| -> bool {
+            if inspection_only(route_id, route) {
+                return false;
+            }
             let Some(req_provider) = requested_provider else {
                 return true;
             };
@@ -1213,6 +1228,36 @@ fn resolve_catalog_route<'a>(
 mod tests {
     use super::*;
     use evohime_desktop_ipc::MAX_FRAME_BYTES;
+
+    #[test]
+    fn catalog_never_implicitly_selects_an_inspection_only_credential() {
+        use evohime_model_gateway::{ModelGatewayConfig, ModelRouteConfig};
+        let config = ModelGatewayConfig {
+            default_route: "default".into(),
+            routes: HashMap::from([
+                (
+                    "default".into(),
+                    ModelRouteConfig::openai_compatible(
+                        "fixture-main",
+                        "https://api.example.test/v1",
+                        "fixture/model",
+                    ),
+                ),
+                (
+                    "literouter-key-other".into(),
+                    ModelRouteConfig::literouter(
+                        "fixture-other",
+                        "https://api.literouter.com/v1",
+                        "fixture/model",
+                    ),
+                ),
+            ]),
+        };
+        assert!(resolve_catalog_route(&config, None, None).is_some());
+        assert!(resolve_catalog_route(&config, Some("literouter"), None).is_none());
+        assert!(resolve_catalog_route(&config, Some("literouter-key-other"), None).is_none());
+        assert!(config.routes.contains_key("literouter-key-other"));
+    }
 
     #[test]
     fn account_response_identifies_requested_and_resolved_route_without_credentials() {

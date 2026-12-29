@@ -20,7 +20,7 @@ public class LiteRouterKeysTest {
         assertEquals("Key 2",LiteRouterKeys.displayName("","lr_2",1,true));
         assertEquals("Работа",LiteRouterKeys.displayName("Работа","lr_2",1,true));
         for(RouterProvider provider:RouterProvider.values())
-            assertEquals(provider==RouterProvider.LITEROUTER,ProviderKeyStatus.usesNamedKeys(provider));
+            assertTrue(ProviderKeyStatus.usesNamedKeys(provider));
     }
     @Test public void slotsOnlyAcceptSafeIdentifiers(){
         assertTrue(LiteRouterKeys.validSlot("lr_123"));

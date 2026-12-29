@@ -11,6 +11,10 @@ const MAX_SOURCE_HEIGHT = 1200
 const MAX_WIDTH = 960
 const MAX_HEIGHT = 720
 const MAX_PNG_BYTES = 160 * 1024
+const MAX_WINDOW_WIDTH = 1280
+const MAX_WINDOW_HEIGHT = 800
+const MAX_WINDOW_PNG_BYTES = 512 * 1024
+const WINDOW_SCALE_TARGETS: ReadonlyArray<readonly [number, number]> = [[1280,800],[960,600],[720,450]]
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 
 export type AppearanceSnapshotRegion = {
@@ -20,6 +24,14 @@ export type AppearanceSnapshotRegion = {
   /** Changes on navigation, overlay/draft, frame geometry or focus transition. */
   readonly presentationEpoch: string
   readonly rect: Readonly<Rectangle>
+}
+
+export type WindowSnapshotRegion = {
+  readonly kind: 'app_window'
+  readonly navigationOperationId: null
+  readonly viewGeneration: null
+  readonly presentationEpoch: string
+  readonly rect: null
 }
 
 type Failure = 'blocked' | 'stale' | 'image_too_large' | 'capture_failed'
@@ -39,6 +51,17 @@ type Input = {
    * It returns null unless the exact allowlisted opaque theme card area is
    * fully visible, foreground, and no protected overlay or draft is present. */
   readonly attest: () => Promise<AppearanceSnapshotRegion | null>
+}
+
+type WindowInput = {
+  readonly window: BrowserWindow
+  readonly frame: WebFrameMain
+  readonly getOwnerWindow: () => BrowserWindow | null
+  /** Supplied only by the authenticated, redeemed one-shot owner request. */
+  readonly leaseStillValid: () => boolean
+  /** Activates and verifies the renderer's transient secret-redaction shield.
+   * Returns null if redaction could not be guaranteed or the view is hidden. */
+  readonly attest: () => Promise<WindowSnapshotRegion | null>
 }
 
 function ready(input: Input): boolean {
@@ -115,6 +138,103 @@ export async function captureAppearanceSnapshot(input: Input): Promise<Appearanc
     return { state: 'captured', mimeType: 'image/png', width, height, bytes }
   } catch {
     // No raw exceptions or image bytes leave the failure branch.
+    return { state: 'capture_failed' }
+  }
+}
+
+function windowReady(input: WindowInput): boolean {
+  try {
+    const w = input.window, wc = w.webContents
+    const [width, height] = w.getContentSize()
+    return input.leaseStillValid() && w === input.getOwnerWindow() && !w.isDestroyed()
+      && !w.isMinimized() && w.isVisible() && w.isEnabled()
+      && !wc.isDestroyed() && !wc.isCrashed() && !wc.isLoadingMainFrame() && !wc.isDevToolsOpened()
+      && wc.mainFrame === input.frame && wc.getZoomFactor() === 1
+      && input.frame.frames.length === 0 && wc.getType() === 'window'
+      && ((w as BrowserWindow & {getBrowserViews?: () => unknown[]}).getBrowserViews?.().length ?? 0) === 0
+      && w.contentView.children.length <= 1
+      && w.contentView.children.every(view => 'webContents' in view && view.webContents === wc)
+      && !w.getChildWindows().some(child => !child.isDestroyed() && child.isVisible())
+      && [width,height].every(x => Number.isSafeInteger(x) && x >= 32 && x <= 4096)
+  } catch { return false }
+}
+function windowSize(input: WindowInput): string { return input.window.getContentSize().join(':') }
+function validWindowRegion(region: WindowSnapshotRegion): boolean {
+  return region.kind === 'app_window'
+    && region.navigationOperationId === null
+    && region.viewGeneration === null
+    && region.rect === null
+    && typeof region.presentationEpoch === 'string' && region.presentationEpoch.length > 0
+    && region.presentationEpoch.length <= 128
+}
+
+function matchesWindow(a: WindowSnapshotRegion, b: WindowSnapshotRegion): boolean {
+  return a.kind === b.kind && a.presentationEpoch === b.presentationEpoch
+}
+
+function validPng(bytes: Buffer, maxBytes: number, maxWidth: number, maxHeight: number): { width: number; height: number } | 'too_large' | 'invalid' {
+  if (bytes.length > maxBytes) return 'too_large'
+  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)
+    || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR') return 'invalid'
+  const width = bytes.readUInt32BE(16)
+  const height = bytes.readUInt32BE(20)
+  if (width <= 0 || width > maxWidth || height <= 0 || height > maxHeight) return 'invalid'
+  return { width, height }
+}
+
+/**
+ * Captures Eva's own full BrowserWindow WebContents — including open tabs,
+ * settings, and in-DOM modal dialogs — while the renderer's transient secret
+ * redaction shield is active. Never captures the OS desktop or other apps.
+ */
+export async function captureWindowSnapshot(input: WindowInput): Promise<AppearanceSnapshotResult> {
+  if (!windowReady(input)) return { state: 'blocked' }
+  try {
+    const size = windowSize(input)
+    const before = await input.attest()
+    if (!before || !windowReady(input) || !validWindowRegion(before) || windowSize(input) !== size) return { state: 'blocked' }
+    const image = await input.window.webContents.capturePage()
+    const after = await input.attest()
+    if (!after || !windowReady(input) || !validWindowRegion(after) || !matchesWindow(before, after) || windowSize(input) !== size) return { state: 'stale' }
+    if (image.isEmpty()) return { state: 'capture_failed' }
+    const original = image.getSize()
+    if (!Number.isSafeInteger(original.width) || !Number.isSafeInteger(original.height)
+      || original.width <= 0 || original.height <= 0
+      || original.width > 8192 || original.height > 8192 || original.width * original.height > 16_777_216) return { state: 'capture_failed' }
+    let encoded: { width: number; height: number; bytes: Buffer } | null = null
+    let sawTooLarge = false
+    for (const [targetWidth, targetHeight] of WINDOW_SCALE_TARGETS) {
+      const scale = Math.min(1, targetWidth / original.width, targetHeight / original.height)
+      const candidate = scale < 1
+        ? image.resize({
+          width: Math.max(1, Math.floor(original.width * scale)),
+          height: Math.max(1, Math.floor(original.height * scale)),
+          quality: 'best'
+        })
+        : image
+      const bytes = candidate.toPNG()
+      const check = validPng(bytes, MAX_WINDOW_PNG_BYTES, MAX_WINDOW_WIDTH, MAX_WINDOW_HEIGHT)
+      if (check === 'too_large') {
+        sawTooLarge = true
+        bytes.fill(0)
+        continue
+      }
+      if (check === 'invalid') {
+        bytes.fill(0)
+        return { state: 'capture_failed' }
+      }
+      encoded = { width: check.width, height: check.height, bytes }
+      break
+    }
+    if (!encoded) return { state: sawTooLarge ? 'image_too_large' : 'capture_failed' }
+    // Verify grant, window state, and active secret shield before releasing bytes.
+    const final = await input.attest()
+    if (!final || !windowReady(input) || !validWindowRegion(final) || !matchesWindow(before, final) || windowSize(input) !== size) {
+      encoded.bytes.fill(0)
+      return { state: 'stale' }
+    }
+    return { state: 'captured', mimeType: 'image/png', width: encoded.width, height: encoded.height, bytes: encoded.bytes }
+  } catch {
     return { state: 'capture_failed' }
   }
 }

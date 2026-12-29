@@ -302,6 +302,7 @@ describe('local assistant owner consent',()=>{
     expect(within(modal).queryByText(snapshots)).toBeNull()
     fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
     expect(within(modal).getByText(snapshots)).toBeTruthy()
+    expect(within(modal).queryByText(/Screenshots of the visible Eva application interface/)).toBeNull()
     expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
     const verified=within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement
     const allow=within(modal).getByRole('button',{name:'Allow full access'}) as HTMLButtonElement
@@ -335,6 +336,53 @@ describe('local assistant owner consent',()=>{
       payload:JSON.stringify({fingerprint,scope_kind:'hive_inventory'})
     }))
   })
+  it('explicitly lists and grants full Eva window snapshots only after new owner verification',()=>{
+    locale.value='en'
+    const {rerender}=render(surface([]))
+    const pending={...grant,allow_ui_snapshot:false,allow_ui_window_snapshot:false}
+    rerender(surface([response({grants:[pending],projects})]))
+    const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    expect(within(modal).getByText(/Screenshots of the visible Eva application interface. Sensitive or user-generated content may be masked/)).toBeTruthy()
+    expect(within(modal).getByText(/A screenshot may show permitted information visible in Eva/)).toBeTruthy()
+    const allow=within(modal).getByRole('button',{name:'Allow full access'}) as HTMLButtonElement
+    expect(allow.disabled).toBe(true)
+    expect(operations()).toEqual(['local_bridge.owner_list'])
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    fireEvent.click(allow)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true,allow_ui_window_snapshot:true})
+    }))
+    const active={...pending,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true,allow_ui_window_snapshot:true}
+    rerender(surface([response(active)]))
+    rerender(surface([response({proposals:[]})]))
+    expect(screen.getByText('Eva window screenshots allowed')).toBeTruthy()
+  })
+
+  it('does not broaden old full access without new consent and rejects an ACK that omits the requested window scope',()=>{
+    locale.value='en'
+    const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true,allow_ui_window_snapshot:false}
+    const {rerender}=render(surface([]))
+    rerender(surface([response({grants:[active],projects})]))
+    rerender(surface([response({proposals:[]})]))
+    expect(screen.getByText('Eva window screenshots not granted')).toBeTruthy()
+    expect(operations()).not.toContain('local_bridge.owner_update_scope')
+    fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
+    const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
+    const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    fireEvent.click(save)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true,allow_ui_window_snapshot:true})
+    }))
+    rerender(surface([response({...active,version:3})]))
+    expect(within(modal).getByText('Invalid local assistant response.')).toBeTruthy()
+    expect(screen.queryByText('Eva window screenshots allowed')).toBeNull()
+  })
+
   it('does not silently upgrade existing full access to updater access',()=>{
     locale.value='en'
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:false,allow_ordinary_tasks:false}

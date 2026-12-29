@@ -71,6 +71,18 @@ public class ChatPendingDraftsTest {
         assertEquals("edit",store.draft("chat"));
         q.complete(a);assertSame(d,q.begin());assertFalse(q.discardWaiting(d,drafts));q.complete(d);assertTrue(q.isEmpty());
     }
+    @Test public void recoveredPendingEntriesBlockOnlyKnownProviderOrFailClosedForLegacy()throws Exception{
+        Store store=new Store();ChatPendingDrafts drafts=new ChatPendingDrafts(store);
+        assertTrue(drafts.enqueue("chat","new","text","","","","routmy"));
+        assertTrue(drafts.enqueue("chat","legacy","old"));
+        List<ChatPendingDrafts.Entry> recovered=drafts.reconcile("chat",Set.of());
+        assertTrue(recovered.get(0).blocksProvider(RouterProvider.ROUTMY));
+        assertFalse(recovered.get(0).blocksProvider(RouterProvider.DEEPSEEK));
+        for(RouterProvider route:RouterProvider.values())assertTrue(recovered.get(1).blocksProvider(route));
+        assertFalse(drafts.enqueue("chat","invalid","text","","","","unknown"));
+        assertTrue(drafts.remove("chat","legacy"));
+        assertEquals("routmy",drafts.reconcile("chat",Set.of()).get(0).provider);
+    }
     @Test public void failedPersistenceDoesNotClearDraftAndCapacityIsBounded()throws Exception{
         Store store=new Store();ChatPendingDrafts queue=new ChatPendingDrafts(store);
         store.drafts.put("chat","typed");store.fail=true;

@@ -1190,6 +1190,21 @@ pub async fn fetch_available_models(
 impl ModelGateway {
     /// Builds a gateway from validated route configuration.
     pub fn from_config(config: &ModelGatewayConfig) -> Result<Self, ProviderError> {
+        // Desktop's named LiteRouter sibling routes exist only for exact
+        // account/quota inspection in Core. They must never be selectable for
+        // inference or policy fallback, even under Any/prefer-free routing.
+        let inspection_only = |name: &str, route: &ModelRouteConfig| {
+            name.starts_with("literouter-key-") && route.provider == ProviderKind::LiteRouter
+        };
+        if config
+            .routes
+            .get(&config.default_route)
+            .is_some_and(|route| inspection_only(&config.default_route, route))
+        {
+            return Err(ProviderError::Config(
+                "credential_inspection_route_not_dispatchable".into(),
+            ));
+        }
         if !config.routes.contains_key(&config.default_route) {
             return Err(ProviderError::Config(format!(
                 "default model route '{}' not configured",
@@ -1204,6 +1219,9 @@ impl ModelGateway {
         let mut route_rate_limits = HashMap::new();
         let mut verified_free_route_identities = HashMap::new();
         for (name, route_config) in &config.routes {
+            if inspection_only(name, route_config) {
+                continue;
+            }
             routes.insert(name.clone(), build_provider(name, route_config)?);
             if let Ok(identity) = Self::verified_free_route_identity_for_config(name, route_config)
             {
@@ -3404,6 +3422,51 @@ mod tests {
             .expect("hive request succeeds");
         assert_eq!(hive_result.selected_route, "hive");
         assert!(hive_result.fallback_chain.is_empty());
+    }
+
+    #[test]
+    fn named_literouter_inspection_credentials_never_become_inference_routes() {
+        let config = ModelGatewayConfig {
+            default_route: "literouter".into(),
+            routes: HashMap::from([
+                (
+                    "literouter".into(),
+                    ModelRouteConfig::literouter(
+                        "fixture-key",
+                        "https://api.literouter.com/v1",
+                        "fixture/model",
+                    ),
+                ),
+                (
+                    "literouter-key-other".into(),
+                    ModelRouteConfig::literouter(
+                        "fixture-other",
+                        "https://api.literouter.com/v1",
+                        "fixture/model",
+                    ),
+                ),
+            ]),
+        };
+        let gateway = ModelGateway::from_config(&config).unwrap();
+        assert_eq!(
+            gateway.route_model_name("literouter").unwrap(),
+            "fixture/model"
+        );
+        assert!(gateway.route_model_name("literouter-key-other").is_err());
+        assert!(gateway
+            .resolve_route(Some("literouter-key-other"), None)
+            .is_err());
+        assert!(!gateway
+            .route_candidates()
+            .iter()
+            .any(|route| route.route_id == "literouter-key-other"));
+        // The configuration remains available for exact account inspection.
+        assert!(config.routes.contains_key("literouter-key-other"));
+        let invalid = ModelGatewayConfig {
+            default_route: "literouter-key-other".into(),
+            ..config
+        };
+        assert!(ModelGateway::from_config(&invalid).is_err());
     }
 
     #[test]

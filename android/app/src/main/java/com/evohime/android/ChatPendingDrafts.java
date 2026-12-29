@@ -9,9 +9,20 @@ final class ChatPendingDrafts {
     static final int LIMIT=20;
     private static final Object LOCK=new Object();
     static final class Entry {
-        final String turn,prompt,imageDigest,imageProvider,imageModel;
-        Entry(String turn,String prompt){this(turn,prompt,"","","");}
-        Entry(String turn,String prompt,String imageDigest,String imageProvider,String imageModel){this.turn=turn;this.prompt=prompt;this.imageDigest=imageDigest;this.imageProvider=imageProvider;this.imageModel=imageModel;}
+        final String turn,prompt,imageDigest,imageProvider,imageModel,provider;
+        Entry(String turn,String prompt){this(turn,prompt,"","","","");}
+        Entry(String turn,String prompt,String imageDigest,String imageProvider,String imageModel){this(turn,prompt,imageDigest,imageProvider,imageModel,imageProvider);}
+        Entry(String turn,String prompt,String imageDigest,String imageProvider,String imageModel,String provider){
+            this.turn=turn;this.prompt=prompt;this.imageDigest=imageDigest;this.imageProvider=imageProvider;this.imageModel=imageModel;this.provider=provider;
+        }
+        // Old text-only pending entries never stored a provider. Unknown
+        // ownership must not authorize active-key mutation for any vendor.
+        boolean blocksProvider(RouterProvider route){
+            String effective=provider.isEmpty()?imageProvider:provider;
+            if(effective.isEmpty())return true;
+            for(RouterProvider known:RouterProvider.values())if(known.id.equals(effective))return known==route;
+            return true;
+        }
     }
     interface Store {
         List<Entry> read(String chat)throws Exception;
@@ -30,14 +41,26 @@ final class ChatPendingDrafts {
     }
     boolean enqueue(String chat,String turn,String prompt)throws Exception{return enqueue(chat,turn,prompt,"","","");}
     boolean enqueue(String chat,String turn,String prompt,String imageDigest,String imageProvider,String imageModel)throws Exception{
+        return enqueue(chat,turn,prompt,imageDigest,imageProvider,imageModel,imageProvider);
+    }
+    boolean enqueue(String chat,String turn,String prompt,String imageDigest,String imageProvider,String imageModel,String provider)throws Exception{
         synchronized(LOCK){
-            if(!validImageReference(imageDigest,imageProvider,imageModel))return false;
+            if(!validImageReference(imageDigest,imageProvider,imageModel)||!validProviderReference(provider,imageProvider))return false;
             List<Entry> entries=new ArrayList<>(store.read(chat));
             if(entries.size()>=LIMIT||chat.isEmpty()||turn.isEmpty()||prompt.trim().isEmpty())return false;
             for(Entry entry:entries)if(entry.turn.equals(turn))return false;
-            entries.add(new Entry(turn,prompt,imageDigest,imageProvider,imageModel));
+            entries.add(new Entry(turn,prompt,imageDigest,imageProvider,imageModel,provider));
             return store.write(chat,entries,"");
         }
+    }
+    static boolean validProviderReference(String provider,String imageProvider){
+        if(provider==null||imageProvider==null)return false;
+        if(!provider.isEmpty()){
+            boolean known=false;
+            for(RouterProvider route:RouterProvider.values())if(route.id.equals(provider))known=true;
+            if(!known)return false;
+        }
+        return imageProvider.isEmpty()||provider.isEmpty()||imageProvider.equals(provider);
     }
     static boolean validImageReference(String digest,String provider,String model){
         if(digest==null||provider==null||model==null)return false;

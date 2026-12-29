@@ -85,10 +85,14 @@ public final class MainActivity extends Activity {
         ChatRuntime(String id){
             this.id=id;
             android.content.SharedPreferences prefs=getPreferences(0),routePrefs=chatRoutePreferences();
-            provider=RouterProvider.fromId(routePrefs.getString(id+":provider",prefs.getString("active_provider","literouter")));
+            String storedProvider=routePrefs.getString(id+":provider",prefs.getString("active_provider","literouter"));
+            provider=RouterProvider.fromId(storedProvider);
             effort=ChatEffort.fromId(routePrefs.getString(id+":effort",prefs.getString("chat_reasoning_effort","auto")));
             for(RouterProvider route:RouterProvider.values())
                 models.put(route,routePrefs.getString(id+":model:"+route.id,prefs.getString(route.modelPref(),"")));
+            // Unknown stored provider is only a display fallback, not an
+            // authorized route. Require fresh explicit model selection.
+            if(!provider.id.equals(storedProvider))models.put(provider,"");
             messages=vertical();messages.setPadding(dp(2),dp(4),dp(2),dp(12));
             messages.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(ui==this)refreshJumpToLatest();});
             companionChatId=id;
@@ -226,12 +230,10 @@ public final class MainActivity extends Activity {
     private boolean coreChanging, coreMonitoring;
     private final android.os.Handler coreHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable coreCheck=()->ensureCore();
-    private EditText apiKeyInput;
-    private Button saveKey;
+
     private Spinner providerPicker;
     private ProviderSelection providerSelection=new ProviderSelection(RouterProvider.LITEROUTER,RouterProvider.LITEROUTER);
-    private Button changeKey;
-    private boolean editingKey;
+
     private final HashSet<String> routFreeModels=new HashSet<>();
     private TextView providerKeyState;
     private LinearLayout liteRouterAccountPanel, providerAccountPanel;
@@ -239,10 +241,10 @@ public final class MainActivity extends Activity {
     private Button providerAccountRefresh,providerAccountCabinet;
     private int providerAccountGeneration;
     private boolean sendShowsStop;
-    private Runnable liteRouterReload,liteRouterFetch;
+    private Runnable providerKeysReload,liteRouterReload,liteRouterFetch;
     private JSONObject liteRouterSnapshot;
     private String liteRouterScopeSlot="",liteRouterScopeRevision="";
-    private boolean liteRouterFetching,liteRouterRefreshFailed;
+    private boolean liteRouterFetching,liteRouterRefreshFailed,liteRouterAutoRefreshAllowed;
     private long liteRouterFetchStarted=-60_000L;
     private TextView chatLiteRouterQuota;
     private static final long CHAT_QUOTA_REFRESH_MS=60_000L;
@@ -386,17 +388,7 @@ public final class MainActivity extends Activity {
         refreshAssistantStatus();
         LinearLayout panel=section(settingsContent,lr("Провайдеры моделей","Model providers"),3);
         providerPicker=evaSpinner();ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter","DeepSeek"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
-        apiKeyInput=new EditText(this);apiKeyInput.setHint("Новый API-ключ");apiKeyInput.setInputType(129);apiKeyInput.setSaveEnabled(false);panel.addView(apiKeyInput);
-        providerKeyState=label("",13,MUTED);panel.addView(providerKeyState);
-        providerKeySaved=ProviderSecret.isSaved(this,providerSelection.settings());
-        changeKey=new Button(this);changeKey.setText("Заменить ключ");panel.addView(changeKey);
-        changeKey.setOnClickListener(v->{editingKey=!editingKey;apiKeyInput.setText("");renderProviderKeyState();if(editingKey)apiKeyInput.requestFocus();});
-        renderProviderKeyState();
-        apiKeyInput.addTextChangedListener(new TextWatcher(){
-            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-            @Override public void onTextChanged(CharSequence s,int start,int before,int count){renderProviderKeyState();}
-            @Override public void afterTextChanged(Editable s){}
-        });
+        buildProviderKeyManagement(panel);
         panel.addView(label(lr("Модель и провайдер для разговора выбираются в чате.","Choose the chat provider and model in the chat composer."),13,MUTED));
         buildLiteRouterAccount(panel);
         providerAccountPanel=vertical();panel.addView(providerAccountPanel);
@@ -411,25 +403,6 @@ public final class MainActivity extends Activity {
             catch(RuntimeException ignored){Toast.makeText(this,lr("Браузер недоступен","Browser unavailable"),Toast.LENGTH_SHORT).show();}
         });
         resetProviderAccount();
-        saveKey=new Button(this);saveKey.setText("Сохранить ключ");panel.addView(saveKey);renderProviderKeyState();
-        saveKey.setOnClickListener(v->{try{
-            String enteredKey=apiKeyInput.getText().toString().trim();
-            if(enteredKey.isEmpty()){apiKeyInput.setError("Введите API-ключ");return;}
-            RouterProvider edited=providerSelection.settings();
-            if(providerInUse(edited)){apiKeyInput.setError(lr("Сначала завершите очередь этого провайдера","Finish this provider's chat queue first"));return;}
-            ProviderSecret.save(this,edited,enteredKey);
-            providerKeySaved=ProviderSecret.isSaved(this,edited);editingKey=false;apiKeyInput.setText("");renderProviderKeyState();
-            if(edited==RouterProvider.LITEROUTER&&liteRouterReload!=null)liteRouterReload.run();
-            resetProviderAccount();
-            if(currentPage==4)refreshProviderAccount();
-            if(providerSelection.affectsChatCatalog(edited)){
-                invalidateChatCatalog();
-                if(chatProviderKeySaved()&&openMenu==ComposerMenu.MODEL)loadModelCatalog();
-            }
-            refreshComposerOptions();
-            String message="API-ключ сохранён в Android Keystore.";
-            Toast.makeText(this,message,Toast.LENGTH_LONG).show();
-        }catch(Exception e){Toast.makeText(this,"Не удалось сохранить настройки. Проверьте Android Keystore.",Toast.LENGTH_LONG).show();}});
         providerPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(parent.getSelectedItemPosition()==position&&position>=0&&position<RouterProvider.values().length)switchSettingsProvider(RouterProvider.values()[position]);}
             @Override public void onNothingSelected(AdapterView<?> parent){}
@@ -486,7 +459,7 @@ public final class MainActivity extends Activity {
         styleSection(diagnostics);stylePrimaryButton(export);
         addGroupHeading(advanced,"Подробные состояния компонентов");advanced.addView(moduleOverviewRows);
         styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
-        stylePrimaryButton(saveKey);stylePrimaryButton(download);
+        stylePrimaryButton(download);
         providerSettingsBody=foldSection(panel,!providerKeySaved,()->SettingsPresentation.providerSummary(providerSelection.settings().id,providerKeySaved),refresh->providerSettingsSummary=refresh);
         foldSection(updatePanel,false);
         updateBody=(LinearLayout)updatePanel.getChildAt(1);
@@ -602,14 +575,15 @@ public final class MainActivity extends Activity {
             int pos=routePicker.getSelectedItemPosition();
             if(pos<=0||!tlsVerifierReady)return;
             RouterProvider route=RouterProvider.values()[pos-1];
-            if(!ProviderSecret.isSaved(this,route)){
-                routeHint.setText("Сначала сохраните API-ключ "+route.title+".");return;
+            ProviderKeys.CredentialRef credential=ProviderKeys.capture(this,route);
+            if(credential==null){
+                routeHint.setText("Сначала выберите API-ключ "+route.title+".");return;
             }
             int request=++generation[0];load.setEnabled(false);routeHint.setText("Загружаю каталог…");
             new Thread(()->{
                 ArrayList<String> ids=new ArrayList<>();boolean ok=false;
                 try{
-                    String response=NativeBridge.modelCatalog(route.id,ProviderSecret.load(this,route));
+                    String response=NativeBridge.modelCatalog(route.id,ProviderKeys.loadExact(this,credential));
                     String body=AssistantPrompt.preparedText(response);
                     if(!body.isEmpty()){
                         JSONArray rows=new JSONArray(body);
@@ -621,6 +595,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->{
                     if(isDestroyed()||isFinishing()||generation[0]!=request||routePicker.getSelectedItemPosition()!=pos)return;
                     load.setEnabled(true);
+                    if(!ProviderKeys.current(this,credential)){routeHint.setText(lr("Ключ изменился. Обновите список.","Key changed. Refresh the list."));return;}
                     if(!loaded||ids.isEmpty()){routeHint.setText("Каталог недоступен или пуст. Можно указать ID вручную.");return;}
                     model.setAdapter(pickerAdapter(ids));
                     routeHint.setText("Найдено моделей: "+ids.size()+". Начните вводить название или откройте список.");
@@ -772,14 +747,8 @@ public final class MainActivity extends Activity {
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private void renderProviderKeyState(){
-        if(providerKeyState==null)return;
-        providerKeyState.setText(ProviderKeyStatus.label(providerKeySaved,apiKeyInput!=null && apiKeyInput.length()>0));
-        boolean named=ProviderKeyStatus.usesNamedKeys(providerSelection.settings());
-        providerKeyState.setVisibility(named?View.GONE:View.VISIBLE);
-        apiKeyInput.setVisibility(!named&&(!providerKeySaved||editingKey)?View.VISIBLE:View.GONE);
-        changeKey.setVisibility(!named&&providerKeySaved?View.VISIBLE:View.GONE);
-        changeKey.setText(editingKey?lr("Отмена замены","Cancel replacement"):lr("Заменить ключ","Replace key"));
-        if(saveKey!=null)saveKey.setVisibility(!named&&(!providerKeySaved||editingKey)?View.VISIBLE:View.GONE);
+        providerKeySaved=ProviderSecret.isSaved(this,providerSelection.settings());
+        if(providerKeyState!=null)providerKeyState.setText(providerKeySaved?lr("Активный ключ сохранён","Active key saved"):lr("Выберите активный ключ","Select an active key"));
         if(providerSettingsSummary!=null)providerSettingsSummary.run();
     }
     private boolean chatProviderKeySaved(){return ProviderSecret.isSaved(this,providerSelection.chat());}
@@ -787,12 +756,131 @@ public final class MainActivity extends Activity {
         if(!providerSelection.selectSettings(next))return;
         getPreferences(0).edit().putString("settings_provider",next.id).apply();
         if(providerPicker.getSelectedItemPosition()!=next.ordinal())providerPicker.setSelection(next.ordinal());
-        providerKeySaved=ProviderSecret.isSaved(this,next);editingKey=false;apiKeyInput.setText("");
         if(liteRouterAccountPanel!=null)liteRouterAccountPanel.setVisibility(next==RouterProvider.LITEROUTER?View.VISIBLE:View.GONE);
         resetProviderAccount();
-        renderProviderKeyState();
-        if(currentPage==4)refreshProviderAccount();
-        if(next==RouterProvider.LITEROUTER&&liteRouterReload!=null)liteRouterReload.run();
+        if(providerKeysReload!=null)providerKeysReload.run();else renderProviderKeyState();
+    }
+
+    private boolean activeCredentialBlocked(RouterProvider route){
+        if(providerInUse(route)||AssistantConversation.credentialInUse(route))return true;
+        AndroidPendingDraftStore pendingStore=new AndroidPendingDraftStore(getSharedPreferences("chat_drafts",MODE_PRIVATE));
+        return pendingStore.blocksCredentialChange(route);
+    }
+    private boolean editProviderCredential(RouterProvider route,boolean changesActive,HiveJobService.CredentialEdit action)throws Exception{
+        if(providerSelection.settings()!=route)throw new IllegalStateException("Provider selection changed");
+        if(changesActive&&(activeCredentialBlocked(route)||!HiveJobService.mutateActiveCredential(this,route,action))){
+            Toast.makeText(this,lr("Сначала завершите или отмените запросы и остановите включённые задачи этого провайдера. Старые незавершённые запросы также могут блокировать смену.","Finish or discard pending requests and pause enabled tasks for this provider. Older pending requests may also block key changes."),Toast.LENGTH_LONG).show();
+            return false;
+        }
+        if(!changesActive)action.run();
+        return true;
+    }
+    private void providerCredentialChanged(RouterProvider route,boolean changedActive){
+        if(providerKeysReload!=null)providerKeysReload.run();else renderProviderKeyState();
+        if(changedActive){
+            if(route==RouterProvider.LITEROUTER){clearLiteRouterSnapshot();if(liteRouterReload!=null)liteRouterReload.run();}
+            if(providerSelection.settings()==route)resetProviderAccount();
+            if(providerSelection.affectsChatCatalog(route))invalidateChatCatalog(false);
+        }else if(route==RouterProvider.LITEROUTER)renderChatLiteRouterQuota();
+    }
+    private void buildProviderKeyManagement(LinearLayout panel){
+        providerKeyState=label("",13,MUTED);panel.addView(providerKeyState);
+        panel.addView(label(lr("Сохранённые ключи","Saved keys"),12,MUTED));
+        Spinner keys=evaSpinner();panel.addView(keys);
+        Button activate=action(lr("Сделать активным","Set active"));
+        Button add=action(lr("Добавить ключ","Add key"));
+        Button edit=action(lr("Изменить ключ","Edit key"));
+        Button remove=action(lr("Удалить ключ","Remove key"));
+        panel.addView(activate);panel.addView(add);panel.addView(edit);panel.addView(remove);stylePrimaryButton(add);
+        final ProviderKeyRegistry.Snapshot[] shown={null};
+        final boolean english="en".equals(java.util.Locale.getDefault().getLanguage());
+        Runnable fill=()->{
+            renderProviderKeyState();
+            RouterProvider route=providerSelection.settings();
+            ArrayList<String> labels=new ArrayList<>();int activeIndex=-1;
+            try{
+                shown[0]=ProviderKeys.snapshot(this,route);
+                ProviderKeyRegistry.Snapshot state=shown[0];
+                for(int i=0;i<state.entries.size();i++){
+                    ProviderKeyRegistry.Entry entry=state.entries.get(i);
+                    String name=ProviderKeyRegistry.displayName(entry,route,i,english);
+                    if(entry.id.equals(state.selected)){activeIndex=i;name+=" · "+lr("активный","active");}
+                    labels.add(name);
+                }
+                ProviderKeyRegistry.Entry current=state.active();
+                if(current!=null&&activeIndex>=0)providerKeyState.setText(lr("Активный ключ: ","Active key: ")+ProviderKeyRegistry.displayName(current,route,activeIndex,english));
+                else providerKeyState.setText(lr("Активный ключ не выбран","No active key selected"));
+                add.setEnabled(true);
+            }catch(RuntimeException unavailable){
+                shown[0]=null;providerKeyState.setText(lr("Реестр ключей недоступен. Сохранённые данные не изменены.","Credential registry unavailable. Saved data is unchanged."));
+                add.setEnabled(false);
+            }
+            boolean available=shown[0]!=null&&!shown[0].entries.isEmpty();
+            if(labels.isEmpty())labels.add(lr("Нет сохранённых ключей","No saved keys"));
+            keys.setAdapter(pickerAdapter(labels));keys.setSelection(Math.max(0,activeIndex));
+            keys.setEnabled(available);activate.setEnabled(available);edit.setEnabled(available);remove.setEnabled(available);
+        };
+        providerKeysReload=fill;fill.run();
+        // Spinner selection is display-only. Only the explicit active button
+        // changes the account, so programmatic fills cannot rotate credentials.
+        activate.setOnClickListener(v->{
+            ProviderKeyRegistry.Snapshot state=shown[0];int pos=keys.getSelectedItemPosition();
+            if(state==null||pos<0||pos>=state.entries.size())return;
+            ProviderKeyRegistry.Entry entry=state.entries.get(pos);
+            if(entry.id.equals(state.selected))return;
+            try{
+                if(editProviderCredential(state.provider,true,()->ProviderKeys.select(this,state.provider,entry.id,entry.revision,state.selected)))
+                    providerCredentialChanged(state.provider,true);
+            }catch(Exception error){Toast.makeText(this,lr("Не удалось выбрать ключ","Unable to select key"),Toast.LENGTH_LONG).show();fill.run();}
+        });
+        add.setOnClickListener(v->{
+            ProviderKeyRegistry.Snapshot state=shown[0];
+            if(state!=null)showProviderKeyEditor(state,null);
+        });
+        edit.setOnClickListener(v->{
+            ProviderKeyRegistry.Snapshot state=shown[0];int pos=keys.getSelectedItemPosition();
+            if(state!=null&&pos>=0&&pos<state.entries.size())showProviderKeyEditor(state,state.entries.get(pos));
+        });
+        remove.setOnClickListener(v->{
+            ProviderKeyRegistry.Snapshot state=shown[0];int pos=keys.getSelectedItemPosition();
+            if(state==null||pos<0||pos>=state.entries.size())return;
+            ProviderKeyRegistry.Entry entry=state.entries.get(pos);boolean active=entry.id.equals(state.selected);
+            new EvaDialogBuilder().setTitle(lr("Удалить сохранённый ключ?","Remove saved key?"))
+                .setDangerousPositive().setNegativeButton(lr("Отмена","Cancel"),null)
+                .setPositiveButton(lr("Удалить","Remove"),(d,w)->{
+                    try{
+                        if(editProviderCredential(state.provider,active,()->ProviderKeys.remove(this,state.provider,entry.id,entry.revision,state.selected)))
+                            providerCredentialChanged(state.provider,active);
+                    }catch(Exception error){Toast.makeText(this,lr("Не удалось удалить ключ","Unable to remove key"),Toast.LENGTH_LONG).show();fill.run();}
+                }).show();
+        });
+    }
+    private void showProviderKeyEditor(ProviderKeyRegistry.Snapshot state,ProviderKeyRegistry.Entry entry){
+        LinearLayout form=vertical();
+        EditText name= new EditText(this);name.setSingleLine(true);name.setHint(lr("Название ключа","Key name"));
+        if(entry!=null)name.setText(entry.name);form.addView(name);
+        EditText key=new EditText(this);key.setSingleLine(true);key.setInputType(129);key.setSaveEnabled(false);
+        key.setHint(entry==null?"API-ключ":lr("Новый API-ключ (необязательно)","New API key (optional)"));form.addView(key);
+        if(entry==null)form.addView(label(lr("Добавленный ключ не станет активным автоматически.","The new key will not be activated automatically."),12,MUTED));
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(state.provider.title+" · "+(entry==null?lr("Новый ключ","New key"):lr("Изменить ключ","Edit key")))
+            .setView(form).setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),null).create();
+        dialog.setOnDismissListener(d->key.setText(""));
+        dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
+            String normalized=ProviderKeyRegistry.normalizeName(name.getText().toString());
+            String replacement=key.getText().toString().trim();
+            if(normalized==null||(entry==null&&normalized.isEmpty())){name.setError(lr("Укажите название ключа","Enter a key name"));return;}
+            if(entry==null&&replacement.isEmpty()){key.setError(lr("Введите API-ключ","Enter API key"));return;}
+            boolean changesActive=entry!=null&&entry.id.equals(state.selected)&&!replacement.isEmpty();
+            try{
+                if(editProviderCredential(state.provider,changesActive,()->{
+                    if(entry==null)ProviderKeys.add(this,state.provider,normalized,replacement);
+                    else ProviderKeys.update(this,state.provider,entry.id,entry.revision,state.selected,normalized,replacement);
+                })){
+                    providerCredentialChanged(state.provider,changesActive);dialog.dismiss();
+                }
+            }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
+        }));
+        dialog.show();
     }
 
     private void resetProviderAccount(){
@@ -809,6 +897,8 @@ public final class MainActivity extends Activity {
     private void refreshProviderAccount(){
         final RouterProvider route=providerSelection.settings();
         if(providerAccountRefresh==null||!providerAccountRefresh.isEnabled()||!ProviderAccountPresentation.supportsSnapshot(route)||!ProviderSecret.isSaved(this,route)||!tlsVerifierReady)return;
+        final ProviderKeys.CredentialRef credential=ProviderKeys.capture(this,route);
+        if(credential==null)return;
         final int request=++providerAccountGeneration;
         final boolean english="en".equals(java.util.Locale.getDefault().getLanguage());
         providerAccountRefresh.setEnabled(false);providerAccountSummary.setVisibility(View.VISIBLE);
@@ -816,7 +906,7 @@ public final class MainActivity extends Activity {
         new Thread(()->{
             String summary=null;
             try{
-                String response=NativeBridge.providerAccount(route.id,ProviderSecret.load(this,route));
+                String response=NativeBridge.providerAccount(route.id,ProviderKeys.loadExact(this,credential));
                 if(response!=null&&response.startsWith("OK\n"))
                     summary=ProviderAccountPresentation.format(route,new JSONObject(response.substring(3)),english);
             }catch(Exception|LinkageError ignored){}
@@ -824,6 +914,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(isDestroyed()||isFinishing()||request!=providerAccountGeneration||providerSelection.settings()!=route)return;
                 providerAccountRefresh.setEnabled(ProviderSecret.isSaved(this,route));
+                if(!ProviderKeys.current(this,credential)){providerAccountSummary.setText(lr("Ключ изменился. Обновите данные.","Key changed. Refresh account."));return;}
                 providerAccountSummary.setText(result==null?lr("Не удалось получить данные аккаунта","Account data unavailable"):result);
             });
         },"eva-provider-account").start();
@@ -835,7 +926,7 @@ public final class MainActivity extends Activity {
 
     private void clearLiteRouterSnapshot(){
         liteRouterAccountRequest.incrementAndGet();
-        liteRouterSnapshot=null;liteRouterFetching=false;liteRouterRefreshFailed=false;
+        liteRouterSnapshot=null;liteRouterFetching=false;liteRouterRefreshFailed=false;liteRouterAutoRefreshAllowed=false;
         liteRouterScopeSlot="";liteRouterScopeRevision="";
         liteRouterFetchStarted=-CHAT_QUOTA_REFRESH_MS;
         renderChatLiteRouterQuota();
@@ -849,7 +940,7 @@ public final class MainActivity extends Activity {
         if(!liteRouterScopeSlot.isEmpty()&&!liteRouterScopeMatches())clearLiteRouterSnapshot();
         renderChatLiteRouterQuota();
         coreHandler.removeCallbacks(chatQuotaTick);
-        if(!updateForeground||!chatLiteRouterVisible()||!LiteRouterKeys.saved(this)||liteRouterFetch==null)return;
+        if(!updateForeground||!chatLiteRouterVisible()||!LiteRouterKeys.saved(this)||liteRouterFetch==null||!liteRouterAutoRefreshAllowed)return;
         long elapsed=android.os.SystemClock.elapsedRealtime()-liteRouterFetchStarted;
         // Use the shared, rate-limited Core account snapshot even during a model turn.
         if(!liteRouterFetching&&elapsed>=CHAT_QUOTA_REFRESH_MS){
@@ -946,14 +1037,8 @@ public final class MainActivity extends Activity {
         liteRouterAccountPanel=vertical();parent.addView(liteRouterAccountPanel);
         liteRouterAccountPanel.setVisibility(providerSelection.settings()==RouterProvider.LITEROUTER?View.VISIBLE:View.GONE);
         LinearLayout panel=liteRouterAccountPanel;
-        panel.addView(label(lr("LiteRouter · Подключение","LiteRouter · Connection"),16,0xffdbeafe));
-        TextView connectHint=label(lr("Войдите в официальный кабинет, создайте API-ключ и вставьте его сюда.","Sign in to the official dashboard, create an API key, then paste it here."),13,MUTED);panel.addView(connectHint);
-        TextView status=label(lr("Нет данных","No data"),13,MUTED);panel.addView(status);
-        panel.addView(label(lr("Активный ключ","Active key"),12,MUTED));
-        Spinner keys=evaSpinner();panel.addView(keys);
-        Button add=action(lr("Подключить LiteRouter","Connect LiteRouter"));panel.addView(add);
-        stylePrimaryButton(add);
-        final boolean[] filling={false};
+        panel.addView(label(lr("LiteRouter · Лимиты и баланс","LiteRouter · Quota and balance"),16,0xffdbeafe));
+        TextView status=label(lr("Нет данных. Обновите вручную.","No data. Refresh manually."),13,MUTED);panel.addView(status);
         TextView summary=label("",15,0xffdbeafe);panel.addView(summary);
         LinearLayout quotas=vertical();panel.addView(quotas);
         Runnable render=()->{
@@ -962,19 +1047,6 @@ public final class MainActivity extends Activity {
             summary.setText(LiteRouterAccountPresentation.compactSummary(snapshot,"en".equals(java.util.Locale.getDefault().getLanguage())));
             renderLiteRouterQuotas(quotas,snapshot);
         };
-        Runnable fill=()->{
-            ArrayList<String> slots=LiteRouterKeys.list(this);
-            ArrayList<String> names=new ArrayList<>();
-            for(int i=0;i<slots.size();i++)names.add(LiteRouterKeys.displayName(LiteRouterKeys.name(this,slots.get(i)),slots.get(i),i,"en".equals(java.util.Locale.getDefault().getLanguage())));
-            if(names.isEmpty())names.add(lr("Нет сохранённых ключей","No saved keys"));
-            connectHint.setVisibility(slots.isEmpty()?View.VISIBLE:View.GONE);
-            add.setText(slots.isEmpty()?lr("Подключить LiteRouter","Connect LiteRouter"):lr("Добавить ключ","Add key"));
-            filling[0]=true;
-            keys.setAdapter(pickerAdapter(names));
-            keys.setSelection(Math.max(0,slots.indexOf(LiteRouterKeys.selected(this))));
-            filling[0]=false;
-        };
-        fill.run();
         LinearLayout actions=new LinearLayout(this);panel.addView(actions);
         Button refresh=action(lr("Обновить","Refresh"));actions.addView(refresh,new LinearLayout.LayoutParams(0,-2,1f));
         Button dashboard=action(lr("Личный кабинет","Account dashboard"));actions.addView(dashboard,new LinearLayout.LayoutParams(0,-2,1f));
@@ -983,17 +1055,17 @@ public final class MainActivity extends Activity {
             if(!liteRouterScopeSlot.isEmpty()&&!liteRouterScopeMatches())clearLiteRouterSnapshot();
             if(liteRouterFetching)return;
             final int request=liteRouterAccountRequest.incrementAndGet();
-            if(!LiteRouterKeys.saved(this)){clearLiteRouterSnapshot();render.run();refresh.setEnabled(true);status.setText(lr("Сначала сохраните ключ LiteRouter.","Save a LiteRouter key first."));return;}
-            final String slot=LiteRouterKeys.selected(this);
-            final String revision=LiteRouterKeys.revision(this,slot);
-            liteRouterScopeSlot=slot;liteRouterScopeRevision=revision;
+            ProviderKeys.CredentialRef credential=ProviderKeys.capture(this,RouterProvider.LITEROUTER);
+            if(credential==null){clearLiteRouterSnapshot();render.run();refresh.setEnabled(true);status.setText(lr("Сначала выберите ключ LiteRouter.","Select a LiteRouter key first."));return;}
+            liteRouterScopeSlot=credential.id;liteRouterScopeRevision=credential.revision;
+            liteRouterAutoRefreshAllowed=true;
             liteRouterFetching=true;liteRouterFetchStarted=android.os.SystemClock.elapsedRealtime();
             render.run();renderChatLiteRouterQuota();
             status.setText(lr("Загрузка…","Loading…"));refresh.setEnabled(false);
             new Thread(()->{
                 org.json.JSONObject snapshot=null;
                 try{
-                    String raw=NativeBridge.liteRouterAccount(LiteRouterKeys.load(this,slot));
+                    String raw=NativeBridge.liteRouterAccount(ProviderKeys.loadExact(this,credential));
                     if(raw!=null&&raw.startsWith("OK\n")){
                         snapshot=new org.json.JSONObject(raw.substring(3));
                         if(snapshot.optJSONObject("balance")==null)snapshot=null;
@@ -1001,20 +1073,18 @@ public final class MainActivity extends Activity {
                     String code=snapshot==null&&raw!=null&&raw.startsWith("ERR\n")?raw.substring(4):snapshot==null?"":snapshot.optString("balance_error","");
                     int http=code.matches("http_[1-5][0-9]{2}")?Integer.parseInt(code.substring(5)):0;
                     DiagnosticLog.record(snapshot==null||snapshot.optBoolean("stale",false)?DiagnosticLog.Event.LITEROUTER_ACCOUNT_ERROR:DiagnosticLog.Event.LITEROUTER_ACCOUNT_OK,http);
-                }catch(Exception error){DiagnosticLog.recordException(error);DiagnosticLog.record(DiagnosticLog.Event.LITEROUTER_ACCOUNT_ERROR,0);}
+                }catch(Exception error){DiagnosticLog.record(DiagnosticLog.Event.LITEROUTER_ACCOUNT_ERROR,0);}
                 final org.json.JSONObject captured=snapshot;
                 runOnUiThread(()->{
                     if(isFinishing()||isDestroyed()||request!=liteRouterAccountRequest.get())return;
-                    if(!LiteRouterKeys.currentRequest(request,liteRouterAccountRequest.get(),slot,revision,
-                        LiteRouterKeys.selected(this),LiteRouterKeys.revision(this,slot))){
+                    if(!ProviderKeys.current(this,credential)){
                         clearLiteRouterSnapshot();render.run();refresh.setEnabled(true);
-                        status.setText(lr("Нет данных","No data"));return;
+                        status.setText(lr("Ключ изменился. Обновите вручную.","Key changed. Refresh manually."));return;
                     }
                     liteRouterFetching=false;liteRouterRefreshFailed=captured==null;
                     refresh.setEnabled(true);
                     if(captured!=null)liteRouterSnapshot=captured;
-                    render.run();
-                    renderChatLiteRouterQuota();
+                    render.run();renderChatLiteRouterQuota();
                     status.setText(captured==null?(liteRouterSnapshot==null?lr("Не удалось получить данные","Unable to fetch data"):lr("Данные устарели","Data is stale")):
                         (captured.optBoolean("stale",false)||LiteRouterAccountPresentation.hasBalanceError(captured))?lr("Данные устарели","Data is stale"):lr("Подключено","Connected"));
                 });
@@ -1022,104 +1092,13 @@ public final class MainActivity extends Activity {
         };
         liteRouterFetch=fetch;
         refresh.setOnClickListener(v->fetch.run());
-        LinearLayout management=section(panel,lr("Управление ключами","Manage keys"),3);
-        keys.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> p,View v,int position,long id){
-                if(filling[0])return;
-                ArrayList<String> slots=LiteRouterKeys.list(MainActivity.this);
-                if(position>=0&&position<slots.size()&&!slots.get(position).equals(LiteRouterKeys.selected(MainActivity.this))){
-                    if(providerInUse(RouterProvider.LITEROUTER)){
-                        Toast.makeText(MainActivity.this,lr("Сначала завершите очередь LiteRouter","Finish the LiteRouter chat queue first"),Toast.LENGTH_SHORT).show();
-                        fill.run();return;
-                    }
-                    LiteRouterKeys.select(MainActivity.this,slots.get(position));
-                    providerKeySaved=ProviderSecret.isSaved(MainActivity.this,RouterProvider.LITEROUTER);
-                    renderProviderKeyState();clearLiteRouterSnapshot();invalidateChatCatalog();fetch.run();
-                }
-            }
-            @Override public void onNothingSelected(AdapterView<?> p){}
-        });
-        Button rename=action(lr("Изменить ключ","Edit key"));management.addView(rename);
-        rename.setOnClickListener(v->{
-            ArrayList<String> slots=LiteRouterKeys.list(this);
-            int position=keys.getSelectedItemPosition();
-            if(position<0||position>=slots.size()){Toast.makeText(this,lr("Нет сохранённых ключей","No saved keys"),Toast.LENGTH_SHORT).show();return;}
-            String slot=slots.get(position);
-            LinearLayout form=vertical();
-            EditText input=new EditText(this);input.setSingleLine(true);input.setHint(lr("Название ключа","Key name"));
-            input.setText(LiteRouterKeys.name(this,slot));input.setSelection(input.length());form.addView(input);
-            EditText replacement=new EditText(this);replacement.setSingleLine(true);replacement.setInputType(129);replacement.setSaveEnabled(false);
-            replacement.setHint(lr("Новый API-ключ (необязательно)","New API key (optional)"));form.addView(replacement);
-            EvaDialog dialog=new EvaDialogBuilder().setTitle(lr("Изменить ключ LiteRouter","Edit LiteRouter key")).setView(form)
-                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),null).create();
-            dialog.setOnDismissListener(d->replacement.setText(""));
-            dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(vv->{
-                String name=LiteRouterKeys.normalizeName(input.getText().toString());
-                if(name==null){input.setError(lr("Некорректное название ключа","Invalid key name"));return;}
-                if(providerInUse(RouterProvider.LITEROUTER)&&replacement.length()>0){
-                    replacement.setError(lr("Сначала завершите очередь LiteRouter","Finish the LiteRouter chat queue first"));return;
-                }
-                try{
-                    if(!LiteRouterKeys.update(this,slot,name,replacement.getText().toString().trim()))throw new IllegalStateException();
-                    fill.run();providerKeySaved=LiteRouterKeys.saved(this);renderProviderKeyState();clearLiteRouterSnapshot();invalidateChatCatalog();fetch.run();dialog.dismiss();
-                }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
-            }));
-            dialog.show();
-        });
-        Button remove=action(lr("Удалить ключ","Remove key"));management.addView(remove);
-        remove.setOnClickListener(v->{
-            ArrayList<String> slots=LiteRouterKeys.list(this);
-            int position=keys.getSelectedItemPosition();
-            if(position<0||position>=slots.size()){Toast.makeText(this,"Нет сохранённых ключей",Toast.LENGTH_SHORT).show();return;}
-            String slot=slots.get(position);
-            new EvaDialogBuilder().setTitle(lr("Удалить ключ из Android Keystore?","Remove key from Android Keystore?")).setDangerousPositive()
-                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Удалить","Remove"),(d,w)->{
-                    if(providerInUse(RouterProvider.LITEROUTER)){
-                        Toast.makeText(this,lr("Сначала завершите очередь LiteRouter","Finish the LiteRouter chat queue first"),Toast.LENGTH_SHORT).show();return;
-                    }
-                    try{
-                        if(LiteRouterKeys.remove(this,slot)){
-                            LiteRouterKeys.select(this,LiteRouterKeys.selected(this));
-                            providerKeySaved=ProviderSecret.isSaved(this,RouterProvider.LITEROUTER);
-                            clearLiteRouterSnapshot();summary.setText("");quotas.removeAllViews();status.setText(lr("Сначала сохраните ключ LiteRouter.","Save a LiteRouter key first."));
-                            fill.run();renderProviderKeyState();invalidateChatCatalog();
-                            fetch.run();
-                        }
-                    }catch(Exception error){Toast.makeText(this,lr("Не удалось удалить ключ","Unable to remove key"),Toast.LENGTH_LONG).show();}
-                }).show();
-        });
-        add.setOnClickListener(v->{
-            LinearLayout form=vertical();
-            form.addView(label(lr("Войдите в браузере и скопируйте API-ключ из официального кабинета.","Sign in in your browser and copy an API key from the official dashboard."),13,MUTED));
-            Button login=action(lr("Войти в кабинет ключей","Sign in to key dashboard"));form.addView(login);
-            login.setOnClickListener(w->{try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://literouter.com/api_dashboard_api_keys.php")));}catch(Exception error){Toast.makeText(this,lr("Браузер недоступен","Browser unavailable"),Toast.LENGTH_SHORT).show();}});
-            EditText nameInput=new EditText(this);nameInput.setSingleLine(true);nameInput.setHint(lr("Название (например, Работа)","Name (e.g. Work)"));form.addView(nameInput);
-            EditText keyInput=new EditText(this);keyInput.setSingleLine(true);keyInput.setInputType(129);keyInput.setSaveEnabled(false);keyInput.setHint("API-ключ");form.addView(keyInput);
-            EvaDialog dialog=new EvaDialogBuilder().setTitle(lr("Новый ключ LiteRouter","New LiteRouter key")).setView(form)
-                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),null).create();
-            dialog.setOnDismissListener(d->keyInput.setText(""));
-            dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(vv->{
-                String name=LiteRouterKeys.normalizeName(nameInput.getText().toString());
-                String value=keyInput.getText().toString().trim();
-                if(name==null||name.isEmpty()){nameInput.setError(lr("Укажите название ключа","Enter a key name"));return;}
-                if(value.isEmpty()){keyInput.setError(lr("Введите API-ключ","Enter API key"));return;}
-                if(providerInUse(RouterProvider.LITEROUTER)){
-                    keyInput.setError(lr("Сначала завершите очередь LiteRouter","Finish the LiteRouter chat queue first"));return;
-                }
-                try{
-                    LiteRouterKeys.add(this,name,value);
-                    fill.run();providerKeySaved=true;renderProviderKeyState();clearLiteRouterSnapshot();invalidateChatCatalog();fetch.run();dialog.dismiss();
-                }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
-            }));
-            dialog.show();
-        });
-        styleSection(management);foldSection(management,false);
         styleSection(panel);
-        liteRouterReload=()->{clearLiteRouterSnapshot();fill.run();render.run();refresh.setEnabled(true);fetch.run();};
-        if(providerSelection.settings()==RouterProvider.LITEROUTER)fetch.run();
+        liteRouterReload=()->{clearLiteRouterSnapshot();render.run();refresh.setEnabled(true);status.setText(lr("Нет данных. Обновите вручную.","No data. Refresh manually."));};
     }
-    private void invalidateChatCatalog(){
-        catalogRequests.keyChanged();modelCatalog.clear();routFreeModels.clear();visionModels.clear();visionCatalogProvider=null;modelCatalogLoaded=false;modelCatalogError="";
+    private void invalidateChatCatalog(){invalidateChatCatalog(true);}
+    private void invalidateChatCatalog(boolean reloadPending){
+        if(reloadPending)catalogRequests.keyChanged();else catalogRequests.credentialChanged();
+        modelCatalog.clear();routFreeModels.clear();visionModels.clear();visionCatalogProvider=null;modelCatalogLoaded=false;modelCatalogError="";
         refreshComposerOptions();
     }
     private void switchChatProvider(RouterProvider next){
@@ -1140,11 +1119,14 @@ public final class MainActivity extends Activity {
     }
     private void loadModelCatalog(){
         if(!chatProviderKeySaved()||catalogRequests.busy())return;
-        final RouterProvider route=providerSelection.chat();final int request=catalogRequests.begin();
+        final RouterProvider route=providerSelection.chat();
+        final ProviderKeys.CredentialRef credential=ProviderKeys.capture(this,route);
+        if(credential==null)return;
+        final int request=catalogRequests.begin();
         modelCatalogError="";refreshComposerOptions();
         new Thread(()->{
             try{
-                String key=ProviderSecret.load(this,route);
+                String key=ProviderKeys.loadExact(this,credential);
                 if(key.isEmpty())throw new IOException("Сначала сохраните API-ключ.");
                 String response=NativeBridge.modelCatalog(route.id,key);
                 if(response==null||!response.startsWith("OK\n"))
@@ -1157,10 +1139,10 @@ public final class MainActivity extends Activity {
                     JSONObject input=item.optJSONObject("image_input");
                     if(input!=null&&"supported".equals(input.optString("state")))vision.add(id);
                 }
-                runOnUiThread(()->{if(isFinishing()||isDestroyed()||!catalogRequests.isCurrent(request))return;modelCatalog.clear();modelCatalog.addAll(result);routFreeModels.clear();routFreeModels.addAll(free);visionModels.clear();visionModels.addAll(vision);visionCatalogProvider=route;modelCatalogLoaded=true;modelCatalogError="";refreshComposerOptions();});
+                runOnUiThread(()->{if(isFinishing()||isDestroyed()||!catalogRequests.isCurrent(request)||!ProviderKeys.current(this,credential))return;modelCatalog.clear();modelCatalog.addAll(result);routFreeModels.clear();routFreeModels.addAll(free);visionModels.clear();visionModels.addAll(vision);visionCatalogProvider=route;modelCatalogLoaded=true;modelCatalogError="";refreshComposerOptions();});
             }catch(Exception e){
                 String message=e instanceof IOException?e.getMessage():"Не удалось прочитать ответ провайдера.";
-                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()&&catalogRequests.isCurrent(request)){modelCatalogError=message==null?"Не удалось загрузить модели.":message;refreshComposerOptions();}});
+                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()&&catalogRequests.isCurrent(request)&&ProviderKeys.current(this,credential)){modelCatalogError=message==null?"Не удалось загрузить модели.":message;refreshComposerOptions();}});
             }finally{
                 runOnUiThread(()->{
                     boolean reload=catalogRequests.finish();
@@ -2794,7 +2776,7 @@ public final class MainActivity extends Activity {
         if(recovered.isEmpty())return;
         LinearLayout header=vertical();ui.recoveredQueueHeader=header;header.setPadding(dp(12),dp(10),dp(12),dp(10));header.setBackground(glass());
         header.addView(heading("Сохранённая очередь",16));
-        header.addView(label("Запросы выполнятся по порядку с текущими настройками. Публикация потребует подтверждения.",12,MUTED));
+        header.addView(label("Запросы выполнятся по порядку. Для сохранённых запросов нужен прежний провайдер; модель выбирается в чате. Публикация потребует подтверждения.",12,MUTED));
         ui.recoveredQueueAction=action("Восстановить очередь");stylePrimaryButton(ui.recoveredQueueAction);header.addView(ui.recoveredQueueAction);
         ui.recoveredQueueAction.setOnClickListener(v->{
             if(ui.recoveryResumeButton!=null){ui.recoveryResumeButton.performClick();return;}
@@ -2868,6 +2850,9 @@ public final class MainActivity extends Activity {
             java.util.List<String> ids=pendingDrafts.ids(chat);
             for(ChatPendingDrafts.Entry entry:ui.recoveredCards.keySet()){
                 if(!ids.contains(entry.turn))throw new IOException("Pending entry changed");
+                if(!entry.provider.isEmpty()&&!route.id.equals(entry.provider)){
+                    Toast.makeText(this,lr("Выберите исходного провайдера или перенесите запрос в черновик, чтобы изменить подключение.","Select the original provider or move the request to a draft to change the connection."),Toast.LENGTH_LONG).show();return false;
+                }
                 if(!entry.imageDigest.isEmpty()){
                     if(!route.id.equals(entry.imageProvider)||!model.equals(entry.imageModel)||!imageRouteSupported(route,model)){
                         if(!catalogRequests.busy())loadModelCatalog();
@@ -3184,7 +3169,7 @@ public final class MainActivity extends Activity {
         if(!"/continue".equals(prompt)){
             try{
                 if(image!=null)imageDrafts.stageTurn(item.chatId,item.turnId,image.digest);
-                if(!pendingDrafts.enqueue(item.chatId,item.turnId,item.prompt,item.imageDigest,image==null?"":item.provider.id,image==null?"":item.model))throw new IOException();
+                if(!pendingDrafts.enqueue(item.chatId,item.turnId,item.prompt,item.imageDigest,image==null?"":item.provider.id,image==null?"":item.model,item.provider.id))throw new IOException();
             }catch(Exception e){
                 if(image!=null)try{imageDrafts.removeTurn(item.chatId,item.turnId);}catch(IOException ignored){}
                 composer.setError("Не удалось сохранить очередь. Восстановите черновики или повторите попытку.");return false;
@@ -3245,6 +3230,7 @@ public final class MainActivity extends Activity {
         final boolean[] resumeSaved={false};
         final java.util.concurrent.atomic.AtomicBoolean projectDraftReady=new java.util.concurrent.atomic.AtomicBoolean();
         final String projectId=catalog.projectForChat(item.chatId);
+        final ProviderKeys.CredentialRef credential=ProviderKeys.capture(this,item.provider);
         try{EvaBackgroundService.execute(getApplicationContext(),()->{
             DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
             String reply;
@@ -3280,11 +3266,11 @@ public final class MainActivity extends Activity {
                     });
                 };
                 if(item.imageDigest.isEmpty()){
-                    reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,getPreferences(0).getBoolean("trace_metrics",true),progress);
+                    reply=NativeBridge.chat(ProviderKeys.loadExact(this,credential),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,getPreferences(0).getBoolean("trace_metrics",true),progress);
                 }else{
                     ChatImageDrafts.Image staged=imageDrafts.readTurn(item.chatId,item.turnId,item.imageDigest);
                     if(staged==null)reply="ERR\n"+companionText("Фото недоступно. Отправка без него запрещена.","Photo unavailable. Sending without it is blocked.");
-                    else reply=NativeBridge.chatWithImage(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,false,false,false,"","",false,getPreferences(0).getBoolean("trace_metrics",true),progress,"image/jpeg",staged.jpeg,staged.digest);
+                    else reply=NativeBridge.chatWithImage(ProviderKeys.loadExact(this,credential),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,false,false,false,"","",false,getPreferences(0).getBoolean("trace_metrics",true),progress,"image/jpeg",staged.jpeg,staged.digest);
                 }
             }catch(GithubDeviceLogin.ReauthRequired e){reply="ERR\nСессия GitHub истекла. Отмените очередь, отключите аккаунт и войдите снова в настройках.";}
             catch(Exception|LinkageError e){reply=null;}
@@ -4093,6 +4079,7 @@ public final class MainActivity extends Activity {
         int initial=routes.indexOf(providerSelection.chat());if(initial<0)initial=0;
         final RouterProvider initialRoute=routes.get(initial);
         HiveScheduleModels selection=new HiveScheduleModels(initialRoute,getPreferences(0).getString(initialRoute.modelPref(),""));
+        final ProviderKeys.CredentialRef[] modelCredential={ProviderKeys.capture(this,initialRoute)};
         form.addView(label(lr("Провайдер","Provider"),13,MUTED));
         Spinner hiveProvider=evaSpinner();hiveProvider.setAdapter(pickerAdapter(routeLabels));hiveProvider.setSelection(initial);form.addView(hiveProvider);
         form.addView(label(lr("Модель","Model"),13,MUTED));
@@ -4107,15 +4094,19 @@ public final class MainActivity extends Activity {
         };
         renderModels.accept(getPreferences(0).getString(initialRoute.modelPref(),""));
         Runnable refreshModels=()->{
-            final RouterProvider route=selection.provider();final int request=selection.begin();
-            final String keySlot=route==RouterProvider.LITEROUTER?LiteRouterKeys.selected(this):"";
-            final String keyRevision=route==RouterProvider.LITEROUTER?LiteRouterKeys.revision(this,keySlot):"";
-            if(!tlsVerifierReady||!ProviderSecret.isSaved(this,route)){catalogHint.setText(lr("Каталог недоступен. Проверьте подключение.","Catalog unavailable. Check your connection."));return;}
+            final RouterProvider route=selection.provider();
+            final ProviderKeys.CredentialRef credential=ProviderKeys.capture(this,route);
+            if(!tlsVerifierReady||credential==null){catalogHint.setText(lr("Каталог недоступен. Проверьте подключение.","Catalog unavailable. Check your connection."));return;}
+            if(modelCredential[0]==null||!ProviderKeys.current(this,modelCredential[0])){
+                selection.change(route,"");renderModels.accept("");
+            }
+            modelCredential[0]=credential;
+            final int pinnedRequest=selection.begin();
             reloadModels.setEnabled(false);catalogHint.setText(lr("Загрузка моделей…","Loading models…"));
             new Thread(()->{
                 ArrayList<String> ids=new ArrayList<>();HashSet<String> free=new HashSet<>();boolean loaded=false;
                 try{
-                    String response=NativeBridge.modelCatalog(route.id,route==RouterProvider.LITEROUTER?LiteRouterKeys.load(this,keySlot):ProviderSecret.load(this,route));
+                    String response=NativeBridge.modelCatalog(route.id,ProviderKeys.loadExact(this,credential));
                     if(response!=null&&response.startsWith("OK\n")){
                         JSONArray data=new JSONArray(response.substring(3));
                         for(int i=0;i<data.length();i++){
@@ -4127,15 +4118,16 @@ public final class MainActivity extends Activity {
                 }catch(Exception|LinkageError ignored){}
                 final boolean ok=loaded;
                 runOnUiThread(()->{
-                    if(isDestroyed()||isFinishing()||!form.isAttachedToWindow()||!selection.current(route,request))return;
+                    if(isDestroyed()||isFinishing()||!form.isAttachedToWindow()||!selection.current(route,pinnedRequest))return;
                     reloadModels.setEnabled(true);
-                    if(route==RouterProvider.LITEROUTER&&(!keySlot.equals(LiteRouterKeys.selected(this))||!keyRevision.equals(LiteRouterKeys.revision(this,keySlot)))){
-                        selection.change(route,getPreferences(0).getString(route.modelPref(),""));renderModels.accept("");
+                    if(!ProviderKeys.current(this,credential)){
+                        modelCredential[0]=null;
+                        selection.change(route,"");renderModels.accept("");
                         catalogHint.setText(lr("Ключ изменился. Обновите список моделей.","Key changed. Refresh the model list."));return;
                     }
                     if(!ok){catalogHint.setText(lr("Каталог недоступен. Повторите обновление.","Catalog unavailable. Refresh again."));return;}
                     String previous=selection.modelAt(hiveModel.getSelectedItemPosition());
-                    if(selection.apply(route,request,ids,free)){
+                    if(selection.apply(route,pinnedRequest,ids,free)){
                         renderModels.accept(previous);
                         catalogHint.setText(selection.ids().size()<=1?lr("Нет доступных моделей","No available models"):
                             lr("Модели из каталога выбранного провайдера","Models from the selected provider catalog"));
@@ -4150,7 +4142,7 @@ public final class MainActivity extends Activity {
                 RouterProvider route=routes.get(pos);
                 if(route==selection.provider())return;
                 String preferred=getPreferences(0).getString(route.modelPref(),"");
-                selection.change(route,preferred);renderModels.accept(preferred);reloadModels.setEnabled(true);refreshModels.run();
+                selection.change(route,preferred);modelCredential[0]=ProviderKeys.capture(this,route);renderModels.accept(preferred);reloadModels.setEnabled(true);refreshModels.run();
             }
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
@@ -4185,6 +4177,10 @@ public final class MainActivity extends Activity {
             int providerPosition=hiveProvider.getSelectedItemPosition();
             final RouterProvider provider=selection.provider();
             final String model=selection.modelAt(hiveModel.getSelectedItemPosition());
+            final ProviderKeys.CredentialRef credential=modelCredential[0];
+            if(credential==null||credential.provider!=provider||!ProviderKeys.current(this,credential)){
+                catalogHint.setText(lr("Ключ изменился. Обновите список моделей.","Key changed. Refresh the model list."));return;
+            }
             if(providerPosition<0||providerPosition>=routes.size()||routes.get(providerPosition)!=provider||
                 !ProviderSecret.isSaved(this,provider)||model.isEmpty()){
                 catalogHint.setText(lr("Выберите подключённого провайдера и модель","Select a connected provider and model"));return;
@@ -4194,6 +4190,7 @@ public final class MainActivity extends Activity {
             long[] intervals={900000L,3600000L,21600000L,86400000L};
             try{
                 JSONObject def=new JSONObject().put("project",project.id).put("provider",provider.id).put("model",model)
+                    .put("_credential_slot",credential.id).put("_credential_revision",credential.revision)
                     .put("task",text).put("network",network.isChecked()).put("publish",publish.isChecked())
                     .put("github_session",github.isChecked()?session:"")
                     .put("repository",github.isChecked()?project.repository:"").put("branch",github.isChecked()?project.branch:"")

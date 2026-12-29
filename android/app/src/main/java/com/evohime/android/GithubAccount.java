@@ -5,7 +5,6 @@ import org.json.JSONObject;
 
 /** Account credentials are independent of project repository bindings. */
 final class GithubAccount {
-    private static final String ALIAS="evohime.github.account", SLOT="github_account_v1";
     private static final Object REFRESH_LOCK=new Object();
     final String session,token,scope;
     private final GithubDeviceLogin.Tokens tokens;
@@ -13,7 +12,7 @@ final class GithubAccount {
         this.session=session;this.tokens=tokens;this.token=tokens.access;this.scope=scope;
     }
     static synchronized GithubAccount load(Context context) throws Exception {
-        String raw=ProviderSecret.loadValue(context,ALIAS,SLOT);
+        String raw=ProviderSecret.loadGithubAccount(context);
         if(raw.isEmpty())return null;
         JSONObject data=new JSONObject(raw);
         return new GithubAccount(data.getString("session"),new GithubDeviceLogin.Tokens(
@@ -53,10 +52,10 @@ final class GithubAccount {
         return persist(context,java.util.UUID.randomUUID().toString(),tokens,scope);
     }
     private static GithubAccount persist(Context context,String session,GithubDeviceLogin.Tokens tokens,JSONObject scope)throws Exception{
-        ProviderSecret.saveValue(context,ALIAS,SLOT,new JSONObject().put("session",session).put("token",tokens.access)
+        ProviderSecret.saveGithubAccount(context,new JSONObject().put("session",session).put("token",tokens.access)
             .put("refresh_token",tokens.refresh).put("expires_at",tokens.expiresAt)
             .put("refresh_expires_at",tokens.refreshExpiresAt).put("scope",scope).toString());
         return new GithubAccount(session,tokens,scope.toString());
     }
-    static synchronized void disconnect(Context context) throws Exception {ProviderSecret.removeValue(context,SLOT);}
+    static synchronized void disconnect(Context context) throws Exception {ProviderSecret.removeGithubAccount(context);}
 }

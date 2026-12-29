@@ -362,7 +362,7 @@ function AppContent(): React.JSX.Element {
     return { navigationOperationId: presentation?.navigationOperationId ?? null,
       viewGeneration: presentation?.viewGeneration ?? null,
       settingsOpen, settingsTab: presentedSettingsTab ?? 'unpresented',
-      protectedState: uiViewSnapshot.protectedState, composerSafe }
+      protectedState: uiViewSnapshot.protectedState || lifecycle.reservedChatId !== null, composerSafe }
   })
   const uiViewMarker = (target: UiViewTarget['view']): React.JSX.Element | null => {
     const req = uiNavigation.request

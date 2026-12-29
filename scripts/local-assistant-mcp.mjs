@@ -9,7 +9,7 @@ import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const MAX_LINE = 64 * 1024
-const MAX_REPLY = 256 * 1024
+const MAX_REPLY = 1024 * 1024
 const MAX_GOAL_BYTES = 2000
 const TIMEOUT_MS = 35_000
 // The Core shares a one-second admission gate across signed local calls.
@@ -152,8 +152,12 @@ const uiViewRequestSchema={type:'object',properties:{operation_id:proposalIdSche
   required:['operation_id','view'],additionalProperties:false,
   oneOf:[{properties:{view:{enum:globalViews}},not:{required:['chat_id']}},{properties:{view:{enum:chatViews}},required:['chat_id']}]}
 const uiViewReceiptSchema={type:'object',properties:{operation_id:proposalIdSchema},required:['operation_id'],additionalProperties:false}
-const snapshotRequestSchema={type:'object',properties:{operation_id:proposalIdSchema,navigation_operation_id:proposalIdSchema,view_generation:proposalIdSchema},
-  required:['operation_id','navigation_operation_id','view_generation'],additionalProperties:false}
+const snapshotRequestSchema={type:'object',properties:{operation_id:proposalIdSchema,region:{type:'string',enum:['app_window','appearance_theme_cards']},navigation_operation_id:proposalIdSchema,view_generation:proposalIdSchema},
+  required:['operation_id'],additionalProperties:false,
+  oneOf:[
+    {required:['region'],not:{anyOf:[{required:['navigation_operation_id']},{required:['view_generation']}]},properties:{region:{const:'app_window'}}},
+    {required:['navigation_operation_id','view_generation'],properties:{region:{const:'appearance_theme_cards'}}}
+  ]}
 const chatLifecycleActions=['inspect','archive','unarchive','delete']
 const chatLifecycleProperties={operation_id:proposalIdSchema,project_id:ordinaryProjectSchema,chat_id:{type:'string',pattern:viewChatIdPattern.source}}
 const chatLifecycleRequestSchema={type:'object',properties:{...chatLifecycleProperties,action:{type:'string',enum:chatLifecycleActions}},required:['operation_id','project_id','chat_id','action'],additionalProperties:false}
@@ -180,8 +184,8 @@ const toolList = [
   {name:'update_receipt',description:'Read an own updater operation receipt by exact ID. Completed means the status/check was observed, not necessarily installed or green. No automatic retry.',inputSchema:updateReceiptSchema},
   {name:'ui_view_request',description:'Request navigation to one allowlisted Eva view under the explicit owner full-control grant. Chat views require the exact previously admitted ordinary chat ID of this grant and the already selected project. Does not switch projects, modify permissions, start tasks, click controls or return screen/chat content. Pending is not applied; query ui_view_receipt with the same operation_id.',inputSchema:uiViewRequestSchema},
   {name:'ui_view_receipt',description:'Inspect the safe receipt for an own UI navigation operation by exact ID. Applied means the owner renderer confirmed the selected view and generation; other states are not proof of navigation. Does not start or retry work.',inputSchema:uiViewReceiptSchema},
-  {name:'ui_snapshot_request',description:'Request only the appearance theme-card region from the exact previously applied settings navigation and generation under explicit snapshot access. No arbitrary screen capture, coordinates, files or raw pixels from other views. Poll ui_snapshot_receipt for the same operation_id; never retry automatically.',inputSchema:snapshotRequestSchema},
-  {name:'ui_snapshot_receipt',description:'Read the exact own snapshot receipt; captured may return one validated PNG image of the appearance theme cards. Unknown is not success; no automatic retry.',inputSchema:uiViewReceiptSchema},
+  {name:'ui_snapshot_request',description:'Request a separately authorized application-only image of an audited, stable Eva interface; sensitive/user-controlled regions may be masked or capture blocked. For app_window explicitly choose region app_window without navigation fields. For appearance_theme_cards pass the exact applied settings navigation operation and generation. Never desktop or other apps. Poll ui_snapshot_receipt for the same operation_id; never retry automatically.',inputSchema:snapshotRequestSchema},
+  {name:'ui_snapshot_receipt',description:'Read the exact own snapshot receipt; captured returns one validated PNG image of the Eva window (or legacy appearance theme cards). Unknown is not success; no automatic retry.',inputSchema:uiViewReceiptSchema},
   {name:'chat_lifecycle_request',description:'Inspect, archive, unarchive or delete one new disposable terminal ordinary chat belonging to this grant, with explicit chat management opt-in. Delete permanently removes that exact chat only with an additional explicit owner deletion grant; never use it for an ordinary user chat. No history access, task launch or project change. Query the same chat_lifecycle_receipt after uncertainty; never retry automatically.',inputSchema:chatLifecycleRequestSchema},
   {name:'chat_lifecycle_receipt',description:'Read the exact own chat lifecycle receipt only. No chat content or automatic retry.',inputSchema:chatLifecycleReceiptSchema},
   {name:'cancel_proposal',description:'Cancel one own pending proposal, only with the owner-approved proposal scope. Does not stop running jobs or cancel other grants. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
@@ -235,19 +239,23 @@ function updateProjection(value,args) {
   return {schema_version:1,operation_id:value.operation_id,action:value.action,state:value.state,created_at_ms:value.created_at_ms,updated_at_ms:value.updated_at_ms,result}
 }
 function snapshotProjection(value,operation,binding) {
-  if(value.schema_version!==1||value.operation_id!==operation||value.navigation_operation_id!==binding.navigation||
-    value.view_generation!==binding.generation||value.region!=='appearance_theme_cards'||
+  const region=binding.region??'appearance_theme_cards'
+  const isWindow=region==='app_window'
+  const expectedNav=isWindow?null:binding.navigation
+  const expectedGen=isWindow?null:binding.generation
+  if(value.schema_version!==1||value.operation_id!==operation||value.navigation_operation_id!==expectedNav||
+    value.view_generation!==expectedGen||value.region!==region||
     !['pending','leased','authorized','captured','blocked','stale','expired','unknown','consumed'].includes(value.state))
     throw new Error('local_bridge_invalid_response')
   if(value.state==='captured'){
-    const projected=projectSnapshotImage(value,operation,binding.navigation,binding.generation)
+    const projected=projectSnapshotImage(value,operation,expectedNav,expectedGen,region)
     if(!projected)throw new Error('local_bridge_invalid_response')
     return projected
   }
   if(!exactKeys(value,['schema_version','operation_id','navigation_operation_id','view_generation','state','region']))
     throw new Error('local_bridge_invalid_response')
-  return resultText({schema_version:1,operation_id:operation,navigation_operation_id:binding.navigation,view_generation:binding.generation,
-    state:value.state,region:'appearance_theme_cards'})
+  return resultText({schema_version:1,operation_id:operation,navigation_operation_id:expectedNav,view_generation:expectedGen,
+    state:value.state,region})
 }
 function uiViewProjection(value,args) {
   const view=value.view, chatId=value.chat_id, generation=value.view_generation
@@ -521,8 +529,10 @@ async function handle(request) {
   const chatLifecycleControl=chatLifecycleRequest||name==='chat_lifecycle_receipt'
   const scheduleSet=name==='schedule_set_enabled'
   const scheduleControl=scheduleSet||name==='schedule_inventory'
+  const snapshotHasNav=snapshotRequest&&objectValue(args)&&(Object.hasOwn(args,'navigation_operation_id')||Object.hasOwn(args,'view_generation'))
+  const snapshotHasRegion=snapshotRequest&&objectValue(args)&&Object.hasOwn(args,'region')
   const expected=followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:
-    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:snapshotRequest?['operation_id','navigation_operation_id','view_generation']:snapshotControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
+    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:snapshotRequest?['operation_id',...(snapshotHasNav?['navigation_operation_id','view_generation']:[]),...(snapshotHasRegion?['region']:[])]:snapshotControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
   const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
   if (targeted) expected.push('project_id')
   const explicitTaskSettings=ordinarySubmit&&objectValue(args)&&Object.hasOwn(args,'settings')
@@ -536,7 +546,11 @@ async function handle(request) {
       (ordinarySubmit&&!validGoal(args.goal)) ||
       (explicitTaskSettings&&!ordinarySettingsValid(args.settings)) ||
       (updateRequest&&!['status','check'].includes(args.action)) ||
-      (snapshotRequest&&(![args.navigation_operation_id,args.view_generation].every(v=>typeof v==='string'&&v.length===36&&proposalIdPattern.test(v))||args.operation_id===args.navigation_operation_id)) ||
+      (snapshotRequest&&(snapshotHasNav?(
+        (snapshotHasRegion&&args.region!=='appearance_theme_cards')||
+        ![args.navigation_operation_id,args.view_generation].every(v=>typeof v==='string'&&v.length===36&&proposalIdPattern.test(v))||
+        args.operation_id===args.navigation_operation_id
+      ):(!snapshotHasRegion||args.region!=='app_window'))) ||
       (uiViewRequest&&!(globalViews.includes(args.view)?!Object.hasOwn(args,'chat_id'):chatViews.includes(args.view)&&validViewChatId(args.chat_id))) ||
       (followupControl&&(!validShellProject(args.project_id)||!validViewChatId(args.chat_id))) ||
       (followupEnqueue&&!validGoal(args.goal)) ||
@@ -608,15 +622,19 @@ async function handle(request) {
       let binding=snapshotOperations.get(args.operation_id)
       if(snapshotRequest) {
         if(binding){reply(id,resultText({error:'snapshot_use_existing_receipt',operation_id:args.operation_id,next:'ui_snapshot_receipt'},true));return}
-        if(appliedSnapshotViews.get(args.navigation_operation_id)!==args.view_generation){
-          reply(id,resultText({error:'snapshot_navigation_not_confirmed'},true));return
+        if(snapshotHasNav) {
+          if(appliedSnapshotViews.get(args.navigation_operation_id)!==args.view_generation){
+            reply(id,resultText({error:'snapshot_navigation_not_confirmed'},true));return
+          }
+          binding={region:'appearance_theme_cards',navigation:args.navigation_operation_id,generation:args.view_generation}
+        } else {
+          binding={region:'app_window',navigation:null,generation:null}
         }
-        binding={navigation:args.navigation_operation_id,generation:args.view_generation}
         rememberBounded(snapshotOperations,args.operation_id,binding)
       }
       if(!binding){reply(id,resultText({error:'snapshot_binding_not_available'},true));return}
       const cmd=['bridge',snapshotRequest?'ui-snapshot-request':'ui-snapshot-receipt',grantId,args.operation_id,
-        ...(snapshotRequest?[binding.navigation,binding.generation]:[])]
+        ...(binding.region==='app_window'?['app-window']:snapshotRequest?[binding.navigation,binding.generation]:[])]
       const receipt=await usingKey(cmd)
       reply(id,snapshotProjection(receipt,args.operation_id,binding))
       return

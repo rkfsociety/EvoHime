@@ -14,7 +14,7 @@ import java.util.function.BooleanSupplier;
 /** Android supplies wake-ups; Core owns schedule, claims and durable outcomes. */
 public final class HiveJobService extends JobService {
     private static final int PERIODIC=48120, NOW=48121;
-    private static volatile String currentRun="";
+    private static volatile String currentRun="",currentCredentialProvider="";
     private static final AtomicBoolean running=new AtomicBoolean();
     private static final Object scheduleLock=new Object();
     private int activeJob=-1;
@@ -69,6 +69,35 @@ public final class HiveJobService extends JobService {
         }
         return actual==count?count:-1;
     }
+    /** A truncated/inconsistent schedule projection cannot prove the account is unused. */
+    static boolean providerScheduleBlocks(JSONObject view,RouterProvider provider){
+        if(provider==null||enabledScheduleCount(view)<0)return true;
+        JSONArray rows=view.optJSONArray("schedules");
+        if(rows==null||rows.length()>=256)return true;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null||!row.optBoolean("enabled"))continue;
+            JSONObject definition=row.optJSONObject("definition");
+            if(definition==null||!(definition.opt("provider") instanceof String))return true;
+            String id=definition.optString("provider","");
+            RouterProvider observed=RouterProvider.fromId(id);
+            if(!observed.id.equals(id)||observed==provider)return true;
+        }
+        return false;
+    }
+    interface CredentialEdit{void run()throws Exception;}
+    /** Serialize active-key changes with schedule creation/enable and worker admission. */
+    static boolean mutateActiveCredential(Context context,RouterProvider provider,CredentialEdit edit)throws Exception{
+        synchronized(scheduleLock){
+            if(running.get()&&(currentCredentialProvider.isEmpty()||currentCredentialProvider.equals(provider.id)))
+                return false;
+            JSONObject view;
+            try{view=rawRequest(context,"list",new JSONObject());}
+            catch(Exception|LinkageError unavailable){return false;}
+            if(providerScheduleBlocks(view,provider))return false;
+            edit.run();return true;
+        }
+    }
     private static boolean reconcileWakeups(Context context,boolean immediate){
         try{
             int enabled=enabledScheduleCount(rawRequest(context,"list",new JSONObject()));
@@ -100,7 +129,38 @@ public final class HiveJobService extends JobService {
     static JSONObject request(Context context,String action,JSONObject payload)throws Exception{
         if("create".equals(action)||"enable".equals(action)||"delete".equals(action)||"reconcile_wakeups".equals(action)){
             synchronized(scheduleLock){
-                JSONObject result="reconcile_wakeups".equals(action)?new JSONObject():rawRequest(context,action,payload);
+                JSONObject command=payload;
+                if("create".equals(action)){
+                    // Java-only exact key witness: never serialize it into the
+                    // Core recurring task definition or send a credential value.
+                    String id=payload.getString("provider");
+                    RouterProvider provider=RouterProvider.fromId(id);
+                    ProviderKeys.CredentialRef credential=new ProviderKeys.CredentialRef(
+                        provider,payload.getString("_credential_slot"),payload.getString("_credential_revision"));
+                    if(!provider.id.equals(id)||!ProviderKeys.current(context,credential))
+                        throw new IllegalStateException("Ключ изменился. Выберите модель и ключ заново.");
+                    command=new JSONObject(payload.toString());
+                    command.remove("_credential_slot");command.remove("_credential_revision");
+                }
+                if("enable".equals(action)&&payload.optBoolean("enabled")){
+                    JSONObject view=rawRequest(context,"list",new JSONObject());
+                    JSONArray rows=view.optJSONArray("schedules");
+                    RouterProvider route=null;
+                    if(enabledScheduleCount(view)<0||rows==null||rows.length()>=256)
+                        throw new IllegalStateException("Не удалось проверить задачу.");
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject row=rows.getJSONObject(i);
+                        if(!payload.getString("id").equals(row.getString("id")))continue;
+                        JSONObject definition=row.optJSONObject("definition");
+                        if(definition==null)break;
+                        String id=definition.getString("provider");RouterProvider candidate=RouterProvider.fromId(id);
+                        if(candidate.id.equals(id))route=candidate;
+                        break;
+                    }
+                    if(route==null||ProviderKeys.capture(context,route)==null)
+                        throw new IllegalStateException("Сначала выберите активный ключ провайдера.");
+                }
+                JSONObject result="reconcile_wakeups".equals(action)?new JSONObject():rawRequest(context,action,command);
                 boolean immediate="create".equals(action)||"reconcile_wakeups".equals(action)||("enable".equals(action)&&payload.optBoolean("enabled"));
                 return result.put("wakeups_scheduled",reconcileWakeups(context,immediate));
             }
@@ -124,8 +184,10 @@ public final class HiveJobService extends JobService {
     }
     @Override public boolean onStartJob(JobParameters params){
         // A periodic and an immediate wake can overlap. Core also fences every claim.
-        if(!running.compareAndSet(false,true))return false;
-        activeJob=params.getJobId();stopped=false;
+        synchronized(scheduleLock){
+            if(!running.compareAndSet(false,true))return false;
+            activeJob=params.getJobId();stopped=false;
+        }
         worker=new Thread(()->{
             boolean more=false;
             try{
@@ -149,7 +211,11 @@ public final class HiveJobService extends JobService {
                         if(project==null)throw new IllegalStateException("Проект удалён");
                         RouterProvider route=RouterProvider.fromId(provider);
                         if(!route.id.equals(provider))throw new IllegalStateException("Провайдер изменён");
-                        key=ProviderSecret.load(this,route);
+                        synchronized(scheduleLock){
+                            currentCredentialProvider=route.id;
+                            ProviderKeys.CredentialRef credential=ProviderKeys.capture(this,route);
+                            key=ProviderKeys.loadExact(this,credential);
+                        }
                         String session=def.optString("github_session","");
                         if(!session.isEmpty()){
                             if(!prefs.getBoolean("use_github_account",false)
@@ -166,14 +232,14 @@ public final class HiveJobService extends JobService {
                     String result=NativeBridge.backgroundRun(getFilesDir().getAbsolutePath(),run,provider,key,token,scope);
                     if(result==null||!result.startsWith("OK\n"))DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,4);
                     else more=i+1<pending.length();
-                    currentRun="";
+                    currentRun="";currentCredentialProvider="";
                     // One bounded occurrence per wake. A successful dispatch can request another OS wake for already-due work.
                     break;
                 }
             }catch(Exception|LinkageError ignored){
                 DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,3);
             }finally{
-                currentRun="";running.set(false);
+                currentRun="";currentCredentialProvider="";running.set(false);
                 if(!stopped){
                     jobFinished(params,false);
                     syncWakeups(getApplicationContext(),more);

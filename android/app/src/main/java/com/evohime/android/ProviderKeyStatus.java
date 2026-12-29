@@ -1,8 +1,8 @@
 package com.evohime.android;
 
 final class ProviderKeyStatus {
-    /** LiteRouter uses named credentials; do not show the generic key editor too. */
-    static boolean usesNamedKeys(RouterProvider provider) { return provider==RouterProvider.LITEROUTER; }
+    /** Every supported vendor uses the same named credential editor. */
+    static boolean usesNamedKeys(RouterProvider provider) { return provider!=null; }
 
     static String label(boolean saved, boolean replacementEntered) {
         if (replacementEntered) return "Новый ключ введён, но ещё не сохранён. Нажмите «Сохранить ключ».";

@@ -5,8 +5,8 @@ import type { ConnectionState, CoreEvent } from '@shared/api'
 import './local-assistant-pairing.css'
 
 type ScopeKind = 'project' | 'hive_inventory' | 'project_and_hive_inventory' | 'full_control'
-type LocalGrant = { connection_id: string; fingerprint: string; state: 'pairing' | 'active' | 'revoked' | 'expired'; version: number; expires_at_ms: number; project_id: string | null; allow_proposals?: boolean; allow_app_updates?: boolean; allow_ordinary_tasks?: boolean; allow_ui_snapshot?: boolean; allow_chat_management?: boolean; allow_chat_deletion?: boolean; scope_kind?: ScopeKind | null }
-type Consent = { fingerprint: string; scope: ScopeKind; project: string; proposals: boolean; uiSnapshot: boolean; chatManagement: boolean; chatDeletion: boolean }
+type LocalGrant = { connection_id: string; fingerprint: string; state: 'pairing' | 'active' | 'revoked' | 'expired'; version: number; expires_at_ms: number; project_id: string | null; allow_proposals?: boolean; allow_app_updates?: boolean; allow_ordinary_tasks?: boolean; allow_ui_snapshot?: boolean; allow_ui_window_snapshot?: boolean; allow_chat_management?: boolean; allow_chat_deletion?: boolean; scope_kind?: ScopeKind | null }
+type Consent = { fingerprint: string; scope: ScopeKind; project: string; proposals: boolean; uiSnapshot: boolean; windowSnapshot: boolean; chatManagement: boolean; chatDeletion: boolean }
 type LocalProject = { project_id: string; label: string }
 type LocalProposal = { connection_id: string; grant_version: number; proposal_id: string; project_id: string; state: 'pending' | 'reviewed' | 'dismissed' | 'cancelled'; goal: string; created_at_ms: number; updated_at_ms: number }
 type OwnerOperation = 'local_bridge.owner_list' | 'local_bridge.approve' | 'local_bridge.owner_update_scope' | 'local_bridge.revoke' | 'local_bridge.owner_proposals' | 'local_bridge.owner_review_proposal' | 'local_bridge.owner_dismiss_proposal'
@@ -29,6 +29,8 @@ function localGrant(value: unknown): value is LocalGrant {
     && (value['allow_ordinary_tasks'] !== true || value['scope_kind'] === 'full_control')
     && (value['allow_ui_snapshot'] === undefined || typeof value['allow_ui_snapshot'] === 'boolean')
     && (value['allow_ui_snapshot'] !== true || value['scope_kind'] === 'full_control')
+    && (value['allow_ui_window_snapshot'] === undefined || typeof value['allow_ui_window_snapshot'] === 'boolean')
+    && (value['allow_ui_window_snapshot'] !== true || value['scope_kind'] === 'full_control')
     && (value['allow_chat_management'] === undefined || typeof value['allow_chat_management'] === 'boolean')
     && (value['allow_chat_management'] !== true || (value['scope_kind'] === 'full_control' && value['allow_ordinary_tasks'] === true))
     && (value['allow_chat_deletion'] === undefined || typeof value['allow_chat_deletion'] === 'boolean')
@@ -65,6 +67,7 @@ function consentMatches(grant: LocalGrant, consent: Consent): boolean {
     && (grant.allow_app_updates === true) === (consent.scope === 'full_control')
     && (grant.allow_ordinary_tasks === true) === (consent.scope === 'full_control')
     && (grant.allow_ui_snapshot === true) === consent.uiSnapshot
+    && (grant.allow_ui_window_snapshot === true) === consent.windowSnapshot
     && (grant.allow_chat_management === true) === consent.chatManagement
     && (grant.allow_chat_deletion === true) === consent.chatDeletion
 }
@@ -219,6 +222,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
         || (consent.scope === 'hive_inventory' && (consent.project !== '' || consent.proposals))
         || (consent.scope === 'full_control' && (consent.project !== '' || !consent.proposals))
         || (consent.uiSnapshot && (consent.scope !== 'full_control' || typeof grant.allow_ui_snapshot !== 'boolean'))
+        || (consent.windowSnapshot && (consent.scope !== 'full_control' || typeof grant.allow_ui_window_snapshot !== 'boolean'))
         || (consent.chatManagement && (consent.scope !== 'full_control' || typeof grant.allow_chat_management !== 'boolean'))
         || (consent.chatDeletion && (!consent.chatManagement || consent.scope !== 'full_control' || typeof grant.allow_chat_deletion !== 'boolean'))) return
     }
@@ -243,7 +247,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
         operation, connectionId,
         payload: scopeChange && grant && consent ? JSON.stringify(consent.scope === 'hive_inventory'
           ? { fingerprint:grant.fingerprint, scope_kind:'hive_inventory' }
-          : consent.scope === 'full_control' ? { fingerprint:grant.fingerprint, scope_kind:'full_control', allow_proposals:true, allow_app_updates:true, allow_ordinary_tasks:true, ...(consent.uiSnapshot || (grant.state === 'active' && grant.allow_ui_snapshot === true) ? { allow_ui_snapshot:consent.uiSnapshot } : {}), ...(consent.chatManagement || grant.allow_chat_management === true ? {allow_chat_management:consent.chatManagement} : {}), ...(consent.chatDeletion || grant.allow_chat_deletion === true ? {allow_chat_deletion:consent.chatDeletion} : {}) }
+          : consent.scope === 'full_control' ? { fingerprint:grant.fingerprint, scope_kind:'full_control', allow_proposals:true, allow_app_updates:true, allow_ordinary_tasks:true, ...(consent.uiSnapshot || (grant.state === 'active' && grant.allow_ui_snapshot === true) ? { allow_ui_snapshot:consent.uiSnapshot } : {}), ...(consent.windowSnapshot || (grant.state === 'active' && grant.allow_ui_window_snapshot === true) ? { allow_ui_window_snapshot:consent.windowSnapshot } : {}), ...(consent.chatManagement || grant.allow_chat_management === true ? {allow_chat_management:consent.chatManagement} : {}), ...(consent.chatDeletion || grant.allow_chat_deletion === true ? {allow_chat_deletion:consent.chatDeletion} : {}) }
           : { fingerprint:grant.fingerprint, ...(operation === 'local_bridge.owner_update_scope' || consent.scope !== 'project' ? {scope_kind:consent.scope} : {}),
               project_id:consent.project, allow_proposals:consent.proposals })
           : proposal ? JSON.stringify({ proposal_id:proposal.proposal_id,
@@ -324,6 +328,7 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
   const [verified, setVerified] = useState(false)
   const [proposals, setProposals] = useState(editing && grant.allow_proposals === true)
   const snapshotSupported = typeof grant.allow_ui_snapshot === 'boolean'
+  const windowSnapshotSupported = typeof grant.allow_ui_window_snapshot === 'boolean'
   const archiveSupported = typeof grant.allow_chat_management === 'boolean'
   const deletionSupported = archiveSupported && typeof grant.allow_chat_deletion === 'boolean'
   useEffect(() => {
@@ -346,9 +351,10 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
   // Full access is one explicit owner choice for all supported capabilities.
   // Never send newer scope fields to an older Core that does not advertise them.
   const selectedUiSnapshot = fullAccess && snapshotSupported
+  const selectedWindowSnapshot = fullAccess && windowSnapshotSupported
   const selectedChatManagement = fullAccess && archiveSupported
   const selectedChatDeletion = selectedChatManagement && deletionSupported
-  const changed = !editing || (grant.scope_kind ?? 'project') !== scope || (grant.project_id ?? '') !== selectedProject || (grant.allow_proposals === true) !== selectedProposals || (grant.allow_app_updates === true) !== fullAccess || (grant.allow_ordinary_tasks === true) !== fullAccess || (grant.allow_ui_snapshot === true) !== selectedUiSnapshot || (grant.allow_chat_management === true) !== selectedChatManagement || (grant.allow_chat_deletion === true) !== selectedChatDeletion
+  const changed = !editing || (grant.scope_kind ?? 'project') !== scope || (grant.project_id ?? '') !== selectedProject || (grant.allow_proposals === true) !== selectedProposals || (grant.allow_app_updates === true) !== fullAccess || (grant.allow_ordinary_tasks === true) !== fullAccess || (grant.allow_ui_snapshot === true) !== selectedUiSnapshot || (grant.allow_ui_window_snapshot === true) !== selectedWindowSnapshot || (grant.allow_chat_management === true) !== selectedChatManagement || (grant.allow_chat_deletion === true) !== selectedChatDeletion
   const valid = verified && changed && (!projectAccess || projects.some(item => item.project_id === project))
   const expiry = new Date(grant.expires_at_ms).toLocaleString(en ? 'en-US' : 'ru-RU')
   return <dialog ref={dialog} className="local-assistant-dialog local-assistant-pairing-dialog" aria-labelledby="local-assistant-dialog-title" onKeyDown={event => {
@@ -383,12 +389,13 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
         </div>
         {fullAccess ? <section className="local-assistant-pairing-summary" aria-label={en ? 'Full access capabilities' : 'Возможности полного доступа'}>
           <p><strong>{en ? 'Available now:' : 'Доступно сейчас:'}</strong> {en ? 'Hive and schedule controls, read-only project tasks and their status, interface navigation, update status and checks.' : 'Улей и расписания, задачи на чтение и их статус, навигация в Еве, статус и проверка обновлений.'}</p>
-          {snapshotSupported || archiveSupported ? <ul className="local-assistant-pairing-capabilities">
+          {snapshotSupported || windowSnapshotSupported || archiveSupported ? <ul className="local-assistant-pairing-capabilities">
             {snapshotSupported ? <li>{en ? 'Visual snapshots of appearance theme cards only.' : 'Снимки только карточек тем оформления.'}</li> : null}
+            {windowSnapshotSupported ? <li>{en ? 'Screenshots of the visible Eva application interface. Sensitive or user-generated content may be masked. Only Eva, not the desktop or other apps; protected fields are excluded.' : 'Снимки видимого интерфейса Евы. Конфиденциальное или пользовательское содержимое может быть скрыто. Только Ева, без рабочего стола и других приложений; защищённые поля исключены.'}</li> : null}
             {archiveSupported ? <li>{en ? 'Archive and restore new completed API test chats created by this assistant after consent; messages and logs are retained. Ordinary chats are not included.' : 'Архивирование и восстановление новых завершённых тестовых API-чатов этого ассистента, принятых после согласия; сообщения и журналы сохраняются. Обычные чаты не разрешены.'}</li> : null}
             {deletionSupported ? <li>{en ? 'Remove only explicitly selected completed API test chats from the list; technical logs are retained. Ordinary chats are not included.' : 'Удаление из списка только явно выбранных завершённых тестовых API-чатов; технические журналы сохраняются. Обычные чаты не разрешены.'}</li> : null}
           </ul> : null}
-          {snapshotSupported ? <p>{en ? 'No desktop, chat, logs, other panes or full-window screenshots are shared.' : 'Рабочий стол, чаты, журналы, другие разделы и снимки всего окна не передаются.'}</p> : null}
+          {windowSnapshotSupported ? <p>{en ? 'A screenshot may show permitted information visible in Eva. It does not grant direct access to private history, logs, files or credentials.' : 'Снимок может содержать разрешённую к передаче информацию из интерфейса Евы. Это не даёт прямого доступа к истории, журналам, файлам или ключам.'}</p> : snapshotSupported ? <p>{en ? 'No desktop, chat, logs, other panes or full-window screenshots are shared.' : 'Рабочий стол, чаты, журналы, другие разделы и снимки всего окна не передаются.'}</p> : null}
           <p className="local-assistant-pairing-limits"><strong>{en ? 'Not available:' : 'Недоступно:'}</strong> {en ? 'File changes, raw chat history, keys, shell access, logs and other screenshots; the assistant cannot install or restart Eva remotely.' : 'Изменение файлов, история чатов, ключи, оболочка, журналы и другие скриншоты; удалённая установка и перезапуск Евы.'}</p>
           <details className="local-assistant-pairing-details">
             <summary>{en ? 'Permission details' : 'Подробнее о разрешениях'}</summary>
@@ -424,7 +431,7 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
     <div className="local-assistant-actions local-assistant-pairing-footer">
       <button type="button" disabled={pending} onClick={onLater}>{editing ? (en ? 'Cancel' : 'Отмена') : (en ? 'Later' : 'Позже')}</button>
       {!editing ? <button type="button" disabled={pending} onClick={() => void send('local_bridge.revoke', grant)}>{en ? 'Decline' : 'Отклонить'}</button> : null}
-      <button type="button" className="local-assistant-pairing-approve" disabled={pending || !valid} onClick={() => void send(editing ? 'local_bridge.owner_update_scope' : 'local_bridge.approve', grant, undefined, { fingerprint:verified ? grant.fingerprint : '', scope, project:selectedProject, proposals:selectedProposals, uiSnapshot:selectedUiSnapshot, chatManagement:selectedChatManagement, chatDeletion:selectedChatDeletion })}>
+      <button type="button" className="local-assistant-pairing-approve" disabled={pending || !valid} onClick={() => void send(editing ? 'local_bridge.owner_update_scope' : 'local_bridge.approve', grant, undefined, { fingerprint:verified ? grant.fingerprint : '', scope, project:selectedProject, proposals:selectedProposals, uiSnapshot:selectedUiSnapshot, windowSnapshot:selectedWindowSnapshot, chatManagement:selectedChatManagement, chatDeletion:selectedChatDeletion })}>
         {editing ? (en ? 'Save permissions' : 'Сохранить разрешения') :
           scope === 'full_control' ? (en ? 'Allow full access' : 'Разрешить полный доступ') :
           scope === 'hive_inventory' ? (en ? 'Allow read-only project list' : 'Разрешить список проектов') :
@@ -481,6 +488,7 @@ export function LocalAssistantAccessPanel(): React.JSX.Element | null {
       {grant.scope_kind === 'full_control' && typeof grant.allow_chat_deletion === 'boolean' ? <p>{grant.allow_chat_deletion === true ? (en ? 'Removal from the chat list allowed; technical logs retained' : 'Удаление из списка разрешено; технические журналы сохраняются') : (en ? 'Chat deletion not granted' : 'Удаление чатов не разрешено')}</p> : null}
       {grant.scope_kind === 'full_control' ? <p>{grant.allow_app_updates === true ? (en ? 'Update status and normal update checks allowed' : 'Разрешены статус и проверка обновлений') : (en ? 'Update access not granted · Change permissions to enable it' : 'Доступ к обновлениям не разрешён · Измените разрешения для включения')}</p> : null}
       {grant.scope_kind === 'full_control' ? <p>{grant.allow_ui_snapshot === true ? (en ? 'Appearance theme-card snapshots allowed' : 'Разрешены снимки карточек тем оформления') : (en ? 'Appearance snapshots not granted' : 'Снимки оформления не разрешены')}</p> : null}
+      {grant.scope_kind === 'full_control' && typeof grant.allow_ui_window_snapshot === 'boolean' ? <p>{grant.allow_ui_window_snapshot ? (en ? 'Eva window screenshots allowed' : 'Разрешены снимки окна Евы') : (en ? 'Eva window screenshots not granted' : 'Снимки окна Евы не разрешены')}</p> : null}
       {grant.project_id !== null && hasProject(grant) ? <p>{projects.find(project => project.project_id === grant.project_id)?.label ?? grant.project_id} · {grant.allow_proposals ? (en ? 'Status and proposals' : 'Статус и предложения') : (en ? 'Read-only status' : 'Только статус')}</p> : null}
       {grant.state === 'active' ? <p>{en ? 'Expires: ' : 'Действует до: '}{new Date(grant.expires_at_ms).toLocaleString(en ? 'en-US' : 'ru-RU')}</p> : null}
       {grant.state === 'active' ? <button type="button" disabled={!connected || pending || grant.expires_at_ms <= Date.now()} onClick={() => edit(grant)}>{en ? 'Change permissions' : 'Изменить разрешения'}</button> : null}

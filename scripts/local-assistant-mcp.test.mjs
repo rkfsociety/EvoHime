@@ -23,7 +23,16 @@ const revision='b'.repeat(64)
 const viewChatId='local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const snapshotNav='12345678-1234-4234-8234-123456789abc'
 const snapshotOp='87654321-4321-4321-8321-cba987654321'
+const windowSnapshotOp='99999999-4444-4444-8444-999999999999'
+const deniedWindowOp='99999999-4444-4444-8444-999999999998'
 const viewGeneration='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+const makeValidRgbPngBase64=(()=>{
+  const crc=data=>{let c=0xffffffff;for(const b of data){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}return (c^0xffffffff)>>>0}
+  const chunk=(type,data)=>{const code=Buffer.from(type,'latin1'),len=Buffer.alloc(4),sum=Buffer.alloc(4);len.writeUInt32BE(data.length);sum.writeUInt32BE(crc(Buffer.concat([code,data])));return Buffer.concat([len,code,data,sum])}
+  const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(1,0);ihdr.writeUInt32BE(1,4);ihdr[8]=8;ihdr[9]=2
+  const phys=Buffer.from([0,0,0x0b,0x13,0,0,0x0b,0x13,1])
+  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',ihdr),chunk('pHYs',phys),chunk('IDAT',deflateSync(Buffer.from([0,12,24,36]))),chunk('IEND',Buffer.alloc(0))]).toString('base64')
+})()
 const ordinarySettings={permission_mode:'read_only',isolation_mode:'shared_workspace',
   provider_selection:'core_default',model_selection:'core_default',reasoning_selection:'core_default'}
 
@@ -40,6 +49,7 @@ const fullFlag=path.join(__dirname,'owner-full')
 const denyTaskFlag=path.join(__dirname,'owner-task-deny')
 const ordinarySettings=${JSON.stringify(ordinarySettings)}
 const updaterFlag=path.join(__dirname,'owner-updater')
+const windowSnapshotFlag=path.join(__dirname,'owner-window-snapshot')
 const logFile=path.join(__dirname,'calls.jsonl')
 const proposalFile=path.join(__dirname,'proposals.json')
 const taskFile=path.join(__dirname,'tasks.json')
@@ -86,10 +96,15 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   const state=argv[1]==='update-request'?'queued':'completed'
   console.log(JSON.stringify({schema_version:1,operation_id:argv[3],action,state,created_at_ms:10,updated_at_ms:21,result:state==='queued'?null:{phase:'available',installed_modules:[{module:'core',version:'0.0.999',path:'PRIVATE_PATH_FIXTURE'}],available_modules:[],restart_required:false,observed_at_ms:20,check_outcome:'observed'},secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv[0]==='bridge'&&argv[2]==='${id}'&&['ui-snapshot-request','ui-snapshot-receipt'].includes(argv[1])){
-  validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[3]!=='${snapshotOp}')process.exit(7)
+  validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
   const request=argv[1]==='ui-snapshot-request'
-  if(request&&(argv.length!==6||argv[4]!=='${snapshotNav}'||argv[5]!=='${viewGeneration}')||!request&&argv.length!==4)process.exit(7)
-  console.log(JSON.stringify({schema_version:1,operation_id:argv[3],navigation_operation_id:'${snapshotNav}',view_generation:'${viewGeneration}',region:'appearance_theme_cards',state:request?'pending':'captured',...(!request?{mime_type:'image/png',width:1,height:1,image_base64:'PRIVATE_NOT_PNG'}:{})}))
+  if([ '${windowSnapshotOp}', '${deniedWindowOp}' ].includes(argv[3])){
+    if(argv.length!==5||argv[4]!=='app-window'||!fs.existsSync(windowSnapshotFlag))process.exit(7)
+    console.log(JSON.stringify({schema_version:1,operation_id:argv[3],navigation_operation_id:null,view_generation:null,region:'app_window',state:request?'pending':'captured',...(!request?{mime_type:'image/png',width:1,height:1,image_base64:'${makeValidRgbPngBase64}'}:{})}))
+  }else if(argv[3]==='${snapshotOp}'){
+    if(request&&(argv.length!==6||argv[4]!=='${snapshotNav}'||argv[5]!=='${viewGeneration}')||!request&&argv.length!==4)process.exit(7)
+    console.log(JSON.stringify({schema_version:1,operation_id:argv[3],navigation_operation_id:'${snapshotNav}',view_generation:'${viewGeneration}',region:'appearance_theme_cards',state:request?'pending':'captured',...(!request?{mime_type:'image/png',width:1,height:1,image_base64:'PRIVATE_NOT_PNG'}:{})}))
+  }else process.exit(7)
 }else if(argv[0]==='bridge'&&argv[2]==='${id}'&&((argv[1]==='chat-lifecycle-request'&&argv.length===7)||(argv[1]==='chat-lifecycle-receipt'&&argv.length===6))){
   validateKey(input);admit();log()
   if(!fs.existsSync(fullFlag)||!fs.existsSync(chatManagementFlag)||argv[4]!=='${ordinaryId}'||argv[5]!=='${viewChatId}')process.exit(7)
@@ -399,8 +414,30 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('ui_snapshot_request',snapArgs)).value.state,'pending')
     assert.equal((await tool('ui_snapshot_request',snapArgs)).value.error,'snapshot_use_existing_receipt')
     assert.equal((await tool('ui_snapshot_receipt',{operation_id:snapshotOp})).isError,true)
+    assert.equal((await tool('ui_snapshot_request',{operation_id:windowSnapshotOp,region:'desktop'})).rpcError,-32602)
+    assert.equal((await tool('ui_snapshot_request',{operation_id:windowSnapshotOp,region:'app_window',navigation_operation_id:snapshotNav,view_generation:viewGeneration})).rpcError,-32602)
+    assert.equal((await tool('ui_snapshot_request',{operation_id:windowSnapshotOp})).rpcError,-32602)
+    assert.equal((await tool('ui_snapshot_receipt',{operation_id:windowSnapshotOp})).value.error,'snapshot_binding_not_available')
+    assert.equal((await tool('ui_snapshot_request',{operation_id:deniedWindowOp,region:'app_window'})).isError,true)
+    await writeFile(join(root,'owner-window-snapshot'),'approved')
+    const winPending=(await tool('ui_snapshot_request',{operation_id:windowSnapshotOp,region:'app_window'})).value
+    assert.equal(winPending.region,'app_window')
+    assert.equal(winPending.state,'pending')
+    assert.equal(winPending.navigation_operation_id,null)
+    assert.equal((await tool('ui_snapshot_request',{operation_id:windowSnapshotOp,region:'app_window'})).value.error,'snapshot_use_existing_receipt')
+    const winReceipt=await rpc('tools/call',{name:'ui_snapshot_receipt',arguments:{operation_id:windowSnapshotOp}})
+    assert.equal(winReceipt.result.isError,false)
+    assert.equal(winReceipt.result.content[1].type,'image')
+    assert.equal(winReceipt.result.content[1].mimeType,'image/png')
+    assert.equal(winReceipt.result.content[1].data,makeValidRgbPngBase64)
     const snapshotCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(argv=>argv[1].startsWith('ui-snapshot-'))
-    assert.deepEqual(snapshotCalls,[['bridge','ui-snapshot-request',id,snapshotOp,snapshotNav,viewGeneration],['bridge','ui-snapshot-receipt',id,snapshotOp]])
+    assert.deepEqual(snapshotCalls,[
+      ['bridge','ui-snapshot-request',id,snapshotOp,snapshotNav,viewGeneration],
+      ['bridge','ui-snapshot-receipt',id,snapshotOp],
+      ['bridge','ui-snapshot-request',id,deniedWindowOp,'app-window'],
+      ['bridge','ui-snapshot-request',id,windowSnapshotOp,'app-window'],
+      ['bridge','ui-snapshot-receipt',id,windowSnapshotOp,'app-window']
+    ])
     const chatArgs={operation_id:proposal,project_id:ordinaryId,chat_id:viewChatId}
     assert.equal((await tool('chat_lifecycle_request',{...chatArgs,action:'purge'})).rpcError,-32602)
     assert.equal((await tool('chat_lifecycle_request',{...chatArgs,chat_id:'foreign',action:'archive'})).rpcError,-32602)
@@ -525,6 +562,13 @@ test('snapshot PNG projection accepts one bounded exact RGB image, rejecting dis
   assert.equal(validSnapshotPng(bytes,2,1),false)
   assert.equal(validSnapshotPng(png('\u00c9DAT'),1,1),false)
   assert.equal(validSnapshotPng(png('IDAT',Buffer.concat([pixels,Buffer.from([1,2,3])])),1,1),false)
+  const withPhysAndMeta=(extraType,extraData)=>Buffer.concat([
+    Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk(extraType,extraData),chunk('IDAT',pixels),chunk('IEND',Buffer.alloc(0))
+  ])
+  assert.equal(validSnapshotPng(withPhysAndMeta('pHYs',Buffer.from([0,0,0x0b,0x13,0,0,0x0b,0x13,1])),1,1,{maxBytes:512*1024,maxWidth:1280,maxHeight:800}),true)
+  assert.equal(validSnapshotPng(withPhysAndMeta('tEXt',Buffer.from('Comment\0secret')),1,1,{maxBytes:512*1024,maxWidth:1280,maxHeight:800}),false)
+  assert.equal(validSnapshotPng(withPhysAndMeta('eXIf',Buffer.from([0,0,0,0])),1,1,{maxBytes:512*1024,maxWidth:1280,maxHeight:800}),false)
+  assert.equal(validSnapshotPng(withPhysAndMeta('iCCP',Buffer.from('p\0\0x')),1,1,{maxBytes:512*1024,maxWidth:1280,maxHeight:800}),false)
   const receipt={schema_version:1,operation_id:snapshotOp,navigation_operation_id:snapshotNav,
     view_generation:viewGeneration,region:'appearance_theme_cards',state:'captured',mime_type:'image/png',
     width:1,height:1,image_base64:bytes.toString('base64')}
@@ -533,4 +577,12 @@ test('snapshot PNG projection accepts one bounded exact RGB image, rejecting dis
   assert.equal(projected.content[1].type,'image')
   assert.equal(projected.content[1].data,receipt.image_base64)
   assert.equal(projectSnapshotImage({...receipt,secret:'PRIVATE'},snapshotOp,snapshotNav,viewGeneration),null)
+  const windowReceipt={schema_version:1,operation_id:windowSnapshotOp,navigation_operation_id:null,
+    view_generation:null,region:'app_window',state:'captured',mime_type:'image/png',
+    width:1,height:1,image_base64:makeValidRgbPngBase64}
+  const projectedWindow=projectSnapshotImage(windowReceipt,windowSnapshotOp,null,null,'app_window')
+  assert.equal(projectedWindow.isError,false)
+  assert.equal(projectedWindow.content[1].type,'image')
+  assert.equal(projectedWindow.content[1].data,makeValidRgbPngBase64)
+  assert.equal(projectSnapshotImage({...windowReceipt,region:'appearance_theme_cards'},windowSnapshotOp,null,null,'app_window'),null)
 })

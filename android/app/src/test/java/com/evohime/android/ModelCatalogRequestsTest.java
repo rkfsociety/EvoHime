@@ -16,6 +16,15 @@ public class ModelCatalogRequestsTest {
         assertFalse(requests.finish());
         assertFalse(requests.busy());
     }
+    @Test public void credentialEditDropsOldReplyWithoutAutomaticallyRefreshingNewAccount(){
+        ModelCatalogRequests requests=new ModelCatalogRequests();
+        int old=requests.begin();
+        requests.keyChanged();
+        requests.credentialChanged();
+        assertFalse(requests.isCurrent(old));
+        assertFalse(requests.finish());
+        assertFalse(requests.busy());
+    }
     @Test public void newKeyWhenIdleDoesNotQueueDuplicateRefresh(){
         ModelCatalogRequests requests=new ModelCatalogRequests();
         requests.keyChanged();

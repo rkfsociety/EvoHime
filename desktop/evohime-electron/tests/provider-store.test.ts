@@ -108,6 +108,7 @@ describe('provider store', () => {
       MODEL_PROVIDER_REQUEST_PACING_INTERVAL_MS: '0',
       MODEL_PROVIDER_REQUEST_PACING_FREE_INTERVAL_MS: '0',
       MODEL_PROVIDER_MODEL_RATE_LIMITS_JSON: '{}',
+      MODEL_ADDITIONAL_ROUTES_JSON: '{}',
       OPENAI_API_KEY: 'sk-openai',
       OPENAI_MODEL: 'gpt-4o-mini',
       OPENAI_BASE_URL: 'https://api.openai.com/v1',
@@ -139,6 +140,7 @@ describe('provider store', () => {
       MODEL_PROVIDER_REQUEST_PACING_INTERVAL_MS: '0',
       MODEL_PROVIDER_REQUEST_PACING_FREE_INTERVAL_MS: '0',
       MODEL_PROVIDER_MODEL_RATE_LIMITS_JSON: '{}',
+      MODEL_ADDITIONAL_ROUTES_JSON: '{}',
       OLLAMA_BASE_URL: 'http://127.0.0.1:11434/v1',
       OLLAMA_MODEL: 'qwen3:4b'
     })
@@ -268,7 +270,7 @@ describe('provider store', () => {
     expect(store.summary().compatibleProfiles?.groq).toMatchObject({ configured: true, model: 'llama-groq' })
     expect(store.environment()).toMatchObject({ OPENAI_API_KEY: 'sk-groq', MODEL_PROVIDER_PROFILE_ID: 'groq' })
     expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
-      version: 10,
+      version: 11,
       profiles: { openai_compatible: { profileId: 'groq', model: 'llama-groq' } },
       compatibleProfiles: { groq: { secret: Buffer.from('enc:sk-groq').toString('base64') } }
     })
@@ -480,6 +482,7 @@ describe('provider store', () => {
       MODEL_PROVIDER_REQUEST_PACING_INTERVAL_MS: '0',
       MODEL_PROVIDER_REQUEST_PACING_FREE_INTERVAL_MS: '0',
       MODEL_PROVIDER_MODEL_RATE_LIMITS_JSON: '{}',
+      MODEL_ADDITIONAL_ROUTES_JSON: '{}',
       OPENAI_API_KEY: 'sk-responses',
       OPENAI_MODEL: 'gpt-5-codex',
       MODEL_PROVIDER_CREDENTIAL_BINDING: expect.stringMatching(/^credential:[0-9a-f-]{36}$/)
@@ -515,6 +518,7 @@ describe('provider store', () => {
       MODEL_PROVIDER_REQUEST_PACING_INTERVAL_MS: '0',
       MODEL_PROVIDER_REQUEST_PACING_FREE_INTERVAL_MS: '0',
       MODEL_PROVIDER_MODEL_RATE_LIMITS_JSON: '{}',
+      MODEL_ADDITIONAL_ROUTES_JSON: '{}',
       OPENAI_API_KEY: 'cf-token',
       OPENAI_BASE_URL: 'https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1',
       OPENAI_MODEL: '@cf/meta/llama-3.1-8b-instruct',
@@ -543,7 +547,7 @@ describe('provider store', () => {
     expect(() => readFileSync(path, 'utf8')).toThrow()
   })
 
-  it('treats malformed or oversized persisted ciphertext as missing', () => {
+  it('does not overwrite malformed legacy ciphertext', () => {
     const path = storePath()
     writeFileSync(path, JSON.stringify({
       version: 1,
@@ -555,16 +559,10 @@ describe('provider store', () => {
       codexModel: ''
     }), 'utf8')
 
+    const original = readFileSync(path, 'utf8')
     const store = new ProviderStore(path, reversibleCipher())
-    expect(store.summary().configured).toBe(false)
-    expect(store.environment()).toMatchObject({
-      MODEL_PROVIDER: 'literouter',
-      MODEL_FREE_ACCESS_ROUTING_MODE: 'any',
-      MODEL_FREE_ACCESS_ALLOW_PAID_FALLBACK: 'false',
-      MODEL_PROVIDER_FREE_ACCESS_PROBE_POLICY: 'disabled',
-      MODEL_PROVIDER_FREE_ACCESS_PROBE_CONSENT_BINDING: '',
-      MODEL_PROVIDER_REVOKED_CREDENTIAL_BINDINGS: ''
-    })
+    expect(() => store.summary()).toThrow('provider_credential_migration_corrupt')
+    expect(readFileSync(path, 'utf8')).toBe(original)
   })
 
   it('cleans up the temporary file when the atomic rename fails', () => {
@@ -612,11 +610,11 @@ describe('provider store', () => {
       tier: 'paid',
       configured: false
     })
-    expect(store.environment()['OPENAI_API_KEY']).toBeUndefined()
+    expect(store.environment()['OPENAI_API_KEY']).toBe('')
     expect(store.environment()['MODEL_PROVIDER_CREDENTIAL_BINDING']).toBeUndefined()
   })
 
-  it('stores named LiteRouter keys, selects one and exposes only its credential to Core', () => {
+  it('preserves named LiteRouter keys and changes selection only explicitly', () => {
     const path = storePath()
     const store = new ProviderStore(path, reversibleCipher())
     store.save({ provider: 'literouter', apiKey: 'sk-first', model: 'deepseek:free', baseUrl: '', tier: 'free' })
@@ -627,28 +625,28 @@ describe('provider store', () => {
     const added = store.saveLiteRouterKey('Работа', 'sk-second')
     expect(added?.liteRouterKeys).toHaveLength(2)
     const work = added?.liteRouterKeys?.find((key) => key.name === 'Работа')
-    expect(work?.selected).toBe(true)
+    expect(work?.selected).toBe(false)
     expect(added?.profiles.literouter.configured).toBe(true)
     expect(JSON.stringify(added)).not.toContain('sk-second')
     expect(readFileSync(path, 'utf8')).not.toContain('sk-second')
-    expect(store.environment()['LITEROUTER_API_KEY']).toBe('sk-second')
-    const routes = JSON.parse(store.environment()['MODEL_ADDITIONAL_ROUTES_JSON'] ?? '{}') as Record<string, { api_key?: string }>
-    expect(Object.values(routes).some((route) => route.api_key === 'sk-first')).toBe(true)
-
-    const renamed = store.saveLiteRouterKey('Работа 2', '', work?.id)
-    expect(renamed?.liteRouterKeys?.some((key) => key.name === 'Работа 2')).toBe(true)
-    const first = renamed?.liteRouterKeys?.find((key) => !key.selected)
-    expect(first).toBeDefined()
-    const selected = store.selectLiteRouterKey(first!.id)
-    expect(selected?.liteRouterKeys?.find((key) => key.id === first!.id)?.selected).toBe(true)
     expect(store.environment()['LITEROUTER_API_KEY']).toBe('sk-first')
+    const routes = JSON.parse(store.environment()['MODEL_ADDITIONAL_ROUTES_JSON'] ?? '{}') as Record<string, { api_key?: string }>
+    expect(routes[`literouter-key-${work!.id}`]?.api_key).toBe('sk-second')
+
+    const renamed = store.saveLiteRouterKey('Работа 2', '', work!.id)
+    expect(renamed?.liteRouterKeys?.some((key) => key.name === 'Работа 2')).toBe(true)
+    expect(store.environment()['LITEROUTER_API_KEY']).toBe('sk-first')
+    const selected = store.selectLiteRouterKey(work!.id)
+    expect(selected?.liteRouterKeys?.find((key) => key.id === work!.id)?.selected).toBe(true)
+    expect(store.environment()['LITEROUTER_API_KEY']).toBe('sk-second')
 
     const reopened = new ProviderStore(path, reversibleCipher())
     expect(reopened.summary().liteRouterKeys).toHaveLength(2)
-    const removed = reopened.removeLiteRouterKey(first!.id)
+    const removed = reopened.removeLiteRouterKey(work!.id)
     expect(removed?.liteRouterKeys).toHaveLength(1)
-    expect(removed?.liteRouterKeys?.[0]?.selected).toBe(true)
-    expect(reopened.environment()['LITEROUTER_API_KEY']).toBe('sk-second')
+    expect(removed?.liteRouterKeys?.[0]?.selected).toBe(false)
+    expect(reopened.environment()['LITEROUTER_API_KEY']).toBe('')
+    expect(new ProviderStore(path, reversibleCipher()).summary().credentialFamilies?.find(family => family.provider === 'literouter')?.selectedKeyId).toBeNull()
   })
 
   it('migrates the legacy single LiteRouter key into a named key', () => {
@@ -678,7 +676,9 @@ describe('provider store', () => {
 
   it('exposes an opaque named-key revision and rotates it on same-ID replacement, never exposing the key', () => {
     const store = new ProviderStore(storePath(), reversibleCipher())
-    const first = store.saveLiteRouterKey('Работа', 'sk-fixture-first')?.liteRouterKeys?.find(key => key.selected)
+    store.save({ provider: 'literouter', apiKey: '', model: 'm', baseUrl: '', tier: 'free' })
+    const first = store.saveLiteRouterKey('Работа', 'sk-fixture-first')?.liteRouterKeys?.find(key => key.name === 'Работа')
+    store.selectLiteRouterKey(first!.id)
     expect(first?.credentialBinding).toMatch(/^credential:[0-9a-f-]{36}$/)
     const renamed = store.saveLiteRouterKey('Новое имя', '', first!.id)?.liteRouterKeys?.find(key => key.selected)
     expect(renamed?.credentialBinding).toBe(first?.credentialBinding)
@@ -720,7 +720,101 @@ describe('provider store', () => {
       freeIntervalMs: 0
     })
     expect(readFileSync(path, 'utf8')).not.toContain('sk-legacy')
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ version: 10 })
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ version: 11 })
+  })
+
+  it('migrates every legacy provider/profile key without merging profiles or changing the active key', () => {
+    const path = storePath()
+    const binding = (digit: string) => `credential:${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`
+    const profile = (profileId: string, key: string, digit: string, baseUrl: string) => ({
+      model: 'fixture/model', baseUrl, tier: 'free', profileId, secret: Buffer.from(`enc:${key}`).toString('base64'),
+      credentialBinding: binding(digit), freeAccessProbePolicy: 'disabled'
+    })
+    const rout = profile('rout', 'fixture-rout', '1', 'https://api.rout.my/v1')
+    const groq = profile('groq', 'fixture-groq', '2', 'https://api.groq.com/openai/v1')
+    const lite = profile('custom', 'fixture-lite-active', '3', 'https://api.literouter.com/v1')
+    writeFileSync(path, JSON.stringify({
+      version: 10, provider: 'openai_compatible', profiles: {
+        openai_compatible: rout, literouter: lite,
+        openai_responses: profile('custom', 'fixture-responses', '4', 'https://api.openai.com/v1')
+      }, compatibleProfiles: { rout, groq },
+      liteRouterKeys: [
+        { id: 'legacy-active', name: 'Active', secret: lite.secret, credentialBinding: lite.credentialBinding },
+        { id: 'legacy-other', name: 'Other', secret: Buffer.from('enc:fixture-lite-other').toString('base64'), credentialBinding: binding('5') }
+      ], selectedLiteRouterKeyId: 'legacy-active'
+    }))
+    const store = new ProviderStore(path, reversibleCipher())
+    const first = store.summary()
+    expect(first.provider).toBe('openai_compatible')
+    expect(first.profileId).toBe('rout')
+    expect(store.environment()['OPENAI_API_KEY']).toBe('fixture-rout')
+    const families = first.credentialFamilies ?? []
+    expect(families.find(family => family.provider === 'literouter')).toMatchObject({
+      selectedKeyId: 'legacy-active', keys: [
+        { id: 'legacy-active', credentialBinding: binding('3'), selected: true },
+        { id: 'legacy-other', credentialBinding: binding('5'), selected: false }
+      ]
+    })
+    expect(families.find(family => family.profileId === 'groq')?.keys[0]).toMatchObject({ id: 'default', credentialBinding: binding('2') })
+    expect(families.find(family => family.provider === 'openai_responses')?.keys[0]).toMatchObject({ id: 'default', credentialBinding: binding('4') })
+    expect(new ProviderStore(path, reversibleCipher()).summary().credentialFamilies).toEqual(families)
+    expect(JSON.stringify(first)).not.toContain('fixture-rout')
+    expect(readFileSync(path, 'utf8')).not.toContain('fixture-rout')
+  })
+
+  it('isolates named profiles, rejects stale mutations, and revokes replacement/removal bindings', () => {
+    const path = storePath()
+    const store = new ProviderStore(path, reversibleCipher())
+    const route = { provider: 'openai_compatible' as const, profileId: 'rout' as const, apiKey: '',
+      model: 'qwen/qwen4-35b', baseUrl: 'https://api.rout.my/v1', tier: 'free' as const }
+    expect(store.save(route)?.configured).toBe(false)
+    const empty = store.summary().credentialFamilies?.find(family => family.profileId === 'rout')!
+    expect(empty).toMatchObject({ revision: 0, selectedKeyId: null, keys: [] })
+    const added = store.saveCredential('openai_compatible', 'rout', 0, 'First', 'fixture-one')!
+    const family = added.credentialFamilies!.find(item => item.profileId === 'rout')!
+    const key = family.keys[0]!
+    expect(family.selectedKeyId).toBeNull()
+    expect(store.environment()['OPENAI_API_KEY']).toBe('')
+    expect(store.selectCredential('openai_compatible', 'rout', 0, key.id)).toBeNull()
+    expect(store.selectCredential('openai_compatible', 'groq', family.revision, key.id)).toBeNull()
+    const selected = store.selectCredential('openai_compatible', 'rout', family.revision, key.id)!
+    const chosen = selected.credentialFamilies!.find(item => item.profileId === 'rout')!
+    expect(store.environment()['OPENAI_API_KEY']).toBe('fixture-one')
+    const replacement = store.saveCredential('openai_compatible', 'rout', chosen.revision, 'First', 'fixture-two', key.id)!
+    const replaced = replacement.credentialFamilies!.find(item => item.profileId === 'rout')!
+    expect(replaced.keys[0]!.credentialBinding).not.toBe(key.credentialBinding)
+    expect(store.environment()['MODEL_PROVIDER_REVOKED_CREDENTIAL_BINDINGS']).toContain(key.credentialBinding)
+    expect(store.environment()['MODEL_PROVIDER_FREE_ACCESS_PROBE_CONSENT_BINDING']).toBe('')
+    const deleted = store.removeCredential('openai_compatible', 'rout', replaced.revision, key.id)!
+    expect(deleted.credentialFamilies!.find(item => item.profileId === 'rout')).toMatchObject({ selectedKeyId: null, keys: [] })
+    expect(store.environment()['OPENAI_API_KEY']).toBe('')
+    expect(store.environment()['MODEL_PROVIDER_REVOKED_CREDENTIAL_BINDINGS']).toContain(replaced.keys[0]!.credentialBinding)
+    expect(new ProviderStore(path, reversibleCipher()).summary().credentialFamilies).toEqual(deleted.credentialFamilies)
+    expect(JSON.stringify(deleted)).not.toContain('fixture-two')
+  })
+
+  it('does not export unselected generic keys or change endpoint/account under a named credential', () => {
+    const path = storePath()
+    const store = new ProviderStore(path, reversibleCipher())
+    expect(store.save({ provider: 'openai_responses', apiKey: 'fixture-active', model: 'm', baseUrl: 'https://api.openai.com/v1', tier: 'paid' })).not.toBeNull()
+    const first = store.summary().credentialFamilies!.find(item => item.provider === 'openai_responses')!
+    const second = store.saveCredential('openai_responses', undefined, first.revision, 'Second', 'fixture-inactive')!
+    const family = second.credentialFamilies!.find(item => item.provider === 'openai_responses')!
+    expect(family.selectedKeyId).toBe(first.selectedKeyId)
+    expect(store.environment()['OPENAI_API_KEY']).toBe('fixture-active')
+    expect(store.environment()['MODEL_ADDITIONAL_ROUTES_JSON']).not.toContain('fixture-inactive')
+    const before = readFileSync(path, 'utf8')
+    expect(store.save({ provider: 'openai_responses', apiKey: '', model: 'm', baseUrl: 'https://other.invalid/v1', tier: 'paid' })).toBeNull()
+    expect(readFileSync(path, 'utf8')).toBe(before)
+    // Select an inactive provider-family credential without changing global provider choice.
+    store.save({ provider: 'literouter', apiKey: 'fixture-lite', model: 'other', baseUrl: '', tier: 'free' })
+    const updated = store.summary().credentialFamilies!.find(item => item.provider === 'openai_responses')!
+    const inactive = updated.keys.find(key => key.name === 'Second')!
+    expect(store.selectCredential('openai_responses', undefined, updated.revision, inactive.id)?.provider).toBe('literouter')
+    expect(store.environment()['LITEROUTER_API_KEY']).toBe('fixture-lite')
+    expect(JSON.parse(store.environment()['MODEL_ADDITIONAL_ROUTES_JSON'])).toMatchObject({
+      openai_responses: { api_key: 'fixture-inactive' }
+    })
   })
 
   it('binds automatic probe consent to the saved OpenRouter credential and clears it on removal', () => {

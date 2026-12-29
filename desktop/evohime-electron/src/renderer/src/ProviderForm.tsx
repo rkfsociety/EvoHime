@@ -36,6 +36,7 @@ import { useProviderState } from './provider-state'
 import { useShellApi } from './shell-api'
 import { LiteRouterAccount } from './LiteRouterAccount'
 import { LiteRouterKeysManager } from './LiteRouterKeysManager'
+import { ProviderKeysManager } from './ProviderKeysManager'
 
 /**
  * Credentials surface.
@@ -229,6 +230,8 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   const { summary, apply: applySummary } = useProviderState()
   const [provider, setProvider] = useState<ProviderKind>('literouter')
   const [accountRevision, setAccountRevision] = useState(0)
+  const [credentialBusy, setCredentialBusy] = useState(false)
+  const credentialSummary = useRef<ProviderSummary | null>(null)
   const [apiKey, setApiKey] = useState('')
   const [model, setModel] = useState('')
   const [tier, setTier] = useState<ModelTier>('free')
@@ -269,6 +272,10 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   const removedCardsRef = useRef<ReadonlySet<string>>(new Set())
 
   const schema = getProviderSchema(provider, profileId)
+  const namedCredentialSupport = summary?.credentialFamilies !== undefined
+  const credentialFamily = summary?.credentialFamilies?.find((family) =>
+    family.provider === provider && (provider === 'openai_compatible'
+      ? family.profileId === profileId : family.profileId === undefined))
   const activeProbeProfile = summary?.configured === true && summary.provider === provider
     && (provider !== 'openai_compatible' || summary.profileId === profileId)
     && apiKey.trim().length === 0 && baseUrl.trim() === (summary.baseUrl ?? '').trim()
@@ -313,6 +320,12 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   }, [applyPacing, nextCardKey])
 
   useEffect(() => {
+    if (summary === credentialSummary.current && summary !== null) {
+      // A key mutation updates the shared provider inventory, not unsaved
+      // endpoint/model/rate-limit fields in this form.
+      credentialSummary.current = null
+      return
+    }
     if (summary && !pendingSelection.current) apply(summary)
   }, [apply, summary])
 
@@ -716,7 +729,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
     setStatus({ kind: 'saving' })
     const outcome = await api.invoke('provider.save', {
       provider,
-      apiKey,
+      apiKey: namedCredentialSupport ? '' : apiKey,
       // The model is chosen per task in the composer, so it is not edited here.
       model,
       baseUrl,
@@ -756,6 +769,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
     baseUrl,
     model,
     modelLimitEntries,
+    namedCredentialSupport,
     pacingEnabled,
     pacingFreeInterval,
     pacingInterval,
@@ -835,7 +849,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
     }
   }, [api, model, schema, activeProbeProfile, events])
 
-  const busy = status.kind === 'saving'
+  const busy = status.kind === 'saving' || credentialBusy
   const selection: ProviderChoice = provider === 'openai_compatible' ? profileId : provider
   const profileMatches = provider !== 'openai_compatible' || selectedProfile?.profileId === profileId
   const configured = profileMatches && (selectedProfile?.configured === true || (
@@ -847,7 +861,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
     && parsePacingInterval(pacingFreeInterval) !== null
   const canSave = !busy
     && pacingValid
-    && (!schema.requiresApiKey || apiKey.trim().length > 0 || configured)
+    && (namedCredentialSupport || !schema.requiresApiKey || apiKey.trim().length > 0 || configured)
     && (!schema.requiresAccountId || cloudflareAccountValid)
     && (!(probePolicy === 'on_first_use' || probePolicy === 'periodic_bounded') ||
       acknowledgeProbePossibleCost ||
@@ -856,6 +870,11 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   const displayBaseUrl = schema.requiresAccountId && cloudflareAccountValid
     ? `https://api.cloudflare.com/client/v4/accounts/${accountId.trim()}/ai/v1`
     : baseUrl
+  // Named credentials bind to saved routes. Never let a key entered for an
+  // unsaved endpoint or account be saved against a different stored route.
+  const credentialRouteReady = credentialFamily !== undefined && selectedProfile !== undefined &&
+    displayBaseUrl.trim() === (selectedProfile.baseUrl ?? '').trim() &&
+    (!schema.requiresAccountId || accountId.trim() === (selectedProfile.accountId ?? ''))
   const pacingDefaults = defaultRequestPacing(provider)
   const pacingIsDefault = !pacingEnabled
     && pacingInterval === String(pacingDefaults.intervalMs)
@@ -896,16 +915,35 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
           setProbePolicy('disabled')
           setAcknowledgeProbePossibleCost(false)
         }}
-        hideCredential={provider === 'literouter'}
+        hideCredential={namedCredentialSupport || provider === 'literouter'}
         configured={configured}
         busy={busy}
       />
-      {provider === 'literouter' && (
-        <>
-          <LiteRouterKeysManager connection={connection} onChanged={() => setAccountRevision((value) => value + 1)} />
-          {configured ? <LiteRouterAccount connection={connection} events={events} revision={accountRevision} showKey={false} /> : null}
-        </>
-      )}
+      {namedCredentialSupport && schema.requiresApiKey && provider !== 'ollama' ? (
+        <ProviderKeysManager
+          key={selection}
+          provider={provider}
+          {...(provider === 'openai_compatible' ? { profileId } : {})}
+          family={credentialFamily}
+          routeReady={credentialRouteReady}
+          settingsBusy={status.kind === 'saving'}
+          connection={connection}
+          onBusyChange={setCredentialBusy}
+          onChanged={(value) => {
+            credentialSummary.current = value
+            const profile = provider === 'openai_compatible'
+              ? value.compatibleProfiles?.[profileId] : value.profiles[provider]
+            setProbePolicy(profileProbePolicy(profile) ?? schema.defaultProbePolicy)
+            setAcknowledgeProbePossibleCost(false)
+            if (provider === 'literouter') setAccountRevision((revision) => revision + 1)
+          }}
+        />
+      ) : summary !== null && !namedCredentialSupport && provider === 'literouter' ? (
+        // An older installed Shell reports no credentialFamilies capability.
+        <LiteRouterKeysManager connection={connection} onChanged={() => setAccountRevision((value) => value + 1)} />
+      ) : null}
+      {provider === 'literouter' && configured
+        ? <LiteRouterAccount connection={connection} events={events} revision={accountRevision} showKey={false} /> : null}
 
       <ProviderSpecificSettings
         schema={schema}
@@ -959,9 +997,10 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
 
       <div className="provider-form__actions">
         <button type="button" onClick={() => void save()} disabled={!canSave}>
-          {translate(provider === 'literouter' ? 'Сохранить настройки моделей' : schema.saveButtonLabel)}
+          {translate(namedCredentialSupport && schema.requiresApiKey ? 'Сохранить настройки провайдера'
+            : provider === 'literouter' ? 'Сохранить настройки моделей' : schema.saveButtonLabel)}
         </button>
-        {configured && schema.requiresApiKey && provider !== 'literouter' ? (
+        {!namedCredentialSupport && configured && schema.requiresApiKey && provider !== 'literouter' ? (
           <button type="button" onClick={() => void clearKey()} disabled={busy}>
             {translate('Удалить ключ')}
           </button>

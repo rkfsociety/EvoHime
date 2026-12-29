@@ -6,7 +6,7 @@ import { EVENT_CHANNEL } from '../src/shared/channels'
 import type { CorePipeClient } from '../src/main/ipc/pipe-client'
 import type { LocalAssistantUiView } from '../src/main/local-assistant-ui-view'
 import { captureAppearanceSnapshot } from '../src/main/appearance-snapshot'
-import { LocalAssistantUiSnapshot, OWNER_SNAPSHOT_REPLY, parseAppearanceRegion, parseOwnerSnapshotLease } from '../src/main/local-assistant-ui-snapshot'
+import { LocalAssistantUiSnapshot, OWNER_SNAPSHOT_REPLY, parseAppearanceRegion, parseOwnerSnapshotLease, parseWindowRegion } from '../src/main/local-assistant-ui-snapshot'
 
 vi.mock('../src/main/appearance-snapshot', () => ({ captureAppearanceSnapshot: vi.fn() }))
 
@@ -80,9 +80,17 @@ function fixture() {
 }
 
 describe('private owner appearance snapshot worker', () => {
+  it('only accepts an explicit app window lease with null navigation and a distinct region', () => {
+    const windowLease = {...lease(1000), region:'app_window', navigation_operation_id:null, view_generation:null}
+    expect(parseOwnerSnapshotLease(windowLease,1000)).toEqual(windowLease)
+    expect(parseOwnerSnapshotLease({...windowLease,region:undefined},1000)).toBeNull()
+    expect(parseOwnerSnapshotLease({...windowLease,navigation_operation_id:NAV},1000)).toBeNull()
+    expect(parseWindowRegion({kind:'app_window',navigationOperationId:null,viewGeneration:null,presentationEpoch:'fence',rect:null})).not.toBeNull()
+    expect(parseWindowRegion({kind:'app_window',navigationOperationId:null,viewGeneration:null,presentationEpoch:'fence',rect:region.rect})).toBeNull()
+  })
   it('strictly parses a short exact lease and the bounded allowlisted region only', () => {
     const good = lease(1000)
-    expect(parseOwnerSnapshotLease(good, 1000)).toEqual(good)
+    expect(parseOwnerSnapshotLease(good, 1000)).toEqual({...good,region:'appearance_theme_cards'})
     for (const bad of [{ ...good, operation_id: NAV }, { ...good, grant_revision: 0 },
       { ...good, lease_expires_at_ms: 16001 }, { ...good, rect: region.rect }]) {
       expect(parseOwnerSnapshotLease(bad, 1000)).toBeNull()

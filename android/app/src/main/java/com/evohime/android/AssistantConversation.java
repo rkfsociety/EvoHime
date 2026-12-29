@@ -10,6 +10,10 @@ final class AssistantConversation {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AssistantTurnState STATE = new AssistantTurnState();
     private static Runnable observer;
+    private static RouterProvider activeProvider;
+    static boolean credentialInUse(RouterProvider provider){
+        return STATE.busy()&&(activeProvider==null||activeProvider==provider);
+    }
 
     private AssistantConversation() {}
     static AssistantTurnState state() { return STATE; }
@@ -64,12 +68,14 @@ final class AssistantConversation {
         SharedPreferences prefs = AssistantProfile.preferences(app);
         AssistantProfile profile = AssistantProfile.read(app);
         RouterProvider provider = profile.provider;
+        activeProvider=provider;
+        ProviderKeys.CredentialRef credential=ProviderKeys.capture(app,provider);
         String model = profile.model;
         String effort = profile.effort.id;
         boolean memory = prefs.getBoolean("automatic_memory_enabled", true);
         boolean tools = AssistantProfile.useDeveloperTools(prefs.getBoolean(AssistantProfile.QUICK, false));
         boolean network = prefs.getBoolean(AssistantProfile.PUBLIC_SEARCH, true);
-        if (model.trim().isEmpty() || !ProviderSecret.isSaved(app, provider)) {
+        if (model.trim().isEmpty() || credential==null) {
             finish(turn, null, "", "Настройте модель и API-ключ в Еве, затем повторите запрос.");
             return;
         }
@@ -86,7 +92,7 @@ final class AssistantConversation {
                         if (prompt.isEmpty()) {
                             error = "Не удалось подготовить голосовой запрос.";
                         } else {
-                            String key = ProviderSecret.load(app, provider);
+                            String key = ProviderKeys.loadExact(app,credential);
                             // The personal assistant never inherits an authenticated GitHub
                             // account, project binding, or automatic publication grant.
                             String result = NativeBridge.chat(key, model, prompt,

@@ -16,6 +16,7 @@ public final class AssistantProfileTest {
         assertEquals("own",own.model);
         assertEquals(ChatEffort.LOW,own.effort);
         assertEquals("",AssistantProfile.resolve("routmy","","auto",RouterProvider.UNOROUTER,"global:free",ChatEffort.HIGH).model);
+        assertEquals("",AssistantProfile.resolve("unknown-provider","paid","auto",RouterProvider.LITEROUTER,"other",ChatEffort.HIGH).model);
     }
     @Test public void fastModeOnlyDisablesDeveloperUtilities(){
         assertFalse(AssistantProfile.useDeveloperTools(true));
