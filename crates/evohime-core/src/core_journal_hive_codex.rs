@@ -37,6 +37,16 @@ impl EventJournal {
         store::bind_thread(database.connection(), record, thread_id, now_ms)
     }
 
+    /// Записывает намерение создать внешний ephemeral thread до thread/start.
+    pub async fn begin_hive_codex_thread_creation(
+        &self,
+        record: &CodexSessionRecord,
+        now_ms: i64,
+    ) -> Result<CodexSessionRecord, CodexSessionStoreError> {
+        let database = self.database.lock().await;
+        store::begin_thread_creation(database.connection(), record, now_ms)
+    }
+
     /// Фиксирует намерение до отправки turn/start, защищая от повторной отправки.
     pub async fn begin_hive_codex_turn(
         &self,

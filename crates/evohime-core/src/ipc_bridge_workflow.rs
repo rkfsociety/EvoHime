@@ -812,7 +812,102 @@ impl IpcBridge {
         request: generated::VisualWorkflowBuilderCommand,
     ) -> serde_json::Value {
         if request.operation == "catalog" {
-            let blocks = self.workflow_registry.blocks().map(|block| serde_json::json!({"block_id": block.block_id, "block_version": block.block_version, "display_name": block.display_name, "description": block.description, "action_kind": block.action_kind, "inputs": block.inputs, "outputs": block.outputs})).collect::<Vec<_>>();
+            let expected_service = evohime_service_contract::ServiceHandler::descriptor(
+                &evohime_workflow::WorkflowEngineService::new(),
+            );
+            let registered_service = self
+                .module_registry
+                .list_modules()
+                .into_iter()
+                .find(|module| module.service_id == expected_service.service_id);
+            let ready_capabilities = self.module_registry.list_ready_capabilities();
+            let blocks = self
+                .workflow_registry
+                .blocks()
+                .map(|block| {
+                    let contract_hashes =
+                        crate::workflow_runtime::workflow_block_contract_hashes(block);
+                    let (input_schema_hash, output_schema_hash, descriptor_hash) =
+                        contract_hashes.as_ref().cloned().unwrap_or_default();
+                    let adapter_id = format!("workflow.{}", block.action_kind);
+                    let capability_id = match block.action_kind.as_str() {
+                        "child" => Some(
+                            evohime_workflow::node_execution_plan::CHILD_DELEGATE_PLAN_CAPABILITY,
+                        ),
+                        "context_provider" | "mcp_tool" => Some(
+                            evohime_workflow::node_execution_plan::NODE_EXECUTION_PLAN_CAPABILITY,
+                        ),
+                        _ => None,
+                    };
+                    let expected_capability = capability_id.and_then(|name| {
+                        expected_service
+                            .capabilities
+                            .iter()
+                            .find(|capability| capability.name == name)
+                    });
+                    let actual_capability = capability_id.and_then(|name| {
+                        ready_capabilities.iter().find(|(_, cap)| cap.name == name)
+                    });
+                    let module_present = registered_service.is_some();
+                    let module_ready = registered_service.as_ref().is_some_and(|module| {
+                        matches!(
+                            &module.availability,
+                            crate::module_registry::ModuleAvailability::Ready
+                        )
+                    });
+                    let service_version_matches = registered_service.as_ref().is_some_and(
+                        |module| module.version == expected_service.version,
+                    );
+                    let capability_matches = expected_capability
+                        .zip(actual_capability)
+                        .is_some_and(|(expected, (owner, actual))| {
+                            owner == &expected_service.service_id && expected == actual
+                        });
+                    let compatible = contract_hashes.is_ok()
+                        && service_version_matches
+                        && capability_matches;
+                    let (lifecycle_state, compatibility_state, reason_code) = if contract_hashes.is_err() {
+                        ("unavailable", "unavailable", "workflow_descriptor_invalid")
+                    } else if capability_id.is_none() || expected_capability.is_none() {
+                        ("not_evaluated", "not_evaluated", "adapter_availability_not_evaluated")
+                    } else if !module_present {
+                        ("unavailable", "unavailable", "workflow_engine_not_registered")
+                    } else if !module_ready || actual_capability.is_none() {
+                        ("unavailable", "unavailable", "workflow_engine_unavailable")
+                    } else if !compatible {
+                        ("incompatible", "incompatible", "workflow_engine_contract_changed")
+                    } else {
+                        // This proves the configured service planning capability, not
+                        // authorization, health of the eventual external target, or signature.
+                        ("available", "compatible", "")
+                    };
+                    serde_json::json!({
+                        "block_id": block.block_id,
+                        "block_version": block.block_version,
+                        "display_name": block.display_name,
+                        "description": block.description,
+                        "action_kind": block.action_kind,
+                        "adapter_id": adapter_id,
+                        "capability_id": capability_id.unwrap_or(""),
+                        "input_schema_hash": input_schema_hash,
+                        "output_schema_hash": output_schema_hash,
+                        "descriptor_hash": descriptor_hash,
+                        "service_id": actual_capability.map(|(owner, _)| owner.as_str()).unwrap_or(""),
+                        "service_version": actual_capability.and_then(|(owner, _)| registered_service.as_ref().filter(|module| &module.service_id == owner)).map(|module| module.version.as_str()).unwrap_or(""),
+                        "service_capability_id": actual_capability.map(|(_, capability)| capability.name.as_str()).unwrap_or(""),
+                        "required_service_permissions": actual_capability.map(|(_, capability)| capability.required_permissions.as_slice()).unwrap_or(&[]),
+                        "registration_state": if capability_id.is_none() { "not_evaluated" } else if module_present { "registered" } else { "unavailable" },
+                        "compatibility_state": compatibility_state,
+                        "lifecycle_state": lifecycle_state,
+                        "trust_owner": "Core.ModuleRegistry",
+                        "trust_state": if capability_id.is_none() { "not_evaluated" } else if module_present { "registration_only" } else { "unavailable" },
+                        "signature_status": "not_exposed_by_module_registry",
+                        "reason_code": reason_code,
+                        "inputs": block.inputs,
+                        "outputs": block.outputs
+                    })
+                })
+                .collect::<Vec<_>>();
             return serde_json::json!({"schema_version":1,"request_id":request.request_id,"status":"catalog","draft_id":request.draft_id,"revision":0,"execution_hash":"","layout_hash":"","handoff_handle":"","error_code":"","truncated":false,"blocks":blocks});
         }
         if request.operation == "recover" {

@@ -49,6 +49,290 @@ fn graph(nodes: Vec<WorkflowNode>, edges: Vec<WorkflowEdge>, entry: &str) -> Wor
     }
 }
 
+fn pinned_context_node() -> WorkflowNode {
+    WorkflowNode::new(
+        "context",
+        NodeType::ContextProvider {
+            provider: crate::workflow::ContextProviderProfile {
+                provider_id: "workspace.knowledge".into(),
+                query: "fixture".into(),
+                max_items: 4,
+                max_age_ms: 60_000,
+                evidence_schema: None,
+            },
+        },
+        policy(1, false),
+    )
+    .with_output("evidence", PortType::Json)
+    .with_block("core.context.provider", 1)
+}
+
+#[test]
+fn workflow_capability_pin_matrix_is_exact_and_cannot_grant_authority() {
+    let node = pinned_context_node();
+    let graph = graph(vec![node.clone()], vec![], "context");
+    let mut registry = WorkflowRegistry::bootstrap();
+    let pins = workflow_capability_pins(&graph, &registry).expect("registered pin");
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].capability_id, "core.context.provider");
+    assert_eq!(pins[0].version, 1);
+    assert!(pins[0].input_schema_hash.starts_with("sha256:"));
+    assert!(pins[0].output_schema_hash.starts_with("sha256:"));
+    let pin_json = serde_json::to_string(&pins[0]).expect("pin metadata serializes");
+    assert!(!pin_json.contains("grant"));
+    assert!(!pin_json.contains("permission"));
+    validate_workflow_capability_pin(&node, &pins, &registry).expect("compatible adapter");
+    assert_eq!(
+        validate_workflow_capability_pin(&node, &[], &registry),
+        Err("capability_pin_missing")
+    );
+
+    let mut mismatched_identity = pins.clone();
+    mismatched_identity[0].capability_id = "unknown.block".into();
+    assert_eq!(
+        validate_workflow_capability_pin(&node, &mismatched_identity, &registry),
+        Err("capability_pin_identity_mismatch")
+    );
+    let duplicate = vec![pins[0].clone(), pins[0].clone()];
+    assert_eq!(
+        validate_workflow_capability_pin(&node, &duplicate, &registry),
+        Err("capability_pin_invalid")
+    );
+    let mut wrong_version = pins.clone();
+    wrong_version[0].version += 1;
+    assert_eq!(
+        validate_workflow_capability_pin(&node, &wrong_version, &registry),
+        Err("capability_pin_version_mismatch")
+    );
+
+    let unavailable = WorkflowRegistry::empty();
+    assert_eq!(
+        validate_workflow_capability_pin(&node, &pins, &unavailable),
+        Err("capability_adapter_unavailable")
+    );
+
+    let mut changed_descriptor = registry
+        .block("core.context.provider")
+        .expect("registered descriptor")
+        .clone();
+    changed_descriptor.outputs[0].value_type = PortType::Text;
+    registry.register_block(changed_descriptor);
+    assert_eq!(
+        validate_workflow_capability_pin(&node, &pins, &registry),
+        Err("capability_pin_changed")
+    );
+
+    let mut metadata_drift_registry = WorkflowRegistry::bootstrap();
+    let mut metadata_drift = metadata_drift_registry
+        .block("core.context.provider")
+        .expect("registered descriptor")
+        .clone();
+    metadata_drift.description.push_str(" changed");
+    metadata_drift_registry.register_block(metadata_drift);
+    assert_eq!(
+        validate_workflow_capability_pin(&node, &pins, &metadata_drift_registry),
+        Err("capability_pin_changed")
+    );
+
+    let mut incompatible_registry = WorkflowRegistry::bootstrap();
+    let mut incompatible = incompatible_registry
+        .block("core.context.provider")
+        .expect("registered descriptor")
+        .clone();
+    incompatible.action_kind = "tool".into();
+    incompatible_registry.register_block(incompatible);
+    assert_eq!(
+        validate_workflow_capability_pin(&node, &pins, &incompatible_registry),
+        Err("capability_pin_changed")
+    );
+    let binding_codes: Vec<_> = incompatible_registry
+        .validate_bindings(&graph, &ParentCapabilities::default())
+        .expect_err("incompatible adapter must be rejected")
+        .iter()
+        .map(|error| error.code())
+        .collect();
+    assert!(binding_codes.contains(&"block_kind_mismatch"));
+}
+
+#[tokio::test]
+async fn blockless_legacy_run_ignores_missing_or_malformed_capability_pin_metadata() {
+    let (journal, _dir) = journal();
+    let adapter = Arc::new(ScriptedAdapter::default());
+    let runtime = runtime(&journal, adapter.clone(), Arc::new(ApprovedGate));
+    runtime
+        .start(request(
+            "legacy-blockless",
+            graph(vec![transform("legacy")], vec![], "legacy"),
+        ))
+        .await
+        .expect("start legacy run");
+    {
+        let database = journal.database.lock().await;
+        database
+            .connection()
+            .execute(
+                "UPDATE workflow_runs SET policy_json = '{' WHERE run_id = ?1",
+                rusqlite::params!["legacy-blockless"],
+            )
+            .expect("simulate pre-pin legacy snapshot");
+    }
+
+    let outcome = runtime
+        .drive("legacy-blockless")
+        .await
+        .expect("legacy drive");
+    assert_eq!(outcome.state, RunState::Completed);
+    assert_eq!(*adapter.calls.lock().unwrap(), vec!["legacy"]);
+}
+
+async fn assert_pinned_node_fails_durably(run_id: &str, policy_json: &str, expected_error: &str) {
+    let (journal, _dir) = journal();
+    let adapter = Arc::new(ScriptedAdapter::default());
+    let registry = WorkflowRegistry::bootstrap();
+    let runtime =
+        runtime_with_registry(&journal, registry, adapter.clone(), Arc::new(ApprovedGate));
+    runtime
+        .start(request(
+            run_id,
+            graph(vec![pinned_context_node()], vec![], "context"),
+        ))
+        .await
+        .expect("start pinned workflow");
+    {
+        let database = journal.database.lock().await;
+        database
+            .connection()
+            .execute(
+                "UPDATE workflow_runs SET policy_json = ?1 WHERE run_id = ?2",
+                rusqlite::params![policy_json, run_id],
+            )
+            .expect("inject pin snapshot regression");
+    }
+
+    let outcome = runtime
+        .drive(run_id)
+        .await
+        .expect("drive records node rejection");
+    assert_eq!(outcome.state, RunState::Failed);
+    assert!(adapter.calls.lock().unwrap().is_empty());
+    let nodes = journal
+        .workflow_run_nodes(run_id)
+        .await
+        .expect("read durable nodes");
+    assert_eq!(nodes[0].state, NodeState::Failed);
+    assert_eq!(nodes[0].error_code, expected_error);
+}
+
+#[tokio::test]
+async fn missing_malformed_duplicate_and_wrong_version_pins_fail_before_effect() {
+    assert_pinned_node_fails_durably("pin-missing", "{}", "capability_pin_missing").await;
+    assert_pinned_node_fails_durably("pin-malformed", "{", "capability_pin_invalid").await;
+
+    let registry = WorkflowRegistry::bootstrap();
+    let graph = graph(vec![pinned_context_node()], vec![], "context");
+    let pins = workflow_capability_pins(&graph, &registry).expect("pin source descriptor");
+    let pin_value = serde_json::to_value(&pins[0]).expect("pin serializes");
+    let duplicate = json!({"capability_pins": [pin_value.clone(), pin_value]}).to_string();
+    assert_pinned_node_fails_durably("pin-duplicate", &duplicate, "capability_pin_invalid").await;
+
+    let mut wrong_version: Value = json!({"capability_pins": pins});
+    wrong_version["capability_pins"][0]["version"] = json!(2);
+    assert_pinned_node_fails_durably(
+        "pin-wrong-version",
+        &wrong_version.to_string(),
+        "capability_pin_version_mismatch",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn descriptor_drift_after_composition_fails_durably_before_adapter_effect() {
+    let (journal, _dir) = journal();
+    let adapter = Arc::new(ScriptedAdapter::default());
+    let original_registry = WorkflowRegistry::bootstrap();
+    let composing_runtime = runtime_with_registry(
+        &journal,
+        original_registry,
+        adapter.clone(),
+        Arc::new(ApprovedGate),
+    );
+    composing_runtime
+        .start(request(
+            "descriptor-drift",
+            graph(vec![pinned_context_node()], vec![], "context"),
+        ))
+        .await
+        .expect("compose and pin workflow");
+
+    let mut changed_registry = WorkflowRegistry::bootstrap();
+    let mut changed_descriptor = changed_registry
+        .block("core.context.provider")
+        .expect("registered block")
+        .clone();
+    changed_descriptor.block_version = 2;
+    changed_registry.register_block(changed_descriptor);
+    let executing_runtime = runtime_with_registry(
+        &journal,
+        changed_registry,
+        adapter.clone(),
+        Arc::new(ApprovedGate),
+    );
+
+    let outcome = executing_runtime
+        .drive("descriptor-drift")
+        .await
+        .expect("drift defers without changing pinned run");
+    assert_eq!(outcome.state, RunState::Interrupted);
+    assert!(adapter.calls.lock().unwrap().is_empty());
+    let nodes = journal
+        .workflow_run_nodes("descriptor-drift")
+        .await
+        .expect("read durable node");
+    assert_eq!(nodes[0].state, NodeState::Pending);
+    let pinned_run = journal
+        .workflow_run("descriptor-drift")
+        .await
+        .expect("read pinned run")
+        .expect("run exists");
+    let pinned_policy: Value =
+        serde_json::from_str(&pinned_run.policy_json).expect("pinned policy remains valid");
+    assert_eq!(pinned_policy["capability_pins"][0]["version"], json!(1));
+    assert_eq!(
+        pinned_policy["capability_pins"][0]["capability_id"],
+        "core.context.provider"
+    );
+    assert_eq!(
+        pinned_policy["capability_pins"][0]["adapter_id"],
+        "workflow.context_provider"
+    );
+    assert!(pinned_policy["capability_pins"][0]["input_schema_hash"]
+        .as_str()
+        .is_some_and(|hash| hash.starts_with("sha256:")));
+    assert!(pinned_policy["capability_pins"][0]["output_schema_hash"]
+        .as_str()
+        .is_some_and(|hash| hash.starts_with("sha256:")));
+    assert!(pinned_policy["capability_pins"][0]["descriptor_hash"]
+        .as_str()
+        .is_some_and(|hash| hash.starts_with("sha256:")));
+
+    // Simulate the service descriptor returning to its original registry
+    // snapshot after a rollback. The persisted run resumes with its original
+    // graph and pin rather than being silently repinned; updater integration
+    // itself is outside this runtime regression.
+    let rollback_runtime = runtime_with_registry(
+        &journal,
+        WorkflowRegistry::bootstrap(),
+        adapter.clone(),
+        Arc::new(ApprovedGate),
+    );
+    let resumed = rollback_runtime
+        .drive("descriptor-drift")
+        .await
+        .expect("old pinned adapter resumes after rollback");
+    assert_eq!(resumed.state, RunState::Completed);
+    assert_eq!(*adapter.calls.lock().unwrap(), vec!["context"]);
+}
+
 #[derive(Default)]
 struct ScriptedAdapter {
     calls: Mutex<Vec<String>>,
@@ -101,6 +385,21 @@ fn runtime(
     WorkflowRuntime::new(
         journal.clone(),
         Arc::new(WorkflowRegistry::empty()),
+        adapter,
+        approvals,
+        "core-test",
+    )
+}
+
+fn runtime_with_registry(
+    journal: &EventJournal,
+    registry: WorkflowRegistry,
+    adapter: Arc<dyn NodeAdapter>,
+    approvals: Arc<dyn WorkflowApprovalGate>,
+) -> WorkflowRuntime {
+    WorkflowRuntime::new(
+        journal.clone(),
+        Arc::new(registry),
         adapter,
         approvals,
         "core-test",

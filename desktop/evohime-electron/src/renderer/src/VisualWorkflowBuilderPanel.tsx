@@ -21,6 +21,30 @@ interface BuilderCommandResult {
   readonly error_code?: string
   readonly draft_json?: string
   readonly handoff_handle?: string
+  readonly blocks?: readonly {
+    readonly block_id: string
+    readonly block_version: number
+    readonly display_name: string
+    readonly action_kind: string
+    readonly adapter_id?: string
+    readonly capability_id?: string
+    readonly input_schema_hash?: string
+    readonly output_schema_hash?: string
+    readonly descriptor_hash?: string
+    readonly service_id?: string
+    readonly service_version?: string
+    readonly service_capability_id?: string
+    readonly required_service_permissions?: readonly string[]
+    readonly registration_state?: string
+    readonly compatibility_state?: string
+    readonly lifecycle_state?: string
+    readonly trust_owner?: string
+    readonly trust_state?: string
+    readonly signature_status?: string
+    readonly reason_code?: string
+    readonly inputs: readonly { readonly name: string; readonly value_type: string; readonly required: boolean }[]
+    readonly outputs: readonly { readonly name: string; readonly value_type: string; readonly required: boolean }[]
+  }[]
 }
 
 export function VisualWorkflowBuilderPanel({ connection, events, workspace, draftId, ownerScope }: Props): React.JSX.Element {
@@ -101,5 +125,20 @@ export function VisualWorkflowBuilderPanel({ connection, events, workspace, draf
     <label>{translate("Run ID для inspection")}<input value={runId} onChange={(event) => setRunId(event.target.value)} /></label>
     {notice ? <p role="alert">{translate(notice)}</p> : null}
     {last && matchingResult.status ? <p role="status">Core: {translate(matchingResult.status)}{translate(matchingResult.error_code ? ` · ${matchingResult.error_code}` : '')}{translate(matchingResult.execution_hash ? ` · graph ${matchingResult.execution_hash}` : '')}{translate(matchingResult.layout_hash ? ` · layout ${matchingResult.layout_hash}` : '')}</p> : null}
+    {matchingResult.status === 'catalog' && matchingResult.blocks ? <section aria-label={translate('Каталог возможностей')}>
+      <h4>{translate('Зарегистрированные Core блоки')}</h4>
+      {matchingResult.blocks.length === 0 ? <p>{translate('Каталог пуст.')}</p> : matchingResult.blocks.map((block) => <article key={`${block.block_id}@${block.block_version}`}>
+        <strong>{translate(block.display_name)}</strong>{' '}<code>{block.block_id}@{block.block_version}</code>
+        <small>{translate(`Тип: ${block.action_kind}`)}</small>
+        <small>{translate(`Состояние: ${block.lifecycle_state ?? "unknown"} · регистрация: ${block.registration_state ?? "unknown"} · совместимость: ${block.compatibility_state ?? "unknown"}`)}</small>
+        <small>{translate(`Adapter: ${block.adapter_id ?? "unknown"} · capability: ${block.capability_id || 'не подключена'}`)}</small>
+        <small>{translate(`Core owner: ${block.service_id || 'недоступен'}${block.service_version ? `@${block.service_version}` : ''} · permission authority: ${(block.required_service_permissions ?? []).join(', ') || 'нет данных'}`)}</small>
+        <small>{translate(`Trust: ${block.trust_owner ?? "unknown"} / ${block.trust_state ?? "unknown"}; подпись: ${block.signature_status ?? "unknown"}`)}</small>
+        {block.reason_code ? <small>{translate(`Причина: ${block.reason_code}`)}</small> : null}
+        <small>{translate(`Schema SHA-256: in ${block.input_schema_hash ?? "unknown"} · out ${block.output_schema_hash ?? "unknown"}`)}</small>
+        <small>{translate(`Descriptor SHA-256: ${block.descriptor_hash ?? "unknown"}`)}</small>
+        <small>{translate(`Входы: ${block.inputs.map((port) => `${port.name}:${port.value_type}${port.required ? '*' : ''}`).join(', ') || 'нет'}`)}</small>
+        <small>{translate(`Выходы: ${block.outputs.map((port) => `${port.name}:${port.value_type}${port.required ? '*' : ''}`).join(', ') || 'нет'}`)}</small>
+      </article>)}</section> : null}
   </section>
 }

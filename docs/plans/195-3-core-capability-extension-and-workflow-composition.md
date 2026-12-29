@@ -35,3 +35,7 @@ IPC tags/schema, catalog projection bounds, workflow editor tests, accessibility
 - [ ] Workflow builder composes only typed, available capabilities.
 - [ ] Install/update actions use existing updater and approval gates.
 - [ ] UI cannot grant permissions or run untrusted extensions.
+
+## Кандидат проверки в CI
+
+Каталог отображает зарегистрированное Core описание, хеши, версию и совпадение фактического владельца готовой возможности. Недоступность не выводится из произвольного текста причины; регистрация не подтверждает подпись или разрешение. Старые ответы без дополнительных полей остаются читаемыми. Доступность означает наличие совместимого готового сервиса планирования, не право на действие и не готовность внешнего исполнителя. Полная приёмка установки, обновления, подписи и редактора не закрыта.

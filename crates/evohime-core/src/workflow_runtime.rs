@@ -41,6 +41,116 @@ use evohime_local_storage::domains::workflow::{
 use evohime_local_storage::workflow_store as store;
 use evohime_local_storage::StorageError;
 
+/// Immutable identity of the Core-owned workflow adapter contract captured at
+/// workflow admission. It is stored with the run policy and rechecked at every
+/// node effect boundary; descriptor metadata never supplies grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WorkflowCapabilityPin {
+    node_id: String,
+    capability_id: String,
+    version: u32,
+    adapter_id: String,
+    input_schema_hash: String,
+    output_schema_hash: String,
+    descriptor_hash: String,
+}
+
+fn capability_hash<T: Serialize>(value: &T) -> Result<String, String> {
+    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    Ok(format!("sha256:{}", hex::encode(Sha256::digest(bytes))))
+}
+
+/// Returns the stable schema and complete-descriptor digests shared by the
+/// execution pin and Core's workflow-builder catalog projection.
+pub(crate) fn workflow_block_contract_hashes(
+    descriptor: &crate::workflow_registry::BlockDescriptor,
+) -> Result<(String, String, String), String> {
+    Ok((
+        capability_hash(&descriptor.inputs)?,
+        capability_hash(&descriptor.outputs)?,
+        capability_hash(descriptor)?,
+    ))
+}
+
+fn workflow_capability_pins(
+    graph: &WorkflowGraph,
+    registry: &WorkflowRegistry,
+) -> Result<Vec<WorkflowCapabilityPin>, String> {
+    let mut pins = Vec::new();
+    for node in &graph.nodes {
+        if let Some(pin) = workflow_capability_pin(node, registry)? {
+            pins.push(pin);
+        }
+    }
+    pins.sort_by(|left, right| left.node_id.cmp(&right.node_id));
+    Ok(pins)
+}
+
+fn workflow_capability_pin(
+    node: &WorkflowNode,
+    registry: &WorkflowRegistry,
+) -> Result<Option<WorkflowCapabilityPin>, String> {
+    let Some(reference) = &node.block else {
+        return Ok(None);
+    };
+    let descriptor = registry
+        .block(&reference.block_id)
+        .ok_or_else(|| format!("unknown_block:{}", reference.block_id))?;
+    let (input_schema_hash, output_schema_hash, descriptor_hash) =
+        workflow_block_contract_hashes(descriptor)?;
+    // Hash the complete registry-owned descriptor. The explicit fields above
+    // remain useful for diagnostics; this digest also covers fixtures and any
+    // future policy-relevant descriptor fields without silently omitting them.
+    Ok(Some(WorkflowCapabilityPin {
+        node_id: node.id.clone(),
+        capability_id: descriptor.block_id.clone(),
+        version: descriptor.block_version,
+        adapter_id: format!("workflow.{}", descriptor.action_kind),
+        input_schema_hash,
+        output_schema_hash,
+        descriptor_hash,
+    }))
+}
+
+fn validate_workflow_capability_pin(
+    node: &WorkflowNode,
+    pins: &[WorkflowCapabilityPin],
+    registry: &WorkflowRegistry,
+) -> Result<(), &'static str> {
+    let Some(reference) = &node.block else {
+        return Ok(());
+    };
+    let matching_pins: Vec<_> = pins.iter().filter(|pin| pin.node_id == node.id).collect();
+    if matching_pins.is_empty() {
+        return Err("capability_pin_missing");
+    }
+    if matching_pins.len() != 1 {
+        return Err("capability_pin_invalid");
+    }
+    let pin = matching_pins[0];
+    if pin.capability_id != reference.block_id {
+        return Err("capability_pin_identity_mismatch");
+    }
+    if pin.version != reference.block_version {
+        return Err("capability_pin_version_mismatch");
+    }
+    let Some(descriptor) = registry.block(&reference.block_id) else {
+        return Err("capability_adapter_unavailable");
+    };
+    let current = workflow_capability_pin(node, registry)
+        .map_err(|_| "capability_descriptor_invalid")?
+        .ok_or("capability_adapter_unavailable")?;
+    if descriptor.block_version != pin.version
+        || current.adapter_id != pin.adapter_id
+        || current.input_schema_hash != pin.input_schema_hash
+        || current.output_schema_hash != pin.output_schema_hash
+        || current.descriptor_hash != pin.descriptor_hash
+    {
+        return Err("capability_pin_changed");
+    }
+    Ok(())
+}
+
 /// Transitional re-export: pure workflow runtime primitives live in the
 /// isolated `workflow-engine` service crate.
 pub use evohime_workflow::workflow_runtime::*;
@@ -370,6 +480,8 @@ impl WorkflowRuntime {
                         .collect(),
                 )
             })?;
+        let capability_pins =
+            workflow_capability_pins(&graph, &self.registry).map_err(RuntimeError::InvalidGraph)?;
         self.metrics
             .admissions_total
             .fetch_add(1, Ordering::Relaxed);
@@ -388,6 +500,7 @@ impl WorkflowRuntime {
             "max_tool_calls": graph.budget.max_tool_calls,
             "max_wall_clock_ms": graph.budget.max_wall_clock_ms,
             "workspace_path": request.workspace_path,
+            "capability_pins": capability_pins,
         }))
         .map_err(|error| RuntimeError::InvalidGraph(error.to_string()))?;
 
@@ -620,6 +733,7 @@ impl WorkflowRuntime {
                     NodeStep::Cancelled => {
                         progressed = true;
                     }
+                    NodeStep::Deferred => {}
                 }
             }
             if !progressed {
@@ -658,6 +772,48 @@ impl WorkflowRuntime {
                 expected: run.graph_hash.clone(),
                 actual: graph_hash.to_string(),
             });
+        }
+        if node.block.is_some() {
+            let pin_result = (|| {
+                let run_policy: Value =
+                    serde_json::from_str(&run.policy_json).map_err(|_| "capability_pin_invalid")?;
+                let pins_value = run_policy
+                    .get("capability_pins")
+                    .cloned()
+                    .ok_or("capability_pin_missing")?;
+                let pins: Vec<WorkflowCapabilityPin> =
+                    serde_json::from_value(pins_value).map_err(|_| "capability_pin_invalid")?;
+                validate_workflow_capability_pin(node, &pins, &self.registry)?;
+                Ok::<(), &'static str>(())
+            })();
+            if let Err(code) = pin_result {
+                if matches!(
+                    code,
+                    "capability_adapter_unavailable"
+                        | "capability_descriptor_invalid"
+                        | "capability_pin_changed"
+                ) {
+                    self.emit(
+                        run_id,
+                        &node.id,
+                        "",
+                        "workflow.node_adapter_deferred",
+                        json!({"reason_code": code}),
+                    )
+                    .await;
+                    return Ok(NodeStep::Deferred);
+                }
+                self.fail_node(
+                    run_id,
+                    node,
+                    0,
+                    code,
+                    "pinned capability contract unavailable or changed",
+                    NodeState::Failed,
+                )
+                .await?;
+                return Ok(NodeStep::Executed);
+            }
         }
         let single = single_node_graph(graph, node);
         if let Err(errors) = self.registry.validate_bindings(&single, parent) {
@@ -1269,6 +1425,7 @@ enum NodeStep {
     Executed,
     WaitingApproval,
     Cancelled,
+    Deferred,
 }
 
 /// Роль узла в терминах продукта: она безопасна для renderer, в отличие от

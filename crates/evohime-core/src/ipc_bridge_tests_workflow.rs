@@ -5,6 +5,199 @@ fn workflow_bridge(name: &str) -> (IpcBridge, tempfile::TempDir) {
     ambient_bridge(name)
 }
 
+struct IncompatibleWorkflowModule {
+    descriptor: evohime_service_contract::ServiceDescriptor,
+}
+
+impl evohime_service_contract::ServiceHandler for IncompatibleWorkflowModule {
+    fn descriptor(&self) -> evohime_service_contract::ServiceDescriptor {
+        self.descriptor.clone()
+    }
+
+    fn health(&self) -> evohime_service_contract::ServiceHealthReport {
+        evohime_service_contract::ServiceHealthReport {
+            service_id: self.descriptor.service_id.clone(),
+            version: self.descriptor.version.clone(),
+            status: evohime_service_contract::ServiceHealthStatus::Ready,
+            active_requests: 0,
+            detail: None,
+        }
+    }
+
+    fn invoke(
+        &self,
+        _: &str,
+        _: serde_json::Value,
+        _: Option<&str>,
+    ) -> Result<serde_json::Value, evohime_service_contract::ServiceContractError> {
+        Err(evohime_service_contract::ServiceContractError::not_found(
+            "catalog projection test does not invoke adapters",
+        ))
+    }
+}
+
+#[tokio::test]
+async fn workflow_builder_catalog_projects_real_module_registry_lifecycle_and_hashes() {
+    let (bridge, _directory) = workflow_bridge("workflow-builder-catalog-lifecycle");
+    let command = || {
+        generated::command_envelope::Command::VisualWorkflowBuilder(
+            generated::VisualWorkflowBuilderCommand {
+                schema_version: 1,
+                request_id: "workflow-catalog-lifecycle".into(),
+                owner_scope: "catalog-test".into(),
+                draft_id: "catalog-test".into(),
+                operation: "catalog".into(),
+                payload: Vec::new(),
+                expected_revision: 0,
+                idempotency_key: "catalog-test".into(),
+            },
+        )
+    };
+    let (event_type, unavailable) = ambient_call(&bridge, command()).await;
+    assert_eq!(event_type, "workflow_builder.result");
+    assert!(unavailable["blocks"].as_array().is_some_and(|blocks| {
+        !blocks.is_empty()
+            && blocks.iter().all(|block| {
+                ((block["lifecycle_state"] == "unavailable"
+                    && block["reason_code"] == "workflow_engine_not_registered")
+                    || (block["lifecycle_state"] == "not_evaluated"
+                        && block["reason_code"] == "adapter_availability_not_evaluated"))
+                    && block["signature_status"] == "not_exposed_by_module_registry"
+            })
+    }));
+
+    let registry = crate::module_registry::ModuleRegistry::linked_portable()
+        .expect("linked modules register through Core ModuleRegistry");
+    let bridge = bridge.with_module_registry(registry.clone());
+    let (event_type, available) = ambient_call(&bridge, command()).await;
+    assert_eq!(event_type, "workflow_builder.result");
+    let context_block = available["blocks"]
+        .as_array()
+        .and_then(|blocks| {
+            blocks
+                .iter()
+                .find(|block| block["block_id"] == "core.context.provider")
+        })
+        .expect("Core context block projection");
+    let block_registry = crate::workflow_registry::WorkflowRegistry::bootstrap();
+    let descriptor = block_registry
+        .block("core.context.provider")
+        .expect("registered context descriptor");
+    let (input_hash, output_hash, descriptor_hash) =
+        crate::workflow_runtime::workflow_block_contract_hashes(descriptor)
+            .expect("contract hashes");
+    assert_eq!(context_block["lifecycle_state"], "available");
+    assert_eq!(context_block["registration_state"], "registered");
+    assert_eq!(context_block["compatibility_state"], "compatible");
+    assert_eq!(context_block["input_schema_hash"], input_hash);
+    assert_eq!(context_block["output_schema_hash"], output_hash);
+    assert_eq!(context_block["descriptor_hash"], descriptor_hash);
+    assert_eq!(context_block["adapter_id"], "workflow.context_provider");
+    assert_eq!(context_block["service_id"], "workflow-engine");
+    assert_eq!(
+        context_block["service_capability_id"],
+        "workflow.node_execute_plan"
+    );
+    assert_eq!(
+        context_block["required_service_permissions"][0],
+        "workflow.execute"
+    );
+    assert_eq!(context_block["trust_owner"], "Core.ModuleRegistry");
+    assert_eq!(context_block["trust_state"], "registration_only");
+    assert_eq!(
+        context_block["signature_status"],
+        "not_exposed_by_module_registry"
+    );
+
+    registry
+        .set_availability(
+            "workflow-engine",
+            crate::module_registry::ModuleAvailability::Unavailable {
+                reason: "disabled by fixture".into(),
+            },
+        )
+        .expect("set module lifecycle through existing owner");
+    let (_, unavailable_after_change) = ambient_call(&bridge, command()).await;
+    assert!(unavailable_after_change["blocks"]
+        .as_array()
+        .is_some_and(|blocks| {
+            blocks.iter().all(|block| {
+                block["lifecycle_state"] == "not_evaluated"
+                    || (block["lifecycle_state"] == "unavailable"
+                        && block["registration_state"] == "registered"
+                        && block["reason_code"] == "workflow_engine_unavailable")
+            })
+        }));
+
+    let mut incompatible_descriptor = evohime_service_contract::ServiceHandler::descriptor(
+        &evohime_workflow::WorkflowEngineService::new(),
+    );
+    let capability = incompatible_descriptor
+        .capabilities
+        .iter_mut()
+        .find(|capability| capability.name == "workflow.node_execute_plan")
+        .expect("canonical workflow capability");
+    capability.input_schema = serde_json::json!({ "type": "object", "required": ["drift"] });
+    let incompatible_registry = crate::module_registry::ModuleRegistry::new();
+    incompatible_registry
+        .register_linked(IncompatibleWorkflowModule {
+            descriptor: incompatible_descriptor,
+        })
+        .expect("register changed contract through Core owner");
+    let incompatible_bridge = bridge.with_module_registry(incompatible_registry);
+    let (_, incompatible) = ambient_call(&incompatible_bridge, command()).await;
+    assert!(incompatible["blocks"].as_array().is_some_and(|blocks| {
+        let matching = blocks
+            .iter()
+            .filter(|block| block["capability_id"] == "workflow.node_execute_plan")
+            .collect::<Vec<_>>();
+        !matching.is_empty()
+            && matching.iter().all(|block| {
+                block["lifecycle_state"] == "incompatible"
+                    && block["registration_state"] == "registered"
+                    && block["compatibility_state"] == "incompatible"
+            })
+    }));
+    let wrong_owner_registry = crate::module_registry::ModuleRegistry::new();
+    let mut expected = evohime_service_contract::ServiceHandler::descriptor(
+        &evohime_workflow::WorkflowEngineService::new(),
+    );
+    let mut wrong_owner = expected.clone();
+    expected
+        .capabilities
+        .retain(|cap| cap.name != "workflow.node_execute_plan");
+    wrong_owner.service_id = "wrong-owner-fixture".into();
+    wrong_owner
+        .capabilities
+        .retain(|cap| cap.name == "workflow.node_execute_plan");
+    wrong_owner_registry
+        .register_linked(IncompatibleWorkflowModule {
+            descriptor: expected,
+        })
+        .expect("expected module without planner");
+    wrong_owner_registry
+        .register_linked(IncompatibleWorkflowModule {
+            descriptor: wrong_owner,
+        })
+        .expect("different actual owner");
+    let wrong_owner_bridge = incompatible_bridge.with_module_registry(wrong_owner_registry);
+    let (_, wrong_owner) = ambient_call(&wrong_owner_bridge, command()).await;
+    let context = wrong_owner["blocks"]
+        .as_array()
+        .and_then(|blocks| {
+            blocks
+                .iter()
+                .find(|block| block["block_id"] == "core.context.provider")
+        })
+        .expect("context metadata");
+    assert_eq!(context["service_id"], "wrong-owner-fixture");
+    assert_eq!(context["lifecycle_state"], "incompatible");
+    assert_eq!(
+        context["signature_status"],
+        "not_exposed_by_module_registry"
+    );
+}
+
 #[tokio::test]
 async fn prompt_strategy_output_contract_ipc_returns_metadata_only() {
     let (bridge, _directory) = workflow_bridge("prompt-strategy-output-contract");

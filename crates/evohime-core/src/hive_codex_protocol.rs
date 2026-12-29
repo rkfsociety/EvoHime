@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -20,6 +20,7 @@ const MAX_FRAME: usize = 512 * 1024;
 const MAX_PENDING: usize = 64;
 const MAX_SUBSCRIPTIONS: usize = 64;
 const EVENT_QUEUE: usize = 64;
+const MAX_ABANDONED_REQUESTS: usize = MAX_PENDING * 16;
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -54,6 +55,9 @@ enum Command {
         params: Value,
         reply: Reply,
     },
+    CancelRequest {
+        id: u64,
+    },
     Subscribe {
         thread: String,
         receiver: mpsc::Sender<ThreadEvent>,
@@ -73,8 +77,8 @@ enum Command {
     },
 }
 
-/// One Core-owned RPC connection. A timeout/disconnect closes the transport
-/// instead of replaying possibly executed requests.
+/// One Core-owned RPC connection. A request timeout is retired by ID without
+/// replaying it or closing unrelated thread subscriptions.
 #[derive(Clone)]
 pub(crate) struct AppServerClient {
     commands: mpsc::Sender<Command>,
@@ -135,6 +139,15 @@ impl AppServerClient {
         method: &'static str,
         params: Value,
     ) -> Result<Value, ProtocolError> {
+        self.request_with_timeout(method, params, RPC_TIMEOUT).await
+    }
+
+    async fn request_with_timeout(
+        &self,
+        method: &'static str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ProtocolError> {
         if self.shutdown.is_cancelled() {
             return Err(ProtocolError::Closed);
         }
@@ -151,11 +164,14 @@ impl AppServerClient {
             reply,
         })
         .await?;
-        match tokio::time::timeout(RPC_TIMEOUT, result).await {
+        match tokio::time::timeout(timeout, result).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(ProtocolError::Closed),
             Err(_) => {
-                self.close();
+                // If the command queue is full, leaving the pending sender in
+                // the actor is still safe: a late response resolves a dropped
+                // receiver and remains correlated to this request ID.
+                let _ = self.commands.try_send(Command::CancelRequest { id });
                 Err(ProtocolError::Timeout)
             }
         }
@@ -337,6 +353,7 @@ async fn actor<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     // Read frames independently: selecting against read_frame would otherwise
     // cancel a partially consumed line whenever a command arrives.
     let mut pending = HashMap::<u64, Reply>::new();
+    let mut abandoned = HashSet::<u64>::new();
     let mut subscriptions = HashMap::<String, mpsc::Sender<ThreadEvent>>::new();
     let mut tool_requests = HashMap::<String, String>::new();
     let (frame_tx, mut frame_rx) = mpsc::channel(MAX_PENDING);
@@ -370,6 +387,15 @@ async fn actor<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
                             }
                             pending.insert(id, reply);
                             json!({"id": id, "method": method, "params": params})
+                        }
+                        Command::CancelRequest { id } => {
+                            if pending.remove(&id).is_some() {
+                                if abandoned.len() >= MAX_ABANDONED_REQUESTS {
+                                    break;
+                                }
+                                abandoned.insert(id);
+                            }
+                            continue;
                         }
                         Command::Subscribe { thread, receiver, reply } => {
                             let result = if subscriptions.len() >= MAX_SUBSCRIPTIONS || subscriptions.contains_key(&thread) {
@@ -436,13 +462,22 @@ async fn actor<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
                         }
                     } else {
                         let Some(id) = frame.get("id").and_then(Value::as_u64) else { break };
-                        let Some(reply) = pending.remove(&id) else { break };
+                        let Some(reply) = pending.remove(&id) else {
+                            if abandoned.remove(&id) {
+                                continue;
+                            }
+                            break;
+                        };
                         let result = match (frame.get("result"), frame.get("error")) {
                             (Some(value), None) => Ok(value.clone()),
                             (None, Some(_)) => Err(ProtocolError::Rejected),
                             _ => Err(ProtocolError::Malformed),
                         };
+                        let fatal_protocol_error = result == Err(ProtocolError::Malformed);
                         let _ = reply.send(result);
+                        if fatal_protocol_error {
+                            break;
+                        }
                     }
                 }
             }
@@ -527,6 +562,65 @@ mod tests {
             );
         };
         tokio::join!(live, request);
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn request_timeout_discards_late_reply_without_closing_siblings() {
+        let (wire, server) = tokio::io::duplex(MAX_FRAME);
+        let (reader, writer) = tokio::io::split(wire);
+        let (server_rx, mut server_tx) = tokio::io::split(server);
+        let mut server_rx = BufReader::new(server_rx);
+        let client = AppServerClient::from_streams(reader, writer);
+        let mut sibling = client.subscribe("sibling-thread").await.unwrap();
+        let server = async {
+            let timed_out = read_frame(&mut server_rx).await.unwrap();
+            let next = read_frame(&mut server_rx).await.unwrap();
+            write_frame(
+                &mut server_tx,
+                &json!({"id":next["id"],"result":{"ok":true}}),
+            )
+            .await
+            .unwrap();
+            // A delayed response for the cancelled request is ignored by its
+            // tombstone and must not terminate the shared actor.
+            write_frame(
+                &mut server_tx,
+                &json!({"id":timed_out["id"],"result":{"late":true}}),
+            )
+            .await
+            .unwrap();
+            write_frame(
+                &mut server_tx,
+                &json!({"method":"turn/completed",
+                    "params":{"threadId":"sibling-thread","turn":{"id":"sibling-turn","status":"completed"}}}),
+            )
+            .await
+            .unwrap();
+        };
+        let client_side = async {
+            assert_eq!(
+                client
+                    .request_with_timeout("thread/start", json!({}), Duration::from_millis(10),)
+                    .await,
+                Err(ProtocolError::Timeout)
+            );
+            assert!(!client.is_closed());
+            assert_eq!(
+                client.request("account/read", json!({})).await.unwrap(),
+                json!({"ok":true})
+            );
+            assert_eq!(
+                sibling.events.recv().await.unwrap().params["threadId"],
+                "sibling-thread"
+            );
+            assert!(!client.is_closed());
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, client_side);
+        })
+        .await
+        .unwrap();
         client.close();
     }
 

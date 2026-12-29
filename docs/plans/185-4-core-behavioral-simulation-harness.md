@@ -31,7 +31,7 @@ Focused unit/integration/recovery/security/Windows and CI artifact checks.
 отмены и решений владельца. Тест [scenario_restart](../../crates/evohime-eval/tests/scenario_restart.rs)
 запускает отдельные процессы и сверяет итог с непрерывным запуском.
 Проверить также две попытки в eval-gate и отказ при неоднозначном шаге.
-Эти проверки пока не подтверждены.
+29.12.2026: в [evaluation gate](https://github.com/rkfsociety/EvoHime/actions/runs/52610639506) для коммита `ee89ba5a245095fd0d58305a57053dc9f5526e9e` прошли 8 тестов CLI и отдельный `scenario_restart` (1/1); детерминированный сценарий с двумя попытками также зелёный. [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/52610773980) и [совместимый выпуск 1383](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1383) подтверждены. Полный рабочий цикл с реальными разрешениями, адаптерами и провайдером этим не доказан.
 
 ## Release evidence
 

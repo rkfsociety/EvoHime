@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 const MAX_ID_BYTES: usize = 256;
 const MAX_MODEL_BYTES: usize = 128;
 
-/// Состояние назначения. До фактического запуска turn записывается Dispatching.
+/// Состояние назначения. Dispatching сохраняется до внешнего thread/start или turn/start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexSessionPhase {
     /// Назначение зарезервировано, поток ещё не создан.
@@ -198,9 +198,7 @@ pub fn get(
             || (record.phase == CodexSessionPhase::Reserved && record.thread_id.is_some())
             || (matches!(
                 record.phase,
-                CodexSessionPhase::Ready
-                    | CodexSessionPhase::Dispatching
-                    | CodexSessionPhase::Running
+                CodexSessionPhase::Ready | CodexSessionPhase::Running
             ) && record.thread_id.is_none())
             || ((record.phase == CodexSessionPhase::Running || record.phase.is_terminal())
                 && record.turn_id.is_none())
@@ -247,7 +245,7 @@ pub fn reserve(
     Ok(record)
 }
 
-/// Атомарно привязывает поток только к текущей зарезервированной записи.
+/// Атомарно привязывает подтверждённый поток к текущему назначению.
 pub fn bind_thread(
     connection: &Connection,
     record: &CodexSessionRecord,
@@ -257,13 +255,20 @@ pub fn bind_thread(
     if !valid_identifier(thread_id, MAX_ID_BYTES) || now_ms < record.updated_at_ms {
         return Err(CodexSessionStoreError::InvalidMetadata);
     }
-    if record.phase != CodexSessionPhase::Reserved {
+    if !matches!(
+        record.phase,
+        CodexSessionPhase::Reserved | CodexSessionPhase::Dispatching
+    ) || record.thread_id.is_some()
+        || record.turn_id.is_some()
+    {
         return Err(CodexSessionStoreError::TransitionConflict);
     }
+    let phase = record.phase;
     let count = connection.execute(
         "UPDATE hive_codex_sessions SET thread_id=?1,phase='ready',
             revision=revision+1,updated_at_ms=?2
-         WHERE assignment_id=?3 AND revision=?4 AND phase='reserved' AND thread_id IS NULL
+         WHERE assignment_id=?3 AND revision=?4 AND phase=?8 AND thread_id IS NULL
+             AND turn_id IS NULL
              AND role=?5 AND model=?6 AND scope_hash=?7 AND updated_at_ms<=?2",
         params![
             thread_id,
@@ -272,10 +277,28 @@ pub fn bind_thread(
             record.revision,
             record.assignment.role,
             record.assignment.model,
-            record.assignment.scope_hash
+            record.assignment.scope_hash,
+            phase.as_str()
         ],
     )?;
     updated(connection, record, count)
+}
+
+/// Durably records intent before the external thread/start request. If the
+/// process or response is lost, the assignment cannot create a replacement
+/// ephemeral thread automatically.
+pub fn begin_thread_creation(
+    connection: &Connection,
+    record: &CodexSessionRecord,
+    now_ms: i64,
+) -> Result<CodexSessionRecord, CodexSessionStoreError> {
+    transition(
+        connection,
+        record,
+        CodexSessionPhase::Reserved,
+        CodexSessionPhase::Dispatching,
+        now_ms,
+    )
 }
 
 /// Записывает намерение до отправки turn/start. Повтор по старой ревизии или
@@ -503,6 +526,28 @@ mod tests {
         assert_eq!(unknown.phase, CodexSessionPhase::RecoveryRequired);
         assert!(begin_turn(&c, &unknown, 5).is_err());
         assert!(acknowledge_turn(&c, &dispatch, "thread-a", "turn-a", 5).is_err());
+    }
+
+    #[test]
+    fn uncertain_thread_start_after_reopen_never_creates_a_second_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let c = Connection::open(&path).unwrap();
+        install_schema(&c).unwrap();
+        let reserved = reserve(&c, &assignment("child-a"), 1).unwrap();
+        let creating = begin_thread_creation(&c, &reserved, 2).unwrap();
+        drop(c);
+
+        let c = Connection::open(path).unwrap();
+        install_schema(&c).unwrap();
+        let recovered = reserve(&c, &assignment("child-a"), 3).unwrap();
+        assert_eq!(recovered, creating);
+        assert!(begin_thread_creation(&c, &recovered, 4).is_err());
+
+        let unknown = require_recovery(&c, &recovered, 4).unwrap();
+        assert_eq!(unknown.phase, CodexSessionPhase::RecoveryRequired);
+        assert!(begin_thread_creation(&c, &unknown, 5).is_err());
+        assert!(bind_thread(&c, &unknown, "replacement-thread", 5).is_err());
     }
 
     #[test]

@@ -3,9 +3,10 @@
 
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     path::PathBuf,
     process::Stdio,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex as StdMutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
@@ -18,6 +19,21 @@ pub(crate) struct HiveCodexProcess {
     pub(crate) neutral_root: PathBuf,
     /// Only normalized admission is cached, never account IDs/credentials.
     admission: Mutex<Option<(String, Instant, crate::hive_state::HiveCodexAdmission)>>,
+    /// Assignments currently owned by a live session/create call in this Core.
+    active_assignments: StdMutex<HashSet<String>>,
+}
+
+pub(crate) struct HiveCodexAssignmentClaim {
+    process: Arc<HiveCodexProcess>,
+    assignment_id: String,
+}
+
+impl Drop for HiveCodexAssignmentClaim {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.process.active_assignments.lock() {
+            active.remove(&self.assignment_id);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -169,6 +185,7 @@ async fn start() -> Result<HiveCodexProcess, ProtocolError> {
         client,
         neutral_root,
         admission: Mutex::new(None),
+        active_assignments: StdMutex::new(HashSet::new()),
     })
 }
 
@@ -192,7 +209,23 @@ impl HiveCodexProcess {
             client,
             neutral_root,
             admission: Mutex::new(None),
+            active_assignments: StdMutex::new(HashSet::new()),
         }
+    }
+
+    pub(crate) fn claim_assignment(
+        self: &Arc<Self>,
+        assignment_id: &str,
+    ) -> Option<HiveCodexAssignmentClaim> {
+        let mut active = self.active_assignments.lock().ok()?;
+        if !active.insert(assignment_id.to_owned()) {
+            return None;
+        }
+        drop(active);
+        Some(HiveCodexAssignmentClaim {
+            process: Arc::clone(self),
+            assignment_id: assignment_id.to_owned(),
+        })
     }
 
     /// Check the real app-server catalog; Electron's presentation defaults

@@ -37,3 +37,7 @@ Descriptor/schema hashes, adapter resolution outcomes, workflow graph hashes, no
 - [ ] Capability resolution cannot bypass permissions or sandbox.
 - [ ] Nodes exchange bounded typed artifacts, not implicit grants.
 - [ ] Pinned runs are stable across extension updates.
+
+## Кандидат проверки в CI
+
+При запуске Core сохраняет точную версию, идентификатор адаптера и SHA-256 входов, выходов и полного описания блока. До вызова адаптера проверка отклоняет повреждённую или несоответствующую привязку. Изменённое описание приостанавливает узел без вызова, сохраняя исходную привязку; тест моделирует восстановление прежнего описания. При этом не закрепляется бинарник сервиса и не подтверждается фактическая доступность внешнего инструмента. Полная цепочка обновления с откатом, provenance и права остаются открытыми.

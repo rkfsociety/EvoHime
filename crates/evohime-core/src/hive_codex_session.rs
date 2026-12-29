@@ -585,6 +585,7 @@ impl RefusalBudget {
 pub(crate) struct HiveCodexSession {
     journal: EventJournal,
     process: Arc<HiveCodexProcess>,
+    _assignment_claim: hive_codex_process::HiveCodexAssignmentClaim,
     record: CodexSessionRecord,
     subscription: ThreadSubscription,
     catalog: Catalog,
@@ -595,6 +596,100 @@ pub(crate) struct HiveCodexSession {
     last_answer: String,
 }
 
+async fn start_assignment_thread(
+    journal: &EventJournal,
+    process: &Arc<HiveCodexProcess>,
+    assignment: &CodexAssignment,
+    catalog: &Catalog,
+    reserved: CodexSessionRecord,
+) -> Result<(CodexSessionRecord, String), HiveCodexError> {
+    let params = start_params(process, &assignment.model, catalog)?;
+    let dispatching = journal
+        .begin_hive_codex_thread_creation(&reserved, now())
+        .await
+        .map_err(|_| HiveCodexError::Storage)?;
+    let start = match process.client.request("thread/start", params).await {
+        Ok(start) => start,
+        Err(error) => {
+            if process.client.is_closed()
+                || matches!(
+                    error,
+                    ProtocolError::Closed | ProtocolError::Malformed | ProtocolError::Oversized
+                )
+            {
+                process.client.close();
+            }
+            journal
+                .require_hive_codex_recovery(&dispatching, now())
+                .await
+                .map_err(|_| HiveCodexError::Storage)?;
+            return Err(HiveCodexError::Recovery);
+        }
+    };
+    let thread_id = match confirmed_thread(&start, &assignment.model) {
+        Ok(id) => id,
+        Err(HiveCodexError::Isolation) => {
+            // A confirmed isolation violation invalidates the shared server contract.
+            process.client.close();
+            journal
+                .require_hive_codex_recovery(&dispatching, now())
+                .await
+                .map_err(|_| HiveCodexError::Storage)?;
+            return Err(HiveCodexError::Recovery);
+        }
+        Err(error) => return Err(error),
+    };
+    let record = match journal
+        .bind_hive_codex_thread(&dispatching, &thread_id, now())
+        .await
+    {
+        Ok(record) => record,
+        Err(_) => {
+            journal
+                .require_hive_codex_recovery(&dispatching, now())
+                .await
+                .map_err(|_| HiveCodexError::Storage)?;
+            return Err(HiveCodexError::Recovery);
+        }
+    };
+    Ok((record, thread_id))
+}
+
+async fn claim_hive_codex_assignment(
+    journal: &EventJournal,
+    process: &Arc<HiveCodexProcess>,
+    assignment: &CodexAssignment,
+) -> Result<
+    (
+        CodexSessionRecord,
+        hive_codex_process::HiveCodexAssignmentClaim,
+    ),
+    HiveCodexError,
+> {
+    let record = journal
+        .reserve_hive_codex_session(assignment, now())
+        .await
+        .map_err(|_| HiveCodexError::Storage)?;
+    let claim = process
+        .claim_assignment(&assignment.assignment_id)
+        .ok_or(HiveCodexError::Recovery)?;
+    if record.phase != CodexSessionPhase::Reserved {
+        // A claim conflict above identifies a live local owner. Without one,
+        // this state came from an earlier owner and is fenced for recovery.
+        if matches!(
+            record.phase,
+            CodexSessionPhase::Ready | CodexSessionPhase::Dispatching | CodexSessionPhase::Running
+        ) {
+            journal
+                .require_hive_codex_recovery(&record, now())
+                .await
+                .map_err(|_| HiveCodexError::Storage)?;
+        }
+        return Err(HiveCodexError::Recovery);
+    }
+    Ok((record, claim))
+}
+
 impl HiveCodexSession {
     pub(crate) async fn create(
         journal: EventJournal,
@@ -603,46 +698,12 @@ impl HiveCodexSession {
         batch_limit: usize,
     ) -> Result<Self, HiveCodexError> {
         let catalog = Catalog::new(tools, batch_limit)?;
-        let record = journal
-            .reserve_hive_codex_session(&assignment, now())
-            .await
-            .map_err(|_| HiveCodexError::Storage)?;
-        if record.phase != CodexSessionPhase::Reserved {
-            // Ephemeral thread cannot be recovered after restart. Never create
-            // another thread or replay a previously dispatched task.
-            if matches!(
-                record.phase,
-                CodexSessionPhase::Ready
-                    | CodexSessionPhase::Dispatching
-                    | CodexSessionPhase::Running
-            ) {
-                let _ = journal.require_hive_codex_recovery(&record, now()).await;
-            }
-            return Err(HiveCodexError::Recovery);
-        }
         let process = hive_codex_process::owner().await?;
+        let (record, assignment_claim) =
+            claim_hive_codex_assignment(&journal, &process, &assignment).await?;
         process.validate_selection(&assignment.model, None).await?;
-        let start = process
-            .client
-            .request(
-                "thread/start",
-                start_params(&process, &assignment.model, &catalog)?,
-            )
-            .await?;
-        let thread_id = match confirmed_thread(&start, &assignment.model) {
-            Ok(id) => id,
-            Err(error) => {
-                process.client.close();
-                return Err(error);
-            }
-        };
-        let record = journal
-            .bind_hive_codex_thread(&record, &thread_id, now())
-            .await
-            .map_err(|_| {
-                process.client.close();
-                HiveCodexError::Storage
-            })?;
+        let (record, thread_id) =
+            start_assignment_thread(&journal, &process, &assignment, &catalog, record).await?;
         let subscription = process.client.subscribe(&thread_id).await?;
         crate::write_model_trace(
             "hive_codex.catalog.advertised",
@@ -654,6 +715,7 @@ impl HiveCodexSession {
         Ok(Self {
             journal,
             process,
+            _assignment_claim: assignment_claim,
             record,
             subscription,
             catalog,
@@ -1472,9 +1534,11 @@ mod tests {
             .await
             .unwrap();
         let subscription = process.client.subscribe("thread-a").await.unwrap();
+        let assignment_claim = process.claim_assignment("child-a").unwrap();
         HiveCodexSession {
             journal,
             process,
+            _assignment_claim: assignment_claim,
             record,
             subscription,
             catalog: Catalog::new(tools, 0).unwrap(),
@@ -1484,6 +1548,341 @@ mod tests {
             refusals: RefusalBudget::default(),
             last_answer: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn thread_start_refusal_fences_only_assignment_and_preserves_sibling() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let (server_rx, mut server_tx) = tokio::io::split(server);
+        let mut server_rx = tokio::io::BufReader::new(server_rx);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let mut sibling = client.subscribe("sibling-thread").await.unwrap();
+        let assignment = CodexAssignment {
+            assignment_id: "child-start-refused".into(),
+            role: "researcher".into(),
+            model: "test-model".into(),
+            scope_hash: "c".repeat(64),
+        };
+        let (reserved, _claim) = claim_hive_codex_assignment(&journal, &process, &assignment)
+            .await
+            .unwrap();
+        let catalog = Catalog::new(&[], 0).unwrap();
+        let server = async {
+            let start = test_wire_read(&mut server_rx).await;
+            assert_eq!(start["method"], "thread/start");
+            test_wire_write(
+                &mut server_tx,
+                json!({"id":start["id"],"error":{"code":-32602,"message":"rejected"}}),
+            )
+            .await;
+            test_wire_write(
+                &mut server_tx,
+                json!({"method":"turn/completed",
+                    "params":{"threadId":"sibling-thread","turn":{"id":"sibling-turn","status":"completed"}}}),
+            )
+            .await;
+        };
+        let runtime = async {
+            assert!(matches!(
+                start_assignment_thread(&journal, &process, &assignment, &catalog, reserved).await,
+                Err(HiveCodexError::Recovery)
+            ));
+            assert!(!client.is_closed());
+            let saved = journal
+                .hive_codex_session("child-start-refused")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.phase, CodexSessionPhase::RecoveryRequired);
+            assert!(saved.thread_id.is_none());
+            let event = sibling.events.recv().await.unwrap();
+            assert_eq!(event.params["threadId"], "sibling-thread");
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, runtime);
+        })
+        .await
+        .unwrap();
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn confirmed_thread_isolation_breach_closes_shared_transport_and_fences_assignment() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let (server_rx, mut server_tx) = tokio::io::split(server);
+        let mut server_rx = tokio::io::BufReader::new(server_rx);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let _sibling = client.subscribe("sibling-thread").await.unwrap();
+        let assignment = CodexAssignment {
+            assignment_id: "child-isolation-breach".into(),
+            role: "researcher".into(),
+            model: "test-model".into(),
+            scope_hash: "c".repeat(64),
+        };
+        let (reserved, _claim) = claim_hive_codex_assignment(&journal, &process, &assignment)
+            .await
+            .unwrap();
+        let catalog = Catalog::new(&[], 0).unwrap();
+        let server = async {
+            let start = test_wire_read(&mut server_rx).await;
+            assert_eq!(start["method"], "thread/start");
+            test_wire_write(
+                &mut server_tx,
+                json!({"id":start["id"],"result":{"thread":{"id":"unexpected-thread"},"isolatedDynamicTools":false,"model":"test-model","modelProvider":"openai","approvalPolicy":"never"}}),
+            )
+            .await;
+        };
+        let runtime = async {
+            assert!(matches!(
+                start_assignment_thread(&journal, &process, &assignment, &catalog, reserved).await,
+                Err(HiveCodexError::Recovery)
+            ));
+            assert!(client.is_closed());
+            let saved = journal
+                .hive_codex_session("child-isolation-breach")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.phase, CodexSessionPhase::RecoveryRequired);
+            assert!(saved.thread_id.is_none());
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, runtime);
+        })
+        .await
+        .unwrap();
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn duplicate_live_assignment_does_not_recover_first_creation_or_close_sibling() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let (_server_rx, mut server_tx) = tokio::io::split(server);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let mut sibling = client.subscribe("sibling-thread").await.unwrap();
+        let assignment = CodexAssignment {
+            assignment_id: "child-duplicate".into(),
+            role: "researcher".into(),
+            model: "test-model".into(),
+            scope_hash: "d".repeat(64),
+        };
+        let (reserved, first_claim) = claim_hive_codex_assignment(&journal, &process, &assignment)
+            .await
+            .unwrap();
+        let dispatching = journal
+            .begin_hive_codex_thread_creation(&reserved, now())
+            .await
+            .unwrap();
+        let duplicate = claim_hive_codex_assignment(&journal, &process, &assignment).await;
+        assert!(matches!(duplicate, Err(HiveCodexError::Recovery)));
+        assert_eq!(
+            journal
+                .hive_codex_session("child-duplicate")
+                .await
+                .unwrap()
+                .unwrap(),
+            dispatching
+        );
+        assert!(!client.is_closed());
+        let server = async {
+            test_wire_write(
+                &mut server_tx,
+                json!({"method":"turn/completed",
+                    "params":{"threadId":"sibling-thread","turn":{"id":"sibling-turn","status":"completed"}}}),
+            )
+            .await;
+        };
+        let runtime = async {
+            assert_eq!(
+                sibling.events.recv().await.unwrap().params["threadId"],
+                "sibling-thread"
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, runtime);
+        })
+        .await
+        .unwrap();
+        drop(first_claim);
+        assert!(matches!(
+            claim_hive_codex_assignment(&journal, &process, &assignment).await,
+            Err(HiveCodexError::Recovery)
+        ));
+        assert_eq!(
+            journal
+                .hive_codex_session("child-duplicate")
+                .await
+                .unwrap()
+                .unwrap()
+                .phase,
+            CodexSessionPhase::RecoveryRequired
+        );
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn app_server_loss_requires_recovery_without_restarting_same_assignment() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, _server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let mut session = running_test_session(journal.clone(), process, &[]).await;
+        client.close();
+
+        assert!(matches!(
+            session.next(&CancellationToken::new(), &[]).await,
+            Err(HiveCodexError::Recovery)
+        ));
+        let same_assignment = journal
+            .hive_codex_session("child-a")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(same_assignment.thread_id.as_deref(), Some("thread-a"));
+        assert_eq!(same_assignment.phase, CodexSessionPhase::RecoveryRequired);
+        assert!(journal
+            .begin_hive_codex_turn(&same_assignment, now())
+            .await
+            .is_err());
+
+        let neighbor = CodexAssignment {
+            assignment_id: "child-b".into(),
+            role: "researcher".into(),
+            model: "test-model".into(),
+            scope_hash: "b".repeat(64),
+        };
+        let neighbor = journal
+            .reserve_hive_codex_session(&neighbor, now())
+            .await
+            .unwrap();
+        assert_eq!(neighbor.phase, CodexSessionPhase::Reserved);
+        assert_ne!(
+            same_assignment.assignment.assignment_id,
+            neighbor.assignment.assignment_id
+        );
+        assert!(journal
+            .bind_hive_codex_thread(&neighbor, "thread-a", now())
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn cancellation_waits_for_exact_interrupted_terminal() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let (server_rx, mut server_tx) = tokio::io::split(server);
+        let mut server_rx = tokio::io::BufReader::new(server_rx);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let mut session = running_test_session(journal.clone(), process, &[]).await;
+        let server = async {
+            let interrupt = test_wire_read(&mut server_rx).await;
+            assert_eq!(interrupt["method"], "turn/interrupt");
+            assert_eq!(interrupt["params"]["threadId"], "thread-a");
+            assert_eq!(interrupt["params"]["turnId"], "turn-a");
+            test_wire_write(&mut server_tx, json!({"id":interrupt["id"],"result":{}})).await;
+            test_wire_write(
+                &mut server_tx,
+                json!({"method":"turn/completed",
+                    "params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"interrupted"}}}),
+            )
+            .await;
+        };
+        let runtime = async {
+            session.interrupt().await.unwrap();
+            assert_eq!(session.record.phase, CodexSessionPhase::Interrupted);
+            let saved = journal
+                .hive_codex_session("child-a")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.phase, CodexSessionPhase::Interrupted);
+            assert!(journal.begin_hive_codex_turn(&saved, now()).await.is_err());
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, runtime);
+        })
+        .await
+        .unwrap();
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn cancellation_without_terminal_confirmation_becomes_recovery_required() {
+        use super::super::hive_codex_protocol::AppServerClient;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("events.db")).unwrap();
+        let (wire, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(wire);
+        let (server_rx, mut server_tx) = tokio::io::split(server);
+        let mut server_rx = tokio::io::BufReader::new(server_rx);
+        let client = AppServerClient::from_streams(reader, writer);
+        let process = Arc::new(HiveCodexProcess::for_test(
+            client.clone(),
+            dir.path().to_owned(),
+        ));
+        let mut session = running_test_session(journal.clone(), process, &[]).await;
+        let server = async {
+            let interrupt = test_wire_read(&mut server_rx).await;
+            assert_eq!(interrupt["method"], "turn/interrupt");
+            test_wire_write(&mut server_tx, json!({"id":interrupt["id"],"result":{}})).await;
+            // The RPC acknowledgement does not establish that the turn stopped.
+        };
+        let runtime = async {
+            assert!(matches!(
+                session.interrupt().await,
+                Err(HiveCodexError::Recovery)
+            ));
+            assert_eq!(session.record.phase, CodexSessionPhase::RecoveryRequired);
+            let saved = journal
+                .hive_codex_session("child-a")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.phase, CodexSessionPhase::RecoveryRequired);
+            assert!(journal.begin_hive_codex_turn(&saved, now()).await.is_err());
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, runtime);
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
