@@ -105,7 +105,10 @@ beforeEach(() => {
     }) as EvoHimeApiV1['invoke'],
     subscribe: () => () => {},
     writeClipboardText: async () => true,
-    openExternal: async () => true
+    openExternal: async () => true,
+    setLocale: vi.fn(),
+    setTheme: vi.fn(),
+    pathForFile: () => ''
   }
   Object.defineProperty(window, 'evohime', { value: Object.freeze({ v1: api }), configurable: true })
 })
@@ -154,6 +157,7 @@ describe('operations panel', () => {
 
   it('localizes the everyday page in English', () => {
     setAppLocale('en')
+    expect(window.evohime?.v1.setLocale).toHaveBeenCalledWith('en')
     render(<OperationsPanel connection="connected" events={[]} />)
     expect(screen.getByRole('heading', { name: 'Eva status' })).toBeTruthy()
     expect(screen.getByText('No requests received')).toBeTruthy()
