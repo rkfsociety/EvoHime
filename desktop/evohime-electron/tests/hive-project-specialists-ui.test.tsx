@@ -58,7 +58,10 @@ describe('project specialists owner panel',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Добавить специалиста'}))
     fireEvent.change(screen.getByLabelText('Название'),{target:{value:'Synthetic'}})
     expect(screen.getByText(/Запуск с наследуемыми настройками недоступен/)).toBeTruthy()
-    expect((screen.getByRole('button',{name:'Сохранить специалиста'}) as HTMLButtonElement).disabled).toBe(false)
+    const save=screen.getByRole('button',{name:'Сохранить специалиста'}) as HTMLButtonElement
+    expect(save.disabled).toBe(true) // Непустая инструкция обязательна.
+    fireEvent.change(screen.getByLabelText('Инструкция специалиста'),{target:{value:'Synthetic objective'}})
+    expect(save.disabled).toBe(false)
   })
   it('permits only unchanged inactive transitions for a removed pinned route',async()=>{
     const policy={kind:'pinned' as const,route:{backend:'codex_cli' as const,route_ref:'removed',provider:null,provider_profile:null},model:{kind:'inherit' as const},reasoning_effort:{kind:'inherit' as const}}

@@ -934,23 +934,24 @@ mod tests {
         .unwrap();
     }
 
-    fn database() -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        evohime_local_storage::agent_role_profiles_store::install_schema(&conn).unwrap();
-        evohime_local_storage::persistent_agent_registry_store::install_schema(&conn).unwrap();
-        storage::install_schema(&conn).unwrap();
-        conn
+    fn database() -> (tempfile::TempDir, evohime_local_storage::LocalDatabase) {
+        let directory = tempfile::tempdir().unwrap();
+        let database =
+            evohime_local_storage::LocalDatabase::open(directory.path().join("specialists.db"))
+                .unwrap();
+        (directory, database)
     }
 
     #[test]
     fn actual_storage_roster_selects_exact_project_and_priority_with_busy_fence() {
-        let mut conn = database();
-        insert(&mut conn, "project-selector", "z-high", 1, true);
-        insert(&mut conn, "project-selector", "a-low", 3, true);
-        insert(&mut conn, "project-selector-other", "foreign", 1, true);
+        let (_directory, mut database) = database();
+        let conn = database.connection_mut();
+        insert(conn, "project-selector", "z-high", 1, true);
+        insert(conn, "project-selector", "a-low", 3, true);
+        insert(conn, "project-selector-other", "foreign", 1, true);
         let load = || {
             roster(
-                &conn,
+                conn,
                 "project-selector",
                 &crate::sha256_hex(b"project-selector"),
             )
@@ -973,10 +974,11 @@ mod tests {
 
     #[test]
     fn accepted_full_instruction_survives_json_escaping_and_line_breaks() {
-        let mut conn = database();
-        insert(&mut conn, "project-max-text", "max-text", 1, true);
+        let (_directory, mut database) = database();
+        let conn = database.connection_mut();
+        insert(conn, "project-max-text", "max-text", 1, true);
         let mut rows = roster(
-            &conn,
+            conn,
             "project-max-text",
             &crate::sha256_hex(b"project-max-text"),
         )
@@ -1011,10 +1013,11 @@ mod tests {
 
     #[test]
     fn stored_noncanonical_agent_never_becomes_an_empty_roster() {
-        let mut conn = database();
-        insert(&mut conn, "project-corrupt", "bad-hash", 1, false);
+        let (_directory, mut database) = database();
+        let conn = database.connection_mut();
+        insert(conn, "project-corrupt", "bad-hash", 1, false);
         assert!(roster(
-            &conn,
+            conn,
             "project-corrupt",
             &crate::sha256_hex(b"project-corrupt")
         )

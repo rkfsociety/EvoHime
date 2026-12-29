@@ -601,7 +601,38 @@ fn tampered_canonical_payload_or_newer_outside_edit_is_not_no_match() {
             now_ms: 2,
         }
     )
-    .unwrap());
+    .is_err());
+    // The managed registry correctly refuses the generic revision. Exercise
+    // the independent fail-closed read path using a deliberately corrupted
+    // synthetic journal, as if an external writer bypassed the Core owner.
+    assert_eq!(
+        load_current(&conn, "p", &first.membership.project_binding_digest, "one")
+            .unwrap()
+            .unwrap()
+            .membership,
+        first.membership
+    );
+    let transaction = conn.transaction().unwrap();
+    transaction
+        .execute(
+            "INSERT INTO persistent_agent_revisions
+             (agent_id, revision, content_hash, agent_json, actor, created_at_ms)
+             VALUES ('one', 2, ?1, ?2, 'external-fixture', 2)",
+            rusqlite::params![next.membership.agent.hash, next.agent_json],
+        )
+        .unwrap();
+    assert_eq!(
+        transaction
+            .execute(
+                "UPDATE persistent_agents
+                 SET revision=2, content_hash=?1, agent_json=?2, updated_at_ms=2
+                 WHERE id='one' AND revision=1",
+                rusqlite::params![next.membership.agent.hash, next.agent_json],
+            )
+            .unwrap(),
+        1
+    );
+    transaction.commit().unwrap();
     assert!(matches!(
         list_project(
             &conn,
@@ -804,15 +835,24 @@ fn schema_192_migration_is_transactional_without_startup_installers() {
         .unwrap();
     let installed = |conn: &Connection| {
         conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'hive_project_specialist%'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('hive_project_specialists','hive_project_specialist_revisions','hive_project_specialist_operations','hive_specialist_assignments')",
             [],
             |row| row.get::<_, i64>(0),
         ).unwrap()
+    };
+    let live_index = |conn: &Connection| {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='hive_specialist_assignments_live'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
     };
     {
         let transaction = connection.transaction().unwrap();
         crate::migrations::v192::apply(&transaction, 191).unwrap();
         assert_eq!(installed(&transaction), 4);
+        assert_eq!(live_index(&transaction), 1);
         assert_eq!(
             transaction
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
@@ -822,6 +862,7 @@ fn schema_192_migration_is_transactional_without_startup_installers() {
         transaction.rollback().unwrap();
     }
     assert_eq!(installed(&connection), 0);
+    assert_eq!(live_index(&connection), 0);
     assert_eq!(
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
@@ -832,6 +873,7 @@ fn schema_192_migration_is_transactional_without_startup_installers() {
     crate::migrations::v192::apply(&transaction, 191).unwrap();
     transaction.commit().unwrap();
     assert_eq!(installed(&connection), 4);
+    assert_eq!(live_index(&connection), 1);
     assert_eq!(
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
