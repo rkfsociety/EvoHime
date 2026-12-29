@@ -122,7 +122,7 @@ fn main() -> ExitCode {
 
 async fn run(args: Vec<String>) -> Result<(), EvalError> {
     if args.first().is_some_and(|arg| arg == "scenario") {
-        return run_scenario(&args[1..]);
+        return run_scenario(&args[1..]).await;
     }
     if args.first().is_some_and(|arg| arg == "benchmark") {
         return run_benchmark_command(&args[1..]).await;
@@ -158,7 +158,7 @@ async fn run(args: Vec<String>) -> Result<(), EvalError> {
             }
             "--verbose" => verbose = true,
             "--help" => {
-                println!("cargo eval scenario approval-v1 [--seed <u64>] [--attempts <1..16>]");
+                println!("cargo eval scenario {{approval-v1|--file <path>}} [--seed <u64>] [--attempts <1..16>] [--db <file.sqlite> [--resume] [--stop-after <turns>]]");
                 println!("cargo eval --fixture <path> --case <id> --mode {{static|deterministic}} --verbose");
                 return Ok(());
             }
@@ -446,50 +446,83 @@ async fn run_benchmark_command(args: &[String]) -> Result<(), EvalError> {
     check_benchmark(&report)
 }
 
-fn run_scenario(args: &[String]) -> Result<(), EvalError> {
-    use evohime_core::tool_simulation_runtime::scenario::pack::run_approval_pack;
-
-    if args.first().map(String::as_str) != Some("approval-v1") {
-        return Err(EvalError::Args("scenario_pack_unknown".into()));
-    }
-    let mut seed = None;
-    let mut attempts = None;
-    for pair in args[1..].chunks(2) {
-        let [name, value] = pair else {
-            return Err(EvalError::Args("scenario_value_missing".into()));
-        };
-        match name.as_str() {
-            "--seed" if seed.is_none() => {
-                seed = Some(
-                    value
-                        .parse::<u64>()
-                        .map_err(|_| EvalError::Args("scenario_seed_invalid".into()))?,
-                )
+async fn run_scenario(args: &[String]) -> Result<(), EvalError> {
+    use evohime_core::tool_simulation_runtime::scenario::{
+        journal::ScenarioJournalError as JournalError,
+        pack::{
+            build_approval_pack, execute_pack, parse_external_pack, JournalOptions, PackProgress,
+            MAX_PACK_BYTES,
+        },
+    };
+    use std::io::Read;
+    let reason = |error: JournalError| {
+        EvalError::Args(
+            match error {
+                JournalError::Contract(e) => e.code(),
+                JournalError::Forbidden => "scenario_forbidden",
+                JournalError::Identity => "scenario_identity_mismatch",
+                JournalError::Cancelled => "scenario_cancelled",
+                JournalError::Pending => "scenario_pending",
+                JournalError::Evidence => "scenario_evidence",
+                JournalError::Storage(_) => "scenario_storage",
+                JournalError::Terminal => "scenario_terminal",
+                JournalError::NotReserved => "scenario_not_reserved",
             }
-            "--attempts" if attempts.is_none() => {
-                attempts = Some(
-                    value
-                        .parse::<u16>()
-                        .ok()
-                        .filter(|n| (1..=16).contains(n))
-                        .ok_or_else(|| EvalError::Args("scenario_attempts_invalid".into()))?,
-                )
-            }
-            _ => return Err(EvalError::Args("scenario_option_invalid".into())),
+            .into(),
+        )
+    };
+    let invalid = || EvalError::Args("scenario_option_invalid".into());
+    let mut args = args.iter();
+    let mut pack = match args.next().map(String::as_str) {
+        Some("approval-v1") => build_approval_pack(1).map_err(reason)?,
+        Some("--file") => {
+            let path = args.next().ok_or_else(invalid)?;
+            let mut bytes = Vec::new();
+            fs::File::open(path)
+                .and_then(|f| f.take(MAX_PACK_BYTES as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|_| EvalError::Args("scenario_input_io".into()))?;
+            parse_external_pack(&bytes).map_err(reason)?
+        }
+        _ => return Err(invalid()),
+    };
+    let mut options = JournalOptions::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut attempts = 1;
+    while let Some(arg) = args.next() {
+        if !seen.insert(arg) {
+            return Err(invalid());
+        }
+        if arg == "--resume" {
+            options.resume = true;
+            continue;
+        }
+        let value = args.next().ok_or_else(invalid)?;
+        match arg.as_str() {
+            "--seed" => pack.seed = value.parse().map_err(|_| invalid())?,
+            "--attempts" => attempts = value.parse().map_err(|_| invalid())?,
+            "--db" => options.database = Some(Path::new(value)),
+            "--stop-after" => options.stop_after = Some(value.parse().map_err(|_| invalid())?),
+            _ => return Err(invalid()),
         }
     }
-    let report = run_approval_pack(
-        seed.unwrap_or(1),
-        attempts.unwrap_or(1),
+    let report = execute_pack(
+        pack,
+        attempts,
         option_env!("GITHUB_SHA").unwrap_or("local"),
+        options,
+        Default::default(),
     )
-    .map_err(|_| EvalError::Args("scenario_execution_failed".into()))?;
+    .await
+    .map_err(reason)?;
     println!(
         "{}",
         serde_json::to_string(&report)
             .map_err(|_| EvalError::Serialize("scenario_report_invalid".into()))?
     );
-    check_benchmark(&report.matrix)
+    match report {
+        PackProgress::Evaluated(r) => check_benchmark(&r.matrix),
+        PackProgress::Checkpoint { .. } => Ok(()),
+    }
 }
 
 fn check_benchmark(
@@ -781,15 +814,15 @@ mod tests {
         TraceAssertion, TraceAssertionRule, TraceEventKind, TraceEventOutcome, TraceTerminalState,
     };
 
-    #[test]
-    fn scenario_rejects_live_mode_and_invalid_repeats() {
+    #[tokio::test]
+    async fn scenario_rejects_live_mode_and_invalid_repeats() {
         for args in [
             ["approval-v1", "--attempts", "0"],
             ["approval-v1", "--attempts", "17"],
             ["approval-v1", "--mode", "real"],
             ["other", "--seed", "1"],
         ] {
-            assert!(run_scenario(&args.map(String::from)).is_err());
+            assert!(run_scenario(&args.map(String::from)).await.is_err());
         }
     }
 

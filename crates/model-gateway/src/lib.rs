@@ -1480,6 +1480,17 @@ impl ModelGateway {
         self.default_provider.kind()
     }
 
+    /// Requires Mock on the default and every fallback, without a live preflight hook.
+    pub fn is_mock_only(&self) -> bool {
+        self.default_provider.kind() == ProviderKind::Mock
+            && self.route_preflight.is_none()
+            && !self.routes.is_empty()
+            && self
+                .routes
+                .values()
+                .all(|provider| provider.kind() == ProviderKind::Mock)
+    }
+
     /// Returns the provider kind for a named configured route.
     pub fn route_provider_kind(&self, route: &str) -> Result<ProviderKind, ProviderError> {
         Ok(self.provider_for_route(route)?.kind())

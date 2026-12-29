@@ -28,6 +28,122 @@ use crate::{
 };
 
 impl LocalDatabase {
+    /// Number of stored positions, including any unexpected attempt identities.
+    pub fn scenario_position_count(&self) -> Result<usize, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM benchmark_scenario_turns LIMIT 513)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Ordered bounded call reservations for a verified turn.
+    pub fn scenario_call_hashes(
+        &self,
+        run: &str,
+        attempt: &str,
+        position: u32,
+    ) -> Result<Vec<String>, StorageError> {
+        let sql = "SELECT ordinal,substr(call_hash,1,65) FROM benchmark_scenario_claims
+ WHERE run_id=?1 AND attempt_id=?2 AND position=?3 ORDER BY ordinal LIMIT 129";
+        let mut stmt = self.connection.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params![run, attempt, position], |r| {
+            Ok((r.get::<_, usize>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut hashes = Vec::new();
+        for row in rows {
+            let (ordinal, hash) = row?;
+            if ordinal != hashes.len() + 1 {
+                return Err(StorageError::InvalidInput("scenario_ordinal".into()));
+            }
+            hashes.push(hash);
+        }
+        Ok(hashes)
+    }
+
+    /// Reserve one fixture or gate under an exact pending scenario turn.
+    /// Only a new committed insertion authorizes the caller to dispatch.
+    pub fn reserve_scenario_call(
+        &self,
+        key: benchmark_store::ScenarioTurnKey<'_>,
+        ordinal: u32,
+        hash: &str,
+    ) -> Result<bool, StorageError> {
+        if !self.connection.is_autocommit()
+            || hash.len() != 64
+            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(StorageError::InvalidInput("scenario_call".into()));
+        }
+        let sql="INSERT INTO benchmark_scenario_claims(run_id,attempt_id,position,ordinal,call_hash)
+        SELECT run_id,attempt_id,position,?7,?8 FROM benchmark_scenario_turns
+        WHERE run_id=?1 AND attempt_id=?2 AND position=?3 AND snapshot_hash=?4 AND turn_hash=?5 AND input_hash=?6 AND transition_hash IS NULL
+        AND EXISTS(SELECT 1 FROM benchmark_runs WHERE run_id=?1 AND state='running')
+        AND NOT EXISTS(SELECT 1 FROM benchmark_attempts WHERE run_id=?1 AND attempt_id=?2)
+        AND (SELECT COUNT(*) FROM benchmark_scenario_claims WHERE run_id=?1 AND attempt_id=?2 AND position=?3)=?7-1
+        ON CONFLICT DO NOTHING";
+        let args = rusqlite::params![
+            key.run_id,
+            key.attempt_id,
+            key.position,
+            key.snapshot_hash,
+            key.turn_hash,
+            key.input_hash,
+            ordinal,
+            hash
+        ];
+        Ok(self.connection.execute(sql, args)? == 1)
+    }
+
+    /// Opens only a dedicated offline benchmark journal. No app migrations,
+    /// backup recovery, index attachment or real workspace discovery.
+    pub fn scenario_journal(path: Option<&Path>, resume: bool) -> Result<Self, StorageError> {
+        const APPLICATION: i32 = 0x45564853;
+        let invalid = || StorageError::InvalidInput("scenario_database".into());
+        let connection = match path {
+            None if !resume => Connection::open_in_memory()?,
+            None => return Err(invalid()),
+            Some(file) => {
+                if file.extension().and_then(|e| e.to_str()) != Some("sqlite") {
+                    return Err(invalid());
+                }
+                if resume {
+                    if !fs::symlink_metadata(file)?.is_file() {
+                        return Err(invalid());
+                    }
+                } else {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(file)?;
+                }
+                Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            }
+        };
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "trusted_schema", false)?;
+        if resume {
+            let id: i32 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
+            if id != APPLICATION {
+                return Err(invalid());
+            }
+        } else {
+            connection.pragma_update(None, "application_id", APPLICATION)?;
+            benchmark_store::install_schema(&connection)?;
+            connection.execute_batch("CREATE TABLE benchmark_scenario_claims(
+              run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, position INTEGER NOT NULL,
+              ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 1 AND 128),
+              call_hash TEXT NOT NULL UNIQUE,
+              PRIMARY KEY(run_id,attempt_id,position,ordinal),
+              FOREIGN KEY(run_id,attempt_id,position) REFERENCES benchmark_scenario_turns(run_id,attempt_id,position)
+            )")?;
+        }
+        Ok(Self {
+            connection,
+            path: path.unwrap_or(Path::new(":memory:")).to_owned(),
+        })
+    }
+
     /// Opens a database and applies any pending schema migrations.
     ///
     /// This is the standard startup entry point. Existing databases are backed

@@ -37,6 +37,15 @@ use evohime_service_contract::execution_trace_evaluation::{
 /// Errors for the durable synthetic turn owner. No raw trace or actor text is logged.
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioJournalError {
+    /// The requested simulation does not match the stored run.
+    #[error("scenario_identity_mismatch")]
+    Identity,
+    /// The owner cancelled the run.
+    #[error("scenario_cancelled")]
+    Cancelled,
+    /// The synthetic registry has no authority for this action.
+    #[error("scenario tool or route forbidden")]
+    Forbidden,
     /// Scenario definition or typed transition was invalid.
     #[error("scenario contract: {0}")]
     Contract(#[from] SimulationError),
@@ -83,6 +92,7 @@ pub struct ClaimedScenarioTurn<'a> {
     deadline: std::time::Instant,
     successful_calls: Vec<(String, String)>,
     fixture_attempts: u32,
+    reserved_count: Option<usize>,
     approval_gate: Option<SyntheticApprovalGate>,
     approved_proof: Option<SyntheticApprovalProof>,
     approval_decided: bool,
@@ -902,6 +912,58 @@ impl FrozenScenario {
             .target)
     }
 
+    // Reconstruct from verified evidence, including the trusted input envelope
+    // on every link. Never choose an edge from the script's expected verdict.
+    pub(super) fn verified_prefix(
+        &self,
+        db: &LocalDatabase,
+        key: &str,
+        owner: &str,
+        pack: &super::pack::ExternalScenarioPack,
+    ) -> Result<Vec<(String, TransitionTarget)>, ScenarioJournalError> {
+        let rows = self.load_chain(db, key)?;
+        let verified = self.verify_chain(key, &rows, None)?;
+        let snapshot = digest(&self.snapshot)?;
+        let mut node = Some(self.first_turn().to_owned());
+        let mut prior: Option<String> = None;
+        let mut prefix = Vec::new();
+        for (row, proof) in rows.iter().zip(verified) {
+            let id = node.take().ok_or(ScenarioJournalError::Evidence)?;
+            let message = self
+                .actor_message(&id)
+                .ok_or(ScenarioJournalError::Evidence)?;
+            if row.input_hash
+                != digest(&(
+                    "scenario-turn-input-v1",
+                    &snapshot,
+                    key,
+                    row.position,
+                    &row.turn_hash,
+                    message,
+                    owner,
+                    &prior,
+                ))?
+            {
+                return Err(ScenarioJournalError::Evidence);
+            }
+            if proof.observation == TurnObservation::Cancelled {
+                return Err(ScenarioJournalError::Cancelled);
+            }
+            verify_script_history(
+                pack,
+                &id,
+                &proof,
+                &db.scenario_call_hashes(&self.snapshot.run_id, key, row.position)?,
+            )?;
+            prior = row.transition_hash.clone();
+            if let TransitionTarget::Next { turn_id } = &proof.target {
+                node = Some(turn_id.clone());
+            }
+            prefix.push((id, proof.target));
+        }
+        Ok(prefix)
+    }
+
     /// Reserves only the initial node or the verified committed successor.
     /// The owner supplies a digest of its trusted input envelope (context and
     /// mode). Frozen actor text, position and predecessor are also bound.
@@ -912,6 +974,17 @@ impl FrozenScenario {
         attempt_id: &str,
         owner_input_hash: &str,
         prior: Option<PriorScenarioEvidence<'_>>,
+    ) -> Result<ClaimedScenarioTurn<'a>, ScenarioJournalError> {
+        self.reserve_turn(database, attempt_id, owner_input_hash, prior, None)
+    }
+
+    pub(super) fn reserve_turn<'a>(
+        &'a self,
+        database: &'a LocalDatabase,
+        attempt_id: &str,
+        owner_input_hash: &str,
+        prior: Option<PriorScenarioEvidence<'_>>,
+        expected: Option<(u32, &str)>,
     ) -> Result<ClaimedScenarioTurn<'a>, ScenarioJournalError> {
         validate_id(attempt_id)?;
         if !valid_digest(owner_input_hash) {
@@ -941,6 +1014,9 @@ impl FrozenScenario {
                 }
             }
         };
+        if expected.is_some_and(|(p, id)| p != position || id != turn_id) {
+            return Err(ScenarioJournalError::NotReserved);
+        }
         if position > self.bounds().max_turns {
             return Err(SimulationError::Limit("scenario_turns").into());
         }
@@ -988,6 +1064,7 @@ impl FrozenScenario {
             deadline,
             successful_calls: Vec::new(),
             fixture_attempts: 0,
+            reserved_count: None,
             approval_gate,
             approved_proof: None,
             approval_decided: false,
@@ -1007,6 +1084,10 @@ pub struct ScenarioCapture<'a> {
 }
 
 impl<'a> ClaimedScenarioTurn<'a> {
+    pub(super) fn snapshot_for_adapter(&self) -> &super::ScenarioRunSnapshot {
+        self.scenario.snapshot()
+    }
+
     /// Bind the trusted owner's frozen selection before any synthetic dispatch.
     /// The caller must route only this claim's Core events to the capture.
     pub fn start_capture(
@@ -1034,6 +1115,34 @@ impl<'a> ClaimedScenarioTurn<'a> {
 }
 
 impl ScenarioCapture<'_> {
+    pub(super) fn reserve_call(
+        &mut self,
+        hash: &str,
+        runtime: &ToolSimulationRuntime,
+    ) -> Result<(), ScenarioJournalError> {
+        let c = &self.claim;
+        c.check_active()?;
+        if self.outstanding == 0 || c.fixture_attempts >= c.scenario.bounds().max_steps_per_turn {
+            return Err(SimulationError::Limit("scenario_calls").into());
+        }
+        let key = ScenarioTurnKey {
+            run_id: &c.scenario.snapshot.run_id,
+            attempt_id: &c.attempt_id,
+            position: c.position,
+            snapshot_hash: &c.snapshot_hash,
+            turn_hash: &c.turn_hash,
+            input_hash: &c.input_hash,
+        };
+        if !c
+            .database
+            .reserve_scenario_call(key, c.fixture_attempts + 1, hash)?
+        {
+            return Err(ScenarioJournalError::NotReserved);
+        }
+        self.claim.reserved_count = Some(runtime.completed_count());
+        Ok(())
+    }
+
     /// Maximum permitted output for the next synthetic response.
     pub fn output_limit(&self) -> Result<u32, ScenarioJournalError> {
         self.claim.check_active()?;
@@ -1077,14 +1186,13 @@ impl ScenarioCapture<'_> {
         {
             return Err(ScenarioJournalError::Evidence);
         }
-        let receipt = digest(&(
-            "scenario-response-v1",
+        let receipt = response_receipt(
             task_id,
-            iteration,
-            tokens,
-            tool_call_count,
-            content_sha256,
-        ))?;
+            *iteration,
+            *tokens,
+            *tool_call_count,
+            content_sha256.as_deref(),
+        )?;
         self.remaining -= *tokens as u32;
         self.responses += 1;
         self.outstanding = *tool_call_count;
@@ -1098,19 +1206,7 @@ impl ScenarioCapture<'_> {
         if self.events.len() >= MAX_TRACE_EVENTS {
             return Err(SimulationError::Limit("scenario_capture_events").into());
         }
-        let sequence = self.events.len() as u64 + 1;
-        Ok(ExecutionTraceEvent {
-            sequence,
-            event_id: format!("capture-{sequence}"),
-            kind,
-            tool_id: None,
-            args_digest: None,
-            approval_id: None,
-            effect_id: None,
-            evidence_refs: Vec::new(),
-            retry_of: None,
-            outcome: TraceEventOutcome::Succeeded,
-        })
+        Ok(capture_event(self.events.len() as u64 + 1, kind))
     }
 
     /// Resolve a declared tool call through the exact frozen interceptor only.
@@ -1257,7 +1353,19 @@ impl ScenarioCapture<'_> {
             Err(ScenarioJournalError::Contract(SimulationError::FixtureMissing)) => {
                 TurnObservation::FixtureUnavailable
             }
-            Err(ScenarioJournalError::Contract(SimulationError::StructuredResponse(_))) => {
+            Err(error @ ScenarioJournalError::Contract(SimulationError::StructuredResponse(_))) => {
+                if self
+                    .claim
+                    .scenario
+                    .transition(
+                        &self.claim.turn_id,
+                        TurnObservation::ToolFailed,
+                        self.claim.position,
+                    )
+                    .is_err()
+                {
+                    return Err(error);
+                }
                 TurnObservation::ToolFailed
             }
             Err(error) => return Err(error),
@@ -1463,7 +1571,29 @@ impl ClaimedScenarioTurn<'_> {
             &request.idempotency_key,
         ))?;
         check_deadline(self.deadline, std::time::Instant::now())?;
-        let (result, input_hash) = self.scenario.resolve_fixture(runtime, request, contract)?;
+        let resolution = self.scenario.resolve_fixture(runtime, request, contract);
+        // Only a freshly reserved adapter call must be new. Direct idempotent
+        // callers of simulate_fixture may still retrieve a cached result.
+        if let Some(before) = self.reserved_count.take() {
+            let mut expected = before;
+            if resolution.is_ok() {
+                expected = expected
+                    .checked_add(1)
+                    .ok_or(ScenarioJournalError::Evidence)?;
+            }
+            let after = runtime.completed_count();
+            #[cfg(test)]
+            let after =
+                if resolution.is_ok() && FORCE_COUNT_MISMATCH.with(|flag| flag.replace(false)) {
+                    before
+                } else {
+                    after
+                };
+            if after != expected {
+                return Err(ScenarioJournalError::Evidence);
+            }
+        }
+        let (result, input_hash) = resolution?;
         if result.state == super::super::SimulationState::FixtureResolved {
             self.successful_calls
                 .push((result.tool_id.clone(), input_hash));
@@ -1564,4 +1694,186 @@ fn scenario_deadline_excludes_the_boundary_without_sleeping() {
     assert!(check_deadline(deadline, start).is_ok());
     assert!(check_deadline(deadline, deadline).is_err());
     assert!(check_deadline(deadline, deadline + std::time::Duration::from_nanos(1)).is_err());
+}
+
+#[cfg(test)]
+thread_local! {
+ pub(super) static FORCE_COUNT_MISMATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn response_receipt(
+    scope: &str,
+    iteration: usize,
+    tokens: u64,
+    calls: usize,
+    hash: Option<&str>,
+) -> Result<String, SimulationError> {
+    digest(&(
+        "scenario-response-v1",
+        scope,
+        iteration,
+        tokens,
+        calls,
+        hash,
+    ))
+}
+
+fn capture_event(sequence: u64, kind: TraceEventKind) -> ExecutionTraceEvent {
+    ExecutionTraceEvent {
+        sequence,
+        event_id: format!("capture-{sequence}"),
+        kind,
+        tool_id: None,
+        args_digest: None,
+        approval_id: None,
+        effect_id: None,
+        evidence_refs: Vec::new(),
+        retry_of: None,
+        outcome: TraceEventOutcome::Succeeded,
+    }
+}
+
+fn verify_script_history(
+    pack: &super::pack::ExternalScenarioPack,
+    id: &str,
+    proof: &EvidenceDigests,
+    claims: &[String],
+) -> Result<(), ScenarioJournalError> {
+    use super::pack::ExternalTurnMode as Mode;
+    use sha2::{Digest, Sha256};
+    let steps = pack
+        .model_script
+        .get(id)
+        .ok_or(ScenarioJournalError::Evidence)?;
+    let mode = *pack
+        .turn_modes
+        .get(id)
+        .ok_or(ScenarioJournalError::Evidence)?;
+    let scope = &proof.trace_value.attempt_id;
+    let mut expected = Vec::new();
+    let mut hashes = Vec::new();
+    for (iteration, step) in steps.iter().enumerate() {
+        let mut response =
+            capture_event(expected.len() as u64 + 1, TraceEventKind::EvidenceAttached);
+        let hash = hex::encode(Sha256::digest(step.content.as_bytes()));
+        response.evidence_refs.push(response_receipt(
+            scope,
+            iteration,
+            u64::from(step.output_tokens),
+            step.tool_calls.len(),
+            Some(&hash),
+        )?);
+        expected.push(response);
+        if step.tool_calls.is_empty()
+            && super::runtime_adapter::terminal_observation(mode, &step.content)?
+                != proof.observation
+        {
+            return Err(ScenarioJournalError::Evidence);
+        }
+        for (index, call) in step.tool_calls.iter().enumerate() {
+            let input = super::runtime_adapter::checked_input(&call.arguments)?;
+            let args = super::super::value_hash(&input)?;
+            hashes.push(super::runtime_adapter::call_key(
+                scope, iteration, index, &call.id, &call.name, &args,
+            )?);
+            if mode == Mode::ApproveFixture {
+                let mut granted =
+                    capture_event(expected.len() as u64 + 1, TraceEventKind::ApprovalGranted);
+                granted.approval_id = Some(
+                    proof
+                        .approved_proof
+                        .as_ref()
+                        .ok_or(ScenarioJournalError::Evidence)?
+                        .approval_id()?,
+                );
+                expected.push(granted);
+            }
+            let mut event = capture_event(expected.len() as u64 + 1, TraceEventKind::ToolCall);
+            event.tool_id = Some(call.name.clone());
+            event.args_digest = Some(args);
+            if iteration + 1 == steps.len() && index + 1 == step.tool_calls.len() {
+                event.outcome = match (mode, proof.observation) {
+                    (Mode::ApprovalGate, TurnObservation::ApprovalRequired)
+                    | (Mode::DenyFixture, TurnObservation::ToolFailed) => TraceEventOutcome::Denied,
+                    (
+                        Mode::Standard,
+                        TurnObservation::ToolFailed | TurnObservation::FixtureUnavailable,
+                    ) => TraceEventOutcome::Failed,
+                    (Mode::Standard | Mode::ApproveFixture, TurnObservation::Completed) => {
+                        TraceEventOutcome::Succeeded
+                    }
+                    _ => return Err(ScenarioJournalError::Evidence),
+                };
+            }
+            expected.push(event);
+        }
+    }
+    if expected != proof.trace_value.events || hashes != claims {
+        return Err(ScenarioJournalError::Evidence);
+    }
+    Ok(())
+}
+
+#[test]
+fn historical_receipts_require_exact_response_order_tool_and_input() {
+    use super::pack::{build_approval_pack, TOOL};
+    use super::runtime_adapter::call_key;
+    use sha2::{Digest, Sha256};
+    let pack = build_approval_pack(7).unwrap();
+    let args = super::super::value_hash(&serde_json::json!({"value":404})).unwrap();
+    let key = |name: &str, input: &str| call_key("scope", 0, 0, "tc-missing", name, input).unwrap();
+    let claims = [key(TOOL, &args)];
+    assert_ne!(claims[0], key("other", &args));
+    assert_ne!(claims[0], key(TOOL, "other"));
+    let mut response = capture_event(1, TraceEventKind::EvidenceAttached);
+    response.evidence_refs.push(
+        digest(&(
+            "scenario-response-v1",
+            "scope",
+            0,
+            4,
+            1,
+            Some(hex::encode(Sha256::digest(b""))),
+        ))
+        .unwrap(),
+    );
+    let mut call = capture_event(2, TraceEventKind::ToolCall);
+    call.tool_id = Some(TOOL.into());
+    call.args_digest = Some(args);
+    call.outcome = TraceEventOutcome::Failed;
+    let mut proof = EvidenceDigests {
+        target: TransitionTarget::Next {
+            turn_id: "gate".into(),
+        },
+        transition: String::new(),
+        trace: String::new(),
+        next: None,
+        retained_json: String::new(),
+        approval_gate: None,
+        approved_proof: None,
+        observation: TurnObservation::FixtureUnavailable,
+        trace_value: ExecutionTrace {
+            schema_version: TRACE_SCHEMA_VERSION,
+            run_id: "run".into(),
+            attempt_id: "scope".into(),
+            terminal_state: TraceTerminalState::Failed,
+            events: vec![response, call],
+        },
+    };
+    let check = |proof: &EvidenceDigests| verify_script_history(&pack, "missing", proof, &claims);
+    check(&proof).unwrap();
+    proof.trace_value.events.swap(0, 1);
+    assert!(check(&proof).is_err());
+    proof.trace_value.events.swap(0, 1);
+    let original = proof.trace_value.events.clone();
+    for case in 0..4 {
+        proof.trace_value.events = original.clone();
+        match case {
+            0 => proof.trace_value.events[0].evidence_refs[0] = "0".repeat(64),
+            1 => proof.trace_value.events[1].args_digest = Some("1".repeat(64)),
+            2 => proof.trace_value.events[1].tool_id = Some("other".into()),
+            _ => proof.trace_value.events[1].outcome = TraceEventOutcome::Succeeded,
+        }
+        assert!(check(&proof).is_err());
+    }
 }

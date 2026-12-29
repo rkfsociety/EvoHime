@@ -26,6 +26,13 @@ Rollback/disable сохраняет действующие policy и ранее 
 
 Focused unit/integration/recovery/security/Windows and CI artifact checks.
 
+В CI требуется подтвердить проверки Core для очереди, смешанных маршрутов,
+подмены шлюза, запрета доступа к файлам и сети, повторных вызовов, лимитов,
+отмены и решений владельца. Тест [scenario_restart](../../crates/evohime-eval/tests/scenario_restart.rs)
+запускает отдельные процессы и сверяет итог с непрерывным запуском.
+Проверить также две попытки в eval-gate и отказ при неоднозначном шаге.
+Эти проверки пока не подтверждены.
+
 ## Release evidence
 
 Зафиксировать schema/contract versions, focused test/CI evidence, migration/compatibility result, bounded diagnostics и подтверждение recovery/security invariants. Не выдавать плановые проверки за выполненные.

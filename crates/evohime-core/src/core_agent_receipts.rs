@@ -333,6 +333,11 @@ impl ToolAgent {
         cancellation: CancellationToken,
         pending_image: &mut Option<evohime_model_gateway::providers::ChatImage>,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if self.scenario_simulation.is_some() {
+            return Err(evohime_tool_runtime::ToolError::Execution(
+                "scenario_live_dispatch".into(),
+            ));
+        }
         let (tool_call_id, intent) = call_origin;
         let preflight = match self.tools.preflight(context, name, &input).await {
             Ok(preflight) => preflight,

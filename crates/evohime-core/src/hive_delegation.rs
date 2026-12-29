@@ -1739,6 +1739,9 @@ impl ToolAgent {
         request: HiveDelegateRequest<'_>,
         reservation: Option<DirectPermit>,
     ) -> Result<ToolResult, ToolError> {
+        if self.scenario_simulation.is_some() {
+            return Err(ToolError::Execution("scenario_subagent_forbidden".into()));
+        }
         let HiveDelegateRequest {
             context,
             parent_task_id,
@@ -1923,6 +1926,7 @@ impl ToolAgent {
             hive_child_file_gate: Arc::clone(&child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
             benchmark_attempt: None,
+            scenario_simulation: self.scenario_simulation.clone(),
         };
         let completion_status = std::sync::Arc::new(std::sync::OnceLock::new());
         let execution_context = ConversationExecutionContext {

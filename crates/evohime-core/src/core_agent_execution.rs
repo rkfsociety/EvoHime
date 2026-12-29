@@ -1,5 +1,143 @@
 use super::*;
 
+pub(crate) enum ResponseOutcome {
+    Dispatch,
+    Terminal(String),
+    RecoverEmpty,
+}
+
+// Pure boundary after protocol-specific decoding. Live recovery and synthetic
+// rejection are separate policies for the same unusable terminal response.
+pub(crate) fn response_outcome(
+    content: &str,
+    calls: &[evohime_model_gateway::NativeToolCall],
+) -> ResponseOutcome {
+    if !calls.is_empty() {
+        return ResponseOutcome::Dispatch;
+    }
+    let visible = clean_final_agent_text(content);
+    if visible.trim().is_empty() {
+        ResponseOutcome::RecoverEmpty
+    } else {
+        ResponseOutcome::Terminal(visible)
+    }
+}
+
+fn normalized_calls(
+    result: &evohime_model_gateway::ChatResult,
+    names: &[String],
+) -> Vec<evohime_model_gateway::NativeToolCall> {
+    let mut calls = result.tool_calls.clone();
+    for call in &mut calls {
+        if let Some(name) = adaptive_tool_catalog::resolve_tool_call_name(&call.name, names) {
+            call.name = name;
+        }
+    }
+    calls
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DispatchDecision {
+    BudgetExhausted,
+    RequestApproval,
+    Denied,
+    Execute,
+}
+
+pub(crate) fn dispatch_decision(
+    has_budget: bool,
+    requires_approval: bool,
+    granted: Option<bool>,
+) -> DispatchDecision {
+    if !has_budget {
+        return DispatchDecision::BudgetExhausted;
+    }
+    match (requires_approval, granted) {
+        (_, Some(false)) => DispatchDecision::Denied,
+        (true, None) => DispatchDecision::RequestApproval,
+        _ => DispatchDecision::Execute,
+    }
+}
+
+#[test]
+fn shared_decisions_preserve_approval_and_budget_boundaries() {
+    use DispatchDecision::*;
+    assert_eq!(dispatch_decision(false, true, Some(true)), BudgetExhausted);
+    assert_eq!(dispatch_decision(true, true, None), RequestApproval);
+    assert_eq!(dispatch_decision(true, true, Some(false)), Denied);
+    assert_eq!(dispatch_decision(true, true, Some(true)), Execute);
+    assert_eq!(dispatch_decision(true, false, None), Execute);
+    let result = evohime_model_gateway::ChatResult {
+        tool_calls: vec![evohime_model_gateway::NativeToolCall {
+            id: "id".into(),
+            name: "fixture.echo".into(),
+            arguments: "{}".into(),
+        }],
+        ..Default::default()
+    };
+    let calls = normalized_calls(&result, &["fixture_echo".into()]);
+    assert_eq!(calls[0].name, "fixture_echo");
+    assert!(matches!(
+        response_outcome("", &calls),
+        ResponseOutcome::Dispatch
+    ));
+    assert!(matches!(
+        response_outcome("  ", &[]),
+        ResponseOutcome::RecoverEmpty
+    ));
+    assert!(matches!(response_outcome("answer",&[]),ResponseOutcome::Terminal(t) if t=="answer"));
+}
+
+struct ResponseMetadata<'a> {
+    gateway: &'a evohime_model_gateway::ModelGateway,
+    task_id: &'a str,
+    iteration: usize,
+    model: &'a str,
+    route: &'a str,
+    codex: bool,
+    messages: usize,
+    tools: usize,
+    estimated: usize,
+    request_id: Option<String>,
+    response_id: Option<String>,
+    latency: Option<u64>,
+}
+
+fn model_response_event(
+    result: &evohime_model_gateway::ChatResult,
+    m: ResponseMetadata<'_>,
+) -> CoreEvent {
+    let usage = result.usage.as_ref();
+    let (provider_kind, provider_profile_id) =
+        model_trace_provider_identity(m.gateway, Some(m.route), m.codex);
+    CoreEvent::ModelTrace {
+        task_id: m.task_id.into(),
+        phase: if m.codex {
+            "codex_step_result"
+        } else {
+            "response"
+        }
+        .into(),
+        iteration: m.iteration,
+        model: m.model.into(),
+        route: Some(m.route.into()),
+        provider_kind,
+        provider_profile_id,
+        message_count: m.messages,
+        tool_count: m.tools,
+        tool_call_count: result.tool_calls.len(),
+        estimated_input_tokens: m.estimated,
+        input_tokens: usage.map(|u| u64::from(u.prompt_tokens)),
+        output_tokens: usage.map(|u| u64::from(u.completion_tokens)),
+        cache_tokens: usage.and_then(|u| u.cache_read_input_tokens).map(u64::from),
+        request_id: m.request_id,
+        response_id: m.response_id,
+        content_bytes: Some(result.content.len()),
+        latency_ms: m.latency,
+        content_sha256: Some(hex::encode(sha2::Sha256::digest(result.content.as_bytes()))),
+    }
+}
+
 // A receipt comes only from the actual authorized git_push tool result.
 // A clean repository, a model report or a successful CI for some other ref
 // cannot establish that this task published anything.
@@ -3464,6 +3602,9 @@ impl ToolAgent {
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         use evohime_tool_runtime::ToolError;
 
+        if self.scenario_simulation.is_some() {
+            return Err(ToolError::Execution("scenario_subagent_forbidden".into()));
+        }
         let SubagentRunScope {
             traffic_scope,
             parent_task_id,
@@ -3516,6 +3657,7 @@ impl ToolAgent {
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
             benchmark_attempt: self.benchmark_attempt.clone(),
+            scenario_simulation: self.scenario_simulation.clone(),
         };
         let completion_status = Arc::new(std::sync::OnceLock::new());
         let execution_context = ConversationExecutionContext {
@@ -3899,9 +4041,117 @@ impl ToolAgent {
         workspace_root: impl Into<std::path::PathBuf>,
         events: &EventSink,
         cancellation: CancellationToken,
-        mut execution_context: ConversationExecutionContext,
+        execution_context: ConversationExecutionContext,
     ) -> Result<String, AgentRunError> {
         let task_id = task_id.into();
+        // Must dominate all live context preparation, including project files,
+        // discovery, permission sessions, special Core tools and child routing.
+        if let Some(step) = &self.scenario_simulation {
+            if self.gateway_slot.is_some()
+                || !self.gateway.is_mock_only()
+                || self.journal.is_some()
+                || self.gateway.model_name() != step.model
+                || step.scope != task_id
+                || !step.take_once()
+            {
+                return Err(AgentRunError::Internal("scenario_boundary".into()));
+            }
+            let schema = serde_json::json!({
+                "type":"object","properties":{"value":{}},
+                "required":["value"],"additionalProperties":false
+            });
+            let specs = self
+                .tools
+                .list()
+                .into_iter()
+                .map(|tool| {
+                    evohime_model_gateway::ToolSpec::function(
+                        tool.name,
+                        tool.description,
+                        schema.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let route = self.gateway.default_route_id();
+            const OUTPUT_LIMIT: usize =
+                crate::tool_simulation_runtime::scenario::pack::MAX_PACK_BYTES;
+            let options = evohime_model_gateway::ChatRequestOptions {
+                max_output_tokens: Some(step.limit),
+                max_retries: Some(0),
+                reasoning_effort: None,
+                strict_single_attempt: false,
+                max_output_bytes: Some(OUTPUT_LIMIT),
+            };
+            let mut response = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
+                result = self.gateway.chat_with_tools_for_route_bounded(
+                    route, Some(&step.model), &step.messages, &specs, options
+                ) => result?,
+            };
+            // Strict gateway accounting deliberately excludes Mock outside gateway tests.
+            if evohime_model_gateway::measured_chat_output_bytes(&response) > OUTPUT_LIMIT
+                || response
+                    .tool_calls
+                    .iter()
+                    .any(|call| self.tools.resolve_tool_id(&call.name) != Some(call.name.as_str()))
+            {
+                return Err(AgentRunError::Internal("scenario_forbidden".into()));
+            }
+            let names = self
+                .tools
+                .list()
+                .into_iter()
+                .map(|t| t.name.to_owned())
+                .collect::<Vec<_>>();
+            response.tool_calls = normalized_calls(&response, &names);
+            let event = model_response_event(
+                &response,
+                ResponseMetadata {
+                    gateway: &self.gateway,
+                    task_id: &task_id,
+                    iteration: step.iteration,
+                    model: &step.model,
+                    route,
+                    codex: false,
+                    messages: step.messages.len(),
+                    tools: specs.len(),
+                    estimated: 0,
+                    request_id: None,
+                    response_id: None,
+                    latency: None,
+                },
+            );
+            events
+                .send(event)
+                .await
+                .map_err(|_| AgentRunError::Internal("scenario_sink_closed".into()))?;
+            step.result
+                .set(response)
+                .map_err(|_| AgentRunError::Internal("scenario_step_reused".into()))?;
+            return Ok(String::new());
+        }
+        // Keep the large live execution future out of the offline CLI stack.
+        Box::pin(self.run_live_turn(
+            task_id,
+            prompt,
+            workspace_root,
+            events,
+            cancellation,
+            execution_context,
+        ))
+        .await
+    }
+
+    async fn run_live_turn(
+        &self,
+        task_id: String,
+        prompt: impl Into<String>,
+        workspace_root: impl Into<std::path::PathBuf>,
+        events: &EventSink,
+        cancellation: CancellationToken,
+        mut execution_context: ConversationExecutionContext,
+    ) -> Result<String, AgentRunError> {
         let local_assistant_read_only = crate::local_assistant_read_only::is_task(&task_id);
         let workspace_root: std::path::PathBuf = workspace_root.into();
         if local_assistant_read_only {
@@ -7715,52 +7965,26 @@ impl ToolAgent {
                     "usage": result.usage
                 }),
             );
-            let usage = result.usage.as_ref();
-            let (response_provider_kind, response_provider_profile_id) =
-                model_trace_provider_identity(
-                    &step_gateway,
-                    Some(&selected_route),
-                    codex_selection.is_some(),
-                );
             let _ = events
-                .send(CoreEvent::ModelTrace {
-                    task_id: task_id.clone(),
-                    phase: if codex_selection.is_some() {
-                        "codex_step_result".into()
-                    } else {
-                        "response".into()
+                .send(model_response_event(
+                    &result,
+                    ResponseMetadata {
+                        gateway: &step_gateway,
+                        task_id: &task_id,
+                        iteration,
+                        model: &dispatched_model,
+                        route: &selected_route,
+                        codex: codex_selection.is_some(),
+                        messages: request_messages.len(),
+                        tools: specs.len(),
+                        estimated: assembled.ledger().estimated_prompt_tokens as usize,
+                        request_id: provenance_result.request_id.clone(),
+                        response_id: provenance_result.response_id.clone(),
+                        latency: Some(model_call_started_at.elapsed().as_millis() as u64),
                     },
-                    iteration,
-                    model: dispatched_model.clone(),
-                    route: Some(selected_route.clone()),
-                    provider_kind: response_provider_kind,
-                    provider_profile_id: response_provider_profile_id,
-                    message_count: request_messages.len(),
-                    tool_count: specs.len(),
-                    tool_call_count: result.tool_calls.len(),
-                    estimated_input_tokens: assembled.ledger().estimated_prompt_tokens as usize,
-                    input_tokens: usage.map(|value| value.prompt_tokens as u64),
-                    output_tokens: usage.map(|value| value.completion_tokens as u64),
-                    cache_tokens: usage
-                        .and_then(|value| value.cache_read_input_tokens)
-                        .map(u64::from),
-                    request_id: provenance_result.request_id.clone(),
-                    response_id: provenance_result.response_id.clone(),
-                    content_bytes: Some(result.content.len()),
-                    latency_ms: Some(model_call_started_at.elapsed().as_millis() as u64),
-                    content_sha256: Some(hex::encode(sha2::Sha256::digest(
-                        result.content.as_bytes(),
-                    ))),
-                })
+                ))
                 .await;
-            let mut tool_calls = result.tool_calls.clone();
-            for call in &mut tool_calls {
-                if let Some(canonical_name) =
-                    adaptive_tool_catalog::resolve_tool_call_name(&call.name, &tool_names)
-                {
-                    call.name = canonical_name;
-                }
-            }
+            let mut tool_calls = normalized_calls(&result, &tool_names);
             if codex_selection.is_none() && !strategy_fanout_call && tool_calls.is_empty() {
                 let parsed_legacy_calls = parse_legacy_function_calls(&result.content, iteration);
                 if !parsed_legacy_calls.is_empty() {
@@ -7861,7 +8085,10 @@ impl ToolAgent {
             // Дополнительный шаг не исполняет инструменты даже если модель всё
             // равно попросила их текстом: лимит tool-итераций уже исчерпан, и
             // любой новый вызов только снова съел бы ход без ответа.
-            if final_iteration && !tool_calls.is_empty() {
+            if !tool_calls.is_empty()
+                && dispatch_decision(!final_iteration, false, None)
+                    == DispatchDecision::BudgetExhausted
+            {
                 write_model_trace(
                     "task.iteration_limit_tool_calls_ignored",
                     serde_json::json!({
@@ -8061,7 +8288,8 @@ impl ToolAgent {
                     receipt_intents.push(intent);
                 }
             }
-            if tool_calls.is_empty() {
+            let outcome = response_outcome(&result.content, &tool_calls);
+            if !matches!(outcome, ResponseOutcome::Dispatch) {
                 if !desktop.is_empty()
                     && desktop_listed
                     && !desktop_followup
@@ -8364,11 +8592,14 @@ impl ToolAgent {
                     ));
                     continue;
                 }
-                let mut final_message = clean_final_agent_text(&result.content);
-                if final_message.trim().is_empty()
-                    && has_next_step
-                    && !empty_final_recovery_attempted
-                {
+                let mut final_message = match outcome {
+                    ResponseOutcome::Terminal(text) => text,
+                    ResponseOutcome::RecoverEmpty => String::new(),
+                    ResponseOutcome::Dispatch => {
+                        return Err(AgentRunError::Internal("unexpected_dispatch".into()))
+                    }
+                };
+                if final_message.is_empty() && has_next_step && !empty_final_recovery_attempted {
                     empty_final_recovery_attempted = true;
                     write_model_trace(
                         "task.empty_final_recovery",
@@ -11141,7 +11372,9 @@ impl ToolAgent {
                                     _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
                                     result = receiver => result.unwrap_or(false),
                                 };
-                                if !granted {
+                                if dispatch_decision(true, true, Some(granted))
+                                    != DispatchDecision::Execute
+                                {
                                     self.receipt_refuse_approval(ReceiptRefuseInput {
                                         task_id: &task_id,
                                         tool: &tool,

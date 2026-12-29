@@ -1239,6 +1239,9 @@ pub struct ToolAgent {
     selection_cache: Arc<std::sync::Mutex<adaptive_tool_catalog::SelectionCache>>,
     /// Explicit matrix identity for the isolated benchmark tool dispatcher.
     pub(crate) benchmark_attempt: Option<BenchmarkAttemptScope>,
+    /// One bounded model step owned by a claimed synthetic turn.
+    pub(crate) scenario_simulation:
+        Option<Arc<crate::tool_simulation_runtime::scenario::runtime_adapter::ScenarioStep>>,
 }
 
 /// Жёсткий предел циклов `model -> tool` для одной задачи.
@@ -1490,6 +1493,9 @@ mod strategy_provenance_projection_tests {
 mod context;
 #[path = "core_agent_execution.rs"]
 mod execution;
+pub(crate) use execution::{
+    dispatch_decision, response_outcome, DispatchDecision, ResponseOutcome,
+};
 #[path = "hive_delegation.rs"]
 pub(crate) mod hive_delegation;
 #[path = "core_agent_memory.rs"]
@@ -1550,6 +1556,7 @@ impl ToolAgent {
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
             benchmark_attempt: self.benchmark_attempt.clone(),
+            scenario_simulation: self.scenario_simulation.clone(),
         }
     }
 }

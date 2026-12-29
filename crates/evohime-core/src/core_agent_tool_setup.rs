@@ -121,6 +121,20 @@ impl ToolAgent {
         tools: Arc<ToolRegistry>,
         approvals: ApprovalCoordinator,
     ) -> Self {
+        Self::with_registry(
+            gateway,
+            tools,
+            approvals,
+            crate::workflow_registry::WorkflowRegistry::bootstrap(),
+        )
+    }
+
+    fn with_registry(
+        gateway: Arc<ModelGateway>,
+        tools: Arc<ToolRegistry>,
+        approvals: ApprovalCoordinator,
+        workflows: crate::workflow_registry::WorkflowRegistry,
+    ) -> Self {
         Self {
             gateway,
             gateway_slot: None,
@@ -136,7 +150,7 @@ impl ToolAgent {
             ),
             extraction_lease: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             proactivity: None,
-            workflow_registry: Arc::new(crate::workflow_registry::WorkflowRegistry::bootstrap()),
+            workflow_registry: Arc::new(workflows),
             workflow_state: Arc::new(crate::core_agent::WorkflowRuntimeState::new()),
             module_registry: None,
             hive_delivery: None,
@@ -147,7 +161,17 @@ impl ToolAgent {
                 adaptive_tool_catalog::SelectionCache::new(),
             )),
             benchmark_attempt: None,
+            scenario_simulation: None,
         }
+    }
+
+    pub(crate) fn isolated_scenario(gateway: Arc<ModelGateway>, tools: Arc<ToolRegistry>) -> Self {
+        Self::with_registry(
+            gateway,
+            tools,
+            ApprovalCoordinator::default(),
+            crate::workflow_registry::WorkflowRegistry::empty(),
+        )
     }
 
     /// Attaches a shared gateway slot so new tasks read updated provider settings.

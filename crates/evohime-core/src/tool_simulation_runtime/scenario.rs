@@ -1,5 +1,5 @@
 //! Frozen, synthetic-only scenario metadata for the existing tool simulation
-//! owner. It does not run an agent, dispatch real tools or grant approval.
+//! owner. Offline packs drive bounded Mock steps through ToolAgent.
 //! Its journal module binds durable turns to authoritative observations.
 
 use super::{
@@ -15,6 +15,8 @@ use std::collections::BTreeSet;
 pub mod journal;
 /// Versioned offline acceptance packs for the evaluation CLI.
 pub mod pack;
+/// Mock-only bridge to the shared ToolAgent response and decision functions.
+pub(crate) mod runtime_adapter;
 
 /// Version of the scenario and snapshot contract.
 pub const SCENARIO_VERSION: u32 = 1;
@@ -460,6 +462,15 @@ impl FrozenScenario {
     /// A fixture may be consumed only if its exact reference was frozen.
     pub fn contains_fixture(&self, reference: &ScenarioFixtureRef) -> bool {
         self.environment.fixtures.contains(reference)
+    }
+
+    /// Returns the distinct canonical tool identifiers referenced by the frozen environment.
+    pub fn environment_tools(&self) -> BTreeSet<String> {
+        self.environment
+            .fixtures
+            .iter()
+            .map(|fixture| fixture.tool_id.clone())
+            .collect()
     }
 
     /// Invokes only an exact frozen fixture through the existing simulation
