@@ -99,17 +99,38 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('@media (max-width: 460px)')
   })
 
-  it('centers one new-chat block using available space and keeps controls readable', () => {
-    expect(interfaceFinish).toContain('.chat--empty .chat__scroll')
-    expect(interfaceFinish).toContain('margin-top: auto;')
-    expect(interfaceFinish).toContain('.chat--empty > .composer')
-    expect(interfaceFinish).toContain('margin-bottom: auto;')
+  it('centers the welcome within space remaining above the composer and keeps controls readable', () => {
     const home = interfaceFinish.match(/^\.chat--empty \{([^}]*)\}/m)?.[1] ?? ''
+    const scroll = interfaceFinish.match(/^\.chat--empty \.chat__scroll \{([^}]*)\}/m)?.[1] ?? ''
+    const welcome = interfaceFinish.match(/^\.chat--empty \.home \{([^}]*)\}/m)?.[1] ?? ''
     const composer = interfaceFinish.match(/^\.chat--empty > \.composer \{([^}]*)\}/m)?.[1] ?? ''
+    const historyViewport = readFileSync(resolve(testDirectory, '../src/renderer/src/chat-history-navigation.css'), 'utf8')
+    // The empty history wrapper creates no layout box. Only the welcome
+    // consumes remaining height, and auto margins center its content.
+    expect(historyViewport).toMatch(/\.chat-history-viewport--empty \{[^}]*display: contents;/)
+    expect(stylesheet).toMatch(/\.chat \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*min-height: 0;/)
+    expect(home).toContain('container: empty-chat / size;')
+    expect(home).toContain('justify-content: flex-start;')
     expect(home).toContain('padding-bottom: 8px;')
     expect(home).toContain('overflow-y: auto;')
     expect(home).not.toMatch(/padding[^;]*vh/)
+    for (const declaration of ['display: flex;', 'flex-direction: column;', 'flex: 1 1 0;', 'min-height: 0;', 'margin-top: 0;', 'padding: 0;', 'overflow-y: auto;']) expect(scroll).toContain(declaration)
+    expect(welcome).toContain('flex: 0 0 auto;')
+    expect(welcome).toContain('margin-block: auto;')
+    expect(welcome).toContain('padding: 0 var(--chat-gutter) 4px;')
+    expect(welcome).not.toMatch(/padding[^;]*vh/)
     expect(composer).toContain('flex: 0 0 auto;')
+    expect(composer).toContain('width: 100%;')
+    expect(composer).toContain('margin-bottom: 0;')
+    expect(interfaceFinish).toMatch(/\.chat--empty > \.home__section--suggestions,\s*\.chat--empty > \.composer__status \{[^}]*flex: 0 0 auto;/)
+    // Compress only optional art and recent rows using the actual chat
+    // container height; allow scrolling instead of clipping the editor
+    // only when the content really cannot fit.
+    for (const height of [900, 680, 520]) expect(interfaceFinish).toContain(`@container empty-chat (max-height: ${height}px)`)
+    expect(interfaceFinish).toContain('.chat--empty .home__chats > li:nth-child(n + 4) { display: none; }')
+    expect(interfaceFinish).toContain('.chat--empty .home__chats > li:nth-child(n + 3) { display: none; }')
+    expect(interfaceFinish).toContain('.chat--empty .home__chats > li:nth-child(n + 2) { display: none; }')
+    expect(interfaceFinish).toMatch(/@media \(max-height: 480px\), \(max-width: 700px\) and \(max-height: 600px\) \{\s*\.chat--empty \{ overflow-y: auto; \}\s*\.chat--empty \.chat__scroll \{ flex: 0 0 auto; overflow: visible; \}/)
     expect(interfaceFinish).toContain('.chat--empty { padding-bottom: 4px; }')
     expect(interfaceFinish).not.toMatch(/\.chat--empty\s*\{[^}]*padding[^;]*vh/)
     expect(interfaceFinish).toContain('flex-direction: row;')
