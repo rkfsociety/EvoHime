@@ -1067,3 +1067,236 @@ button.eva-companion:focus-visible {
   /* A summary overlays the chat without dismissing or resizing the dock. */
   .conversation-layout--summary-open .conversation-dock__content { visibility: hidden; }
 }
+
+/* ────────── Адаптивная оболочка: узкие окна и Snap Layouts (480–760 DIP) ────────── */
+
+.topbar__menu-btn,
+.sidebar__mobile-close {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.topbar__menu-btn:hover,
+.sidebar__mobile-close:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+  color: var(--fg);
+}
+.sidebar__mobile-close {
+  margin-left: auto;
+}
+
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 47;
+  background: rgb(6 6 12 / 52%);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+/* В узком окне центральная область занимает 100% ширины, а навигация открывается
+   поверх содержимого как выдвижная панель (без потери состояния широкого окна). */
+.shell--narrow,
+.shell--narrow.shell--sidebar-collapsed,
+.shell--narrow.shell--sidebar-collapsed.shell--trace-open,
+.shell--narrow.shell--hive {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'main';
+}
+
+.shell--narrow .sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 48;
+  width: min(320px, calc(100vw - 36px));
+  max-width: 100vw;
+  height: 100%;
+  grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-rows: var(--header-height) minmax(0, 1fr) auto;
+  border-right: 1px solid var(--border-strong);
+  background: var(--bg-sunken);
+  transform: translateX(-100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 180ms ease, visibility 180ms ease;
+}
+
+.shell--narrow.shell--mobile-nav-open .sidebar {
+  transform: translateX(0);
+  visibility: visible;
+  pointer-events: auto;
+  box-shadow: 0 18px 48px rgb(0 0 0 / 50%);
+}
+
+/* В открытом мобильном меню возвращаем подписи, проекты и профиль даже если
+   на широком окне сайдбар был свёрнут или был открыт Улей. */
+.shell--narrow.shell--sidebar-collapsed .sidebar,
+.shell--narrow.shell--hive .sidebar {
+  grid-template-columns: 56px minmax(0, 1fr);
+}
+.shell--narrow.shell--sidebar-collapsed .sidebar__brand,
+.shell--narrow.shell--hive .sidebar__brand {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+  padding-inline: 12px;
+}
+.shell--narrow.shell--sidebar-collapsed .sidebar__title,
+.shell--narrow.shell--sidebar-collapsed .sidebar__projects,
+.shell--narrow.shell--hive .sidebar__title,
+.shell--narrow.shell--hive .sidebar__projects {
+  display: block;
+}
+.shell--narrow.shell--sidebar-collapsed .account,
+.shell--narrow.shell--hive .account {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: space-between;
+  padding: 8px 12px;
+}
+.shell--narrow.shell--sidebar-collapsed .account__copy,
+.shell--narrow.shell--hive .account__copy,
+.shell--narrow.shell--sidebar-collapsed .account__identity,
+.shell--narrow.shell--hive .account__identity {
+  display: flex;
+}
+.shell--narrow .sidebar__resize {
+  display: none;
+}
+
+/* Чат: таблицы, длинные строки и код прокручиваются внутри своих блоков,
+   не вызывая глобальный горизонтальный скролл окна. */
+.main,
+.main__workspace,
+.main__body,
+.main__scroll {
+  min-width: 0;
+  overflow-x: hidden;
+}
+.chat__scroll pre,
+.markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.chat__scroll table,
+.markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Запросы разрешений: никогда не выходят за пределы узкого окна и не скрывают кнопки. */
+.approval {
+  width: 100%;
+  max-width: min(780px, 100%);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.approval div {
+  flex-wrap: wrap;
+}
+
+/* Правая панель в узком чате занимает доступную ширину без обрезки содержимого. */
+@container eva-conversation (max-width: 560px) {
+  .conversation-dock__content {
+    width: calc(100% - var(--chat-dock-rail));
+    max-width: calc(100% - var(--chat-dock-rail));
+  }
+  .conversation-summary-overlay {
+    width: min(440px, calc(100% - 12px));
+    inset: 30px 6px auto 6px;
+  }
+}
+
+/* Узкие и средние окна: настройки, диалоги, карточки и обзоры в один-два столбца. */
+@media (max-width: 1024px) {
+  .operations-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    padding-inline-start: 8px;
+  }
+  .topbar__identity {
+    gap: 6px;
+  }
+  .topbar__status-group {
+    max-width: 62%;
+  }
+  .settings-modal {
+    padding: 8px;
+    padding-top: max(8px, var(--header-height));
+  }
+  .settings-modal__window {
+    width: 100%;
+    max-width: 100%;
+    height: min(100%, calc(100vh - max(16px, var(--header-height) + 8px)));
+    max-height: calc(100vh - 16px);
+    border-radius: 14px;
+  }
+  .settings-modal__header {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .settings-modal__header h2 {
+    font-size: 17px;
+  }
+  .settings-modal__content {
+    padding: 14px;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .settings-tabs {
+    flex: 0 0 auto;
+    width: 100%;
+    padding: 6px 8px;
+  }
+  .operations-grid,
+  .overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .modal {
+    width: min(100%, calc(100vw - 16px));
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 24px);
+    overflow: auto;
+  }
+}
+
+@media (max-width: 520px) {
+  .topbar__status-group {
+    max-width: 56%;
+    gap: 3px;
+  }
+  .composer__control-group--security .permission-picker__button > span:nth-child(2) {
+    max-width: 96px;
+  }
+  .settings-modal__header {
+    padding: 10px 12px;
+  }
+  .settings-modal__content {
+    padding: 10px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell--narrow .sidebar {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='true'] .shell--narrow .sidebar {
+  transition: none;
+}

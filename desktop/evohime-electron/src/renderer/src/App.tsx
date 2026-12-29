@@ -107,6 +107,17 @@ export function App(): React.JSX.Element {
   )
 }
 
+const NARROW_WINDOW_BREAKPOINT = 760
+const NARROW_WINDOW_QUERY = `(max-width: ${NARROW_WINDOW_BREAKPOINT}px)`
+
+function readIsNarrowViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.matchMedia === 'function') {
+    return window.matchMedia(NARROW_WINDOW_QUERY).matches
+  }
+  return window.innerWidth <= NARROW_WINDOW_BREAKPOINT
+}
+
 function AppContent(): React.JSX.Element {
   const t = useT()
   const { loading: providerLoading } = useProviderState()
@@ -136,7 +147,42 @@ function AppContent(): React.JSX.Element {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('provider')
   const [presentedSettingsTab, setPresentedSettingsTab] = useState<SettingsTab | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(readIsNarrowViewport)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const mobileMenuToggleRef = useRef<HTMLButtonElement>(null)
   const sidebar = useSidebarWidth()
+
+  useEffect(() => {
+    const syncViewport = (): void => {
+      const narrow = readIsNarrowViewport()
+      setIsNarrowViewport(narrow)
+      if (!narrow) setMobileNavOpen(false)
+    }
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_WINDOW_QUERY) : null
+    if (media && typeof media.addEventListener === 'function') {
+      media.addEventListener('change', syncViewport)
+    }
+    window.addEventListener('resize', syncViewport)
+    syncViewport()
+    return () => {
+      if (media && typeof media.removeEventListener === 'function') {
+        media.removeEventListener('change', syncViewport)
+      }
+      window.removeEventListener('resize', syncViewport)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isNarrowViewport || !mobileNavOpen) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setMobileNavOpen(false)
+      mobileMenuToggleRef.current?.focus({ preventScroll: true })
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isNarrowViewport, mobileNavOpen])
   // Сводка перекрывает чат, но не закрывает и не изменяет ширину правой панели.
   const [summaryOpen, setSummaryOpen] = useState(false)
   const [dockPanel, setDockPanel] = useState<ChatDockPanel | null>(null)
@@ -421,27 +467,56 @@ function AppContent(): React.JSX.Element {
         </div>
       </div>
     ) : null}
-    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
-      <nav inert={settingsOpen} className="sidebar" aria-label={t('Чаты и навигация')}>
+    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${isNarrowViewport ? ' shell--narrow' : ''}${isNarrowViewport && mobileNavOpen ? ' shell--mobile-nav-open' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
+      {isNarrowViewport && mobileNavOpen ? (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => {
+            setMobileNavOpen(false)
+            mobileMenuToggleRef.current?.focus({ preventScroll: true })
+          }}
+        />
+      ) : null}
+      <nav id="shell-sidebar" inert={settingsOpen || (isNarrowViewport && !mobileNavOpen)} className="sidebar" aria-label={t('Чаты и навигация')}>
         <div className="sidebar__brand">
           <button
             type="button"
             className="sidebar__brand-toggle"
-            aria-label={t('Развернуть боковую панель')}
-            title={view !== 'chat' ? 'EvoHime' : sidebarCollapsed ? t('Развернуть боковую панель') : t('Свернуть боковую панель')}
+            aria-label={isNarrowViewport ? t('Закрыть навигацию') : t('Развернуть боковую панель')}
+            title={isNarrowViewport ? t('Закрыть навигацию') : view !== 'chat' ? 'EvoHime' : sidebarCollapsed ? t('Развернуть боковую панель') : t('Свернуть боковую панель')}
             onClick={() => {
-              if (view === 'chat') setSidebarCollapsed((value) => !value)
+              if (isNarrowViewport) {
+                setMobileNavOpen(false)
+                mobileMenuToggleRef.current?.focus({ preventScroll: true })
+              } else if (view === 'chat') {
+                setSidebarCollapsed((value) => !value)
+              }
             }}
           >
             <span className="sidebar__logo"><BrandLotus size={20} /></span>
           </button>
           <h1 className="sidebar__title">EvoHime</h1>
+          {isNarrowViewport ? (
+            <button
+              type="button"
+              className="sidebar__mobile-close"
+              aria-label={t('Закрыть навигацию')}
+              title={t('Закрыть навигацию')}
+              onClick={() => {
+                setMobileNavOpen(false)
+                mobileMenuToggleRef.current?.focus({ preventScroll: true })
+              }}
+            >
+              <UiIcon name="x" size={18} />
+            </button>
+          ) : null}
         </div>
 
         <nav className="sidebar__nav" aria-label={t('Основная навигация')}>
           <button type="button" className="nav-item" title={t('Главная')} aria-label={t('Главная')}
             aria-current={view === 'chat' && !chatId && !settingsOpen ? 'page' : undefined}
-            onClick={() => { setChatId(null); setView('chat') }}>
+            onClick={() => { setChatId(null); setView('chat'); if (isNarrowViewport) setMobileNavOpen(false) }}>
             <UiIcon name="sparkles" size={19} />
           </button>
           {translate(PRIMARY_VIEWS.map((item) => (
@@ -453,6 +528,7 @@ function AppContent(): React.JSX.Element {
               onSelect={(id) => {
                 if (id === 'chat') setSidebarCollapsed(false)
                 setView(id)
+                if (isNarrowViewport) setMobileNavOpen(false)
               }}
             />
           )))}
@@ -478,10 +554,12 @@ function AppContent(): React.JSX.Element {
               setChatId(id)
               // Starting or picking a chat means going back to the conversation.
               setView('chat')
+              if (isNarrowViewport) setMobileNavOpen(false)
             }}
             onOpenHiveChat={() => {
               setHiveChatRequested(true)
               setView('hive')
+              if (isNarrowViewport) setMobileNavOpen(false)
             }}
             onUiNavigationBlockedChange={setSidebarNavigationBlocked}
             onChatsChanged={() => setChatRevision((value) => value + 1)}
@@ -493,16 +571,34 @@ function AppContent(): React.JSX.Element {
           name={identity?.name ?? null}
           identityTooltip={identityTitle(identity, t)}
           settingsOpen={settingsOpen}
-          onOpenSettings={() => { setSettingsTab('provider'); setSettingsOpen(true) }}
+          onOpenSettings={() => {
+            setSettingsTab('provider')
+            setSettingsOpen(true)
+            if (isNarrowViewport) setMobileNavOpen(false)
+          }}
         />
-        {!sidebarCollapsed && view === 'chat' ? (
+        {!isNarrowViewport && !sidebarCollapsed && view === 'chat' ? (
           <SidebarResizeHandle width={sidebar.width} maxWidth={sidebar.maxWidth} onWidthChange={sidebar.changeWidth} />
         ) : null}
       </nav>
 
-      <main className="main" inert={settingsOpen}>
+      <main className="main" inert={settingsOpen || (isNarrowViewport && mobileNavOpen)}>
         <header className="topbar">
           <div className="topbar__identity">
+            {isNarrowViewport ? (
+              <button
+                type="button"
+                ref={mobileMenuToggleRef}
+                className="topbar__menu-btn"
+                aria-label={t('Открыть навигацию')}
+                title={t('Открыть навигацию')}
+                aria-expanded={mobileNavOpen}
+                aria-controls="shell-sidebar"
+                onClick={() => setMobileNavOpen((open) => !open)}
+              >
+                <UiIcon name="menu" size={18} />
+              </button>
+            ) : null}
             <h2 className="topbar__title" title={translate(title)}>{translate(title)}</h2>
             {view === 'hive' ? (
               <span className="topbar__path" title={hiveHeaderProject?.path}>{hiveHeaderProject?.name ?? t('Проект не выбран')}</span>

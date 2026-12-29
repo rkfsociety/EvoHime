@@ -451,3 +451,54 @@ describe('Hive settings panel layout contract', () => {
     expect(hiveSettings).toContain('@media (max-width: 620px)')
   })
 })
+
+describe('narrow window and Windows Snap Layouts contract', () => {
+  const windowSource = readFileSync(resolve(testDirectory, '../src/main/window.ts'), 'utf8')
+
+  it('allows resizing down to 480x560 DIP for narrow Snap zones', () => {
+    expect(windowSource).toContain('minWidth: 480')
+    expect(windowSource).toContain('minHeight: 560')
+    expect(windowSource).not.toContain('minWidth: 1_280')
+    expect(windowSource).not.toContain('minHeight: 800')
+  })
+
+  it('switches navigation to an overlay drawer below 760 DIP without losing wide-window state', () => {
+    expect(appSource).toContain('const NARROW_WINDOW_BREAKPOINT = 760')
+    expect(appSource).toContain('window.matchMedia(NARROW_WINDOW_QUERY)')
+    expect(appSource).toContain('const [mobileNavOpen, setMobileNavOpen] = useState(false)')
+    expect(appSource).toContain('if (!narrow) setMobileNavOpen(false)')
+    expect(appSource).toContain("shell--narrow")
+    expect(appSource).toContain("shell--mobile-nav-open")
+    expect(appSource).toContain('className="sidebar-backdrop"')
+    expect(appSource).toContain('className="topbar__menu-btn"')
+    expect(appSource).toContain('className="sidebar__mobile-close"')
+    // TaskTimeline stays in the same tree branch across resize events.
+    expect(appSource.match(/<TaskTimeline\b/g)).toHaveLength(1)
+  })
+
+  it('gives main content full width in narrow windows and keeps overlays below modals and approvals', () => {
+    expect(interfaceFinish).toMatch(/\.shell--narrow[^{]*\{[^}]*grid-template-columns: minmax\(0, 1fr\);[^}]*grid-template-areas: 'main';/)
+    expect(interfaceFinish).toMatch(/\.shell--narrow \.sidebar \{[^}]*position: fixed;[^}]*z-index: 48;/)
+    expect(interfaceFinish).toMatch(/\.sidebar-backdrop \{[^}]*position: fixed;[^}]*z-index: 47;/)
+    expect(interfaceFinish).toContain('.shell--narrow.shell--mobile-nav-open .sidebar {')
+    expect(interfaceFinish).toContain('.shell--narrow .sidebar__resize {')
+    expect(interfaceFinish).not.toMatch(/zoom:\s*var\(--ui-zoom/)
+  })
+
+  it('keeps chat tables, code blocks, approvals, settings and cards bounded in narrow windows', () => {
+    expect(interfaceFinish).toMatch(/\.chat__scroll pre,\s*\.markdown pre \{[^}]*max-width: 100%;[^}]*overflow-x: auto;/)
+    expect(interfaceFinish).toMatch(/\.chat__scroll table,\s*\.markdown table \{[^}]*display: block;[^}]*max-width: 100%;[^}]*overflow-x: auto;/)
+    expect(interfaceFinish).toMatch(/\.approval \{[^}]*max-width: min\(780px, 100%\);[^}]*overflow-wrap: anywhere;/)
+    expect(interfaceFinish).toMatch(/\.approval div \{[^}]*flex-wrap: wrap;/)
+    expect(interfaceFinish).toContain('@container eva-conversation (max-width: 560px)')
+    expect(interfaceFinish).toContain('@media (max-width: 1024px)')
+    expect(interfaceFinish).toContain('.settings-modal__window {')
+    expect(interfaceFinish).toContain('.operations-grid,')
+    expect(interfaceFinish).toContain('.overview-grid {')
+  })
+
+  it('respects reduced motion for the mobile navigation drawer', () => {
+    expect(interfaceFinish).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.shell--narrow \.sidebar \{\s*transition: none;/)
+    expect(interfaceFinish).toMatch(/:root\[data-reduce-motion='true'\] \.shell--narrow \.sidebar \{\s*transition: none;/)
+  })
+})

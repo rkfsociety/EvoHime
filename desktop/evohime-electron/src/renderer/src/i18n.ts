@@ -3,6 +3,8 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
+  "Открыть навигацию": "Open navigation",
+  "Закрыть навигацию": "Close navigation",
   "Текущая цель": "Current goal",
   "Открыть задачу": "Open task",
   "Показано": "Shown",

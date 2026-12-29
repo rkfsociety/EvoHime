@@ -67,8 +67,8 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
   const window = new BrowserWindow({
     width: savedBounds?.width ?? 1_360,
     height: savedBounds?.height ?? 860,
-    minWidth: 1_280,
-    minHeight: 800,
+    minWidth: 480,
+    minHeight: 560,
     useContentSize: true,
     ...(savedBounds ? { x: savedBounds.x, y: savedBounds.y } : { center: true }),
     show: false,

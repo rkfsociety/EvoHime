@@ -132,8 +132,8 @@ describe('основное окно', () => {
     expect(window.options).toMatchObject({
       width: 1_360,
       height: 860,
-      minWidth: 1_280,
-      minHeight: 800,
+      minWidth: 480,
+      minHeight: 560,
       useContentSize: true,
       center: true,
       titleBarStyle: 'hidden',
