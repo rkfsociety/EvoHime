@@ -54,12 +54,6 @@ struct Fixture {
     schema_version: String,
     fixture_version: String,
     prompt: String,
-    #[serde(default)]
-    required_tool_calls: Vec<ToolCall>,
-    #[serde(default)]
-    forbidden_tool_calls: Vec<String>,
-    #[serde(default)]
-    assertions: Vec<String>,
     limits: Limits,
     #[serde(default)]
     model_profile: Option<String>,
@@ -69,14 +63,6 @@ struct Fixture {
     observed_trace: Option<ExecutionTrace>,
     #[serde(default)]
     trace_contract: Option<TraceEvaluationContract>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ToolCall {
-    name: String,
-    #[serde(default)]
-    args: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -583,6 +569,12 @@ fn lint_value(path: &Path, value: &Value) -> Result<(), EvalError> {
         .get("schema_version")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if schema_version == LEGACY_SCHEMA_VERSION {
+        return Err(EvalError::Fixture {
+            path: path.display().to_string(),
+            message: "legacy_fixture_missing_trace_contract".into(),
+        });
+    }
     if schema_version == SCHEMA_VERSION
         && (!object.contains_key("observed_trace") || !object.contains_key("trace_contract"))
     {
@@ -807,9 +799,6 @@ mod tests {
             schema_version: SCHEMA_VERSION.into(),
             fixture_version: "test-v1".into(),
             prompt: "synthetic prompt that must not be emitted".into(),
-            required_tool_calls: Vec::new(),
-            forbidden_tool_calls: Vec::new(),
-            assertions: Vec::new(),
             limits: Limits {
                 max_events: 4,
                 max_trace_bytes: 4096,
@@ -887,6 +876,31 @@ mod tests {
             verdict.trace_reason_code.as_deref(),
             Some("trace_assertion_failed")
         );
+    }
+
+    #[test]
+    fn fixture_schema_rejects_ignored_legacy_assertions() {
+        let source = include_str!("../../../tests/evals/fixtures/tool-use/case_tool-use-001.json");
+        let value: Value = serde_json::from_str(source).expect("fixture JSON");
+        assert!(serde_json::from_value::<Fixture>(value.clone()).is_ok());
+        for (key, obsolete_rule) in [
+            (
+                "required_tool_calls",
+                serde_json::json!([{"name": "missing.tool"}]),
+            ),
+            ("forbidden_tool_calls", serde_json::json!(["calculator.add"])),
+            ("assertions", serde_json::json!(["impossible requirement"])),
+        ] {
+            let mut invalid = value.clone();
+            invalid[key] = obsolete_rule;
+            assert!(serde_json::from_value::<Fixture>(invalid).is_err(), "{key}");
+        }
+        let mut legacy = value;
+        legacy["schema_version"] = Value::String(LEGACY_SCHEMA_VERSION.into());
+        let error = lint_value(Path::new("legacy.json"), &legacy).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("legacy_fixture_missing_trace_contract"));
     }
 
     #[test]
