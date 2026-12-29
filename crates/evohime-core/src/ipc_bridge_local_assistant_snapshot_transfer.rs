@@ -6,11 +6,14 @@
 //! A durable operation tombstone must prevent a new transfer on replay or
 //! after restart; this RAM-only type deliberately does not mint authorization.
 
-pub(super) const MAX_SNAPSHOT_BYTES: usize = 160 * 1024;
+pub(super) const MAX_SNAPSHOT_BYTES: usize = 512 * 1024;
+pub(super) const MAX_APPEARANCE_SNAPSHOT_BYTES: usize = 160 * 1024;
 pub(super) const MAX_OWNER_CHUNK_BYTES: usize = 4096;
-const MAX_WIDTH: u32 = 960;
-const MAX_HEIGHT: u32 = 720;
-const MAX_TRANSFER_TTL_MS: i64 = 5_000;
+const MAX_WIDTH: u32 = 1280;
+const MAX_HEIGHT: u32 = 800;
+const MAX_APPEARANCE_WIDTH: u32 = 960;
+const MAX_APPEARANCE_HEIGHT: u32 = 720;
+const MAX_TRANSFER_TTL_MS: i64 = 15_000;
 
 /// The server-created exact authorization identity; no paths or prompts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,8 +22,9 @@ pub(super) struct SnapshotBinding {
     pub grant_revision: u64,
     pub owner_session: String,
     pub operation_id: String,
-    pub navigation_operation_id: String,
-    pub view_generation: String,
+    pub region: String,
+    pub navigation_operation_id: Option<String>,
+    pub view_generation: Option<String>,
     pub expires_at_ms: i64,
 }
 
@@ -54,15 +58,24 @@ impl SnapshotTransfer {
         width: u32,
         height: u32,
     ) -> Result<Self, &'static str> {
+        let (max_bytes, max_width, max_height) = match binding.region.as_str() {
+            "app_window" => (MAX_SNAPSHOT_BYTES, MAX_WIDTH, MAX_HEIGHT),
+            "appearance_theme_cards" => (
+                MAX_APPEARANCE_SNAPSHOT_BYTES,
+                MAX_APPEARANCE_WIDTH,
+                MAX_APPEARANCE_HEIGHT,
+            ),
+            _ => return Err("snapshot_transfer_bounds"),
+        };
         if binding.expires_at_ms <= now_ms
             || binding.expires_at_ms > now_ms.saturating_add(MAX_TRANSFER_TTL_MS)
-            || !(57..=MAX_SNAPSHOT_BYTES).contains(&expected_size)
+            || !(57..=max_bytes).contains(&expected_size)
             || expected_digest.len() != 64
             || !expected_digest
                 .bytes()
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            || !(1..=MAX_WIDTH).contains(&width)
-            || !(1..=MAX_HEIGHT).contains(&height)
+            || !(1..=max_width).contains(&width)
+            || !(1..=max_height).contains(&height)
         {
             return Err("snapshot_transfer_bounds");
         }
@@ -186,10 +199,44 @@ mod tests {
             grant_revision: 2,
             owner_session: "owner".into(),
             operation_id: "operation".into(),
-            navigation_operation_id: "navigation".into(),
-            view_generation: "generation".into(),
+            region: "appearance_theme_cards".into(),
+            navigation_operation_id: Some("navigation".into()),
+            view_generation: Some("generation".into()),
             expires_at_ms: 100,
         }
+    }
+
+    #[test]
+    fn region_bounds_allow_window_png_while_keeping_appearance_limits_tight() {
+        let data = fixture();
+        let digest = crate::sha256_hex(&data);
+        let appearance = binding();
+        assert!(SnapshotTransfer::new(
+            appearance.clone(),
+            1,
+            MAX_APPEARANCE_SNAPSHOT_BYTES + 1,
+            &digest,
+            1,
+            1,
+        )
+        .is_err());
+        assert!(SnapshotTransfer::new(appearance, 1, data.len(), &digest, 961, 1).is_err());
+        let window = SnapshotBinding {
+            region: "app_window".into(),
+            navigation_operation_id: None,
+            view_generation: None,
+            ..binding()
+        };
+        assert!(SnapshotTransfer::new(
+            window.clone(),
+            1,
+            MAX_APPEARANCE_SNAPSHOT_BYTES + 1,
+            &digest,
+            1280,
+            800,
+        )
+        .is_ok());
+        assert!(SnapshotTransfer::new(window, 1, data.len(), &digest, 1281, 800).is_err());
     }
 
     fn fixture() -> Vec<u8> {

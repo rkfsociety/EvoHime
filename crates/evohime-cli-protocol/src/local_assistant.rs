@@ -5,7 +5,7 @@ use evohime_desktop_ipc::{generated, session};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-const MAX_BRIDGE_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_BRIDGE_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_GOAL_BYTES: usize = 2000;
 
 fn valid_hex(value: &str, bytes: usize) -> bool {
@@ -730,6 +730,19 @@ struct UiSnapshotTarget<'a> {
     navigation_operation_id: &'a str,
     view_generation: &'a str,
 }
+#[derive(serde::Serialize)]
+struct UiWindowSnapshotTarget<'a> {
+    region: &'a str,
+}
+fn ui_snapshot_window_target_digest() -> Result<String, String> {
+    let bytes = serde_json::to_vec(&UiWindowSnapshotTarget {
+        region: "app_window",
+    })
+    .map_err(|_| "invalid_local_bridge_ui_snapshot".to_owned())?;
+    Ok(hex::encode(
+        ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref(),
+    ))
+}
 fn ui_snapshot_target_digest(navigation: &str, generation: &str) -> Result<String, String> {
     if !valid_uuid(navigation) || !valid_uuid(generation) {
         return Err("invalid_local_bridge_ui_snapshot".into());
@@ -748,15 +761,45 @@ fn safe_ui_snapshot_receipt(
     id: &str,
     expected: Option<(&str, &str)>,
 ) -> Result<Value, String> {
+    safe_ui_snapshot_receipt_for_region(value, id, expected, None)
+}
+fn safe_ui_snapshot_receipt_for_region(
+    value: &Value,
+    id: &str,
+    expected: Option<(&str, &str)>,
+    expected_region: Option<&str>,
+) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
-    let navigation = value["navigation_operation_id"]
+    let region = value["region"]
         .as_str()
-        .filter(|v| valid_uuid(v))
+        .filter(|v| matches!(*v, "appearance_theme_cards" | "app_window"))
         .ok_or(invalid)?;
-    let generation = value["view_generation"]
-        .as_str()
-        .filter(|v| valid_uuid(v))
-        .ok_or(invalid)?;
+    if expected_region.is_some_and(|want| want != region) {
+        return Err(invalid.into());
+    }
+    let is_window = region == "app_window";
+    let (navigation, generation): (Option<&str>, Option<&str>) = if is_window {
+        if !value["navigation_operation_id"].is_null()
+            || !value["view_generation"].is_null()
+            || expected.is_some()
+        {
+            return Err(invalid.into());
+        }
+        (None, None)
+    } else {
+        let navigation = value["navigation_operation_id"]
+            .as_str()
+            .filter(|v| valid_uuid(v))
+            .ok_or(invalid)?;
+        let generation = value["view_generation"]
+            .as_str()
+            .filter(|v| valid_uuid(v))
+            .ok_or(invalid)?;
+        if expected.is_some_and(|pair| pair != (navigation, generation)) {
+            return Err(invalid.into());
+        }
+        (Some(navigation), Some(generation))
+    };
     let state = value["state"]
         .as_str()
         .filter(|v| {
@@ -778,22 +821,31 @@ fn safe_ui_snapshot_receipt(
     let fields = if captured { 10 } else { 6 };
     if value["schema_version"] != 1
         || value["operation_id"] != id
-        || value["region"] != "appearance_theme_cards"
-        || expected.is_some_and(|pair| pair != (navigation, generation))
         || value.as_object().is_none_or(|obj| obj.len() != fields)
     {
         return Err(invalid.into());
     }
-    let mut result = json!({"schema_version":1,"operation_id":id,"navigation_operation_id":navigation,
-        "view_generation":generation,"state":state,"region":"appearance_theme_cards"});
+    let mut result = json!({
+        "schema_version": 1,
+        "operation_id": id,
+        "navigation_operation_id": navigation,
+        "view_generation": generation,
+        "state": state,
+        "region": region
+    });
     if captured {
+        let (max_width, max_height, max_bytes, max_b64) = if is_window {
+            (1280u64, 800u64, 512usize * 1024, 682_668usize)
+        } else {
+            (960u64, 720u64, 160usize * 1024, 218_456usize)
+        };
         let width = value["width"]
             .as_u64()
-            .filter(|n| (1..=960).contains(n))
+            .filter(|n| (1..=max_width).contains(n))
             .ok_or(invalid)?;
         let height = value["height"]
             .as_u64()
-            .filter(|n| (1..=720).contains(n))
+            .filter(|n| (1..=max_height).contains(n))
             .ok_or(invalid)?;
         let image = value["image_base64"]
             .as_str()
@@ -801,13 +853,13 @@ fn safe_ui_snapshot_receipt(
                 let pad = v.bytes().rev().take_while(|b| *b == b'=').count();
                 v.starts_with("iVBORw0KGgo")
                     && v.len() >= 60
-                    && v.len() <= 218_456
+                    && v.len() <= max_b64
                     && v.len().is_multiple_of(4)
                     && pad <= 2
                     && v[..v.len() - pad]
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
-                    && v.len() / 4 * 3 - pad <= 160 * 1024
+                    && v.len() / 4 * 3 - pad <= max_bytes
             })
             .ok_or(invalid)?;
         // Exact captured payload has four extra fields; image structure is
@@ -1848,6 +1900,43 @@ where
         safe_update_receipt(&self.bridge_exchange(envelope).await?, operation_id, action)
     }
 
+    /// Requests a redacted snapshot of the entire current Eva window.
+    pub async fn local_bridge_ui_window_snapshot(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) || !valid_uuid(operation_id) {
+            return Err("invalid_local_bridge_ui_snapshot".into());
+        }
+        let operation = "local_bridge.ui_snapshot_request";
+        let digest = ui_snapshot_window_target_digest()?;
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_proposal_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            operation_id,
+            &digest,
+        );
+        let signature = hex::encode(keypair.sign(&message).as_ref());
+        let body =
+            json!({"operation_id": operation_id, "region": "app_window", "signature": signature});
+        Self::set_bridge_payload(&mut envelope, body)?;
+        safe_ui_snapshot_receipt_for_region(
+            &self.bridge_exchange(envelope).await?,
+            operation_id,
+            None,
+            Some("app_window"),
+        )
+    }
+
     /// Requests only the fixed appearance theme-card region for an exact prior navigation.
     pub async fn local_bridge_ui_snapshot(
         &mut self,
@@ -2395,6 +2484,46 @@ mod projection_tests {
         assert!(safe_ui_snapshot_receipt(&receipt, id, Some((navigation, generation))).is_ok());
         receipt["width"] = json!(961);
         assert!(safe_ui_snapshot_receipt(&receipt, id, None).is_err());
+
+        assert_eq!(
+            ui_snapshot_window_target_digest().unwrap(),
+            hex::encode(
+                ring::digest::digest(&ring::digest::SHA256, br#"{"region":"app_window"}"#).as_ref()
+            )
+        );
+        let mut window_receipt = json!({
+            "schema_version": 1,
+            "operation_id": id,
+            "navigation_operation_id": null,
+            "view_generation": null,
+            "state": "pending",
+            "region": "app_window"
+        });
+        assert!(
+            safe_ui_snapshot_receipt_for_region(&window_receipt, id, None, Some("app_window"))
+                .is_ok()
+        );
+        assert!(safe_ui_snapshot_receipt_for_region(
+            &window_receipt,
+            id,
+            None,
+            Some("appearance_theme_cards")
+        )
+        .is_err());
+        window_receipt["state"] = json!("captured");
+        window_receipt["mime_type"] = json!("image/png");
+        window_receipt["width"] = json!(1280);
+        window_receipt["height"] = json!(800);
+        window_receipt["image_base64"] = json!("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII=");
+        assert!(
+            safe_ui_snapshot_receipt_for_region(&window_receipt, id, None, Some("app_window"))
+                .is_ok()
+        );
+        window_receipt["width"] = json!(1281);
+        assert!(
+            safe_ui_snapshot_receipt_for_region(&window_receipt, id, None, Some("app_window"))
+                .is_err()
+        );
     }
 
     #[test]

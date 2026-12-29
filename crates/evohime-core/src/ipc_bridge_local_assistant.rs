@@ -1597,10 +1597,10 @@ impl IpcBridge {
             .operation
             .starts_with("local_bridge.owner_snapshot_")
             && (client.client_role != "shell"
-                || !client
-                    .client_capabilities
-                    .iter()
-                    .any(|value| value == "local_assistant_ui_snapshot"))
+                || !client.client_capabilities.iter().any(|value| {
+                    value == "local_assistant_ui_snapshot"
+                        || value == "local_assistant_ui_window_snapshot"
+                }))
         {
             return Err("permission_denied");
         }
@@ -2423,7 +2423,7 @@ impl IpcBridge {
                 {
                     let input: snapshot_control::SnapshotRequest =
                         serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                    let target = input.target();
+                    let target = input.target()?;
                     (input.operation_id, Some(target), input.signature)
                 } else {
                     let input: snapshot_control::SnapshotReceipt =
@@ -2478,16 +2478,25 @@ impl IpcBridge {
                 {
                     return Err("invalid_request");
                 }
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
-                snapshot_control::owner_request(&db, &client.connection_generation)
+                snapshot_control::owner_request(&db, &client.connection_generation, supports_window)
             }
             ("shell", "local_bridge.owner_snapshot_authorize") => {
                 let input: snapshot_control::OwnerLease =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_authorize(
                     &db,
                     &client.connection_generation,
+                    supports_window,
                     id,
                     request.expected_version,
                     input,
@@ -2496,10 +2505,15 @@ impl IpcBridge {
             ("shell", "local_bridge.owner_snapshot_begin") => {
                 let input: snapshot_control::OwnerBegin =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_begin(
                     &db,
                     &client.connection_generation,
+                    supports_window,
                     id,
                     request.expected_version,
                     input,
@@ -2508,10 +2522,15 @@ impl IpcBridge {
             ("shell", "local_bridge.owner_snapshot_chunk") => {
                 let input: snapshot_control::OwnerChunk =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_chunk(
                     &db,
                     &client.connection_generation,
+                    supports_window,
                     id,
                     request.expected_version,
                     input,
@@ -2520,10 +2539,15 @@ impl IpcBridge {
             ("shell", "local_bridge.owner_snapshot_finish") => {
                 let input: snapshot_control::OwnerFinish =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let supports_window = client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "local_assistant_ui_window_snapshot");
                 let db = self.journal.database().lock().await;
                 snapshot_control::owner_finish(
                     &db,
                     &client.connection_generation,
+                    supports_window,
                     id,
                     request.expected_version,
                     input,

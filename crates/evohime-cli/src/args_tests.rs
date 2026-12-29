@@ -384,11 +384,21 @@ fn ui_view_bridge_accepts_only_typed_targets_and_own_receipt_identity() {
 }
 
 #[test]
-fn ui_snapshot_accepts_only_exact_navigation_binding_or_receipt() {
+fn ui_snapshot_accepts_window_or_exact_navigation_binding_or_receipt() {
     let grant = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     let navigation = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     let generation = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let window_args = ["bridge", "ui-snapshot-request", grant, operation]
+        .map(str::to_owned)
+        .to_vec();
+    assert!(matches!(
+        parse_args(&window_args),
+        Ok(Command::BridgeUiSnapshot {
+            target: Some(crate::command::BridgeUiSnapshotTarget::AppWindow),
+            ..
+        })
+    ));
     let mut args = [
         "bridge",
         "ui-snapshot-request",
@@ -401,8 +411,13 @@ fn ui_snapshot_accepts_only_exact_navigation_binding_or_receipt() {
     .to_vec();
     assert!(matches!(
         parse_args(&args),
-        Ok(Command::BridgeUiSnapshot { target: Some((nav, gen)), .. })
-            if nav == navigation && gen == generation
+        Ok(Command::BridgeUiSnapshot {
+            target: Some(crate::command::BridgeUiSnapshotTarget::Appearance {
+                navigation_operation_id: nav,
+                view_generation: gen,
+            }),
+            ..
+        }) if nav == navigation && gen == generation
     ));
     args[5] = "desktop".into();
     assert!(parse_args(&args).is_err());

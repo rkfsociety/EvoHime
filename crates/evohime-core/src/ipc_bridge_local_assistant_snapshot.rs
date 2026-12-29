@@ -1,4 +1,4 @@
-//! Separate, explicitly consented, one-shot appearance snapshot bridge.
+//! Separate, explicitly consented, one-shot UI snapshot bridge.
 use super::snapshot_transfer::{SnapshotBinding, SnapshotTransfer};
 use super::{active_scope, load_active_connection, public_fingerprint, valid_proposal_id};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -9,31 +9,61 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
 
-const TTL: i64 = 30_000;
-const LEASE: i64 = 15_000;
-const AUTHORIZED: i64 = 5_000;
+const APPEARANCE_TTL: i64 = 30_000;
+const WINDOW_TTL: i64 = 45_000;
+const LEASE: i64 = 20_000;
+const AUTHORIZED: i64 = 15_000;
 const MAX_REQUESTS: i64 = 4096;
 const MAX_PER_CONNECTION: i64 = 128;
 const MAX_CHUNK_BASE64: usize = 5464;
-const REGION: &str = "appearance_theme_cards";
+const REGION_APPEARANCE: &str = "appearance_theme_cards";
+const REGION_WINDOW: &str = "app_window";
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Target {
-    navigation_operation_id: String,
-    view_generation: String,
+#[derive(Serialize)]
+struct AppearanceTargetDigest<'a> {
+    navigation_operation_id: &'a str,
+    view_generation: &'a str,
+}
+
+#[derive(Serialize)]
+struct WindowTargetDigest<'a> {
+    region: &'a str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Appearance {
+        navigation_operation_id: String,
+        view_generation: String,
+    },
+    AppWindow,
 }
 
 impl Target {
     pub fn digest(&self) -> Result<String, &'static str> {
-        if !valid_proposal_id(&self.navigation_operation_id)
-            || !valid_proposal_id(&self.view_generation)
-        {
-            return Err("invalid_request");
-        }
-        serde_json::to_vec(self)
+        match self {
+            Self::Appearance {
+                navigation_operation_id,
+                view_generation,
+            } => {
+                if !valid_proposal_id(navigation_operation_id)
+                    || !valid_proposal_id(view_generation)
+                {
+                    return Err("invalid_request");
+                }
+                serde_json::to_vec(&AppearanceTargetDigest {
+                    navigation_operation_id,
+                    view_generation,
+                })
+                .map(|v| crate::sha256_hex(&v))
+                .map_err(|_| "invalid_request")
+            }
+            Self::AppWindow => serde_json::to_vec(&WindowTargetDigest {
+                region: REGION_WINDOW,
+            })
             .map(|v| crate::sha256_hex(&v))
-            .map_err(|_| "invalid_request")
+            .map_err(|_| "invalid_request"),
+        }
     }
 }
 
@@ -41,16 +71,32 @@ impl Target {
 #[serde(deny_unknown_fields)]
 pub(super) struct SnapshotRequest {
     pub operation_id: String,
-    navigation_operation_id: String,
-    view_generation: String,
+    #[serde(default)]
+    navigation_operation_id: Option<String>,
+    #[serde(default)]
+    view_generation: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
     pub signature: String,
 }
 
 impl SnapshotRequest {
-    pub fn target(&self) -> Target {
-        Target {
-            navigation_operation_id: self.navigation_operation_id.clone(),
-            view_generation: self.view_generation.clone(),
+    pub fn target(&self) -> Result<Target, &'static str> {
+        match (
+            self.navigation_operation_id.as_deref(),
+            self.view_generation.as_deref(),
+            self.region.as_deref(),
+        ) {
+            (Some(navigation), Some(generation), None | Some(REGION_APPEARANCE)) => {
+                let target = Target::Appearance {
+                    navigation_operation_id: navigation.to_owned(),
+                    view_generation: generation.to_owned(),
+                };
+                target.digest()?;
+                Ok(target)
+            }
+            (None, None, None | Some(REGION_WINDOW)) => Ok(Target::AppWindow),
+            _ => Err("invalid_request"),
         }
     }
 }
@@ -67,7 +113,8 @@ pub(super) struct SnapshotReceipt {
 pub(super) struct OwnerLease {
     operation_id: String,
     lease: String,
-    view_generation: String,
+    #[serde(default)]
+    view_generation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,7 +122,8 @@ pub(super) struct OwnerLease {
 pub(super) struct OwnerBegin {
     operation_id: String,
     lease: String,
-    view_generation: String,
+    #[serde(default)]
+    view_generation: Option<String>,
     width: u32,
     height: u32,
     total_bytes: usize,
@@ -87,7 +135,8 @@ pub(super) struct OwnerBegin {
 pub(super) struct OwnerChunk {
     operation_id: String,
     lease: String,
-    view_generation: String,
+    #[serde(default)]
+    view_generation: Option<String>,
     index: usize,
     chunk_base64: String,
     final_chunk: bool,
@@ -98,7 +147,8 @@ pub(super) struct OwnerChunk {
 pub(super) struct OwnerFinish {
     operation_id: String,
     lease: String,
-    view_generation: String,
+    #[serde(default)]
+    view_generation: Option<String>,
     outcome: String,
 }
 
@@ -108,13 +158,20 @@ struct Row {
     operation: String,
     revision: u64,
     fingerprint: String,
-    navigation: String,
-    generation: String,
+    region: String,
+    navigation: Option<String>,
+    generation: Option<String>,
     state: String,
     expires: i64,
     lease: Option<String>,
     owner: Option<String>,
     lease_expires: Option<i64>,
+}
+
+impl Row {
+    fn is_window(&self) -> bool {
+        self.region == REGION_WINDOW
+    }
 }
 
 static TRANSFER: OnceLock<Mutex<Option<(String, String, SnapshotTransfer)>>> = OnceLock::new();
@@ -132,18 +189,73 @@ fn schema(db: &Connection) -> Result<(), &'static str> {
          fingerprint TEXT NOT NULL, navigation_operation_id TEXT NOT NULL, view_generation TEXT NOT NULL,
          state TEXT NOT NULL CHECK(state IN ('pending','leased','authorized','captured','blocked','stale','expired','unknown','consumed')),
          expires_at INTEGER NOT NULL, lease TEXT, owner_session TEXT, lease_expires INTEGER,
-         PRIMARY KEY(connection_id,operation_id), UNIQUE(connection_id,navigation_operation_id,view_generation))"
+         PRIMARY KEY(connection_id,operation_id), UNIQUE(connection_id,navigation_operation_id,view_generation));
+         CREATE TABLE IF NOT EXISTS local_assistant_ui_window_snapshots (
+         connection_id TEXT NOT NULL, operation_id TEXT NOT NULL, grant_revision INTEGER NOT NULL,
+         fingerprint TEXT NOT NULL,
+         state TEXT NOT NULL CHECK(state IN ('pending','leased','authorized','captured','blocked','stale','expired','unknown','consumed')),
+         expires_at INTEGER NOT NULL, lease TEXT, owner_session TEXT, lease_expires INTEGER,
+         PRIMARY KEY(connection_id,operation_id));"
     ).map_err(|_| "storage_failed")
 }
 
-fn load(db: &Connection, connection: &str, operation: &str) -> Result<Option<Row>, &'static str> {
+fn load_window(
+    db: &Connection,
+    connection: &str,
+    operation: &str,
+) -> Result<Option<Row>, &'static str> {
+    db.query_row(
+        "SELECT connection_id,operation_id,grant_revision,fingerprint,
+         state,expires_at,lease,owner_session,lease_expires FROM local_assistant_ui_window_snapshots WHERE connection_id=?1 AND operation_id=?2",
+        params![connection, operation],
+        |r| Ok(Row {
+            connection: r.get(0)?,
+            operation: r.get(1)?,
+            revision: r.get(2)?,
+            fingerprint: r.get(3)?,
+            region: REGION_WINDOW.to_owned(),
+            navigation: None,
+            generation: None,
+            state: r.get(4)?,
+            expires: r.get(5)?,
+            lease: r.get(6)?,
+            owner: r.get(7)?,
+            lease_expires: r.get(8)?,
+        }),
+    ).optional().map_err(|_| "storage_failed")
+}
+
+fn load_appearance(
+    db: &Connection,
+    connection: &str,
+    operation: &str,
+) -> Result<Option<Row>, &'static str> {
     db.query_row(
         "SELECT connection_id,operation_id,grant_revision,fingerprint,navigation_operation_id,view_generation,
          state,expires_at,lease,owner_session,lease_expires FROM local_assistant_ui_snapshots WHERE connection_id=?1 AND operation_id=?2",
-        params![connection,operation],
-        |r| Ok(Row { connection:r.get(0)?, operation:r.get(1)?, revision:r.get(2)?, fingerprint:r.get(3)?,
-            navigation:r.get(4)?, generation:r.get(5)?, state:r.get(6)?, expires:r.get(7)?, lease:r.get(8)?, owner:r.get(9)?, lease_expires:r.get(10)? })
+        params![connection, operation],
+        |r| Ok(Row {
+            connection: r.get(0)?,
+            operation: r.get(1)?,
+            revision: r.get(2)?,
+            fingerprint: r.get(3)?,
+            region: REGION_APPEARANCE.to_owned(),
+            navigation: Some(r.get(4)?),
+            generation: Some(r.get(5)?),
+            state: r.get(6)?,
+            expires: r.get(7)?,
+            lease: r.get(8)?,
+            owner: r.get(9)?,
+            lease_expires: r.get(10)?,
+        }),
     ).optional().map_err(|_| "storage_failed")
+}
+
+fn load(db: &Connection, connection: &str, operation: &str) -> Result<Option<Row>, &'static str> {
+    if let Some(row) = load_window(db, connection, operation)? {
+        return Ok(Some(row));
+    }
+    load_appearance(db, connection, operation)
 }
 
 fn authorized(grant: &ChannelConnection, current: i64) -> bool {
@@ -178,7 +290,7 @@ fn nav_applied(
                 Err(_) => return false,
             },
             current,
-            current.saturating_sub(TTL)
+            current.saturating_sub(APPEARANCE_TTL)
         ],
         |r| r.get::<_, bool>(0),
     )
@@ -187,9 +299,21 @@ fn nav_applied(
 
 fn row_authorized(db: &Connection, row: &Row, current: i64) -> bool {
     load_active_connection(db, &row.connection, current).is_ok_and(|grant| {
-        grant.revision == row.revision
-            && public_fingerprint(&grant.external_identity).is_ok_and(|v| v == row.fingerprint)
-            && nav_applied(db, &grant, &row.navigation, &row.generation, current)
+        if grant.revision != row.revision
+            || !public_fingerprint(&grant.external_identity).is_ok_and(|v| v == row.fingerprint)
+            || !authorized(&grant, current)
+        {
+            return false;
+        }
+        if row.is_window() {
+            return true;
+        }
+        match (row.navigation.as_deref(), row.generation.as_deref()) {
+            (Some(navigation), Some(generation)) => {
+                nav_applied(db, &grant, navigation, generation, current)
+            }
+            _ => false,
+        }
     })
 }
 
@@ -208,7 +332,13 @@ fn expire(db: &Connection, current: i64) -> Result<(), &'static str> {
         "UPDATE local_assistant_ui_snapshots SET state=CASE WHEN state IN ('authorized','captured') THEN 'unknown' ELSE 'expired' END,
          lease=NULL,owner_session=NULL,lease_expires=NULL WHERE state IN ('pending','leased','authorized','captured')
          AND (expires_at<=?1 OR (state IN ('leased','authorized','captured') AND lease_expires<=?1))",
-        [current]
+        [current],
+    ).map_err(|_| "storage_failed")?;
+    db.execute(
+        "UPDATE local_assistant_ui_window_snapshots SET state=CASE WHEN state IN ('authorized','captured') THEN 'unknown' ELSE 'expired' END,
+         lease=NULL,owner_session=NULL,lease_expires=NULL WHERE state IN ('pending','leased','authorized','captured')
+         AND (expires_at<=?1 OR (state IN ('leased','authorized','captured') AND lease_expires<=?1))",
+        [current],
     ).map_err(|_| "storage_failed")?;
     // Check RAM transfer even if no signed caller consumes it; every poll
     // sweeps expiry or regrant. A restarted Core never reconstructs pixels.
@@ -227,8 +357,14 @@ fn expire(db: &Connection, current: i64) -> Result<(), &'static str> {
 }
 
 fn project(row: &Row) -> Value {
-    json!({"schema_version":1,"operation_id":row.operation,"navigation_operation_id":row.navigation,
-        "view_generation":row.generation,"state":row.state,"region":REGION})
+    json!({
+        "schema_version": 1,
+        "operation_id": row.operation,
+        "navigation_operation_id": row.navigation,
+        "view_generation": row.generation,
+        "state": row.state,
+        "region": row.region
+    })
 }
 
 fn public_metadata(row: &Row) -> Value {
@@ -241,9 +377,21 @@ fn public_metadata(row: &Row) -> Value {
 }
 
 fn change(db: &Connection, row: &Row, state: &str) -> Result<Value, &'static str> {
-    if db.execute("UPDATE local_assistant_ui_snapshots SET state=?3,lease=NULL,owner_session=NULL,lease_expires=NULL
-        WHERE connection_id=?1 AND operation_id=?2 AND state=?4",
-        params![row.connection,row.operation,state,row.state]).map_err(|_|"storage_failed")? != 1 {
+    let sql = if row.is_window() {
+        "UPDATE local_assistant_ui_window_snapshots SET state=?3,lease=NULL,owner_session=NULL,lease_expires=NULL
+         WHERE connection_id=?1 AND operation_id=?2 AND state=?4"
+    } else {
+        "UPDATE local_assistant_ui_snapshots SET state=?3,lease=NULL,owner_session=NULL,lease_expires=NULL
+         WHERE connection_id=?1 AND operation_id=?2 AND state=?4"
+    };
+    if db
+        .execute(
+            sql,
+            params![row.connection, row.operation, state, row.state],
+        )
+        .map_err(|_| "storage_failed")?
+        != 1
+    {
         return Err("snapshot_stale");
     }
     Ok(project(
@@ -257,10 +405,25 @@ fn binding(row: &Row) -> Result<SnapshotBinding, &'static str> {
         grant_revision: row.revision,
         owner_session: row.owner.clone().ok_or("snapshot_stale")?,
         operation_id: row.operation.clone(),
+        region: row.region.clone(),
         navigation_operation_id: row.navigation.clone(),
         view_generation: row.generation.clone(),
         expires_at_ms: row.lease_expires.ok_or("snapshot_stale")?,
     })
+}
+
+fn target_matches_row(target: &Target, row: &Row) -> bool {
+    match target {
+        Target::AppWindow => row.is_window(),
+        Target::Appearance {
+            navigation_operation_id,
+            view_generation,
+        } => {
+            !row.is_window()
+                && row.navigation.as_deref() == Some(navigation_operation_id.as_str())
+                && row.generation.as_deref() == Some(view_generation.as_str())
+        }
+    }
 }
 
 pub(super) fn submit_or_receipt(
@@ -284,9 +447,7 @@ pub(super) fn submit_or_receipt(
             return Err("snapshot_not_available");
         }
         if let Some(target) = target {
-            if target.navigation_operation_id != row.navigation
-                || target.view_generation != row.generation
-            {
+            if !target_matches_row(target, &row) {
                 return Err("snapshot_conflict");
             }
             // Replaying the request never consumes or retries image capture.
@@ -327,39 +488,130 @@ pub(super) fn submit_or_receipt(
     }
     let target = target.ok_or("snapshot_not_available")?;
     target.digest()?;
-    if !nav_applied(
-        db,
-        grant,
-        &target.navigation_operation_id,
-        &target.view_generation,
-        current,
-    ) {
-        return Err("snapshot_navigation_unavailable");
-    }
-    let (total,own):(i64,i64)=db.query_row("SELECT count(*),count(CASE WHEN connection_id=?1 THEN 1 END) FROM local_assistant_ui_snapshots",
-        [&grant.connection_id], |r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"storage_failed")?;
-    if total >= MAX_REQUESTS || own >= MAX_PER_CONNECTION {
+    let (total_appearance, own_appearance): (i64, i64) = db
+        .query_row(
+            "SELECT count(*),count(CASE WHEN connection_id=?1 THEN 1 END) FROM local_assistant_ui_snapshots",
+            [&grant.connection_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "storage_failed")?;
+    let (total_window, own_window): (i64, i64) = db
+        .query_row(
+            "SELECT count(*),count(CASE WHEN connection_id=?1 THEN 1 END) FROM local_assistant_ui_window_snapshots",
+            [&grant.connection_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "storage_failed")?;
+    if total_appearance.saturating_add(total_window) >= MAX_REQUESTS
+        || own_appearance.saturating_add(own_window) >= MAX_PER_CONNECTION
+    {
         return Err("snapshot_capacity");
     }
-    let used:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM local_assistant_ui_snapshots WHERE connection_id=?1 AND navigation_operation_id=?2 AND view_generation=?3)",
-        params![grant.connection_id,target.navigation_operation_id,target.view_generation],|r|r.get(0)).map_err(|_|"storage_failed")?;
-    if used {
-        return Err("snapshot_conflict");
-    }
-    // Single outstanding capture, no background queue or replay.
-    let active:i64=db.query_row("SELECT count(*) FROM local_assistant_ui_snapshots WHERE state IN ('pending','leased','authorized','captured')",[],|r|r.get(0)).map_err(|_|"storage_failed")?;
-    if active != 0 {
+    // Single outstanding capture across both snapshot types, no background queue or replay.
+    let active_appearance: i64 = db
+        .query_row(
+            "SELECT count(*) FROM local_assistant_ui_snapshots WHERE state IN ('pending','leased','authorized','captured')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| "storage_failed")?;
+    let active_window: i64 = db
+        .query_row(
+            "SELECT count(*) FROM local_assistant_ui_window_snapshots WHERE state IN ('pending','leased','authorized','captured')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| "storage_failed")?;
+    if active_appearance != 0 || active_window != 0 {
         return Err("snapshot_busy");
     }
-    db.execute("INSERT INTO local_assistant_ui_snapshots(connection_id,operation_id,grant_revision,fingerprint,navigation_operation_id,view_generation,state,expires_at)
-        VALUES(?1,?2,?3,?4,?5,?6,'pending',?7)",params![grant.connection_id,operation,grant.revision,public_fingerprint(&grant.external_identity)?,target.navigation_operation_id,target.view_generation,
-        current.saturating_add(TTL).min(grant.expires_at_ms)]).map_err(|_|"storage_failed")?;
+    let fingerprint = public_fingerprint(&grant.external_identity)?;
+    match target {
+        Target::Appearance {
+            navigation_operation_id,
+            view_generation,
+        } => {
+            if !nav_applied(db, grant, navigation_operation_id, view_generation, current) {
+                return Err("snapshot_navigation_unavailable");
+            }
+            let used: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_assistant_ui_snapshots WHERE connection_id=?1 AND navigation_operation_id=?2 AND view_generation=?3)",
+                    params![grant.connection_id, navigation_operation_id, view_generation],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "storage_failed")?;
+            if used {
+                return Err("snapshot_conflict");
+            }
+            db.execute(
+                "INSERT INTO local_assistant_ui_snapshots(connection_id,operation_id,grant_revision,fingerprint,navigation_operation_id,view_generation,state,expires_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,'pending',?7)",
+                params![
+                    grant.connection_id,
+                    operation,
+                    grant.revision,
+                    fingerprint,
+                    navigation_operation_id,
+                    view_generation,
+                    current.saturating_add(APPEARANCE_TTL).min(grant.expires_at_ms)
+                ],
+            )
+            .map_err(|_| "storage_failed")?;
+        }
+        Target::AppWindow => {
+            db.execute(
+                "INSERT INTO local_assistant_ui_window_snapshots(connection_id,operation_id,grant_revision,fingerprint,state,expires_at)
+                 VALUES(?1,?2,?3,?4,'pending',?5)",
+                params![
+                    grant.connection_id,
+                    operation,
+                    grant.revision,
+                    fingerprint,
+                    current.saturating_add(WINDOW_TTL).min(grant.expires_at_ms)
+                ],
+            )
+            .map_err(|_| "storage_failed")?;
+        }
+    }
     Ok(project(
         &load(db, &grant.connection_id, operation)?.ok_or("storage_failed")?,
     ))
 }
 
-pub(super) fn owner_request(database: &LocalDatabase, owner: &str) -> Result<Value, &'static str> {
+fn next_pending(
+    db: &Connection,
+    supports_window: bool,
+) -> Result<Option<(String, String, bool)>, &'static str> {
+    if supports_window {
+        if let Some((c, o)) = db
+            .query_row(
+                "SELECT connection_id,operation_id FROM local_assistant_ui_window_snapshots WHERE state='pending' LIMIT 1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|_| "storage_failed")?
+        {
+            return Ok(Some((c, o, true)));
+        }
+    }
+    let next = db
+        .query_row(
+            "SELECT connection_id,operation_id FROM local_assistant_ui_snapshots WHERE state='pending' LIMIT 1",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|_| "storage_failed")?;
+    Ok(next.map(|(c, o)| (c, o, false)))
+}
+
+pub(super) fn owner_request(
+    database: &LocalDatabase,
+    owner: &str,
+    supports_window: bool,
+) -> Result<Value, &'static str> {
     if owner.is_empty() {
         return Err("permission_denied");
     }
@@ -367,34 +619,69 @@ pub(super) fn owner_request(database: &LocalDatabase, owner: &str) -> Result<Val
     schema(db)?;
     let current = now();
     expire(db, current)?;
-    let next:Option<(String,String)>=db.query_row("SELECT connection_id,operation_id FROM local_assistant_ui_snapshots WHERE state='pending' LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|"storage_failed")?;
-    let Some((c, o)) = next else {
-        return Ok(json!({"schema_version":1,"request":null}));
+    let Some((c, o, is_window)) = next_pending(db, supports_window)? else {
+        return Ok(json!({"schema_version": 1, "request": null}));
     };
-    let row = load(db, &c, &o)?.ok_or("storage_failed")?;
+    let row = if is_window {
+        load_window(db, &c, &o)?
+    } else {
+        load_appearance(db, &c, &o)?
+    }
+    .ok_or("storage_failed")?;
     if !row_authorized(db, &row, current) {
         change(db, &row, "stale")?;
-        return Ok(json!({"schema_version":1,"request":null}));
+        return Ok(json!({"schema_version": 1, "request": null}));
     }
     let lease = uuid::Uuid::new_v4().to_string();
     let deadline = current.saturating_add(LEASE).min(row.expires);
-    if db.execute("UPDATE local_assistant_ui_snapshots SET state='leased',lease=?3,owner_session=?4,lease_expires=?5 WHERE connection_id=?1 AND operation_id=?2 AND state='pending'",
-        params![c,o,lease,owner,deadline]).map_err(|_|"storage_failed")?!=1 { return Err("snapshot_stale"); }
-    Ok(
-        json!({"schema_version":1,"request":{"connection_id":c,"grant_revision":row.revision,"operation_id":o,
-        "navigation_operation_id":row.navigation,"view_generation":row.generation,"lease":lease,"lease_expires_at_ms":deadline}}),
-    )
+    let sql = if is_window {
+        "UPDATE local_assistant_ui_window_snapshots SET state='leased',lease=?3,owner_session=?4,lease_expires=?5 WHERE connection_id=?1 AND operation_id=?2 AND state='pending'"
+    } else {
+        "UPDATE local_assistant_ui_snapshots SET state='leased',lease=?3,owner_session=?4,lease_expires=?5 WHERE connection_id=?1 AND operation_id=?2 AND state='pending'"
+    };
+    if db
+        .execute(sql, params![c, o, lease, owner, deadline])
+        .map_err(|_| "storage_failed")?
+        != 1
+    {
+        return Err("snapshot_stale");
+    }
+    let request = if is_window {
+        json!({
+            "connection_id": c,
+            "grant_revision": row.revision,
+            "operation_id": o,
+            "region": REGION_WINDOW,
+            "navigation_operation_id": null,
+            "view_generation": null,
+            "lease": lease,
+            "lease_expires_at_ms": deadline
+        })
+    } else {
+        // Legacy exact shape for older Shells expecting 7 keys.
+        json!({
+            "connection_id": c,
+            "grant_revision": row.revision,
+            "operation_id": o,
+            "navigation_operation_id": row.navigation,
+            "view_generation": row.generation,
+            "lease": lease,
+            "lease_expires_at_ms": deadline
+        })
+    };
+    Ok(json!({"schema_version": 1, "request": request}))
 }
 
 struct OwnerRowLease<'a> {
     operation: &'a str,
     lease: &'a str,
-    generation: &'a str,
+    generation: Option<&'a str>,
 }
 
 fn owner_row(
     db: &Connection,
     owner: &str,
+    supports_window: bool,
     connection: &str,
     revision: u64,
     binding: OwnerRowLease<'_>,
@@ -409,11 +696,19 @@ fn owner_row(
     schema(db)?;
     expire(db, current)?;
     let row = load(db, connection, operation)?.ok_or("snapshot_not_available")?;
+    if row.is_window() && !supports_window {
+        return Err("permission_denied");
+    }
+    let generation_matches = if row.is_window() {
+        generation.is_none()
+    } else {
+        generation.is_some() && row.generation.as_deref() == generation
+    };
     if row.state != state
         || row.revision != revision
         || row.owner.as_deref() != Some(owner)
         || row.lease.as_deref() != Some(lease)
-        || row.generation != generation
+        || !generation_matches
         || row.lease_expires.is_none_or(|v| v <= current)
         || !row_authorized(db, &row, current)
     {
@@ -425,6 +720,7 @@ fn owner_row(
 pub(super) fn owner_authorize(
     database: &LocalDatabase,
     owner: &str,
+    supports_window: bool,
     connection: &str,
     revision: u64,
     input: OwnerLease,
@@ -434,12 +730,13 @@ pub(super) fn owner_authorize(
     let row = owner_row(
         db,
         owner,
+        supports_window,
         connection,
         revision,
         OwnerRowLease {
             operation: &input.operation_id,
             lease: &input.lease,
-            generation: &input.view_generation,
+            generation: input.view_generation.as_deref(),
         },
         "leased",
         current,
@@ -448,16 +745,32 @@ pub(super) fn owner_authorize(
         .saturating_add(AUTHORIZED)
         .min(row.expires)
         .min(row.lease_expires.ok_or("snapshot_stale")?);
-    if db.execute("UPDATE local_assistant_ui_snapshots SET state='authorized',lease_expires=?3 WHERE connection_id=?1 AND operation_id=?2 AND state='leased'",
-        params![row.connection,row.operation,deadline]).map_err(|_|"storage_failed")?!=1 { return Err("snapshot_stale"); }
-    Ok(
-        json!({"schema_version":1,"operation_id":row.operation,"view_generation":row.generation,"state":"authorized","lease_expires_at_ms":deadline}),
-    )
+    let sql = if row.is_window() {
+        "UPDATE local_assistant_ui_window_snapshots SET state='authorized',lease_expires=?3 WHERE connection_id=?1 AND operation_id=?2 AND state='leased'"
+    } else {
+        "UPDATE local_assistant_ui_snapshots SET state='authorized',lease_expires=?3 WHERE connection_id=?1 AND operation_id=?2 AND state='leased'"
+    };
+    if db
+        .execute(sql, params![row.connection, row.operation, deadline])
+        .map_err(|_| "storage_failed")?
+        != 1
+    {
+        return Err("snapshot_stale");
+    }
+    Ok(json!({
+        "schema_version": 1,
+        "operation_id": row.operation,
+        "view_generation": row.generation,
+        "region": row.region,
+        "state": "authorized",
+        "lease_expires_at_ms": deadline
+    }))
 }
 
 pub(super) fn owner_begin(
     database: &LocalDatabase,
     owner: &str,
+    supports_window: bool,
     connection: &str,
     revision: u64,
     input: OwnerBegin,
@@ -467,12 +780,13 @@ pub(super) fn owner_begin(
     let row = owner_row(
         db,
         owner,
+        supports_window,
         connection,
         revision,
         OwnerRowLease {
             operation: &input.operation_id,
             lease: &input.lease,
-            generation: &input.view_generation,
+            generation: input.view_generation.as_deref(),
         },
         "authorized",
         current,
@@ -515,6 +829,7 @@ pub(super) fn owner_begin(
 pub(super) fn owner_chunk(
     database: &LocalDatabase,
     owner: &str,
+    supports_window: bool,
     connection: &str,
     revision: u64,
     input: OwnerChunk,
@@ -524,12 +839,13 @@ pub(super) fn owner_chunk(
     let row = owner_row(
         db,
         owner,
+        supports_window,
         connection,
         revision,
         OwnerRowLease {
             operation: &input.operation_id,
             lease: &input.lease,
-            generation: &input.view_generation,
+            generation: input.view_generation.as_deref(),
         },
         "authorized",
         current,
@@ -566,9 +882,16 @@ pub(super) fn owner_chunk(
         change(db, &row, "unknown")?;
         return Err(code);
     }
+    let sql = if row.is_window() {
+        "UPDATE local_assistant_ui_window_snapshots SET state='captured' WHERE connection_id=?1 AND operation_id=?2 AND state='authorized'"
+    } else {
+        "UPDATE local_assistant_ui_snapshots SET state='captured' WHERE connection_id=?1 AND operation_id=?2 AND state='authorized'"
+    };
     if input.final_chunk
-        && db.execute("UPDATE local_assistant_ui_snapshots SET state='captured' WHERE connection_id=?1 AND operation_id=?2 AND state='authorized'",
-            params![row.connection,row.operation]).map_err(|_|"storage_failed")?!=1
+        && db
+            .execute(sql, params![row.connection, row.operation])
+            .map_err(|_| "storage_failed")?
+            != 1
     {
         *slot = None;
         return Err("snapshot_stale");
@@ -581,6 +904,7 @@ pub(super) fn owner_chunk(
 pub(super) fn owner_finish(
     database: &LocalDatabase,
     owner: &str,
+    supports_window: bool,
     connection: &str,
     revision: u64,
     input: OwnerFinish,
@@ -594,12 +918,13 @@ pub(super) fn owner_finish(
     let row = owner_row(
         db,
         owner,
+        supports_window,
         connection,
         revision,
         OwnerRowLease {
             operation: &input.operation_id,
             lease: &input.lease,
-            generation: &input.view_generation,
+            generation: input.view_generation.as_deref(),
         },
         "authorized",
         current,
@@ -608,12 +933,13 @@ pub(super) fn owner_finish(
         owner_row(
             db,
             owner,
+            supports_window,
             connection,
             revision,
             OwnerRowLease {
                 operation: &input.operation_id,
                 lease: &input.lease,
-                generation: &input.view_generation,
+                generation: input.view_generation.as_deref(),
             },
             "leased",
             current,
@@ -625,6 +951,7 @@ pub(super) fn owner_finish(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{all_projects_scope, approve_pairing, request_pairing, revoke_grant};
     use super::*;
     use evohime_service_contract::remote_conversation_channels::{ConnectionState, Provider};
 
@@ -643,6 +970,40 @@ mod tests {
             attachment_limit_bytes: 0,
             expires_at_ms: 100_000,
         }
+    }
+
+    fn png_fixture(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes.resize(57, 0);
+        bytes.extend_from_slice(b"\x00\x00\x00\x00IEND\xaeB\x60\x82");
+        bytes
+    }
+
+    fn make_active_grant(db: &LocalDatabase, snapshot: bool, key: char) -> ChannelConnection {
+        let mut scope = all_projects_scope();
+        scope.allow_ui_snapshot = snapshot;
+        let pending = request_pairing(
+            db.connection(),
+            &key.to_string().repeat(64),
+            &uuid::Uuid::new_v4().to_string(),
+            now(),
+        )
+        .unwrap();
+        let connection = pending["connection_id"].as_str().unwrap();
+        approve_pairing(
+            db.connection(),
+            connection,
+            pending["version"].as_u64().unwrap(),
+            &uuid::Uuid::new_v4().to_string(),
+            pending["fingerprint"].as_str().unwrap(),
+            &scope,
+            now(),
+        )
+        .unwrap();
+        load_active_connection(db.connection(), connection, now()).unwrap()
     }
 
     #[test]
@@ -684,5 +1045,168 @@ mod tests {
             generation,
             2000
         ));
+    }
+
+    #[test]
+    fn window_request_digest_and_validation_reject_unknown_regions_and_partial_targets() {
+        assert_eq!(
+            Target::AppWindow.digest().unwrap(),
+            crate::sha256_hex(br#"{"region":"app_window"}"#)
+        );
+        let op = "11111111-1111-4111-8111-111111111111";
+        let nav = "22222222-2222-4222-8222-222222222222";
+        let gen = "33333333-3333-4333-8333-333333333333";
+        let req: SnapshotRequest =
+            serde_json::from_value(json!({"operation_id": op, "signature": "aa"})).unwrap();
+        assert_eq!(req.target().unwrap(), Target::AppWindow);
+        let explicit: SnapshotRequest = serde_json::from_value(
+            json!({"operation_id": op, "region": "app_window", "signature": "aa"}),
+        )
+        .unwrap();
+        assert_eq!(explicit.target().unwrap(), Target::AppWindow);
+        let desktop: SnapshotRequest = serde_json::from_value(
+            json!({"operation_id": op, "region": "desktop", "signature": "aa"}),
+        )
+        .unwrap();
+        assert_eq!(desktop.target(), Err("invalid_request"));
+        let partial: SnapshotRequest = serde_json::from_value(
+            json!({"operation_id": op, "navigation_operation_id": nav, "signature": "aa"}),
+        )
+        .unwrap();
+        assert_eq!(partial.target(), Err("invalid_request"));
+        let legacy: SnapshotRequest = serde_json::from_value(json!({
+            "operation_id": op, "navigation_operation_id": nav, "view_generation": gen, "signature": "aa"
+        }))
+        .unwrap();
+        assert_eq!(
+            legacy.target().unwrap(),
+            Target::Appearance {
+                navigation_operation_id: nav.into(),
+                view_generation: gen.into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn app_window_snapshot_requires_scope_capability_and_consumes_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = crate::EventJournal::open(dir.path().join("events.db")).unwrap();
+        let db = journal.database().lock().await;
+        let denied = make_active_grant(&db, false, 'a');
+        let allowed = make_active_grant(&db, true, 'b');
+        let op = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            submit_or_receipt(&db, &denied, &op, Some(&Target::AppWindow), now()),
+            Err("permission_denied")
+        );
+        let pending =
+            submit_or_receipt(&db, &allowed, &op, Some(&Target::AppWindow), now()).unwrap();
+        assert_eq!(pending["region"], "app_window");
+        assert_eq!(pending["state"], "pending");
+        assert!(pending["navigation_operation_id"].is_null());
+        assert!(pending["view_generation"].is_null());
+
+        // Legacy Shell without window capability never receives an app_window lease.
+        assert_eq!(
+            owner_request(&db, "legacy-shell", false).unwrap()["request"],
+            Value::Null
+        );
+        let lease = owner_request(&db, "window-shell", true).unwrap()["request"].clone();
+        assert_eq!(lease["region"], "app_window");
+        assert_eq!(lease["operation_id"], op);
+        let token = lease["lease"].as_str().unwrap().to_owned();
+        let auth = owner_authorize(
+            &db,
+            "window-shell",
+            true,
+            &allowed.connection_id,
+            allowed.revision,
+            OwnerLease {
+                operation_id: op.clone(),
+                lease: token.clone(),
+                view_generation: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(auth["state"], "authorized");
+        assert_eq!(auth["region"], "app_window");
+
+        let png = png_fixture(1280, 800);
+        owner_begin(
+            &db,
+            "window-shell",
+            true,
+            &allowed.connection_id,
+            allowed.revision,
+            OwnerBegin {
+                operation_id: op.clone(),
+                lease: token.clone(),
+                view_generation: None,
+                width: 1280,
+                height: 800,
+                total_bytes: png.len(),
+                sha256: crate::sha256_hex(&png),
+            },
+        )
+        .unwrap();
+        let chunk = owner_chunk(
+            &db,
+            "window-shell",
+            true,
+            &allowed.connection_id,
+            allowed.revision,
+            OwnerChunk {
+                operation_id: op.clone(),
+                lease: token,
+                view_generation: None,
+                index: 0,
+                chunk_base64: STANDARD.encode(&png),
+                final_chunk: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(chunk["state"], "captured");
+        // Replaying request returns metadata only, never image bytes.
+        let replay =
+            submit_or_receipt(&db, &allowed, &op, Some(&Target::AppWindow), now()).unwrap();
+        assert_eq!(replay["state"], "authorized");
+        assert!(replay.get("image_base64").is_none());
+        // First receipt consumes once and returns exact image bytes.
+        let receipt = submit_or_receipt(&db, &allowed, &op, None, now()).unwrap();
+        assert_eq!(receipt["state"], "captured");
+        assert_eq!(receipt["region"], "app_window");
+        assert_eq!(receipt["width"], 1280);
+        assert_eq!(receipt["height"], 800);
+        assert_eq!(receipt["image_base64"], STANDARD.encode(&png));
+        // Second receipt returns metadata-only consumed tombstone.
+        let second = submit_or_receipt(&db, &allowed, &op, None, now()).unwrap();
+        assert_eq!(second["state"], "consumed");
+        assert!(second.get("image_base64").is_none());
+
+        // Cross-region conflict on the same operation ID is denied.
+        let conflict_target = Target::Appearance {
+            navigation_operation_id: uuid::Uuid::new_v4().to_string(),
+            view_generation: uuid::Uuid::new_v4().to_string(),
+        };
+        assert_eq!(
+            submit_or_receipt(&db, &allowed, &op, Some(&conflict_target), now()),
+            Err("snapshot_conflict")
+        );
+
+        // Revocation invalidates a pending window snapshot immediately.
+        let op2 = uuid::Uuid::new_v4().to_string();
+        submit_or_receipt(&db, &allowed, &op2, Some(&Target::AppWindow), now()).unwrap();
+        revoke_grant(
+            db.connection(),
+            &allowed.connection_id,
+            allowed.revision,
+            &uuid::Uuid::new_v4().to_string(),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            owner_request(&db, "window-shell", true).unwrap()["request"],
+            Value::Null
+        );
     }
 }

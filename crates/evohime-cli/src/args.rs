@@ -292,12 +292,18 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     && args.get(3).is_some_and(|id| valid_bridge_uuid(id)) =>
             {
                 let target = match (args[1].as_str(), args.get(4..)) {
+                    ("ui-snapshot-request", Some([])) => {
+                        Some(crate::command::BridgeUiSnapshotTarget::AppWindow)
+                    }
                     ("ui-snapshot-request", Some([navigation, generation]))
                         if navigation != &args[3]
                             && valid_bridge_uuid(navigation)
                             && valid_bridge_uuid(generation) =>
                     {
-                        Some((navigation.clone(), generation.clone()))
+                        Some(crate::command::BridgeUiSnapshotTarget::Appearance {
+                            navigation_operation_id: navigation.clone(),
+                            view_generation: generation.clone(),
+                        })
                     }
                     ("ui-snapshot-receipt", Some([])) => None,
                     _ => return Err(ParseError::InvalidValue),

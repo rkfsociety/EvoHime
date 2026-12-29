@@ -65,8 +65,8 @@ export interface SettingsPresentation {
   readonly viewGeneration: string
 }
 function settingsPresentationSafe(snapshot: UiViewSnapshot): boolean {
-  return matchesUiView(snapshot, { view: 'settings' }) && !snapshot.protectedState && snapshot.composerSafe
-    && document.visibilityState === 'visible' && document.hasFocus()
+  return matchesUiView(snapshot, { view: 'settings' }) && !snapshot.protectedState
+    && document.visibilityState === 'visible'
 }
 
 /** Single private UI transaction; user interaction invalidates proof of a pristine remote-opened pane. */
@@ -179,7 +179,7 @@ export function useUiViewNavigation(api: ShellApi | null, snapshot: UiViewSnapsh
     // only invalidates the proof that a remotely opened editable pane is pristine.
     const interactions = ['pointerdown', 'click', 'keydown', 'beforeinput', 'change', 'drop', 'submit'] as const
     for (const type of interactions) window.addEventListener(type, markInteraction, { capture: true, passive: true })
-    const presentationEvents = ['scroll', 'resize', 'blur', 'focus'] as const
+    const presentationEvents = ['scroll', 'resize'] as const
     for (const type of presentationEvents) window.addEventListener(type, invalidatePresentation, true)
     document.addEventListener('visibilitychange', invalidatePresentation)
     const unsubscribe = api.subscribe(event => {

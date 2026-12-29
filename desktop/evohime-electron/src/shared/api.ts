@@ -643,27 +643,28 @@ export interface UiViewRequest {
   readonly target: UiViewTarget
 }
 
-/** Private appearance-only attestation, correlated to a live owner request. */
+/** Private snapshot attestation, correlated to a live owner request. */
 export interface UiSnapshotAttestationRequest {
+  readonly region?: 'appearance_theme_cards' | 'app_window'
   readonly operationId: string
-  readonly navigationOperationId: string
-  readonly viewGeneration: string
+  readonly navigationOperationId: string | null
+  readonly viewGeneration: string | null
   readonly attestationId: string
   readonly expiresAtMs: number
 }
 
 export interface UiSnapshotRegion {
-  readonly kind: 'appearance_theme_cards'
-  readonly navigationOperationId: string
-  readonly viewGeneration: string
+  readonly kind: 'appearance_theme_cards' | 'app_window'
+  readonly navigationOperationId: string | null
+  readonly viewGeneration: string | null
   readonly presentationEpoch: string
-  readonly rect: Readonly<{ x: number; y: number; width: number; height: number }>
+  readonly rect: Readonly<{ x: number; y: number; width: number; height: number }> | null
 }
 
 export interface UiSnapshotAttestation {
   readonly operationId: string
-  readonly navigationOperationId: string
-  readonly viewGeneration: string
+  readonly navigationOperationId: string | null
+  readonly viewGeneration: string | null
   readonly attestationId: string
   readonly region: UiSnapshotRegion | null
 }
@@ -700,7 +701,7 @@ export type ShellEvent =
   | { readonly kind: 'ordinary-chat-admitted'; readonly chatId: string }
   | { readonly kind: 'ui-view-request'; readonly request: UiViewRequest }
   | { readonly kind: 'ui-snapshot-attest'; readonly request: UiSnapshotAttestationRequest }
-  | { readonly kind: 'ui-snapshot-dispose'; readonly operationId: string; readonly viewGeneration: string }
+  | { readonly kind: 'ui-snapshot-dispose'; readonly operationId: string; readonly viewGeneration: string | null }
   | { readonly kind: 'chat-lifecycle-readiness'; readonly request: ChatLifecycleReadinessRequest }
   | { readonly kind: 'diagnostic'; readonly diagnostic: ShellDiagnostic }
   | { readonly kind: 'update'; readonly status: UpdateStatus }

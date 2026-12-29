@@ -1,3 +1,17 @@
+/// Mode for `eva bridge ui-snapshot-request`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeUiSnapshotTarget {
+    /// Requests a redacted snapshot of the entire current Eva window.
+    AppWindow,
+    /// Requests the legacy appearance theme-card region bound to a prior navigation.
+    Appearance {
+        /// Exact navigation operation UUID.
+        navigation_operation_id: String,
+        /// Exact navigation view generation UUID.
+        view_generation: String,
+    },
+}
+
 /// Typed headless CLI operation returned by [`crate::parse_args`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -168,14 +182,14 @@ pub enum Command {
         /// Previously requested operation identity.
         operation_id: String,
     },
-    /// Requests a fixed appearance snapshot or reads its exact receipt.
+    /// Requests a redacted Eva window snapshot, legacy appearance snapshot, or reads its receipt.
     BridgeUiSnapshot {
         /// Approved connection.
         connection_id: String,
         /// Operation UUID.
         operation_id: String,
-        /// Exact navigation UUID and generation, absent for receipt.
-        target: Option<(String, String)>,
+        /// Snapshot target, absent when reading a receipt.
+        target: Option<BridgeUiSnapshotTarget>,
     },
     /// Requests one typed existing owner UI view, without changing settings or starting work.
     BridgeUiViewRequest {
