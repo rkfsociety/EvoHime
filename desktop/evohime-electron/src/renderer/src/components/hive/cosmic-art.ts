@@ -117,6 +117,86 @@ export function paintNebula(ctx: CanvasRenderingContext2D, width: number, height
   ctx.restore()
 }
 
+/** Второй независимый слой прозрачных ионизированных вуалей.
+ * Запекается один раз и медленно дрейфует/дышит поверх основной туманности
+ * по несоизмеримым частотам — создаёт живую, неповторяющуюся интерференцию света.
+ */
+export function paintNebulaVeil(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  const canvas = document.createElement('canvas')
+  const w = Math.max(128, Math.min(480, Math.round(width / 3)))
+  const h = Math.max(96, Math.min(320, Math.round(w * height / Math.max(1, width))))
+  canvas.width = w; canvas.height = h
+  const material = canvas.getContext('2d')
+  if (!material) return
+  const image = material.createImageData(w, h)
+  const seed = 0x7b4c2d91
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const u = x / w, v = y / h
+    const px = u * 5.4, py = v * 4.2
+    const wx = fbm(px * .8 + 11.4, py * .8 - 3.2, seed + 19, 3) - .5
+    const wy = fbm(px * .8 - 5.1, py * .8 + 7.6, seed + 37, 3) - .5
+    const n = fbm(px + wx * 4.2, py + wy * 3.8, seed, 4)
+    const veil = Math.pow(clamp((n - .38) * 2.3), 1.9)
+    // Мягкое затухание к краям, чтобы при дрейфе/вращении никогда не было швов.
+    const edgeFade = smooth(clamp(1 - Math.hypot((u - .5) * 1.95, (v - .5) * 1.95)))
+    const alpha = clamp(veil * edgeFade * .65)
+    if (alpha <= 0.005) continue
+    const tintMix = clamp(fbm(px * .6 - 4.2, py * .7 + 9.1, seed + 83, 2) * 1.4 - .15)
+    // Бирюзово-голубой и тёпло-аметистовый/коралловый перелив.
+    const r = mix(58, 228, tintMix)
+    const g = mix(178, 108, tintMix)
+    const b = mix(255, 198, tintMix)
+    const i = (y * w + x) * 4
+    image.data[i] = Math.round(r)
+    image.data[i + 1] = Math.round(g)
+    image.data[i + 2] = Math.round(b)
+    image.data[i + 3] = Math.round(alpha * 255)
+  }
+  material.putImageData(image, 0, 0)
+  ctx.save()
+  ctx.imageSmoothingEnabled = true
+  ctx.drawImage(canvas, 0, 0, width, height)
+  ctx.restore()
+}
+
+export interface TwinkleStar {
+  readonly u: number
+  readonly v: number
+  readonly color: string
+  readonly radius: number
+  readonly freqA: number
+  readonly freqB: number
+  readonly phaseA: number
+  readonly phaseB: number
+}
+
+/** Стабильные координаты ярких мерцающих звёзд с несоизмеримыми частотами.
+ * Сами звёзды не летают по экрану — меняется только мягкое дыхание света.
+ */
+export function createTwinkleStars(count = 14): readonly TwinkleStar[] {
+  let seed = 0x52a9f1c7
+  const rand = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+  const palette = ['#bcd8ff', '#fff0d2', '#d7b8ff', '#9be2ff', '#ffe2b8'] as const
+  const result: TwinkleStar[] = []
+  for (let i = 0; i < count; i += 1) {
+    result.push({
+      u: 0.06 + rand() * 0.88,
+      v: 0.06 + rand() * 0.88,
+      color: palette[i % palette.length]!,
+      radius: 7 + rand() * 10,
+      // Несоизмеримые частоты — узор мерцания никогда не повторяется.
+      freqA: 0.37 + rand() * 0.83,
+      freqB: 0.91 + rand() * 1.13,
+      phaseA: rand() * Math.PI * 2,
+      phaseB: rand() * Math.PI * 2
+    })
+  }
+  return result
+}
+
 /** Overscan in CSS pixels. Every decorative layer stays inside this margin. */
 export const COSMIC_OVERSCAN = 96
 

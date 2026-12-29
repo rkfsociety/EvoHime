@@ -1,6 +1,6 @@
 import { UiIcon } from '../../UiIcon'
 import { projectStudioStationTarget, type StudioSceneProfile, type StudioSceneTargets } from './pulse-studio-diagnostics'
-import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, paintAgentStation, paintCosmicStars, paintNebula, paintPlanetIllumination, paintPlanetTerrain, createModuleMoonMaterial, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, getGlowSprite, getStarFlareSprite, type PlanetDetailCandidate } from './cosmic-art'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, createTwinkleStars, paintAgentStation, paintCosmicStars, paintNebula, paintNebulaVeil, paintPlanetIllumination, paintPlanetTerrain, createModuleMoonMaterial, paintStellarCorona, paintStellarSurface, planetBodyRadius, stellarBodyRadius, PLANET_RING_OUTER_FACTOR, getCosmicSprite, rememberCosmicSprite, selectPlanetDetail, rememberBoundedPlanetSprite, planPlanetWarmup, getGlowSprite, getStarFlareSprite, type PlanetDetailCandidate } from './cosmic-art'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -1537,14 +1537,24 @@ export function HivePulseScene({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
-    // Three bounded rasters, reused for the entire scene lifetime. Only
+    // Bounded rasters, reused for the entire scene lifetime. Only
     // CSS size, device scale or the background theme can invalidate them.
     const cosmicBackdrop = document.createElement('canvas')
+    const nebulaVeil = document.createElement('canvas')
     const farStars = document.createElement('canvas')
     const nearStars = document.createElement('canvas')
     const backdropContext = cosmicBackdrop.getContext('2d')
+    const nebulaVeilContext = nebulaVeil.getContext('2d')
     const farStarContext = farStars.getContext('2d')
     const nearStarContext = nearStars.getContext('2d')
+    const twinkleStars = createTwinkleStars(14)
+    let meteorNextAt = 4.5
+    let meteor: { x: number; y: number; vx: number; vy: number; age: number; life: number; length: number; color: string } | null = null
+    let meteorSeed = 0x91c3e7a5
+    const meteorRand = (): number => {
+      meteorSeed = (Math.imul(meteorSeed, 1664525) + 1013904223) >>> 0
+      return meteorSeed / 4294967296
+    }
     let backdropWidth = 0, backdropHeight = 0, backdropDpr = 0
     let backdropBackground = '', backdropEdge = '', cosmicDark = false
     let ambientTime = 0, ambientPanX = 0, ambientPanY = 0
@@ -1778,13 +1788,15 @@ export function HivePulseScene({
         rasterize(cosmicBackdrop, backdropContext, 1000000,
           material => paintCosmicBackdrop(material, textureWidth, textureHeight, palette))
         if (cosmicDark) {
+          rasterize(nebulaVeil, nebulaVeilContext, 360000,
+            material => paintNebulaVeil(material, textureWidth, textureHeight))
           rasterize(farStars, farStarContext, 1400000,
             material => paintCosmicStars(material, textureWidth, textureHeight, 'far'))
           rasterize(nearStars, nearStarContext, 1400000,
             material => paintCosmicStars(material, textureWidth, textureHeight, 'near'))
         } else {
           // Light theme keeps its original quiet background and releases star textures.
-          farStars.width = farStars.height = nearStars.width = nearStars.height = 1
+          nebulaVeil.width = nebulaVeil.height = farStars.width = farStars.height = nearStars.width = nearStars.height = 1
         }
       }
 
@@ -1809,6 +1821,48 @@ export function HivePulseScene({
         ctx.fillStyle = palette.background
         ctx.fillRect(0, 0, width, height)
       }
+      if (cosmicDark && nebulaVeilContext) {
+        // Живая неповторяющаяся интерференция: второй слой туманности медленно
+        // дрейфует и дышит по несоизмеримым частотам (Лиссажу), 1 drawImage на кадр.
+        const tSec = ambientTime / 1000
+        const driftX = Math.sin(tSec * 0.043) * 44 + Math.cos(tSec * 0.019) * 26
+        const driftY = Math.cos(tSec * 0.037) * 32 + Math.sin(tSec * 0.013) * 22
+        const breath = 0.24 + 0.10 * Math.sin(tSec * 0.17) + 0.06 * Math.cos(tSec * 0.29)
+        const rot = Math.sin(tSec * 0.023) * 0.065 + Math.cos(tSec * 0.011) * 0.04
+        const scale = 1.12 + 0.05 * Math.sin(tSec * 0.051)
+        ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
+        ctx.globalAlpha = breath
+        ctx.translate(width / 2 + driftX, height / 2 + driftY)
+        ctx.rotate(rot)
+        ctx.scale(scale, scale)
+        ctx.drawImage(nebulaVeil, -textureWidth / 2, -textureHeight / 2, textureWidth, textureHeight)
+        ctx.restore()
+
+        // Два огромных мягких световых очага, медленно перетекающих за туманностью.
+        const haloBlue = getGlowSprite('#4e9eff')
+        const haloWarm = getGlowSprite('#d475ff')
+        if (haloBlue || haloWarm) {
+          const span = Math.max(width, height)
+          ctx.save()
+          ctx.globalCompositeOperation = 'lighter'
+          if (haloBlue) {
+            const bx = width * (0.5 + 0.34 * Math.sin(tSec * 0.047 + 0.8))
+            const by = height * (0.5 + 0.28 * Math.cos(tSec * 0.031))
+            const br = span * (0.38 + 0.06 * Math.sin(tSec * 0.089))
+            ctx.globalAlpha = 0.08 + 0.03 * Math.sin(tSec * 0.13)
+            ctx.drawImage(haloBlue, bx - br, by - br, br * 2, br * 2)
+          }
+          if (haloWarm) {
+            const wx = width * (0.5 + 0.32 * Math.cos(tSec * 0.041 + 2.1))
+            const wy = height * (0.5 + 0.26 * Math.sin(tSec * 0.029 + 1.4))
+            const wr = span * (0.34 + 0.05 * Math.cos(tSec * 0.073))
+            ctx.globalAlpha = 0.07 + 0.03 * Math.cos(tSec * 0.11)
+            ctx.drawImage(haloWarm, wx - wr, wy - wr, wr * 2, wr * 2)
+          }
+          ctx.restore()
+        }
+      }
       if (cosmicDark && farStarContext) {
         ctx.drawImage(farStars, -margin + cosmicLayerShift('far', 'x', ambientTime, ambientPanX),
           -margin + cosmicLayerShift('far', 'y', ambientTime, ambientPanY), textureWidth, textureHeight)
@@ -1816,6 +1870,78 @@ export function HivePulseScene({
       if (cosmicDark && nearStarContext) {
         ctx.drawImage(nearStars, -margin + cosmicLayerShift('near', 'x', ambientTime, ambientPanX),
           -margin + cosmicLayerShift('near', 'y', ambientTime, ambientPanY), textureWidth, textureHeight)
+      }
+      if (cosmicDark && animateActivity) {
+        const tSec = ambientTime / 1000
+        // Мягкое живое мерцание ярких неподвижных звёзд (без летающих частиц).
+        const farShiftX = cosmicLayerShift('far', 'x', ambientTime, ambientPanX)
+        const farShiftY = cosmicLayerShift('far', 'y', ambientTime, ambientPanY)
+        ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
+        for (const star of twinkleStars) {
+          const pulse = Math.pow(Math.max(0, 0.5 + 0.35 * Math.sin(tSec * star.freqA + star.phaseA) + 0.25 * Math.sin(tSec * star.freqB + star.phaseB)), 1.6)
+          if (pulse < 0.06) continue
+          const sprite = getGlowSprite(star.color)
+          if (!sprite) continue
+          const sx = star.u * width + farShiftX * 0.6
+          const sy = star.v * height + farShiftY * 0.6
+          const r = star.radius * (0.7 + pulse * 0.65)
+          ctx.globalAlpha = pulse * 0.52
+          ctx.drawImage(sprite, sx - r, sy - r, r * 2, r * 2)
+        }
+        ctx.restore()
+
+        // Редкий одиночный световой росчерк (метеор) через глубокий фон.
+        if (!meteor && tSec >= meteorNextAt) {
+          const angle = 0.28 + meteorRand() * 0.72
+          const speed = 420 + meteorRand() * 260
+          const fromRight = meteorRand() > 0.55
+          const startX = fromRight ? width * (0.35 + meteorRand() * 0.62) : width * (0.04 + meteorRand() * 0.62)
+          const startY = height * (0.02 + meteorRand() * 0.48)
+          const dirX = (fromRight ? -1 : 1) * Math.cos(angle)
+          const dirY = Math.sin(angle)
+          meteor = {
+            x: startX, y: startY, vx: dirX * speed, vy: dirY * speed,
+            age: 0, life: 0.72 + meteorRand() * 0.55,
+            length: 78 + meteorRand() * 72,
+            color: meteorRand() > 0.4 ? '#cfe4ff' : '#ffe6bd'
+          }
+          meteorNextAt = tSec + 5.5 + meteorRand() * 6.5
+        }
+        if (meteor) {
+          meteor.age += dtSec
+          if (meteor.age >= meteor.life) {
+            meteor = null
+          } else {
+            const p = meteor.age / meteor.life
+            const headX = meteor.x + meteor.vx * meteor.age
+            const headY = meteor.y + meteor.vy * meteor.age
+            const norm = Math.hypot(meteor.vx, meteor.vy) || 1
+            const tailX = headX - (meteor.vx / norm) * meteor.length * (0.6 + p * 0.4)
+            const tailY = headY - (meteor.vy / norm) * meteor.length * (0.6 + p * 0.4)
+            const fade = Math.sin(p * Math.PI)
+            ctx.save()
+            ctx.globalCompositeOperation = 'lighter'
+            ctx.globalAlpha = fade * 0.68
+            const grad = ctx.createLinearGradient(tailX, tailY, headX, headY)
+            grad.addColorStop(0, 'transparent')
+            grad.addColorStop(0.75, meteor.color)
+            grad.addColorStop(1, '#ffffff')
+            ctx.strokeStyle = grad
+            ctx.lineWidth = 1.6
+            ctx.lineCap = 'round'
+            ctx.beginPath()
+            ctx.moveTo(tailX, tailY)
+            ctx.lineTo(headX, headY)
+            ctx.stroke()
+            const tip = getGlowSprite(meteor.color)
+            if (tip) {
+              ctx.globalAlpha = fade * 0.55
+              ctx.drawImage(tip, headX - 8, headY - 8, 16, 16)
+            }
+            ctx.restore()
+          }
+        }
       }
       const cam = cameraRef.current
       if (cameraUserAdjustedRef.current) cameraTarget.current = null
