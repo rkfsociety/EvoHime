@@ -2949,6 +2949,10 @@ export function HiveDashboard({
   const autonomyOwner = coreHiveState ?? hive
   const autonomousAdmissionPaused = coreHiveState?.autonomousAdmissionPaused ?? null
   const autonomyModeSupported = autonomousAdmissionPaused !== null
+  // The daemon can advertise the capability before the Core event arrives.
+  // Permit only an explicit drain in that window; never infer resume or success.
+  const drainSupported = autonomyModeSupported || typeof hive?.autonomousAdmissionPaused === 'boolean'
+  const hasCoreHiveSnapshot = coreHiveState !== null
   // Backend settings are owned by Core; a daemon snapshot may lag a settings acknowledgement.
   const backendOwner = coreHiveState ?? hive
   const savedHiveBackend = {
@@ -3531,9 +3535,9 @@ export function HiveDashboard({
   useEffect(() => {
     if (!api || !connected) return
     requestBackendSnapshot()
-    const timer = window.setInterval(requestSnapshot, HIVE_REFRESH_INTERVAL_MS)
+    const timer = window.setInterval(hasCoreHiveSnapshot ? requestSnapshot : requestBackendSnapshot, HIVE_REFRESH_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [api, connected, requestSnapshot, requestBackendSnapshot])
+  }, [api, connected, hasCoreHiveSnapshot, requestSnapshot, requestBackendSnapshot])
 
   // Мир Улья (города/кластеры/dispatch-пульсы) синхронизируется дельтами
   // напрямую у evohime-hive-daemon: демонирующий клиент сам деградирует
@@ -4156,7 +4160,7 @@ export function HiveDashboard({
   ])
 
   const changeAutonomyMode = useCallback(async (mode: 'run' | 'drain' | 'stop'): Promise<void> => {
-    if (!api || !autonomyModeSupported) return
+    if (!api || (mode === 'drain' ? !drainSupported : !autonomyModeSupported)) return
     setProactiveEvolutionBusy(true)
     setAutonomyModePending(mode)
     setProactiveEvolutionError(null)
@@ -4174,7 +4178,7 @@ export function HiveDashboard({
       setProactiveEvolutionBusy(false)
       setProactiveEvolutionError('Не удалось изменить режим автономности. Обновите состояние и повторите.')
     }
-  }, [api, autonomyModeSupported, requestBackendSnapshot])
+  }, [api, autonomyModeSupported, drainSupported, requestBackendSnapshot])
 
   const toggleProactiveEvolution = useCallback(async (nextEnabled: boolean): Promise<void> => {
     if (!api) return
@@ -4692,7 +4696,12 @@ export function HiveDashboard({
     ? hiveGitSyncFailureLabel(observationState?.reason ?? '')
     : null
   const nextObservationAtMs = observationNextWakeAtMs ?? (paused ? wakeAtMs : null)
-  const observationStatusLabel = observationStatus === 'observing' || observationStatus === 'active'
+  const drainStatusLabel = autonomousAdmissionPaused === true && observationState?.reason === 'autonomous_admission_draining'
+    ? 'Улей завершает текущие задачи'
+    : autonomousAdmissionPaused === true && observationState?.reason === 'autonomous_admission_paused'
+      ? 'Автономные циклы остановлены'
+      : null
+  const observationStatusLabel = drainStatusLabel ?? (observationStatus === 'observing' || observationStatus === 'active'
     ? 'Улей наблюдает'
     : observationStatus === 'waiting_for_limits'
       ? observationLimitLabel ?? 'Улей ожидает (лимиты)'
@@ -4700,7 +4709,7 @@ export function HiveDashboard({
         ? 'Улей ожидает (задачи)'
         : observationStatus === 'sleeping'
           ? gitSyncReasonLabel ?? 'Ошибка наблюдения'
-          : 'Ожидание...'
+          : 'Ожидание...')
   const averageTaskTimeSec = hive?.metrics.averageTaskTimeSec ?? 0
   // The Core contract uses 0 both for absent samples and a rounded sub-second mean.
   const averageTimeLabel = averageTaskTimeSec > 0 ? `${averageTaskTimeSec}с` : '—'
@@ -5222,7 +5231,7 @@ export function HiveDashboard({
               onChange={(changeEvent) => void toggleProactiveEvolution(changeEvent.target.checked)}
             />
           </label>
-            {autonomyModeSupported && proactiveEvolutionEnabled ? (
+            {drainSupported && proactiveEvolutionEnabled ? (
               <button
                 type="button"
                 className="hive-link-button"
@@ -5232,7 +5241,7 @@ export function HiveDashboard({
                   : 'Не запускать новые циклы; уже допущенные продолжат работу.')}
                 onClick={() => void changeAutonomyMode(autonomousAdmissionPaused ? 'run' : 'drain')}
               >
-                {translate(autonomousAdmissionPaused ? 'Продолжить циклы' : 'Завершить текущие циклы')}
+                {translate(autonomousAdmissionPaused ? 'Продолжить циклы' : 'Остановить после текущих задач')}
               </button>
             ) : null}
             <button

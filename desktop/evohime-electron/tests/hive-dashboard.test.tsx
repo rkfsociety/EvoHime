@@ -53,6 +53,7 @@ let honeycombWorldResponseAfterFirst: HoneycombWorldOutcome | null = null
 let honeycombWorldRequestCount = 0
 let honeycombDeltaResponse: HoneycombWorldDeltaOutcome | null = null
 let cityMapResponse: HiveCityMapOutcome | null = null
+let directHiveSnapshot: Record<string, unknown> | null = null
 let pickedHiveProjectFolder = 'D:/repo-two'
 
 function ok<C extends RendererCommand>(value: unknown): CommandOutcome<C> {
@@ -254,6 +255,7 @@ beforeEach(() => {
   honeycombWorldRequestCount = 0
   honeycombDeltaResponse = null
   cityMapResponse = null
+  directHiveSnapshot = null
   pickedHiveProjectFolder = 'D:/repo-two'
   window.localStorage.clear()
   const api: EvoHimeApiV1 = {
@@ -271,6 +273,7 @@ beforeEach(() => {
       }
       if (command === 'hive.getHoneycombDelta' && honeycombDeltaResponse) return ok(honeycombDeltaResponse)
       if (command === 'hive.getCityMap' && cityMapResponse) return ok(cityMapResponse)
+      if (command === 'hive.getState' && directHiveSnapshot) return ok({ available: true, snapshot: directHiveSnapshot })
       if (command === 'chat.open') return ok(null)
       if (command === 'core.getConversationEvents' || command === 'core.subscribeConversationEvents') return ok({ accepted: true })
       if (command === 'chat.create') {
@@ -1260,7 +1263,7 @@ describe('hive dashboard', () => {
     const { rerender } = render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', running)]} />)
     const toggle = await screen.findByRole('switch', { name: 'Автономность Королевы' })
     expect(toggle).toHaveProperty('checked', true)
-    await userEvent.click(await screen.findByRole('button', { name: 'Завершить текущие циклы' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Остановить после текущих задач' }))
     await waitFor(() => {
       expect(calls.some(call => call.command === 'core.setHiveSetting'
         && (call.payload as { key?: string; value?: string }).key === 'hive_autonomy_mode'
@@ -1272,7 +1275,7 @@ describe('hive dashboard', () => {
       event('hive_state.snapshot', running)
     ]} />)
     expect(screen.queryByRole('button', { name: 'Продолжить циклы' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Завершить текущие циклы' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: 'Остановить после текущих задач' })).toHaveProperty('disabled', true)
 
     rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', drained)]} />)
     const resume = await screen.findByRole('button', { name: 'Продолжить циклы' })
@@ -1294,11 +1297,39 @@ describe('hive dashboard', () => {
     })
   })
 
+  it('allows only explicit drain while direct Hive state precedes Core confirmation', async () => {
+    const direct = snapshot({ proactive_evolution_enabled: true, autonomous_admission_paused: true })
+    directHiveSnapshot = direct
+    const { rerender } = render(<HiveDashboard connection="connected" events={[]} />)
+    const drain = await screen.findByRole('button', { name: 'Остановить после текущих задач' })
+    expect(screen.queryByRole('button', { name: 'Продолжить циклы' })).toBeNull()
+    await userEvent.click(drain)
+    await waitFor(() => expect(calls.some(call => call.command === 'core.setHiveSetting'
+      && (call.payload as { key?: string; value?: string }).key === 'hive_autonomy_mode'
+      && (call.payload as { value?: string }).value === 'drain')).toBe(true))
+    expect(drain).toHaveProperty('disabled', true)
+    expect(screen.queryByRole('button', { name: 'Продолжить циклы' })).toBeNull()
+    rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', direct)]} />)
+    const resume = await screen.findByRole('button', { name: 'Продолжить циклы' })
+    await waitFor(() => expect(resume).toHaveProperty('disabled', false))
+  })
+
+  it('retries the Core snapshot when direct Hive data is available but the Core response is missing', async () => {
+    vi.useFakeTimers()
+    directHiveSnapshot = snapshot({ proactive_evolution_enabled: true, autonomous_admission_paused: false })
+    render(<HiveDashboard connection="connected" events={[]} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const initial = calls.filter(call => call.command === 'core.getHiveState').length
+    expect(initial).toBeGreaterThan(0)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(calls.filter(call => call.command === 'core.getHiveState').length).toBeGreaterThan(initial)
+  })
+
   it('does not advertise admission drain on a legacy snapshot', () => {
     render(<HiveDashboard connection="connected" events={[
       event('hive_state.snapshot', snapshot({ proactive_evolution_enabled: true }))
     ]} />)
-    expect(screen.queryByRole('button', { name: 'Завершить текущие циклы' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Остановить после текущих задач' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Продолжить циклы' })).toBeNull()
   })
 
