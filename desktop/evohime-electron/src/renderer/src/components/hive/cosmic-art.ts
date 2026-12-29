@@ -43,11 +43,14 @@ function hueRgb(hue: number, saturation: number, light: number): Rgb {
   return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255]
 }
 
-/** Статичная многослойная туманность: доменная деформация создаёт пылевые нити. */
+/** Статичная многослойная туманность в стиле снимков глубокого космоса:
+ * доменная деформация, тёмные пылевые разломы, Млечный Путь и ионизированные кромки.
+ * Генерируется один раз при создании/ресайзе кешированного слоя (0 нагрузки на FPS).
+ */
 export function paintNebula(ctx: CanvasRenderingContext2D, width: number, height: number): void {
   const canvas = document.createElement('canvas')
-  const w = Math.max(128, Math.min(640, Math.round(width / 2.4)))
-  const h = Math.max(96, Math.min(400, Math.round(w * height / Math.max(1, width))))
+  const w = Math.max(160, Math.min(720, Math.round(width / 2.2)))
+  const h = Math.max(112, Math.min(480, Math.round(w * height / Math.max(1, width))))
   canvas.width = w; canvas.height = h
   const material = canvas.getContext('2d')
   if (!material) return
@@ -55,24 +58,57 @@ export function paintNebula(ctx: CanvasRenderingContext2D, width: number, height
   const seed = 0x3169bdb
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const u = x / w, v = y / h
-    const px = u * 7.2, py = v * 5.2
-    const warpX = fbm(px * .71 + 6, py * .71, seed + 3) - .5
-    const warpY = fbm(px * .71, py * .71 + 9, seed + 17) - .5
-    const dust = fbm(px + warpX * 5.5, py + warpY * 4.5, seed, 5)
-    const filament = Math.pow(clamp((dust - .37) * 2.5), 2.4)
-    const darkRift = .30 + .70 * smooth(clamp((fbm(px * 2 + warpY * 4, py * 1.4, seed + 29) - .24) * 1.65))
-    // Два рукава пылевого облака обрамляют спокойную центральную область.
-    // Декор не затемняет объекты и не притворяется нагрузкой Улья.
-    const band = Math.exp(-Math.pow((v - (.12 + .72 * u + .12 * Math.sin(u * 7))) / .17, 2))
-    const opposite = Math.exp(-Math.pow((v - (.90 - .71 * u + .08 * Math.cos(u * 9))) / .20, 2)) * .54
-    const edge = clamp(Math.hypot((u - .5) * 1.5, (v - .5) * 1.25) * 1.55 + .16)
-    const glow = filament * darkRift * (band + opposite) * edge
-    const cold = clamp(fbm(px * .4 + 19, py * .9, seed + 65) * 1.65 - .28)
+    const px = u * 7.6, py = v * 5.6
+    // Двухэтапная доменная деформация для реалистичных волокнистых нитей газа.
+    const qx = fbm(px * .68 + 6.1, py * .68 + 1.3, seed + 3, 4) - .5
+    const qy = fbm(px * .68 - 2.4, py * .68 + 9.2, seed + 17, 4) - .5
+    const rx = fbm(px * 1.15 + qx * 3.4 + 2.7, py * 1.15 + qy * 3.4 - 4.1, seed + 41, 3) - .5
+    const ry = fbm(px * 1.15 - qy * 3.1 + 7.2, py * 1.15 + qx * 3.1 + 1.8, seed + 53, 3) - .5
+    const dust = fbm(px + (qx * 3.8 + rx * 2.4), py + (qy * 3.4 + ry * 2.2), seed, 5)
+    const fine = fbm(px * 2.2 + rx * 4.2, py * 2.2 + ry * 4.2, seed + 97, 3)
+
+    const filament = Math.pow(clamp((dust - .34) * 2.45), 2.15)
+    const ionizationEdge = Math.pow(clamp(1 - Math.abs(dust - .52) * 8.5), 2.0) * smooth(clamp((fine - .38) * 2.8))
+    // Тёмные молекулярные облака создают глубину и контраст.
+    const darkRift = .24 + .76 * smooth(clamp((fbm(px * 1.9 + qy * 4.1, py * 1.5 - qx * 2.5, seed + 29, 4) - .22) * 1.75))
+
+    // Главный диагональный рукав Млечного Пути + вторичное крыло туманности.
+    const band = Math.exp(-Math.pow((v - (.14 + .74 * u + .11 * Math.sin(u * 6.5))) / .19, 2))
+    const opposite = Math.exp(-Math.pow((v - (.88 - .68 * u + .09 * Math.cos(u * 8.2))) / .22, 2)) * .62
+    // Локальные эмиссионные очаги (как в туманностях Ориона/Киля).
+    const pocketA = Math.exp(-(Math.pow((u - .18) / .24, 2) + Math.pow((v - .24) / .22, 2)))
+    const pocketB = Math.exp(-(Math.pow((u - .82) / .26, 2) + Math.pow((v - .74) / .24, 2)))
+    const pocketC = Math.exp(-(Math.pow((u - .78) / .20, 2) + Math.pow((v - .20) / .18, 2)))
+
+    // Центральная зона чуть спокойнее, чтобы планеты и подписи отлично читались.
+    const distCenter = Math.hypot((u - .5) * 1.48, (v - .5) * 1.24)
+    const edge = clamp(distCenter * 1.42 + .22)
+
+    const gas = (filament * .95 + ionizationEdge * .55) * darkRift
+    const weight = (band + opposite + (pocketA + pocketB + pocketC) * .72) * edge
+    const glow = clamp(gas * weight)
+    const hotCore = clamp(Math.pow(dust, 3.0) * (pocketA * .9 + pocketB * .7 + band * .45) * edge)
+    const cold = clamp(fbm(px * .42 + 19, py * .86, seed + 65, 3) * 1.7 - .28)
+    const warm = clamp((pocketA * .85 + pocketC * .75 + hotCore * .9) * smooth(clamp((fine - .32) * 2.2)))
+
+    // Палитра: глубокий индиго/циан + аметист/маджента + деликатное золото/розовый газ.
+    let r = mix(148, 42, cold) + glow * 88 + hotCore * 112
+    let g = mix(46, 128, cold) + glow * 54 + hotCore * 68
+    let b = mix(208, 232, cold) + glow * 74 + hotCore * 42
+    r = mix(r, 236, warm * .52)
+    g = mix(g, 134, warm * .38)
+    b = mix(b, 168, warm * .28)
+
+    // Тёплый тонкий ободок на границах плотного газа.
+    r += ionizationEdge * edge * 54
+    g += ionizationEdge * edge * 36
+    b += ionizationEdge * edge * 68
+
     const i = (y * w + x) * 4
-    image.data[i] = Math.round(clamp((mix(142, 56, cold) + glow * 102) / 255) * 255)
-    image.data[i + 1] = Math.round(clamp((mix(48, 114, cold) + glow * 54) / 255) * 255)
-    image.data[i + 2] = Math.round(clamp((mix(196, 212, cold) + glow * 64) / 255) * 255)
-    image.data[i + 3] = Math.round(clamp(glow * .92) * 255)
+    image.data[i] = Math.round(clamp(r / 255) * 255)
+    image.data[i + 1] = Math.round(clamp(g / 255) * 255)
+    image.data[i + 2] = Math.round(clamp(b / 255) * 255)
+    image.data[i + 3] = Math.round(clamp(glow * .88 + hotCore * .32 + ionizationEdge * weight * .16) * 255)
   }
   material.putImageData(image, 0, 0)
   ctx.save()
@@ -126,8 +162,10 @@ export function cosmicLayerShift(layer: CosmicLayer, axis: CosmicAxis, timeMs: n
   return shift === 0 ? 0 : shift
 }
 
-/** Two stable seeded star layers. Their positions move together as a raster,
- * neither individual stars nor their brightness are tied to agent activity.
+/** Two stable seeded star layers with distant spiral galaxies, open clusters
+ * and bright navigation stars with delicate diffraction spikes.
+ * Their positions move together as a raster; neither individual stars nor their
+ * brightness are tied to agent activity.
  */
 export function paintCosmicStars(ctx: CanvasRenderingContext2D, width: number, height: number, depth: 'far' | 'near'): void {
   let seed = depth === 'far' ? 0x695a8f17 : 0x3e81c42d
@@ -136,25 +174,97 @@ export function paintCosmicStars(ctx: CanvasRenderingContext2D, width: number, h
     return seed / 4294967296
   }
   const near = depth === 'near'
-  const density = Math.round(Math.min(1400, width * height / 1180) * (near ? .22 : .78))
+  const density = Math.round(Math.min(1850, width * height / 980) * (near ? .24 : .86))
   ctx.save()
+
+  // Далёкие спиральные/линзовидные галактики (только в дальнем слое, запекаются один раз).
+  if (!near) {
+    const galaxySpecs = [
+      { u: .14, v: .18, rx: 32, ry: 9, angle: -0.46, hue: '#b7c8ff', core: '#fff1d6' },
+      { u: .84, v: .24, rx: 26, ry: 7.5, angle: 0.58, hue: '#d6b4ff', core: '#ffefd9' },
+      { u: .22, v: .82, rx: 22, ry: 6.5, angle: 0.28, hue: '#99d2ff', core: '#f6f2ff' }
+    ] as const
+    for (const g of galaxySpecs) {
+      const gx = width * g.u
+      const gy = height * g.v
+      ctx.save()
+      ctx.translate(gx, gy)
+      ctx.rotate(g.angle)
+      ctx.save()
+      ctx.scale(1, g.ry / g.rx)
+      const disc = ctx.createRadialGradient(0, 0, 0, 0, 0, g.rx)
+      disc.addColorStop(0, g.core + '90')
+      disc.addColorStop(0.22, g.hue + '48')
+      disc.addColorStop(0.55, g.hue + '1a')
+      disc.addColorStop(1, 'transparent')
+      ctx.fillStyle = disc
+      ctx.beginPath()
+      ctx.arc(0, 0, g.rx, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+      const nucleus = ctx.createRadialGradient(0, 0, 0, 0, 0, g.ry * 0.85)
+      nucleus.addColorStop(0, '#ffffffcc')
+      nucleus.addColorStop(0.35, g.core + '66')
+      nucleus.addColorStop(1, 'transparent')
+      ctx.fillStyle = nucleus
+      ctx.fillRect(-g.ry, -g.ry, g.ry * 2, g.ry * 2)
+      ctx.restore()
+    }
+
+    // Мягкие локальные звёздные скопления вдоль диагонали туманности.
+    for (let c = 0; c < 4; c += 1) {
+      const cx = width * (0.12 + random() * 0.76)
+      const cy = height * (0.12 + random() * 0.76)
+      const spread = 24 + random() * 34
+      for (let s = 0; s < 18; s += 1) {
+        const a = random() * Math.PI * 2
+        const dist = Math.pow(random(), 1.6) * spread
+        const sx = cx + Math.cos(a) * dist
+        const sy = cy + Math.sin(a) * dist
+        ctx.globalAlpha = 0.22 + random() * 0.48
+        ctx.fillStyle = s % 3 === 0 ? '#a8cbff' : '#f2f5ff'
+        ctx.fillRect(sx, sy, random() > 0.7 ? 1.2 : 0.75, random() > 0.7 ? 1.2 : 0.75)
+      }
+    }
+  }
+
+  // Основное звёздное поле с реалистичной спектральной палитрой O/B/A/F/G/K.
   for (let i = 0; i < density; i += 1) {
     const x = random() * width, y = random() * height, magnitude = random()
-    const color = i % 11 === 0 ? '#f5cb91' : i % 5 === 0 ? '#a9c5ff' : '#e4e9ff'
-    ctx.globalAlpha = (near ? .19 : .12) + magnitude ** 2 * (near ? .64 : .55)
+    const color = i % 17 === 0 ? '#ffbc7a'
+      : i % 11 === 0 ? '#f8d59c'
+      : i % 7 === 0 ? '#9ac2ff'
+      : i % 5 === 0 ? '#bdd5ff'
+      : '#eef2ff'
+    ctx.globalAlpha = (near ? .22 : .13) + magnitude ** 2.1 * (near ? .72 : .58)
     ctx.fillStyle = color
-    const size = near ? (magnitude > .96 ? 1.65 : magnitude > .72 ? 1.1 : .75)
-      : (magnitude > .91 ? 1.15 : .65)
+    const size = near
+      ? (magnitude > .965 ? 1.85 : magnitude > .74 ? 1.15 : .8)
+      : (magnitude > .92 ? 1.25 : .7)
     ctx.fillRect(x, y, size, size)
-    if (near && magnitude > .986) {
-      const sparkle = ctx.createRadialGradient(x, y, 0, x, y, 5)
-      sparkle.addColorStop(0, color + 'b0')
+    if (near && magnitude > .982) {
+      const r = magnitude > .993 ? 13 : 8
+      const sparkle = ctx.createRadialGradient(x, y, 0, x, y, r)
+      sparkle.addColorStop(0, '#ffffffea')
+      sparkle.addColorStop(0.22, color + 'a8')
+      sparkle.addColorStop(0.55, color + '24')
       sparkle.addColorStop(1, 'transparent')
       ctx.fillStyle = sparkle
-      ctx.fillRect(x - 5, y - 5, 10, 10)
-      ctx.fillStyle = color
-      ctx.fillRect(x - 2, y + .3, 5, .5)
-      ctx.fillRect(x + .3, y - 2, .5, 5)
+      ctx.fillRect(x - r, y - r, r * 2, r * 2)
+      // Тонкие 4-лучевые дифракционные кресты (стиль James Webb / AAA-космоса).
+      ctx.globalAlpha = magnitude > .993 ? 0.62 : 0.36
+      const hGrad = ctx.createLinearGradient(x - r * 1.15, y, x + r * 1.15, y)
+      hGrad.addColorStop(0, 'transparent')
+      hGrad.addColorStop(0.5, '#ffffff')
+      hGrad.addColorStop(1, 'transparent')
+      ctx.fillStyle = hGrad
+      ctx.fillRect(x - r * 1.15, y + 0.2, r * 2.3, 0.7)
+      const vGrad = ctx.createLinearGradient(x, y - r * 0.9, x, y + r * 0.9)
+      vGrad.addColorStop(0, 'transparent')
+      vGrad.addColorStop(0.5, '#ffffff')
+      vGrad.addColorStop(1, 'transparent')
+      ctx.fillStyle = vGrad
+      ctx.fillRect(x + 0.2, y - r * 0.9, 0.7, r * 1.8)
     }
   }
   ctx.restore()
@@ -270,15 +380,17 @@ export function planetLightAt(nx: number, ny: number, dark: boolean): {
   const z = Math.sqrt(1 - rr)
   const normalLight = nx * .88 + z * .475
   const day = smooth(clamp((normalLight + .12) / .48))
-  const limb = (1 - z) ** 2
+  const limb = (1 - z) ** 1.85
   return {
-    shadow: clamp((1 - day) * (dark ? .86 : .74) + limb * .11 * (1 - day * .65)),
-    sunlight: clamp(normalLight) ** 2 * .18,
-    atmosphere: limb * smooth(clamp((normalLight + .22) / .85)) * .72
+    shadow: clamp((1 - day) * (dark ? .86 : .74) + limb * .12 * (1 - day * .65)),
+    sunlight: clamp(normalLight) ** 1.85 * .24,
+    atmosphere: limb * smooth(clamp((normalLight + .28) / .82)) * .88
   }
 }
 
-/** Растр терминатора не зависит от масштаба, направления света или активности. */
+/** Растр терминатора не зависит от масштаба, направления света или активности.
+ * Включает закатную кайму терминатора, яркий Fresnel-обод атмосферы и ночные огни городов.
+ */
 function rasterizePlanetIllumination(hue: number, dark: boolean): HTMLCanvasElement | null {
   const size = 160
   const canvas = document.createElement('canvas')
@@ -286,22 +398,45 @@ function rasterizePlanetIllumination(hue: number, dark: boolean): HTMLCanvasElem
   const material = canvas.getContext('2d')
   if (!material) return null
   const image = material.createImageData(size, size)
-  const atmosphere = hueRgb(hue + 12, .43, .81)
+  const atmosphere = hueRgb(hue + 14, .68, .82)
+  const sunset = hueRgb(28, .92, .68)
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const nx = (x + .5 - size / 2) / (size / 2), ny = (y + .5 - size / 2) / (size / 2)
     const rr = nx * nx + ny * ny
     if (rr >= 1) continue
+    const z = Math.sqrt(1 - rr)
+    const normalLight = nx * .88 + z * .475
     const light = planetLightAt(nx, ny, dark)
-    // Композиция shadow → sunlight → atmosphere с обычным alpha blending.
+    // Тёплый тонкий пояс на границе дня и ночи (атмосферное рассеяние заката).
+    const terminator = Math.exp(-Math.pow((normalLight - .015) / .13, 2)) * (dark ? .28 : .10)
+    // Композиция shadow → sunlight → terminator → atmosphere.
     const wShadow = light.shadow * (1 - light.sunlight) * (1 - light.atmosphere)
     const wSun = light.sunlight * (1 - light.atmosphere)
+    const wTerm = terminator * (1 - light.atmosphere)
     const wRim = light.atmosphere
-    const alpha = wShadow + wSun + wRim
+    const alpha = clamp(wShadow + wSun + wTerm + wRim)
     if (alpha <= 0) continue
     const i = (y * size + x) * 4
-    image.data[i] = Math.round((5 * wShadow + 255 * wSun + atmosphere[0] * wRim) / alpha)
-    image.data[i + 1] = Math.round((7 * wShadow + 228 * wSun + atmosphere[1] * wRim) / alpha)
-    image.data[i + 2] = Math.round((21 * wShadow + 180 * wSun + atmosphere[2] * wRim) / alpha)
+    let r = (5 * wShadow + 255 * wSun + sunset[0] * wTerm + atmosphere[0] * wRim) / (wShadow + wSun + wTerm + wRim)
+    let g = (7 * wShadow + 234 * wSun + sunset[1] * wTerm + atmosphere[1] * wRim) / (wShadow + wSun + wTerm + wRim)
+    let b = (22 * wShadow + 190 * wSun + sunset[2] * wTerm + atmosphere[2] * wRim) / (wShadow + wSun + wTerm + wRim)
+
+    // Огни ночной стороны планеты (мелкие скопления станций/городов в тени).
+    if (dark && normalLight < -.18 && rr < .86) {
+      const cluster = fbm(nx * 5.6 + hue * .03, ny * 5.6 - hue * .02, Math.floor(hue * 13) + 191, 2)
+      const sparkle = hash2(Math.floor(x * .85), Math.floor(y * .85), Math.floor(hue * 37) + 911)
+      if (cluster > .58 && sparkle > .94) {
+        const cityLight = clamp((cluster - .58) * 3.8) * smooth(clamp((-normalLight - .18) / .24))
+        const cyan = sparkle > .985
+        r = mix(r, cyan ? 140 : 255, cityLight)
+        g = mix(g, cyan ? 232 : 212, cityLight)
+        b = mix(b, cyan ? 255 : 138, cityLight)
+      }
+    }
+
+    image.data[i] = Math.round(clamp(r / 255) * 255)
+    image.data[i + 1] = Math.round(clamp(g / 255) * 255)
+    image.data[i + 2] = Math.round(clamp(b / 255) * 255)
     image.data[i + 3] = Math.round(alpha * clamp((1 - rr) * 64) * 255)
   }
   material.putImageData(image, 0, 0)
@@ -458,33 +593,34 @@ export function rememberBoundedPlanetSprite<T>(
 /** Статичная неоднородная корона и тонкие протуберанцы, а не датчик активности. */
 export function paintStellarCorona(ctx: CanvasRenderingContext2D, radius: number): void {
   ctx.save()
-  const count = 48
+  const count = 64
   for (let index = 0; index < count; index++) {
-    const a = index * Math.PI * 2 / count + (hash2(index, 6, 481) - .5) * .07
+    const a = index * Math.PI * 2 / count + (hash2(index, 6, 481) - .5) * .065
     const lance = hash2(index, 7, 481)
-    const end = radius * (1.025 + lance ** 3 * .53)
-    const sx = Math.cos(a) * radius * .97, sy = Math.sin(a) * radius * .97
-    const ex = Math.cos(a + .035) * end, ey = Math.sin(a + .035) * end
+    const end = radius * (1.03 + lance ** 2.6 * .68)
+    const sx = Math.cos(a) * radius * .95, sy = Math.sin(a) * radius * .95
+    const ex = Math.cos(a + .028) * end, ey = Math.sin(a + .028) * end
     const strand = ctx.createLinearGradient(sx, sy, ex, ey)
-    strand.addColorStop(0, '#fff0bd91')
-    strand.addColorStop(.24, '#ffb4495c')
+    strand.addColorStop(0, '#fff9d6c8')
+    strand.addColorStop(.20, '#ffc45888')
+    strand.addColorStop(.55, '#ff882834')
     strand.addColorStop(1, '#f17b2300')
     ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey)
     ctx.strokeStyle = strand
-    ctx.lineWidth = Math.max(.45, radius * (.009 + lance * .012))
+    ctx.lineWidth = Math.max(.45, radius * (.009 + lance * .016))
     ctx.stroke()
   }
-  // Небольшие дуги магнитной короны остаются в пределах декоративного halo.
-  for (let index = 0; index < 7; index++) {
-    const a = index * 2.399963 + .4
-    const width = .12 + hash2(index, 11, 718) * .18
-    const peak = radius * (1.09 + hash2(index, 12, 718) * .25)
+  // Магнитные дуги и солнечные петли остаются в пределах декоративного halo.
+  for (let index = 0; index < 10; index++) {
+    const a = index * 2.399963 + .35
+    const width = .11 + hash2(index, 11, 718) * .19
+    const peak = radius * (1.10 + hash2(index, 12, 718) * .30)
     ctx.beginPath()
-    ctx.moveTo(Math.cos(a - width) * radius * .99, Math.sin(a - width) * radius * .99)
-    ctx.quadraticCurveTo(Math.cos(a) * peak * 1.38, Math.sin(a) * peak * 1.38,
-      Math.cos(a + width) * radius * .99, Math.sin(a + width) * radius * .99)
-    ctx.lineWidth = Math.max(.45, radius * .014)
-    ctx.strokeStyle = '#ffc66a4d'
+    ctx.moveTo(Math.cos(a - width) * radius * .98, Math.sin(a - width) * radius * .98)
+    ctx.quadraticCurveTo(Math.cos(a) * peak * 1.42, Math.sin(a) * peak * 1.42,
+      Math.cos(a + width) * radius * .98, Math.sin(a + width) * radius * .98)
+    ctx.lineWidth = Math.max(.5, radius * (.013 + hash2(index, 13, 718) * .010))
+    ctx.strokeStyle = index % 2 === 0 ? '#ffd27868' : '#ff9a464f'
     ctx.stroke()
   }
   ctx.restore()
@@ -634,12 +770,17 @@ export function getGlowSprite(color: string): HTMLCanvasElement | null {
   canvas.width = canvas.height = size
   const gctx = canvas.getContext('2d')
   if (!gctx) return null
+  // Разбираем любой CSS-цвет (hex, hsl, rgb, oklch) один раз при создании спрайта.
+  gctx.fillStyle = color
+  gctx.fillRect(0, 0, 1, 1)
+  const [r, g, b] = gctx.getImageData(0, 0, 1, 1).data
+  gctx.clearRect(0, 0, size, size)
   const half = size / 2
   const grad = gctx.createRadialGradient(half, half, 0, half, half, half)
   grad.addColorStop(0, '#ffffff')
-  grad.addColorStop(0.14, color)
-  grad.addColorStop(0.38, color + '88')
-  grad.addColorStop(0.68, color + '22')
+  grad.addColorStop(0.14, `rgba(${r}, ${g}, ${b}, 1)`)
+  grad.addColorStop(0.38, `rgba(${r}, ${g}, ${b}, 0.53)`)
+  grad.addColorStop(0.68, `rgba(${r}, ${g}, ${b}, 0.13)`)
   grad.addColorStop(1, 'transparent')
   gctx.fillStyle = grad
   gctx.fillRect(0, 0, size, size)
@@ -656,8 +797,8 @@ let cachedStarFlare: HTMLCanvasElement | null | undefined
 /** Pre-baked anamorphic lens flare sprite for the central star Eva. */
 export function getStarFlareSprite(): HTMLCanvasElement | null {
   if (cachedStarFlare !== undefined) return cachedStarFlare
-  const width = 280
-  const height = 84
+  const width = 360
+  const height = 112
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
@@ -668,25 +809,57 @@ export function getStarFlareSprite(): HTMLCanvasElement | null {
   }
   const cx = width / 2
   const cy = height / 2
-  // Horizontal anamorphic streak.
+
+  // Широкий мягкий хроматический шлейф (киношная анаморфная оптика).
   fctx.save()
   fctx.translate(cx, cy)
-  fctx.scale(1, 0.085)
-  const streak = fctx.createRadialGradient(0, 0, 0, 0, 0, cx)
-  streak.addColorStop(0, 'rgba(255, 246, 214, 0.92)')
-  streak.addColorStop(0.18, 'rgba(255, 198, 102, 0.55)')
-  streak.addColorStop(0.55, 'rgba(138, 196, 255, 0.16)')
-  streak.addColorStop(1, 'transparent')
-  fctx.fillStyle = streak
+  fctx.scale(1, 0.055)
+  const wideStreak = fctx.createRadialGradient(0, 0, 0, 0, 0, cx)
+  wideStreak.addColorStop(0, 'rgba(255, 250, 232, 0.96)')
+  wideStreak.addColorStop(0.14, 'rgba(255, 206, 118, 0.62)')
+  wideStreak.addColorStop(0.42, 'rgba(130, 198, 255, 0.24)')
+  wideStreak.addColorStop(0.72, 'rgba(148, 110, 255, 0.09)')
+  wideStreak.addColorStop(1, 'transparent')
+  fctx.fillStyle = wideStreak
   fctx.beginPath()
   fctx.arc(0, 0, cx, 0, Math.PI * 2)
   fctx.fill()
   fctx.restore()
 
-  // Soft warm central core halo.
+  // Вторичный тонкий диагональный луч.
+  fctx.save()
+  fctx.translate(cx, cy)
+  fctx.rotate(-0.18)
+  fctx.scale(0.62, 0.032)
+  const diag = fctx.createRadialGradient(0, 0, 0, 0, 0, cx)
+  diag.addColorStop(0, 'rgba(255, 242, 204, 0.55)')
+  diag.addColorStop(0.35, 'rgba(255, 186, 108, 0.18)')
+  diag.addColorStop(1, 'transparent')
+  fctx.fillStyle = diag
+  fctx.beginPath()
+  fctx.arc(0, 0, cx, 0, Math.PI * 2)
+  fctx.fill()
+  fctx.restore()
+
+  // Вертикальный короткий дифракционный луч.
+  fctx.save()
+  fctx.translate(cx, cy)
+  fctx.scale(0.035, 0.92)
+  const vert = fctx.createRadialGradient(0, 0, 0, 0, 0, height / 2)
+  vert.addColorStop(0, 'rgba(255, 250, 232, 0.62)')
+  vert.addColorStop(0.4, 'rgba(255, 198, 122, 0.18)')
+  vert.addColorStop(1, 'transparent')
+  fctx.fillStyle = vert
+  fctx.beginPath()
+  fctx.arc(0, 0, height / 2, 0, Math.PI * 2)
+  fctx.fill()
+  fctx.restore()
+
+  // Мягкое объёмное свечение ядра звезды.
   const halo = fctx.createRadialGradient(cx, cy, 0, cx, cy, height * 0.48)
-  halo.addColorStop(0, 'rgba(255, 250, 232, 0.85)')
-  halo.addColorStop(0.32, 'rgba(255, 192, 92, 0.36)')
+  halo.addColorStop(0, 'rgba(255, 252, 238, 0.92)')
+  halo.addColorStop(0.28, 'rgba(255, 196, 98, 0.42)')
+  halo.addColorStop(0.62, 'rgba(232, 128, 62, 0.12)')
   halo.addColorStop(1, 'transparent')
   fctx.fillStyle = halo
   fctx.fillRect(0, 0, width, height)

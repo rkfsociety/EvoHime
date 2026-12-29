@@ -683,16 +683,25 @@ function drawDistrictPlatform(
     if (!ringed) return
     ctx.save()
     ctx.rotate(tilt)
-    // Декоративные кольца не являются маршрутами. Тонкие неоднородные
-    // полосы, промежутки и полупрозрачные края читаются как один материал.
+    // Декоративные кольца: выразительные многослойные дуги с щелью Кассини.
     for (const [factor, width, opacity] of [
-      [1.015, 1.45, .19], [1.04, .8, .30], [1.065, 1.2, .38], [1.09, .6, .23], [PLANET_RING_OUTER_FACTOR, .55, .18]
+      [1.018, 2.0, .24], [1.042, 1.0, .38], [1.064, 1.85, .52], [1.092, .75, .28], [PLANET_RING_OUTER_FACTOR, .85, .30]
     ] as const) {
       ctx.beginPath()
-      ctx.ellipse(0, 0, planet * factor, planet * factor * .32, 0, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
-      ctx.strokeStyle = tint(front ? opacity : opacity * .67)
+      ctx.ellipse(0, 0, planet * factor, planet * factor * .33, 0, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2)
+      ctx.strokeStyle = tint(front ? opacity : opacity * .62)
       ctx.lineWidth = width
       ctx.stroke()
+    }
+    if (front) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.beginPath()
+      ctx.ellipse(0, 0, planet * 1.064, planet * 1.064 * .33, 0, 0.25, Math.PI - 0.25)
+      ctx.strokeStyle = tint(.22)
+      ctx.lineWidth = 2.6
+      ctx.stroke()
+      ctx.restore()
     }
     ctx.restore()
   }
@@ -700,12 +709,13 @@ function drawDistrictPlatform(
   if (layer === 'base') {
     paintRings(false)
     // Тихий атмосферный ореол вокруг всех планет, а не датчик активности.
-    const halo = ctx.createRadialGradient(0, 0, planet * .84, 0, 0, radius * 1.08)
+    const halo = ctx.createRadialGradient(0, 0, planet * .80, 0, 0, radius * 1.12)
     halo.addColorStop(0, tint(0))
-    halo.addColorStop(.24, tint(dark ? .17 : .09))
+    halo.addColorStop(.26, tint(dark ? .26 : .11))
+    halo.addColorStop(.60, tint(dark ? .08 : .03))
     halo.addColorStop(1, tint(0))
     ctx.fillStyle = halo
-    ctx.fillRect(-radius * 1.08, -radius * 1.08, radius * 2.16, radius * 2.16)
+    ctx.fillRect(-radius * 1.12, -radius * 1.12, radius * 2.24, radius * 2.24)
   }
 
   ctx.save()
@@ -736,17 +746,27 @@ function drawDistrictPlatform(
   paintRings(true)
 }
 
-/** Реальная привязка агента: дешёвый локальный overlay, не новый растр. */
+/** Реальная привязка агента: pre-baked additive glow вместо per-frame gradient. */
 function drawPlanetAccessHalo(ctx: CanvasRenderingContext2D, radius: number, hue: number): void {
+  const sprite = getGlowSprite(`hsl(${hue}, 82%, 68%)`)
+  const outer = radius * 1.52
+  if (sprite) {
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    ctx.globalAlpha *= 0.42
+    ctx.drawImage(sprite, -outer, -outer, outer * 2, outer * 2)
+    ctx.restore()
+    return
+  }
   const planet = planetBodyRadius(radius)
-  const outer = radius * 1.24
-  const glow = ctx.createRadialGradient(0, 0, planet * .86, 0, 0, outer)
+  const fallbackOuter = radius * 1.24
+  const glow = ctx.createRadialGradient(0, 0, planet * .86, 0, 0, fallbackOuter)
   glow.addColorStop(0, districtTint(hue, 0))
   glow.addColorStop(.22, districtTint(hue, .36))
   glow.addColorStop(.62, districtTint(hue, .12))
   glow.addColorStop(1, districtTint(hue, 0))
   ctx.fillStyle = glow
-  ctx.fillRect(-outer, -outer, outer * 2, outer * 2)
+  ctx.fillRect(-fallbackOuter, -fallbackOuter, fallbackOuter * 2, fallbackOuter * 2)
 }
 
 /** Дешёвая сфера того же физического радиуса; без создания растров. */
@@ -813,10 +833,12 @@ function drawCompactPlanet(
 /** Stable opaque nebula texture; star layers are cached separately for depth. */
 function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number, palette: PulsePalette): void {
   const dark = Number.parseInt(palette.background.slice(1, 3), 16) < 100
-  const bg = ctx.createRadialGradient(width * .48, height * .44, 0, width * .50, height * .50, Math.max(width, height) * .78)
-  bg.addColorStop(0, dark ? '#171024' : palette.background)
-  bg.addColorStop(.55, dark ? '#0c0920' : palette.background)
-  bg.addColorStop(1, dark ? '#03040d' : palette.edge)
+  const span = Math.max(width, height)
+  const bg = ctx.createRadialGradient(width * .48, height * .46, 0, width * .50, height * .50, span * .82)
+  bg.addColorStop(0, dark ? '#181130' : palette.background)
+  bg.addColorStop(.45, dark ? '#0c0922' : palette.background)
+  bg.addColorStop(.82, dark ? '#050514' : palette.edge)
+  bg.addColorStop(1, dark ? '#020208' : palette.edge)
   ctx.fillStyle = bg
   ctx.fillRect(0, 0, width, height)
   if (!dark) return
@@ -825,23 +847,51 @@ function paintCosmicBackdrop(ctx: CanvasRenderingContext2D, width: number, heigh
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
     return seed / 4294967296
   }
-  const span = Math.max(width, height)
-  // Diffuse, diagonal dust lane, made of overlapping soft clouds.
   ctx.save()
-  for (let i = 0; i < 42; i += 1) {
+  // Широкое галактическое свечение вдоль диагонали.
+  const coreA = ctx.createRadialGradient(width * .18, height * .22, 0, width * .18, height * .22, span * .52)
+  coreA.addColorStop(0, 'rgba(138, 66, 198, 0.20)')
+  coreA.addColorStop(0.45, 'rgba(42, 92, 186, 0.10)')
+  coreA.addColorStop(1, 'transparent')
+  ctx.fillStyle = coreA
+  ctx.fillRect(0, 0, width, height)
+
+  const coreB = ctx.createRadialGradient(width * .84, height * .76, 0, width * .84, height * .76, span * .56)
+  coreB.addColorStop(0, 'rgba(56, 128, 224, 0.22)')
+  coreB.addColorStop(0.45, 'rgba(128, 62, 168, 0.11)')
+  coreB.addColorStop(1, 'transparent')
+  ctx.fillStyle = coreB
+  ctx.fillRect(0, 0, width, height)
+
+  const coreWarm = ctx.createRadialGradient(width * .78, height * .20, 0, width * .78, height * .20, span * .36)
+  coreWarm.addColorStop(0, 'rgba(224, 122, 108, 0.14)')
+  coreWarm.addColorStop(0.5, 'rgba(168, 72, 138, 0.06)')
+  coreWarm.addColorStop(1, 'transparent')
+  ctx.fillStyle = coreWarm
+  ctx.fillRect(0, 0, width, height)
+
+  // Diffuse, diagonal dust lane, made of overlapping soft clouds.
+  for (let i = 0; i < 48; i += 1) {
     const along = random()
     const x = width * (along * 1.18 - .09)
-    const y = height * (.77 - along * .53 + (random() - .5) * .35)
-    const extent = span * (.075 + random() * .16)
-    const tint = i % 4 === 0 ? '#934cbb' : i % 3 === 0 ? '#2d6ca7' : '#55326f'
+    const y = height * (.77 - along * .53 + (random() - .5) * .38)
+    const extent = span * (.08 + random() * .17)
+    const tint = i % 5 === 0 ? '#c86896' : i % 4 === 0 ? '#934cbb' : i % 3 === 0 ? '#2b70b8' : '#55327a'
     const cloud = ctx.createRadialGradient(x, y, 0, x, y, extent)
-    cloud.addColorStop(0, tint + (i % 3 === 0 ? '23' : '16'))
-    cloud.addColorStop(.42, tint + '0b')
+    cloud.addColorStop(0, tint + (i % 3 === 0 ? '28' : '1a'))
+    cloud.addColorStop(.42, tint + '0d')
     cloud.addColorStop(1, 'transparent')
     ctx.fillStyle = cloud
     ctx.fillRect(x - extent, y - extent, extent * 2, extent * 2)
   }
   paintNebula(ctx, width, height)
+
+  // Мягкая кинематографическая виньетка для глубины и контраста.
+  const vignette = ctx.createRadialGradient(width * .5, height * .5, Math.min(width, height) * .34, width * .5, height * .5, span * .72)
+  vignette.addColorStop(0, 'transparent')
+  vignette.addColorStop(1, 'rgba(2, 2, 10, 0.48)')
+  ctx.fillStyle = vignette
+  ctx.fillRect(0, 0, width, height)
   ctx.restore()
 }
 /** Small module glyphs describe the existing module kind, not its activity. */
@@ -1913,6 +1963,50 @@ export function HivePulseScene({
           for (const radial of orbitRadii(initial.agents)) strokeOrbit(radial, palette.accent + '4a')
         }
         for (const radial of clusterOrbits) strokeOrbit(radial, palette.accent + '58', true)
+
+        // Астрометрические засечки на внешней орбите (ощущение высокоточной звёздной карты).
+        if (maxOrbit > 0) {
+          ctx.save()
+          ctx.strokeStyle = palette.accent + '42'
+          for (let tick = 0; tick < 24; tick += 1) {
+            const angle = (tick * Math.PI * 2) / 24
+            const major = tick % 6 === 0
+            const inner = maxOrbit * (major ? 0.96 : 0.98)
+            const outer = maxOrbit * (major ? 1.04 : 1.02)
+            ctx.lineWidth = major ? 1.4 : 0.85
+            ctx.beginPath()
+            ctx.moveTo(Math.cos(angle) * inner * sx, Math.sin(angle) * inner * sy)
+            ctx.lineTo(Math.cos(angle) * outer * sx, Math.sin(angle) * outer * sy)
+            ctx.stroke()
+          }
+          ctx.restore()
+        }
+
+        // Мягкий орбитальный световой шлейф (wake) позади каждой планеты вдоль её орбиты.
+        if (cosmicDark) {
+          ctx.save()
+          ctx.globalCompositeOperation = 'lighter'
+          ctx.lineCap = 'round'
+          for (const cluster of cityLayout.clusters) {
+            const pose = poses.get(cluster.id)
+            if (!pose) continue
+            const dx = (pose.x - cityLayout.centerX) / sx
+            const dy = (pose.y - cityLayout.centerY) / sy
+            const radial = Math.hypot(dx, dy)
+            if (radial < 12) continue
+            const headAngle = Math.atan2(dy, dx)
+            for (let seg = 0; seg < 4; seg += 1) {
+              const a0 = headAngle - (seg + 1) * 0.085
+              const a1 = headAngle - seg * 0.085
+              ctx.beginPath()
+              ctx.ellipse(0, 0, radial * sx, radial * sy, 0, a0, a1)
+              ctx.strokeStyle = districtTint(cluster.accentHue, 0.24 * (1 - seg / 4))
+              ctx.lineWidth = 2.6 - seg * 0.45
+              ctx.stroke()
+            }
+          }
+          ctx.restore()
+        }
         ctx.restore()
       }
       for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses, hoveredRef.current, selectedRef.current, palette)
@@ -2092,13 +2186,14 @@ export function HivePulseScene({
           const opacity = dim * alphaFor(agent.id)
           ctx.globalAlpha = opacity * (state === 'idle' ? 0.45 : state === 'wait' ? 0.72 : 1)
           if (agent.busy && state !== 'wait') {
-            const glow = ctx.createRadialGradient(agent.x, agent.y, 0, agent.x, agent.y, 34)
-            glow.addColorStop(0, `${color}27`)
-            glow.addColorStop(1, 'transparent')
-            ctx.fillStyle = glow
-            ctx.beginPath()
-            ctx.arc(agent.x, agent.y, 34, 0, Math.PI * 2)
-            ctx.fill()
+            const glowSprite = getGlowSprite(color)
+            if (glowSprite) {
+              ctx.save()
+              ctx.globalCompositeOperation = 'lighter'
+              ctx.globalAlpha = opacity * 0.36
+              ctx.drawImage(glowSprite, agent.x - 42, agent.y - 42, 84, 84)
+              ctx.restore()
+            }
           }
           // Кешированный механический корпус вращается отдельно от читаемого индикатора.
           const materialKey = `${agent.role}:${roleColor}`
@@ -2186,11 +2281,11 @@ export function HivePulseScene({
           const flare = cosmicDark ? getStarFlareSprite() : null
           if (flare) {
             const flareBreath = animateActivity ? 0.94 + 0.08 * Math.sin(ambientTime * 1.9) : 1
-            const fw = cityLayout.queenRadius * 4.9 * flareBreath
-            const fh = cityLayout.queenRadius * 1.48 * flareBreath
+            const fw = cityLayout.queenRadius * 6.4 * flareBreath
+            const fh = cityLayout.queenRadius * 1.95 * flareBreath
             ctx.save()
             ctx.globalCompositeOperation = 'lighter'
-            ctx.globalAlpha = dim * (paused ? 0.35 : 0.78)
+            ctx.globalAlpha = dim * (paused ? 0.35 : 0.88)
             ctx.drawImage(flare, -fw / 2, -fh / 2, fw, fh)
             ctx.restore()
           }
@@ -2198,20 +2293,21 @@ export function HivePulseScene({
           const compassRot = animateActivity ? ambientTime * 0.14 : 0
           ctx.save()
           ctx.rotate(compassRot)
-          const compassRadius = cityLayout.queenRadius * 1.65
+          const compassRadius = cityLayout.queenRadius * 1.68
           ctx.beginPath()
           ctx.arc(0, 0, compassRadius, 0, Math.PI * 2)
           ctx.setLineDash([12, 10, 3, 10])
           ctx.strokeStyle = palette.working
-          ctx.globalAlpha = dim * 0.24
-          ctx.lineWidth = 1
+          ctx.globalAlpha = dim * 0.28
+          ctx.lineWidth = 1.05
           ctx.stroke()
           ctx.setLineDash([])
-          for (let tick = 0; tick < 4; tick += 1) {
-            const a = (tick * Math.PI) / 2
+          for (let tick = 0; tick < 8; tick += 1) {
+            const a = (tick * Math.PI) / 4
+            const len = tick % 2 === 0 ? 6 : 3
             ctx.beginPath()
-            ctx.moveTo(Math.cos(a) * (compassRadius - 4), Math.sin(a) * (compassRadius - 4))
-            ctx.lineTo(Math.cos(a) * (compassRadius + 5), Math.sin(a) * (compassRadius + 5))
+            ctx.moveTo(Math.cos(a) * (compassRadius - len), Math.sin(a) * (compassRadius - len))
+            ctx.lineTo(Math.cos(a) * (compassRadius + len), Math.sin(a) * (compassRadius + len))
             ctx.stroke()
           }
           ctx.restore()
