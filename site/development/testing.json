@@ -2,6 +2,113 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ordinary-api-readonly-review-core1008-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001008",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 5,
+        "toolCalls": 4,
+        "inputTokens": 57661,
+        "outputTokens": 1034,
+        "totalTokens": 58695
+      },
+      "source": "docs/local-assistant-ordinary-chat-admission.md",
+      "note": {
+        "ru": "Повтор простого анализа двух файлов через локальный API: 5 запросов и 5 ответов, 4 успешных инструмента. Содержание ответа верно, зафиксирована проверка без изменения файлов, но финальная смысловая сверка недоступна, поэтому итог partial. Подтверждены фиксированные настройки режима только чтения. Кеш и время не измерены.",
+        "en": "Replay of a simple two-file analysis through the local API: five requests and five responses, four successful tools. The answer content is correct and verification without file mutation was recorded, but final semantic review was unavailable, so the outcome remained partial. Fixed read-only settings were confirmed. Cache and duration were not measured."
+      }
+    },
+    {
+      "id": "local-assistant-update-status-stale-shell256-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/architecture/local-assistant-updater.md",
+      "note": {
+        "ru": "После подтверждённой локальной установки совместимого выпуска 1372 фактически установлены оболочка 256, Core 1008, UI 571 и CLI 117. Два подписанных запроса статуса с фазой idle вернули устаревшие оболочку 255, Core 1007, UI 570 и CLI 116. Ранее статус и проверка обновления были доступны; удалённая установка не выполнялась. Версия отдельного обновляющего модуля и длительность не подтверждены.",
+        "en": "After verified local installation of compatible release 1372, installed versions were Shell host 256, Core 1008, UI 571 and CLI 117. Two signed idle-phase status requests returned stale Shell host 255, Core 1007, UI 570 and CLI 116. Status and update check had worked earlier; remote installation was not performed. Independent updater version and duration were not confirmed."
+      }
+    },
+    {
+      "id": "local-assistant-navigation-receipts-ui571-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.0571",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "note": {
+        "ru": "Подписанные запросы навигации к настройкам, контексту, сводке и обычному чату получили подтверждённые квитанции применения. Скриншот не запрашивался; независимая визуальная приёмка не проводилась.",
+        "en": "Signed navigation requests for settings, context, summary and ordinary chat received applied receipts. A screenshot was not requested; independent visual acceptance was not performed."
+      }
+    },
+    {
+      "id": "ordinary-api-readonly-complex-core1007-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001007",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 43,
+        "toolCalls": 61,
+        "inputTokens": 771014,
+        "outputTokens": 45104,
+        "totalTokens": 816118,
+        "cachedTokens": 278016
+      },
+      "source": "docs/local-assistant-ordinary-chat-admission.md",
+      "note": {
+        "ru": "Живой анализ обычной задачи через локальный API в режиме чтения: 43 запроса и 43 ответа, 61 вызов инструментов, из них 6 ожидаемых отказов политики внешних фильтров Git. Core ошибочно потребовал изменение и проверку; финальная сверка также недоступна. Данные кеша входят во входящие токены, а не прибавляются к ним. Исправление требует подтверждения после публикации.",
+        "en": "Live ordinary task analysis via a read-only local API: 43 requests and 43 responses, 61 tool calls including six expected Git external-filter policy refusals. Core incorrectly required mutation and verification; final review was also unavailable. Cached tokens are a subset of input tokens, not additional usage. The fix requires confirmation after publication."
+      }
+    },
+    {
+      "id": "ordinary-api-readonly-simple-core1007-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001007",
+      "model": "qwen/qwen4-35b",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 2,
+        "toolCalls": 1,
+        "completedTasks": 1
+      },
+      "source": "docs/local-assistant-ordinary-chat-admission.md",
+      "note": {
+        "ru": "Простой запрос чтения через локальный API: два запроса и два ответа, один успешный вызов чтения. Core подтвердил завершение, но внешний статус остался неизвестным. Изменений не было. Токены и время не подтверждены; с комплексным прогоном не сравнивается.",
+        "en": "Simple read request through the local API: two requests and two responses, one successful read call. Core confirmed completion, but the external status remained unknown. No mutation occurred. Token usage and duration are unconfirmed; not comparable with the complex run."
+      }
+    },
+    {
       "id": "hive189-core1006-survey-live-2026-12-29",
       "date": "2026-12-29",
       "platform": "Windows",
@@ -4506,6 +4613,66 @@
   ],
   "issues": [
     {
+      "id": "local-assistant-update-status-stale-2026-12-29",
+      "area": "updater",
+      "status": "open",
+      "title": {
+        "ru": "Устаревшие установленные версии в ответе API обновлений",
+        "en": "Stale installed versions in update API response"
+      },
+      "note": {
+        "ru": "Выпуск 1372 установлен локально, но два запроса продолжили возвращать версии выпуска 1371. Нужна актуальная сверка установленных модулей с сохранением семантики переустановки той же версии. Повтор после публикации.",
+        "en": "Release 1372 was installed locally, but two requests continued to return release 1371 versions. Installed modules must be observed afresh while retaining same-version repair semantics. Post-publication replay is required."
+      },
+      "source": "docs/architecture/local-assistant-updater.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "ordinary-api-readonly-delivery-contract-2026-12-29",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Лишние требования изменения при анализе через API",
+        "en": "False mutation requirement for API analysis"
+      },
+      "note": {
+        "ru": "Core 1007 ошибочно потребовал изменение и запуск проверки в задаче только чтения. Нужен контракт подтверждённого режима с сохранением требований доказательств и финальной сверки; повтор установленной версии необходим.",
+        "en": "Core 1007 incorrectly required mutation and verification in a read-only request. The admitted mode must determine the delivery contract while preserving evidence and final review requirements; an installed-version replay is needed."
+      },
+      "source": "docs/local-assistant-ordinary-chat-admission.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "ordinary-api-task-terminal-status-2026-12-29",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Завершённая задача имеет неизвестный внешний статус",
+        "en": "Completed task has unknown external status"
+      },
+      "note": {
+        "ru": "На Core 1007 простое чтение завершилось, но API не подтвердил точный результат. Необходима проекция актуального типизированного события завершения, повтор после публикации.",
+        "en": "On Core 1007 a simple read completed but the API did not confirm the exact outcome. A projection of the current typed terminal event and a post-publication replay are required."
+      },
+      "source": "docs/local-assistant-ordinary-chat-admission.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
+    {
       "id": "ordinary-api-readonly-review-unavailable-2026-12-29",
       "area": "core",
       "status": "open",
@@ -4514,8 +4681,8 @@
         "en": "Ordinary API task final review unavailable"
       },
       "note": {
-        "ru": "Два запроса сверки без учёта использования; точная причина пока неизвестна. Не помечать успех без результата проверки.",
-        "en": "Two review requests lacked reported usage; the exact cause is still unknown. Do not mark success without verification."
+        "ru": "Два запроса сверки без учёта использования; точная причина пока неизвестна. Не помечать успех без результата проверки. Повтор на Core 1007 также не получил подтверждённую финальную сверку; причина остаётся открытой. На Core 1008 корректный простой отчёт с подтверждённым чтением снова остался partial из-за недоступной смысловой сверки.",
+        "en": "Two review requests lacked reported usage; the exact cause is still unknown. Do not mark success without verification. The Core 1007 replay also lacked confirmed final review; the cause remains open. On Core 1008 a correct simple report backed by confirmed reads again remained partial because semantic review was unavailable."
       },
       "source": "docs/architecture/local-assistant-bridge.md",
       "history": [

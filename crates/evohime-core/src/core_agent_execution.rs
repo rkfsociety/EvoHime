@@ -345,6 +345,126 @@ fn restrict_project_review_delivery(requirements: &mut DeliveryRequirements) {
     requirements.commit = false;
 }
 
+/// Only affirmative effect requests are blockers for an admitted read-only
+/// task. A proposed change or regression test in a report is not an effect.
+/// This is delivery accounting, never a permission grant; the final review
+/// still compares the original request with the observed result.
+fn local_assistant_explicit_effect_requested(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    // Contrast and sequential conjunctions introduce a separate action. A
+    // coordinated "don't edit or run tests" remains one prohibition.
+    let clauses = [
+        " затем ",
+        " после этого ",
+        " но ",
+        " then ",
+        " after that ",
+        " but ",
+    ]
+    .iter()
+    .fold(lower, |text, boundary| text.replace(boundary, ";"));
+    clauses.split(['.', ';', ',', '\n']).any(|clause| {
+        let clause =
+            clause.trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '*' | '`'));
+        let clause = clause
+            .strip_prefix("please ")
+            .or_else(|| clause.strip_prefix("пожалуйста "))
+            .unwrap_or(clause);
+        if [
+            "не ",
+            "без ",
+            "do not ",
+            "don't ",
+            "never ",
+            "without ",
+            "укажи ",
+            "предложи ",
+            "объясни ",
+            "опиши ",
+            "suggest ",
+            "explain ",
+            "describe ",
+            "recommend ",
+        ]
+        .iter()
+        .any(|prefix| clause.starts_with(prefix))
+        {
+            return false;
+        }
+        let unnegated = |marker: &str| {
+            evohime_context_budget::loadout::contains_unnegated_keyword(clause, marker)
+        };
+        [
+            "исправь",
+            "реализуй",
+            "внедри",
+            "измени",
+            "изменяй",
+            "внеси",
+            "добавь",
+            "удали",
+            "отредактируй",
+            "создай файл",
+            "сохрани файл",
+            "напиши тест в файл",
+            "запусти",
+            "запускай",
+            "прогони тест",
+            "выполни тест",
+            "выполни сборк",
+            "собери проект",
+            "выполни команду",
+            "закоммить",
+            "коммитни",
+            "сделай коммит",
+            "сделай commit",
+            "выполни commit",
+            "запушь",
+            "сделай push",
+            "выполни push",
+            "отправь в main",
+            "apply the patch",
+            "implement the",
+            "edit the file",
+            "modify the file",
+            "change the file",
+            "write a file",
+            "write to a file",
+            "create a file",
+            "delete the file",
+            "add a regression test",
+            "run the tests",
+            "run tests",
+            "execute tests",
+            "build the project",
+            "commit the changes",
+            "push the changes",
+            "run git commit",
+            "run git push",
+        ]
+        .iter()
+        .any(|marker| unnegated(marker))
+            || DeliveryRequirements::from_prompt(clause).verification_command
+            || matches!(
+                clause,
+                "commit" | "push" | "git commit" | "git push" | "build"
+            )
+            || [
+                "fix ",
+                "implement ",
+                "edit ",
+                "modify ",
+                "run ",
+                "execute ",
+                "push to ",
+                "git push ",
+                "git commit ",
+            ]
+            .iter()
+            .any(|prefix| clause.starts_with(prefix))
+    })
+}
+
 /// The enforceable scope of the current task. Natural-language routing has
 /// not yet been replaced by a typed request for all actions; its historical
 /// behavior is deliberately labelled legacy instead of treating a keyword
@@ -352,6 +472,7 @@ fn restrict_project_review_delivery(requirements: &mut DeliveryRequirements) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TaskIntentScope {
     WorkspaceReview,
+    LocalAssistantReadOnly,
     LegacyNaturalLanguage,
 }
 
@@ -367,6 +488,7 @@ struct TaskIntentContract {
     delivery: DeliveryRequirements,
     workspace_research: bool,
     desktop_push_requested: bool,
+    blocked_read_only_effect: bool,
 }
 
 impl TaskIntentContract {
@@ -374,6 +496,7 @@ impl TaskIntentContract {
         prompt: &str,
         assignment: &str,
         direct_workspace_review_supported: bool,
+        local_assistant_read_only: bool,
     ) -> Self {
         let mut routing = evohime_context_budget::route_intent(
             &crate::context_budget::default_intent_rules(),
@@ -382,8 +505,26 @@ impl TaskIntentContract {
         );
         let legacy_route_mutation_hint = routing.allows_mutation;
         let mut delivery = DeliveryRequirements::from_prompt(assignment);
-        let scope = if direct_workspace_review_supported && project_recommendations_only(assignment)
-        {
+        let blocked_read_only_effect =
+            local_assistant_read_only && local_assistant_explicit_effect_requested(assignment);
+        let scope = if local_assistant_read_only {
+            // The authenticated admission and runtime ceiling are authoritative.
+            // Words such as "change" and "test" may describe proposed work.
+            // Keep actually requested effects as a separate, unavailable
+            // obligation instead of giving the model impossible tools.
+            let research = !blocked_read_only_effect || delivery.research;
+            delivery = DeliveryRequirements {
+                research,
+                ..DeliveryRequirements::default()
+            };
+            routing.intent = "research".to_string();
+            routing.allows_mutation = false;
+            routing.fallback = false;
+            routing
+                .matched_rules
+                .insert(0, "task-contract/local-assistant-read-only".to_string());
+            TaskIntentScope::LocalAssistantReadOnly
+        } else if direct_workspace_review_supported && project_recommendations_only(assignment) {
             restrict_project_review_delivery(&mut delivery);
             // The deterministic router's legacy substring matches are only
             // hints. The explicit current review narrows their decision.
@@ -399,10 +540,11 @@ impl TaskIntentContract {
         };
         Self {
             scope,
-            workspace_research: scope == TaskIntentScope::WorkspaceReview
+            workspace_research: scope != TaskIntentScope::LegacyNaturalLanguage
                 || requires_workspace_research_catalog_for_intent(prompt, &routing),
-            desktop_push_requested: scope != TaskIntentScope::WorkspaceReview
+            desktop_push_requested: scope == TaskIntentScope::LegacyNaturalLanguage
                 && desktop_push_requested(prompt),
+            blocked_read_only_effect,
             routing,
             legacy_route_mutation_hint,
             delivery,
@@ -416,12 +558,19 @@ impl TaskIntentContract {
     fn scope_name(&self) -> &'static str {
         match self.scope {
             TaskIntentScope::WorkspaceReview => "workspace_review",
+            TaskIntentScope::LocalAssistantReadOnly => "local_assistant_read_only",
             TaskIntentScope::LegacyNaturalLanguage => "legacy_natural_language",
         }
     }
 
     fn allows_tool(&self, name: &str) -> bool {
-        !self.is_workspace_review() || project_review_tool_allowed(name)
+        match self.scope {
+            TaskIntentScope::WorkspaceReview => project_review_tool_allowed(name),
+            TaskIntentScope::LocalAssistantReadOnly => {
+                evohime_tool_runtime::local_assistant_read_only_tool_allowed(name)
+            }
+            TaskIntentScope::LegacyNaturalLanguage => true,
+        }
     }
 
     fn effective_routing(
@@ -432,8 +581,8 @@ impl TaskIntentContract {
         // Keep legacy tasks compatible until typed action contracts cover all
         // their effects (desktop/browser, CLI, Hive). A confirmed review can
         // never be promoted by permission capability.
-        decision.allows_mutation =
-            !self.is_workspace_review() && (decision.allows_mutation || full_access_capability);
+        decision.allows_mutation = self.scope == TaskIntentScope::LegacyNaturalLanguage
+            && (decision.allows_mutation || full_access_capability);
         decision
     }
 }
@@ -4409,6 +4558,7 @@ impl ToolAgent {
             &prompt,
             assignment,
             !hive_world && agent_depth == 0 && !self_development_intent,
+            local_assistant_read_only,
         );
         let hive_child_contract = HiveChildDeliveryContract::resolve(
             hive_world,
@@ -4611,6 +4761,7 @@ impl ToolAgent {
                 "effective_mutation_loadout": mutation_intent,
                 "workspace_research": task_intent.workspace_research,
                 "desktop_push_requested": task_intent.desktop_push_requested,
+                "blocked_read_only_effect": task_intent.blocked_read_only_effect,
                 "hive_child_delivery_contract": hive_child_contract.map(HiveChildDeliveryContract::name),
                 "role_operations_left_to_queen": &deferred_role_requirements
             }),
@@ -4694,7 +4845,8 @@ impl ToolAgent {
         let mut delivery_requirements = hive_child_contract
             .map(|contract| contract.requirements(task_intent.delivery))
             .unwrap_or(task_intent.delivery);
-        let standalone_text_visual = !desktop.is_empty()
+        let standalone_text_visual = !local_assistant_read_only
+            && !desktop.is_empty()
             && agent_depth == 0
             && !hive_world
             && !pulse_task
@@ -4705,7 +4857,8 @@ impl ToolAgent {
                 standalone_chat,
                 &context.workspace_root,
             );
-        let desktop_document_preparation = !desktop.is_empty()
+        let desktop_document_preparation = !local_assistant_read_only
+            && !desktop.is_empty()
             && agent_depth == 0
             && !hive_world
             && !pulse_task
@@ -4732,7 +4885,8 @@ impl ToolAgent {
             .then(|| crate::window_snapshot::exact_new_document_text(assignment))
             .flatten()
             .map(str::to_owned);
-        if standalone_chat
+        if !local_assistant_read_only
+            && standalone_chat
             && isolated_browser_requested
             && ![
                 "сохрани файл",
@@ -4760,8 +4914,9 @@ impl ToolAgent {
             delivery_requirements.commit = true;
             delivery_requirements.verification = true;
         }
-        if self_development_intent
-            || (context.workspace_root.as_os_str().is_empty() && eva_workspace_isolated)
+        if !local_assistant_read_only
+            && (self_development_intent
+                || (context.workspace_root.as_os_str().is_empty() && eva_workspace_isolated))
         {
             // Self-development tools own a separate successful-test gate. Do
             // not require the unrelated task-workspace `bash` and
@@ -4875,6 +5030,7 @@ impl ToolAgent {
                 || source_report.review_required()
                 || (self.journal.is_some()
                     && (has_active_goal
+                        || local_assistant_read_only
                         || delivery_requirements.research
                         || delivery_requirements.mutation
                         || delivery_requirements.verification
@@ -5181,11 +5337,15 @@ impl ToolAgent {
         } else {
             delivery_requirements.degrade_unavailable(&tool_names)
         };
-        let blocked_child_requirements = if hive_child_role {
+        let mut blocked_delivery_requirements = if hive_child_role {
             unavailable_delivery_requirements(&dropped_requirements)
         } else {
             Vec::new()
         };
+        if task_intent.blocked_read_only_effect {
+            blocked_delivery_requirements
+                .push("выполнить запрошенные изменения или команды (режим только чтения)");
+        }
         if !dropped_requirements.is_empty() {
             write_model_trace(
                 "task.delivery_requirements_degraded",
@@ -5443,10 +5603,10 @@ impl ToolAgent {
                 ));
             }
         }
-        if !blocked_child_requirements.is_empty() {
+        if !blocked_delivery_requirements.is_empty() {
             system_prompt.push_str(&format!(
-                "\nНедоступные требования этой роли: {}. Выполни доступные независимые шаги и сообщи точный блокер. Не повторяй недоступную операцию.",
-                blocked_child_requirements.join(", ")
+                "\nНедоступные требования этой задачи: {}. Выполни доступные независимые шаги и сообщи точный блокер. Не повторяй недоступную операцию.",
+                blocked_delivery_requirements.join(", ")
             ));
         }
         if hive_world && child_role.is_some() && delivery_requirements.research {
@@ -5456,7 +5616,7 @@ impl ToolAgent {
             }
         }
         if local_assistant_read_only {
-            system_prompt.push_str("\nЭтот запрос доверенного локального ассистента допускает только чтение зарегистрированного проекта. Используй объявленные инструменты файлов и локального Git. Не запускай подзадачи, команды, проверки или публикацию, не сохраняй память. Если цель требует изменений, сообщи, что необходим отдельный режим.");
+            system_prompt.push_str("\nЭтот запрос доверенного локального ассистента допускает только чтение зарегистрированного проекта. Используй объявленные инструменты файлов и локального Git. Не запускай подзадачи, команды, проверки или публикацию, не сохраняй память. Если цель требует изменений, сообщи, что необходим отдельный режим. Описать минимальную правку или регрессионный тест в отчёте разрешено: не выдавай описание за выполненную правку или тест. Если локальный Git отклоняет git_status, git_diff или git_list_changed_files с local_assistant_git_external_filter, не повторяй эти вызовы: используй чтение, поиск и разрешённую локальную историю, явно укажи, что состояние рабочего дерева не подтверждено.");
         }
         if (inherited.0 || inherited.1)
             && hive_child_contract != Some(HiveChildDeliveryContract::Test)
@@ -5493,7 +5653,9 @@ impl ToolAgent {
         if source_report.links {
             system_prompt.push_str("\n\nФормат отчёта: пользователь запросил ссылки. Приведи прямые проверенные URL для внешних источников, а для локальных документов — доступные ссылки/пути. Название команды или хеш без ссылки не заменяют запрошенную ссылку. Не выдумывай адреса.");
         }
-        if let Some(branch) = source_report.remote_ci_branch {
+        if local_assistant_read_only && source_report.remote_ci_branch.is_some() {
+            system_prompt.push_str("\n\nУдалённая история и CI не доступны в режиме только чтения локального проекта. Не подменяй их кешем origin; укажи, что не подтверждено.");
+        } else if let Some(branch) = source_report.remote_ci_branch {
             system_prompt.push_str(&format!(
                 "\n\nАктуальность отчёта о ветке {branch}: сначала через bash с program=gh и args=[api, repos/{{owner}}/{{repo}}/commits?sha={branch}&per_page=3] (endpoint одним аргументом; число подбери под запрос) прочитай удалённую историю и полный SHA HEAD. Альтернатива: bash program=git args=[ls-remote, origin, refs/heads/{branch}], локальная история только при совпадении полного SHA. Не объединяй команды, не передавай git log как имя программы, не используй --jq для списка коммитов. origin/{branch} в git log — локальный кеш. CI: bash program=gh args=[run, list, --commit, <полный SHA>, --json, headSha,status,conclusion,url] (перечень полей одним аргументом). При запрете изменений не делай fetch/pull/commit. При отказе правила используй допустимый отдельный read-only вызов; не повторяй неверную форму. Если удалённые данные недоступны, честно сообщи ограничение и не объявляй пустой список успешным CI."
             ));
@@ -7713,13 +7875,13 @@ impl ToolAgent {
                     }
                 }
                 let unmet_delivery_requirements =
-                    unmet_delivery_with_blockers(&missing, &blocked_child_requirements);
-                if !blocked_child_requirements.is_empty() && missing.is_empty() {
+                    unmet_delivery_with_blockers(&missing, &blocked_delivery_requirements);
+                if !blocked_delivery_requirements.is_empty() && missing.is_empty() {
                     write_model_trace(
                         "task.delivery_gate.blocked",
                         serde_json::json!({
                             "task_id": task_id,
-                            "unavailable": &blocked_child_requirements,
+                            "unavailable": &blocked_delivery_requirements,
                             "actionable_remaining": 0
                         }),
                     );
@@ -7803,10 +7965,10 @@ impl ToolAgent {
                         if let Some(SurveySynthesis::InvalidArtifact(error)) = &survey_synthesis {
                             continuation.push_str(&format!(" Причина проверки карты: {error}."));
                         }
-                        if !blocked_child_requirements.is_empty() {
+                        if !blocked_delivery_requirements.is_empty() {
                             continuation.push_str(&format!(
                                 " Недоступные требования оставь как блокер, не повторяй: {}.",
-                                blocked_child_requirements.join(", ")
+                                blocked_delivery_requirements.join(", ")
                             ));
                         }
                         write_model_trace(
@@ -7814,7 +7976,7 @@ impl ToolAgent {
                             serde_json::json!({
                                 "task_id": task_id,
                                 "missing": missing,
-                                "unavailable": &blocked_child_requirements,
+                                "unavailable": &blocked_delivery_requirements,
                                 "continuation": continuation
                             }),
                         );
@@ -7974,7 +8136,7 @@ impl ToolAgent {
                     && !codex_finalizer_report_missing
                     && survey_final_error.is_none()
                     && !survey_final_partial
-                    && blocked_child_requirements.is_empty()
+                    && blocked_delivery_requirements.is_empty()
                     && (delivery_review_required || created_goal_id_in_run.is_some())
                     && delivery_review_attempts < MAX_DELIVERY_REVIEW_ATTEMPTS
                     && !delivery_review_complete_in_run
@@ -14947,7 +15109,8 @@ mod tests {
             "Review notes.md and provide recommendations",
         ] {
             assert!(super::project_recommendations_only(prompt));
-            let contract = super::TaskIntentContract::from_current_task(prompt, prompt, true);
+            let contract =
+                super::TaskIntentContract::from_current_task(prompt, prompt, true, false);
             assert!(contract.is_workspace_review());
             assert!(contract.workspace_research);
             assert!(!contract.desktop_push_requested);
@@ -15008,10 +15171,67 @@ mod tests {
             "Review the project, give recommendations and implement them",
         ] {
             assert!(!super::project_recommendations_only(prompt), "{prompt}");
-            let contract = super::TaskIntentContract::from_current_task(prompt, prompt, true);
+            let contract =
+                super::TaskIntentContract::from_current_task(prompt, prompt, true, false);
             assert_eq!(contract.scope_name(), "legacy_natural_language");
             assert!(contract.effective_routing(true).allows_mutation);
             assert!(contract.allows_tool("write"));
+        }
+    }
+
+    #[test]
+    fn local_assistant_read_only_diagnostic_has_research_not_mutation_obligations() {
+        for prompt in [
+            "В режиме только чтения проверь Core, найди причину required_mutation_idle. Не меняй файлы, не запускай сборки, не делай commit/push. Укажи минимальное изменение и регрессионный тест.",
+            "Исследуй проект. Опиши исправление и необходимые тесты, ничего не изменяй.",
+            "Read-only audit: review the project, suggest a fix and a regression test. Do not edit the file or run tests.",
+            "Please do not edit the file or run tests. Explain the issue.",
+        ] {
+            let contract = super::TaskIntentContract::from_current_task(prompt, prompt, true, true);
+            assert_eq!(contract.scope_name(), "local_assistant_read_only");
+            assert!(!contract.blocked_read_only_effect, "{prompt}");
+            assert!(contract.workspace_research);
+            assert!(!contract.desktop_push_requested);
+            assert!(!contract.effective_routing(true).allows_mutation);
+            assert!(contract.allows_tool("read"));
+            for tool in ["edit", "write", "bash", "git_commit", "git_push"] {
+                assert!(!contract.allows_tool(tool), "{tool}");
+            }
+            let mut requirements = contract.delivery;
+            super::reconcile_delivery_requirements(&mut requirements, false);
+            assert!(requirements.research);
+            assert!(!requirements.mutation);
+            assert!(!requirements.verification);
+            assert!(!requirements.verification_command);
+            assert!(!requirements.diff_check);
+            assert!(!requirements.commit);
+            assert!(requirements.degrade_unavailable(&["read".into(), "grep".into()]).is_empty());
+            assert!(!requirements.missing(false, false, false, false).is_empty());
+            assert!(requirements.missing(true, false, false, false).is_empty());
+            // Missing semantic review remains a partial result, not a pass.
+            assert_eq!(super::task_delivery_terminal_status(false, false, true), Some(crate::core_protocol::TASK_TERMINAL_PARTIAL));
+        }
+    }
+
+    #[test]
+    fn local_assistant_read_only_conflicting_effects_stay_blocked() {
+        for prompt in [
+            "В режиме только чтения изучи проект, затем исправь ошибку.",
+            "Не меняй файлы. Но запусти тесты.",
+            "Read-only audit. Apply the patch.",
+            "Run tests.",
+            "Выполни commit и push.",
+            "Git push",
+            "git push origin main",
+            "cargo test",
+            "Внеси минимальное изменение.",
+            "Please edit src/main.rs.",
+        ] {
+            let contract = super::TaskIntentContract::from_current_task(prompt, prompt, true, true);
+            assert!(contract.blocked_read_only_effect, "{prompt}");
+            assert!(!contract.effective_routing(true).allows_mutation);
+            assert!(!contract.allows_tool("write"));
+            assert!(!contract.desktop_push_requested);
         }
     }
 

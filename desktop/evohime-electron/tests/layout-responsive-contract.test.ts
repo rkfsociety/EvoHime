@@ -14,6 +14,7 @@ const projectSidebar = readFileSync(resolve(testDirectory, '../src/renderer/src/
 const projectSettingsDialog = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSettingsDialog.tsx'), 'utf8')
 const taskTimeline = readFileSync(resolve(testDirectory, '../src/renderer/src/TaskTimeline.tsx'), 'utf8')
 const appSource = readFileSync(resolve(testDirectory, '../src/renderer/src/App.tsx'), 'utf8')
+const chatDock = readFileSync(resolve(testDirectory, '../src/renderer/src/ChatUtilityDock.tsx'), 'utf8')
 const sidebarAccount = readFileSync(resolve(testDirectory, '../src/renderer/src/SidebarAccount.tsx'), 'utf8')
 const tracePanel = readFileSync(resolve(testDirectory, '../src/renderer/src/TracePanel.tsx'), 'utf8')
 
@@ -64,8 +65,8 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toMatch(/\.chat__scroll \{[^}]*overflow-y: auto;/)
     expect(stylesheet).toMatch(/\.chat__stream \{[^}]*max-width: calc\(var\(--chat-column-max\) \+ 2 \* var\(--chat-gutter\)\);/)
     expect(stylesheet).toMatch(/\.composer__inner \{[^}]*max-width: var\(--chat-column-max\);/)
-    expect(stylesheet).toMatch(/\.conversation-layout--chat-only \{[^}]*grid-template-columns: minmax\(0, 1fr\);/)
-    expect(stylesheet).toMatch(/\.conversation-side-panels \{[^}]*overflow: auto;/)
+    expect(interfaceFinish).toMatch(/\.conversation-layout--chat-only \{[^}]*grid-template-columns: minmax\(0, 1fr\) var\(--chat-dock-rail\);/)
+    expect(interfaceFinish).toMatch(/\.conversation-dock__content \{[^}]*overflow: auto;/)
   })
 
   it('moves workspace selection into the context rail and removes duplicate composer controls', () => {
@@ -265,12 +266,11 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('@media (max-width: 1080px) {\n  :root {\n    --sidebar-width: 200px;')
   })
 
-  it('keeps the trace panel from compressing the primary workspace', () => {
-    expect(stylesheet).toContain('.main__workspace {')
-    expect(stylesheet).toContain('@media (max-width: 1180px)')
-    expect(stylesheet).toContain('position: absolute;')
-    expect(stylesheet).toContain('inset: 0 0 0 auto;')
-    expect(stylesheet).toContain('width: min(400px, 100%);')
+  it('keeps context inside the same stable dock instead of introducing a third column', () => {
+    expect(interfaceFinish).toMatch(/\.conversation-dock__content > \.trace-panel \{[^}]*position: static;[^}]*width: 100%;[^}]*min-width: 0;/)
+    expect(appSource).toMatch(/<ChatUtilityDock[\s\S]*?<TracePanel[\s\S]*?<\/ChatUtilityDock>/)
+    expect(appSource).toContain("view === 'chat' && chatId !== null && dockPanel === 'context'")
+    expect(appSource).toContain("traceOpen ? uiViewMarker('chat_context') : null")
   })
 
   it('gives the trace transcript its own scroll container', () => {
@@ -280,26 +280,33 @@ describe('responsive shell layout contract', () => {
     expect(tracePanel).toContain('className="trace-panel__content"')
   })
 
-  it('turns auxiliary conversation panels into a bounded drawer on narrow windows', () => {
-    expect(stylesheet).toContain('@media (max-width: 980px)')
-    expect(stylesheet).toContain('width: min(420px, calc(100% - 20px));')
-    expect(stylesheet).toContain('grid-template-columns: minmax(0, 1fr);')
+  it('uses the measured main width for a stable wide dock and a bounded narrow drawer', () => {
+    expect(interfaceFinish).toContain('.main__body--chat { container: eva-conversation / inline-size; }')
+    expect(interfaceFinish).toMatch(/\.conversation-layout \{[^}]*grid-template-columns: minmax\(0, 1fr\) clamp\(320px, 42%, 440px\);/)
+    const narrow = interfaceFinish.slice(interfaceFinish.indexOf('@container eva-conversation (max-width: 760px)'))
+    expect(narrow).toMatch(/\.conversation-layout \{[^}]*grid-template-columns: minmax\(0, 1fr\) var\(--chat-dock-rail\);/)
+    expect(narrow).toMatch(/\.conversation-dock__content \{[^}]*position: absolute;[^}]*inset: 0 var\(--chat-dock-rail\) 0 auto;[^}]*width: min\(440px, calc\(100% - var\(--chat-dock-rail\)\)\);/)
   })
 
-  it('uses one auxiliary pane at a time and keeps it inside the chat workspace', () => {
-    expect(appSource).toContain("useState<'summary' | 'workbench' | 'browser' | 'context' | null>(null)")
-    expect(appSource).toContain('const showSidePanels = workbenchVisible || browserVisible')
-    expect(appSource).toMatch(/<TaskTimeline[\s\S]*?<div[\s\S]*?className="conversation-summary-overlay"[\s\S]*?<ChatSummaryPanel[\s\S]*?<aside className="conversation-side-panels"/)
-    for (const panel of ['summary', 'workbench', 'browser', 'context']) {
-      expect(appSource).toContain(`current === '${panel}' ? null : '${panel}'`)
-    }
-    expect(stylesheet).not.toContain('.conversation-summary-dock')
-    expect(stylesheet).not.toContain('inset-inline-end: calc(100% - var(--summary-chat-edge)')
-    expect(workspaceTheme).not.toContain('.conversation-summary-layer')
+  it('keeps one dock destination and independent summary state, with no tool buttons in the header', () => {
+    expect(appSource).toContain('useState<ChatDockPanel | null>(null)')
+    expect(appSource).toContain("const auxPanel = summaryOpen ? 'summary' : dockPanel")
+    expect(appSource).toContain('const showSidePanels = workbenchVisible || browserVisible || traceOpen')
+    expect(appSource).toContain('setDockPanel(current => current === panel ? null : panel)')
+    expect(appSource).toMatch(/<TaskTimeline[\s\S]*?className="conversation-summary-toggle"[\s\S]*?className="conversation-summary-overlay"[\s\S]*?<ChatSummaryPanel[\s\S]*?<ChatUtilityDock/)
+    const header = appSource.slice(appSource.indexOf('<header className="topbar">'), appSource.indexOf('</header>', appSource.indexOf('<header className="topbar">')))
+    for (const label of ['Сводка', 'Рабочая панель', 'Открыть браузер', 'ContextIndicator']) expect(header).not.toContain(label)
+    expect(chatDock).toContain('<aside className="conversation-side-panels"')
+    expect(chatDock).toContain('className="conversation-dock__rail"')
+    expect(chatDock).toContain("onToggle('workbench')")
+    expect(chatDock).toContain("onToggle('browser')")
   })
 
   it('keeps the summary above the existing chat without claiming a grid column at any window width', () => {
-    expect(appSource).toMatch(/conversation-layout\$\{!showSidePanels \? ' conversation-layout--chat-only' : ''\}/)
+    expect(appSource).toContain("conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}${summaryVisible ? ' conversation-layout--summary-open' : ''}")
+    expect(appSource).toContain("if (target.view === 'chat_summary') setSummaryOpen(true)")
+    expect(interfaceFinish).toContain('.conversation-layout--summary-open .conversation-dock__content { visibility: hidden; }')
+    expect(interfaceFinish).toMatch(/\.conversation-summary-toggle \{[^}]*position: absolute;[^}]*width: 26px;[^}]*height: 24px;/)
     expect(stylesheet).toMatch(/\.conversation-layout \{[^}]*position: relative;/)
     expect(stylesheet).toMatch(/\.conversation-summary-overlay \{[^}]*position: absolute;[^}]*inset: 8px 8px auto auto;[^}]*width: min\(440px, calc\(100% - 16px\)\);[^}]*max-height: calc\(100% - 16px\);/)
     expect(stylesheet).toMatch(/\.conversation-summary-overlay > \.summary-widget \{[^}]*min-height: 0;/)
@@ -332,9 +339,15 @@ describe('responsive shell layout contract', () => {
     expect(tracePanel).toContain("t('Оценка распределения')")
   })
 
-  it('allows the top and status bars to wrap instead of overflowing', () => {
-    expect(stylesheet).toContain('@media (max-width: 1080px)')
-    expect(stylesheet).toContain('.topbar {\n    height: auto;\n    min-height: 48px;\n    flex-wrap: wrap;')
+  it('keeps the title and status in stable, separately bounded groups rather than overflowing or wrapping', () => {
+    expect(appSource).toContain('className="topbar__identity"')
+    expect(appSource).toContain('className="topbar__status-group"')
+    expect(interfaceFinish).toMatch(/\.topbar \{[^}]*flex-wrap: nowrap;[^}]*height: var\(--header-height\);[^}]*container: eva-topbar \/ inline-size;/)
+    expect(interfaceFinish).toMatch(/\.topbar__identity \{[^}]*flex: 1 1 0;[^}]*min-width: 0;[^}]*overflow: hidden;/)
+    expect(interfaceFinish).toMatch(/\.topbar__identity \.topbar__title \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/)
+    expect(interfaceFinish).toMatch(/\.topbar__status-group \{[^}]*min-width: 0;[^}]*max-width: 72%;/)
+    expect(interfaceFinish).toContain('@container eva-topbar (max-width: 520px)')
+    expect(interfaceFinish).toContain('env(titlebar-area-width, 100vw)')
     expect(stylesheet).toContain('.statusbar {\n    height: auto;\n    min-height: 26px;\n    flex-wrap: wrap;')
   })
 

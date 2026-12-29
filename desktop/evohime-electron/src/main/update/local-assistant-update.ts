@@ -90,7 +90,7 @@ function privateOwnerCall(client: CorePipeClient, operation: 'local_bridge.owner
   })
 }
 
-type UpdateController = Pick<ModuleUpdateService, 'status' | 'checkForLocalAssistant'>
+type UpdateController = Pick<ModuleUpdateService, 'statusForLocalAssistant' | 'checkForLocalAssistant'>
 
 /** Started only in the packaged trusted main process. One job at a time,
  * guarded by Core's durable claim. Unknown result is never retried automatically.
@@ -134,7 +134,7 @@ export function startLocalAssistantUpdateControl(client: CorePipeClient, service
       if (expires <= Date.now()) throw new OwnerUpdateError('expired')
       if (client.state.connection !== 'connected') throw new OwnerUpdateError('disconnected')
       stage = 'check'
-      let status = service.status, outcome: CheckOutcome = 'not_requested'
+      let status = service.statusForLocalAssistant(), outcome: CheckOutcome = 'not_requested'
       if (action === 'check') {
         try {
           const checked = await service.checkForLocalAssistant()
@@ -142,7 +142,7 @@ export function startLocalAssistantUpdateControl(client: CorePipeClient, service
           outcome = checked.outcome
         } catch {
           report(stage, new OwnerUpdateError('check_unavailable'), requestedAction)
-          status = service.status; outcome = 'unavailable'
+          status = service.statusForLocalAssistant(); outcome = 'unavailable'
         }
       }
       if (stopped) return

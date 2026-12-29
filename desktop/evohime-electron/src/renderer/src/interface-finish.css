@@ -792,3 +792,235 @@ button.eva-companion:focus-visible {
 .composer__quota-chip strong { color:var(--fg); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .composer__quota-chip small { font-size:inherit; }
 .composer__quota-stale { color:var(--fg-muted); font-weight:600; }
+
+
+/* Chat header and right tool dock. The two header groups own explicit space;
+ * neither long project paths nor live status changes may overlap the title.
+ * Keep the native Windows titlebar controls reserved at every window width. */
+.topbar {
+  display: flex;
+  flex-wrap: nowrap;
+  height: var(--header-height);
+  min-height: var(--header-height);
+  gap: 8px;
+  padding-block: 0;
+  padding-inline-start: 16px;
+  padding-right: calc(12px + max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+  container: eva-topbar / inline-size;
+}
+.topbar__identity {
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 8px;
+  overflow: hidden;
+}
+.topbar__identity .topbar__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar__identity .topbar__path {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar__status-group {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 72%;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+}
+.topbar__status-group > .update-indicator { flex: 0 0 auto; }
+.topbar__status-group > .topbar-activity,
+.topbar__observation {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.topbar__observation:empty { display: none; }
+.topbar__observation > button,
+.topbar__status-group > .topbar-activity > summary {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar__status-group > .topbar-activity > summary { line-height: 28px; -webkit-app-region: no-drag; }
+@container eva-topbar (max-width: 520px) {
+  .topbar__identity .topbar__path { display: none; }
+  .topbar__status-group { gap: 4px; }
+  .topbar__status-group .topbar__panel-toggle { padding-inline: 5px; }
+}
+
+/* The measured chat workspace width, not the monitor width, determines
+ * whether the stable right dock fits. A resized left sidebar is respected. */
+.main__body--chat { container: eva-conversation / inline-size; }
+.conversation-layout {
+  --chat-dock-rail: 46px;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 42%, 440px);
+  gap: 0;
+  height: 100%;
+  min-height: 0;
+  position: relative;
+}
+.conversation-layout--chat-only {
+  grid-template-columns: minmax(0, 1fr) var(--chat-dock-rail);
+}
+.conversation-chat-column {
+  padding-block-start: 30px;
+}
+.conversation-summary-toggle {
+  position: absolute;
+  inset: 3px 12px auto auto;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-muted);
+}
+.conversation-summary-toggle:hover:not(:disabled),
+.conversation-summary-toggle[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--fg);
+  border-color: var(--border);
+}
+.conversation-chat-column > .conversation-summary-overlay {
+  inset: 32px 8px auto auto;
+  max-height: calc(100% - 40px);
+}
+.conversation-side-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--chat-dock-rail);
+  grid-template-areas: "content rail";
+  position: relative;
+  inset: auto;
+  width: auto;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg-raised);
+  box-shadow: none;
+  overflow: visible;
+}
+.conversation-side-panels > * { width: auto; }
+.conversation-layout--chat-only .conversation-side-panels {
+  grid-template-columns: var(--chat-dock-rail);
+  grid-template-areas: "rail";
+}
+.conversation-dock__rail {
+  grid-area: rail;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+  gap: 7px;
+  padding: 8px 4px;
+  background: var(--bg-raised);
+  border-left: 1px solid var(--border);
+  overflow: auto;
+}
+.conversation-dock__button,
+.conversation-dock__rail .topbar__context {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-height: 36px;
+  padding: 5px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg-muted);
+}
+.conversation-dock__button:hover:not(:disabled),
+.conversation-dock__button[aria-expanded='true'],
+.conversation-dock__rail .topbar__context--active {
+  border-color: var(--border-strong);
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+.conversation-dock__rail .topbar__context {
+  gap: 2px;
+  height: auto;
+}
+.conversation-dock__rail .topbar__context-label { display: none; }
+.conversation-dock__rail .topbar__context-percent {
+  display: block;
+  font-size: 10px;
+  line-height: 1;
+}
+.conversation-dock__content {
+  grid-area: content;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+  gap: 8px;
+  background: var(--bg-raised);
+}
+.conversation-dock__content > * { min-width: 0; width: 100%; }
+.conversation-dock__content > .trace-panel {
+  position: static;
+  inset: auto;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: hidden;
+}
+@container eva-conversation (max-width: 760px) {
+  .conversation-layout {
+    grid-template-columns: minmax(0, 1fr) var(--chat-dock-rail);
+  }
+  .conversation-side-panels {
+    position: static;
+    grid-template-columns: var(--chat-dock-rail);
+    grid-template-areas: "rail";
+  }
+  .conversation-dock__rail { position: relative; z-index: 23; }
+  .conversation-dock__content {
+    position: absolute;
+    inset: 0 var(--chat-dock-rail) 0 auto;
+    z-index: 22;
+    width: min(440px, calc(100% - var(--chat-dock-rail)));
+    border-left: 1px solid var(--border-strong);
+    box-shadow: var(--surface-shadow);
+  }
+  /* A summary overlays the chat without dismissing or resizing the dock. */
+  .conversation-layout--summary-open .conversation-dock__content { visibility: hidden; }
+}

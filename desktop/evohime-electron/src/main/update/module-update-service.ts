@@ -6,7 +6,7 @@ import { join, win32 } from 'node:path'
 import { disabledUpdateStatus, initialUpdateSteps, type UpdateStatus } from '@shared/update'
 import { parsePercent } from '@shared/updater'
 import { redactError, redactText } from '../diagnostics/redact'
-import { readInstalledModules } from './installed-modules'
+import { readInstalledModules, readInstalledModulesObservation } from './installed-modules'
 import { SHELL_FILE_UNAVAILABLE, WAITING_FOR_SHELL_FILE, type UpdaterApplyBlock } from '../updater-install-preflight'
 
 // Native updater exit code for a bounded lock acquisition timeout. The
@@ -97,6 +97,7 @@ export class ModuleUpdateService {
   private applyPollTimer: NodeJS.Timeout | null = null
   private idleApplyTimer: NodeJS.Timeout | null = null
   private lastSerialized = ''
+  private availableInstalledBaseline: Readonly<Record<string, string>> = {}
   private exitRequested = false
   private applyHandoffId: string | null = null
   private applyStatusBaseline: string | null = null
@@ -206,13 +207,44 @@ export class ModuleUpdateService {
     return this.current
   }
 
+  /** The updater may launch the new Shell before committing the installed
+   * manifest. Constructor state or an old updater.json can therefore contain
+   * the previous versions. Signed observations always re-read the installed
+   * manifest at the observation boundary; never use cached availability as
+   * evidence of installed versions. */
+  statusForLocalAssistant(): UpdateStatus {
+    const installed=readInstalledModulesObservation(this.options.installDirectory)
+    if (!installed) {
+      return {...this.current,phase:'failed',installedModules:{},availableModules:[],
+        availableModuleVersions:{},restartRequired:false,message:'Не удалось прочитать список установленных модулей.'}
+    }
+    const available=(this.current.availableModules ?? []).filter(module => {
+      const target=this.current.availableModuleVersions?.[module]
+      const baseline=this.availableInstalledBaseline[module] ?? this.current.installedModules?.[module]
+      const current=installed[module]
+      // Same-version repair can be legitimate. Discard availability only
+      // when the worker observed an older installed baseline and the new
+      // manifest now meets/exceeds that target.
+      return typeof target==='string' && !(typeof baseline==='string'
+        && installedAtLeast(current,target) && !installedAtLeast(baseline,current ?? ''))
+    })
+    const removed=available.length!==(this.current.availableModules ?? []).length
+    const staleReady=removed&&available.length===0&&['ready','available','preparing'].includes(this.current.phase)
+    return {...this.current,installedModules:installed,availableModules:available,
+      availableModuleVersions:Object.fromEntries(available.map(module=>[module,this.current.availableModuleVersions?.[module] ?? ''])),
+      restartRequired:this.current.restartRequired===true&&available.length>0,
+      ...(staleReady?{phase:'idle' as const}: {})}
+  }
+
   /** Local-assistant check never accepts paths, versions or worker arguments.
    * Keep all ordinary worker locks, retry behavior and idle auto-apply policy.
    * A busy worker is an observation, not a successful fresh check. */
   async checkForLocalAssistant(): Promise<{status: UpdateStatus; outcome: 'observed' | 'busy' | 'unavailable'}> {
-    if (!this.options.enabled) return { status: this.current, outcome: 'unavailable' }
-    if (this.checkInFlight || this.stageInFlight || this.applyInFlight) return { status: this.current, outcome: 'busy' }
-    const status = await this.check()
+    if (!this.options.enabled) return { status: this.statusForLocalAssistant(), outcome: 'unavailable' }
+    if (this.checkInFlight || this.stageInFlight || this.applyInFlight) return { status: this.statusForLocalAssistant(), outcome: 'busy' }
+    await this.check()
+    const status=this.statusForLocalAssistant()
+    if (status.phase==='failed' && Object.keys(status.installedModules ?? {}).length===0) return {status,outcome:'unavailable'}
     return { status, outcome: ['up-to-date', 'available', 'ready', 'preparing', 'failed'].includes(status.phase) ? 'observed' : 'unavailable' }
   }
 
@@ -542,11 +574,17 @@ export class ModuleUpdateService {
     // expose Retry, Skip or a completed view until its close event.
     if (!readApplyResult && this.applyInFlight && this.options.beforeBlockingApply &&
         (parsed.phase === 'ready' || parsed.phase === 'failed')) return parsed
+    const installedObservation=readInstalledModulesObservation(this.options.installDirectory)
     const available = (parsed.available ?? []).filter(
       (item): item is Required<Pick<typeof item, 'module' | 'installed' | 'available'>> & typeof item =>
         typeof item.module === 'string' && typeof item.installed === 'string' && typeof item.available === 'string'
     )
-    const installedModules = {
+    this.availableInstalledBaseline=Object.fromEntries(available.map(item=>[item.module,item.installed]))
+    // Native availability's installed value is historical check metadata.
+    // It may predate a completed component transaction; never overwrite a
+    // valid installed manifest with it. Legacy UI fallback has no authority
+    // in the signed observation method above.
+    const installedModules = installedObservation ?? {
       ...readInstalledModules(this.options.installDirectory),
       ...Object.fromEntries(available.map((item) => [item.module, item.installed]))
     }
@@ -619,6 +657,18 @@ export class ModuleUpdateService {
     }
     return parsed
   }
+}
+
+function installedAtLeast(installed: string | undefined, target: string): boolean {
+  if (typeof installed !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(installed) || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(target)) return false
+  const parts=(value:string)=>value.split('.').map(part=>part.replace(/^0+(?=[0-9])/,''))
+  const left=parts(installed),right=parts(target)
+  for(let i=0;i<3;i++){
+    const a=left[i]!,b=right[i]!
+    if(a.length!==b.length)return a.length>b.length
+    if(a!==b)return a>b
+  }
+  return true
 }
 
 function asNonNegativeNumber(value: unknown): number | null {

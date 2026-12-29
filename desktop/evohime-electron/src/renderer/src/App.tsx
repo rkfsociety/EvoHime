@@ -22,6 +22,7 @@ import { SidebarResizeHandle, useSidebarWidth } from './SidebarResizeHandle'
 import { TaskTimeline } from './TaskTimeline'
 import { ActivityIndicator } from './ActivityObservationPanel'
 import { ContextIndicator } from './ContextIndicator'
+import { ChatUtilityDock, type ChatDockPanel } from './ChatUtilityDock'
 import { LocalAssistantAccessProvider } from './LocalAssistantAccessPanel'
 import { useContextTelemetry } from './context-telemetry'
 import type { SettingsTab } from './SettingsModal'
@@ -131,28 +132,33 @@ function AppContent(): React.JSX.Element {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('provider')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const sidebar = useSidebarWidth()
-  // Дополнительные панели не должны конкурировать с чатом при первом запуске.
-  // Пользователь открывает их явно из верхней панели.
-  const [auxPanel, setAuxPanel] = useState<'summary' | 'workbench' | 'browser' | 'context' | null>(null)
+  // Сводка перекрывает чат, но не закрывает и не изменяет ширину правой панели.
+  const [summaryOpen, setSummaryOpen] = useState(false)
+  const [dockPanel, setDockPanel] = useState<ChatDockPanel | null>(null)
+  const auxPanel = summaryOpen ? 'summary' : dockPanel
+  const toggleDockPanel = (panel: ChatDockPanel): void => {
+    setSummaryOpen(false)
+    setDockPanel(current => current === panel ? null : panel)
+  }
   const [reportRequest, setReportRequest] = useState<{ chatId: string; taskId: string; nonce: number } | null>(null)
   const reportNonce = useRef(0)
   useEffect(() => {
-    if (auxPanel !== 'context' || reportRequest?.chatId !== chatId) setReportRequest(null)
-  }, [auxPanel, chatId, reportRequest])
-  const summaryVisible = view === 'chat' && auxPanel === 'summary'
-  const workbenchVisible = view === 'chat' && auxPanel === 'workbench'
-  const browserVisible = view === 'chat' && auxPanel === 'browser'
-  const traceOpen = view === 'chat' && chatId !== null && auxPanel === 'context'
+    if (dockPanel !== 'context' || reportRequest?.chatId !== chatId) setReportRequest(null)
+  }, [dockPanel, chatId, reportRequest])
+  const summaryVisible = view === 'chat' && summaryOpen
+  const workbenchVisible = view === 'chat' && dockPanel === 'workbench'
+  const browserVisible = view === 'chat' && dockPanel === 'browser'
+  const traceOpen = view === 'chat' && chatId !== null && dockPanel === 'context'
   useEffect(() => {
-    if (view !== 'chat') setAuxPanel(null)
-    if (view === 'chat' && chatId === null && auxPanel === 'context') setAuxPanel(null)
-  }, [view, chatId, auxPanel])
+    if (view !== 'chat') { setDockPanel(null); setSummaryOpen(false) }
+    else if (chatId === null && dockPanel === 'context') setDockPanel(null)
+  }, [view, chatId, dockPanel])
   const summaryToggleRef = useRef<HTMLButtonElement>(null)
   const focusSummaryOverlay = useCallback((node: HTMLDivElement | null) => {
     node?.focus({ preventScroll: true })
   }, [])
   const closeSummary = useCallback(() => {
-    setAuxPanel(null)
+    setSummaryOpen(false)
     summaryToggleRef.current?.focus({ preventScroll: true })
   }, [])
   // Пока Core ни разу не подключился и не завершил синхронизацию + загрузку
@@ -233,7 +239,8 @@ function AppContent(): React.JSX.Element {
       setChatId(target.chatId)
       setView('chat')
       setSidebarCollapsed(false)
-      setAuxPanel(null)
+      setDockPanel(null)
+      setSummaryOpen(false)
       setSettingsOpen(false)
     })
 
@@ -316,6 +323,7 @@ function AppContent(): React.JSX.Element {
     protectedState: state?.connection !== 'connected' || !everConnected || pendingApprovals > 0
       || sidebarNavigationBlocked !== false || accessNavigationBlocked !== false || updateNavigationBlocked !== false
       || hiveChatRequested || reportRequest !== null || update?.phase === 'applying'
+      || (summaryOpen && (dockPanel === 'workbench' || dockPanel === 'browser'))
   }
   const uiNavigation = useUiViewNavigation(api, uiViewSnapshot, target => {
     if (target.view === 'settings') {
@@ -328,9 +336,14 @@ function AppContent(): React.JSX.Element {
       setChatId(target.chatId)
       setView('chat')
       setSidebarCollapsed(false)
-      setAuxPanel(target.view === 'chat_context' ? 'context' : target.view === 'chat_summary' ? 'summary' : null)
+      if (target.view === 'chat_summary') setSummaryOpen(true)
+      else {
+        setSummaryOpen(false)
+        setDockPanel(target.view === 'chat_context' ? 'context' : null)
+      }
     } else {
-      setAuxPanel(null)
+      setSummaryOpen(false)
+      setDockPanel(null)
       setView(target.view)
     }
   })
@@ -362,7 +375,7 @@ function AppContent(): React.JSX.Element {
       : connection
   const personalChatOpen = view === 'chat' && chatId === PERSONAL_CHAT_ID
   const title = personalChatOpen ? t(PERSONAL_CHAT_TITLE) : view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
-  const showSidePanels = workbenchVisible || browserVisible
+  const showSidePanels = workbenchVisible || browserVisible || traceOpen
 
   const showBootSplash = !everConnected && !bootBypassed
 
@@ -465,69 +478,35 @@ function AppContent(): React.JSX.Element {
 
       <main className="main" inert={settingsOpen}>
         <header className="topbar">
-          <h2 className="topbar__title">{translate(title)}</h2>
-          {view === 'hive' ? (
-            <span className="topbar__path" title={hiveHeaderProject?.path}>{hiveHeaderProject?.name ?? t('Проект не выбран')}</span>
-          ) : personalChatOpen ? null : (
-            <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
-          )}
-          <span className="topbar__spacer" />
-          {view !== 'hive' ? <>
-          <ActivityIndicator events={events} connected={connection === 'connected'} open={() => setView('scheduled')} />
-          <details className="topbar-activity">
-            <summary className="topbar__panel-toggle">
-              {activeTaskIds === null ? t('Проверка активности') : appBusy ? t('Ева работает') : t('Ева ожидает')}
-            </summary>
-            <div className="topbar-activity__details">
-              <strong>{t('Активность Евы')}</strong>
-              {activityReason ? <p>{activityReason}</p> : null}
-              {activeTaskIds?.length ? <ul>{activeTaskIds.map((id) => <li key={id}><code>{id}</code></li>)}</ul> :
-                activeTaskIds !== null && !appBusy ? <p>{t('Активных задач нет.')}</p> : null}
-            </div>
-          </details>
-          </> : null}
-          <UpdateIndicator status={update} busy={appBusy} busyTaskIds={activeTaskIds} busyReason={activityReason}
-            onUiNavigationBlockedChange={setUpdateNavigationBlocked} />
-          {view === 'chat' ? (
-            <button
-              type="button"
-              ref={summaryToggleRef}
-              className={`topbar__panel-toggle${summaryVisible ? ' topbar__panel-toggle--active' : ''}`}
-              onClick={() => setAuxPanel(current => current === 'summary' ? null : 'summary')}
-              title={t('Сводка')}
-              aria-expanded={summaryVisible}
-              aria-haspopup="dialog"
-              aria-controls={summaryVisible ? 'chat-summary' : undefined}
-              onKeyDown={(event) => {
-                if (summaryVisible && event.key === 'Escape') {
-                  event.stopPropagation()
-                  closeSummary()
-                }
-              }}
-            >
-              <UiIcon name="list-checks" size={14} />{t('Сводка')}
-            </button>
-          ) : null}
-          {view === 'chat' ? <>
-          <button type="button" className={`topbar__panel-toggle${workbenchVisible ? ' topbar__panel-toggle--active' : ''}`} aria-expanded={workbenchVisible} onClick={() => setAuxPanel(current => current === 'workbench' ? null : 'workbench')} title={t('Рабочая панель')}>
-            <UiIcon name="panel-right" size={14} />{t('Рабочая панель')}
-          </button>
-          <button type="button" className={`topbar__panel-toggle${browserVisible ? ' topbar__panel-toggle--active' : ''}`} aria-expanded={browserVisible} onClick={() => setAuxPanel(current => current === 'browser' ? null : 'browser')} title={t('Открыть браузер')}>
-            <UiIcon name="globe" size={14} />{t('Открыть браузер')}
-          </button>
-          </> : null}
-          {view === 'chat' && chatId !== null ? <ContextIndicator
-            chatId={chatId}
-            selectedModel={contextModel}
-            chatRevision={chatRevision}
-            events={events}
-            telemetry={contextTelemetry}
-            open={traceOpen}
-            onToggle={() => setAuxPanel(current => current === 'context' ? null : 'context')}
-          /> : null}
-          <span className="topbar__divider" aria-hidden="true" />
-          <ListeningIndicator events={events} />
-          <span className={`status-pill status-pill--${displayConnection}`}>{t(STATE_LABELS[displayConnection])}</span>
+          <div className="topbar__identity">
+            <h2 className="topbar__title" title={translate(title)}>{translate(title)}</h2>
+            {view === 'hive' ? (
+              <span className="topbar__path" title={hiveHeaderProject?.path}>{hiveHeaderProject?.name ?? t('Проект не выбран')}</span>
+            ) : personalChatOpen ? null : (
+              <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
+            )}
+          </div>
+          <div className="topbar__status-group">
+            {view !== 'hive' ? <>
+            <div className="topbar__observation"><ActivityIndicator events={events} connected={connection === 'connected'} open={() => setView('scheduled')} /></div>
+            <details className="topbar-activity">
+              <summary className="topbar__panel-toggle" title={activeTaskIds === null ? t('Проверка активности') : appBusy ? t('Ева работает') : t('Ева ожидает')}>
+                {activeTaskIds === null ? t('Проверка активности') : appBusy ? t('Ева работает') : t('Ева ожидает')}
+              </summary>
+              <div className="topbar-activity__details">
+                <strong>{t('Активность Евы')}</strong>
+                {activityReason ? <p>{activityReason}</p> : null}
+                {activeTaskIds?.length ? <ul>{activeTaskIds.map((id) => <li key={id}><code>{id}</code></li>)}</ul> :
+                  activeTaskIds !== null && !appBusy ? <p>{t('Активных задач нет.')}</p> : null}
+              </div>
+            </details>
+            </> : null}
+            <UpdateIndicator status={update} busy={appBusy} busyTaskIds={activeTaskIds} busyReason={activityReason}
+              onUiNavigationBlockedChange={setUpdateNavigationBlocked} />
+            <span className="topbar__divider" aria-hidden="true" />
+            <ListeningIndicator events={events} />
+            <span className={`status-pill status-pill--${displayConnection}`}>{t(STATE_LABELS[displayConnection])}</span>
+          </div>
         </header>
 
         <RecoveryBanner
@@ -538,11 +517,11 @@ function AppContent(): React.JSX.Element {
         />
 
         <div className="main__workspace">
-          <div className="main__body">
+          <div className={`main__body${view === 'chat' ? ' main__body--chat' : ''}`}>
             <Suspense fallback={<p role="status">{t('Загрузка')}</p>}>
             {view === 'chat' ? (
               <div
-                className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}`}
+                className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}${summaryVisible ? ' conversation-layout--summary-open' : ''}`}
               >
                 <div className="conversation-chat-column">
                   <TaskTimeline
@@ -559,7 +538,8 @@ function AppContent(): React.JSX.Element {
                     onReportError={(taskId) => {
                       if (!chatId) return
                       setReportRequest({ chatId, taskId, nonce: ++reportNonce.current })
-                      setAuxPanel('context')
+                      setSummaryOpen(false)
+                      setDockPanel('context')
                     }}
                     onChatTouched={() => setChatRevision((value) => value + 1)}
                     onChatOpened={(id) => {
@@ -577,39 +557,68 @@ function AppContent(): React.JSX.Element {
                     resolvedApprovalIds={resolvedApprovalIds}
                     onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
                   />
-                </div>
-                {summaryVisible ? (
-                  <div
-                    ref={focusSummaryOverlay}
-                    className="conversation-summary-overlay"
-                    id="chat-summary"
-                    role="dialog"
-                    aria-modal={false}
-                    aria-label={t('Сводка текущего чата')}
-                    tabIndex={-1}
+                  <button
+                    type="button"
+                    ref={summaryToggleRef}
+                    className="conversation-summary-toggle"
+                    onClick={() => summaryVisible ? closeSummary() : setSummaryOpen(true)}
+                    title={t('Сводка')}
+                    aria-label={t('Сводка')}
+                    aria-expanded={summaryVisible}
+                    aria-haspopup="dialog"
+                    aria-controls={summaryVisible ? 'chat-summary' : undefined}
                     onKeyDown={(event) => {
-                      if (event.key === 'Escape') {
+                      if (summaryVisible && event.key === 'Escape') {
                         event.stopPropagation()
                         closeSummary()
                       }
                     }}
-                  >
-                    <Suspense fallback={null}>
-                      <ChatSummaryPanel
-                        connection={connection}
-                        chatId={chatId}
-                        chatRevision={chatRevision}
-                        telemetry={contextTelemetry}
-                        events={events}
-                        workspace={workspace}
-                        onClose={closeSummary}
-                      />
-                      {uiViewMarker('chat_summary')}
-                    </Suspense>
-                  </div>
-                ) : null}
-                {showSidePanels ? (
-                  <aside className="conversation-side-panels" aria-label={t('Дополнительные панели')}>
+                  ><UiIcon name="list-checks" size={15} /></button>
+                  {summaryVisible ? (
+                    <div
+                      ref={focusSummaryOverlay}
+                      className="conversation-summary-overlay"
+                      id="chat-summary"
+                      role="dialog"
+                      aria-modal={false}
+                      aria-label={t('Сводка текущего чата')}
+                      tabIndex={-1}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.stopPropagation()
+                          closeSummary()
+                        }
+                      }}
+                    >
+                      <Suspense fallback={null}>
+                        <ChatSummaryPanel
+                          connection={connection}
+                          chatId={chatId}
+                          chatRevision={chatRevision}
+                          telemetry={contextTelemetry}
+                          events={events}
+                          workspace={workspace}
+                          onClose={closeSummary}
+                        />
+                        {uiViewMarker('chat_summary')}
+                      </Suspense>
+                    </div>
+                  ) : null}
+                </div>
+                <ChatUtilityDock
+                  active={showSidePanels ? dockPanel : null}
+                  onToggle={toggleDockPanel}
+                  contextControl={chatId !== null ? <ContextIndicator
+                    chatId={chatId}
+                    selectedModel={contextModel}
+                    chatRevision={chatRevision}
+                    events={events}
+                    telemetry={contextTelemetry}
+                    open={traceOpen}
+                    onToggle={() => toggleDockPanel('context')}
+                  /> : null}
+                >
+                  <Suspense fallback={<p role="status">{t('Загрузка')}</p>}>
                     {translate(workbenchVisible ? (
                       <WorkbenchPanel
                         connection={connection}
@@ -617,12 +626,29 @@ function AppContent(): React.JSX.Element {
                         telemetry={contextTelemetry}
                         workspace={workspace}
                         events={events}
-                        onClose={() => setAuxPanel(null)}
+                        onClose={() => setDockPanel(null)}
                       />
                     ) : null)}
-                    {translate(browserVisible ? <AgenticBrowserSessionPanel key={chatId ?? "none"} chatId={chatId} workspace={workspace} onChatOpened={id => { setChatId(id); setChatRevision(value => value + 1); window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus()) }} onClose={() => setAuxPanel(null)} /> : null)}
-                  </aside>
-                ) : null}
+                    {translate(browserVisible ? <AgenticBrowserSessionPanel key={chatId ?? "none"} chatId={chatId} workspace={workspace}
+                      onChatOpened={id => { setChatId(id); setChatRevision(value => value + 1); window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus()) }}
+                      onClose={() => setDockPanel(null)} /> : null)}
+                    {translate(traceOpen ? <TracePanel
+                      key={chatId}
+                      chatId={chatId}
+                      selectedModel={contextModel}
+                      chatRevision={chatRevision}
+                      telemetry={contextTelemetry}
+                      events={events}
+                      shellDiagnostics={shellDiagnostics}
+                      state={state}
+                      update={update}
+                      workspace={workspace}
+                      reportRequest={reportRequest?.chatId === chatId ? reportRequest : null}
+                      onClose={() => { setReportRequest(null); setDockPanel(null) }}
+                    /> : null)}
+                    {traceOpen ? uiViewMarker('chat_context') : null}
+                  </Suspense>
+                </ChatUtilityDock>
               </div>
             ) : (
               <div className="main__scroll">
@@ -658,25 +684,6 @@ function AppContent(): React.JSX.Element {
             </Suspense>
           </div>
 
-          <Suspense fallback={null}>
-            {translate(traceOpen ? (
-              <TracePanel
-                key={chatId}
-                chatId={chatId}
-                selectedModel={contextModel}
-                chatRevision={chatRevision}
-                telemetry={contextTelemetry}
-                events={events}
-                shellDiagnostics={shellDiagnostics}
-                state={state}
-                update={update}
-                workspace={workspace}
-                reportRequest={reportRequest?.chatId === chatId ? reportRequest : null}
-                onClose={() => { setReportRequest(null); setAuxPanel(null) }}
-              />
-            ) : null)}
-            {traceOpen ? uiViewMarker('chat_context') : null}
-          </Suspense>
         </div>
       </main>
 

@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CoreEvent } from '../src/shared/api'
 import { LocalAssistantAccessPanel, LocalAssistantAccessProvider, LocalAssistantHiveProposals } from '../src/renderer/src/LocalAssistantAccessPanel'
@@ -56,8 +57,7 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({grants:[grant],projects})]))
     fireEvent.change(screen.getByRole('combobox'),{target:{value:'project-a'}})
     fireEvent.click(screen.getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
-    fireEvent.click(screen.getByRole('checkbox',{name:'Статус одного проекта Улья'}))
-    fireEvent.click(screen.getByRole('checkbox',{name:/всех текущих и будущих зарегистрированных проектов/i}))
+    fireEvent.click(screen.getByRole('radio',{name:'Список проектов'}))
     const allow=screen.getByRole('button',{name:'Разрешить список проектов'}) as HTMLButtonElement
     expect(allow.disabled).toBe(true)
     expect(screen.queryByRole('checkbox',{name:'Разрешить предложения задач для этого проекта'})).toBeNull()
@@ -167,13 +167,13 @@ describe('local assistant owner consent',()=>{
     expect(within(screen.getByRole('dialog',{name:'Новое предложение задачи'})).getByText('Новое предложение')).toBeTruthy()
   })
 
-  it('allows independent combined categories only after explicit fingerprint, project and proposal opt-in in English',()=>{
+  it('preserves the optional combined scope only after explicit fingerprint, project and proposal opt-in in English',()=>{
     locale.value='en'
     const {rerender}=render(surface([],false,true,'connected',false))
     rerender(surface([response({grants:[grant],projects})],false,true,'connected',false))
     const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
-    const projectCheck=within(modal).getByRole('checkbox',{name:'Status of one Hive project'}) as HTMLInputElement
-    const inventoryCheck=within(modal).getByRole('checkbox',{name:/all current and future registered Hive projects/i}) as HTMLInputElement
+    const projectCheck=within(modal).getByRole('radio',{name:'Status of one Hive project'}) as HTMLInputElement
+    const inventoryCheck=within(modal).getByRole('checkbox',{name:/also include names and status of all registered Hive projects/i}) as HTMLInputElement
     expect(projectCheck.checked).toBe(true)
     expect(inventoryCheck.checked).toBe(false)
     fireEvent.change(within(modal).getByRole('combobox'),{target:{value:'project-a'}})
@@ -181,6 +181,7 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(inventoryCheck)
     const allow=within(modal).getByRole('button',{name:'Allow selected permissions'}) as HTMLButtonElement
     expect(projectCheck.checked && inventoryCheck.checked).toBe(true)
+    expect(within(modal).getAllByRole('radio').filter(input => (input as HTMLInputElement).checked)).toHaveLength(1)
     expect(allow.disabled).toBe(true)
     fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
     const proposals=within(modal).getByRole('checkbox',{name:'Allow task proposals for this project'}) as HTMLInputElement
@@ -206,7 +207,7 @@ describe('local assistant owner consent',()=>{
     expect(allow.disabled).toBe(true)
     expect((within(modal).getByRole('combobox') as HTMLSelectElement).value).toBe('project-a')
     expect((within(modal).getByRole('checkbox',{name:'Разрешить предложения задач для этого проекта'}) as HTMLInputElement).checked).toBe(true)
-    fireEvent.click(within(modal).getByRole('checkbox',{name:/всех текущих и будущих зарегистрированных проектов/i}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:/также названия и статус всех зарегистрированных проектов/i}))
     fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
     fireEvent.click(within(modal).getByRole('checkbox',{name:'Разрешить предложения задач для этого проекта'}))
     fireEvent.click(allow)
@@ -232,7 +233,7 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({proposals:[]})]))
     fireEvent.click(screen.getByRole('button',{name:'Изменить разрешения'}))
     const modal=screen.getByRole('dialog',{name:'Изменить доступ локального ассистента'})
-    fireEvent.click(within(modal).getByRole('checkbox',{name:'Статус одного проекта Улья'}))
+    fireEvent.click(within(modal).getByRole('radio',{name:'Список проектов'}))
     fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
     fireEvent.click(within(modal).getByRole('button',{name:'Сохранить разрешения'}))
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
@@ -260,7 +261,7 @@ describe('local assistant owner consent',()=>{
     const allProjects=[...projects,{project_id:'project-b',label:'Project B'}]
     rerender(surface([response({grants:[grant],projects:allProjects})],false,true,'connected',false))
     const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
-    const full=within(modal).getByRole('checkbox',{name:'Полный доступ'}) as HTMLInputElement
+    const full=within(modal).getByRole('radio',{name:'Полный доступ'}) as HTMLInputElement
     expect(full.checked).toBe(false)
     fireEvent.change(within(modal).getByRole('combobox'),{target:{value:'project-a'}})
     fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
@@ -320,7 +321,7 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({proposals:[]})]))
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
-    const full=within(modal).getByRole('checkbox',{name:'Full access'}) as HTMLInputElement
+    const full=within(modal).getByRole('radio',{name:'Full access'}) as HTMLInputElement
     expect(full.checked).toBe(false)
     fireEvent.click(full)
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
@@ -337,7 +338,7 @@ describe('local assistant owner consent',()=>{
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const reopened=screen.getByRole('dialog',{name:'Change local assistant permissions'})
-    expect((within(reopened).getByRole('checkbox',{name:'Full access'}) as HTMLInputElement).checked).toBe(true)
+    expect((within(reopened).getByRole('radio',{name:'Full access'}) as HTMLInputElement).checked).toBe(true)
     fireEvent.click(within(reopened).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
     expect((within(reopened).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(within(reopened).getByRole('button',{name:'Cancel'}))
@@ -345,5 +346,48 @@ describe('local assistant owner consent',()=>{
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({operation:'local_bridge.revoke',connectionId,expectedVersion:3}))
     rerender(surface([response({...updated,state:'revoked',version:4})]))
     expect(screen.queryByRole('button',{name:'Change permissions'})).toBeNull()
+  })
+
+  it('uses three exclusive scope choices, keeps limitations and identity visible, and collapses the long details',()=>{
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[grant],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
+    const choices=within(modal).getAllByRole('radio') as HTMLInputElement[]
+    expect(choices).toHaveLength(3)
+    expect(choices.filter(input=>input.checked)).toHaveLength(1)
+    expect(within(modal).getByText(fingerprint)).toBeTruthy()
+    expect(within(modal).getByText('Доступ действует 24 часа.')).toBeTruthy()
+    fireEvent.change(within(modal).getByRole('combobox'),{target:{value:'project-a'}})
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
+    fireEvent.click(within(modal).getByRole('radio',{name:'Полный доступ'}))
+    expect(choices.filter(input=>input.checked)).toHaveLength(1)
+    expect(within(modal).queryByRole('combobox')).toBeNull()
+    expect(within(modal).getByText(/Доступно сейчас:/)).toBeTruthy()
+    expect(within(modal).getByText(/Недоступно:/)).toBeTruthy()
+    expect(within(modal).getByText(/удалённая установка и перезапуск Евы/)).toBeTruthy()
+    const detail=within(modal).getByText('Подробнее о разрешениях').closest('details') as HTMLDetailsElement
+    expect(detail.open).toBe(false)
+    expect((within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}) as HTMLInputElement).checked).toBe(false)
+    expect((within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('radio',{name:'Список проектов'}))
+    expect(choices.filter(input=>input.checked)).toHaveLength(1)
+    expect(within(modal).queryByText('Подробнее о разрешениях')).toBeNull()
+    expect((within(modal).getByRole('button',{name:'Разрешить список проектов'}) as HTMLButtonElement).disabled).toBe(true)
+    expect(operations()).toEqual(['local_bridge.owner_list'])
+  })
+
+  it('keeps pairing scroll bounded and actions outside the scrolling content on narrow layouts',()=>{
+    const css=readFileSync(new URL('../src/renderer/src/local-assistant-pairing.css',import.meta.url),'utf8')
+    expect(css).toMatch(/\.local-assistant-pairing-dialog\[open\]\s*\{[^}]*max-height:\s*min\(700px, calc\(100dvh - 24px\)\)/)
+    expect(css).toMatch(/\.local-assistant-pairing-dialog\s+\.local-assistant-pairing-content\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/)
+    expect(css).toMatch(/@media\s*\(max-width:\s*560px\)[\s\S]*grid-template-columns:\s*minmax\(0, 1fr\)/)
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[grant],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
+    const content=modal.querySelector('.local-assistant-pairing-content')
+    const footer=modal.querySelector('.local-assistant-pairing-footer')
+    expect(content?.contains(within(modal).getByText(fingerprint))).toBe(true)
+    expect(footer?.contains(within(modal).getByRole('button',{name:'Разрешить чтение статуса'}))).toBe(true)
+    expect(content?.contains(footer)).toBe(false)
   })
 })

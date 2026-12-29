@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { useAppLocale } from './i18n'
 import { useShellApi } from './shell-api'
 import type { ConnectionState, CoreEvent } from '@shared/api'
+import './local-assistant-pairing.css'
 
 type ScopeKind = 'project' | 'hive_inventory' | 'project_and_hive_inventory' | 'full_control'
 type LocalGrant = { connection_id: string; fingerprint: string; state: 'pairing' | 'active' | 'revoked' | 'expired'; version: number; expires_at_ms: number; project_id: string | null; allow_proposals?: boolean; allow_app_updates?: boolean; allow_ordinary_tasks?: boolean; scope_kind?: ScopeKind | null }
@@ -303,9 +304,10 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
 function PairingConsentDialog({ grant, access, onLater, editing }: { grant: LocalGrant; access: AccessState; onLater: () => void; editing: boolean }): React.JSX.Element {
   const { en, projects, pending, send, message } = access
   const dialog = useRef<HTMLDialogElement>(null)
-  const [projectAccess, setProjectAccess] = useState(!editing || hasProject(grant))
-  const [inventoryAccess, setInventoryAccess] = useState(editing && hasInventory(grant) && grant.scope_kind !== 'full_control')
-  const [fullAccess, setFullAccess] = useState(editing && grant.scope_kind === 'full_control')
+  type Choice = 'full' | 'project' | 'inventory'
+  const [choice, setChoice] = useState<Choice>(editing && grant.scope_kind === 'full_control' ? 'full' :
+    editing && grant.scope_kind === 'hive_inventory' ? 'inventory' : 'project')
+  const [includeInventory, setIncludeInventory] = useState(editing && grant.scope_kind === 'project_and_hive_inventory')
   const [project, setProject] = useState(editing ? grant.project_id ?? '' : '')
   const [verified, setVerified] = useState(false)
   const [proposals, setProposals] = useState(editing && grant.allow_proposals === true)
@@ -314,50 +316,89 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
     if (element && !element.open) element.showModal()
     return () => { if (element?.open) element.close() }
   }, [])
-  const scope: ScopeKind = fullAccess ? 'full_control' : projectAccess ? (inventoryAccess ? 'project_and_hive_inventory' : 'project') : 'hive_inventory'
-  const selectedProject = !fullAccess && projectAccess ? project : ''
+  const choose = (next: Choice) => {
+    if (next === choice) return
+    setChoice(next)
+    setVerified(false)
+    setIncludeInventory(false)
+    setProposals(false)
+  }
+  const fullAccess = choice === 'full'
+  const projectAccess = choice === 'project'
+  const scope: ScopeKind = fullAccess ? 'full_control' : projectAccess ? (includeInventory ? 'project_and_hive_inventory' : 'project') : 'hive_inventory'
+  const selectedProject = projectAccess ? project : ''
   const selectedProposals = fullAccess || (projectAccess && proposals)
   const changed = !editing || (grant.scope_kind ?? 'project') !== scope || (grant.project_id ?? '') !== selectedProject || (grant.allow_proposals === true) !== selectedProposals || (grant.allow_app_updates === true) !== fullAccess || (grant.allow_ordinary_tasks === true) !== fullAccess
-  const valid = verified && changed && (fullAccess || ((projectAccess || inventoryAccess) && (!projectAccess || projects.some(item => item.project_id === project))))
+  const valid = verified && changed && (!projectAccess || projects.some(item => item.project_id === project))
   const expiry = new Date(grant.expires_at_ms).toLocaleString(en ? 'en-US' : 'ru-RU')
-  return <dialog ref={dialog} className="local-assistant-dialog" aria-labelledby="local-assistant-dialog-title" onKeyDown={event => {
+  return <dialog ref={dialog} className="local-assistant-dialog local-assistant-pairing-dialog" aria-labelledby="local-assistant-dialog-title" onKeyDown={event => {
     if (event.key === 'Escape') event.stopPropagation()
   }} onCancel={event => {
     event.preventDefault()
     if (!pending) onLater()
   }}>
-    <h2 id="local-assistant-dialog-title">{editing ? (en ? 'Change local assistant permissions' : 'Изменить доступ локального ассистента') : (en ? 'Connect a local assistant?' : 'Подключить локального ассистента?')}</h2>
-    <p>{editing ? (en ? `Access expires on ${expiry}. Changing permissions does not extend it.` : `Доступ действует до ${expiry}. Изменение разрешений не продлевает его.`) : (en ? 'Access lasts 24 hours.' : 'Доступ действует 24 часа.')}</p>
-    <p>{fullAccess ? (en ? 'Normal Eva safety and approval rules remain in force. Full control does not grant raw file, chat, shell, credential or log access.' : 'Обычные правила безопасности и подтверждений Евы остаются в силе. Полный доступ не даёт прямого доступа к файлам, чатам, оболочке, ключам или журналам.') : (en ? 'The assistant cannot run tasks, read files, chats or logs.' : 'Ассистент не может запускать задачи, читать файлы, чаты или журналы.')}</p>
-    <p>{en ? 'Compare this full fingerprint with the one displayed by your local adapter.' : 'Сравните этот полный отпечаток с отпечатком в окне локального адаптера.'}</p>
-    <code className="local-assistant-fingerprint">{grant.fingerprint}</code>
-    <fieldset disabled={pending}>
-      <legend>{en ? 'Choose permissions' : 'Выберите разрешения'}</legend>
-      <label><input type="checkbox" checked={fullAccess} onChange={event => { setFullAccess(event.target.checked); setVerified(false) }}/><strong>{en ? 'Full access' : 'Полный доступ'}</strong></label>
-      {fullAccess ? <p>{en ? 'All current and future registered Hive projects: list, status, direct Hive pause/resume without repeated consent, and enabling/disabling future schedule runs. Read-only ordinary project tasks can be started in a real project chat and their status checked. No access to raw chat history or unrestricted writing. No per-project selection. Proposals still require owner review.' : 'Все текущие и будущие зарегистрированные проекты Улья: список, статус, пауза и возобновление без повторного согласия, включение и отключение будущих запусков расписания. Можно запускать обычные задачи на чтение в реальном чате проекта и проверять их статус. Нет доступа к содержимому истории чатов и произвольной записи. Выбирать проекты по отдельности не нужно. Предложения требуют просмотра владельцем.'}</p> : null}
-      {fullAccess ? <p>{en ? 'Interface navigation: the assistant may open the Hive, scheduled tasks, Eva status, listening, appearance settings or the chat it started in the currently selected project, including its context and summary. Drafts and confirmation dialogs are protected. Navigation does not start tasks, change permissions, read chat history or take screenshots.' : 'Управление интерфейсом: ассистент может открыть Улей, расписание, состояние Евы, прослушивание, настройки оформления или созданный им чат в выбранном проекте, включая его контекст и сводку. Черновики и окна подтверждения защищены. Навигация не запускает задачи, не меняет разрешения, не читает историю чатов и не делает скриншоты.'}</p> : null}
-      {fullAccess ? <p>{en ? 'Eva update permissions: read installed and available module versions and request a normal update check. Eva may stage updates according to existing settings; the assistant cannot install or restart Eva remotely.' : 'Обновления Евы: просмотр версий установленных и доступных модулей и обычная проверка обновлений. Ева может подготовить обновление по действующим настройкам, но ассистент не может удалённо установить его или перезапустить Еву.'}</p> : null}
-      {!fullAccess ? <>
-      <label><input type="checkbox" checked={projectAccess} onChange={event => {
-        setProjectAccess(event.target.checked); setVerified(false)
-        if (!event.target.checked) { setProject(''); setProposals(false) }
-      }}/>{en ? 'Status of one Hive project' : 'Статус одного проекта Улья'}</label>
-      {projectAccess ? <>
-        <label>{en ? 'Project' : 'Проект'} <select value={project} onChange={event => { setProject(event.target.value); setVerified(false); setProposals(false) }}>
-          <option value="">{en ? 'Select project' : 'Выберите проект'}</option>
-          {projects.map(item => <option key={item.project_id} value={item.project_id}>{item.label}</option>)}
-        </select></label>
-        <label><input type="checkbox" checked={proposals} disabled={!project || !verified} onChange={event => setProposals(event.target.checked)}/>{en ? 'Allow task proposals for this project' : 'Разрешить предложения задач для этого проекта'}</label>
-      </> : null}
-      <label><input type="checkbox" checked={inventoryAccess} onChange={event => { setInventoryAccess(event.target.checked); setVerified(false) }}/>{en ? 'Names and status of all current and future registered Hive projects (read-only)' : 'Названия и статус всех текущих и будущих зарегистрированных проектов Улья (только чтение)'}</label>
-      </> : null}
-      <label><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)}/>{en ? 'I verified the fingerprint of my local adapter.' : 'Я сравнил отпечаток моего локального адаптера.'}</label>
-    </fieldset>
-    <p>{en ? 'Proposals appear in a confirmation window anywhere in Eva; they never start a task automatically.' : 'Предложения появляются в окне подтверждения в любом разделе Евы и никогда не запускают задачу автоматически.'}</p>
-    <div className="local-assistant-actions">
+    <header className="local-assistant-pairing-header">
+      <div>
+        <h2 id="local-assistant-dialog-title">{editing ? (en ? 'Change local assistant permissions' : 'Изменить доступ локального ассистента') : (en ? 'Connect a local assistant?' : 'Подключить локального ассистента?')}</h2>
+        <p>{editing ? (en ? `Access expires on ${expiry}. Changing permissions does not extend it.` : `Доступ действует до ${expiry}. Изменение разрешений не продлевает его.`) : (en ? 'Access lasts 24 hours.' : 'Доступ действует 24 часа.')}</p>
+      </div>
+      {!editing ? <span className="local-assistant-pairing-badge" aria-hidden="true">{en ? '24 h' : '24 ч'}</span> : null}
+    </header>
+    <div className="local-assistant-pairing-content">
+      <fieldset disabled={pending} className="local-assistant-pairing-scope">
+        <legend>{en ? 'Choose access' : 'Выберите доступ'}</legend>
+        <div className="local-assistant-pairing-choices">
+          <label className="local-assistant-pairing-choice" data-selected={choice === 'full'}>
+            <input type="radio" name="local-assistant-scope" checked={choice === 'full'} onChange={() => choose('full')} aria-label={en ? 'Full access' : 'Полный доступ'}/>
+            <span><strong>{en ? 'Full access' : 'Полный доступ'}</strong><small>{en ? 'All currently available functions' : 'Все доступные сейчас функции'}</small></span>
+          </label>
+          <label className="local-assistant-pairing-choice" data-selected={choice === 'project'}>
+            <input type="radio" name="local-assistant-scope" checked={choice === 'project'} onChange={() => choose('project')} aria-label={en ? 'Status of one Hive project' : 'Статус одного проекта Улья'}/>
+            <span><strong>{en ? 'One project' : 'Один проект'}</strong><small>{en ? 'Status and optional proposals' : 'Статус и предложения по выбору'}</small></span>
+          </label>
+          <label className="local-assistant-pairing-choice" data-selected={choice === 'inventory'}>
+            <input type="radio" name="local-assistant-scope" checked={choice === 'inventory'} onChange={() => choose('inventory')} aria-label={en ? 'Read-only project list' : 'Список проектов'}/>
+            <span><strong>{en ? 'Project list' : 'Список проектов'}</strong><small>{en ? 'Names and status only' : 'Только названия и статус'}</small></span>
+          </label>
+        </div>
+        {fullAccess ? <section className="local-assistant-pairing-summary" aria-label={en ? 'Full access capabilities' : 'Возможности полного доступа'}>
+          <p><strong>{en ? 'Available now:' : 'Доступно сейчас:'}</strong> {en ? 'Hive and schedule controls, read-only project tasks and their status, interface navigation, update status and checks.' : 'Улей и расписания, задачи на чтение и их статус, навигация в Еве, статус и проверка обновлений.'}</p>
+          <p className="local-assistant-pairing-limits"><strong>{en ? 'Not available:' : 'Недоступно:'}</strong> {en ? 'File changes, raw chat history, keys, shell access, logs and screenshots; the assistant cannot install or restart Eva remotely.' : 'Изменение файлов, история чатов, ключи, оболочка, журналы и скриншоты; удалённая установка и перезапуск Евы.'}</p>
+          <details className="local-assistant-pairing-details">
+            <summary>{en ? 'Permission details' : 'Подробнее о разрешениях'}</summary>
+            <ul>
+              <li>{en ? 'All current and future registered Hive projects: list, status, pause and resume without repeated consent, and enabling or disabling future schedule runs.' : 'Все текущие и будущие зарегистрированные проекты Улья: список, статус, пауза и возобновление без повторного согласия, включение и отключение будущих запусков расписания.'}</li>
+              <li>{en ? 'Start read-only ordinary tasks in a real project chat and check their status. Proposals still require owner review.' : 'Запуск обычных задач на чтение в реальном чате проекта и проверка их статуса. Предложения требуют просмотра владельцем.'}</li>
+              <li>{en ? 'Interface navigation: open the Hive, scheduled tasks, Eva status, listening, appearance settings or the chat the assistant started in the currently selected project, including its context and summary. Drafts and confirmation dialogs are protected; navigation does not start tasks, change permissions, read history or take screenshots.' : 'Управление интерфейсом: открытие Улья, расписаний, состояния Евы, прослушивания, оформления или созданного ассистентом чата в выбранном проекте, включая контекст и сводку. Черновики и подтверждения защищены; навигация не запускает задачи, не меняет доступ, не читает историю и не делает скриншоты.'}</li>
+              <li>{en ? 'Read installed and available module versions and request a normal update check. Eva may stage updates according to existing settings; installation and restart are not available remotely.' : 'Просмотр версий модулей и обычная проверка обновлений. Ева может подготовить обновление по текущим настройкам, но удалённая установка и перезапуск недоступны.'}</li>
+              <li>{en ? 'Normal Eva safety and approval rules remain in force.' : 'Обычные правила безопасности и подтверждений Евы остаются в силе.'}</li>
+            </ul>
+          </details>
+        </section> : projectAccess ? <section className="local-assistant-pairing-summary">
+          <label className="local-assistant-project-select"><span>{en ? 'Project' : 'Проект'}</span><select value={project} onChange={event => { setProject(event.target.value); setVerified(false); setProposals(false) }}>
+            <option value="">{en ? 'Select project' : 'Выберите проект'}</option>
+            {projects.map(item => <option key={item.project_id} value={item.project_id}>{item.label}</option>)}
+          </select></label>
+          <label><input type="checkbox" checked={proposals} disabled={!project || !verified} onChange={event => setProposals(event.target.checked)}/>{en ? 'Allow task proposals for this project' : 'Разрешить предложения задач для этого проекта'}</label>
+          <label><input type="checkbox" checked={includeInventory} onChange={event => { setIncludeInventory(event.target.checked); setVerified(false) }}/>{en ? 'Also include names and status of all registered Hive projects (read-only)' : 'Также названия и статус всех зарегистрированных проектов Улья (только чтение)'}</label>
+          <p>{en ? 'Proposals appear in a confirmation window anywhere in Eva; they never start a task automatically.' : 'Предложения появляются в окне подтверждения в любом разделе Евы и никогда не запускают задачу автоматически.'}</p>
+        </section> : <section className="local-assistant-pairing-summary">
+          <p>{en ? 'Names and read-only status of all current and future registered Hive projects.' : 'Названия и статус всех текущих и будущих зарегистрированных проектов Улья (только чтение).'}</p>
+        </section>}
+        {!fullAccess ? <p className="local-assistant-pairing-limits">{en ? 'The assistant cannot run tasks, read files, chats or logs.' : 'Ассистент не может запускать задачи, читать файлы, чаты или журналы.'}</p> : null}
+      </fieldset>
+      <fieldset disabled={pending} className="local-assistant-pairing-identity">
+        <legend>{en ? 'Verify identity' : 'Проверьте подключение'}</legend>
+        <p>{en ? 'Compare this full fingerprint with the one displayed by your local adapter.' : 'Сравните этот полный отпечаток с отпечатком в окне локального адаптера.'}</p>
+        <code className="local-assistant-fingerprint">{grant.fingerprint}</code>
+        <label><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)}/>{en ? 'I verified the fingerprint of my local adapter.' : 'Я сравнил отпечаток моего локального адаптера.'}</label>
+      </fieldset>
+      {message ? <p role="status">{message}</p> : null}
+    </div>
+    <div className="local-assistant-actions local-assistant-pairing-footer">
       <button type="button" disabled={pending} onClick={onLater}>{editing ? (en ? 'Cancel' : 'Отмена') : (en ? 'Later' : 'Позже')}</button>
       {!editing ? <button type="button" disabled={pending} onClick={() => void send('local_bridge.revoke', grant)}>{en ? 'Decline' : 'Отклонить'}</button> : null}
-      <button type="button" disabled={pending || !valid} onClick={() => void send(editing ? 'local_bridge.owner_update_scope' : 'local_bridge.approve', grant, undefined, { fingerprint:verified ? grant.fingerprint : '', scope, project:selectedProject, proposals:selectedProposals })}>
+      <button type="button" className="local-assistant-pairing-approve" disabled={pending || !valid} onClick={() => void send(editing ? 'local_bridge.owner_update_scope' : 'local_bridge.approve', grant, undefined, { fingerprint:verified ? grant.fingerprint : '', scope, project:selectedProject, proposals:selectedProposals })}>
         {editing ? (en ? 'Save permissions' : 'Сохранить разрешения') :
           scope === 'full_control' ? (en ? 'Allow full access' : 'Разрешить полный доступ') :
           scope === 'hive_inventory' ? (en ? 'Allow read-only project list' : 'Разрешить список проектов') :
@@ -365,7 +406,6 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
           proposals ? (en ? 'Allow status and proposals' : 'Разрешить статус и предложения') : (en ? 'Allow read-only status' : 'Разрешить чтение статуса')}
       </button>
     </div>
-    {message ? <p role="status">{message}</p> : null}
   </dialog>
 }
 

@@ -491,6 +491,40 @@ describe('ModuleUpdateService', () => {
     }
   })
 
+  it('re-reads committed installed versions instead of stale startup or updater availability metadata', () => {
+    const root=mkdtempSync(join(tmpdir(),'evohime-fresh-installed-'))
+    try {
+      const state=join(root,'update-state'), install=join(root,'install')
+      mkdirSync(state);mkdirSync(install)
+      const manifest=join(install,'evohime.components.json')
+      const old={core:'0.0.1007',shell:'0.0.255',ui:'0.0.570',cli:'0.0.116'}
+      const fresh={core:'0.0.1008',shell:'0.0.256',ui:'0.0.571',cli:'0.0.117'}
+      const writeManifest=(versions:Record<string,string>)=>writeFileSync(manifest,JSON.stringify({components:Object.entries(versions).map(([id,version])=>({id,version}))}))
+      writeManifest(old)
+      const service=new ModuleUpdateService({dataDirectory:root,branch:'main',enabled:true,updaterPath:'C:\\EvoHime\\evohime-updater.exe',
+        installDirectory:install,emit:()=>{},intervalMs:60000})
+      expect(service.status.installedModules).toEqual(old)
+      // New Shell may start before updater commits the installed manifest.
+      writeManifest(fresh)
+      expect(service.statusForLocalAssistant().installedModules).toEqual(fresh)
+      writeFileSync(join(state,'updater.json'),JSON.stringify({phase:'staged',available:Object.entries(fresh).map(([module,available])=>({module,installed:old[module as keyof typeof old],available}))}))
+      ;(service as unknown as {refresh():void}).refresh()
+      expect(service.statusForLocalAssistant()).toMatchObject({installedModules:fresh,availableModules:[],restartRequired:false})
+      expect(service.status.installedModules).toEqual(fresh)
+      // Preserve an explicit same-version integrity repair from a current
+      // native observation; filtering stale pre-install metadata must never
+      // disable an ordinary repair.
+      writeFileSync(join(state,'updater.json'),JSON.stringify({phase:'staged',available:[{module:'core',installed:fresh.core,available:fresh.core}]}))
+      ;(service as unknown as {refresh():void}).refresh()
+      expect(service.statusForLocalAssistant()).toMatchObject({availableModules:['core'],restartRequired:true})
+      // A broken/ambiguous new manifest cannot be reported as a successful
+      // observation containing old cached versions.
+      writeFileSync(manifest,JSON.stringify({components:[{id:'core',version:'0.0.1008'},{id:'core',version:'0.0.1007'}]}))
+      expect(service.statusForLocalAssistant()).toMatchObject({phase:'failed',installedModules:{},availableModules:[],restartRequired:false})
+      service.stop()
+    } finally { rmSync(root,{recursive:true,force:true}) }
+  })
+
   it('keeps installed module versions when no update is available', async () => {
     const root = mkdtempSync(join(tmpdir(), 'evohime-module-version-'))
     try {

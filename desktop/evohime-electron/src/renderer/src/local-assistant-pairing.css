@@ -1,0 +1,192 @@
+/* Only the global pairing/permission dialog; proposal dialogs keep their layout. */
+.local-assistant-pairing-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(660px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: min(700px, calc(100vh - 24px));
+  max-height: min(700px, calc(100dvh - 24px));
+  padding: 0;
+  overflow: hidden;
+}
+
+.local-assistant-pairing-dialog .local-assistant-pairing-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.local-assistant-pairing-dialog .local-assistant-pairing-header h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+  line-height: 1.25;
+}
+.local-assistant-pairing-dialog .local-assistant-pairing-header p {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+.local-assistant-pairing-badge {
+  flex: none;
+  padding: 5px 9px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.local-assistant-pairing-dialog .local-assistant-pairing-content {
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 12px 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.local-assistant-pairing-dialog fieldset.local-assistant-pairing-scope,
+.local-assistant-pairing-dialog fieldset.local-assistant-pairing-identity {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  margin: 0;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.local-assistant-pairing-dialog legend {
+  padding: 0 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.local-assistant-pairing-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.local-assistant-pairing-dialog label.local-assistant-pairing-choice {
+  align-items: flex-start;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+  cursor: pointer;
+}
+.local-assistant-pairing-dialog label.local-assistant-pairing-choice[data-selected='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.local-assistant-pairing-choice:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.local-assistant-pairing-choice input {
+  flex: none;
+  margin: 2px 0 0;
+}
+.local-assistant-pairing-choice strong {
+  display: block;
+  line-height: 1.25;
+}
+.local-assistant-pairing-choice small {
+  display: block;
+  margin-top: 3px;
+  color: var(--fg-muted);
+  line-height: 1.3;
+}
+.local-assistant-pairing-summary {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.local-assistant-pairing-dialog .local-assistant-pairing-summary p,
+.local-assistant-pairing-dialog .local-assistant-pairing-identity p,
+.local-assistant-pairing-dialog p.local-assistant-pairing-limits {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.local-assistant-pairing-limits {
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+.local-assistant-pairing-details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.local-assistant-pairing-details ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 5px;
+}
+.local-assistant-pairing-dialog .local-assistant-project-select {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+}
+.local-assistant-pairing-dialog .local-assistant-fingerprint {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  border-radius: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-variant-numeric: tabular-nums;
+}
+.local-assistant-pairing-dialog .local-assistant-pairing-identity label {
+  align-items: flex-start;
+  font-weight: 600;
+}
+.local-assistant-pairing-dialog .local-assistant-pairing-identity input {
+  flex: none;
+  margin: 2px 0 0;
+}
+.local-assistant-pairing-dialog .local-assistant-pairing-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+}
+.local-assistant-pairing-dialog .local-assistant-pairing-footer button {
+  min-height: 36px;
+  padding: 8px 12px;
+  white-space: normal;
+}
+.local-assistant-pairing-dialog button.local-assistant-pairing-approve:not(:disabled) {
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+@media (max-width: 560px) {
+  .local-assistant-pairing-dialog [data-selected] { min-width: 0; }
+  .local-assistant-pairing-choices { grid-template-columns: minmax(0, 1fr); }
+  .local-assistant-pairing-dialog .local-assistant-pairing-header,
+  .local-assistant-pairing-dialog .local-assistant-pairing-content,
+  .local-assistant-pairing-dialog .local-assistant-pairing-footer {
+    padding-inline: 12px;
+  }
+  .local-assistant-pairing-dialog .local-assistant-pairing-footer button {
+    flex: 1 1 auto;
+  }
+  .local-assistant-pairing-dialog button.local-assistant-pairing-approve {
+    flex-basis: 100%;
+  }
+}

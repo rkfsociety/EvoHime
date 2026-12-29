@@ -19,6 +19,34 @@ describe('private owner update control', () => {
       restart_required: false, observed_at_ms: 10, check_outcome: 'observed' })
   })
 
+  it('signed status takes a fresh installed observation rather than cached Shell startup versions', async () => {
+    vi.useFakeTimers()
+    const emitter=new EventEmitter()
+    const status={...disabledUpdateStatus('main'),phase:'idle' as const,installedModules:{core:'0.0.1008',shell:'0.0.256',ui:'0.0.571',cli:'0.0.117'}}
+    let delivered=false
+    const receipt=vi.fn()
+    const client=Object.assign(emitter,{state:{connection:'connected'},send:vi.fn(),
+      sendConnectedOnly:(envelope:{requestId:string;remoteConversationChannels:{operation:string;payload:Buffer}})=>{
+        const {operation,payload}=envelope.remoteConversationChannels
+        const result=operation==='local_bridge.owner_update_poll'
+          ?{owner_update_control:true,command:delivered?null:{connection_id:'local-assistant-22222222-2222-4222-8222-222222222222',
+            operation_id:'11111111-1111-4111-8111-111111111111',grant_revision:3,action:'status',claim_expires_at_ms:Date.now()+60000}}
+          :(receipt(JSON.parse(payload.toString())),{owner_update_control:true,acknowledged:true})
+        delivered=true
+        queueMicrotask(()=>emitter.emit('core-event',{sequenceId:0,eventType:'local_assistant_owner_update.result',payload:JSON.stringify({request_id:envelope.requestId,accepted:true,result})}))
+        return true
+      }}) as unknown as CorePipeClient
+    const statusForLocalAssistant=vi.fn(()=>status),checkForLocalAssistant=vi.fn()
+    const stop=startLocalAssistantUpdateControl(client,{statusForLocalAssistant,checkForLocalAssistant})
+    try {
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(statusForLocalAssistant).toHaveBeenCalledTimes(1)
+      expect(checkForLocalAssistant).not.toHaveBeenCalled()
+      expect(receipt).toHaveBeenCalledWith(expect.objectContaining({result:expect.objectContaining({check_outcome:'not_requested',
+        installed_modules:[{module:'cli',version:'0.0.117'},{module:'core',version:'0.0.1008'},{module:'shell',version:'0.0.256'},{module:'ui',version:'0.0.571'}]})}))
+    } finally {stop();vi.useRealTimers()}
+  })
+
   it('uses the existing check path once, returns only a private receipt, and never invokes apply', async () => {
     vi.useFakeTimers()
     const emitter = new EventEmitter()
@@ -54,7 +82,7 @@ describe('private owner update control', () => {
       }
     }) as unknown as CorePipeClient
     const checkForLocalAssistant = vi.fn(async () => ({ status, outcome: 'observed' as const }))
-    const stop = startLocalAssistantUpdateControl(client, { status, checkForLocalAssistant })
+    const stop = startLocalAssistantUpdateControl(client, { statusForLocalAssistant: () => status, checkForLocalAssistant })
     try {
       await vi.advanceTimersByTimeAsync(8_000)
       expect(checkForLocalAssistant).toHaveBeenCalledTimes(1)
@@ -102,7 +130,7 @@ describe('private owner update control', () => {
     }) as unknown as CorePipeClient
     const checkForLocalAssistant = vi.fn(async () => ({ status, outcome: 'observed' as const }))
     const diagnostic = vi.fn()
-    const stop = startLocalAssistantUpdateControl(client, { status, checkForLocalAssistant }, diagnostic)
+    const stop = startLocalAssistantUpdateControl(client, { statusForLocalAssistant: () => status, checkForLocalAssistant }, diagnostic)
     try {
       await vi.advanceTimersByTimeAsync(20_000)
       expect(checkForLocalAssistant).toHaveBeenCalledTimes(1)
@@ -122,7 +150,7 @@ describe('private owner update control', () => {
     const status = disabledUpdateStatus('main')
     const checkForLocalAssistant = vi.fn()
     const diagnostic = vi.fn()
-    const stop = startLocalAssistantUpdateControl(client, { status, checkForLocalAssistant }, diagnostic)
+    const stop = startLocalAssistantUpdateControl(client, { statusForLocalAssistant: () => status, checkForLocalAssistant }, diagnostic)
     try {
       await vi.advanceTimersByTimeAsync(30_000)
       expect(client.send).not.toHaveBeenCalled()
@@ -149,7 +177,7 @@ describe('private owner update control', () => {
     }) as unknown as CorePipeClient
     const checkForLocalAssistant = vi.fn()
     const diagnostic = vi.fn()
-    const stop = startLocalAssistantUpdateControl(client, { status: disabledUpdateStatus('main'), checkForLocalAssistant }, diagnostic)
+    const stop = startLocalAssistantUpdateControl(client, { statusForLocalAssistant: () => disabledUpdateStatus('main'), checkForLocalAssistant }, diagnostic)
     try {
       await vi.advanceTimersByTimeAsync(8_000)
       expect(checkForLocalAssistant).not.toHaveBeenCalled()

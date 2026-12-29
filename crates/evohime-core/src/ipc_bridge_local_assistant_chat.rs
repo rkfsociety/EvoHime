@@ -237,14 +237,18 @@ fn view(db: &Connection, request: &Request) -> Result<Value, &'static str> {
                 match payload
                     .as_ref()
                     .and_then(|value| value.get("terminal_status"))
-                    .and_then(Value::as_str)
                 {
-                    Some("success") => "completed",
-                    Some(crate::core_protocol::TASK_TERMINAL_PARTIAL) => "partial",
-                    Some(crate::core_protocol::TASK_TERMINAL_WAITING_FOR_CI) => "waiting_for_ci",
-                    Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED) => {
-                        "budget_exhausted"
-                    }
+                    // CoreEvent::TaskCompleted with None serializes an explicit
+                    // null for normal completion. Missing/malformed status is
+                    // not equivalent to that authoritative terminal receipt.
+                    Some(Value::Null) => "completed",
+                    Some(Value::String(status)) => match status.as_str() {
+                        "success" => "completed",
+                        crate::core_protocol::TASK_TERMINAL_PARTIAL => "partial",
+                        crate::core_protocol::TASK_TERMINAL_WAITING_FOR_CI => "waiting_for_ci",
+                        crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED => "budget_exhausted",
+                        _ => "unknown",
+                    },
                     _ => "unknown",
                 }
             }
@@ -605,6 +609,112 @@ mod tests {
         assert_eq!(value["error_code"], "owner_shell_unavailable");
         assert!(value.get("task_id").is_none());
         assert_eq!(value["effective_settings"], effective_task_settings());
+    }
+
+    #[test]
+    fn admitted_execution_state_uses_exact_durable_terminal_projection() {
+        let db = Connection::open_in_memory().unwrap();
+        schema(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_log_events (
+                conversation_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL, kind TEXT NOT NULL, renderer_payload BLOB NOT NULL
+            );
+            INSERT INTO local_assistant_chat_requests
+                (connection_id,operation_id,grant_revision,project_id,identity_digest,project_version,goal_digest,goal,
+                chat_id,task_id,message_id,state,created_at,expires_at)
+                VALUES('connection','operation',1,'project','identity',1,'digest','',
+                'chat','task','message','admitted',1,100)",
+        )
+        .unwrap();
+        let request = load(&db, "connection", "operation").unwrap().unwrap();
+        let insert = |chat: &str, task: &str, sequence: i64, kind: &str, payload: &[u8]| {
+            db.execute(
+                "INSERT INTO conversation_log_events VALUES(?1,?2,?3,?4,?5)",
+                params![chat, task, sequence, kind, payload],
+            )
+            .unwrap();
+        };
+        let state = || view(&db, &request).unwrap()["execution_state"].clone();
+        assert_eq!(state(), "queued");
+        insert("chat", "task", 1, "task_started", b"{}");
+        let projected = crate::conversation_event_log::project_core_event(
+            "task.completed",
+            &serde_json::to_vec(&crate::CoreEvent::TaskCompleted {
+                task_id: "task".into(),
+                final_message: "private answer".into(),
+                terminal_status: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let terminal = projected
+            .iter()
+            .find(|event| event.kind == "task_completed")
+            .unwrap();
+        let terminal_payload: Value = serde_json::from_slice(&terminal.renderer_payload).unwrap();
+        assert_eq!(terminal_payload.get("terminal_status"), Some(&Value::Null));
+        insert(
+            "other-chat",
+            "task",
+            100,
+            &terminal.kind,
+            &terminal.renderer_payload,
+        );
+        insert(
+            "chat",
+            "other-task",
+            101,
+            &terminal.kind,
+            &terminal.renderer_payload,
+        );
+        assert_eq!(state(), "started");
+        insert(
+            "chat",
+            "task",
+            2,
+            &terminal.kind,
+            &terminal.renderer_payload,
+        );
+        assert_eq!(state(), "completed");
+        assert!(!view(&db, &request)
+            .unwrap()
+            .to_string()
+            .contains("private answer"));
+
+        for (index, (payload, expected)) in [
+            (json!({}), "unknown"),
+            (json!({"terminal_status":false}), "unknown"),
+            (json!({"terminal_status":"unrecognized"}), "unknown"),
+            (json!({"terminal_status":"partial"}), "partial"),
+            (
+                json!({"terminal_status":"waiting_for_ci"}),
+                "waiting_for_ci",
+            ),
+            (
+                json!({"terminal_status":"budget_exhausted"}),
+                "budget_exhausted",
+            ),
+            (json!({"terminal_status":"success"}), "completed"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            insert(
+                "chat",
+                "task",
+                index as i64 + 3,
+                "task_completed",
+                &serde_json::to_vec(&payload).unwrap(),
+            );
+            assert_eq!(state(), expected);
+        }
+        insert("chat", "task", 20, "task_completed", b"not-json");
+        assert_eq!(state(), "unknown");
+        insert("chat", "task", 21, "task_failed", b"{}");
+        assert_eq!(state(), "failed");
+        insert("chat", "task", 22, "task_stopped", b"{}");
+        assert_eq!(state(), "stopped");
     }
 
     #[tokio::test]
