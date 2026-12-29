@@ -29,7 +29,8 @@ describe('private owner update control', () => {
     let delivered = false
     const client = Object.assign(emitter, {
       state: { connection: 'connected' },
-      send: (envelope: { requestId: string; remoteConversationChannels: { operation: string; payload: Buffer } }) => {
+      send: vi.fn(),
+      sendConnectedOnly: (envelope: { requestId: string; remoteConversationChannels: { operation: string; payload: Buffer } }) => {
         const { operation, payload } = envelope.remoteConversationChannels
         calls.push(operation)
         let result: unknown
@@ -49,7 +50,7 @@ describe('private owner update control', () => {
           executionEvent: null, payload: JSON.stringify({ request_id: envelope.requestId, accepted: true, result }) }
         expect(isLocalAssistantUpdateReply(event)).toBe(true)
         queueMicrotask(() => emitter.emit('core-event', event))
-        return 'queued'
+        return true
       }
     }) as unknown as CorePipeClient
     const checkForLocalAssistant = vi.fn(async () => ({ status, outcome: 'observed' as const }))
@@ -58,6 +59,105 @@ describe('private owner update control', () => {
       await vi.advanceTimersByTimeAsync(8_000)
       expect(checkForLocalAssistant).toHaveBeenCalledTimes(1)
       expect(calls.filter(op => op === 'local_bridge.owner_update_ack')).toHaveLength(1)
+      expect(client.send).not.toHaveBeenCalled()
+    } finally { stop(); vi.useRealTimers() }
+  })
+
+  it.each([
+    { kind: 'rejected', errorCode: 'operation_conflict', reason: 'rejected', coreCode: 'operation_conflict' },
+    { kind: 'rejected', errorCode: 'secret/raw/path', reason: 'rejected', coreCode: undefined },
+    { kind: 'timeout', errorCode: undefined, reason: 'timeout', coreCode: undefined },
+    { kind: 'unavailable', errorCode: undefined, reason: 'unavailable', coreCode: undefined },
+    { kind: 'invalid_reply', errorCode: undefined, reason: 'invalid_reply', coreCode: undefined }
+  ])('does not replay a claimed check after $kind and logs bounded receipt metadata', async ({kind, errorCode, reason, coreCode}) => {
+    vi.useFakeTimers()
+    const emitter = new EventEmitter()
+    const status = { ...disabledUpdateStatus('main'), phase: 'ready' as const }
+    const id = '11111111-1111-4111-8111-111111111111'
+    const grant = 'local-assistant-22222222-2222-4222-8222-222222222222'
+    let delivered = false
+    const calls: string[] = []
+    const client = Object.assign(emitter, {
+      state: { connection: 'connected' },
+      send: vi.fn(),
+      sendConnectedOnly: (envelope: { requestId: string; remoteConversationChannels: { operation: string } }) => {
+        const { operation } = envelope.remoteConversationChannels
+        calls.push(operation)
+        let reply: unknown
+        if (operation === 'local_bridge.owner_update_poll') {
+          reply = { accepted: true, result: { owner_update_control: true, command: delivered ? null : {
+            connection_id: grant, operation_id: id, grant_revision: 3, action: 'check', claim_expires_at_ms: Date.now() + 60_000
+          } } }
+          delivered = true
+        } else {
+          if (kind === 'timeout') return true
+          if (kind === 'unavailable') return false
+          reply = kind === 'rejected' ? { accepted: false, error_code: errorCode } :
+            { accepted: true, result: { owner_update_control: true, acknowledged: false } }
+        }
+        queueMicrotask(() => emitter.emit('core-event', { sequenceId: 0, taskId: '',
+          eventType: 'local_assistant_owner_update.result', payload: JSON.stringify({ request_id: envelope.requestId, ...(reply as object) }) }))
+        return true
+      }
+    }) as unknown as CorePipeClient
+    const checkForLocalAssistant = vi.fn(async () => ({ status, outcome: 'observed' as const }))
+    const diagnostic = vi.fn()
+    const stop = startLocalAssistantUpdateControl(client, { status, checkForLocalAssistant }, diagnostic)
+    try {
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(checkForLocalAssistant).toHaveBeenCalledTimes(1)
+      expect(calls.filter(op => op === 'local_bridge.owner_update_ack')).toHaveLength(1)
+      expect(client.send).not.toHaveBeenCalled()
+      expect(diagnostic).toHaveBeenCalledTimes(1)
+      expect(diagnostic).toHaveBeenCalledWith('warn', 'local_assistant_update.receipt_unavailable',
+        { stage: 'ack', reason, action: 'check', ...(coreCode ? { coreCode } : {}) })
+    } finally { stop(); vi.useRealTimers() }
+  })
+
+  it('bounds consecutive disconnected-only poll failures and never queues a request', async () => {
+    vi.useFakeTimers()
+    const client = Object.assign(new EventEmitter(), {
+      state: { connection: 'connected' }, send: vi.fn(), sendConnectedOnly: vi.fn(() => false)
+    }) as unknown as CorePipeClient
+    const status = disabledUpdateStatus('main')
+    const checkForLocalAssistant = vi.fn()
+    const diagnostic = vi.fn()
+    const stop = startLocalAssistantUpdateControl(client, { status, checkForLocalAssistant }, diagnostic)
+    try {
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(client.send).not.toHaveBeenCalled()
+      expect(checkForLocalAssistant).not.toHaveBeenCalled()
+      expect(diagnostic).toHaveBeenCalledExactlyOnceWith('warn', 'local_assistant_update.receipt_unavailable',
+        { stage: 'poll', reason: 'unavailable' })
+    } finally { stop(); vi.useRealTimers() }
+  })
+
+  it('rejects invalid claim metadata without checking or acknowledging it', async () => {
+    vi.useFakeTimers()
+    const emitter = new EventEmitter()
+    const client = Object.assign(emitter, {
+      state: { connection: 'connected' }, send: vi.fn(),
+      sendConnectedOnly: vi.fn((envelope: { requestId: string }) => {
+        queueMicrotask(() => emitter.emit('core-event', { sequenceId: 0,
+          eventType: 'local_assistant_owner_update.result', payload: JSON.stringify({
+            request_id: envelope.requestId, accepted: true, result: { owner_update_control: true, command: {
+              connection_id: 'private/raw/value', action: 'check'
+            } }
+          }) }))
+        return true
+      })
+    }) as unknown as CorePipeClient
+    const checkForLocalAssistant = vi.fn()
+    const diagnostic = vi.fn()
+    const stop = startLocalAssistantUpdateControl(client, { status: disabledUpdateStatus('main'), checkForLocalAssistant }, diagnostic)
+    try {
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(checkForLocalAssistant).not.toHaveBeenCalled()
+      expect(client.send).not.toHaveBeenCalled()
+      expect(client.sendConnectedOnly).toHaveBeenCalledTimes(3)
+      expect(diagnostic).toHaveBeenCalledTimes(1)
+      expect(diagnostic).toHaveBeenCalledWith('warn', 'local_assistant_update.receipt_unavailable',
+        { stage: 'claim', reason: 'invalid_claim' })
     } finally { stop(); vi.useRealTimers() }
   })
 })

@@ -7,6 +7,7 @@ import type { AmbientHotkeyStatus, AppLocale, ListeningState, ShellDiagnostic, S
 
 import { ChatStore } from './chat-store'
 import { LocalAssistantOrdinaryTasks, OWNER_TASK_REPLY } from './local-assistant-ordinary-tasks'
+import { LocalAssistantUiView, OWNER_UI_VIEW_REPLY } from './local-assistant-ui-view'
 import { materializeDelegatedChatReceipt } from './delegated-chat-receipt'
 import { CodexService } from './codex-service'
 import { JsonlLogger } from './diagnostics/logger'
@@ -89,6 +90,7 @@ let overlay: OverlayController | null = null
 let client: CorePipeClient | null = null
 let shellChats: ChatStore | null = null
 let ordinaryTasks: LocalAssistantOrdinaryTasks | null = null
+let ownerUiView: LocalAssistantUiView | null = null
 let supervisorProcess: ChildProcess | null = null
 let supervisorLivenessTimer: NodeJS.Timeout | null = null
 const supervisorRecovery = new SupervisorRecovery()
@@ -239,7 +241,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       }
     })
     client.on('core-event', (event) => {
-      if (event.eventType === OWNER_TASK_REPLY || isLocalAssistantUpdateReply(event)) return
+      if (event.eventType === OWNER_TASK_REPLY || event.eventType === OWNER_UI_VIEW_REPLY || isLocalAssistantUpdateReply(event)) return
       lastCoreEventAtMs = Date.now()
       // Project instructions travel only through the correlated private IPC
       // request in main; never retain/broadcast the raw instruction text.
@@ -415,6 +417,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       codex: codex!,
       repair: repair!,
       chats: (shellChats = new ChatStore(ChatStore.defaultPath(dataDirectory()))),
+      acknowledgeUiView: (event, payload) => ownerUiView?.acknowledge(event, payload) ?? false,
       restartCore,
       updates,
       listenerRuntime: listenerRuntime!,
@@ -466,6 +469,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
         broadcast({ kind: 'ordinary-chat-admitted', chatId })
       })
       ordinaryTasks.start()
+      ownerUiView = new LocalAssistantUiView(client, workspaces, shellChats, () => mainWindow)
+      ownerUiView.start()
     }
 
     // Третья точка входа поднимается здесь, а не в панели: она глобальная и
@@ -509,7 +514,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     })
     client.start()
     if (app.isPackaged && updates instanceof ModuleUpdateService) {
-      stopLocalAssistantUpdateControl = startLocalAssistantUpdateControl(client, updates)
+      stopLocalAssistantUpdateControl = startLocalAssistantUpdateControl(client, updates, log)
     }
     // Состояние слушания спрашивается сразу: панель может быть закрыта, а
     // трей обязан показывать правду с первой секунды.
@@ -546,6 +551,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
     shutdownStarted = true
     supervisorRecovery.stop()
     ordinaryTasks?.stop()
+    ownerUiView?.stop()
+    ownerUiView = null
     stopLocalAssistantUpdateControl?.()
     stopLocalAssistantUpdateControl = null
     client?.stop()

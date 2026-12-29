@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useAppLocale } from './i18n'
 import { useShellApi } from './shell-api'
 import type { ConnectionState, CoreEvent } from '@shared/api'
@@ -87,9 +87,10 @@ const proposalKey = (proposal: LocalProposal) => `proposal:${proposal.connection
 const editKey = (grant: LocalGrant) => `edit:${grant.connection_id}:${grant.version}:${grant.fingerprint}`
 type IncomingRequest = { kind: 'pairing' | 'edit'; key: string; grant: LocalGrant } | { kind: 'proposal'; key: string; proposal: LocalProposal }
 
-export function LocalAssistantAccessProvider({ connection, events, enabled, children }: {
+export function LocalAssistantAccessProvider({ connection, events, enabled, children, onUiNavigationBlockedChange }: {
   readonly connection: ConnectionState; readonly events: readonly CoreEvent[]
   readonly enabled: boolean; readonly children: ReactNode
+  readonly onUiNavigationBlockedChange?: (blocked: boolean) => void
 }): React.JSX.Element {
   const api = useShellApi()
   const en = useAppLocale() === 'en'
@@ -104,6 +105,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
   const [localMessage, setLocalMessage] = useState('')
   const [pending, setPending] = useState(false)
   const [refreshProposals, setRefreshProposals] = useState(false)
+  const [uiInventoryReady, setUiInventoryReady] = useState(false)
   const pendingRef = useRef<PendingOperation | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const clearPending = () => {
@@ -119,7 +121,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
   useEffect(() => {
     if (!connected) {
       clearPending(); setLocalGrants([]); setLocalProjects([]); setLocalProposals([])
-      setRefreshProposals(false); setEditingKey(null); setLocalMessage('')
+      setRefreshProposals(false); setEditingKey(null); setLocalMessage(''); setUiInventoryReady(false)
     }
   }, [connected])
   useEffect(() => {
@@ -133,6 +135,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
     clearPending()
     if (!connected) return
     const invalid = () => {
+      if (expected.operation === 'local_bridge.owner_list' || expected.operation === 'local_bridge.owner_proposals') setUiInventoryReady(false)
       if (expected.operation === 'local_bridge.owner_list') {
         setLocalGrants([]); setLocalProjects([]); setLocalProposals([])
       } else if (expected.operation === 'local_bridge.owner_proposals') setLocalProposals([])
@@ -141,6 +144,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
     try {
       const body = JSON.parse(event.payload) as { accepted?: unknown; result?: unknown; error_code?: unknown }
       if (body.accepted !== true) {
+        if (expected.operation === 'local_bridge.owner_list' || expected.operation === 'local_bridge.owner_proposals') setUiInventoryReady(false)
         if (expected.operation === 'local_bridge.owner_list') {
           setLocalGrants([]); setLocalProjects([]); setLocalProposals([])
         } else if (expected.operation === 'local_bridge.owner_proposals') setLocalProposals([])
@@ -168,10 +172,12 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
           .map(grant => grant.scope_kind === 'full_control' ? `proposal:${grant.connection_id}:` : `proposal:${grant.connection_id}:${grant.project_id}:`)
         setDeferredProposals(previous => new Set([...previous].filter(key => activePrefixes.some(prefix => key.startsWith(prefix)))))
         setRefreshProposals(grants.some(activeProject))
+        setUiInventoryReady(!grants.some(activeProject))
       } else if (expected.operation === 'local_bridge.owner_proposals' && isRecord(result)) {
         const proposals = result['proposals']
         if (!Array.isArray(proposals) || proposals.length > 64 || !proposals.every(localProposal)) { invalid(); return }
         setLocalProposals(proposals)
+        setUiInventoryReady(true)
       } else if ((expected.operation === 'local_bridge.approve' || expected.operation === 'local_bridge.owner_update_scope' || expected.operation === 'local_bridge.revoke') && localGrant(result) && result.connection_id === expected.connectionId) {
         if (result.version !== expected.grantVersion + 1
           || (expected.operation !== 'local_bridge.revoke' && (!expected.consent || result.state !== 'active' || !consentMatches(result, expected.consent)))
@@ -215,6 +221,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
     if (!readOnly) setLocalMessage(en ? 'Waiting for Core…' : 'Ожидаем Core…')
     timer.current = setTimeout(() => {
       if (pendingRef.current?.requestId !== requestId) return
+      if (readOnly) setUiInventoryReady(false)
       clearPending()
       setLocalMessage(en ? 'Core did not confirm the operation. The list will be refreshed automatically.' : 'Core не подтвердил операцию. Список обновится автоматически.')
     },10_000)
@@ -230,8 +237,8 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
             ...(localGrants.some(current => current.connection_id === proposal.connection_id && current.version === proposal.grant_version && current.scope_kind === 'full_control') ? {project_id:proposal.project_id} : {}) }) : '',
         expectedVersion: proposal?.grant_version ?? grant?.version ?? 0, idempotencyKey:requestId,
       })
-      if (!response.ok && pendingRef.current?.requestId === requestId) { clearPending(); setLocalMessage(response.message) }
-    } catch { if (pendingRef.current?.requestId === requestId) { clearPending(); setLocalMessage(en ? 'Core unavailable' : 'Core недоступен') } }
+      if (!response.ok && pendingRef.current?.requestId === requestId) { if (readOnly) setUiInventoryReady(false); clearPending(); setLocalMessage(response.message) }
+    } catch { if (pendingRef.current?.requestId === requestId) { if (readOnly) setUiInventoryReady(false); clearPending(); setLocalMessage(en ? 'Core unavailable' : 'Core недоступен') } }
   }
   // Core отвечает событиями; пока окно открыто, читаем состояние одним запросом за раз.
   const sendRef = useRef(localSend)
@@ -272,6 +279,11 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
       .map((proposal): IncomingRequest => ({kind:'proposal', key:proposalKey(proposal), proposal}))
   ] : []
   const activeRequest = queue.find(request => request.key === activeRequestKey) ?? queue[0]
+  const pendingOwnerMutation = pending && pendingRef.current !== null && !['local_bridge.owner_list', 'local_bridge.owner_proposals'].includes(pendingRef.current.operation)
+  const uiNavigationBlocked = !uiInventoryReady || activeRequest !== undefined || editingKey !== null || pendingOwnerMutation
+  useLayoutEffect(() => {
+    onUiNavigationBlockedChange?.(uiNavigationBlocked)
+  }, [uiNavigationBlocked, onUiNavigationBlockedChange])
   useEffect(() => { setActiveRequestKey(activeRequest?.key ?? null) }, [activeRequest?.key])
   const access: AccessState = {
     grants: localGrants, projects: localProjects, proposals: visibleProposals,
@@ -323,6 +335,7 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
       <legend>{en ? 'Choose permissions' : 'Выберите разрешения'}</legend>
       <label><input type="checkbox" checked={fullAccess} onChange={event => { setFullAccess(event.target.checked); setVerified(false) }}/><strong>{en ? 'Full access' : 'Полный доступ'}</strong></label>
       {fullAccess ? <p>{en ? 'All current and future registered Hive projects: list, status, direct Hive pause/resume without repeated consent, and enabling/disabling future schedule runs. Read-only ordinary project tasks can be started in a real project chat and their status checked. No access to raw chat history or unrestricted writing. No per-project selection. Proposals still require owner review.' : 'Все текущие и будущие зарегистрированные проекты Улья: список, статус, пауза и возобновление без повторного согласия, включение и отключение будущих запусков расписания. Можно запускать обычные задачи на чтение в реальном чате проекта и проверять их статус. Нет доступа к содержимому истории чатов и произвольной записи. Выбирать проекты по отдельности не нужно. Предложения требуют просмотра владельцем.'}</p> : null}
+      {fullAccess ? <p>{en ? 'Interface navigation: the assistant may open the Hive, scheduled tasks, Eva status, listening, appearance settings or the chat it started in the currently selected project, including its context and summary. Drafts and confirmation dialogs are protected. Navigation does not start tasks, change permissions, read chat history or take screenshots.' : 'Управление интерфейсом: ассистент может открыть Улей, расписание, состояние Евы, прослушивание, настройки оформления или созданный им чат в выбранном проекте, включая его контекст и сводку. Черновики и окна подтверждения защищены. Навигация не запускает задачи, не меняет разрешения, не читает историю чатов и не делает скриншоты.'}</p> : null}
       {fullAccess ? <p>{en ? 'Eva update permissions: read installed and available module versions and request a normal update check. Eva may stage updates according to existing settings; the assistant cannot install or restart Eva remotely.' : 'Обновления Евы: просмотр версий установленных и доступных модулей и обычная проверка обновлений. Ева может подготовить обновление по действующим настройкам, но ассистент не может удалённо установить его или перезапустить Еву.'}</p> : null}
       {!fullAccess ? <>
       <label><input type="checkbox" checked={projectAccess} onChange={event => {

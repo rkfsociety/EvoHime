@@ -14,6 +14,8 @@ const lostProposal='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const caps=['project_status','submit_proposal','get_proposal_status','cancel_proposal']
 const ordinaryId='shell-project-'+'a'.repeat(64)
 const revision='b'.repeat(64)
+const viewChatId='local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const viewGeneration='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const ordinarySettings={permission_mode:'read_only',isolation_mode:'shared_workspace',
   provider_selection:'core_default',model_selection:'core_default',reasoning_selection:'core_default'}
 
@@ -33,6 +35,7 @@ const updaterFlag=path.join(__dirname,'owner-updater')
 const logFile=path.join(__dirname,'calls.jsonl')
 const proposalFile=path.join(__dirname,'proposals.json')
 const taskFile=path.join(__dirname,'tasks.json')
+const viewFile=path.join(__dirname,'views.json')
 const gateFile=path.join(__dirname,'signed-gate.txt')
 // Reproduce Core's shared signed-operation admission boundary.
 const admit=()=>{ const now=Date.now(); if(fs.existsSync(gateFile)&&now-Number(fs.readFileSync(gateFile,'utf8'))<1000)process.exit(9); fs.writeFileSync(gateFile,String(now)) }
@@ -68,6 +71,21 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(!['status','check'].includes(action))process.exit(7)
   const state=argv[1]==='update-request'?'queued':'completed'
   console.log(JSON.stringify({schema_version:1,operation_id:argv[3],action,state,created_at_ms:10,updated_at_ms:21,result:state==='queued'?null:{phase:'available',installed_modules:[{module:'core',version:'0.0.999',path:'PRIVATE_PATH_FIXTURE'}],available_modules:[],restart_required:false,observed_at_ms:20,check_outcome:'observed'},secret:'PRIVATE_SECRET_FIXTURE'}))
+}else if(argv[0]==='bridge'&&argv[2]==='${id}'&&((['ui-view-request'].includes(argv[1])&&[5,7].includes(argv.length))||(argv[1]==='ui-view-receipt'&&argv.length===4))){
+  validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
+  const records=fs.existsSync(viewFile)?JSON.parse(fs.readFileSync(viewFile,'utf8')):{}
+  const operation_id=argv[3];let row=records[operation_id]
+  if(argv[1]==='ui-view-request'){
+    const view=argv[4],chat_id=argv.length===7?argv[6]:null
+    if(!(['scheduled','operations','listening','hive','settings'].includes(view)&&chat_id===null||
+        ['chat','chat_context','chat_summary'].includes(view)&&argv[5]==='--chat'&&chat_id==='${viewChatId}'))process.exit(7)
+    if(row&&(row.view!==view||row.chat_id!==chat_id))process.exit(7)
+    if(!row){row={schema_version:1,operation_id,view,chat_id,state:'pending',created_at_ms:10,updated_at_ms:10,view_generation:null};records[operation_id]=row;fs.writeFileSync(viewFile,JSON.stringify(records))}
+    if(operation_id==='${lostProposal}')process.exit(7)
+  }else if(!row)process.exit(7)
+  if(argv[1]==='ui-view-receipt')row={...row,state:'applied',updated_at_ms:20,view_generation:'${viewGeneration}'}
+  if(row.view==='settings')row={...row,state:'applied',view_generation:null}
+  console.log(JSON.stringify({...row,private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
   console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag)}))
@@ -162,7 +180,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await rpc('tools/list')).error.code,-32002)
     await rpc('initialize',{protocolVersion:'2025-03-26'})
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
-    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','control_task_submit','control_task_status','project_inventory','schedule_inventory','schedule_set_enabled','update_request','update_receipt',caps[3]])
+    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','control_task_submit','control_task_status','project_inventory','schedule_inventory','schedule_set_enabled','update_request','update_receipt','ui_view_request','ui_view_receipt',caps[3]])
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal:'test'})).value.error,'request_pairing_first')
     assert.equal((await tool('approve',{proposal_id:proposal})).rpcError,-32602)
@@ -229,6 +247,8 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal})).isError,true)
     await writeFile(join(root,'owner-inventory'),'malformed')
     assert.equal((await tool('hive_inventory')).isError,true)
+    assert.equal((await tool('ui_view_request',{operation_id:proposal,view:'hive'})).value.outcome,'unconfirmed')
+    assert.equal((await tool('ui_view_receipt',{operation_id:proposal})).isError,true)
     await writeFile(join(root,'owner-full'),'explicit full scope')
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('project_status',{project_id:'other-project'})).value.project_id,'other-project')
@@ -291,6 +311,33 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal(updateReceipt.state,'completed')
     assert.deepEqual(updateReceipt.result.installed_modules,[{module:'core',version:'0.0.999'}])
     assert.equal(updateReceipt.secret,undefined)
+    const beforeViewCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length
+    for(const args of [
+      {operation_id:proposal,view:'run_command'},
+      {operation_id:proposal,view:'hive',chat_id:viewChatId},
+      {operation_id:proposal,view:'chat'},
+      {operation_id:proposal,view:'chat_context',chat_id:'local-assistant-chat-not-an-id'},
+      {operation_id:proposal,view:'chat_summary',chat_id:viewChatId+'\n'},
+      {operation_id:proposal+'\n',view:'operations'},
+      {operation_id:proposal,view:'operations',project_id:'other-project'},
+      {operation_id:proposal,view:'settings',path:'PRIVATE_PATH_FIXTURE'},
+    ])assert.equal((await tool('ui_view_request',args)).rpcError,-32602)
+    assert.equal((await tool('ui_view_receipt',{operation_id:proposal,view:'hive'})).rpcError,-32602)
+    assert.equal((await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length,beforeViewCalls)
+    const viewPending=(await tool('ui_view_request',{operation_id:proposal,view:'operations'})).value
+    assert.deepEqual(viewPending,{schema_version:1,operation_id:proposal,view:'operations',chat_id:null,state:'pending',created_at_ms:10,updated_at_ms:10,view_generation:null})
+    const viewApplied=(await tool('ui_view_receipt',{operation_id:proposal})).value
+    assert.deepEqual(viewApplied,{...viewPending,state:'applied',updated_at_ms:20,view_generation:viewGeneration})
+    const viewLost=(await tool('ui_view_request',{operation_id:lostProposal,view:'chat_context',chat_id:viewChatId})).value
+    assert.equal(viewLost.outcome,'unconfirmed')
+    assert.equal(viewLost.next,'ui_view_receipt')
+    assert.equal((await tool('ui_view_receipt',{operation_id:lostProposal})).value.chat_id,viewChatId)
+    assert.equal((await tool('ui_view_request',{operation_id:'ffffffff-ffff-4fff-8fff-ffffffffffff',view:'settings'})).isError,true)
+    const viewCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(argv=>argv[1].startsWith('ui-view-'))
+    assert.equal(viewCalls.filter(argv=>argv[1]==='ui-view-request'&&argv[3]===lostProposal).length,1)
+    assert.deepEqual(viewCalls.find(argv=>argv[1]==='ui-view-request'&&argv[3]===lostProposal),['bridge','ui-view-request',id,lostProposal,'chat_context','--chat',viewChatId])
+    assert.deepEqual(viewCalls.find(argv=>argv[1]==='ui-view-receipt'&&argv[3]===lostProposal),['bridge','ui-view-receipt',id,lostProposal])
+    assert(!JSON.stringify(viewCalls).includes('PRIVATE_'))
     const schedules=await tool('schedule_inventory',{project_id:'other-project'})
     assert.equal(schedules.value.schedules[0].path,undefined)
     assert.equal(schedules.value.schedules[0].expected_revision,revision)

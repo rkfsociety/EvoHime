@@ -811,6 +811,9 @@ impl IpcBridge {
                     "local_bridge.owner_update_poll" | "local_bridge.owner_update_ack" => {
                         "local_assistant_owner_update.result"
                     }
+                    "local_bridge.owner_ui_view_poll"
+                    | "local_bridge.owner_ui_view_authorize"
+                    | "local_bridge.owner_ui_view_ack" => "local_assistant_owner_ui_view.result",
                     _ => "local_assistant_bridge.result",
                 };
                 let result = self

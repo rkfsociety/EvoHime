@@ -339,6 +339,9 @@ fn safe_control_task(value: &Value, project_id: &str, operation_id: &str) -> Res
         }
         result["error_code"] = json!(error);
     }
+    if let Some(settings) = value.get("effective_settings") {
+        result["effective_settings"] = safe_fixed_ordinary_settings(settings)?;
+    }
     Ok(result)
 }
 
@@ -377,6 +380,94 @@ fn safe_update_modules(value: &Value) -> Result<Value, String> {
         modules.push(json!({"module":module,"version":version}));
     }
     Ok(json!(modules))
+}
+
+fn valid_ui_view_target(view: &str, chat_id: Option<&str>) -> bool {
+    match view {
+        "scheduled" | "operations" | "listening" | "hive" | "settings" => chat_id.is_none(),
+        "chat" | "chat_context" | "chat_summary" => chat_id
+            .and_then(|id| id.strip_prefix("local-assistant-chat-"))
+            .is_some_and(valid_uuid),
+        _ => false,
+    }
+}
+
+// This typed field order is part of the signed cross-client target digest.
+// Option::None is deliberately serialized as null, not omitted.
+#[derive(serde::Serialize)]
+struct UiViewTarget<'a> {
+    view: &'a str,
+    chat_id: Option<&'a str>,
+}
+
+fn ui_view_target_digest(view: &str, chat_id: Option<&str>) -> Result<String, String> {
+    if !valid_ui_view_target(view, chat_id) {
+        return Err("invalid_local_bridge_ui_view".into());
+    }
+    let bytes = serde_json::to_vec(&UiViewTarget { view, chat_id })
+        .map_err(|_| "invalid_local_bridge_ui_view".to_owned())?;
+    Ok(hex::encode(
+        ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref(),
+    ))
+}
+
+fn safe_ui_view_receipt(
+    value: &Value,
+    id: &str,
+    expected_target: Option<(&str, Option<&str>)>,
+) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let view = value["view"].as_str().ok_or(invalid)?;
+    let chat_id = match value.get("chat_id") {
+        Some(Value::Null) => None,
+        Some(Value::String(chat_id)) => Some(chat_id.as_str()),
+        _ => return Err(invalid.into()),
+    };
+    let state = value["state"]
+        .as_str()
+        .filter(|state| {
+            matches!(
+                *state,
+                "pending"
+                    | "leased"
+                    | "authorized"
+                    | "applied"
+                    | "blocked"
+                    | "stale"
+                    | "expired"
+                    | "unknown"
+            )
+        })
+        .ok_or(invalid)?;
+    let generation = match value.get("view_generation") {
+        Some(Value::Null) => None,
+        Some(Value::String(generation)) if valid_uuid(generation) => Some(generation.as_str()),
+        _ => return Err(invalid.into()),
+    };
+    let time = |value: &Value| value.as_u64().filter(|time| *time <= 9_007_199_254_740_991);
+    let created = time(&value["created_at_ms"]).ok_or(invalid)?;
+    let updated = time(&value["updated_at_ms"])
+        .filter(|updated| *updated >= created)
+        .ok_or(invalid)?;
+    if value["schema_version"].as_u64() != Some(1)
+        || value["operation_id"].as_str() != Some(id)
+        || !valid_ui_view_target(view, chat_id)
+        || expected_target.is_some_and(|expected| expected != (view, chat_id))
+        || (state == "pending" && generation.is_some())
+        || (matches!(state, "leased" | "authorized" | "applied") && generation.is_none())
+    {
+        return Err(invalid.into());
+    }
+    Ok(json!({
+        "schema_version":1,
+        "operation_id":id,
+        "view":view,
+        "chat_id":chat_id,
+        "state":state,
+        "created_at_ms":created,
+        "updated_at_ms":updated,
+        "view_generation":generation
+    }))
 }
 
 fn safe_update_receipt(
@@ -460,6 +551,20 @@ fn safe_update_receipt(
     )
 }
 
+fn safe_fixed_ordinary_settings(value: &Value) -> Result<Value, String> {
+    let expected = json!({
+        "permission_mode": "read_only",
+        "isolation_mode": "shared_workspace",
+        "provider_selection": "core_default",
+        "model_selection": "core_default",
+        "reasoning_selection": "core_default"
+    });
+    if *value != expected {
+        return Err("local_bridge_invalid_response".into());
+    }
+    Ok(expected)
+}
+
 fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
     let rows = value["projects"].as_array().ok_or(invalid)?;
@@ -489,7 +594,17 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
         }
         projects.push(json!({"project_id":project_id,"label":label,"identity_digest":digest}));
     }
-    Ok(json!({"schema_version":1,"projects":projects,"truncated":value["truncated"]}))
+    let mut result = json!({"schema_version":1,"projects":projects,"truncated":value["truncated"]});
+    if value.get("ordinary_task_settings").is_some()
+        || value.get("ordinary_task_scope_allowed").is_some()
+    {
+        result["ordinary_task_settings"] =
+            safe_fixed_ordinary_settings(&value["ordinary_task_settings"])?;
+        result["ordinary_task_scope_allowed"] = json!(value["ordinary_task_scope_allowed"]
+            .as_bool()
+            .ok_or(invalid)?);
+    }
+    Ok(result)
 }
 
 #[derive(serde::Serialize)]
@@ -1241,6 +1356,74 @@ where
         safe_update_receipt(&self.bridge_exchange(envelope).await?, operation_id, action)
     }
 
+    /// Requests an owner-authorized typed UI view. This does not start work,
+    /// change the selected project, modify permissions, or return chat content.
+    pub async fn local_bridge_ui_view_request(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+        view: &str,
+        chat_id: Option<&str>,
+    ) -> Result<Value, String> {
+        self.local_bridge_ui_view(id, key, operation_id, Some((view, chat_id)))
+            .await
+    }
+
+    /// Reads the exact own UI view receipt; never starts or retries navigation.
+    pub async fn local_bridge_ui_view_receipt(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+    ) -> Result<Value, String> {
+        self.local_bridge_ui_view(id, key, operation_id, None).await
+    }
+
+    async fn local_bridge_ui_view(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+        target: Option<(&str, Option<&str>)>,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) || !valid_uuid(operation_id) {
+            return Err("invalid_local_bridge_ui_view".into());
+        }
+        let (operation, digest) = match target {
+            Some((view, chat_id)) => (
+                "local_bridge.ui_view_request",
+                ui_view_target_digest(view, chat_id)?,
+            ),
+            None => ("local_bridge.ui_view_receipt", String::new()),
+        };
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_proposal_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            operation_id,
+            &digest,
+        );
+        let signature = hex::encode(keypair.sign(&message).as_ref());
+        let body = match target {
+            Some((view, Some(chat_id))) => {
+                json!({"operation_id":operation_id,"view":view,"chat_id":chat_id,"signature":signature})
+            }
+            Some((view, None)) => {
+                json!({"operation_id":operation_id,"view":view,"signature":signature})
+            }
+            None => json!({"operation_id":operation_id,"signature":signature}),
+        };
+        Self::set_bridge_payload(&mut envelope, body)?;
+        safe_ui_view_receipt(&self.bridge_exchange(envelope).await?, operation_id, target)
+    }
+
     /// Enables/disables future firings only, using the exact observed revision.
     /// The stable operation ID is bound to the exact project, schedule and state.
     #[allow(clippy::too_many_arguments)]
@@ -1434,6 +1617,44 @@ mod projection_tests {
     }
 
     #[test]
+    fn ordinary_settings_are_preserved_and_unknown_modes_fail_closed() {
+        let project_id = format!("shell-project-{}", "a".repeat(64));
+        let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let settings = json!({
+            "permission_mode": "read_only",
+            "isolation_mode": "shared_workspace",
+            "provider_selection": "core_default",
+            "model_selection": "core_default",
+            "reasoning_selection": "core_default"
+        });
+        let mut receipt = json!({
+            "schema_version":1,"project_id":project_id,"operation_id":operation,
+            "state":"pending","effective_settings":settings
+        });
+        assert_eq!(
+            safe_control_task(&receipt, &project_id, operation).unwrap()["effective_settings"],
+            settings
+        );
+        receipt["effective_settings"]["permission_mode"] = json!("full");
+        assert!(safe_control_task(&receipt, &project_id, operation).is_err());
+        let mut inventory = json!({
+            "schema_version":1,"projects":[],"truncated":false,
+            "ordinary_task_settings":settings,"ordinary_task_scope_allowed":true
+        });
+        let projected = safe_ordinary_inventory(&inventory).unwrap();
+        assert_eq!(projected["ordinary_task_settings"], settings);
+        assert_eq!(projected["ordinary_task_scope_allowed"], true);
+        inventory["ordinary_task_settings"]["api_key"] = json!("never expose");
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory["ordinary_task_settings"] = settings;
+        inventory
+            .as_object_mut()
+            .unwrap()
+            .remove("ordinary_task_scope_allowed");
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+    }
+
+    #[test]
     fn updater_receipt_is_bounded_and_projects_only_safe_metadata() {
         let id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
         let result = json!({"phase":"available","installed_modules":[{"module":"core","version":"0.0.999","path":"private"}],"available_modules":[],"restart_required":false,"observed_at_ms":20,"check_outcome":"observed"});
@@ -1450,6 +1671,48 @@ mod projection_tests {
         assert!(safe_update_receipt(&receipt, id, None).is_ok());
         receipt["state"] = json!("completed");
         assert!(safe_update_receipt(&receipt, id, None).is_err());
+    }
+
+    #[test]
+    fn ui_view_target_digest_matches_canonical_cross_client_json() {
+        let chat = "local-assistant-chat-cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let global_bytes = br#"{"view":"operations","chat_id":null}"#;
+        let chat_bytes = format!(r#"{{"view":"chat_context","chat_id":"{chat}"}}"#);
+        for (view, chat_id, canonical) in [
+            ("operations", None, global_bytes.as_slice()),
+            ("chat_context", Some(chat), chat_bytes.as_bytes()),
+        ] {
+            let expected =
+                hex::encode(ring::digest::digest(&ring::digest::SHA256, canonical).as_ref());
+            assert_eq!(ui_view_target_digest(view, chat_id).unwrap(), expected);
+        }
+        assert!(ui_view_target_digest("settings", Some(chat)).is_err());
+        assert!(ui_view_target_digest("chat", None).is_err());
+        assert!(ui_view_target_digest("click", None).is_err());
+    }
+
+    #[test]
+    fn ui_view_receipt_is_exact_and_does_not_expose_paths_or_chat_content() {
+        let id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let chat = "local-assistant-chat-cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let generation = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let mut receipt = json!({"schema_version":1,"operation_id":id,"view":"chat_context","chat_id":chat,
+            "state":"applied","created_at_ms":10,"updated_at_ms":12,"view_generation":generation,
+            "path":"private","chat_text":"private","lease":"private","secret":"private"});
+        let projected =
+            safe_ui_view_receipt(&receipt, id, Some(("chat_context", Some(chat)))).unwrap();
+        assert_eq!(
+            projected,
+            json!({"schema_version":1,"operation_id":id,"view":"chat_context","chat_id":chat,
+            "state":"applied","created_at_ms":10,"updated_at_ms":12,"view_generation":generation})
+        );
+        assert!(safe_ui_view_receipt(&receipt, id, Some(("chat_summary", Some(chat)))).is_err());
+        receipt["view_generation"] = Value::Null;
+        assert!(safe_ui_view_receipt(&receipt, id, None).is_err());
+        receipt["state"] = json!("pending");
+        assert!(safe_ui_view_receipt(&receipt, id, None).is_ok());
+        receipt["view"] = json!("operations");
+        assert!(safe_ui_view_receipt(&receipt, id, None).is_err());
     }
 
     #[test]

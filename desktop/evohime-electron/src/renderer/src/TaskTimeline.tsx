@@ -205,6 +205,8 @@ export interface TaskTimelineProps {
   readonly onDelegatedChatOpened?: (chatId: string, workspacePath: string) => void
   readonly onReportError?: (taskId: string) => void
   readonly onContextSelection?: (selection: {chatId:string|null; workspace:string|null; model:string|null}) => void
+  /** A presentation-only guard: never exposes the actual composer draft. */
+  readonly onUiNavigationSafetyChange?: (safety: { readonly chatId: string | null; readonly workspace: string | null; readonly safe: boolean }) => void
   readonly identityName: string | null
   readonly pendingApprovals?: number
   readonly onOpenApprovals?: () => void
@@ -224,6 +226,7 @@ export function TaskTimeline({
   onChatOpened,
   onDelegatedChatOpened,
   onContextSelection,
+  onUiNavigationSafetyChange,
   onReportError,
   identityName,
   chatRevision,
@@ -253,6 +256,15 @@ export function TaskTimeline({
   const [sentPromptAtMs, setSentPromptAtMs] = useState<number | null>(null)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const loadedNavigationChat = chatId === null || (chat !== null && chat.id === chatId
+    && (chat.workspacePath === workspace || (chat.workspacePath !== null && workspace !== null
+      && chat.workspacePath.toLowerCase() === workspace.toLowerCase())))
+  const uiNavigationSafe = loadedNavigationChat && prompt.length === 0 && attachments.length === 0
+    && !stagingAttachments && !goalMode && !webSearchEnabled && !toolsMenuOpen && !busy && startingTaskId === null
+    && delegationSource === null
+  useLayoutEffect(() => {
+    onUiNavigationSafetyChange?.({ chatId, workspace, safe: uiNavigationSafe })
+  }, [chatId, workspace, uiNavigationSafe, onUiNavigationSafetyChange])
   const { summary: providerSummary, apply: applyProviderSummary } = useProviderState()
   const [providerMode, setProviderMode] = useState<ChatProviderMode>(() => (
     parseChatProviderOptionKey(window.localStorage.getItem(CHAT_PROVIDER_STORAGE_KEY))?.provider ?? 'literouter'

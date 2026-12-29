@@ -155,6 +155,24 @@ pub enum Command {
         /// Previously requested operation identity.
         operation_id: String,
     },
+    /// Requests one typed existing owner UI view, without changing settings or starting work.
+    BridgeUiViewRequest {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Stable operation identity.
+        operation_id: String,
+        /// One allowlisted UI destination.
+        view: String,
+        /// Exact previously admitted chat identity, only for chat views.
+        chat_id: Option<String>,
+    },
+    /// Reads the own UI view operation receipt by exact identity.
+    BridgeUiViewReceipt {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Previously requested operation identity.
+        operation_id: String,
+    },
     /// Reports local Core/client diagnostics.
     Doctor {
         /// Emit structured JSON output.
@@ -181,6 +199,8 @@ impl Command {
                 | Self::BridgeScheduleSetEnabled { .. }
                 | Self::BridgeUpdateRequest { .. }
                 | Self::BridgeUpdateReceipt { .. }
+                | Self::BridgeUiViewRequest { .. }
+                | Self::BridgeUiViewReceipt { .. }
         )
     }
 }

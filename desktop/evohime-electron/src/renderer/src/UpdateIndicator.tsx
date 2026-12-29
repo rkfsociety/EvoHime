@@ -1,5 +1,5 @@
 import { translate } from './i18n'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { UpdateStatus } from '@shared/update'
 import { updateProgress } from '@shared/update'
@@ -79,12 +79,16 @@ interface UpdateIndicatorProps {
   readonly busy?: boolean
   readonly busyTaskIds?: readonly string[] | null | undefined
   readonly busyReason?: string | undefined
+  readonly onUiNavigationBlockedChange?: (blocked: boolean) => void
 }
 
 /** Compact, always-available entry point for the non-blocking installer update. */
-export function UpdateIndicator({ status, busy = false, busyTaskIds, busyReason }: UpdateIndicatorProps): React.JSX.Element | null {
+export function UpdateIndicator({ status, busy = false, busyTaskIds, busyReason, onUiNavigationBlockedChange }: UpdateIndicatorProps): React.JSX.Element | null {
   const api = useShellApi()
   const [confirmOpen, setConfirmOpen] = useState(false)
+  useLayoutEffect(() => {
+    onUiNavigationBlockedChange?.(confirmOpen)
+  }, [confirmOpen, onUiNavigationBlockedChange])
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {

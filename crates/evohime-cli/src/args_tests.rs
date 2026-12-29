@@ -319,3 +319,66 @@ fn updater_bridge_accepts_only_status_check_and_receipt() {
     let args = ["bridge", "update-receipt", id, operation, "extra"].map(str::to_owned);
     assert!(parse_args(&args).is_err());
 }
+
+#[test]
+fn ui_view_bridge_accepts_only_typed_targets_and_own_receipt_identity() {
+    let id = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let chat_id = "local-assistant-chat-cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    for view in ["scheduled", "operations", "listening", "hive", "settings"] {
+        let args = ["bridge", "ui-view-request", id, operation, view].map(str::to_owned);
+        assert!(matches!(
+            parse_args(&args),
+            Ok(Command::BridgeUiViewRequest { chat_id: None, .. })
+        ));
+        let extra = [
+            "bridge",
+            "ui-view-request",
+            id,
+            operation,
+            view,
+            "--chat",
+            chat_id,
+        ]
+        .map(str::to_owned);
+        assert!(parse_args(&extra).is_err());
+    }
+    for view in ["chat", "chat_context", "chat_summary"] {
+        let args = [
+            "bridge",
+            "ui-view-request",
+            id,
+            operation,
+            view,
+            "--chat",
+            chat_id,
+        ]
+        .map(str::to_owned);
+        assert!(
+            matches!(parse_args(&args), Ok(Command::BridgeUiViewRequest { chat_id: Some(value), .. }) if value == chat_id)
+        );
+        let missing = ["bridge", "ui-view-request", id, operation, view].map(str::to_owned);
+        assert!(parse_args(&missing).is_err());
+    }
+    let unsupported = ["bridge", "ui-view-request", id, operation, "click"].map(str::to_owned);
+    assert!(parse_args(&unsupported).is_err());
+    let path = [
+        "bridge",
+        "ui-view-request",
+        id,
+        operation,
+        "chat",
+        "--chat",
+        "C:\\private",
+    ]
+    .map(str::to_owned);
+    assert!(parse_args(&path).is_err());
+    let receipt = ["bridge", "ui-view-receipt", id, operation].map(str::to_owned);
+    assert!(matches!(
+        parse_args(&receipt),
+        Ok(Command::BridgeUiViewReceipt { .. })
+    ));
+    assert!(parse_args(&receipt).unwrap().is_local_bridge());
+    let extra = ["bridge", "ui-view-receipt", id, operation, "hive"].map(str::to_owned);
+    assert!(parse_args(&extra).is_err());
+}

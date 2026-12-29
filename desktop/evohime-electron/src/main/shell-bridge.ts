@@ -1,5 +1,5 @@
 import { windowPalette, type WindowPalette } from '@shared/window-theme'
-import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, isAbsolute, join, sep, win32 } from 'node:path'
@@ -217,6 +217,8 @@ export interface ShellBridgeOptions {
   readonly codex: CodexService
   readonly repair: RepairService
   readonly chats: ChatStore
+  /** Correlation-only local renderer acknowledgment; not a forwarded Core command. */
+  readonly acknowledgeUiView?: (event: IpcMainInvokeEvent, payload: unknown) => boolean
   /**
    * Relaunches Core so it picks up the stored credentials: the model gateway
    * is built from the environment at Core startup and has no live setter.
@@ -259,6 +261,12 @@ export function registerShellBridge(options: ShellBridgeOptions): void {
     if (typeof command !== 'string' || !isRendererCommand(command)) {
       log('warn', 'shell.unknown_command', {})
       return failure('unknown-command', 'Команда не поддерживается оболочкой.')
+    }
+    // Only the owning main process can match a fresh pending view request, its
+    // exact BrowserWindow/frame and target. The renderer cannot forward this
+    // acknowledgment or choose an arbitrary Core operation.
+    if (command === 'uiView.ack') {
+      return { ok: true, value: { accepted: options.acknowledgeUiView?.(_event, payload) ?? false } }
     }
     return dispatch(options, command, payload)
   })

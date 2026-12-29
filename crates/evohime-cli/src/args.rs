@@ -266,6 +266,47 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     operation_id: args[3].clone(),
                 })
             }
+            Some("ui-view-request")
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id))
+                    && args.get(3).is_some_and(|id| valid_bridge_uuid(id)) =>
+            {
+                let (view, chat_id) = match args.get(4..) {
+                    Some([view])
+                        if matches!(
+                            view.as_str(),
+                            "scheduled" | "operations" | "listening" | "hive" | "settings"
+                        ) =>
+                    {
+                        (view.clone(), None)
+                    }
+                    Some([view, flag, chat_id])
+                        if matches!(view.as_str(), "chat" | "chat_context" | "chat_summary")
+                            && flag == "--chat"
+                            && chat_id
+                                .strip_prefix("local-assistant-chat-")
+                                .is_some_and(valid_bridge_uuid) =>
+                    {
+                        (view.clone(), Some(chat_id.clone()))
+                    }
+                    _ => return Err(ParseError::InvalidValue),
+                };
+                Ok(Command::BridgeUiViewRequest {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                    view,
+                    chat_id,
+                })
+            }
+            Some("ui-view-receipt")
+                if args.len() == 4
+                    && valid_bridge_connection(&args[2])
+                    && valid_bridge_uuid(&args[3]) =>
+            {
+                Ok(Command::BridgeUiViewReceipt {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                })
+            }
             Some("schedule-set-enabled")
                 if args.get(2).is_some_and(|id| valid_bridge_connection(id))
                     && args.get(3).is_some_and(|id| valid_bridge_uuid(id))

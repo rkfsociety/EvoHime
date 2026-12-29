@@ -107,6 +107,16 @@ const scheduleInventorySchema={type:'object',properties:{project_id:projectIdSch
 const scheduleSetSchema={type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,schedule_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},expected_revision:{type:'string',pattern:'^[0-9a-f]{64}$'},enabled:{type:'boolean'}},required:['project_id','operation_id','schedule_id','expected_revision','enabled'],additionalProperties:false}
 const updateRequestSchema={type:'object',properties:{operation_id:proposalIdSchema,action:{type:'string',enum:['status','check'],description:'Read the current updater status or request a normal update check. This never requests apply/restart.'}},required:['operation_id','action'],additionalProperties:false}
 const updateReceiptSchema={type:'object',properties:{operation_id:proposalIdSchema},required:['operation_id'],additionalProperties:false}
+const globalViews=['scheduled','operations','listening','hive','settings']
+const chatViews=['chat','chat_context','chat_summary']
+const viewChatIdPattern=/^local-assistant-chat-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const validViewChatId=value=>typeof value==='string'&&value.length===57&&viewChatIdPattern.test(value)
+const uiViewRequestSchema={type:'object',properties:{operation_id:proposalIdSchema,
+  view:{type:'string',enum:[...globalViews,...chatViews]},chat_id:{type:'string',pattern:viewChatIdPattern.source,
+    description:'Exact previously admitted ordinary chat ID belonging to this grant and currently selected project. Required for chat views only.'}},
+  required:['operation_id','view'],additionalProperties:false,
+  oneOf:[{properties:{view:{enum:globalViews}},not:{required:['chat_id']}},{properties:{view:{enum:chatViews}},required:['chat_id']}]}
+const uiViewReceiptSchema={type:'object',properties:{operation_id:proposalIdSchema},required:['operation_id'],additionalProperties:false}
 const toolList = [
   {name:'request_pairing',description:'Request local access. Compare the returned public fingerprint in Eva and let the owner explicitly choose one project, inventory, or the explicitly selected full-control scope. No automatic consent.',inputSchema:noArgsSchema},
   {name:'hive_inventory',description:'Read the bounded list and safe statuses of Hive projects only with explicit owner inventory access. Does not read files, open chats, submit proposals or start tasks.',inputSchema:noArgsSchema},
@@ -121,6 +131,8 @@ const toolList = [
   {name:'schedule_set_enabled',description:'Enable or disable future firings of one existing bound schedule under full control using its exact expected_revision. Does not launch/cancel any running task.',inputSchema:scheduleSetSchema},
   {name:'update_request',description:'Request a trusted local Eva updater status snapshot or normal check with explicit app-update access. May stage according to the existing owner preferences; no remote apply/restart. The receipt can be queued; poll update_receipt for the same operation_id.',inputSchema:updateRequestSchema},
   {name:'update_receipt',description:'Read an own updater operation receipt by exact ID. Completed means the status/check was observed, not necessarily installed or green. No automatic retry.',inputSchema:updateReceiptSchema},
+  {name:'ui_view_request',description:'Request navigation to one allowlisted Eva view under the explicit owner full-control grant. Chat views require the exact previously admitted ordinary chat ID of this grant and the already selected project. Does not switch projects, modify permissions, start tasks, click controls or return screen/chat content. Pending is not applied; query ui_view_receipt with the same operation_id.',inputSchema:uiViewRequestSchema},
+  {name:'ui_view_receipt',description:'Inspect the safe receipt for an own UI navigation operation by exact ID. Applied means the owner renderer confirmed the selected view and generation; other states are not proof of navigation. Does not start or retry work.',inputSchema:uiViewReceiptSchema},
   {name:'cancel_proposal',description:'Cancel one own pending proposal, only with the owner-approved proposal scope. Does not stop running jobs or cancel other grants. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
 ]
 const write = value => process.stdout.write(JSON.stringify(value)+'\n')
@@ -163,6 +175,20 @@ function updateProjection(value,args) {
       restart_required:row.restart_required,observed_at_ms:row.observed_at_ms,check_outcome:row.check_outcome}
   } else if(value.state==='completed')throw new Error('local_bridge_invalid_response')
   return {schema_version:1,operation_id:value.operation_id,action:value.action,state:value.state,created_at_ms:value.created_at_ms,updated_at_ms:value.updated_at_ms,result}
+}
+function uiViewProjection(value,args) {
+  const view=value.view, chatId=value.chat_id, generation=value.view_generation
+  if(value.schema_version!==1||value.operation_id!==args.operation_id
+    ||!(globalViews.includes(view)?chatId===null:chatViews.includes(view)&&validViewChatId(chatId))
+    ||(Object.hasOwn(args,'view')&&(view!==args.view||chatId!==(args.chat_id??null)))
+    ||!['pending','leased','authorized','applied','blocked','stale','expired','unknown'].includes(value.state)
+    ||!safeCount(value.created_at_ms)||!safeCount(value.updated_at_ms)||value.updated_at_ms<value.created_at_ms
+    ||!(generation===null||(typeof generation==='string'&&generation.length===36&&proposalIdPattern.test(generation)))
+    ||(value.state==='pending'&&generation!==null)
+    ||(['leased','authorized','applied'].includes(value.state)&&generation===null))
+    throw new Error('local_bridge_invalid_response')
+  return {schema_version:1,operation_id:value.operation_id,view,chat_id:chatId,state:value.state,
+    created_at_ms:value.created_at_ms,updated_at_ms:value.updated_at_ms,view_generation:generation}
 }
 const safeProjectId = value => typeof value === 'string' && value.length>0 && Buffer.byteLength(value,'utf8') <=128 && !/[\p{Cc}\p{Cs}]/u.test(value)
 const exactKeys = (value,keys) => objectValue(value) && Object.keys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k))
@@ -347,7 +373,7 @@ async function handle(request) {
     const version=supported.includes(params?.protocolVersion) ? params.protocolVersion : supported[0]
     sawInitialize=true
     reply(id,{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'eva-local-assistant',version:'0.4.0'},
-      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, Hive inventory, or full control. For full-control project calls provide the exact registered project_id; omit it for the old fixed-project grant. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. Full control currently permits typed direct pause/resume of a selected Hive project, existing schedule future-firing changes, and Core-registered ordinary project metadata only. The local owner Shell may separately reserve and admit a read-only ordinary task request under full control; pending is not started. It does not expose live chat membership, writable ordinary tasks or private history. No raw commands or approval bypass.'})
+      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, Hive inventory, or full control. For full-control project calls provide the exact registered project_id; omit it for the old fixed-project grant. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. Full control currently permits typed direct pause/resume of a selected Hive project, existing schedule future-firing changes, and Core-registered ordinary project metadata only. The local owner Shell may separately reserve and admit a read-only ordinary task request under full control; pending is not started. It does not expose live chat membership, writable ordinary tasks or private history. Typed UI view navigation requires full control and is acknowledged by the owner renderer; exact chat target only in the already selected project. No raw commands or approval bypass.'})
     return
   }
   if (method === 'ping') { reply(id,{}); return }
@@ -364,22 +390,26 @@ async function handle(request) {
   const lifecycle=name==='hive_lifecycle'
   const updateRequest=name==='update_request'
   const updateControl=updateRequest||name==='update_receipt'
+  const uiViewRequest=name==='ui_view_request'
+  const uiViewControl=uiViewRequest||name==='ui_view_receipt'
   const scheduleSet=name==='schedule_set_enabled'
   const scheduleControl=scheduleSet||name==='schedule_inventory'
   const expected=name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:
-    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:[]
+    scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
   const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
   if (targeted) expected.push('project_id')
   const explicitTaskSettings=ordinarySubmit&&objectValue(args)&&Object.hasOwn(args,'settings')
   if(explicitTaskSettings)expected.push('settings')
+  if(uiViewRequest&&objectValue(args)&&Object.hasOwn(args,'chat_id'))expected.push('chat_id')
   if (!exactKeys(args,expected) || (targeted && !safeProjectId(args.project_id)) ||
       ((scheduleControl||lifecycle||ordinaryTask) && !targeted) ||
-      ((scheduleSet||lifecycle||ordinaryTask||updateControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
+      ((scheduleSet||lifecycle||ordinaryTask||updateControl||uiViewControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
       (lifecycle&&!['pause','resume'].includes(args.action)) ||
       (ordinaryTask&&!validShellProject(args.project_id)) ||
       (ordinarySubmit&&!validGoal(args.goal)) ||
       (explicitTaskSettings&&!ordinarySettingsValid(args.settings)) ||
       (updateRequest&&!['status','check'].includes(args.action)) ||
+      (uiViewRequest&&!(globalViews.includes(args.view)?!Object.hasOwn(args,'chat_id'):chatViews.includes(args.view)&&validViewChatId(args.chat_id))) ||
       (scheduleSet&&(!validScheduleId(args.schedule_id)||!validDigest(args.expected_revision)||typeof args.enabled!=='boolean')) ||
       (isProposal && (typeof args.proposal_id!=='string' || args.proposal_id.length!==36 || !proposalIdPattern.test(args.proposal_id))) ||
       (name==='submit_proposal' && !validGoal(args.goal))) {
@@ -432,6 +462,12 @@ async function handle(request) {
       reply(id,resultText(updateProjection(await usingKey(cmd),args)))
       return
     }
+    if(uiViewControl) {
+      const cmd=['bridge',uiViewRequest?'ui-view-request':'ui-view-receipt',grantId,args.operation_id,
+        ...(uiViewRequest?[args.view,...(Object.hasOwn(args,'chat_id')?['--chat',args.chat_id]:[])]:[])]
+      reply(id,resultText(uiViewProjection(await usingKey(cmd),args)))
+      return
+    }
     const targetArg=targeted?['--project',args.project_id]:[]
     if(scheduleControl) {
       const cmd=scheduleSet?['bridge','schedule-set-enabled',grantId,args.operation_id,args.schedule_id,args.expected_revision,String(args.enabled),...targetArg]:['bridge','schedule-inventory',grantId,...targetArg]
@@ -460,6 +496,9 @@ async function handle(request) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'control_task_status'},true))
     } else if(updateRequest) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,action:args.action,next:'update_receipt'},true))
+    } else if(uiViewRequest) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,view:args.view,
+        chat_id:args.chat_id??null,next:'ui_view_receipt'},true))
     } else if(scheduleSet) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'schedule_inventory'},true))
     } else if (lifecycle) {

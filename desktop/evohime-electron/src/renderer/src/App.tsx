@@ -8,6 +8,7 @@ import type {
   RepairStatus,
   ShellDiagnostic,
   ShellState,
+  UiViewTarget,
   UserIdentity
 } from '@shared/api'
 import type { UpdateStatus } from '@shared/update'
@@ -34,6 +35,7 @@ import { setAppLocale, translate, useT } from './i18n'
 import { REASON_TEXTS, STATE_TITLES } from './listening-labels'
 import { prependCoreEvents } from './core-event-buffer'
 import { createOrdinaryChatNavigator } from './ordinary-chat-navigation'
+import { isUiChatTarget, matchesUiView, UiViewPresented, useUiViewNavigation } from './ui-view-navigation'
 import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds, collectSessionStartSequence } from './approval-state'
 
 const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ default: module.SettingsModal })))
@@ -303,6 +305,42 @@ function AppContent(): React.JSX.Element {
   }, [api])
 
   const pendingApprovals = useMemo(() => countPendingApprovals(events, resolvedApprovalIds), [events, resolvedApprovalIds])
+  const [sidebarNavigationBlocked, setSidebarNavigationBlocked] = useState<boolean | null>(null)
+  const [accessNavigationBlocked, setAccessNavigationBlocked] = useState<boolean | null>(null)
+  const [updateNavigationBlocked, setUpdateNavigationBlocked] = useState<boolean | null>(null)
+  const [composerNavigation, setComposerNavigation] = useState<{ chatId: string | null; workspace: string | null; safe: boolean } | null>(null)
+  const composerSafe = composerNavigation !== null && composerNavigation.chatId === chatId
+    && composerNavigation.workspace === workspace && composerNavigation.safe
+  const uiViewSnapshot = {
+    view, chatId, workspace, auxPanel, settingsOpen, settingsTab, composerSafe,
+    protectedState: state?.connection !== 'connected' || !everConnected || pendingApprovals > 0
+      || sidebarNavigationBlocked !== false || accessNavigationBlocked !== false || updateNavigationBlocked !== false
+      || hiveChatRequested || reportRequest !== null || update?.phase === 'applying'
+  }
+  const uiNavigation = useUiViewNavigation(api, uiViewSnapshot, target => {
+    if (target.view === 'settings') {
+      // Only a safe presentation tab, never provider credentials or account configuration.
+      setSettingsTab('appearance')
+      setSettingsOpen(true)
+    } else if (isUiChatTarget(target)) {
+      // Existing ordinary chat in the selected workspace was bound by the owner
+      // Shell and checked again by the navigator. Never select another workspace.
+      setChatId(target.chatId)
+      setView('chat')
+      setSidebarCollapsed(false)
+      setAuxPanel(target.view === 'chat_context' ? 'context' : target.view === 'chat_summary' ? 'summary' : null)
+    } else {
+      setAuxPanel(null)
+      setView(target.view)
+    }
+  })
+  const uiViewMarker = (target: UiViewTarget['view']): React.JSX.Element | null => {
+    const req = uiNavigation.request
+    return req && req.target.view === target
+      ? <UiViewPresented request={req} ready={matchesUiView(uiViewSnapshot, req.target)
+        && (!isUiChatTarget(req.target) || composerSafe)} onPresented={uiNavigation.presented} />
+      : null
+  }
 
   const contextTelemetry = useContextTelemetry({ chatId: view === 'chat' ? chatId : null, chatRevision, selectedModel: view === 'chat' ? contextModel : null, events, enabled: view === 'chat' && chatId !== null, loadOlder: traceOpen || summaryVisible || workbenchVisible })
 
@@ -329,7 +367,8 @@ function AppContent(): React.JSX.Element {
   const showBootSplash = !everConnected && !bootBypassed
 
   return (
-    <LocalAssistantAccessProvider connection={connection} events={events} enabled={!showBootSplash}>
+    <LocalAssistantAccessProvider connection={connection} events={events} enabled={!showBootSplash}
+      onUiNavigationBlockedChange={setAccessNavigationBlocked}>
     {showBootSplash ? (
       <div className="boot-splash" role="status" aria-live="polite" aria-label={t('Запуск EvoHime')}>
         <div className="boot-splash__card">
@@ -407,6 +446,7 @@ function AppContent(): React.JSX.Element {
               setHiveChatRequested(true)
               setView('hive')
             }}
+            onUiNavigationBlockedChange={setSidebarNavigationBlocked}
             onChatsChanged={() => setChatRevision((value) => value + 1)}
             revision={chatRevision}
           />
@@ -446,7 +486,8 @@ function AppContent(): React.JSX.Element {
             </div>
           </details>
           </> : null}
-          <UpdateIndicator status={update} busy={appBusy} busyTaskIds={activeTaskIds} busyReason={activityReason} />
+          <UpdateIndicator status={update} busy={appBusy} busyTaskIds={activeTaskIds} busyReason={activityReason}
+            onUiNavigationBlockedChange={setUpdateNavigationBlocked} />
           {view === 'chat' ? (
             <button
               type="button"
@@ -514,6 +555,7 @@ function AppContent(): React.JSX.Element {
                     workspace={workspace}
                     chatId={chatId}
                     onContextSelection={setContextSelection}
+                    onUiNavigationSafetyChange={setComposerNavigation}
                     onReportError={(taskId) => {
                       if (!chatId) return
                       setReportRequest({ chatId, taskId, nonce: ++reportNonce.current })
@@ -562,6 +604,7 @@ function AppContent(): React.JSX.Element {
                         workspace={workspace}
                         onClose={closeSummary}
                       />
+                      {uiViewMarker('chat_summary')}
                     </Suspense>
                   </div>
                 ) : null}
@@ -611,6 +654,7 @@ function AppContent(): React.JSX.Element {
                 {translate(view === 'listening' ? <ListeningPanel connection={connection} events={events} /> : null)}
               </div>
             )}
+            {uiViewMarker(view)}
             </Suspense>
           </div>
 
@@ -631,6 +675,7 @@ function AppContent(): React.JSX.Element {
                 onClose={() => { setReportRequest(null); setAuxPanel(null) }}
               />
             ) : null)}
+            {traceOpen ? uiViewMarker('chat_context') : null}
           </Suspense>
         </div>
       </main>
@@ -651,6 +696,7 @@ function AppContent(): React.JSX.Element {
           onClose={() => setSettingsOpen(false)}
         />
       ) : null)}
+      {settingsOpen ? uiViewMarker('settings') : null}
       </Suspense>
 
       <footer className="statusbar">

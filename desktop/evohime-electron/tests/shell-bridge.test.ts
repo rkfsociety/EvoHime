@@ -388,6 +388,26 @@ beforeEach(() => {
 })
 
 describe('renderer command surface', () => {
+  it('keeps UI-view owner transport private and accepts only a correlated local renderer acknowledgment', () => {
+    const operationId = '12345678-1234-4234-8234-123456789abc'
+    const viewGeneration = '12345678-1234-4234-8234-123456789abd'
+    const payload = { operationId, viewGeneration, target: { view: 'operations' }, outcome: 'applied' }
+    expect(invoke('uiView.ack', payload)).toEqual({ ok: true, value: { accepted: false } })
+    const event = { sender: {}, senderFrame: {} }
+    const ownerAck = vi.fn((sender: unknown, raw: unknown) => sender === event && raw === payload)
+    registerShellBridge(shellBridgeOptions({ acknowledgeUiView: ownerAck }) as unknown as ShellBridgeOptions)
+    expect(handlers.get(INVOKE_CHANNEL)?.(event, 'uiView.ack', payload)).toEqual({ ok: true, value: { accepted: true } })
+    expect(ownerAck).toHaveBeenCalledWith(event, payload)
+    for (const operation of ['local_bridge.owner_ui_view_poll', 'local_bridge.owner_ui_view_authorize',
+      'local_bridge.owner_ui_view_ack', 'local_bridge.ui_view_request', 'local_bridge.ui_view_receipt']) {
+      expect(invoke('core.remoteConversationChannels', {
+        operation, connectionId: 'local-assistant-list', payload: JSON.stringify(payload),
+        expectedVersion: 1, idempotencyKey: operationId
+      })).toMatchObject({ ok: false, code: 'invalid-payload' })
+    }
+    expect(sent).toHaveLength(0)
+  })
+
   it('forwards only bounded owner bridge operations with exact request correlation', () => {
     const idempotencyKey='00000000-0000-4000-8000-000000000001'
     const connectionId='local-assistant-00000000-0000-4000-8000-000000000002'

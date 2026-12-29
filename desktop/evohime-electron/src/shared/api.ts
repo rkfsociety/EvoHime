@@ -631,11 +631,31 @@ export interface ConversationWorkbenchProjection {
   readonly redaction: string
 }
 
+/** Owner-Shell-only finite presentation command. No executable arguments or secrets. */
+export type UiViewTarget =
+  | { readonly view: 'scheduled' | 'operations' | 'listening' | 'hive' | 'settings'; readonly chatId?: never }
+  | { readonly view: 'chat' | 'chat_context' | 'chat_summary'; readonly chatId: string }
+
+export interface UiViewRequest {
+  readonly operationId: string
+  readonly viewGeneration: string
+  readonly expiresAtMs: number
+  readonly target: UiViewTarget
+}
+
+export interface UiViewAck {
+  readonly operationId: string
+  readonly viewGeneration: string
+  readonly target: UiViewTarget
+  readonly outcome: 'applied' | 'blocked' | 'stale'
+}
+
 export type ShellEvent =
   | { readonly kind: 'state'; readonly state: ShellState }
   | { readonly kind: 'core-event'; readonly event: CoreEvent }
   /** Live owner-Shell admission notification, never part of Core event replay. */
   | { readonly kind: 'ordinary-chat-admitted'; readonly chatId: string }
+  | { readonly kind: 'ui-view-request'; readonly request: UiViewRequest }
   | { readonly kind: 'diagnostic'; readonly diagnostic: ShellDiagnostic }
   | { readonly kind: 'update'; readonly status: UpdateStatus }
   | { readonly kind: 'listener-runtime'; readonly status: ListenerRuntimeStatus }
@@ -1528,6 +1548,7 @@ export type PermissionMode = 'ask' | 'read_only' | 'full'
  */
 export const RENDERER_COMMANDS = [
   'shell.getState',
+  'uiView.ack',
   'shell.requestResync',
   'shell.exportDiagnostics',
   'shell.submitDiagnostics',
@@ -2035,6 +2056,7 @@ export interface ComposerAttachmentUpload {
 
 export interface CommandPayloads {
   'shell.getState': Record<string, never>
+  'uiView.ack': UiViewAck
   'shell.requestResync': Record<string, never>
   'shell.exportDiagnostics': { hours?: 1 | 24 | 168 | 336 }
   'shell.submitDiagnostics': Record<string, never>
@@ -2707,6 +2729,7 @@ export interface CommandPayloads {
 
 export interface CommandResults {
   'shell.getState': ShellState
+  'uiView.ack': { accepted: boolean }
   'shell.requestResync': { accepted: boolean }
   'shell.exportDiagnostics': { cancelled: boolean; path: string }
   'shell.submitDiagnostics': { url: string }

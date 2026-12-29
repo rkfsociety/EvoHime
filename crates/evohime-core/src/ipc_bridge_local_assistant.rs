@@ -15,6 +15,8 @@ mod chat_control;
 mod lifecycle;
 #[path = "ipc_bridge_local_assistant_tasks.rs"]
 mod schedule_control;
+#[path = "ipc_bridge_local_assistant_ui_view.rs"]
+mod ui_view_control;
 #[path = "ipc_bridge_local_assistant_update.rs"]
 mod update_control;
 #[path = "ipc_bridge_local_assistant_write_grant.rs"]
@@ -1807,6 +1809,96 @@ impl IpcBridge {
                     input,
                 )
                 .await
+            }
+            (
+                "cli",
+                operation @ ("local_bridge.ui_view_request" | "local_bridge.ui_view_receipt"),
+            ) => {
+                let (operation_id, target, signature) = if operation
+                    == "local_bridge.ui_view_request"
+                {
+                    let input: ui_view_control::ViewRequest =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    let target = input.target();
+                    (input.operation_id, Some(target), input.signature)
+                } else {
+                    let input: ui_view_control::ReceiptRequest =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    (input.operation_id, None, input.signature)
+                };
+                if !valid_proposal_id(&operation_id) {
+                    return Err("invalid_request");
+                }
+                let digest = target
+                    .as_ref()
+                    .map(ui_view_control::Target::digest)
+                    .transpose()?
+                    .unwrap_or_default();
+                let nonce = take_nonce(&client.client_id, id)?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                if !active_scope(&record, now)?.scope_kind.has_all_projects() {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation,
+                        proposal_id: &operation_id,
+                        goal_sha256: &digest,
+                        signature: &signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                ui_view_control::submit_or_inspect(
+                    &db,
+                    &record,
+                    &operation_id,
+                    target.as_ref(),
+                    now,
+                )
+            }
+            ("shell", "local_bridge.owner_ui_view_poll") => {
+                if id != "local-assistant-list"
+                    || request.expected_version != 0
+                    || !request.payload.is_empty()
+                {
+                    return Err("invalid_request");
+                }
+                let db = self.journal.database().lock().await;
+                ui_view_control::owner_request(&db, &client.connection_generation)
+            }
+            ("shell", "local_bridge.owner_ui_view_authorize") => {
+                let input: ui_view_control::Authorize =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                ui_view_control::owner_authorize(
+                    &db,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
+            }
+            ("shell", "local_bridge.owner_ui_view_ack") => {
+                let input: ui_view_control::Acknowledge =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                ui_view_control::owner_ack(
+                    &db,
+                    &client.connection_generation,
+                    id,
+                    request.expected_version,
+                    input,
+                )
             }
             (
                 "cli",

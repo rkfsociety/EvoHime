@@ -267,6 +267,40 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeUiViewRequest {
+            connection_id,
+            operation_id,
+            view,
+            chat_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_ui_view_request(
+                        &connection_id,
+                        &key,
+                        &operation_id,
+                        &view,
+                        chat_id.as_deref(),
+                    )
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeUiViewReceipt {
+            connection_id,
+            operation_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_ui_view_receipt(&connection_id, &key, &operation_id)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::Doctor { json } => windows_output::print_doctor(json),
         Command::Run {
             prompt,

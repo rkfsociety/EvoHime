@@ -267,6 +267,7 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(full)
     expect(within(modal).queryByRole('combobox')).toBeNull()
     expect(within(modal).getByText(/пауза и возобновление без повторного согласия/i)).toBeTruthy()
+    expect(within(modal).getByText(/Управление интерфейсом:.*не делает скриншоты/)).toBeTruthy()
     const allow=within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement
     expect(allow.disabled).toBe(true)
     fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
@@ -300,6 +301,7 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
     expect(within(modal).getByText(/the assistant cannot install or restart Eva remotely/)).toBeTruthy()
+    expect(within(modal).getByText(/Interface navigation:.*or take screenshots/)).toBeTruthy()
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(save.disabled).toBe(true)
     fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))

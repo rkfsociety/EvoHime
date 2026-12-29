@@ -39,6 +39,7 @@ export interface ProjectSidebarProps {
   readonly onChatChange: (chatId: string | null) => void
   /** The Hive system chat is a dedicated view, not a local project path. */
   readonly onOpenHiveChat?: () => void
+  readonly onUiNavigationBlockedChange?: (blocked: boolean) => void
   /** Notifies the shell that the chat list changed (e.g. a chat was removed). */
   readonly onChatsChanged?: () => void
   /** Bumped by the chat surface when a prompt renames or reorders a chat. */
@@ -55,6 +56,7 @@ export function ProjectSidebar({
   onWorkspaceChange,
   onChatChange,
   onOpenHiveChat,
+  onUiNavigationBlockedChange,
   onChatsChanged,
   revision
 }: ProjectSidebarProps): React.JSX.Element {
@@ -121,6 +123,10 @@ export function ProjectSidebar({
   const [collapsedResults, setCollapsedResults] = useState<ReadonlySet<string>>(new Set())
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set())
   const [projectSettings, setProjectSettings] = useState<{ path?: string } | null>(null)
+  const uiNavigationBlocked = projectSettings !== null || openProjectMenu !== null || openChatMenu !== null || renamingChatId !== null
+  useLayoutEffect(() => {
+    onUiNavigationBlockedChange?.(uiNavigationBlocked)
+  }, [uiNavigationBlocked, onUiNavigationBlockedChange])
   const projectsRef = useRef<HTMLElement | null>(null)
   const treeRef = useRef<HTMLUListElement | null>(null)
   const projectMenuRef = useRef<HTMLDivElement | null>(null)
