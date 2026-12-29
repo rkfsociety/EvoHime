@@ -2,35 +2,35 @@
   "use strict";
   const words = {
     ru: {
-      heading: "Развитие проекта", intro: "Дорожная карта Евы, результаты анализов и решения команды.",
-      updated: "Снимок данных", overview: "Состояние разработки", snapshotLabel: "По опубликованным записям",
-      catalog: "Каталог развития", all: "Все записи", roadmap: "Дорожная карта", analysis: "Анализы",
-      decision: "Решения", accepted: "Принято", search: "Поиск", placeholder: "Название, номер или описание",
+      heading: "Развитие Евы", intro: "Что уже реализовано, над чем идёт работа и что запланировано дальше.",
+      updated: "Снимок данных", overview: "Состояние разработки", snapshotLabel: "По текущим направлениям",
+      catalog: "Возможности и планы", all: "Всё", roadmap: "Дорожная карта", analysis: "Анализы",
+      decision: "Достижения", accepted: "Принято", search: "Поиск", placeholder: "Название, номер или описание",
       filter: "Статус", sort: "Порядок", reset: "Сбросить", original: "По порядку", alphabetical: "По названию",
-      any: "Все статусы", done: "Завершено", progress: "В работе", planned: "В планах",
-      partial: "Частично готово", total: "Направлений", reports: "Анализов",
+      any: "Все статусы", done: "Реализовано", progress: "В работе", planned: "В планах",
+      partial: "Частично готово", total: "Активных направлений", reports: "Достижения",
       source: "Исходный документ ↗", empty: "По заданным условиям записей нет.",
       error: "Не удалось загрузить данные. Обновите страницу позже.", loading: "Загрузка записей…",
-      count: "Найдено записей", note: "Статусы отражают опубликованный снимок документов проекта. Сырые журналы здесь не хранятся.",
+      count: "Найдено записей", note: "Здесь только актуальное развитие Евы. Технические подтверждения и история находятся в документации проекта.",
       edit: "Обновить записи ↗", plans: "Каталог планов ↗", home: "На главную"
     },
     en: {
-      heading: "Project development", intro: "Eva’s roadmap, analysis results and project decisions.",
-      updated: "Data snapshot", overview: "Development status", snapshotLabel: "From published records",
-      catalog: "Development catalog", all: "All entries", roadmap: "Roadmap", analysis: "Analyses",
-      decision: "Decisions", accepted: "Accepted", search: "Search", placeholder: "Title, number or description",
+      heading: "Eva development", intro: "What is implemented, what is in progress and what is planned next.",
+      updated: "Data snapshot", overview: "Development status", snapshotLabel: "Current directions",
+      catalog: "Capabilities and plans", all: "All", roadmap: "Roadmap", analysis: "Analyses",
+      decision: "Achievements", accepted: "Accepted", search: "Search", placeholder: "Title, number or description",
       filter: "Status", sort: "Order", reset: "Reset", original: "Original order", alphabetical: "By title",
-      any: "All statuses", done: "Completed", progress: "In progress", planned: "Planned",
-      partial: "Partially complete", total: "Directions", reports: "Analyses",
+      any: "All statuses", done: "Implemented", progress: "In progress", planned: "Planned",
+      partial: "Partially complete", total: "Active directions", reports: "Achievements",
       source: "Source document ↗", empty: "No entries match these filters.",
       error: "Could not load data. Please refresh later.", loading: "Loading entries…",
-      count: "Entries found", note: "Statuses reflect the published snapshot of project documents. Raw logs are not stored here.",
+      count: "Entries found", note: "Only current Eva development is shown here. Technical evidence and history remain in the project documentation.",
       edit: "Update entries ↗", plans: "Plan catalog ↗", home: "Back to home"
     }
   };
   const byId = id => document.getElementById(id);
   const languageKey = "evohime-dev-language";
-  let lang = "ru", tab = "all", records = [], updated = "", state = "loading";
+  let lang = "ru", tab = "decision", records = [], updated = "", state = "loading";
   try { if (localStorage.getItem(languageKey) === "en") lang = "en"; } catch {}
   const el = (tag, className, value) => {
     const node = document.createElement(tag);
@@ -70,23 +70,24 @@
   function renderStats() {
     const t = words[lang], roadmap = records.filter(r => r.kind === "roadmap");
     const counts = Object.fromEntries(["done", "progress", "planned", "partial"].map(key => [key, roadmap.filter(r => r.status === key).length]));
+    const achievements = records.filter(r => r.kind === "decision" && r.status === "done");
+    const active = roadmap.filter(r => ["progress", "partial", "planned"].includes(r.status));
     const metrics = [
-      [roadmap.length, "total", "any"], [counts.done, "done", "done"],
-      [counts.progress + counts.partial, "progress", "progress"], [counts.planned, "planned", "planned"],
-      [records.filter(r => r.kind === "analysis").length, "reports", "analysis"]
+      [achievements.length, "done", "achievements"], [active.length, "total", "any"],
+      [counts.progress + counts.partial, "progress", "progress"], [counts.planned, "planned", "planned"]
     ];
     byId("stats").replaceChildren(...metrics.map(([count, label, target]) => {
       const button = el("button", "stat");
       button.type = "button";
       button.dataset.tone = label;
-      button.setAttribute("aria-pressed", String(tab === "roadmap" && byId("status").value === target && target !== "any" || tab === "analysis" && target === "analysis"));
+      button.setAttribute("aria-pressed", String(target === "achievements" ? tab === "decision" && byId("status").value === "done" : tab === "roadmap" && byId("status").value === target));
       button.append(el("strong", "", count), el("span", "", label === "progress" ? t.progress + " / " + t.partial.toLowerCase() : t[label]));
       button.addEventListener("click", () => {
-        tab = target === "analysis" ? "analysis" : "roadmap";
-        byId("status").value = target === "analysis" ? "any" : target;
+        tab = target === "achievements" ? "decision" : "roadmap";
+        byId("status").value = target === "achievements" ? "done" : target;
         byId("search").value = "";
         render();
-        document.querySelector(".workspace").scrollIntoView({ block: "start" });
+        document.querySelector("#catalog").scrollIntoView({ block: "start" });
       });
       return button;
     }));
@@ -107,10 +108,10 @@
     if (sort === "alphabetical") filtered.sort((a, b) => a.title[lang].localeCompare(b.title[lang], lang));
     byId("message").textContent = state === "error" ? t.error : state === "loading" ? t.loading : filtered.length ? t.count + " · " + filtered.length : t.empty;
     const nodes = [];
-    const groups = tab === "roadmap" && status === "any" && sort === "original"
-      ? ["progress", "partial", "planned", "done", "accepted"] : [null];
+    const groups = status === "any" && sort === "original" && tab === "roadmap"
+      ? ["progress", "partial", "planned", "done", "accepted"] : status === "any" && sort === "original" && tab === "all" ? ["decision", "roadmap"] : [null];
     for (const group of groups) {
-      const entries = group ? filtered.filter(r => r.status === group) : filtered;
+      const entries = group ? filtered.filter(r => tab === "all" ? r.kind === group : r.status === group) : filtered;
       if (group && entries.length) nodes.push(el("h3", "group-title", t[group] + " · " + entries.length));
       for (const r of entries) {
         const card = el("article", "card"), meta = el("div", "card-meta");
@@ -138,7 +139,7 @@
   byId("search").addEventListener("input", renderCards);
   for (const id of ["status", "sort"]) byId(id).addEventListener("change", renderCards);
   byId("reset").addEventListener("click", () => {
-    tab = "all";
+    tab = "decision";
     byId("search").value = "";
     byId("status").value = "any";
     byId("sort").value = "original";
@@ -169,7 +170,7 @@
       typeof r.summary?.ru === "string" && typeof r.summary?.en === "string" &&
       typeof r.source === "string" && r.source.startsWith("https://github.com/rkfsociety/EvoHime/")
     )) throw new Error("Invalid data");
-    records = data.items;
+    records = data.items.filter(r => r.kind !== "analysis");
     updated = data.updated;
     state = "ready";
     render();

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>EvoHime — ИИ-помощник для Windows и Android</title>
-  <meta name="description" content="Ева — персональный ИИ-помощник для Windows и Android: чаты, проекты, задачи, агенты и GitHub." />
+  <meta name="description" content="Ева — персональный ИИ-помощник для Windows и Android: общение, память, работа с проектами, расписания и Улей агентов." />
   <meta name="keywords" content="EvoHime, Eva AI, AI assistant for Windows and Android, AI Coding Assistant, Rust Electron AI, Supervised Runtime, Ollama Windows client, OpenAI-compatible API, local AI assistant" />
   <meta name="robots" content="index, follow" />
   <meta name="google-site-verification" content="nXuKXxqOBJxVA0rdEb19rdyQCHvmKgNvuwtyCwUnm6w" />
@@ -14,14 +14,14 @@
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
   <meta property="og:title" content="EvoHime — ИИ-помощник для Windows и Android" />
-  <meta property="og:description" content="Ева — персональный ИИ-помощник для Windows и Android: чаты, проекты, задачи, агенты и GitHub." />
+  <meta property="og:description" content="Ева — персональный ИИ-помощник для Windows и Android: общение, память, работа с проектами, расписания и Улей агентов." />
   <meta property="og:url" content="https://rkfsociety.github.io/EvoHime/" />
   <meta property="og:site_name" content="EvoHime" />
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="EvoHime — ИИ-помощник для Windows и Android" />
-  <meta name="twitter:description" content="Ева — персональный ИИ-помощник для Windows и Android: чаты, проекты, задачи, агенты и GitHub." />
+  <meta name="twitter:description" content="Ева — персональный ИИ-помощник для Windows и Android: общение, память, работа с проектами, расписания и Улей агентов." />
 
   <!-- Structured Data (JSON-LD) -->
   <script type="application/ld+json">
@@ -37,7 +37,7 @@
     "url": "https://rkfsociety.github.io/EvoHime/",
     "downloadUrl": "https://github.com/rkfsociety/EvoHime/releases/latest/download/EvoHime-Setup.exe",
     "codeRepository": "https://github.com/rkfsociety/EvoHime",
-    "description": "Open-source personal AI assistant for Windows and Android with chats, projects, agents and GitHub tools.",
+    "description": "Open-source personal AI assistant for Windows and Android with chats, memory, projects, scheduled tasks and Hive agents.",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -62,8 +62,8 @@
     </nav>
     <div class="header-actions">
       <a class="repo-link" href="https://github.com/rkfsociety/EvoHime">GitHub <span aria-hidden="true">↗</span></a>
-      <div class="languages" aria-label="Language"><button type="button" lang="ru" data-lang="ru" aria-pressed="true">RU</button><button type="button" lang="en" data-lang="en" aria-pressed="false">EN</button></div>
-      <details class="mobile-nav"><summary aria-label="Menu">☰</summary><nav aria-label="Menu">
+      <div class="languages" aria-label="Язык"><button type="button" lang="ru" data-lang="ru" aria-pressed="true">RU</button><button type="button" lang="en" data-lang="en" aria-pressed="false">EN</button></div>
+      <details class="mobile-nav"><summary aria-label="Меню">☰</summary><nav aria-label="Меню">
         <a href="#features"><bdi lang="ru">Возможности</bdi><bdi lang="en">Features</bdi></a>
         <a href="#architecture"><bdi lang="ru">Архитектура</bdi><bdi lang="en">Architecture</bdi></a>
       <a href="#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
@@ -77,21 +77,21 @@
   <section class="hero">
     <div class="shell hero-layout">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="signal"></span><bdi lang="ru">Локальный ИИ · Windows и Android</bdi><bdi lang="en">Local AI · Windows and Android</bdi></p>
-        <h1><bdi lang="ru">Ева помогает<br>в работе и делах</bdi><bdi lang="en">Eva helps you<br>with work and tasks</bdi></h1>
-        <p class="hero-description"><bdi lang="ru">Персональный ИИ-помощник для общения, исследования, планирования и работы с проектами. Ева координирует агентов и действует в пределах ваших разрешений.</bdi><bdi lang="en">A personal AI assistant for conversation, research, planning and projects. Eva coordinates agents and acts within your permissions.</bdi></p>
+        <p class="eyebrow"><span class="signal"></span><bdi lang="ru">ИИ-помощница · Windows и Android</bdi><bdi lang="en">AI assistant · Windows and Android</bdi></p>
+        <h1><bdi lang="ru">Ева помогает<br>доводить дела до результата</bdi><bdi lang="en">Eva helps you<br>get things done</bdi></h1>
+        <p class="hero-description"><bdi lang="ru">Общайтесь с Евой, поручайте ей работу с проектами и создавайте задачи по расписанию. Она сохраняет контекст, использует выбранную модель и координирует агентов в пределах ваших разрешений.</bdi><bdi lang="en">Chat with Eva, delegate project work or schedule recurring tasks. She remembers context, uses your selected model and coordinates agents within your permissions.</bdi></p>
         <div class="actions">
           <a class="button primary" href="https://github.com/rkfsociety/EvoHime/releases/latest/download/EvoHime-Setup.exe"><span aria-hidden="true">↓</span> <bdi lang="ru">Скачать для Windows</bdi><bdi lang="en">Download for Windows</bdi></a>
-          <a class="button secondary" href="https://github.com/rkfsociety/EvoHime/releases/tag/android-latest"><bdi lang="ru">Релиз Android</bdi><bdi lang="en">Android release</bdi> <span aria-hidden="true">↗</span></a>
+          <a class="button secondary" href="https://github.com/rkfsociety/EvoHime/releases/tag/android-latest"><bdi lang="ru">Скачать для Android</bdi><bdi lang="en">Download for Android</bdi> <span aria-hidden="true">↗</span></a>
         </div>
         <div class="hero-meta"><span>Windows x64</span><i></i><span>Android ARM64</span><i></i><span>MIT</span></div>
       </div>
       <figure class="product-figure">
-        <div class="app-window" aria-label="EvoHime desktop interface preview">
+        <div class="app-window" aria-label="Пример интерфейса EvoHime">
           <div class="window-bar"><span class="window-dots"><i></i><i></i><i></i></span><span>EvoHime</span><span class="window-bar-end">▢</span></div>
           <div class="app-body">
             <div class="app-rail"><img src="assets/mark.svg" alt="" width="27" height="27"><span class="rail-active">▤</span><span>◷</span><span>⬡</span><span>⌘</span></div>
-            <div class="app-projects"><strong><bdi lang="ru">Проекты</bdi><bdi lang="en">Projects</bdi></strong><div class="app-project">⌄ &nbsp; EvoHime</div><div class="app-chat"><bdi lang="ru">Проверка проекта</bdi><bdi lang="en">Project review</bdi></div><div class="app-chat subdued"><bdi lang="ru">История задач</bdi><bdi lang="en">Task history</bdi></div><div class="app-project subdued">› &nbsp; Workspace</div></div>
+            <div class="app-projects"><strong><bdi lang="ru">Проекты</bdi><bdi lang="en">Projects</bdi></strong><div class="app-project">⌄ &nbsp; EvoHime</div><div class="app-chat"><bdi lang="ru">Проверка проекта</bdi><bdi lang="en">Project review</bdi></div><div class="app-chat subdued"><bdi lang="ru">Новый чат</bdi><bdi lang="en">New chat</bdi></div><div class="app-project subdued">› &nbsp; Workspace</div></div>
             <div class="app-content"><div class="app-title"><bdi lang="ru">Проверка проекта</bdi><bdi lang="en">Project review</bdi> <span>⌘</span></div>
               <div class="app-message"><bdi lang="ru">Проверь структуру проекта</bdi><bdi lang="en">Review the project structure</bdi></div>
               <div class="app-answer"><span class="answer-icon">✦</span><div><strong>Eva</strong><p><bdi lang="ru">Изучаю файлы и зависимости проекта.</bdi><bdi lang="en">Reviewing project files and dependencies.</bdi></p></div></div>
@@ -100,7 +100,7 @@
             </div>
           </div>
         </div>
-        <figcaption><span class="signal"></span><bdi lang="ru">Предпросмотр интерфейса Windows</bdi><bdi lang="en">Windows interface preview</bdi></figcaption>
+        <figcaption><span class="signal"></span><bdi lang="ru">Схематичный пример чата Windows</bdi><bdi lang="en">Illustrative Windows chat preview</bdi></figcaption>
       </figure>
     </div>
   </section>
@@ -109,51 +109,50 @@
     <div class="activity">
       <a href="https://github.com/rkfsociety/EvoHime/releases/latest">Windows EXE<time id="installer"></time></a>
       <a href="https://github.com/rkfsociety/EvoHime/releases/tag/android-latest">Android <span id="apk-version">APK</span><time id="apk"></time></a>
-      <a href="development/"><bdi lang="ru">Планы и отчёты</bdi><bdi lang="en">Plans and reports</bdi><time id="snapshot"></time></a>
+      <a href="development/"><bdi lang="ru">Развитие Евы</bdi><bdi lang="en">Eva’s development</bdi><time id="snapshot"></time></a>
       <a href="https://github.com/rkfsociety/EvoHime/commits/main/"><bdi lang="ru">Изменения в main</bdi><bdi lang="en">Changes on main</bdi><time id="main"></time></a>
     </div>
   </div>
     <section id="features">
       <div class="shell">
         <div class="section-header"><p class="eyebrow">01 / <bdi lang="ru">Возможности</bdi><bdi lang="en">Capabilities</bdi></p>
-          <h2><bdi lang="ru">Как Ева работает с проектом</bdi><bdi lang="en">Built for Real Local Engineering Work</bdi></h2>
-          <p><bdi lang="ru">Интерфейс показывает ход работы. Доступом к файлам, командам и базе данных управляет ядро.</bdi><bdi lang="en">The core controls access to files, commands and storage. The interface displays progress.</bdi></p>
+          <h2><bdi lang="ru">Что умеет Ева сегодня</bdi><bdi lang="en">What Eva can do today</bdi></h2>
+          <p><bdi lang="ru">Отдельные чаты, работа с кодом и документами, расписания и проектные агенты. Возможности отличаются на Windows и Android.</bdi><bdi lang="en">Separate chats, work with code and documents, schedules and project agents. Features differ between Windows and Android.</bdi></p>
         </div>
 
         <div class="feature-grid">
           <article class="card">
-            <span class="card-tag"><bdi lang="ru">01 / WINDOWS · ЯДРО</bdi><bdi lang="en">01 / WINDOWS CORE</bdi></span>
-            <h3><bdi lang="ru">Независимые обновления</bdi><bdi lang="en">Rust Microkernel &amp; Services</bdi></h3>
-            <p><bdi lang="ru">Ядро управляет задачами, разрешениями и данными в SQLite. Модули поиска, памяти, инструментов и улья можно обновлять по отдельности.</bdi><bdi lang="en">A lean Rust microkernel owns SQLite state and permission enforcement while isolated
-              service modules (tools, model adapters, research, RAG, workflows, Hive) update independently.</bdi></p>
+            <span class="card-tag"><bdi lang="ru">01 / ПАМЯТЬ И ПРОЕКТЫ</bdi><bdi lang="en">01 / MEMORY &amp; PROJECTS</bdi></span>
+            <h3><bdi lang="ru">Контекст и память</bdi><bdi lang="en">Context and memory</bdi></h3>
+            <p><bdi lang="ru">Ведите личный чат или отдельные чаты для своих проектов. Ева сохраняет историю, использует доступную память и изучает проект с разрешёнными инструментами. Сведения из памяти можно сверять с текущими файлами.</bdi><bdi lang="en">Keep a personal conversation or separate chats for your projects. Eva retains history, uses available memory and explores projects with authorized tools. Stored information can be checked against current files.</bdi></p>
           </article>
 
           <article class="card">
-            <span class="card-tag"><bdi lang="ru">02 / ИНТЕРФЕЙС</bdi><bdi lang="en">02 / INTERFACE</bdi></span>
-            <h3><bdi lang="ru">Чаты и задачи</bdi><bdi lang="en">Chats and tasks</bdi></h3>
-            <p><bdi lang="ru">Следите за инструментами и задачами, возвращайтесь к истории чатов. На Windows доступны встроенный браузер и ограниченные действия в выбранном окне; сложные GUI-задачи ещё требуют проверки. Личная беседа без проекта доступна на Windows и Android; Android поддерживает до трёх параллельных чатов. Ручная передача задачи в проект Windows проходит проверку.</bdi><bdi lang="en">Track tools and tasks and revisit chats. Windows offers a managed browser and bounded actions in a selected window; complex GUI tasks still need verification. A persistent personal conversation without a project is available on Windows and Android; Android supports up to three concurrent chats. Manual Windows project delegation is undergoing verification.</bdi></p>
+            <span class="card-tag"><bdi lang="ru">02 / ПОВСЕДНЕВНАЯ РАБОТА</bdi><bdi lang="en">02 / EVERYDAY WORK</bdi></span>
+            <h3><bdi lang="ru">Помощь с рабочими задачами</bdi><bdi lang="en">Help with work tasks</bdi></h3>
+            <p><bdi lang="ru">Просите Еву изучить документы, объяснить код, подготовить правки или проверить результат. На Windows доступны встроенный браузер и ограниченные действия в выбранном окне. На Android можно вести до трёх чатов одновременно.</bdi><bdi lang="en">Ask Eva to explore documents, explain code, prepare changes or verify results. Windows offers a built-in browser and limited actions in a selected window. Android supports up to three concurrent chats.</bdi></p>
           </article>
 
           <article class="card">
             <span class="card-tag"><bdi lang="ru">03 / WINDOWS · УЛЕЙ</bdi><bdi lang="en">03 / WINDOWS HIVE</bdi></span>
             <h3><bdi lang="ru">Команда агентов</bdi><bdi lang="en">Agent coordination</bdi></h3>
-            <p><bdi lang="ru">Улей координирует агентов выбранного проекта. Карта отображает действительные поручения и обмен данными с модулями. Вкладка «Задача» показывает известную текущую цель, подтверждённые поручения и доступные записи запуска; без подтверждённого плана числовой прогресс не выдумывается. В плотном обзоре короткие следы не перегружают карту; при выборе агента видна полная трасса.</bdi><bdi lang="en">Hive coordinates agents in the selected project. The map shows actual assignments and module interactions. The Task tab shows the known current objective, verified assignments and available run records; numeric progress is omitted without a verified plan. Short trails keep dense overviews readable; select an agent to see its complete route.</bdi></p>
+            <p><bdi lang="ru">У каждого проекта своя Королева, инструкции и команда агентов. Улей распределяет поручения и показывает текущую цель и реальные действия на карте. Автономную работу пользователь запускает сам; её можно приостановить.</bdi><bdi lang="en">Each project has its own Queen, instructions and team of agents. Hive distributes assignments and shows the current objective and actual activity on the map. Users start autonomous work explicitly and can pause it.</bdi></p>
           </article>
 
           <article class="card">
             <span class="card-tag"><bdi lang="ru">04 / МОДЕЛИ В WINDOWS</bdi><bdi lang="en">04 / WINDOWS MODELS</bdi></span>
-            <h3><bdi lang="ru">Локальные и облачные модели</bdi><bdi lang="en">Ollama &amp; OpenAI-Compatible APIs</bdi></h3>
-            <p><bdi lang="ru">Запускайте локальные модели через Ollama или подключайте OpenAI-compatible API, OpenAI Responses, LiteRouter и Codex CLI. В LiteRouter доступны именованные ключи, баланс и квоты; в чате отображаются доступные данные об остатках. Каталоги и лимиты зависят от провайдера.</bdi><bdi lang="en">Run local models with Ollama or connect OpenAI-compatible APIs, OpenAI Responses, LiteRouter and Codex CLI. LiteRouter supports named keys, balances and quotas; chat shows available remaining-quota data. Catalogues and limits depend on the provider.</bdi></p>
+            <h3><bdi lang="ru">Локальные и облачные модели</bdi><bdi lang="en">Local and cloud models</bdi></h3>
+            <p><bdi lang="ru">Подключайте Ollama, OpenAI-compatible API, OpenAI Responses, LiteRouter или Codex CLI. Выбирайте провайдера и модель для своей задачи. Доступность инструментов, стоимость и лимиты зависят от модели и аккаунта.</bdi><bdi lang="en">Connect Ollama, OpenAI-compatible APIs, OpenAI Responses, LiteRouter or Codex CLI. Choose the provider and model that suit your task. Tool availability, pricing and limits depend on the model and account.</bdi></p>
           </article>
           <article class="card">
             <span class="card-tag"><bdi lang="ru">05 / ANDROID</bdi><bdi lang="en">05 / ANDROID</bdi></span>
-            <h3><bdi lang="ru">Улей на телефоне</bdi><bdi lang="en">Hive on mobile</bdi></h3>
-            <p><bdi lang="ru">Выбирайте для расписания LiteRouter, rout.my, UnoRouter или DeepSeek и модель. Сохраняйте циклы Улья, запускайте и приостанавливайте их. Карта показывает активность и причину ожидания. Настройка нового или общего чата расписания с переходом из задачи прошла проверку в CI; проверка на устройстве ещё предстоит. Android управляет фоновым запуском; непрерывная работа 8/24 часа ещё не подтверждена.</bdi><bdi lang="en">Choose LiteRouter, rout.my, UnoRouter or DeepSeek and a model for a schedule. Save, start and pause Hive cycles. The map shows activity and waiting reasons. New or shared scheduled chats with direct task links passed CI checks; on-device validation is still pending. Android controls background scheduling; continuous 8/24-hour operation is not yet verified.</bdi></p>
+            <h3><bdi lang="ru">Задачи по расписанию</bdi><bdi lang="en">Scheduled tasks</bdi></h3>
+            <p><bdi lang="ru">Задавайте расписание с LiteRouter, rout.my, UnoRouter или DeepSeek. Выбирайте модель и просматривайте результаты в чате проекта. Можно использовать один чат или новый на каждый запуск. Фоновая работа зависит от сети, настроек батареи и ограничений Android; непрерывная круглосуточная работа не гарантируется.</bdi><bdi lang="en">Schedule tasks with LiteRouter, rout.my, UnoRouter or DeepSeek. Choose a model and view results in the project chat. Reuse one chat or create a new one per run. Background execution depends on connectivity, battery settings and Android limits; uninterrupted round-the-clock operation is not guaranteed.</bdi></p>
           </article>
           <article class="card">
             <span class="card-tag"><bdi lang="ru">06 / ANDROID</bdi><bdi lang="en">06 / ANDROID</bdi></span>
             <h3><bdi lang="ru">Работа с GitHub</bdi><bdi lang="en">GitHub on mobile</bdi></h3>
-            <p><bdi lang="ru">После авторизации работайте с выбранным репозиторием и веткой: читайте файлы, готовьте и проверяйте изменения. Публикация выполняется по подтверждению или заранее разрешённому доступу. Проверка файлов после коммита и результаты CI показываются отдельно; незавершённая проверка не считается успехом.</bdi><bdi lang="en">After authorizing GitHub, work with the selected repository and branch: read files, prepare and verify edits. Publication requires confirmation or previously granted access. Post-commit file verification and CI status are reported separately; incomplete verification is not success.</bdi></p>
+            <p><bdi lang="ru">Подключите GitHub, выберите репозиторий и ветку. Ева может изучить файлы, подготовить изменения и опубликовать их в рамках разрешений. Публикация изменений и проверка GitHub Actions показываются отдельно.</bdi><bdi lang="en">Connect GitHub, choose a repository and branch. Eva can read files, prepare changes and publish them within your permissions. Publication and GitHub Actions verification are reported separately.</bdi></p>
           </article>
         </div>
       </div>
@@ -162,7 +161,7 @@
   <section id="architecture" class="architecture">
     <div class="shell">
       <div class="section-header"><p class="eyebrow">02 / <bdi lang="ru">Архитектура</bdi><bdi lang="en">Architecture</bdi></p>
-      <h2><bdi lang="ru">Устройство Евы</bdi><bdi lang="en">Inside Eva</bdi></h2><p><bdi lang="ru">Ядро управляет состоянием и разрешениями. Интерфейс и сервисы связаны с ним через контракты.</bdi><bdi lang="en">The core owns state and permissions. The interface and services communicate with it through contracts.</bdi></p></div>
+      <h2><bdi lang="ru">Устройство Евы</bdi><bdi lang="en">Inside Eva</bdi></h2><p><bdi lang="ru">Ядро хранит данные и проверяет разрешения. В Windows компоненты обновляются по отдельности, поэтому не нужно переустанавливать всю программу при каждом обновлении.</bdi><bdi lang="en">The core stores data and checks permissions. Windows components update independently, so each update does not require reinstalling the entire app.</bdi></p></div>
       <div class="architecture-grid">
         <div class="system-map">
           <div class="map-node"><span class="node-icon">▤</span><div><strong>EvoHime.exe</strong><small><bdi lang="ru">Интерфейс Electron</bdi><bdi lang="en">Electron interface</bdi></small></div></div>
@@ -170,7 +169,7 @@
           <div class="map-node core"><img src="assets/mark.svg" alt="" width="36" height="36"><div><strong>evohime-core.exe</strong><small><bdi lang="ru">Rust · разрешения · SQLite</bdi><bdi lang="en">Rust · permissions · SQLite</bdi></small></div></div>
           <div class="map-connector"><span><bdi lang="ru">Контракты сервисов</bdi><bdi lang="en">Service contracts</bdi></span></div>
           <div class="map-node"><span class="node-icon">⌘</span><div><strong><bdi lang="ru">Модули и службы</bdi><bdi lang="en">Modules and services</bdi></strong><small><bdi lang="ru">Инструменты · модели · память · улей</bdi><bdi lang="en">Tools · models · memory · hive</bdi></small></div></div>
-          <p class="map-note"><bdi lang="ru">Supervisor контролирует процессы Windows и восстановление.</bdi><bdi lang="en">Supervisor monitors Windows processes and recovery.</bdi></p>
+          <p class="map-note"><bdi lang="ru">Supervisor следит за процессами Windows и помогает восстанавливать работу.</bdi><bdi lang="en">Supervisor monitors Windows processes and helps restore operation.</bdi></p>
         </div>
         <figure class="hive-figure"><img src="assets/hive-city.webp" alt="" loading="lazy" width="1080" height="540">
           <figcaption><span class="eyebrow"><bdi lang="ru">Улей / визуализация</bdi><bdi lang="en">Hive / visualization</bdi></span><strong><bdi lang="ru">Королева и агенты</bdi><bdi lang="en">Queen and agents</bdi></strong><p><bdi lang="ru">Иллюстрация структуры Улья; фактическое состояние задач и агентов отображается в интерфейсе.</bdi><bdi lang="en">Illustration of the Hive structure; actual task and agent states are shown in the app.</bdi></p></figcaption>
@@ -201,11 +200,11 @@
           </div>
 
           <div class="card">
-            <h3><bdi lang="ru">Данные и безопасность</bdi><bdi lang="en">Privacy &amp; Security by Design</bdi></h3>
+            <h3><bdi lang="ru">Данные и безопасность</bdi><bdi lang="en">Data and security</bdi></h3>
             <ul class="list">
               <li><bdi lang="ru">Данные проектов и история чатов хранятся локально</bdi><bdi lang="en">Workspace data and chat histories are stored locally</bdi></li>
               <li><bdi lang="ru">Ключи API шифруются средствами Windows DPAPI или Android Keystore</bdi><bdi lang="en">API keys use Windows DPAPI or Android Keystore-backed encryption</bdi></li>
-              <li><bdi lang="ru">Подтверждение действий зависит от режима доступа</bdi><bdi lang="en">Your access mode determines which actions require approval.</bdi></li>
+              <li><bdi lang="ru">Вы выбираете модель и режим доступа. Внешние подключения и публикация требуют соответствующих разрешений.</bdi><bdi lang="en">You choose the model and access mode. External connections and publication require the appropriate authorization.</bdi></li>
               <li><bdi lang="ru">При использовании облачной модели выбранный контекст передаётся её провайдеру</bdi><bdi lang="en">When using a cloud model, selected context is sent to its provider</bdi></li>
               <li><bdi lang="ru">Исходный код открыт по лицензии MIT</bdi><bdi lang="en">Open-source under the MIT License for transparent auditing</bdi></li>
             </ul>
@@ -213,13 +212,13 @@
         </div>
       </div>
     </section>
-    <section id="roadmap" hidden>
+    <section id="roadmap">
       <div class="shell">
         <div class="section-header"><p class="eyebrow">04 / <bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></p>
-          <h2><bdi lang="ru">Что дальше</bdi><bdi lang="en">What’s next</bdi></h2>
-          <a href="development/"><bdi lang="ru">Все планы и отчёты →</bdi><bdi lang="en">All plans and reports →</bdi></a>
+          <h2><bdi lang="ru">Следите за развитием Евы</bdi><bdi lang="en">Follow Eva’s development</bdi></h2>
+          <a href="development/"><bdi lang="ru">Развитие агента →</bdi><bdi lang="en">Agent development →</bdi></a>
+          <p><bdi lang="ru">На странице развития собраны реализованные улучшения и следующие направления работы. Готовые возможности отделены от планов.</bdi><bdi lang="en">The development page brings together delivered improvements and the next directions for the project, separating available capabilities from future plans.</bdi></p>
         </div>
-        <div class="feature-grid" id="directions"></div>
       </div>
     </section>
 

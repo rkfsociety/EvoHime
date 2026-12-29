@@ -2,2116 +2,114 @@
   "updated": "2026-12-29",
   "items": [
     {
-      "id": "simplify-user-status-and-review-2026-12-29",
+      "id": "core-progress-2026-12-29",
+      "kind": "decision",
+      "status": "done",
+      "title": {
+        "ru": "Улучшено ядро Евы",
+        "en": "Eva Core improvements"
+      },
+      "summary": {
+        "ru": "Core 1006 выпущен после успешной сборки и проверок Windows и Linux; совместимый комплект 1369 опубликован вместе с новым интерфейсом. Подготовка защищённого управления продолжается.",
+        "en": "Core 1006 is published after successful Windows and Linux builds and checks. Compatible bundle 1369 is released with the new interface. Protected control remains an ongoing direction."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1369"
+    },
+    {
+      "id": "hive-autonomous-sync",
+      "kind": "decision",
+      "status": "done",
+      "title": {
+        "ru": "Улей синхронизирует проект самостоятельно",
+        "en": "Hive synchronizes projects autonomously"
+      },
+      "summary": {
+        "ru": "Hive 189 в живом тесте обновил отстающую локальную ветку, сохранил неотслеживаемые файлы и начал следующий автономный цикл без ручного вмешательства.",
+        "en": "Hive 189 fast-forwarded a behind local branch in a live test, preserved untracked files and dispatched the next autonomous cycle without manual intervention."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
+    },
+    {
+      "id": "hive-parallel-agents",
+      "kind": "decision",
+      "status": "done",
+      "title": {
+        "ru": "Параллельная работа агентов",
+        "en": "Parallel agent work"
+      },
+      "summary": {
+        "ru": "Пять независимых исследователей одновременно проверяли проект через Codex CLI. Королева объединяет результаты; увеличение параллельности и изолированное выполнение развиваются отдельно.",
+        "en": "Five independent researchers audited a project concurrently through Codex CLI. The Queen combines their findings; scaling and isolated implementation are separate development areas."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-desktop-session-2026-12-26.md"
+    },
+    {
+      "id": "local-assistant-bridge",
       "kind": "decision",
       "status": "partial",
       "title": {
-        "ru": "Упрощение навигации и состояния Евы",
-        "en": "Simplified navigation and Eva status"
+        "ru": "Связь Евы с внешним ассистентом",
+        "en": "Eva connection to external assistants"
       },
       "summary": {
-        "ru": "Отдельный маршрут ревью планов убран: проверку Markdown-плана можно запросить в обычном чате. Состояние Евы показывает только важные предупреждения, запросы и действия; техническая информация, обслуживание и журнал ошибок перенесены в расширенные настройки → диагностика. Исторический журнал и Core-контракты сохраняются. Ожидается CI и проверка установленной версии.",
-        "en": "The standalone plan-review route is removed; Markdown plan review can be requested in ordinary chat. Eva status shows important warnings, requests and actions only; technical details, maintenance and error logs move to Advanced settings → Diagnostics. History and Core contracts are preserved. CI and installed-version verification are pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/shell-ui.md"
-    },
-    {
-      "id": "local-assistant-closed-prerequisites-2026-12-28",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Закрытая подготовка записи в проект и безопасного обновления",
-        "en": "Closed project-write and safe-update prerequisites"
-      },
-      "summary": {
-        "ru": "Подготовлены отдельное хранилище отзывных разрешений, снимок политики проекта, проверка одноразового подтверждения владельцем и межпроцессная блокировка допуска обновления. Они не подключены к внешним операциям записи или установки. Требуются проверка сборкой и тестами CI, доверенный диалог владельца, живые проверки и независимый контроль каждой операции.",
-        "en": "An independent revocable grant store, project policy snapshot, one-time owner-consent verification and cross-process update admission lock have been prepared. These are not wired to external write or installation operations. CI builds/tests, the trusted owner dialog, live verification and an independent per-operation gate are still required."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/local-assistant-owner-write-core-lifecycle.md"
-    },
-    {
-      "id": "core993-live-delivery-audit-2026-12-28",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Живой прогон Core 993: публикация подтверждена, CI не завершён агентом",
-        "en": "Core 993 live run: push verified, agent CI verification incomplete"
-      },
-      "summary": {
-        "ru": "Вторая попытка самостоятельно отправила 5ae9330 после остановки первой по бюджету; два дочерних исследования достигли лимита. После push механизм Core отклонил собственную команду проверки CI. Требуются исправление и повторный живой тест.",
-        "en": "Second attempt pushed 5ae9330 after the first stopped on its budget; two researchers reached their limits. Core rejected its own CI check command after push. Fixes and live retesting remain necessary."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-core993-live-delivery-2026-12-28.md"
-    },
-    {
-      "id": "local-assistant-bridge-2026-12-28",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Локальный защищённый мост ассистентов",
-        "en": "Secure local assistant bridge"
-      },
-      "summary": {
-        "ru": "Комплекты 1362 и 1365 проверены в установленной Еве: подписанное подключение, комбинированная область, получение статуса и глобальное предложение над обычным чатом. Просмотр не запустил агента. Следующая цель — явный единый отзывный грант для типизированного управления проектами, расписаниями, проверочными задачами и штатным обновлением; прямой облачный транспорт и полный цикл пока не подтверждены.",
-        "en": "Installed sets 1362 and 1365 verified signed pairing, combined scope, status reads and a global proposal above an ordinary chat. Review did not start an agent. The next goal is one explicit revocable grant for typed project, schedule, test-task and verified-update controls; direct cloud transport and the complete cycle remain unverified."
+        "ru": "Защищённое локальное подключение и получение состояния проверены в установленной Еве. Управление Ульем и расписаниями ограничено явно выданными правами. Полноценная запись в проекты и самостоятельная установка обновлений ещё не подтверждены.",
+        "en": "Protected local pairing and status retrieval have been tested in installed Eva. Hive and schedule management require explicitly granted permissions. Full project writes and independently applying updates are not yet verified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/local-assistant-bridge.md"
     },
     {
-      "id": "core990-live-delivery-2026-12-28",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Повторная проверка доставки Core990: подтверждение push и неполное ожидание CI",
-        "en": "Core990 live delivery retest: push verified, CI waiting incomplete"
-      },
-      "summary": {
-        "ru": "Core990 опубликован, при живом повторе точный push 77003f08 и квитанция публикации подтверждены. Однако Core завершил задачу как успешную при ещё выполняющемся CI: обязательность CI ошибочно не распознана. Затем CI не прошёл форматирование; выпуск Core991 не состоялся. Попытка исправления была прервана после частичной правки, а новый прогон успешно отправил 03bedd0d с явным требованием CI, но после продолжения интерфейс показал красный итог. На 16:28 UTC+2 CI оставался в работе. Точные внутренние флаги второго красного итога в этом срезе не установлены. Независимая проверка после прогона: 03bedd0d, восемь связанных CI зелёные; Core991 и комплект 1360 опубликованы. Отдельно выявлена непродуктивная работа дочернего агента с git blame (более 2,27 млн входящих токенов, ноль подтверждённых наблюдений) и отказ политики в чтении журналов CI. Во втором продолжении повторные запросы исчерпали бюджет инструментов, а интервал ожидания 30 секунд не удалось обеспечить из-за политики shell; все четыре запуска CI ожидались. Pre-push check успешен.",
-        "en": "Core990 shipped; live replay verified exact push 77003f08 and its publication receipt. However Core completed successfully with CI still pending because the CI obligation was not recognized. CI subsequently failed formatting, so Core991 did not ship from that revision. The correction attempt was paused after a partial edit; a new run successfully pushed 03bedd0d with an explicit CI requirement, but continuation ended with a red UI response. As of 16:28 UTC+2 CI remained active. Exact internal flags of the second red result are not established in this snapshot. Independent post-run verification: 03bedd0d, all eight linked CI runs succeeded; Core991 and compatibility set 1360 shipped. Separate findings: unproductive child git blame usage (over 2.27M input tokens, zero verified observations) and policy rejection of CI log reads. In the second continuation repeated queries exhausted the tool budget; project shell policy prevented ensuring a 30-second interval; all four CI runs were pending. Pre-push check passed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-core990-live-delivery-2026-12-28.md"
-    },
-    {
-      "id": "core-continuation-delivery-2026-12-28",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Продолжение теряет или неверно наследует подтверждения доставки",
-        "en": "Continuation loses or incorrectly inherits delivery evidence"
-      },
-      "summary": {
-        "ru": "Два живых прогона: первый действительно опубликовал исправление RAG и прошёл CI, но продолжение завершилось красным required_mutation_idle при отсутствии pushed_revision. Во втором первая попытка исчерпала бюджет без правок; продолжение создало локальный коммит и завершилось после пяти ошибок инструментов, публикация не подтверждена. Проверка исходников выявила, что безусловное наследование свидетельств способно ошибочно зачесть доставку другой задачи или ревизии. Требуются привязка свидетельств к задаче и точному удалённому SHA, проверка незавершённых этапов без повторных изменений и корректное ожидание CI. Исправление финализации, выпуск и повторный живой тест не подтверждены. Последующее подтверждение: Core990 опубликован, точная квитанция проверена, ожидание CI ещё не принято; см. новый анализ.",
-        "en": "Two live runs: the first actually published a RAG fix and passed CI, but continuation ended red with required_mutation_idle and missing pushed_revision. The second exhausted its initial budget without edits; continuation created a local commit and ended after five tool errors, with publication unverified. Source review showed unconditional evidence inheritance could incorrectly credit delivery for another task or revision. Evidence must be bound to the task and exact remote SHA, incomplete stages checked without repeating edits, and CI waiting handled correctly. Finalization correction, release and live replay are not yet verified. Subsequent evidence: Core990 shipped, exact receipt verified, CI waiting remains unaccepted; see new analysis."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-core-continuation-delivery-2026-12-28.md"
-    },
-    {
-      "id": "core989-production-release-2026-12-28",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Подтверждённый выпуск Core989",
-        "en": "Verified Core989 release"
-      },
-      "summary": {
-        "ru": "Core989 опубликован из `fcee7335801406b676e9ff954ded286fc3eb8a07`: [CI 52281972910](https://github.com/rkfsociety/EvoHime/actions/runs/52281972910) полностью зелёный — все десять заданий модуля успешны, включая lint; юнит-тесты 1475 (180 в тяжёлом задании и 1295 в основном, 0 ошибок), интеграционные и support-наборы успешны (1 пропущен). Тег `module-core-v0.0.000989` указывает на тот же коммит; фактический `evohime-core.exe` — 74 320 896 байт, SHA-256 `b856e38b8f54cd7f0be924bf1893970f390793c74dd87a788f8bae967446a08f`. Совместимый комплект пересобран и опубликован. Два предыдущих прогона этого же изменения остановились на форматировании (cargo fmt) и clippy нового тестового кода; обе правки внесены до публикации. Живой запуск на устройстве и повтор исходных задач не проверялись.",
-        "en": "Core989 published from fcee7335801406b676e9ff954ded286fc3eb8a07; CI 52281972910 fully green — all ten module jobs passed including lint; 1475 unit tests (180 heavy and 1295 main, zero failures), integration and support suites passed (one ignored). Tag module-core-v0.0.000989 points at the same commit; the actual evohime-core.exe is 74,320,896 bytes with SHA-256 b856e38b8f54cd7f0be924bf1893970f390793c74dd87a788f8bae967446a08f. The compatible set was rebuilt and published. Two earlier runs of this same change stopped on formatting (cargo fmt) and a clippy lint in new test code; both were fixed before publication. No live device run or replay of the original tasks yet."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/releases/tag/module-core-v0.0.000989"
-    },
-    {
-      "id": "core989-autonomous-task-repair-candidate-2026-12-28",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Самостоятельное исправление задач: кандидат Core989",
-        "en": "Self-repairing agent tasks: Core989 candidate"
-      },
-      "summary": {
-        "ru": "Разбор трейсов установленного клиента (22–28.12) выявил три дефекта, мешающих Еве самостоятельно доводить задачи до результата, и кандидат Core989 их исправляет. Во-первых, чтение файла с выдуманным идентификатором закреплённого набора без такого набора превращалось в отказ политики и останавливал всю задачу; теперь это восстанавливаемая ошибка аргументов с подсказкой повторить чтение, настоящие проверки авторизации не изменились. Во-вторых, исчерпание бюджета отдельной попытки завершало задачу целиком: для обычных задач добавлено ровно одно ограниченное автоматическое продолжение с контрольной точкой и сохранённым итогом предыдущей попытки, терминальное событие сохраняется ровно один раз; продуктивное исследование до первой правки продлевает только отсчёт простоя в ограниченном пуле кредитов, все остальные защитные лимиты не трогаются. В-третьих, сбоям подготовки конфигурации модели теперь сопутствует точная причина в локальном журнале и закрытое поле в трассе модели; стабильные коды классификации сохранены. Добавлены регрессионные тесты на все три механизма. Локально не собиралось и не тестировалось по правилам репозитория; первые два прогона CI остановились на форматировании и clippy нового тестового кода, оба исправлены до публикации. Финальный прогон полностью зелёный, Core989 опубликован; живой повтор на установленной версии не выполнялся.",
-        "en": "Trace analysis of the installed client (Dec 22–28) found three defects blocking self-repairing agent tasks; the Core989 candidate fixes them. Reading a file with an invented reference-set identifier without such a set became a policy denial stopping the whole task; it is now a recoverable argument error with retry guidance, while real authorization checks are unchanged. Second, exhausting one attempt's budget failed the entire task: ordinary tasks now get exactly one bounded automatic continuation carrying a checkpoint and the preserved previous-attempt result, with the terminal event emitted exactly once; productive research before the first edit extends only the idle cutoff within a bounded credit pool, leaving all other guards untouched. Third, model configuration preparation failures now carry the exact cause in the local log and a redacted field in the model trace; stable classification codes are preserved. Regression tests cover all three mechanisms. Nothing was built or tested locally per repository rules; the first two CI runs stopped on formatting and a clippy lint in new test code, both fixed before publication. The final run is fully green and Core989 is published; no live replay on the installed version yet."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/current-state.md"
-    },
-    {
-      "id": "core988-hive188-verified-attribution-survey-candidate-2026-12-28",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Точная атрибуция квитанций и актуальность карты: кандидат Core988/Hive188",
-        "en": "Exact receipt attribution and map freshness: Core988/Hive188 candidate"
-      },
-      "summary": {
-        "ru": "Исходный кандидат Core988/Hive188 закрывает два узких риска. Core связывает подписанную терминальную квитанцию с точным сохранённым намерением и фактическими аргументами вызова; одноимённый пропущенный вызов больше не выбирается по эвристике. При отсутствии доказуемой связи она не создаётся; повтор той же пары идемпотентен, конфликт не переписывает прежнюю связь. Hive передаёт модели карту проекта только после единой проверки актуальной привязки проекта, корня и базы: неизменная проверенная Git-карта допустима, совпадающая карта обычной папки помечена справочной, устаревшие/несовпадающие/legacy Git-карты не передаются. Старые карты сохранены в БД, новых вызовов модели и миграций не добавлено. Фактическое раскрытие ошибочной карты не зафиксировано. CI нового кандидата не выполнялся. Точная атрибуция квитанции ещё не доказывает независимость результата; подтверждённое подкрепление, защита от replay после forget/eviction, полная trusted identity и целевой recall остаются открыты.",
-        "en": "Core988/Hive188 source candidate addresses two narrow risks. Core binds a signed terminal receipt to its exact recorded intent and actual call arguments instead of picking an unlinked same-name call heuristically. Missing provable linkage stays unlinked; same-pair replay is idempotent and conflicts cannot rewrite prior links. Hive admits project maps to model prompts only through one current project/root/basis gate: unchanged verified Git maps are allowed, matching plain-directory maps are advisory, and stale/mismatched/legacy Git maps are omitted. Stored maps are retained; no extra model calls or migrations. Actual disclosure of an incorrect map was not observed. Candidate CI has not run. Exact receipt attribution does not prove independent results; independent reinforcement, forget/eviction replay protection, complete trusted identity and goal-directed recall remain open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/215-1-hive-verified-project-memory.md"
-    },
-    {
-      "id": "core987-production-release-2026-12-28",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Подтверждённый выпуск Core987",
-        "en": "Verified Core987 release"
-      },
-      "summary": {
-        "ru": "Core987 опубликован из `6e5b422fa126b96873fb45f1216a4c1dab48d6b7`: [CI 52200372860](https://github.com/rkfsociety/EvoHime/actions/runs/52200372860), 1468/1468 модульных, 110/110 интеграционных и 1311 успешных вспомогательных тестов (1 пропущен); все 9 связанных workflow успешны. Подтверждена совместимость №1354, фактически скачанный Core EXE — 74 368 000 байт, SHA-256 `43bf62ae05b524c9f3bb1fcdf6c0fa234a8747971c4335654955e359bb77f303`. [Android CI 52200311515](https://github.com/rkfsociety/EvoHime/actions/runs/52200311515) сохранил аттестованный APK Android244 без изменения байтов. Живой запуск на устройстве не проверялся.",
-        "en": "Core987 published from 6e5b422fa126b96873fb45f1216a4c1dab48d6b7; CI 52200372860: 1468/1468 unit, 110/110 integration and 1311 passing support tests (1 ignored), all 9 linked workflows passed. Compatibility 1354 and downloaded Core EXE verified: 74,368,000 bytes, SHA-256 43bf62ae05b524c9f3bb1fcdf6c0fa234a8747971c4335654955e359bb77f303. Android CI 52200311515 retained the unchanged attested Android244 APK. No live device test."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/actions/runs/52200372860"
-    },
-    {
-      "id": "core987-project-memory-fail-closed-candidate-2026-12-28",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Проверяемая память: исходный кандидат Core987",
-        "en": "Verified memory: Core987 source candidate"
-      },
-      "summary": {
-        "ru": "В исходном кандидате Core987 существующий урок с непроверенной provenance возвращается без изменения confirmations, created-at, expiry и confidence; первое сохранение остаётся исходным наблюдением сбоя инструмента, не подтверждением восстановления. Обычный чат больше не получает непроверенный обзор Улья по одному пути: legacy API возвращает отсутствие данных без чтения БД, а собственный проверенный механизм Survey Улья не изменяется. Добавлены детерминированные тесты на replay до/после открытия SQLite, другой неподтверждённый task, истечение TTL и отказ от старого обзора. CI кандидата ещё не запускался. Независимый проверенный источник, durable fence после forget/eviction, trusted scope identity и проверяемый целевой recall остаются открытыми задачами плана 215.1–215.2.",
-        "en": "Core987 source candidate: matching lessons with unverified provenance retain confirmations, creation time, expiry and confidence; first insertion remains a baseline tool-failure observation, not verified recovery. Legacy path-only Survey summaries are not injected into ordinary chat, and the old API returns unavailable without database reads. Deterministic regressions cover replay before and after SQLite reopen, a distinct unverified task, expiration, and fail-closed Survey lookup. Candidate CI has not run. Verified independent reinforcement, a durable forget/eviction replay fence, trusted scope identity and verified goal-oriented recall remain open in plans 215.1–215.2."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/215-1-hive-verified-project-memory.md"
-    },
-    {
-      "id": "core986-android244-production-release-2026-12-28",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Подтверждённый выпуск Core986 и Android244",
-        "en": "Verified Core986 and Android244 release"
-      },
-      "summary": {
-        "ru": "Core986 выпущен из `94afc5c824feaf3de8876cd5898677a7a6316ccc`: [CI 52197296759](https://github.com/rkfsociety/EvoHime/actions/runs/52197296759), 1469/1469 модульных и 110/110 интеграционных тестов, 9 связанных workflow успешны. Подтверждена совместимость №1353 (25 компонентов). Android244 выпущен из `b4f5da2ce0ce0563c603c958c52e69cd34bedd7d`: [CI 52195687578](https://github.com/rkfsociety/EvoHime/actions/runs/52195687578) успешен; 104 native host теста и Gradle, подписанный APK и точный хеш подтверждены. Повторный [Android CI 52197211045](https://github.com/rkfsociety/EvoHime/actions/runs/52197211045) сохранил аттестованный APK без изменения исходного SHA. Фактические загружаемые Core EXE и Android APK совпали с хешами релизов. Проверка на устройстве не проводилась.",
-        "en": "Core986 was published from 94afc5c824feaf3de8876cd5898677a7a6316ccc, CI 52197296759: 1469/1469 unit and 110/110 integration tests, all 9 linked workflows passed, compatibility 1353 (25 components). Android244 was published from b4f5da2ce0ce0563c603c958c52e69cd34bedd7d, CI 52195687578 passed (104 native host tests and Gradle); Android CI 52197211045 retained the attested unchanged APK. Both downloaded release binaries matched published hashes. No on-device test."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/actions/runs/52197296759"
-    },
-    {
-      "id": "android243-scheduled-chats-ci-repair-detached-2026-12-28",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Улей Android: настоящие чаты расписаний и проверка сбоя CI",
-        "en": "Android Hive: real scheduled chats and CI failure validation"
-      },
-      "summary": {
-        "ru": "Настройка одного общего чата или нового на запуск, точный чат проекта и переход из задачи; просмотр и экспорт без повторного запуска. Причина красного CI проверяется до модели, детали ограничены, основание перепроверяется перед публикацией. Изолированный CI 52190637904: 91 Core, 537 local storage, 104 native host и 258 JVM — 990 тестов, 0 ошибок и пропусков; 22 обязательные регрессии, arm64/API 29, компиляция настоящего Android UI. Это проверка кандидата Core985/Android243, не подписанный APK, установка или живой запуск. R74 Android241 завершился без эффекта; живой повтор Android242/243 и экономия токенов не подтверждены. После изолированных 990 тестов полноценный Core985 CI 52192782906 (job 161396207778) остановился на Windows-проверке Clippy: четыре лишних заимствования в conversation_event_log_store.rs, строки 379, 390, 391, 411. Остальные восемь проверок Core успешны, стабильный релиз пропущен, тег Core985 отсутствует; прежний совместимый набор сохранён. Android243: workflow 52192710228 (native-tests, build, publish) успешен, тег android-v0.0.243 указывает на e560f7000085998972bad9d6df6296e61eec0527. Независимая сверка хеша APK и живой запуск здесь не подтверждены. В Core986/Android244 подготовлена точечная правка: удалены четыре лишних знака заимствования без изменения поведения; повторная производственная проверка и публикация ожидаются. Core986: производственный CI 52195756996, Windows lint job 161405715268, обнаружил пять лишних заимствований в тестовых сценариях portable_background.rs (строки 2473, 3280, 3317, 3383, 3501). Линтер дошёл до тестовой библиотеки; прежние четыре ошибки производственной библиотеки хранения не повторились. Остальные задания ещё выполнялись на момент проверки. Стабильный тег Core986 отсутствовал. Android244: workflow 52195687578 ещё выполнялся, тег android-v0.0.244 не найден на момент проверки. Нет подтверждения публикации, хеша APK или проверки на устройстве. Подготовлено тестовое исправление пяти вызовов EventJournal::open без лишнего заимствования, производственный код не меняется. Core986/Android244 сохраняют версии по правилу AGENTS.md №15. Повторный производственный CI ожидается.",
-        "en": "Choose a shared chat or a new chat per run, with an exact project chat and direct task link; read-only history and export without rerunning. Failed CI evidence is checked before model admission, detail reads bounded and basis revalidated before publication. Detached CI 52190637904: 91 Core, 537 local storage, 104 native host and 258 JVM — 990 tests, zero failures or skips; 22 required regressions, arm64/API 29 and actual Android UI compilation. Candidate Core985/Android243 validation only; not a signed APK, installation or live run. Live Android241 R74 stopped without effect; Android242/243 live replay and token savings remain unverified. After the 990 detached tests, production Core985 CI 52192782906 (job 161396207778) failed Windows Clippy on four needless borrows in conversation_event_log_store.rs, lines 379, 390, 391 and 411. The other eight Core checks passed, stable release was skipped, the Core985 tag is absent and the prior compatible set retained. Android243: workflow 52192710228 (native-tests, build, publish) succeeded, tag android-v0.0.243 resolves to e560f7000085998972bad9d6df6296e61eec0527. Independent APK hash verification and live execution are not established here. Core986/Android244 prepares a narrow fix removing four redundant borrow operators without changing behavior; production revalidation and publication remain pending. Core986: production CI 52195756996, Windows lint job 161405715268, found five needless borrows in portable_background.rs test fixtures (lines 2473, 3280, 3317, 3383, 3501). Clippy reached the library tests; the four prior production storage-library errors did not recur. Other jobs were still running when checked. No stable Core986 tag existed. Android244: workflow 52195687578 was still in progress, tag android-v0.0.244 absent when checked. Publication, APK hash and on-device validation are not established. Prepared a test-only fix removing the needless borrow from five EventJournal::open calls, with no production code change. Core986/Android244 version numbers stay unchanged under AGENTS.md rule 15. Production CI retest pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-scheduled-chats.md"
-    },
-    {
-      "id": "android242-scheduled-delegation-detached-2026-12-27",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Улей Android: ограниченное делегирование расписаний",
-        "en": "Android Hive: bounded scheduled delegation"
-      },
-      "summary": {
-        "ru": "Core984/Android242 выпущены на 77d07941 (подпись и хеш APK подтверждены): после проверки точного HEAD один пакет до двух специалистов на независимых участках, один анализ без инструментов у каждого; общий бюджет задачи сохранён, реальные допуски и повторы учитываются отдельно. Изолированный CI 52184570695: 719 тестов, 0 ошибок, arm64/API 29. Живой Android241 R74 остановился без эффекта; живой повтор на Android242, фактическое участие специалистов и экономия токенов ещё не подтверждены.",
-        "en": "Core984/Android242 released at 77d07941 (APK signer and hash verified): after exact HEAD admission, one batch of up to two specialists on independent ranges, one tool-free analysis each; shared task budget retained, actual admissions and retries measured separately. Detached CI 52184570695: 719 tests, zero failures, arm64/API 29. Live Android241 R74 stopped without effect; live Android242 replay, actual specialist activity and token savings remain unverified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-scheduled-delegation.md"
-    },
-    {
-      "id": "android240-hive-scheduled-preflight-2026-12-27",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Улей Android: допуск расписаний и безрезультатные повторы",
-        "en": "Android Hive: scheduled admission and no-effect retries"
-      },
-      "summary": {
-        "ru": "73 маркированных запуска за 22 ч 18 мин: 60 блокировок, 7 ошибок, 5 отмен, 1 частичный итог, 0 полных успехов. 13,3 млн токенов по 68 отчётам; специалисты не подтверждены. Причина — общий код остановки после 14 раундов без правки и повтор на неизменной основе. Core983/Android241 кандидат проверяет точный HEAD/CI/ограничение провайдера перед моделью, ограничивает безрезультатные повторы и уточняет диагностику. Предрелизный CI 52178562933 зелёный: 709 тестов и arm64/API 29; затем Core983/Android241 выпущены (028a), живой R74 подтвердил остановку без эффекта, но не устранение самой проблемы. Доступность назначения специалистов отдельно.",
-        "en": "73 tagged runs over 22h18m: 60 blocked, 7 failed, 5 cancelled, 1 partial result, 0 complete successes. 13.3M tokens across 68 reports; no specialist lifecycle confirmed. The generic stop after 14 rounds without an edit and retries on an unchanged basis explain the repeat. Core983/Android241 candidate checks exact HEAD/CI/provider cooldown before the model, bounds no-effect retries and improves diagnostics. Prerelease CI 52178562933 passed 709 tests and arm64/API 29 validation; subsequently Core983/Android241 were released (028a); live R74 confirmed the no-effect stop, not its elimination. Specialist admission separate."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-hive-240-long-run-2026-12-27.md"
-    },
-    {
-      "id": "hive-qwen-live-command-validation-2026-12-27",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Улей: буквальные аргументы команд и проверка целей",
-        "en": "Hive: literal command arguments and goal validation"
-      },
-      "summary": {
-        "ru": "В живом автономном цикле Qwen 4 35B провайдер вернул 101 успешный ответ без ошибок. Обнаружен разбор кавычек по пробелам в legacy-команде: точные структурированные аргументы сработали. Инструмент проверки чат-цели был недоступен автономному циклу. Core982 исправляет разбор и фильтрацию целей; локальный тест проекта разрешён его правилами. Повторный живой тест и CI ожидаются.",
-        "en": "In a live Qwen 4 35B autonomous cycle, the provider returned 101 successful responses without errors. A legacy command split quoted arguments on whitespace; exact structured arguments worked. The chat goal verification tool was unavailable to the autonomous cycle. Core982 fixes parsing and goal filtering; the project rules allow local tests. CI and live replay remain pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-qwen-command-validation-2026-12-27.md"
-    },
-    {
-      "id": "hive-worktree-isolation-live-2026-12-27",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: отказ подготовки изолированной копии",
-        "en": "Hive: isolated worktree preparation failure"
-      },
-      "summary": {
-        "ru": "Продолжение живого Core979 выявило 9 повторов ошибки изоляции до запуска модели. Репозиторий доступен, HEAD и исключение служебной папки корректны; на томе около 40 МиБ свободно. Недостаток места вероятен, точной ошибки Git нет. Заблокированные данные сохранены. Нужны точная диагностика и проектная задержка повторов. В Hive187 добавлены типизированные этапы ошибки и ограниченная проектная задержка; точное распознавание ENOSPC требует файловой операции Git. Другие проекты и рабочие копии не затрагиваются. CI и публикация Hive187 подтверждены; живой повтор изоляции требует отдельной проверки.",
-        "en": "Continuation of live Core979 revealed nine isolation failures before model start. Repository accessible, HEAD and ignore rule valid; around 40 MiB free on the volume. Low space likely, exact Git error absent. Retained worktree data preserved. Need precise diagnostics and project-specific retry delay. Hive187 adds typed isolation stages and bounded per-project retry delay; ENOSPC requires a Git filesystem-operation diagnostic. Other projects and retained worktrees are unaffected. Hive187 CI and publication are confirmed; live isolation replay still requires separate verification."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-followup-2026-12-27.md"
-    },
-    {
-      "id": "hive-live-visual-stability-2026-12-27",
+      "id": "personal-assistant-chat",
       "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: стабильные планеты, подписи и компактная рабочая область",
-        "en": "Hive: stable planets, labels and compact workspace"
-      },
-      "summary": {
-        "ru": "UI558 опубликован, CI и синтетические сценарии подтверждены. Core981/Hive187 добавляют точную привязку корабля к проекту и заданию, сохранение физической идентичности до возврата, запрет маршрутов по устаревшей карте. Новый CI и живой повтор ожидаются.",
-        "en": "UI558 published; CI and synthetic scenarios verified. Core981/Hive187 bind ship events to exact project and task identity until return, rejecting stale map routes. New CI and live replay remain pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-visual-stability-2026-12-27.md"
-    },
-    {
-      "id": "hive-core979-live-autonomous-budget-2026-12-27",
-      "kind": "analysis",
-      "status": "progress",
-      "title": {
-        "ru": "Улей: живой повтор и недостаточный бюджет реализации",
-        "en": "Hive: live replay and insufficient implementation budget"
-      },
-      "summary": {
-        "ru": "После сохранения Survey два цикла остановились на шаге 6 из 32 по required_mutation_idle. 15 назначений (10 приняты, 5 пересмотр), 72 инструмента (67 успешны), пик 2 из 8. Реальная причина в долговечном журнале отличается от диагностического имени duplicate_loop. Нужна ограниченная корректировка бюджета и подтверждённой подготовки, без ослабления требований к изменениям, проверке и коммиту.",
-        "en": "After Survey persistence, two cycles stopped at step 6 of 32 for required_mutation_idle. 15 assignments (10 accepted, 5 revision), 72 tools (67 successful), peak 2 of 8. The durable reason differs from the duplicate_loop diagnostic label. Bounded budget and confirmed preparatory progress need adjustment without weakening mutation, verification or commit requirements."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-live-2026-12-27.md"
-    },
-    {
-      "id": "hive-codex-readonly-final-report-2026-12-27",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: финальный отчёт без повторного запуска инструментов",
-        "en": "Hive: final reports without replaying tools"
-      },
-      "summary": {
-        "ru": "Core 979 опубликован, CI зелёный. Живой повтор на подтверждённой версии: 7 финализаций read-only ролей, 6 приняты, 1 требует пересмотра; прежних отказов каталога и обрыва общего транспорта не наблюдалось. Это не гарантия при любом обрыве связи; полный mock turn/start не охвачен.",
-        "en": "Core 979 is published, CI green. Live replay on the verified version: 7 read-only finalizations, 6 accepted, 1 needs revision; earlier catalog failures and shared-transport loss were not observed. This does not guarantee survival of every connection failure; complete turn/start mock coverage remains outstanding."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-live-2026-12-27.md"
-    },
-    {
-      "id": "hive-survey-artifact-reference-2026-12-27",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: явный выбор проверенной карты проекта",
-        "en": "Hive: explicit selection of a verified project map"
-      },
-      "summary": {
-        "ru": "Core 978/Hive 186 опубликованы и прошли CI. На живом Core 979/Hive 186 два пригодных артефакта архитектора подтверждены, итоговая карта сохранена. Задание осталось partial после общей проверки отчёта, а способ окончательного выбора карты (точная ссылка или блок) отдельно не подтверждён. Неполные карты и неизвестные ссылки не принимаются автоматически.",
-        "en": "Core 978/Hive 186 are published with green CI. Live Core 979/Hive 186 confirmed two usable architect artifacts and persisted the final map. The task remained partial after generic report review, and the precise final selection method (reference or block) was not separately verified. Partial maps and unknown references are not automatically accepted."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-live-2026-12-27.md"
-    },
-    {
-      "id": "hive-survey-sector-persistence-2026-12-27",
-      "kind": "analysis",
       "status": "done",
       "title": {
-        "ru": "Улей: отказ сохранения карты второго проекта",
-        "en": "Hive: second project survey persistence failure"
+        "ru": "Личный чат и проектные чаты",
+        "en": "Personal and project chats"
       },
       "summary": {
-        "ru": "Hive 185 устранил повтор числового ID после перезапуска, все CI зелёные. Живой Core 979/Hive 186 сохранил Survey ревизии 1 нового проекта; в общей базе 9 уникальных секторов, повторного конфликта не было. Это подтверждает конкретное исправление сохранения; полнота отчёта и автономное развитие проверяются отдельно.",
-        "en": "Hive 185 fixed numeric ID reuse after restart, all CI green. Live Core 979/Hive 186 persisted Survey revision 1 for a new project; all 9 sector IDs in the database are unique, conflict did not recur. This verifies the specific persistence fix; report completeness and autonomous development remain separate."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-core979-live-2026-12-27.md"
-    },
-    {
-      "id": "hive-live-recovery-role-audit-2026-12-27",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Живой Улей: повтор восстановления и контракт ролей",
-        "en": "Live Hive: repeated recovery and role contracts"
-      },
-      "summary": {
-        "ru": "117 запусков агентов, пик 2 из 8; один из 11 циклов завершён полностью. Найдены повторение одного отказа доступа и требования недоступных действий. Подготовлены Hive 184/Core 976, ожидаются CI и живой повтор.",
-        "en": "117 worker starts, peak 2 of 8; one of eleven cycles fully completed. Repeated recovery of one access denial and unavailable operations identified. Hive 184/Core 976 prepared; CI and live replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-session-and-dpr2-2026-12-27.md"
-    },
-    {
-      "id": "hive-dpr2-backing-ab-2026-12-27",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: адаптивное разрешение отрисовки",
-        "en": "Hive: adaptive scene backing"
-      },
-      "summary": {
-        "ru": "Два синтетических A/B подтвердили уменьшение затрат отрисовки, но 1,5 млн и 2,4 млн пикселей ухудшают чёткость. При 2,4 млн p95 scenePaint 76,3→48,1 мс, p95 rAF почти неизменен. Оба ограничения отклонены для production; сохраняется нативное разрешение. Следующая оптимизация — реальная отрисовка невидимых объектов без изменения качества.",
-        "en": "Two synthetic A/B runs reduced synchronous paint cost, but 1.5M and 2.4M pixels reduced sharpness. At 2.4M p95 scenePaint 76.3→48.1 ms, rAF p95 nearly unchanged. Both caps rejected for production; native resolution retained. Next optimize actual painting of invisible objects without quality loss."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-visual-stability-2026-12-27.md"
-    },
-    {
-      "id": "hive-codex-singleton-routing-2026-12-27",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Одиночное делегирование после параллельного исследования",
-        "en": "Single delegation after parallel research"
-      },
-      "summary": {
-        "ru": "Core 966/Hive 182: два исследователя завершились, три одноэлементных пакета отклонены, архитектор и карта отсутствуют. Core 967/Hive 183 — явный одиночный инструмент и ограниченный совместимый путь ошибочного одиночного запроса через действующий допуск; настоящий пакет по-прежнему минимум два независимых поручения. Десять обязательных CI успешны, совместимый комплект 1307 опубликован; живой повтор ожидается.",
-        "en": "Core 966/Hive 182: two researchers completed, three single-item batches were refused, no architect or map. Core 967/Hive 183 adds an explicit singleton tool and a bounded compatibility route for an erroneous single-item request through existing admission; real batches remain at least two independent assignments. Ten required CI workflows passed and compatibility set 1307 was published; live replay is pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-desktop-session-2026-12-26.md"
-    },
-    {
-      "id": "hive-current-goal-checklist-plan-218",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: текущая цель и этапы задачи",
-        "en": "Hive: current objective and task checklist"
-      },
-      "summary": {
-        "ru": "План 218: начальная реализация карточки текущей цели, отдельной вкладки задачи и подтверждённых прямых поручений, с привязкой к точному запуску. Неполные и неподтверждённые записи не считаются завершёнными; процент без доказанного состава плана отсутствует. Первая поставка UI 551 и все 10 CI успешны; UI 552 подтвердил компактную компоновку и доступ на узком экране; живая приёмка ожидается.",
-        "en": "Plan 218: initial implementation of the current objective card, a dedicated Task tab and verified direct assignments bound to an exact run. Incomplete or unverified records are not counted as completed; no percentage without a proven plan manifest. Initial UI 551 and all ten CI workflows passed; UI 552 verified compact layout and narrow-screen access; live acceptance remains pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/218-0-hive-current-goal-and-task-checklist.md"
-    },
-    {
-      "id": "hive-cinematic-cosmos-plan-219",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: кинематографическая космическая карта",
-        "en": "Hive: cinematic cosmic map"
-      },
-      "summary": {
-        "ru": "UI 551 и 552 опубликованы; 1455 тестов UI 552, семь синтетических сценариев. Карта стала на 25,65% выше, компактные подписи плотной карты не перекрываются. При 64 детальных записях из синтетических 256 p95 короткого rAF-замера 33,4 мс (прочие 16,7–16,8 мс). UI 553 уменьшает повторные вычисления; фазовая диагностика и CI ожидаются.",
-        "en": "UI 551 and 552 published; UI 552 passed 1,455 tests and seven synthetic fixtures. Map height increased 25.65%; compact dense labels do not overlap. At 64 detailed records from synthetic 256, short rAF p95 was 33.4 ms (other cases 16.7–16.8 ms). UI 553 reduces repeated calculations; phase diagnostics and CI pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-studio-2026-12-27.md"
-    },
-    {
-      "id": "hive-verified-project-memory-plan-215",
-      "kind": "decision",
-      "status": "planned",
-      "title": {
-        "ru": "Улей: проверяемая память проектов",
-        "en": "Hive: verified project memory"
-      },
-      "summary": {
-        "ru": "План 215: целевая выборка подтверждённых сведений, обновление по изменениям, изоляция областей доступа и защита от повторного учёта одной записи. Существующие владельцы памяти и Survey сохраняются; реализация и живая приёмка ожидаются.",
-        "en": "Plan 215: task-relevant verified retrieval, incremental freshness, scope isolation and independent evidence deduplication. Existing memory and Survey owners remain authoritative; implementation and live acceptance are pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/215-0-hive-verified-project-memory.md"
-    },
-    {
-      "id": "hive-durable-task-graph-plan-216",
-      "kind": "decision",
-      "status": "planned",
-      "title": {
-        "ru": "Улей: долговечный граф задач",
-        "en": "Hive: durable task graph"
-      },
-      "summary": {
-        "ru": "План 216: Королева определяет зависимости, runtime допускает готовые независимые задачи, сохраняет принятые результаты и восстанавливает только неудачный этап. Измеряются реальные исходы, время, ресурсы и повторы, а не формальное число агентов.",
-        "en": "Plan 216: Queen proposes dependencies, runtime admits ready independent work, persists accepted artifacts and retries only failed steps. Measure verified outcomes, time, resources and repeated work rather than agent count."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/216-0-hive-durable-task-graph.md"
-    },
-    {
-      "id": "hive-isolated-integration-plan-217",
-      "kind": "decision",
-      "status": "planned",
-      "title": {
-        "ru": "Улей: изолированные исполнители и интеграция",
-        "en": "Hive: isolated workers and integration"
-      },
-      "summary": {
-        "ru": "План 217: отдельные проверенные рабочие копии, разделение областей записи, единый владелец интеграции и публикация после независимых проверок. Не расширяет права, не обходит CI и не заявляется реализованным.",
-        "en": "Plan 217: verified isolated workspaces, disjoint write scopes, one integration owner and publication after independent verification. No permission expansion or CI bypass; not yet implemented."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/217-0-hive-isolated-implementation-integration.md"
-    },
-    {
-      "id": "hive-survey-architect-artifact-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: проверяемая карта архитектора",
-        "en": "Hive: validated architect map"
-      },
-      "summary": {
-        "ru": "Core 965/Hive 181: живой Survey снова partial. Первый архитектор вернул один размеченный JSON схемы 2 (9 модулей, 5 секторов, 1 рабочая группа, 0 связей), но 174 символа пояснения после блока и статус partial привели к двум независимым отказам учёта. Итоговой карты нет. Кандидат Core 966/Hive 182 различает структурную пригодность карты и завершённость задания: один проверенный блок с краткой внешней прозой и явным partial может стать частичной подсказкой без повышения статуса. Точный выбор Королевы, независимые Git-проверки и запрет выдуманных данных сохраняются; повторная широкая разведка не нужна. CI и новый живой повтор ожидаются.",
-        "en": "Core 965/Hive 181 live Survey again ended partial. The first architect delivered one tagged schema-2 JSON map (9 modules, 5 sectors, 1 worker group, 0 edges), but a 174-character suffix and the partial terminal status independently prevented pinning the artifact. No final map. Core 966/Hive 182 candidate separates structural usability from task completion: one validated block with brief surrounding prose and explicit partial status can be a partial hint without upgrading the task status. Queen's exact artifact selection, independent Git checks and rejection of invented data remain required; no broad repeated research. CI and a new live replay are pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-updater-legacy-verification-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Совместимость проверки самообновления Windows",
-        "en": "Windows legacy self-update verification"
-      },
-      "summary": {
-        "ru": "Код 177 вызывает обычную проверку нового worker, тогда как 178 блокирует её при активной транзакции. Опубликованные updater 179/installer 85 разрешает только чтение и подтверждение уже установленного комплекта по трём совпадающим квитанциям и проверке архива/worker/UI; конкурентное применение по-прежнему запрещено. CI зелёный; восстановление через установщик 84 проверено, прямой переход 177→179 ещё требует живой проверки. Штатный переход установленного 178→179 теперь подтверждён: 25/25 компонентов, retry_count=0, health=true от 22:54:44.",
-        "en": "Updater 177 calls a normal check on the new worker, while 178 blocks it during an active transaction. Published updater 179/installer 85 permits only read-only verification of the already swapped set using matching receipts and archive/worker/UI bytes; concurrent apply remains blocked. CI green; recovery through installer 84 verified, direct live 177→179 remains pending. Normal installed 178→179 is now verified: 25/25 components, retry_count=0, health=true from 22:54:44."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/shell-ui.md"
-    },
-    {
-      "id": "hive-autonomous-survey-live-2026-12-26",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: первый живой автономный Survey",
-        "en": "Hive: first live autonomous Survey"
-      },
-      "summary": {
-        "ru": "На Core 963/Hive 177/UI 549 подтверждены синхронизация Git, изолированная копия и реальные шесть делегирований (пик 2). За 297,132 с ведущая задача завершилась partial: структурно разбираемая карта не сохранена, токены неизвестны, коммита и публикации нет. Следующий цикл остановлен пользователем. Анализ выявил риск сброса cooldown после смены базы; требуется проверка фактически исследованной ревизии и точечное обновление знаний проекта. Исправление и полный живой повтор не подтверждены.",
-        "en": "Core 963/Hive 177/UI 549 verified Git synchronization, an isolated worktree and six real delegations (peak two). The leader ended partial after 297.132 s: parseable map not persisted, token usage unknown, no commit or publication. The user stopped the next cycle. Analysis identified the risk of cooldown reset after base changes; actual surveyed revision verification and targeted project knowledge refresh are required. Fix and complete live replay not established."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-desktop-session-2026-12-26.md"
-    },
-    {
-      "id": "hive-role-models-2026-12-26",
-      "kind": "decision",
-      "status": "planned",
-      "title": {
-        "ru": "Улей: модели и рассуждения по ролям",
-        "en": "Hive: role-specific models and reasoning"
-      },
-      "summary": {
-        "ru": "План 214 предусматривает независимый пользовательский выбор модели и уровня рассуждений для Королевы, всех исполнителей и конкретных ролей. Первая реализация ограничена прямым Codex CLI, с наследуемым default, закреплением выбора и сохранением лимитов аккаунта. Реализация не начата; нет скрытого переключения провайдера.",
-        "en": "Plan 214 defines independent user-selected model and reasoning for Queen, all workers and specific roles. Initial implementation is scoped to direct Codex CLI, with inherited defaults, pinned choices and unchanged account limits. Implementation has not started; no hidden provider switching."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/214-0-hive-role-models.md"
-    },
-    {
-      "id": "desktop-ui-coherence-and-hive-settings-2026-12-26",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Аудит и полный редизайн интерфейса",
-        "en": "Interface audit and full redesign"
-      },
-      "summary": {
-        "ru": "Два живых прохода UI545 охватили семь основных разделов и 11 вкладок общих настроек; подтверждены 17 наблюдений о компоновке, навигации, статусах, читаемости и локализации. План 213 задаёт единый дизайн-контракт и четыре последовательных проверяемых этапа полного редизайна. Реализация ещё не начата; динамика активной работы, редкие состояния и Android требуют отдельной синтетической/живой приёмки.",
-        "en": "Two live UI545 passes covered seven main sections and 11 global settings tabs; 17 observations verified concerning layout, navigation, status, readability and localization. Plan 213 defines a shared design contract and four verifiable stages of a full redesign. Implementation has not started; active-work dynamics, rare states and Android require separate synthetic/live acceptance."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/213-0-desktop-ui-coherence-and-hive-settings.md"
-    },
-    {
-      "id": "hive-project-parallel-overrides-2026-12-26",
-      "kind": "decision",
-      "status": "progress",
-      "title": {
-        "ru": "Улей: индивидуальная параллельность проекта",
-        "en": "Hive: per-project concurrency"
-      },
-      "summary": {
-        "ru": "Кандидат сохраняет индивидуальный максимум каждого проекта, наследование и Auto; отдельно показывает статический предел одного пакета Codex CLI. Прямой путь Королевы получает атомарное резервирование слотов проекта и отдельный защитный потолок процесса. Подтверждённые bounded-отчёты доступны порциями с проверкой размера ответа. Транспорт пока ограничен восемью назначениями, общий учёт всех путей и максимальный живой тест ожидаются. Core 977: планирование Королевы учитывает выбранный проект, оставшиеся назначения и свободные слоты отдельно; временная занятость не уменьшает неизменяемую схему Codex. Каждый вызов сохраняет свежий атомарный допуск, транспорт восемь. CI и живой повтор ещё не подтверждены.",
-        "en": "Candidate persists each project's individual maximum, inheritance and Auto; separately displays the static ceiling of one Codex CLI batch. The direct Queen route gains atomic per-project slot reservation and a separate process safety ceiling. Confirmed bounded reports can be retrieved in pages with serialized reply size checked. Transport remains limited to eight assignments; unified accounting across all routes and maximum live replay are pending. Core 977: Queen planning separates the selected project ceiling, remaining assignments and available slots; transient occupancy no longer reduces the immutable Codex schema. Each dispatch retains fresh atomic admission and the eight-assignment transport ceiling. CI and live replay are not yet confirmed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "hive-autonomy-admission-drain-2026-12-26",
-      "kind": "decision",
-      "status": "progress",
-      "title": {
-        "ru": "Улей: завершить текущие автономные циклы",
-        "en": "Hive: finish current autonomous cycles"
-      },
-      "summary": {
-        "ru": "Отдельный режим приостанавливает только новые автономные назначения, не отменяя уже допущенные. Явное продолжение возобновляет выбор, основной выключатель сохраняет отмену. Состояние защищено от устаревших снимков и автоматического восстановления соединения. Комплект 1296 и CI подтверждены; живой тест ожидается.",
-        "en": "A separate mode pauses new autonomous admissions without cancelling accepted work. Explicit resume restores selection; the main switch retains cancellation. State is protected from stale settings and reconnect restoration. Compatibility bundle 1296 and CI verified; live replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "hive-codex-batch-live-2026-12-26",
-      "kind": "analysis",
-      "status": "done",
-      "title": {
-        "ru": "Улей: пять параллельных агентов на Codex CLI",
-        "en": "Hive: five concurrent Codex CLI agents"
-      },
-      "summary": {
-        "ru": "Core 954: обычный запрос дал пять последовательных делегирований; явный диагностический запрос — один пакет из пяти, 29,27 секунды реального параллельного исполнения. Самостоятельный выбор пакета не подтверждён; проверка и улучшение планирования продолжаются. На Core 956 без специального указания инструмента Королева сама запустила пять агентов (32,534 с одновременной работы). Но итоговый отчёт не доставлен: после требования проверки результата следующий ход завершился общей ошибкой. Исправление финализации в работе. На Core 958 повтор обычного аудита подтвердил автоматический пакет5, пиковое одновременное исполнение 32,734 с и штатную доставку итогового отчёта за 79,487 с; 27/27 инструментов успешны. Автономный цикл отдельно проверяется.",
-        "en": "Core 954: an ordinary request produced five sequential delegations; an explicit diagnostic request produced one batch of five, with 29.27 seconds of real concurrency. Automatic batch selection remains unverified; planning improvements and replay are pending. Core 956 automatically chose five concurrent children without a special tool prompt (32.534 s overlap). Final report was not delivered: after verification was requested, a later turn failed with a generic runtime error. Finalization fix is in progress. Core 958 replay of the ordinary audit verified automatic batch five, peak overlap 32.734 s and normal final delivery in 79.487 s; all 27 tools succeeded. Autonomous cycle is a separate verification."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-hive-desktop-session-2026-12-26.md"
-    },
-    {
-      "id": "hive-isolated-draft-preflight-2026-12-26",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: изоляция черновиков и интеграция",
-        "en": "Hive: isolated drafts and integration"
-      },
-      "summary": {
-        "ru": "Core 955/Hive 173 опубликованы: отмена не удаляет активную задачу до завершения, неизвестное исполнение сохраняется для сверки; сбой создания worktree не переводит задачу в основной каталог, существующие ветки не сбрасываются. Предварительная проверка черновиков и политики реализована, не подключена к параллельной записи: необходим единый владелец рабочего каталога, защищённая передача разрешений и доказательство завершения эффектов. CI и SHA-256 обоих модулей подтверждены; живой тест изоляции ожидается. В кандидате Core 960 обычные изолированные чаты фиксируют создание до запуска Git, проверяют точный каталог и сохраняют незавершённые или отдельно закоммиченные копии. Вложенная папка с недоступными правилами предков отклоняется. CI и живой тест ожидаются; параллельная запись Улья и интеграция не обещаны. Core 960 выпущен. При живом автономном запуске подтверждена синхронизация и база Hive-worktree, но валидатор обычной копии отклонил подлинную абсолютную lease daemon до модели. Исправление проверяет такой каталог отдельно; живой повтор и общий интегратор ещё ожидаются. Живой повтор Core 963/Hive 177 подтвердил вход в изолированную копию и фактический запуск модели. Полный автономный Survey и интегратор остаются непроверенными.",
-        "en": "Core 955/Hive 173 published: cancellation retains the active task until completion; unknown drain is preserved for reconciliation; failed worktree creation cannot fall back to the primary checkout, and existing branches are not reset. Draft and policy preflight is implemented but not connected to parallel writes: a shared workspace owner, authenticated grants and confirmed effect drain are required. CI and SHA-256 of both modules verified; live isolation replay pending. Core 960 candidate records ordinary isolated chat creation before Git runs, verifies the exact workspace and preserves unfinished or independently committed drafts. Nested folders with unrepresented ancestor rules are rejected. CI and live replay pending; parallel Hive writers and integration are not claimed. Core 960 is released. Live autonomous startup confirmed synchronization and the Hive worktree base, but the normal worktree validator rejected a genuine absolute daemon lease before model execution. The fix validates that lease separately; live replay and the shared integrator remain pending. Core 963/Hive 177 live replay verified admission into the isolated worktree and actual model execution. The full autonomous Survey and shared integrator remain unverified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "hive-queen-project-instruction-2026-12-26",
-      "kind": "decision",
-      "status": "progress",
-      "title": {
-        "ru": "Инструкции Королевы и защита проверок",
-        "en": "Queen instructions and commit checks"
-      },
-      "summary": {
-        "ru": "Кандидат Windows: редактор инструкции внутри карточки проекта, привязка к ID/пути/ревизии, текст только для новых задач Королевы. Фактический коммит учитывает обязательные проверки даже при нераспознанном намерении commit. CI и живая проверка ожидаются.",
-        "en": "Windows candidate: per-project editor, ID/path/revision binding, instruction only for new Queen tasks. An actual commit respects required checks even when commit intent was not detected. CI and live verification pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "android-hive-rate-limit-tasks-225-2026-12-26",
-      "kind": "decision",
-      "status": "progress",
-      "title": {
-        "ru": "Единые задачи и ожидание лимита",
-        "en": "Unified tasks and rate-limit recovery"
-      },
-      "summary": {
-        "ru": "Core 944 / Android 225 опубликованы: карта не дублирует расписания, управление и история находятся в Задачах. HTTP 429 отображается по подтверждённым кодам; одна ограниченная попытка того же запроса ведущего агента после ожидания, без повторного запуска инструментов и публикации. CI и артефакты сверены; живая приёмка ожидается.",
-        "en": "Core 944 / Android 225 published: the map no longer duplicates schedules; controls and history live in Tasks. HTTP 429 is displayed from confirmed codes, and the leader may retry the same rejected request once after a bounded wait, without rerunning tools or publication. CI and artifacts verified; live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "android-hive-ci-observation-224-2026-12-26",
-      "kind": "decision",
-      "status": "progress",
-      "title": {
-        "ru": "Ожидание результата CI в Улье",
-        "en": "Waiting for Hive CI results"
-      },
-      "summary": {
-        "ru": "Android 224 кандидат: до пяти ограниченных наблюдений для опубликованного SHA при выполняющемся CI или пока пустом списке. Следующий цикл должен сначала разобраться со сбоем текущего HEAD. Общий лимит и проверки успеха не ослаблены; CI кандидата и живая приёмка ожидаются.",
-        "en": "Android 224 candidate: up to five bounded observations for the published SHA when workflows are active or not yet listed. The next cycle must inspect current HEAD failures first. Whole-task limits and success evidence remain unchanged; candidate CI and live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "portable-tree-path-correction-223-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Однократная коррекция поиска дерева GitHub",
-        "en": "One-shot GitHub tree lookup correction"
-      },
-      "summary": {
-        "ru": "Core 943 / Android 223 опубликованы: после ошибки пути и паузы поиска только ранее разрешённая операция поиска дерева получает одну попытку с исправленными аргументами при отсутствии исходных фактов. Новых прав и увеличения бюджета нет. CI зелёный, APK и Core проверены; живой повтор теста ожидается.",
-        "en": "Core 943 / Android 223 published: after an invalid tree path and a search pause, one previously authorized tree lookup may be corrected if no source evidence exists. No new permissions or budget expansion. CI passed, APK and Core verified; live retest pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "android-github-tree-prefix-222-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Устойчивый поиск файлов в GitHub",
-        "en": "Resilient GitHub tree search"
-      },
-      "summary": {
-        "ru": "Android 222 опубликован: канонический корень и директории в поиске дерева, проверка аргументов до сетевых вызовов, единая идентичность эквивалентных чтений. Строгие пути файлов и неизменяемый SHA сохраняются. CI зелёный, APK проверен, живой повтор теста ожидается.",
-        "en": "Android 222 published: canonical root and directory filters, validation before network requests, and a shared identity for equivalent reads. Strict file paths and commit pinning remain intact. CI passed and APK verified; live retest pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "android-personal-project-draft-221-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Проектная задача из личной беседы Android",
-        "en": "Project task draft from the Android personal chat"
-      },
-      "summary": {
-        "ru": "Android 221 опубликован: подтверждённый завершённый ответ можно использовать как редактируемую короткую цель в новом чате выбранного проекта. Не переносит историю или права и не запускает работу автоматически. CI зелёный, живая приёмка ожидается.",
-        "en": "Android 221 published: a confirmed completed answer can seed an editable short objective in a new chat for the chosen project. No history or grants transferred and no automatic execution. CI passed, live acceptance pending."
+        "ru": "Личная беседа на Windows и Android отделена от рабочего проекта. На Android подтверждены история и чтение публичного GitHub; передачу задач и права Ева развивает через явные разрешения.",
+        "en": "Personal conversations on Windows and Android are separate from work projects. Android history and public GitHub reading are live-verified; delegation and permissions continue to evolve through explicit grants."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
     },
     {
-      "id": "android-hive-schedule-reliability-219-2026-12-26",
+      "id": "modular-updates",
       "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Надёжность фоновых циклов Улья",
-        "en": "Hive background scheduling reliability"
-      },
-      "summary": {
-        "ru": "Android 220 / Core 942 опубликованы: устранена гонка отмены пробуждений, повреждённые расписания остаются доступны для паузы и удаления, восстановление регистрации Android находится в Задачах. CI зелёный, живая приёмка ожидается.",
-        "en": "Android 220 / Core 942 published: stale rendering no longer cancels background wakeups, damaged schedules remain manageable, and registration recovery lives in Tasks. CI passed, live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "android-hive-live-history-218-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Текущая история активного запуска Улья",
-        "en": "Live history of an active Hive occurrence"
-      },
-      "summary": {
-        "ru": "Android 218 / Core 941 опубликованы: текущие действия выбранного запуска доступны в истории, автообновление сохраняет позицию чтения и прекращается вне активной карточки. CI зелёный, живая приёмка ожидается.",
-        "en": "Android 218 / Core 941 published: live observations in the exact run history, local polling preserves reading position and stops on completion or leaving the view. CI passed, live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-personal-exact-terminal-940-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Точный итог переданного поручения",
-        "en": "Accurate delegated-task outcome"
-      },
-      "summary": {
-        "ru": "Core 940 / Shell 242 / UI 534 опубликованы: история различает успех, частичный результат, исчерпание бюджета и неизвестный исход; частичный ответ доступен для анализа. CI зелёный, живая приёмка ожидается.",
-        "en": "Core 940 / Shell 242 / UI 534 published: history distinguishes success, partial results, exhausted budgets and unknown outcomes; bounded partial answers remain inspectable. CI passed, live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
-    },
-    {
-      "id": "windows-personal-answer-to-project-939-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Передача ответа Евы в проект",
-        "en": "Use Eva’s answer as a project objective"
-      },
-      "summary": {
-        "ru": "Core 939 / UI 533, комплект 1271, опубликованы: редактируемая цель из завершённого ответа и открытие точного рабочего чата из истории. Никакого автозапуска или новых прав. CI зелёный, живая приёмка ожидается.",
-        "en": "Core 939 / UI 533, compatibility 1271, published: editable objective from a finalized answer and opening the exact child chat from history. No automatic dispatch or new grants. CI passed, live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
-    },
-    {
-      "id": "windows-personal-delegation-history-938-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "История поручений и итог рабочего чата",
-        "en": "Delegation history and project-chat outcome"
-      },
-      "summary": {
-        "ru": "Core 938 / Shell 241 / UI 532, комплект 1270, опубликованы: история до 16 точных поручений исходного сообщения, подтверждённый статус начальной дочерней задачи и ограниченный финальный ответ. CI зелёный, живая приёмка ожидается.",
-        "en": "Core 938 / Shell 241 / UI 532, compatibility 1270, published: up to 16 exact source-message delegations, recorded initial child-task outcome and bounded final answer. CI passed, live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
-    },
-    {
-      "id": "android-image-attachment-216-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Камера, фото и файлы в одном меню",
-        "en": "Camera, photos and files in one menu"
-      },
-      "summary": {
-        "ru": "Core 937 / Android 217 опубликованы (216 не собрался, исправлен приём сообщения): выбранное фото нормализуется, доступно для предварительного просмотра и отправляется в один раунд анализа только при подтверждённой поддержке точной модели. Неизвестная поддержка блокирует отправку; 238 Java и 81 native тест прошли, приёмка на устройстве ожидается.",
-        "en": "Core 937 / Android 217 published (216 failed compilation; message admission corrected): normalized photo preview and one analysis-only model round, admitted only with explicit support for the exact model. Unknown capability blocks submission; 238 Java and 81 native tests passed, live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
-    },
-    {
-      "id": "android-hive-unified-run-history-215-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Единая история задач и запусков Улья",
-        "en": "Unified Hive task and run history"
-      },
-      "summary": {
-        "ru": "Core 935 / Android 215 опубликованы: единая карточка расписания, точная история запуска с подтверждёнными этапами, метриками и причиной остановки. Незавершённая публикация не считается успехом. Живая приёмка ожидается.",
-        "en": "Core 935 / Android 215 published: unified schedule card and exact run history with recorded steps, metrics and stop reason. Incomplete publication does not count as success. Installed-app acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-manual-project-delegation-934-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Передача задачи из личной беседы в проект",
-        "en": "Transfer a personal chat task into a project"
-      },
-      "summary": {
-        "ru": "Windows Core 934 / Shell 240 / UI 531 опубликованы в комплекте 1264: регистрация через сохранение проекта, выбор цели, два подтверждения отдельной задачи только на чтение. CI зелёный, живой запуск ожидается; автоматическое делегирование и внешний API не заявлены.",
-        "en": "Windows Core 934 / Shell 240 / UI 531 published in compatibility 1264: project Save registration, exact target selection and explicit read-only task consent. CI passed, live launch pending; automatic delegation and external API are not claimed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
-    },
-    {
-      "id": "android-ci-one-shot-213-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Одноразовые действия карточки CI",
-        "en": "One-shot CI card actions"
-      },
-      "summary": {
-        "ru": "Android 0.0.214 скрывает нажатые действия старой карточки; автоматическая проверка не зависит от кнопки. Разбор ошибок запускается один раз при принятии задачи. 213 не собрался, 214 опубликован после исправления Context; все 8 CI зелёные, живая приёмка ожидается.",
-        "en": "Android 0.0.214 hides consumed actions on the old card; automatic checks are independent of the button. Repair starts once when the task is accepted. 213 failed to compile; 214 published after correcting the Context issue, all eight CI runs passed. Live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
-    },
-    {
-      "id": "android-chat-actions-212-2026-12-26",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Ответы на сообщения и текстовые вложения",
-        "en": "Message replies and text attachments"
-      },
-      "summary": {
-        "ru": "Android 0.0.212: меню долгого нажатия, цитата и выбор текстовых файлов с отдельным черновиком на чат. APK опубликован, CI зелёный; живая приёмка ожидается, бинарные файлы и PDF не заявлены.",
-        "en": "Android 0.0.212: long-press menu, reply quote and text-document picker with isolated chat drafts. APK published, CI passed; live acceptance pending; binary files and PDFs are not claimed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
-    },
-    {
-      "id": "android-project-create-211-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Создание проекта из репозитория",
-        "en": "Create a project from a repository"
-      },
-      "summary": {
-        "ru": "Android 0.0.211 опубликован: выбор репозитория без названия, имя после проверки ветки. CI зелёный, живая приёмка отдельно.",
-        "en": "Android 0.0.211 published: choose a repository without a project title, use its name after branch verification. CI passed; live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
-    },
-    {
-      "id": "android-personal-chat-211-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Личный чат Евы на Android",
-        "en": "Eva personal chat on Android"
-      },
-      "summary": {
-        "ru": "Android 0.0.211: личная беседа опубликована; живой тест подтвердил историю и точное чтение публичного GitHub без изменения проекта. Нет наследуемых проектных прав. Делегирование не реализовано.",
-        "en": "Android 0.0.211 personal conversation published; live test confirmed history and accurate public GitHub reads without changing the project. No inherited project privileges. Delegation not implemented."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
-    },
-    {
-      "id": "personal-chat-presentation-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Отдельный интерфейс личного чата Евы",
-        "en": "Distinct Eva personal chat interface"
-      },
-      "summary": {
-        "ru": "На установленном UI 528 открыт постоянный чат, но экран не отличался от обычного. UI 530 опубликован, CI зелёный; повторная живая проверка Windows ожидается.",
-        "en": "Installed UI 528 opened the persistent chat but rendered an ordinary conversation. UI 530 published and CI passed; Windows live retest pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
-    },
-    {
-      "id": "settings-gear-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Явная кнопка общих настроек",
-        "en": "Explicit general settings button"
-      },
-      "summary": {
-        "ru": "UI 529: одна шестерёнка в полной и свёрнутой боковой панели вместо неочевидного аватара. Проверка CI ожидается.",
-        "en": "UI 529: one gear in expanded and collapsed navigation replaces the ambiguous avatar. CI validation pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "hive-settings-fixed-layout-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Стабильные и простые настройки Евы",
-        "en": "Stable and simplified Eva settings"
-      },
-      "summary": {
-        "ru": "UI 528: стабильное окно Улья, исправленные переключатели и формы, шесть основных и пять сворачиваемых технических разделов. CI 51843924103 зелёный, 22 снимка стендов, совместимость 1255 опубликована. Проверка установленного приложения ожидается.",
-        "en": "UI 528: stable Hive window, corrected switches and forms, six basic and five collapsible technical sections. CI 51843924103 passed, 22 studio screenshots, compatibility 1255 published. Installed-app recheck pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "hive-visual-render-profiler-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Отрисовка по требованию и кэш текстур",
-        "en": "Demand rendering and terrain caching"
-      },
-      "summary": {
-        "ru": "UI 527: на паузе 677→0 отрисовок, смена 5→16 агентов 148,5→6,2 мс max callback; холодная генерация не устранена. CI 51840065619 и комплект 1254 подтверждены, реальный замер отложен.",
-        "en": "UI 527: pause 677→0 renders; 5→16 agents max callback 148.5→6.2 ms. Cold generation remains. CI 51840065619 and compatibility 1254 verified; installed measurement deferred."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "hive-project-pause-deadline-evidence-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Пауза проектов и фактические отчёты ролей",
-        "en": "Project pause and role-specific evidence"
-      },
-      "summary": {
-        "ru": "Core 933/Hive 168/Shell 239/UI 526: авторитетная пауза, перепроверка после лимита и фактические условия доставки ролей. CI 51836388377 и комплект 1253 подтверждены; живой повтор задач ожидается.",
-        "en": "Core 933/Hive 168/Shell 239/UI 526: authoritative pause, deadline-aware observation and role-specific evidence. CI 51836388377 and compatibility 1253 verified; live task replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-hive-role-orbits-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Орбиты по ролям и устойчивый интерфейс",
-        "en": "Role orbits and stable interface"
-      },
-      "summary": {
-        "ru": "UI 525: кольца по ролям, контекстные имена, параллакс, фиксированная высота карточек и лимиты рядом с моделью. Стенд с 16 агентами и настройки проверены; CI 51835109541 и совместимость 1252 подтверждены.",
-        "en": "UI 525: role rings, contextual names, parallax, fixed card height and limits next to model. Reviewed 16-agent studio and settings; CI 51835109541 and compatibility 1252 verified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-updater-interrupted-handoff-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Восстановление прерванного самообновления",
-        "en": "Interrupted self-update recovery"
-      },
-      "summary": {
-        "ru": "Повторный сбой updater 171 → 173 устранён штатным apply проверенного worker; 174 добавляет автоматическое продолжение и привязку сигнала выхода к попытке. CI и живой повтор ожидаются.",
-        "en": "The repeated 171 → 173 failure was recovered via standard apply of a verified worker. 174 adds orphan recovery and attempt-bound exit signals. CI and live replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/update-window-design.md"
-    },
-    {
-      "id": "windows-hive-real-docking-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Стыковка кораблей с адресатами",
-        "en": "Spacecraft docking at destinations"
-      },
-      "summary": {
-        "ru": "UI 524: риск исчезновения корабля посреди маршрута устранён в визуальном планировщике: реальные порты, ожидание видимого прибытия, подсветка адресата и безопасное начало повторного полёта. Стенд с 16 агентами проверен, CI 51828104610 и совместимость 1250 подтверждены.",
-        "en": "UI 524: visual routing now uses real ports, waits for visible arrival, highlights the destination, and restarts repeated flights at their source. Reviewed the 16-agent studio; CI 51828104610 and compatibility 1250 verified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-hive-orbital-stations-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Орбитальные станции агентов",
-        "en": "Agent orbital stations"
-      },
-      "summary": {
-        "ru": "UI 523: станции с металлическими корпусами и солнечными панелями, отличающимися по ролям. Кеш материалов ограничен, индикаторы состояния и имена стабильны. Проверена анимация 16 агентов в общем и крупном масштабе; CI и комплект 1249 подтверждены.",
-        "en": "UI 523 source: metallic orbital stations with role-specific solar panels. Bounded material cache, stable status indicators and names. Reviewed 16-agent animation at overview and close zoom; CI and compatibility 1249 verified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-hive-studio-pause-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Пауза симуляции Улья",
-        "en": "Hive simulation pause"
-      },
-      "summary": {
-        "ru": "UI 522: исправлена зависимость снимка мира от паузы на стенде. Проверены 16 → 0 → 16 агентов и карточки объектов при масштабе 92%, CI и комплект 1248 подтверждены.",
-        "en": "UI 522 source: fixed the studio world dependency on pause. Verified 16 → 0 → 16 agents and object details at 92% zoom; CI and compatibility 1248 verified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-hive-smooth-orbits-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Плавное движение звёздной системы",
-        "en": "Smooth star system motion"
-      },
-      "summary": {
-        "ru": "UI 521: замедлены корабли, сохранены безопасные обходы, визуальное положение и поворот сглажены; сектора на нескольких сонаправленных орбитах. Подписи фиксированы. В Hive Studio проверены 16 агентов, записи общего вида и приближения проанализированы; CI и комплект 1247 подтверждены.",
-        "en": "UI 521 source: slower ships, stable safe detours, smoothed visual position and heading, multiple same-direction sector orbits. Fixed labels. Hive Studio checked with 16 agents; overview and close-up recordings reviewed; CI and compatibility 1247 verified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-hive-cosmic-orbits-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Звёздная система Улья на ПК",
-        "en": "Windows Hive star system"
-      },
-      "summary": {
-        "ru": "UI 520: материалы планет и звезды, орбиты агентов и модулей, маршруты к конкретным файлам, касательные обходы и компактные подписи. На Hive Studio визуально проверены 5 и 16 агентов; CI и релиз 520 с комплектом 1246 подтверждены, установленная версия ожидается. Android не усложняется.",
-        "en": "UI 520 source: planet and star materials, agent and module orbits, actual file destinations, tangent detours and compact labels. Hive Studio visually checked with 5 and 16 agents; CI and release 520 with compatibility 1246 verified; installed-version acceptance pending. Android remains lightweight."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-multi-root-read-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Справочные папки проектов в Windows",
-        "en": "Reference folders for Windows projects"
-      },
-      "summary": {
-        "ru": "Core 932 / Shell 237 / UI 519: исправления после первого CI; проверяются доступность инструмента чтения, изоляция доказательств, API и документация. CI подписанного теста пройден; работа со вторичными папками остаётся только для чтения, живая приёмка ожидается.",
-        "en": "Core 932 / Shell 237 / UI 519 source: first CI follow-up, checking read availability, isolated evidence, API and documentation. Signed fixture CI passed; secondary folders remain read-only and live acceptance is pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
-    },
-    {
-      "id": "windows-personal-project-consent-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Подтверждение передачи в проект",
-        "en": "Project handoff consent"
-      },
-      "summary": {
-        "ru": "Core 932 / Shell 237 / UI 519: согласованы типы отдельного подтверждения передачи и документация полей. Receipt не запускает рабочую задачу и не открывает внешнее API; повторный CI пройден; живая приёмка ожидается.",
-        "en": "Core 932 / Shell 237 / UI 519 source: explicit handoff consent types and field documentation aligned. Receipt does not launch a task or expose an external API; renewed CI passed; live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
-    },
-    {
-      "id": "windows-eva-avatar-settings-cleanup-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Портрет и настройки без лишнего выделения",
-        "en": "Portrait and settings cleanup"
-      },
-      "summary": {
-        "ru": "UI 517: при наведении и клике портрет Евы остаётся прозрачным, клавиатурный фокус обозначен компактной статусной точкой. Единый вход в настройки через профиль, в том числе в свёрнутой панели. CI и совместимость 1244 подтверждены; визуальная приёмка ожидается.",
-        "en": "UI 517 source: Eva portrait remains transparent on hover and mouse click; keyboard focus indicated by a compact status dot. One direct settings entry via profile, including collapsed sidebar. CI and compatibility 1244 verified; live visual acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
-    },
-    {
-      "id": "core928-typed-intent-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Контракт намерения текущей задачи",
-        "en": "Current-task intent contract"
-      },
-      "summary": {
-        "ru": "Core 928: одна типизированная классификация связывает каталог инструментов, ограничения выполнения, контекст и ожидаемый результат. Для неподдерживаемых сценариев сохранён legacy fallback. CI и живое тестирование ожидаются.",
-        "en": "Core 928 source: one typed current-task classification binds tool catalogue, execution limits, context and expected delivery. Legacy fallback remains for unsupported scenarios. CI and live testing pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-readonly-924-2026-12-25.md"
-    },
-    {
-      "id": "core928-workspace-read-boundaries-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Границы чтения нескольких корней",
-        "en": "Multi-root reference boundaries"
-      },
-      "summary": {
-        "ru": "Core 928: неизменяемая привязка задачи, ограниченный поиск с проверкой реальных корней и разрешений, версия повторно сверяется после чтения. Дополнительные папки в обычном чате ещё не подключены.",
-        "en": "Core 928 source: immutable task binding, bounded search with real root and grant checks, workspace revision revalidated after read. Additional folders are not yet connected to ordinary chats."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
-    },
-    {
-      "id": "core928-handoff-bridge-safety-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Безопасная передача предложений",
-        "en": "Safe proposal handoff"
-      },
-      "summary": {
-        "ru": "Core 928/UI 516/Remote 0.0.8: защита метаданных передачи, ревизии, дедупликация, срок действия и отзыв. Неподтверждённый внешний транспорт отклоняется. Это подготовка, не автоматический запуск дочерних задач и не действующая связь с Dot.",
-        "en": "Core 928/UI 516/Remote 0.0.8 source: handoff metadata, revisions, deduplication, expiry and revocation hardened. Unauthenticated external transport is denied. Foundation only, not automatic child execution or a live Dot bridge."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/local-assistant-bridge.md"
-    },
-    {
-      "id": "windows-eva-personal-conversation-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Личный диалог Евы",
-        "en": "Eva personal conversation"
-      },
-      "summary": {
-        "ru": "UI 515/Shell 235: отдельный постоянный личный чат без привязки к проекту, сохранение истории и переход через текущий IPC. Делегирование, внешний защищённый обмен и Android остаются запланированы. CI и комплект 1243 подтверждены; живая приёмка ожидается.",
-        "en": "UI 515/Shell 235 source: dedicated persistent personal conversation without a workspace, history retention and navigation through existing IPC. Delegation, secure external exchange and Android remain planned. CI and compatibility 1243 verified; live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/personal-conversation-handoff.md"
-    },
-    {
-      "id": "core927-report-intent-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Запрос рекомендаций без мутаций",
-        "en": "Recommendations without mutations"
-      },
-      "summary": {
-        "ru": "Core 927: запрос изучения проекта с рекомендациями ограничивает текущую задачу инструментами чтения; предыдущие Git-операции и полный доступ не создают новую обязанность изменять файлы. Явная реализация или сохранение файла остаются отдельным намерением. CI и комплект 1243 подтверждены; живой повтор ожидается.",
-        "en": "Core 927 source: a project review with recommendations narrows the current task to read tools; previous Git operations and full-access permissions do not authorize a new mutation. Explicit implementation and file output remain separate intents. CI and compatibility 1243 verified; live replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-readonly-924-2026-12-25.md"
-    },
-    {
-      "id": "windows-cosmic-hive-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Космическая визуализация Улья",
-        "en": "Cosmic Hive visualization"
-      },
-      "summary": {
-        "ru": "UI 514: звезда Ева, сферы агентов, орбиты модулей, менее плотные декоративные линии. Реальные потоки, состояния и интерактивность сохранены. CI и комплект 1243 подтверждены; живой Hive Studio ожидается.",
-        "en": "UI 514 source: Eva star, spherical agents, module orbits and quieter decorative lines. Real flows, states and interaction preserved. CI and compatibility 1243 verified; live Hive Studio acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
-    },
-    {
-      "id": "windows-project-settings-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Настройки проекта",
-        "en": "Project settings"
-      },
-      "summary": {
-        "ru": "UI 514/Shell 234: модальное окно создания и редактирования, имя, основная папка и управляемая инструкция через существующий стек правил Core. Дополнительные папки пока не подключены к чатам; следующим шагом безопасное связывание WorkspaceSet. CI и комплект 1243 подтверждены.",
-        "en": "UI 514/Shell 234 source: create/edit project dialog, name, primary folder and managed instructions through the existing Core rule stack. Additional folders are not yet connected to chats; safe WorkspaceSet binding is next. CI and compatibility 1243 verified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/project-workspace-settings.md"
-    },
-    {
-      "id": "windows-browser-draft-handoff-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Браузер до создания чата",
-        "en": "Browser before conversation creation"
-      },
-      "summary": {
-        "ru": "Core 926/UI 513/Shell 233: отдельная ручная вкладка, затем явная передача той же живой сессии чату, без повторного открытия URL. Изоляция других чатов и права инструментов сохраняются. Исправлено скрытое меню общей папки. Core 926/UI 513/Shell 233 опубликованы; CI и артефакты сверены, живой сценарий ожидается.",
-        "en": "Core 926/UI 513/Shell 233 source: a manual tab before chat creation, then explicit transfer of the same live session without reopening the URL. Other chat isolation and tool permissions preserved. Fixed hidden shared-folder picker. Core 926/UI 513/Shell 233 published with CI and artifacts verified; live acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/browser-handoff.md"
-    },
-    {
-      "id": "windows924-parallel-extension-2026-12-25",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Два расширенных локальных проекта",
-        "en": "Two extended local projects"
-      },
-      "summary": {
-        "ru": "73/73 и 75/75 тестов подтверждены независимым повтором. A completed; B partial по действительным пропущенным требованиям. 2 819 610 токенов основного цикла и 421 с пересечения задач. Нужна оптимизация контекста и последовательности проверок, не ослабление контроля.",
-        "en": "73/73 and 75/75 tests independently replayed. A completed; B partial for actually missed requirements. 2,819,610 primary-loop tokens and 421 s task overlap. Optimize context and verification sequence without weakening the controls."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-parallel-924-2026-12-25.md"
-    },
-    {
-      "id": "core925-review-usage-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Учёт запросов независимой проверки",
-        "en": "Independent review usage accounting"
-      },
-      "summary": {
-        "ru": "Core 925: возвращённые запросы проверки результата и критериев цели учитываются в общем расходе и выделены отдельно в итоговой диагностике; неизвестный usage не заменяется нулём. Не меняет права, лимиты или правила проверки. Core 925 опубликован, CI и артефакт сверены; живой повтор ожидается.",
-        "en": "Core 925 source: returned delivery and goal review attempts contribute to total usage with separate audit counters; missing usage is not treated as zero. Permissions, limits and review rules unchanged. Core 925 published with CI and artifact verified; live replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/context-knowledge.md"
-    },
-    {
-      "id": "windows-ui512-sidebar-history-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Настраиваемая боковая панель и навигация истории",
-        "en": "Resizable sidebar and history navigation"
-      },
-      "summary": {
-        "ru": "UI512: изменение ширины боковой панели с сохранением, пульсация только работающих индикаторов, отдельная отметка непрочитанного, прокрутка по всей области чата и метки загруженных запросов. UI512 опубликован, CI и артефакт сверены; визуальная приёмка установленной версии ожидается.",
-        "en": "UI512 source: persisted resizable sidebar, pulse only while running, distinct unread badge, full-width chat scroll and navigation to loaded user turns. UI512 published with CI and artifact verified; installed UI acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
-    },
-    {
-      "id": "windows923-parallel-local-2026-12-25",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Два локальных проекта одновременно",
-        "en": "Two local projects concurrently"
-      },
-      "summary": {
-        "ru": "71/71 тестов успешно и точные маркеры двух проектов не смешались. Подтверждено одновременное выполнение, в том числе запросов модели. A ошибочно partial из-за отсечения доказательства; 969927 подтверждённых токенов основного цикла за два сложных задания, визуальная приёмка пока не выполнена. Core 924 опубликован, CI и артефакт сверены; живой повтор ожидается.",
-        "en": "71/71 tests pass and two project markers remain distinct. Concurrent tasks and model requests verified. A falsely partial due to evidence cutoff; 969927 reported primary-loop tokens for two complex tasks, visual acceptance pending. Core 924 published with CI and artifact verified; live replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-parallel-923-2026-12-25.md"
-    },
-    {
-      "id": "terminal-notices-and-home-layout-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Звуки важных событий и компактный чат",
-        "en": "Important event sounds and compact chat"
-      },
-      "summary": {
-        "ru": "Windows: итог, ошибки, неполный результат и подтверждения, без звука на инструментах и восстановлении истории; компактнее промежуточные сообщения. Android: опциональный системный звук, старый тихий канал сохранён. Лишний отступ главной с недавними чатами устранён в исходниках. UI 511, Shell-host 232 и Android 209 опубликованы; CI и артефакты сверены, проверка установленной версии ожидается.",
-        "en": "Windows: sound for completed, failed, partial and approval events only, not tools or history replay; denser interim chat fragments. Android: opt-in system sound preserves the quiet channel. Source fix removes unused space below recent chats. UI 511, Shell-host 232 and Android 209 published; CI and artifacts verified, installed UI verification pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
-    },
-    {
-      "id": "windows921-local-calculator-2026-12-25",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Локальная разработка в Windows: калькулятор и ложный gate",
-        "en": "Windows local development: calculator and false gate"
-      },
-      "summary": {
-        "ru": "Создание успешно, 19/19 статических проверок и пользовательская проверка браузера. Расширение: 52/52 теста, но два ложных delivery_gate и stalled после 874117 токенов. Core 923 опубликован, CI и совместимый манифест 1238 подтверждены; живой повтор ожидается.",
-        "en": "Creation succeeds, 19/19 static checks and user browser validation. Extension: 52/52 tests, but two false delivery gates and stall after 874117 trace tokens. Core 923 published; CI and compatible manifest 1238 verified. Live replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-local-921-2026-12-25.md"
-    },
-    {
-      "id": "windows-updater-relaunch-crlf-2026-12-25",
-      "kind": "analysis",
       "status": "done",
       "title": {
-        "ru": "Восстановление запуска Windows после самообновления",
-        "en": "Windows self-update launch recovery"
-      },
-      "summary": {
-        "ru": "Updater 173 и installer 79 опубликованы; Windows findstr-регрессия и 64 Rust-теста зелёные. Живой официальный repair: marker исчез, Core 921/UI 510 заработали, 24 модуля, ready, базы сохранены. Следующее самообновление не проверено.",
-        "en": "Updater 173 and installer 79 published; actual Windows findstr regression and 64 Rust tests passed. Live official repair: marker gone, Core 921/UI 510 running, 24 components, ready, databases preserved. Next self-update untested."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
-    },
-    {
-      "id": "updater-release-presentation-2026-12-25",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Окно обновления и понятные релизы",
-        "en": "Updater and readable release presentation"
-      },
-      "summary": {
-        "ru": "UI 510, updater 172, installer 78 и совместимый набор 1231 опубликованы; CI и скачанные артефакты сверены. Chromium-стенд проверил две темы и три сценария Улья; сайт и новый стандарт названий опубликованы. Живой UI ещё не проверен.",
-        "en": "UI 510, updater 172, installer 78 and compatible set 1231 published; CI and downloaded artifacts verified. Chromium studio checked two themes and three Hive scenarios; site and new release titles are published. Installed UI remains unverified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
-    },
-    {
-      "id": "android-hive-publication-proof-2026-12-25",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Проверка публикации фонового Улья",
-        "en": "Background Hive publication verification"
-      },
-      "summary": {
-        "ru": "Core 921 / Android 208 опубликованы: 1291 тест Core, 80 Android native, доказательства публикации по SHA и состояние CI. Сверены EXE/APK и манифест; живой фоновой цикл ещё не подтверждён.",
-        "en": "Core 921 / Android 208 published: 1291 Core unit tests, 80 Android native tests, immutable-SHA publication proof and CI state. EXE/APK and manifest verified; live background cycle still unconfirmed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-background-audit-2026-12-22.md"
-    },
-    {
-      "id": "hive-map-first-visual-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Улей: карта и активные агенты",
-        "en": "Hive map and active agents"
-      },
-      "summary": {
-        "ru": "UI 509 опубликован; 7/7 CI, 1252 теста, пересечения синтетического сценария 24 → 23 → 23. Параллельные поручения сохраняют отдельные траектории. Android 207 установлен на эмуляторе и запущен; активный цикл ещё не проверен.",
-        "en": "UI 509 published; 7/7 CI, 1252 tests, synthetic crossings 24 → 23 → 23. Parallel dispatches preserve separate paths. Android 207 installed and launched on emulator; active cycle not yet verified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "windows-hive-longrun-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Длительный тест Улья Windows",
-        "en": "Windows Hive long-run audit"
-      },
-      "summary": {
-        "ru": "Работа после закрытия окна подтверждена; пять публикаций, CI не подтверждён. Найдены ошибки учёта прогресса и классификации ожидания. Повтор после исправлений необходим.",
-        "en": "Work after window closure confirmed; five publications, CI unconfirmed. Progress accounting and wait classification defects identified. Post-fix replay required."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-hive-long-run-2026-12-24.md"
-    },
-    {
-      "id": "desktop-pointer-hover-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Наведение курсора без клика",
-        "en": "Pointer hover without clicks"
-      },
-      "summary": {
-        "ru": "Отдельное действие app_control hover использует существующий защищённый шлюз, проверяет целевое окно и координаты, не посылает кликов; результат подтверждается отдельным снимком. Обычное системное движение в BDO не открыло подсказку, обход не реализуется. CI и проверка Paint ожидаются.",
-        "en": "Separate app_control hover uses the existing permission gateway, validates target window and coordinates and sends no clicks; tooltip verification requires a fresh observation. Standard system movement in BDO did not show a tooltip; no workaround implemented. CI and Paint acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/local-observation.md"
-    },
-    {
-      "id": "windows-hive-autonomy-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Живой тест автономного Улья Windows",
-        "en": "Live Windows Hive autonomy test"
-      },
-      "summary": {
-        "ru": "Core 917: после закрытия окна начался следующий Pulse, позже опубликован и независимо проверен коммит SweetColony ec358f1. Запуск тестов не подтверждён; 98 ответов модели, 1 428 115 токенов за три Pulse, высокий расход и повторное обследование требуют работы. Исправлены Docs-only карта Android/Gradle, декоративные дороги и обрезанные настройки. CI и живой повтор ожидаются.",
-        "en": "Core 917: next Pulse started after window closure, later SweetColony ec358f1 published and independently verified. Test execution unconfirmed; 98 model responses, 1,428,115 tokens over three Pulses; high context cost and recurring survey need work. Docs-only Android/Gradle map, decorative roads and clipped settings addressed. CI and live retest pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/hive.md"
-    },
-    {
-      "id": "compatible-exact-2026-12-24",
-      "kind": "analysis",
-      "status": "done",
-      "title": {
-        "ru": "Точная публикация совместимого комплекта",
-        "en": "Exact compatible-set publication"
-      },
-      "summary": {
-        "ru": "Compatibility 1211 смешивал старый Core и новые UI/Shell. Теперь выбираются только точные публичные версии, неполная публикация откладывается или блокируется; router блокирует публикацию при ошибке дочерней сборки. CI зелёный, регрессии прошли. Скачаны alias и версионный compatibility 1213, байты и SHA-256 совпали, все 25 компонентов и исходный SHA подтверждены.",
-        "en": "Compatibility 1211 mixed old Core with new UI/Shell. Only exact public versions are selected, incomplete publication defers or fails; the router blocks publication after a failed child build. CI and regression fixtures passed. Compatibility 1213 alias and versioned downloads have identical bytes/SHA-256; all 25 components and source SHA match."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-publication.md"
-    },
-    {
-      "id": "managed-browser-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Ева управляет встроенным браузером",
-        "en": "Eva controls the built-in browser"
-      },
-      "summary": {
-        "ru": "Core 917, Shell Host 231, UI 496 опубликованы в проверенном compatibility 1212. Core: 1284/1284 unit-тестов, 7 новых тестов браузера; UI: 1220 прошли, 10 пропущено, все 27 новых тестов браузера прошли. CI зелёный, опубликованные файлы сверены. Единая сессия Core и панели чата, BrowserAccess, revision, refs, изолированный backend публичного IPv4. Живой тест Windows ожидается.",
-        "en": "Core 917, Shell Host 231 and UI 496 published in verified compatibility 1212. Core 1284/1284 unit tests, seven new browser tests; UI 1220 passed, 10 skipped, all 27 new browser tests passed. CI green and published downloads verified. Single Core-owned chat session, BrowserAccess, revision and refs, isolated public IPv4 backend. Live Windows acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/capabilities.md"
-    },
-    {
-      "id": "windows-control-indicator-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Видимый индикатор управления ПК",
-        "en": "Visible PC control indicator"
-      },
-      "summary": {
-        "ru": "Фиолетовая рамка и подпись только при разрешённой нативной операции на целевом мониторе, без захвата мыши, фокуса или глобальных хуков. Чтение не включает рамку; повторная проверка цели и очистка после операции. Computer Use 0.0.16 опубликован: 21 unit + 4 doctest, lint и релиз зелёные; фактические бинарник и compatibility 1210 проверены. Живая проверка на Windows ожидается.",
-        "en": "Purple frame and label only during an authorized native operation on the target monitor, without mouse capture, focus or global hooks. Reads do not show it; target revalidation and action-scoped cleanup. Computer Use 0.0.16 published: 21 unit + 4 doctests, lint and release green; actual binary and compatibility 1210 verified. Real Windows acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/187-4-core-windows-native-computer-use.md"
-    },
-    {
-      "id": "core-ci-optimization-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Ускорение сборки ядра и тестов",
-        "en": "Core build and test acceleration"
-      },
-      "summary": {
-        "ru": "База Core 914: 12:09 workflow, 7:25 сборка релиза, 3:11 компиляция и 6:59 выполнение 1285 unit-тестов. При совпавшем кэше 17 внутренних библиотек пересобирались. План 203.4: локальный кэш неизменных зависимостей, один проверенный тестовый бинарник и две полные непересекающиеся группы. Замеры ускорения и завершение декомпозиции ожидаются. Холодный контроль: все 1285 тестов прошли (155+1130), время выполнения самого медленного сегмента 2:34 вместо 6:59. Оба кэша сохранены; общий холодный прогон 16:38. Тёплый контроль: 11:11 против 12:09, все 1285 тестов прошли. Критический путь тестов 3:22 (−51,7%); релизная компиляция 9:56 против 7:25, несмотря на точное совпадение кэша пересобраны 18 crates. Ускорение релизной сборки пока не подтверждено. Core 919: при одинаковом ключе кеша релизная компиляция 13:01 (холодный запуск) → 6:03 (тёплый), тестовая 3:32 → 3:03; сравнение разных близких коммитов, все 18 локальных crates всё ещё компилируются. Уточнены входы кеша и диагностика реально восстановленных артефактов; следующий замер ожидается. Первый замер v2 выявил новую схему размещения артефактов Cargo 1.101: диагностический счётчик адаптирован к обеим схемам, повтор ожидается. Контроль v3: холодный релиз 12:17, debug 5:19; тёплый 7:15/2:15, точный кеш, 17 release/18 debug зависимостей действительно Fresh, 1291/1291 тестов в обоих. Сравнение с прежним тёплым релизом 5:35 не доказывает общего ускорения времени; декомпозиция продолжается.",
-        "en": "Core 914 baseline: 12:09 workflow, release build 7:25, unit compilation 3:11 and 1285 tests in 6:59. Despite a cache hit, 17 internal libraries rebuilt. Plan 203.4: cache unchanged local dependencies, one verified test binary and two exhaustive disjoint shards. Timing and final migration still pending. Cold validation: all 1285 tests passed (155+1130), slowest shard 2:34 versus 6:59. Both caches saved; entire cold workflow 16:38. Warm validation: 11:11 versus 12:09, all 1285 tests passed. Test critical path 3:22 (−51.7%); release compilation 9:56 versus 7:25 and all 18 local crates rebuilt despite an exact cache hit. Release compilation speedup is not established. Core 919: with the same dependency key, release compilation 13:01 cold → 6:03 warm, unit compilation 3:32 → 3:03 across related but different commits; all 18 local crates still compile. Cache inputs and actual restored-artifact diagnostics refined; next measurement pending. The first v2 validation exposed Cargo 1.101's unit-based artifact layout; diagnostics now cover both layouts, pending another measurement. v3 control: cold release 12:17, debug 5:19; warm 7:15/2:15, exact hit, all 17 release/18 debug dependencies actually Fresh, 1291/1291 tests both runs. Compared to the earlier warm release 5:35, overall elapsed speedup is not established; decomposition continues."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
-    },
-    {
-      "id": "core-model-router-runtime-migration-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Перенос локальных моделей из ядра",
-        "en": "Local model runtime migration"
-      },
-      "summary": {
-        "ru": "Чистые контракты managed-runtime и калибровки перенесены в существующий Model Router; fit/admit/inspect делегируются через ModuleRegistry. Core сохраняет защищённые операции, журнал и supervisor. Исправлена потеря параметров IPC. Core 1277/1277 unit-тестов, Model Router 33 unit + 4 doctest, lint и Android build/native tests прошли. Перенос адаптации/инструментальных операций ещё не завершён.",
-        "en": "Pure managed-runtime and calibration contracts moved into the existing Model Router; fit/admit/inspect delegate through ModuleRegistry. Core retains secure effects, journal and supervisor. Restored dropped IPC inputs. Core 1277/1277 unit tests, Model Router 33 unit + 4 doctests, lint and Android build/native tests passed. Adaptation/tool effects migration remains pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/203-4-core-service-migration-and-cleanup.md"
-    },
-    {
-      "id": "windows913-desktop-input-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Windows: корректность ввода текста",
-        "en": "Windows: accurate text input"
-      },
-      "summary": {
-        "ru": "Core 913: 314413 токенов, 13 запросов; подготовка окна успешна, скриншот подтвердил искажённый ввод. Core 914/Computer Use 0.0.15 добавляют паузы, сверку каждого фрагмента и точную ошибку имени. Файл не создан, CI и живой повтор необходимы.",
-        "en": "Core 913: 314413 tokens, 13 requests; window preparation passed, screenshot confirmed corrupted input. Core 914/Computer Use 0.0.15 pace input, check each prefix and clarify filename errors. No file; CI and live replay required."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-desktop-913-2026-12-24.md"
-    },
-    {
-      "id": "windows912-desktop-baseline-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Windows: исходный список окон до запуска",
-        "en": "Windows: pre-launch window baseline"
-      },
-      "summary": {
-        "ru": "Core 912: 159363 токена, 8 запросов, запуск до исходного списка окон; ввод отклонён до отправки, файл не создан. Core 913 требует полный список до запуска и позволяет исправленный вызов, сохраняет проверки цели и результата. CI и живой повтор необходимы.",
-        "en": "Core 912: 159363 tokens, 8 requests; app launched before baseline, input refused before dispatch, file not created. Core 913 requires complete pre-launch baseline and permits a corrected call, preserving target and result checks. CI and live replay required."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-desktop-912-2026-12-24.md"
-    },
-    {
-      "id": "windows911-desktop-document-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Windows: ввод, сохранение и проверка файла",
-        "en": "Windows: document entry, save and verification"
-      },
-      "summary": {
-        "ru": "Core 911: 855459 токенов, 27 запросов, файл не создан; точный guard required_mutation_idle. Core 912/Computer Use 0.0.14 добавляют ограниченный ввод полного текста с локальной сверкой, Save As, безопасную проверку пути и независимое чтение нового файла. CI и повтор на устройстве необходимы.",
-        "en": "Core 911: 855459 tokens, 27 requests, file absent; exact required_mutation_idle guard. Core 912/Computer Use 0.0.14 add bounded full-text entry with local comparison, Save As, scoped path verification and independent new-file readback. CI and device replay required."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-desktop-911-2026-12-24.md"
-    },
-    {
-      "id": "windows910-desktop-document-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Windows: распознавание текстового редактора",
-        "en": "Windows: text editor detection"
-      },
-      "summary": {
-        "ru": "Core 910: 7 запросов, 143966 токенов, файл не создан. Core 911 и Computer Use 0.0.13 различают Edit/Document и признаки редактирования без чтения текста. Добавлены ограниченный кредит подготовки окна и код причины остановки. Точная причина раннего завершения исходного теста и повторное испытание остаются открытыми.",
-        "en": "Core 910: 7 requests, 143966 tokens, file not created. Core 911 and Computer Use 0.0.13 distinguish Edit/Document with content-free writability evidence. Bounded window preparation credit and guard reason added. Exact original termination cause and live replay remain open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-windows-qwen35b-desktop-910-2026-12-24.md"
-    },
-    {
-      "id": "android-update-singleflight-2026-12-24",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Единая проверка обновлений Android",
-        "en": "Shared Android release checks"
-      },
-      "summary": {
-        "ru": "Android 203: общий снимок и single-flight для повторных открытий приложения, 15 минут после успеха, ручной интервал 30 секунд, задержка ошибок до 15 минут. Существующие резервные маршруты, SHA-256 и подпись сохранены. CI и повторная проверка устройства ожидаются.",
-        "en": "Android 203: process-wide release metadata single-flight and cache, 15-minute automatic interval after success, 30-second manual cooldown, failure backoff capped at 15 minutes. Existing fallback routes, SHA-256 and signing preserved. CI and device replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-update-architecture.md"
-    },
-    {
-      "id": "android-concurrent-chats-2026-12-24",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Параллельные чаты и локальные очереди",
-        "en": "Concurrent chats and independent queues"
-      },
-      "summary": {
-        "ru": "Android 202: три foreground-слота, отдельные FIFO, параметры модели и разрешения, адресные отмена и прогресс; учёт всех активных проектов в Улье. GitHub-публикация последовательна, provider gateway ограничивает запросы. CI зелёный, APK проверен; физическая приёмка ожидается.",
-        "en": "Android 202: three foreground slots, independent FIFOs, model settings and permissions, scoped cancellation and progress; Hive records all active projects. GitHub publication remains serialized and provider gateway limits requests. CI green, APK verified; device acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "android-inactive-chat-management-2026-12-24",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Управление чатами во время работы Евы",
-        "en": "Chat management while Eva is working"
-      },
-      "summary": {
-        "ru": "Android 201: просмотр истории, переименование, архивирование и удаление других неактивных чатов без изменения текущей сессии; блокировка JNI по ID чата. Параллельное выполнение нескольких чатов остаётся отдельной задачей. CI зелёный, APK проверен; физическая приёмка ожидается.",
-        "en": "Android 201: read-only preview, rename, archive and delete other inactive chats without changing the running conversation; per-chat JNI lease. Concurrent chat execution remains a separate task. CI green, APK verified; device acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "windows-shell-stdio-epipe-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Защита Electron от закрытого канала вывода",
-        "en": "Electron closed diagnostic pipe protection"
-      },
-      "summary": {
-        "ru": "Shell Host 230: EPIPE из console.warn во время safeStorage ограничен диагностическими stdout/stderr; независимый JSONL-журнал, прочие ошибки и шифрование не подавляются. CI зелёный, архив Shell 230 проверен; живой ретест ожидается.",
-        "en": "Shell Host 230: EPIPE from console.warn during safeStorage is guarded only on diagnostic stdout/stderr; independent JSONL logging, other errors and encryption retain their semantics. CI green, Shell 230 archive verified; live replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "android-chat-title-access-2026-12-24",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Название и сохранение режима чата",
-        "en": "Chat title and persisted work mode"
-      },
-      "summary": {
-        "ru": "Android 200: название из первого отправленного сообщения до ответа модели; локально сохраняется явно выбранный режим доступа для точной привязки чата и аккаунта. Новые права не добавляются, восстановленные задания требуют проверки. CI зелёный, APK проверен, физическая приёмка ожидается.",
-        "en": "Android 200: title from first submitted prompt before model reply; explicit work mode is stored for the precise chat and account binding. No extra permissions, recovered jobs still need review. CI green, APK verified; device acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "android-github-published-readback-2026-12-24",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Восстановление staging и проверка публикации",
-        "en": "Staged recovery and publication verification"
-      },
-      "summary": {
-        "ru": "Core 910 / Android 199: локальная проверка staging, UTF-8 сообщение коммита, проверка полного состава и содержимого по SHA, долговечная квитанция без повторной записи. Сборка 198 не прошла E0004; исправлена в 199: CI зелёный, APK проверен, физическая приёмка ожидается. Android 204: стабильное подтверждение наблюдаемого CI по трём совпадающим снимкам, сохраняемым в квитанции; ограниченные повторы, пока readback или подтверждение CI ожидаются. Проверка нового изменения в CI и на устройстве ещё необходима. Произвольное возобновление агента после публикации остаётся открытым.",
-        "en": "Core 910 / Android 199: local staged revalidation, UTF-8 commit subject, immutable SHA scope/content readback, durable receipt without repeated mutation. Build 198 failed E0004; corrected in 199: CI green, APK verified, device acceptance pending. Android 204: observed CI settles across three matching snapshots stored in the receipt; bounded retries continue while readback or CI confirmation is pending. CI and device validation of the new change are still required. Arbitrary agent continuation after publication remains open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-195-196-github-recovery-2026-12-24.md"
-    },
-    {
-      "id": "android-hive-provider-account-2026-12-24",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Модель Улья и достоверные данные провайдеров",
-        "en": "Hive model selection and verified provider account data"
-      },
-      "summary": {
-        "ru": "Android 197 (опубликовано): выбор подключённого провайдера/модели для расписания независимо от чата, подтверждённый баланс DeepSeek и квота ключа UnoRouter через официальные GET, кабинет Rout.my, скрытие пустых сроков LiteRouter, графическая кнопка Стоп. CI зелёный, APK проверен; физическая приёмка ожидается.",
-        "en": "Android 197 (published): independent schedule provider/model selection, official DeepSeek balance and UnoRouter key quota GET, Rout.my dashboard, hide empty LiteRouter recovery rows, graphical Stop button. CI green, APK verified; device acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "android195-qwen35b-github-trace-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Android 195: публикация без завершающей проверки",
-        "en": "Android 195: publication without final verification"
-      },
-      "summary": {
-        "ru": "Qwen4-35B / Rout.my: 7 запросов, 9 инструментов, 46 342 токена, 20,916 с. Независимо подтверждён коммит и точный текст единственного файла. Отдельная read-only проверка успешна (3 запроса, 4 инструмента, 13 514 токенов, 18,97 с). После terminal handoff Core не продолжил проверку сам; первопричина ещё не подтверждена.",
-        "en": "Qwen4-35B / Rout.my: 7 requests, 9 tools, 46,342 tokens, 20.916 s. Independent GitHub read confirms the single exact file. Separate read-only verification passed (3 requests, 4 tools, 13,514 tokens, 18.97 s). Core did not resume by itself after terminal handoff; root cause unconfirmed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-195-qwen35b-github-2026-12-24.md"
-    },
-    {
-      "id": "literouter-concurrency-queue-2026-12-24",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Общая очередь параллельности LiteRouter",
-        "en": "Shared LiteRouter concurrency queue"
-      },
-      "summary": {
-        "ru": "Core 908 / Hive 162 / Android 196 опубликованы: один физический счётчик endpoint/credential вместо отдельных семафоров по cap, ожидание после снижения лимита, отмена и насыщение registry без обхода. Три регрессии добавлены, CI зелёный. Реальные запросы не выполнялись.",
-        "en": "Core 908 / Hive 162 / Android 196 published: one physical endpoint/credential counter instead of per-cap semaphores, wait after cap reduction, cancellation and bounded registry without bypass. Three regression tests added; CI green. No live provider requests."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter.md"
-    },
-    {
-      "id": "android-eva-dialog-style-2026-12-24",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Единый стиль собственных окон Android",
-        "en": "Unified Android app-owned dialog style"
-      },
-      "summary": {
-        "ru": "Android 195 опубликован, CI зелёный: Улей, LiteRouter и диагностика используют существующий диалог Евы; системные разрешения, установка APK и выбор файлов остаются у Android. Добавлена защита от возврата стандартных диалогов. Визуальная приёмка на устройстве ожидается.",
-        "en": "Android 195 published, CI green: Hive, LiteRouter and diagnostics reuse the existing Eva dialog; Android still owns permission, APK installation and file picker prompts. Added a regression guard against platform dialog fallback. Device visual acceptance pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "literouter-chat-quota-2026-12-23",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Лимиты LiteRouter рядом с полем ввода",
-        "en": "LiteRouter limits next to the composer"
-      },
-      "summary": {
-        "ru": "UI 491 / Android 181: остатки подтверждённых квот. Android 182 (исходники): обновление официального снимка через общий кеш во время работы, без срока сброса в компактной строке; при отсутствии свежих данных это обозначено. Проверка установленной версии требуется.",
-        "en": "UI 491 / Android 181: confirmed remaining quotas. Android 182 (source): refresh official snapshot through shared cache during work, omit reset in compact view; unavailable fresh data is labelled. No model requests; device validation pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "companion-inline-journal-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Единый немодальный журнал у Евы",
-        "en": "Unified non-modal companion activity journal"
-      },
-      "summary": {
-        "ru": "Android 179: живой снимок подтвердил раскрытие журнала над Евой без модального окна. UI 490 опубликован; повтор Windows ещё нужен. Лишняя строка метрик в Android-ответе отключена в Core 890 / Android 181; повтор необходим.",
-        "en": "Android 179: live screenshot confirms inline journal above Eva with no modal. UI 490 published; Windows replay pending. Unwanted Android answer metrics footer disabled in Core 890 / Android 181; device replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-179-2026-12-23.md"
-    },
-    {
-      "id": "android175-glm-readonly-diagnostics-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Android 175: чтение GitHub и самодиагностика",
-        "en": "Android 175: GitHub reads and runtime diagnostics"
-      },
-      "summary": {
-        "ru": "6 запросов, 84349 токенов за 68.98 с, 10/10 инструментов, AGENTS.md прочитан целиком. Runtime Core не доказан, версия прочитана из git. Android 177 отделяет маркер встроенной сборки от репозитория, сокращает явный read-only контекст и показывает действия в облачке Евы; повтор нужен. Android 178 дополнительно убирает дублирующие действия и техническую строку главного экрана. Android 178 опубликован, все CI зелёные.",
-        "en": "6 requests, 84,349 tokens in 68.98 s, 10/10 tools succeeded, complete AGENTS.md read. Runtime Core not proven; repository version read. Android 177 distinguishes embedded build marker, trims explicit read-only context and moves activity to Eva's speech bubble; live replay pending. Android 178 also removes duplicate actions and technical status from home. Android 178 published with green CI."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-175-2026-12-23.md"
-    },
-    {
-      "id": "glm-desktop-core887-readonly-retest-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Core 887: ложные отказы чтения при проверке main",
-        "en": "Core 887: false read-only denials during main verification"
-      },
-      "summary": {
-        "ru": "10 запросов, 212989 токенов, 434.75 с, 5 отказов при полном доступе. Экспорты честно budget_exhausted; актуальное состояние не подтверждено. Core 888 разрешает узкие структурированные read-only операции и сохраняет запрет локальной сборки/мутаций; живой повтор нужен. Core 888 опубликован: 1248 Core и 356 tool-runtime тестов прошли.",
-        "en": "10 requests, 212,989 tokens, 434.75 s, 5 denials under full access. Exports honestly show budget_exhausted; actual remote state not confirmed. Core 888 permits narrowly scoped structured reads and preserves build/mutation restrictions; live replay needed. Core 888 published: 1,248 Core and 356 tool-runtime tests passed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
-    },
-    {
-      "id": "public-site-audit-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Сверка публичного сайта и дорожной карты",
-        "en": "Public site and roadmap audit"
-      },
-      "summary": {
-        "ru": "Живой сайт RU/EN загрузился, данные GLM 885/886 и фильтры доступны. В снимке отсутствовал план 212; уточнены фактические версии и границы приёмки, инструкция обновления Android, Улей и сравнение частичных прогонов. После публикации RU/EN, версия Android 175, 18 направлений и поиск плана 212 проверены; все CI зелёные.",
-        "en": "Live RU/EN site loaded, GLM 885/886 data and filters were available. Plan 212 was missing from the snapshot; release and acceptance boundaries, Android update instructions, Hive and partial-run comparisons are clarified. After publication, RU/EN, Android 175, 18 directions and plan 212 search were verified; CI green."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-public-site-2026-12-23.md"
-    },
-    {
-      "id": "desktop-ui487-model-capabilities-composer-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Возможности модели и компактный композер",
-        "en": "Model capabilities and compact composer"
-      },
-      "summary": {
-        "ru": "Подсказка модели показывает известные возможности и лимиты; компактная строка композера и прочерки неизвестных итогов. UI 487 опубликован, CI модуля 51345388961: 1160 тестов прошли, 10 пропущено. Все блокирующие CI текущего выпуска зелёные; живой повтор ещё не проведён. Живые снимки выявили просвечивание, сдвиг экрана и перекрытие списка; UI 489 исправляет размещение меню и подсказки, повтор ожидается.",
-        "en": "Model hint shows known capabilities and limits; compact composer settings and dashes for unknown totals. UI 487 published, module CI 51345388961: 1,160 tests passed, 10 skipped. Overall blocking CI green; live replay pending. Live screenshots revealed bleed-through, layout shift and overlapping tooltip; UI 489 fixes menu and tooltip placement, replay pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "glm-desktop-core886-readonly-retest-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Повтор GLM 5.3 Flash на Core 886",
-        "en": "GLM 5.3 Flash retest on Core 886"
-      },
-      "summary": {
-        "ru": "5 основных запросов, 111469 токенов за 90.653 с; наблюдаемый расход −48%, время −64%. Сумма категорий равна оценке. Ложное завершение: устаревший локальный main и нет прямых ссылок. Core 887 проверяет обязательства отчёта независимо от действий и подтверждает удалённый SHA; версия опубликована, CI зелёный; повтор 887: ложный успех устранён, но обнаружен отдельный блокировщик remote read (см. новый аудит).",
-        "en": "5 primary requests, 111,469 tokens over 90.653 s; observed tokens −48%, time −64%. Estimated category total reconciled. False completion due to stale local main and missing direct links. Core 887 reviews report obligations independently of action gates and checks remote SHA; release published, CI green; live replay pending. Core 887 replay: false success corrected, separate project-policy blocker observed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
-    },
-    {
-      "id": "desktop-ui486-unified-context-usage-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Общий источник статистики диалога",
-        "en": "Shared conversation telemetry"
-      },
-      "summary": {
-        "ru": "Сводка UI 484 показывала 9% оценки вместо 6% факта и нулевой расход. UI 486 переиспользует scoped-проекцию инспектора во всех панелях; неизвестные токены обозначаются прочерком, наблюдаемые суммы не выдаются за полный биллинг. UI 486 опубликован, CI зелёный, 1156 тестов прошли; живой снимок подтвердил карту, один ход работы, фактическое заполнение и отсутствие рамки. Сравнение сводки ещё требуется.",
-        "en": "UI 484 summary showed 9% estimate instead of 6% actual and zero usage. UI 486 reuses the inspector's scoped projection across panels; unknown tokens use dashes, observed sums are not billing totals. UI 486 published, CI green, 1,156 tests passed; live screenshot confirms treemap, single progress row, actual context and frameless answer. Comparing summary remains."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "desktop-ui485-startup-dock-context-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Уточнение интерфейса по живому тесту UI 484",
-        "en": "Desktop refinements from live UI 484 feedback"
-      },
-      "summary": {
-        "ru": "UI 485 опубликован: 1154 теста прошли. Живые снимки UI 486 подтвердили устранение стартового дубля, рамки ответа и исчезновения карты; композер при открытии контекста вырос на 46 px. Сводка и новая адаптивная раскладка требуют отдельного повтора.",
-        "en": "UI 485 published: 1,154 tests passed. UI 486 screenshots confirmed startup duplicate removal, frameless answer and visible map; opening context increased composer height by 46 px. Summary and new responsive layout need separate replay."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "glm-desktop-core885-readonly-audit-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Живой тест GLM 5.3 Flash на Core 885",
-        "en": "Live GLM 5.3 Flash test on Core 885"
-      },
-      "summary": {
-        "ru": "6 инструментов успешно, 9 основных запросов, 214933 токена за 251 с. Ложное требование коммита и ограниченное evidence привели к partial; экспорт завысил успех. Core 886 уточняет commit и evidence с прежним бюджетом, оценку selected schemas; UI 484 согласует typed outcome. Core 886, UI 484 и Android 174 опубликованы, CI зелёный; повтор выполнен: устранено расхождение оценки, но выявлен новый ложный успех отчёта по устаревшему main.",
-        "en": "6 successful tools, 9 main requests, 214,933 tokens over 251 s. False commit requirement and truncated evidence caused partial; the export overstated success. Core 886 fixes commit and evidence within the prior budget, selected schema estimate; UI 484 aligns typed outcome. Core 886, UI 484 and Android 174 published with green CI; retest completed: estimate discrepancy fixed, new false-success report on stale main identified."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
-    },
-    {
-      "id": "desktop-composer-single-progress-ui482-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Одна строка прогресса и прозрачная область композера",
-        "en": "Single progress disclosure and transparent composer dock"
-      },
-      "summary": {
-        "ru": "UI 482 не прошёл typecheck TS2339; UI 483 исправил типы, 1150 тестов прошли. UI 486: живые снимки подтвердили один ход выполнения и ответ без рамки. Совпадение сводки с инспектором и компактность композера с открытой панелью требуют отдельного повтора.",
-        "en": "UI 482 failed typecheck TS2339; UI 483 fixed the types, 1,150 tests passed. UI 486 live screenshots confirmed one progress row and a frameless answer. Separate retests still needed for summary/inspector agreement and compact composer with side panel."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "scoped-provider-cooldown-core885-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Изоляция наблюдений об ограничениях провайдера",
-        "en": "Provider cooldown observation ownership"
-      },
-      "summary": {
-        "ru": "Успех запроса больше не снимает чужое или более новое ограничение; отдельные unknown/known и cooldown сохраняют точные сроки. Глобальное ожидание и физический admission пока не изменены. Core 885, Hive 159, Android 173 опубликованы с зелёным CI; реального provider replay нет.",
-        "en": "A successful request no longer clears unrelated or newer limits; distinct unknown/known quotas and cooldown preserve their deadlines. Global waiting and physical admission are unchanged. Core 885, Hive 159, Android 173 published with green CI; no live provider replay."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-2-core-adaptive-model-request-limits.md"
-    },
-    {
-      "id": "portable-limit-evidence-core884-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Единый учёт лимитов на Android и ПК",
-        "en": "Shared provider limit evidence on Android and desktop"
-      },
-      "summary": {
-        "ru": "Portable Core и JNI используют тот же путь записи подтверждённых модельных лимитов с явным scope Chat/Hive. Потомки наследуют scope родителя; новых запросов к провайдеру и изменений admission нет. Core 884 и Android 172 опубликованы, CI зелёные; физические испытания не проводились.",
-        "en": "Portable Core and JNI share the same reported model-limit evidence writer with explicit Chat/Hive scope inherited by delegates. No new provider requests or admission changes. Core 884 and Android 172 published with green CI; physical device acceptance remains open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
-    },
-    {
-      "id": "provider-limit-evidence-core883-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Сохранение наблюдаемых лимитов моделей",
-        "en": "Persisting observed model limits"
-      },
-      "summary": {
-        "ru": "Core 883 / Android 171 опубликованы: desktop Core сохраняет только точные свежие модельные RPH/RP4H. 514 storage, 193 gateway, 1240 Core тестов прошли; автоматический admission не включён.",
-        "en": "Core 883 / Android 171 published: desktop Core stores only explicit fresh model RPH/RP4H. All 514 storage, 193 gateway and 1,240 Core tests passed. Auto admission remains disabled."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
-    },
-    {
-      "id": "literouter-recovery-unknown-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Точное восстановление лимитов LiteRouter",
-        "en": "Accurate LiteRouter quota recovery"
-      },
-      "summary": {
-        "ru": "Core 882 и Android 170 опубликованы. 191 тест шлюза прошёл, включая неизвестное recovery, истёкший reset и stale snapshot. Реальный ответ 429 не провоцировался.",
-        "en": "Core 882 and Android 170 published. All 191 gateway tests passed, including unknown recovery, expired reset and stale snapshots. No live 429 was provoked."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-2-core-adaptive-model-request-limits.md"
-    },
-    {
-      "id": "learned-limit-storage-atomicity-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Надёжное хранение оценки лимитов",
-        "en": "Reliable learned limit storage"
-      },
-      "summary": {
-        "ru": "Core 881 и Android 169 опубликованы; 513 тестов хранилища, включая конкурентную запись, некорректные наблюдения и чтение старых строк, прошли. Gateway ещё не использует auto estimate.",
-        "en": "Core 881 and Android 169 published; all 513 storage tests passed, including concurrent writes, invalid observations and legacy rows. Gateway does not yet use the auto estimate."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
-    },
-    {
-      "id": "eva-ui481-android168-acceptance-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Приёмка интерфейса и прогресса Евы",
-        "en": "Eva interface and progress acceptance"
-      },
-      "summary": {
-        "ru": "UI 481 и Android 168 опубликованы. UI: 1149 тестов прошли, 10 пропущено; Android: 68 native bridge-тестов, Gradle unit tests и подписанный APK успешны. Реальная визуальная проверка и 8/24 ч Улья остаются открыты.",
-        "en": "UI 481 and Android 168 published. UI: 1,149 passed, 10 skipped; Android: 68 native bridge tests, Gradle unit tests and signed APK succeeded. Device visual acceptance and 8/24-hour Hive testing remain open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "eva-full-body-companion-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Живая Ева в полный рост",
-        "en": "Full-body live Eva companion"
-      },
-      "summary": {
-        "ru": "UI 480 и Android 167 добавили локальные реплики; UI 486 живые снимки подтвердили прозрачный композер и один ход выполнения. Полнофигурная анимация ждёт отдельного художественного рига.",
-        "en": "UI 480 and Android 167 added local speech; UI 486 live screenshots confirmed transparent composer and one progress row. Full-body animation awaits separate character art and rig."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/roadmap.md"
-    },
-    {
-      "id": "core879-concurrent-sqlite-2026-12-23",
-      "kind": "analysis",
-      "status": "done",
-      "title": {
-        "ru": "Конкурентное открытие базы Core",
-        "en": "Concurrent Core database opening"
-      },
-      "summary": {
-        "ru": "Core 880 и Android 166 опубликованы; 510 тестов storage, включая прежний сбой и две новые регрессии, прошли, CI зелёный.",
-        "en": "Core 880 and Android 166 published; all 510 storage tests passed, including the previous failure and two new regressions. CI is green."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-1-core-adaptive-model-request-limits.md"
-    },
-    {
-      "id": "github-edit-size-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Точное редактирование большого файла GitHub",
-        "en": "Exact edits to larger GitHub files"
-      },
-      "summary": {
-        "ru": "Новый предел 192 KiB исправляет отказ исходника 104 489 байт без снятия совокупных ограничений и проверок. Tools Workspace 0.0.10 и Android 163 опубликованы, CI зелёный; повтор на телефоне открыт.",
-        "en": "The 192 KiB cap resolves rejection of the 104,489-byte source while preserving aggregate limits and validation. Tools Workspace 0.0.10 and Android 163 published with green CI; phone replay remains open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
-    },
-    {
-      "id": "issue174-tool-failure-audit-2026-12-23",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Issue #174: восстановление после ошибок инструментов",
-        "en": "Issue #174: tool failure recovery"
-      },
-      "summary": {
-        "ru": "Core 876/877 и shell 226 опубликованы: ограниченное восстановление, ZIP, диагностика и приватность; CI и совместимость зелёные. Исторический сценарий на исходном компьютере не повторён.",
-        "en": "Core 876/877 and shell 226 shipped bounded recovery, ZIP, diagnostics and privacy fixes; CI and compatibility passed. The historical scenario was not replayed on the original PC."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-support-bundle-174-2026-12-23.md"
-    },
-    {
-      "id": "literouter-connection-ui-2026-12-22",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Подключение и настройки LiteRouter",
-        "en": "LiteRouter connection and settings"
-      },
-      "summary": {
-        "ru": "Единый именованный ключ, официальный вход в браузере, read-only проверка и свёрнутые технические поля. Android 161 и UI 477 опубликованы, CI зелёный; live приёмка остаётся открытой.",
-        "en": "One named-key flow, official browser sign-in, read-only verification and collapsed advanced fields. Android 161 and UI 477 are published with green CI; live acceptance remains open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter-account-audit.md"
-    },
-    {
-      "id": "eva-live-companion-2026-12-22",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Живой компаньон Евы",
-        "en": "Live Eva companion"
-      },
-      "summary": {
-        "ru": "UI 478 / Android 162: CI зелёные, пользователь счёл векторное лицо слишком упрощённым. UI 480/Android 167 опубликованы с исходным портретом; наблюдалась локальная реплика Windows. Полнофигурная анимация и окончательная визуальная приёмка остаются открытыми.",
-        "en": "UI 478 / Android 162 CI green; user rejected the simplified vector face. UI 480 / Android 167 published with the original portrait; local Windows speech bubble observed. Full-body animation and final visual acceptance remain open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "android-hive-background-control-2026-12-22",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Автономные циклы Улья Android",
-        "en": "Android Hive autonomous cycles"
-      },
-      "summary": {
-        "ru": "Durable пауза, прекращение неподтверждённой публикации, запуск без открытого интерфейса и карточки реальных состояний. Android ограничивает длительность работы; проверка 8/24 ч остаётся открытой. Core 874, UI 476 и Android 160 опубликованы после зелёных релевантных CI.",
-        "en": "Durable pause, quarantine of uncertain publication, UI-independent startup and real state cards. Android limits background execution; 8/24-hour acceptance remains open. Core 874, UI 476 and Android 160 published after relevant CI passed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-background-audit-2026-12-22.md"
-    },
-    {
-      "id": "context-inspector-v2-2026-12-22",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Инспектор контекста v2",
-        "en": "Context inspector v2"
-      },
-      "summary": {
-        "ru": "Core 874, UI 476, Android 160 опубликованы. Изоляция чата/запуска/модели и оценки покрыты CI; UI 486 живой снимок подтвердил treemap и заполнение, Core 886 пять сумм категорий согласованы с estimate. Новый чат был пуст до первого запроса в живом тесте. Переключение модели, восстановление истории, сводка и Android требуют отдельной сквозной приёмки.",
-        "en": "Core 874, UI 476, Android 160 published. Chat/run/model isolation and estimates covered by CI; UI 486 live screenshot confirmed treemap and fill, and Core 886 reconciled all five category estimates. Live new chat was empty before the first request. Model switching, history restoration, summary and Android require separate end-to-end acceptance."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
-    },
-    {
-      "id": "installer-versioned-publication-audit-2026-12-22",
-      "kind": "analysis",
-      "status": "done",
-      "title": {
-        "ru": "Версионная публикация установщика",
-        "en": "Versioned installer publication"
-      },
-      "summary": {
-        "ru": "Installer 77 — единственный канонический Latest. Старые v76 и постоянный тег удалены. Реальный EXE/JSON скачан, SHA-256 совпал с манифестом, Windows CI установки и восстановления прошёл.",
-        "en": "Installer 77 is the only canonical Latest. Older v76 and the permanent alias were removed. Downloaded EXE/JSON matched manifest checksums; Windows install and recovery CI passed."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/installer-publication-audit-2026-12-22.md"
-    },
-    {
-      "id": "core-kimi-872-recovery-2026-12-22",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Восстановление агентного цикла (Kimi 872)",
-        "en": "Agent-loop recovery (Kimi 872)"
-      },
-      "summary": {
-        "ru": "Core 873: восстановление временно скрытых инструментов и ограниченная повторная проверка цели. Core CI 51177980274 и manifest 51180346050 зелёные; повтор именно Kimi и длительный Android Hive не выполнены.",
-        "en": "Core 873 restores temporarily withheld tools and bounds goal-review retry. Core CI 51177980274 and manifest 51180346050 green; same-model Kimi replay and long Android Hive acceptance remain open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-kimi-desktop-872-2026-12-22.md"
-    },
-    {
-      "id": "core-system-prompt-v2-2026-12-22",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Системный промпт Евы v2",
-        "en": "Eva system prompt v2"
-      },
-      "summary": {
-        "ru": "Универсальная идентичность, согласованные контракты и стабильный префикс. Статический профиль без инструментов: 4718 → 4359 байт. Реальное качество и кеширование ещё не измерены.",
-        "en": "Universal identity, consistent contracts and a stable prefix. Static no-tools profile: 4718 → 4359 bytes. Live quality and caching not yet measured."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-system-prompt-v2-2026-12-22.md"
-    },
-    {
-      "id": "listener-runtime-manifest-recovery-2026-12-22",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Восстановление манифеста распознавания",
-        "en": "Speech runtime manifest recovery"
-      },
-      "summary": {
-        "ru": "Installer 75/updater 170 добавил восстановление. Installer 77/updater 171 — текущий Latest: скачанные EXE/JSON проверены, Windows CI 51261821147 повторил установку, удаление, legacy reinstall и runtime recovery. Фактический компьютер пользователя ещё не проверен.",
-        "en": "Installer 75/updater 170 added recovery. Installer 77/updater 171 is current Latest: downloaded EXE/JSON verified; Windows CI 51261821147 repeated install, uninstall, legacy reinstall and runtime recovery. User-device verification remains open."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/installer-runtime-recovery-20261222.md"
-    },
-    {
-      "id": "literouter-concurrency-limits-2026-12-22",
-      "kind": "analysis",
-      "status": "done",
-      "title": {
-        "ru": "Ограничения LiteRouter",
-        "en": "LiteRouter limits"
-      },
-      "summary": {
-        "ru": "Ограничение параллельных запросов больше не считается ошибкой ключа: работает общая очередь, адаптивная задержка и ограниченные повторы без смены модели.",
-        "en": "Concurrent request limits are no longer treated as key errors: a shared queue, adaptive delay and bounded retries keep the selected model."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter.md"
-    },
-    {
-      "id": "literouter-account-integration-2026-12-22",
-      "kind": "analysis",
-      "status": "done",
-      "title": {
-        "ru": "Аккаунт LiteRouter",
-        "en": "LiteRouter account"
-      },
-      "summary": {
-        "ru": "Компактная панель показывает активный ключ, тариф, баланс и оставшиеся квоты. Подробная статистика остаётся в Core; Улей учитывает лимиты и ждёт восстановления.",
-        "en": "The compact panel shows the active key, plan, balance and remaining quotas. Core retains detailed usage; Hive accounts for limits and waits for recovery."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter.md"
-    },
-    {
-      "id": "android-update-architecture-2026-12-21",
-      "kind": "decision",
-      "status": "partial",
-      "title": {
-        "ru": "Безопасное обновление Android",
-        "en": "Safe Android updates"
-      },
-      "summary": {
-        "ru": "Android 155 восстановил резервные маршруты проверки/загрузки и диагностику HTTP. Проверенный APK передаётся системному PackageInstaller с подтверждением. Версия 175 опубликована; метаданные SHA-256 APK и latest.json совпадают у версионного и стабильного релизов. Частоту сбоев, обновление и Play Protect нужно перепроверить на устройстве.",
-        "en": "Android 155 restored metadata/download fallbacks and HTTP diagnostics. Verified APK is sent to Android PackageInstaller for user confirmation. Version 175 published; APK and latest.json SHA-256 metadata match between versioned and stable releases. Failure rate, update and Play Protect require device retest."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-update-architecture.md"
-    },
-    {
-      "id": "android-play-protect-audit-2026-12-21",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Аудит Android и Play Protect",
-        "en": "Android and Play Protect audit"
-      },
-      "summary": {
-        "ru": "Подписи 143 и 144 совпали. В следующей версии удалена встроенная установка APK и усилена проверка происхождения сборки. Причина блокировки Google не подтверждена. Это исторический этап; текущий подписанный APK передаётся системному PackageInstaller с подтверждением. Живая приёмка ещё нужна.",
-        "en": "Versions 143 and 144 share a signing certificate. The next version removes in-app APK installation and strengthens build provenance. Google's reason for blocking remains unconfirmed. This was a historical stage; the current signed APK is handed to the system PackageInstaller for confirmation. Live acceptance remains pending."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-play-protect-2026-12-21.md"
-    },
-    {
-      "id": "autonomy-audit-2026-12-20",
-      "kind": "analysis",
-      "status": "partial",
-      "title": {
-        "ru": "Аудит автономности и восстановления",
-        "en": "Autonomy and recovery audit"
-      },
-      "summary": {
-        "ru": "Улучшены сохранение свидетельств, учёт стоимости исследования и повторное чтение. Реальная экономия требует повторного замера.",
-        "en": "Evidence retention, research cost tracking and read reuse improved. Real provider measurements are needed to verify savings."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
-    },
-    {
-      "id": "184",
-      "kind": "roadmap",
-      "status": "done",
-      "title": {
-        "ru": "Оценка трасс выполнения",
-        "en": "Execution trace evaluation"
-      },
-      "summary": {
-        "ru": "План закрыт, CI и публикация подтверждены в каталоге планов.",
-        "en": "Plan closed with CI and publication recorded in the plan index."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/README.md"
-    },
-    {
-      "id": "132",
-      "kind": "roadmap",
-      "status": "done",
-      "title": {
-        "ru": "Фоновое выполнение",
-        "en": "Background execution"
-      },
-      "summary": {
-        "ru": "Реализован долговременный контур фоновых задач.",
-        "en": "Durable background execution was implemented."
-      },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/development-plan.md"
-    },
-    {
-      "id": "144",
-      "kind": "roadmap",
-      "status": "done",
-      "title": {
-        "ru": "Модульное обновление",
+        "ru": "Модульные обновления",
         "en": "Modular updates"
       },
       "summary": {
-        "ru": "Реализованы манифест и выборочное обновление компонентов.",
-        "en": "Manifest and selective component updates were implemented."
+        "ru": "Компоненты Windows публикуются отдельно и объединяются в совместимый комплект. Штатное восстановление установленной Евы подтверждено на физическом Windows; Android получает подписанные APK.",
+        "en": "Windows components publish separately and form a compatible bundle. Standard recovery of installed Eva has been verified on physical Windows; Android receives signed APKs."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/development-plan.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/release-evidence.md"
     },
     {
-      "id": "173",
-      "kind": "roadmap",
+      "id": "android-chat-experience",
+      "kind": "decision",
       "status": "done",
       "title": {
-        "ru": "Профили облачных моделей",
-        "en": "Cloud provider profiles"
+        "ru": "Удобнее общаться на Android",
+        "en": "Better Android chat experience"
       },
       "summary": {
-        "ru": "Направление закрыто 25 сентября 2026 года.",
-        "en": "Direction closed on September 25, 2026."
+        "ru": "Выпущены ответы на сообщения, копирование и текстовые вложения; выбор фото поддерживается при подтверждённой поддержке изображений моделью. Создание проекта возможно из выбранного репозитория.",
+        "en": "Message replies, copying and text attachments are released; photos are supported when the selected model has confirmed image capability. A project can be created from a selected repository."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/development-plan.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/android/README.md"
     },
     {
       "id": "185",
       "kind": "roadmap",
-      "status": "progress",
+      "status": "partial",
       "title": {
         "ru": "Симуляция поведения агента",
         "en": "Behavioral simulation"
       },
       "summary": {
-        "ru": "Core 899 опубликован: изоляция результатов, строгий повтор и ограниченный кеш. Core 900 опубликован: версионные сценарии, фиксированный снимок запуска, типизированные переходы и проверка разрешённых фикстур. Core 902 / Android 189 опубликованы: атомарный журнал шагов и совместимость backup. Core 903 / Android 190 опубликованы: проверка точного трейса перед продолжением и изоляция фикстур по шагу. Core 904 не опубликован: CI обнаружил вложенную транзакцию при миграции. Core 905 / Android 192 опубликованы: исправлена граница транзакции, сохранено проверяемое восстановление. Core 906 / Android 193 опубликованы: одноразовое синтетическое подтверждение точной фикстуры. Core 907 / Android 194 опубликованы: проверка всей цепочки и независимый вердикт по трейсу, CI зелёный. Реальное управление ходом сценария, восстановление и оценка остаются открытыми.",
-        "en": "Core 899 published: run isolation, exact replay and bounded cache. Core 900 published: versioned scenarios, frozen run snapshots, typed transitions and authorized fixture validation. Core 902 / Android 189 published: atomic turn journal and backup compatibility. Core 903 / Android 190 published: exact trace verification before continuation and turn-scoped fixture isolation. Core 904 not published: CI found a nested transaction in migration. Core 905 / Android 192 published: transaction ownership fixed, verifiable recovery preserved. Core 906 / Android 193 published: one-shot synthetic confirmation of an exact fixture. Core 907 / Android 194 published: full chain verification and independent trace verdict, CI green. Turn orchestration, recovery and evaluation remain open."
+        "ru": "Проверяемые сценарии, изоляция результатов, восстановление и контрольная оценка реализованы в опубликованных версиях. Полная приёмка управления сценариями ещё открыта.",
+        "en": "Verified scenarios, isolated results, recovery and trace assessment are implemented in published versions. Full scenario-control acceptance remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/185-0-core-behavioral-simulation-harness.md"
     },
@@ -2124,22 +122,22 @@
         "en": "Local typed decisions"
       },
       "summary": {
-        "ru": "Нужен проверенный локальный запуск модели и контроль ресурсов.",
-        "en": "Requires verified local inference and resource controls."
+        "ru": "Локальные решения по заданной схеме без лишнего обращения к облачной модели; требуется проверка качества и ресурсов.",
+        "en": "Local schema-based decisions without unnecessary cloud-model calls; quality and resource checks are required."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/186-0-core-local-typed-decision-fast-path.md"
     },
     {
       "id": "187",
       "kind": "roadmap",
-      "status": "progress",
+      "status": "partial",
       "title": {
         "ru": "Управление Windows-приложениями",
         "en": "Windows computer use"
       },
       "summary": {
-        "ru": "Универсальное управление через API, CLI, UIA и визуальный интерфейс. Проверка зависит от плана 185.",
-        "en": "Universal app control through API, CLI, UIA and visual interfaces. Verification depends on plan 185."
+        "ru": "Управление Windows через разрешённые интерфейсы, включая браузер и приложения, проверялось на отдельных живых сценариях. Универсальный многошаговый контур ещё развивается.",
+        "en": "Authorized Windows control, including browser and application workflows, has been exercised on individual live scenarios. General multi-step control remains in development."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/187-0-core-windows-native-computer-use.md"
     },
@@ -2152,36 +150,36 @@
         "en": "Research experiment tree"
       },
       "summary": {
-        "ru": "План развития управляемых исследовательских экспериментов.",
-        "en": "Plan for managed research experiments."
+        "ru": "Управляемые исследовательские эксперименты с проверяемыми гипотезами и результатами.",
+        "en": "Managed research experiments with verifiable hypotheses and results."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/188-0-core-research-experiment-tree.md"
     },
     {
       "id": "193",
       "kind": "roadmap",
-      "status": "progress",
+      "status": "partial",
       "title": {
         "ru": "Координация агентов и память сессий",
         "en": "Agent coordination and session recall"
       },
       "summary": {
-        "ru": "Core 873–877: восстановление инструментов, bounded goal retry, partial/budget без ложных checkpoint. Живой GLM 885→886: меньше запросов и токенов, оценка контекста согласована, но результат partial из-за устаревшего main и отсутствующих ссылок. Core 887 исправляет проверку отчёта; версия опубликована, CI зелёный; живой повтор открыт. Kimi и длительный Android-тест остаются открыты.",
-        "en": "Core 873–877: tool recovery, bounded goal retry and partial/budget outcomes without false checkpoints. Live GLM 885→886 used fewer requests and tokens and reconciled context estimates, but acceptance remains partial due to stale main and missing links. Core 887 improves report verification; release published, CI green; live replay pending. Kimi and long Android tests remain open."
+        "ru": "Core сохраняет контрольные точки, подтверждения выполнения и ограничивает повторные действия. Исправления опубликованы; полный повтор автономной доставки с ожиданием CI ещё открыт.",
+        "en": "Core preserves checkpoints and execution evidence and bounds repeated actions. Fixes are published; a complete live delivery replay including CI waiting remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/193-0-core-agent-coordination-loop-guards-and-session-recall.md"
     },
     {
       "id": "194",
       "kind": "roadmap",
-      "status": "progress",
+      "status": "partial",
       "title": {
         "ru": "Центр фоновых задач",
         "en": "Background jobs control center"
       },
       "summary": {
-        "ru": "Интерфейс и IPC поверх существующего контура фонового выполнения.",
-        "en": "UI and IPC over the existing background execution plane."
+        "ru": "Фоновое выполнение уже реализовано. Развивается единое управление заданиями и восстановлением.",
+        "en": "Background execution is implemented. Unified job control and recovery are being developed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/194-0-core-background-jobs-control-center.md"
     },
@@ -2194,8 +192,8 @@
         "en": "Capability extensions and workflow composition"
       },
       "summary": {
-        "ru": "Декларативные расширения поверх существующих компонентов.",
-        "en": "Declarative extensions over existing capability owners."
+        "ru": "Декларативные расширения возможностей и композиция процессов с контролем разрешений.",
+        "en": "Declarative capability extensions and workflow composition with permission checks."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/195-0-core-capability-extension-and-workflow-composition.md"
     },
@@ -2208,50 +206,50 @@
         "en": "Core service migration"
       },
       "summary": {
-        "ru": "Волны 1–2 выполнены, этап 203.5 закрыт. Продолжаются волны 3–4 и очистка зависимостей.",
-        "en": "Waves 1–2 and stage 203.5 are complete. Waves 3–4 and dependency cleanup remain."
+        "ru": "Первые две волны переноса сервисов завершены; этап 203.5 закрыт. Продолжается вынос составных сервисов и очистка зависимостей.",
+        "en": "The first two migration waves and stage 203.5 are complete. Remaining service migration and dependency cleanup continue."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/203-0-core-service-migration-and-cleanup.md"
     },
     {
       "id": "205",
       "kind": "roadmap",
-      "status": "progress",
+      "status": "partial",
       "title": {
         "ru": "Интерфейс запланированных задач",
         "en": "Scheduled tasks interface"
       },
       "summary": {
-        "ru": "Создание из пресета, история запусков и чат автозадачи в боковой панели.",
-        "en": "Create from presets, view run history and access scheduled task chats."
+        "ru": "Запланированные задачи Android связаны с чатами проектов, с выбором одного общего чата или нового на запуск. Единая приёмка Windows и Android ещё открыта.",
+        "en": "Android scheduled tasks are linked to project chats, with a choice of a shared chat or a new chat per run. Unified Windows and Android acceptance remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/205-0-core-scheduled-tasks-user-surface.md"
     },
     {
       "id": "208",
       "kind": "roadmap",
-      "status": "progress",
+      "status": "partial",
       "title": {
         "ru": "Автокалибровка лимитов моделей",
         "en": "Adaptive model request limits"
       },
       "summary": {
-        "ru": "В опубликованных исправлениях вплоть до Core 885 / Android 173: разделение request rate и квоты; маркеры Chat/Hive, надёжное хранение свежих модельных RPH/RP4H на ПК и Android и изоляция cooldown. Автоматический admission, независимые локальные caps и живой provider replay пока не приняты; физические ограничения общие. Core 897 / Hive 160 / Android 184 опубликованы: точные границы окон и сохранение активных ограничений. Core 898 / Hive 161 / Android 185 опубликованы: общие и индивидуальные окна проверяются вместе до резервирования. Core 901 / Android 188 опубликованы: восстановление отсутствующего хранилища оценок в существующих базах и резервных копиях.",
-        "en": "Published fixes through Core 885 / Android 173: request rate vs quota, Chat/Hive markers, durable fresh per-model RPH/RP4H on desktop/mobile and isolated cooldown ownership. Auto admission, independent local caps and live provider replay remain unaccepted; physical limits remain shared. Core 897 / Hive 160 / Android 184 published: exact window boundaries and preservation of active limits. Core 898 / Hive 161 / Android 185 published: shared and individual windows are checked together before reservation. Core 901 / Android 188 published: repair of missing estimate storage in existing databases and backups."
+        "ru": "Раздельное хранение наблюдаемых квот и окон запросов, учёт общих ограничений до резервирования. Автокалибровка и живая сверка лимитов продолжаются.",
+        "en": "Separate quota and request-window tracking, with shared limits checked before reservation. Automatic calibration and live limit validation continue."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-0-core-adaptive-model-request-limits.md"
     },
     {
       "id": "209",
       "kind": "roadmap",
-      "status": "progress",
+      "status": "partial",
       "title": {
         "ru": "Сессии Codex CLI для Улья",
         "en": "Codex CLI sessions for Hive"
       },
       "summary": {
-        "ru": "Этап 1 опубликован; установленный CLI 0.179.0 подтвердил ChatGPT, отдельный допуск и изолированную временную сессию без запроса модели. Кандидат Core/Hive/UI содержит мост разрешённых инструментов и выбор исполнителя. CI и живое выполнение заданий ещё не подтверждены; после потери процесса безопасное восстановление требует сверки.",
-        "en": "Stage 1 shipped; installed CLI 0.179.0 confirmed ChatGPT account, separate admission and an isolated ephemeral session without a model turn. Core/Hive/UI candidate adds the authorized tool bridge and backend selection. CI and live task execution remain unverified; process loss requires manual reconciliation."
+        "ru": "Codex CLI работает в отдельных сессиях Улья; живой параллельный аудит пятью агентами подтверждён. Полный жизненный цикл и масштабирование требуют дальнейшей приёмки.",
+        "en": "Codex CLI works in separate Hive sessions; a live five-agent parallel audit is verified. Full lifecycle and scaling still require acceptance."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/209-0-core-codex-cli-hive-agent-sessions.md"
     },
@@ -2264,8 +262,8 @@
         "en": "Eva Device Hub"
       },
       "summary": {
-        "ru": "План подключения Android, LAN, USB и Bluetooth. Реализация в каталоге ещё не начата.",
-        "en": "Plan for Android, LAN, USB and Bluetooth connectivity. The plan index reports implementation has not started."
+        "ru": "Подключение устройств через Android, LAN, USB и Bluetooth.",
+        "en": "Device connectivity through Android, LAN, USB and Bluetooth."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/210-0-android-device-hub.md"
     },
@@ -2278,8 +276,8 @@
         "en": "EvoHime Local Intelligence"
       },
       "summary": {
-        "ru": "14 этапов для автономной работы Android и Windows, общего доступа агентов к моделям и передачи сложных задач в облако. Реализация не начата.",
-        "en": "14 stages for offline Android and Windows use, shared models for Hive agents and cloud handoff for complex tasks. Implementation has not started."
+        "ru": "Локальные модели для Windows и Android, гибридная маршрутизация и работа агентов без постоянной зависимости от облака.",
+        "en": "Local models for Windows and Android, hybrid routing and agent work without constant cloud dependence."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/211-0-evohime-local-intelligence.md"
     },
@@ -2292,80 +290,108 @@
         "en": "Safe Android updates"
       },
       "summary": {
-        "ru": "Проверка происхождения, хеша, подписи и версии APK, повтор загрузки и системное подтверждение реализованы. Приёмка на устройстве, сохранность данных и проверка Play Protect остаются открытыми.",
-        "en": "APK provenance, hash, signature and version checks, bounded download retries and system confirmation implemented. Device acceptance, data preservation and Play Protect testing remain open."
+        "ru": "Проверка APK, подписи, хеша, версии и системное подтверждение обновления реализованы. Приёмка на устройстве остаётся частью плана.",
+        "en": "APK, signature, hash and version verification plus operating-system update confirmation are implemented. Device acceptance remains part of the plan."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/212-0-android-update-safety.md"
     },
     {
-      "id": "audit-2026-12-20",
-      "kind": "analysis",
+      "id": "213",
+      "kind": "roadmap",
       "status": "partial",
       "title": {
-        "ru": "Аудит собственной работы Евы",
-        "en": "Eva self-work audit"
+        "ru": "Аудит и полный редизайн интерфейса",
+        "en": "Interface audit and full redesign"
       },
       "summary": {
-        "ru": "Аудит в работе. В документе отмечены проверка глубины делегирования и сверка локальной ветки. Остальные компоненты ещё не проверены.",
-        "en": "Audit in progress. The document covers delegation depth and local branch reconciliation. Other components remain unchecked."
+        "ru": "Общий дизайн интерфейса и настроек развивается: компактный Улей, понятные статусы и упрощённая навигация. UI 568 выпущен в совместимом комплекте 1369: отдельное ревью убрано, диагностика перенесена в настройки. Живая приёмка ожидается.",
+        "en": "The shared interface and settings design is evolving: a compact Hive, clear statuses and simplified navigation. UI 568 is released in compatible bundle 1369: standalone review is removed and diagnostics move to Settings. Live acceptance is pending."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/213-0-desktop-ui-coherence-and-hive-settings.md"
     },
     {
-      "id": "logs-2026-12-20",
-      "kind": "analysis",
+      "id": "214",
+      "kind": "roadmap",
+      "status": "planned",
+      "title": {
+        "ru": "Улей: модели и рассуждения по ролям",
+        "en": "Hive: role-specific models and reasoning"
+      },
+      "summary": {
+        "ru": "Отдельный выбор моделей и уровня рассуждений для Королевы, исполнителей и ролей без скрытой смены провайдера.",
+        "en": "Separate model and reasoning selection for the Queen, workers and roles without hidden provider switching."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/214-0-hive-role-models.md"
+    },
+    {
+      "id": "215",
+      "kind": "roadmap",
       "status": "partial",
       "title": {
-        "ru": "Сводка журналов за 20 декабря",
-        "en": "December 20 log summary"
+        "ru": "Улей: проверяемая память проектов",
+        "en": "Hive: verified project memory"
       },
       "summary": {
-        "ru": "В доступных журналах: audit — 252 события (3 failure), core — 228, model-trace — 2337, supervisor — 12516. Это подсчёт записей, причины сбоев не установлены. hive, shell-main и shell-updater по указанным путям отсутствовали.",
-        "en": "Available logs contain 252 audit events (3 failure), 228 core, 2337 model-trace and 12516 supervisor entries. These are record counts; failure causes remain unconfirmed. Hive, shell-main and shell-updater were absent at the supplied paths."
+        "ru": "Первый защитный контур памяти опубликован: неподтверждённые сведения не повышают доверие, устаревшие обзоры не используются вслепую. Проверяемый отзыв нужных сведений ещё развивается.",
+        "en": "An initial memory safeguard is published: unverified information cannot increase confidence and stale surveys are not blindly reused. Verified selective recall is still in development."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/site/development/log-summary.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/215-0-hive-verified-project-memory.md"
     },
     {
-      "id": "D-IPC-01",
-      "kind": "decision",
-      "status": "accepted",
+      "id": "216",
+      "kind": "roadmap",
+      "status": "planned",
       "title": {
-        "ru": "Владение состоянием Core",
-        "en": "Core owns state"
+        "ru": "Улей: долговечный граф задач",
+        "en": "Hive: durable task graph"
       },
       "summary": {
-        "ru": "Core владеет исполнением и SQLite. Интерфейс получает состояние через IPC.",
-        "en": "Core owns execution and SQLite. The UI receives state through IPC."
+        "ru": "Королева строит зависимости, исполнители получают независимые этапы; результаты сохраняются для точечного продолжения.",
+        "en": "The Queen constructs task dependencies, workers receive independent stages and results persist for targeted continuation."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/decision-register.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/216-0-hive-durable-task-graph.md"
     },
     {
-      "id": "D-SQL-01",
-      "kind": "decision",
-      "status": "accepted",
+      "id": "217",
+      "kind": "roadmap",
+      "status": "planned",
       "title": {
-        "ru": "Миграции SQLite",
-        "en": "SQLite migrations"
+        "ru": "Улей: изолированные исполнители и интеграция",
+        "en": "Hive: isolated workers and integration"
       },
       "summary": {
-        "ru": "Миграции добавочные и транзакционные. Перед блокирующей миграцией создаётся резервная копия.",
-        "en": "Migrations are additive and transactional. A backup precedes blocking migrations."
+        "ru": "Изолированные рабочие копии исполнителей, единая проверяемая интеграция и безопасная публикация.",
+        "en": "Isolated worker checkouts, unified verifiable integration and safe publication."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/decision-register.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/217-0-hive-isolated-implementation-integration.md"
     },
     {
-      "id": "D-RES-01",
-      "kind": "decision",
-      "status": "accepted",
+      "id": "218",
+      "kind": "roadmap",
+      "status": "partial",
       "title": {
-        "ru": "Локальная работа",
-        "en": "Local operation"
+        "ru": "Улей: текущая цель и этапы задачи",
+        "en": "Hive: current objective and task checklist"
       },
       "summary": {
-        "ru": "Базовый пакет работает без облачного управления, публичного HTTP и внешней телеметрии.",
-        "en": "The base package has no cloud control plane, public HTTP or external telemetry."
+        "ru": "Карточка текущей цели и этапов, отдельная вкладка задачи и подтверждённая привязка к запуску опубликованы на Windows. Живая приёмка и Android продолжаются.",
+        "en": "Current-goal and stage cards, a separate task tab and verified run linkage are published on Windows. Live acceptance and Android integration continue."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/decision-register.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/218-0-hive-current-goal-and-task-checklist.md"
+    },
+    {
+      "id": "219",
+      "kind": "roadmap",
+      "status": "partial",
+      "title": {
+        "ru": "Улей: кинематографическая космическая карта",
+        "en": "Hive: cinematic cosmic map"
+      },
+      "summary": {
+        "ru": "Космическая карта с устойчивыми орбитами, реальными агентами и маршрутами опубликована; синтетические сценарии подтверждены. Проверка плотных живых проектов продолжается.",
+        "en": "A cosmic map with stable orbits, real agents and routes is published; synthetic scenarios are verified. Dense live-project acceptance continues."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/219-0-hive-cinematic-cosmos.md"
     }
   ]
 }

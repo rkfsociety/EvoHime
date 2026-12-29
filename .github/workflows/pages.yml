@@ -44,10 +44,21 @@ jobs:
           assert all(a.strip() and b.strip() for a, b in pairs)
           data = json.loads(Path("site/development/records.json").read_text())
           date.fromisoformat(data["updated"])
+          catalog = Path("docs/plans/README.md").read_text()
+          active_plans = set(re.findall(r"^\| (\d+) \| \[", catalog, re.M))
+          roadmap = {item["id"] for item in data["items"] if item["kind"] == "roadmap"}
+          assert roadmap == active_plans, (roadmap, active_plans)
           ids = set()
           for item in data["items"]:
               assert item["id"] and item["id"] not in ids, item["id"]
               ids.add(item["id"])
+              assert item["kind"] in ("roadmap", "decision"), item["id"]
+              assert item["status"] in ("done", "partial", "progress", "planned", "accepted"), item["id"]
+              if item["kind"] == "roadmap":
+                  assert item["status"] in ("partial", "progress", "planned"), item["id"]
+                  prefix = "https://github.com/rkfsociety/EvoHime/blob/main/"
+                  assert item["source"].startswith(prefix), item["id"]
+                  assert Path(item["source"][len(prefix):]).is_file(), item["source"]
               for field in ("title", "summary"):
                   for lang in ("ru", "en"):
                       assert item[field][lang].strip(), item["id"]
@@ -67,7 +78,7 @@ jobs:
 
           for page, assets in [
               (Path("site/index.html"), ["home.js", "design.css"]),
-              (Path("site/development/index.html"), ["dashboard.js", "testing.js", "dashboard.css", "../design.css"]),
+              (Path("site/development/index.html"), ["dashboard.js", "dashboard.css", "../design.css"]),
           ]:
               html = page.read_text()
               for name in assets:

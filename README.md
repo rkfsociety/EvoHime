@@ -6,7 +6,7 @@
 
 **EvoHime** (Eva) is an open-source assistant that combines conversation, project work, tools and coordinated agents. The Windows application uses Rust and Electron with a local supervised runtime; the Android application has its own mobile interface and shares Core functionality. Model requests use your chosen provider, so a local runtime does not necessarily mean offline inference.
 
-[Website](https://rkfsociety.github.io/EvoHime/) · [Development and test history](https://rkfsociety.github.io/EvoHime/development/) · [Documentation](docs/README.md)
+[Website](https://rkfsociety.github.io/EvoHime/) · [Project development](https://rkfsociety.github.io/EvoHime/development/) · [Documentation](docs/README.md)
 
 ## What Eva can do
 

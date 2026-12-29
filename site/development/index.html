@@ -4,13 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Дорожная карта, анализы и решения EvoHime.">
+  <meta name="description" content="Реализованные возможности и актуальная дорожная карта EvoHime.">
   <title>EvoHime — Развитие проекта</title>
   <link rel="icon" href="../assets/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../design.css">
   <link rel="stylesheet" href="dashboard.css">
   <script src="dashboard.js" defer></script>
-  <script src="testing.js" defer></script>
 </head>
 <body>
 <header class="site-header">
@@ -20,7 +19,6 @@
       <a href="../#features"><bdi lang="ru">Возможности</bdi><bdi lang="en">Features</bdi></a>
       <a href="../#architecture"><bdi lang="ru">Архитектура</bdi><bdi lang="en">Architecture</bdi></a>
       <a href="../#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
-      <a href="#testing"><bdi lang="ru">Тестирование</bdi><bdi lang="en">Testing</bdi></a>
       <a href="../development/" aria-current="page"><bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></a>
     </nav>
     <div class="header-actions">
@@ -29,9 +27,8 @@
       <details class="mobile-nav"><summary aria-label="Menu">☰</summary><nav aria-label="Menu">
         <a href="../#features"><bdi lang="ru">Возможности</bdi><bdi lang="en">Features</bdi></a>
         <a href="../#architecture"><bdi lang="ru">Архитектура</bdi><bdi lang="en">Architecture</bdi></a>
-      <a href="../#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
+        <a href="../#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
         <a href="../development/"><bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></a>
-        <a href="#testing"><bdi lang="ru">Тестирование</bdi><bdi lang="en">Testing</bdi></a>
         <a href="https://github.com/rkfsociety/EvoHime">GitHub ↗</a>
       </nav></details>
     </div>
@@ -40,7 +37,7 @@
 <main class="shell development">
   <section class="dev-hero">
     <p class="eyebrow"><span class="signal"></span>EvoHime / <bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></p>
-    <h1 data-i18n="heading">Развитие проекта</h1>
+    <h1 data-i18n="heading">Развитие Евы</h1>
     <p class="intro" data-i18n="intro"></p>
     <p class="updated" id="updated"></p>
   </section>
@@ -49,28 +46,11 @@
     <div class="stats" id="stats"></div>
     <div class="distribution" id="distribution" aria-hidden="true"></div>
   </section>
-  <section id="testing" class="workspace testing" aria-labelledby="testing-heading">
-    <p class="eyebrow">02 / <bdi lang="ru">Аналитика</bdi><bdi lang="en">Analytics</bdi></p>
-    <h2 id="testing-heading" data-test-text="heading">История тестирования</h2>
-    <p class="intro" data-test-text="intro"></p>
-    <div class="test-filters" id="test-filters"></div>
-    <div class="test-chart">
-      <label><span data-test-text="metric"></span><select id="test-metric"></select></label>
-      <div id="test-bars" role="status"></div>
-    </div>
-    <div id="test-comparisons"></div>
-    <h3 data-test-text="runs"></h3>
-    <div class="test-table-wrap"><table class="test-table"><thead id="test-head"></thead><tbody id="test-body"></tbody></table></div>
-    <h3 data-test-text="issues"></h3>
-    <div id="test-issues" class="cards"></div>
-    <p id="test-status" role="status"></p>
-  </section>
-  <section class="workspace">
-    <div class="workspace-heading"><div><p class="eyebrow">03 / <bdi lang="ru">Каталог</bdi><bdi lang="en">Catalog</bdi></p><h2 data-i18n="catalog"></h2></div></div>
+  <section class="workspace" id="catalog">
+    <div class="workspace-heading"><div><p class="eyebrow">02 / <bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></p><h2 data-i18n="catalog"></h2></div></div>
     <nav class="tabs" aria-label="Разделы">
       <button type="button" data-tab="all" data-i18n="all"></button>
       <button type="button" data-tab="roadmap" data-i18n="roadmap"></button>
-      <button type="button" data-tab="analysis" data-i18n="analysis"></button>
       <button type="button" data-tab="decision" data-i18n="decision"></button>
     </nav>
     <div class="toolbar">

@@ -18,8 +18,12 @@
     const en = lang === "en";
     root.lang = en ? "en" : "ru";
     document.title = en ? "EvoHime — AI assistant for Windows and Android" : russian.title;
-    description.content = en ? "A personal AI assistant for Windows and Android: chats, projects, tasks, agents and GitHub." : russian.description;
-    document.querySelector("nav").setAttribute("aria-label", en ? "Navigation" : "Навигация");
+    description.content = en ? "A personal AI assistant for Windows and Android: conversation, memory, projects, scheduled tasks and Hive agents." : russian.description;
+    document.querySelector(".desktop-nav").setAttribute("aria-label", en ? "Navigation" : "Навигация");
+    document.querySelector(".mobile-nav summary").setAttribute("aria-label", en ? "Menu" : "Меню");
+    document.querySelector(".mobile-nav nav").setAttribute("aria-label", en ? "Menu" : "Меню");
+    document.querySelector(".languages").setAttribute("aria-label", en ? "Language" : "Язык");
+    document.querySelector(".app-window").setAttribute("aria-label", en ? "Illustrative EvoHime interface" : "Пример интерфейса EvoHime");
     buttons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.lang === root.lang)));
     formatDates();
   }
@@ -69,38 +73,8 @@
     return apk.updated_at;
   });
 
-  // Use the dashboard snapshot for both languages and all statuses.
-  dateFor("snapshot", "development/records.json", data => {
-    const labels = {
-      progress: ["В работе", "In progress"],
-      partial: ["Частично готово", "Partially implemented"],
-      planned: ["В планах", "Planned"]
-    };
-    function pair(parent, tag, ru, en) {
-      const node = document.createElement(tag);
-      for (const [lang, text] of [["ru", ru], ["en", en]]) {
-        const part = document.createElement("bdi");
-        part.lang = lang;
-        part.textContent = text;
-        node.append(part);
-      }
-      parent.append(node);
-      return node;
-    }
-    const grid = document.getElementById("directions");
-    for (const id of ["193", "210", "211"]) {
-      const item = data.items.find(entry => entry.id === id);
-      if (!item || !Object.hasOwn(labels, item.status)) continue;
-      const card = document.createElement("article");
-      card.className = "card";
-      pair(card, "span", ...labels[item.status]).className = "card-tag";
-      pair(card, "h3", item.title.ru, item.title.en);
-      pair(card, "p", item.summary.ru, item.summary.en);
-      grid.append(card);
-    }
-    document.getElementById("roadmap").hidden = !grid.childElementCount;
-    return data.updated;
-  });
+  // Use the development snapshot date without repeating technical records on the homepage.
+  dateFor("snapshot", "development/records.json", data => data.updated);
 })();
 
 document.querySelectorAll(".mobile-nav").forEach(menu => {
