@@ -1147,12 +1147,10 @@ function drawOrbitLabels(
         (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
       const isSelected = owns(selected), isHovered = owns(hovered), active = cluster.accessAgentIds.length > 0
       const sectorDisplay = SECTOR_DISPLAY_NAMES[cluster.label.trim().toLowerCase()] ?? cluster.label
-      const detail = camera.zoom > .32 || isSelected || isHovered
-        ? `${cluster.modules.length} ${translate('мод.')} · ${cluster.fileCount} ${translate('файлов')}` : ''
       // Фиксированное вертикальное направление (над планетой): подпись плавно
       // едет вместе с планетой и не прыгает вокруг орбиты при её вращении.
       add(`cluster:${cluster.id}`, { ...position, radius }, { x: 0, y: -1 },
-        sectorDisplay, detail, planetLabelPriority(isSelected, isHovered),
+        sectorDisplay, '', planetLabelPriority(isSelected, isHovered),
         districtTint(cluster.accentHue, 1), active, selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1)
     }
   }
