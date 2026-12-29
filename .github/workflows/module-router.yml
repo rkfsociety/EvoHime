@@ -105,6 +105,9 @@ jobs:
             }
             return @($versions | Sort-Object Value -Descending | Select-Object -First 1)
           }
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/gh-retry.ps1')
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/module-router-release-probe.ps1')
+          $moduleManifest = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'modules.manifest.json') -Raw | ConvertFrom-Json
           $updaterSelected = $false
           foreach ($module in $modules) {
             $versionPath = Join-Path $env:GITHUB_WORKSPACE "release-versions/$module.txt"
@@ -114,6 +117,24 @@ jobs:
             if ($null -eq $current) { throw "Некорректная версия $module`: $currentText" }
             $latest = Latest-Version $module
             $selected = $manualSet.Contains($module) -or ($manual.Count -eq 0 -and ($latest.Count -eq 0 -or $current -gt $latest[0].Value -or $currentText -ne $latest[0].Text))
+            if ($selected -and $manual.Count -eq 0) {
+              # The paginated list can omit a just-published release. Check only
+              # auto-selected candidates, leaving explicit manual runs unchanged.
+              $definition = @($moduleManifest.modules | Where-Object { $_.id -ceq $module })
+              if ($definition.Count -ne 1) { throw "Некорректное описание модуля: $module" }
+              # The shell's published archive differs from its installed exe.
+              $expectedArtifact = if ($module -eq 'shell-host') { 'shell-host.zip' } else { [string]$definition[0].artifact }
+              $selected = Test-ModuleRouterReleaseAbsent -Module $module -Version $currentText -ExpectedArtifact $expectedArtifact -ReadRelease {
+                param($tag)
+                Get-ModuleRouterApiObject -Repository $env:REPOSITORY -Path "releases/tags/$tag" -AllowNotFound
+              } -ReadTag {
+                param($tag)
+                Get-ModuleRouterApiObject -Repository $env:REPOSITORY -Path "git/ref/tags/$tag" -AllowNotFound
+              } -ReadManifest {
+                param($id)
+                Get-ModuleRouterApiObject -Repository $env:REPOSITORY -Path "releases/assets/$id" -Accept 'application/octet-stream'
+              }
+            }
             if ($module -eq 'updater') { $updaterSelected = $selected }
             $value = $selected.ToString().ToLowerInvariant()
             "$module=$value" >> $env:GITHUB_OUTPUT

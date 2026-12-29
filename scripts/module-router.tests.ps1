@@ -214,4 +214,56 @@ foreach ($module in $manifestModules) {
 }
 $coreCargoToml = Get-Content -LiteralPath (Join-Path $root 'crates\evohime-core\Cargo.toml') -Raw
 if ($coreCargoToml -match '(?m)^\s*evohime-hive\s*=') { throw 'evohime-core must not depend directly on evohime-hive; use evohime-hive-contract.' }
+
+# The observed failure: the paginated list omitted model-router 0.0.22.
+# An automatic candidate must consult the exact release and must not publish
+# over an existing tag. The injected readers avoid any live network calls.
+. (Join-Path $PSScriptRoot 'module-router-release-probe.ps1')
+if ($router -notmatch 'if \(\$selected -and \$manual\.Count -eq 0\)' -or
+    $router -notmatch 'Test-ModuleRouterReleaseAbsent -Module \$module -Version \$currentText' -or
+    -not $router.Contains('"releases/tags/$tag"') -or -not $router.Contains('"git/ref/tags/$tag"')) {
+    throw 'Automatic module routing must explicitly probe the exact release and tag, not alter manual selection.'
+}
+$hash = 'a' * 64
+$tag = 'module-model-router-v0.0.22'
+$fixtureRelease = [PSCustomObject]@{
+    tag_name = $tag; draft = $false; prerelease = $false; published_at = '2026-12-29T12:00:00Z'
+    assets = @(
+        [PSCustomObject]@{ id = 1; name = 'model-router.manifest.json'; size = 100; state = 'uploaded' }
+        [PSCustomObject]@{ id = 2; name = 'evohime-model-router.exe'; size = 123; state = 'uploaded'; digest = "sha256:$hash" }
+    )
+}
+$fixtureManifest = [PSCustomObject]@{
+    schema = 'evohime.module-release.v1'; module = 'model-router'; version = '0.0.22'
+    release_tag = $tag; artifact = 'evohime-model-router.exe'; size = 123; sha256 = $hash
+}
+function Test-AutoRouterCandidate([scriptblock]$ReadRelease, [scriptblock]$ReadTag, [scriptblock]$ReadManifest) {
+    return Test-ModuleRouterReleaseAbsent -Module 'model-router' -Version '0.0.22' -ExpectedArtifact 'evohime-model-router.exe' -ReadRelease $ReadRelease -ReadTag $ReadTag -ReadManifest $ReadManifest
+}
+function Assert-AutoRouterRejects([scriptblock]$Command, [string]$Failure) {
+    $rejected = $false
+    try { & $Command | Out-Null } catch { $rejected = $true }
+    if (-not $rejected) { throw $Failure }
+}
+if (Test-AutoRouterCandidate { param($requested) if ($requested -cne 'module-model-router-v0.0.22') { throw 'Wrong exact release tag.' }; $fixtureRelease } { throw 'Tag lookup must not be needed when release exists.' } { param($id) if ($id -ne 1) { throw 'Wrong manifest ID.' }; $fixtureManifest }) {
+    throw 'Published exact version omitted from list was selected again.'
+}
+if (-not (Test-AutoRouterCandidate { $null } { param($requested) if ($requested -cne 'module-model-router-v0.0.22') { throw 'Wrong exact Git tag.' }; $null } { throw 'Missing release has no manifest.' })) {
+    throw 'Confirmed absence of both release and tag must permit publication.'
+}
+Assert-AutoRouterRejects { Test-AutoRouterCandidate { $null } { [PSCustomObject]@{ ref = "refs/tags/$tag" } } { throw 'Unexpected manifest read.' } } 'Existing Git tag without release was treated as unpublished.'
+Assert-AutoRouterRejects { Test-AutoRouterCandidate { throw 'HTTP 503' } { $null } { $null } } 'Release API error was treated as absence.'
+Assert-AutoRouterRejects { Test-AutoRouterCandidate { $null } { throw 'HTTP 403' } { $null } } 'Tag API error was treated as absence.'
+$fixtureManifest.version = '0.0.21'
+Assert-AutoRouterRejects { Test-AutoRouterCandidate { $fixtureRelease } { $null } { $fixtureManifest } } 'Manifest for another version was accepted.'
+$fixtureManifest.version = '0.0.22'
+$fixtureRelease.assets[1].size = 456
+Assert-AutoRouterRejects { Test-AutoRouterCandidate { $fixtureRelease } { $null } { $fixtureManifest } } 'Mismatched artifact size was accepted.'
+$fixtureRelease.assets[1].size = 123
+$fixtureRelease.assets[1].digest = 'sha256:' + ('b' * 64)
+Assert-AutoRouterRejects { Test-AutoRouterCandidate { $fixtureRelease } { $null } { $fixtureManifest } } 'Mismatched artifact digest was accepted.'
+$fixtureRelease.assets[1].digest = "sha256:$hash"
+$fixtureRelease.draft = $true
+Assert-AutoRouterRejects { Test-AutoRouterCandidate { $fixtureRelease } { $null } { $fixtureManifest } } 'Draft release was treated as published.'
+
 Write-Host 'module-router smoke tests passed.'
