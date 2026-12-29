@@ -24,6 +24,7 @@ it('keeps an API task read-only and shared regardless of workspace defaults unti
     invoke: (async (command: RendererCommand, payload: unknown) => {
       calls.push({ command, payload })
       if (command === 'chat.open') return ok(chat)
+      if (command === 'chat.list') return ok([])
       if (command === 'workspace.list') return ok({ selected: workspace, permissionMode: 'full', options: [] })
       return ok({ selected: workspace, options: [] })
     }) as EvoHimeApiV1['invoke'],

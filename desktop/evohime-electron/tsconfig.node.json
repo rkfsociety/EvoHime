@@ -28,6 +28,7 @@
     "src/shared/**/*.ts",
     "tests/**/*.ts",
     "src/renderer/src/components/hive/pulse-studio-diagnostics.ts",
+    "src/renderer/src/ordinary-chat-navigation.ts",
     "electron.vite.config.ts",
     "vite.studio.config.ts",
     "vitest.config.ts"
