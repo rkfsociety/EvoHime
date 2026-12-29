@@ -1,10 +1,8 @@
 # План 208.0 — Автоматическая калибровка лимитов моделей
 
-Статус: active implementation contract. План заменяет ручной ввод чисел по
-умолчанию обучаемыми RPM/RPH/RP4H/RPD, сохраняя ручной режим и существующий
-Core-owned model gateway.
+Статус: Частично: scoped evidence, durable estimates, ручные лимиты и cooldown. Проверить автоматический admission и продолжение одного запроса после rate limit без увеличения прав. Сохраняются ручной режим и существующий Core-owned model gateway.
 
-## Контекст checkout
+## Исходный контекст checkout (исторический)
 
 - `ModelRateLimitConfig` и ProviderForm уже хранят четыре числовых лимита;
   ноль в ручной конфигурации означает отсутствие локального cap.
@@ -13,7 +11,7 @@ Core-owned model gateway.
   модели в `OperationsPanel` учитывается черновик настроек. При добавлении Auto
   сохранить это поведение и проверить миграцию обоих маршрутов.
 - `ModelGateway` проверяет rolling-окна перед отправкой и ждёт следующий слот.
-  Счётчики `RequestGate` пока процессные и индексируются моделью.
+  Существуют scoped markers и durable estimates; ожидающая отправка остаётся process-local.
 - Gateway разбирает `Retry-After` и provider pacing hints, но общий retry
   ограничен числом попыток; после этого rate-limit ответ может стать ошибкой.
 - Core уже журналирует model dispatch; Hive получает агрегаты dispatch-окон

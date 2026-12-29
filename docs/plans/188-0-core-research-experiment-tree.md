@@ -1,6 +1,6 @@
 # План 188.0 — Core-owned research experiment tree и bounded autoresearch loop
 
-Статус: active implementation contract. Исходный issue #164 удаляется после сохранения плана; план не означает, что функциональность уже реализована.
+Статус: Запланировано: метаданные эксперимента и изолированные worktree существуют. Связать один эксперимент с точной базой, исполнением и сопоставимой метрикой. Исторический источник — issue #164.
 
 ## Цель
 
@@ -8,7 +8,7 @@
 
 ## Основание checkout
 
-autonomous_metric_experiment_runtime.rs/store и task_worktree_isolation.rs/store сейчас задают metadata contracts, а не полноценный executor. ArtifactStore, child/task runtime, versioned invocation owners, Benchmark Matrix, evidence, resource pressure, PolicyGate и receipts — интеграционные owners; их следует расширить без параллельного runtime.
+`autonomous_metric_experiment_runtime` и store задают metadata contracts. Существующий task-worktree owner умеет создавать изолированное Git-окружение; сквозной campaign executor на их базе ещё не подтверждён. ArtifactStore, child/task runtime, versioned invocation owners, Benchmark Matrix, evidence, resource pressure, PolicyGate и receipts — интеграционные owners; их следует расширить без параллельного runtime.
 
 ## Граница
 

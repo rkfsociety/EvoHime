@@ -1,6 +1,6 @@
 # План 195.0 — Core-owned capability extension contracts и workflow composition
 
-Статус: active implementation contract. План использует существующие capability, skill, tool и workflow owners; динамическое исполнение произвольных plugins не входит в scope.
+Статус: Запланировано: реестр, capability facade и workflow builder существуют. Закреплять версию и schema hash capability в одном workflow, отклонять несовместимый adapter.
 
 ## Цель
 Сделать возможности EvoHime модульными и композиционными: описывать их версионированными контрактами, проверять совместимость/permissions до исполнения, подключать только доверенные и установленные adapters, собирать повторно используемые workflows из существующих capabilities и показывать lifecycle расширений.

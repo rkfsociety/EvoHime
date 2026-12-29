@@ -1,12 +1,12 @@
 # План 194.0 — Core-owned Background Jobs Control Center
 
-Статус: active implementation contract. План развивает существующий background-execution/v1 и desktop projections; он не создаёт новый job runtime.
+Статус: Частично: Core выполняет фоновые задачи; единого пользовательского центра нет. Подключить bounded view очереди и статусов, отмену и восстановление через владельца задачи.
 
 ## Цель
 Сделать длительные и detached задачи Евы управляемыми: единый центр текущих/ожидающих/завершённых задач, прогресс, источник запуска, зависимости, результаты, ошибки, отмена и восстановление после перезапуска. Пользователь должен различать выполнение, ожидание ресурса, ожидание approval, partial result и неизвестный исход.
 
 ## Основание checkout
-Plan 132 уже реализовал Core-owned background-execution/v1, schema v103, bounded queues/waits/wakeups/attempt history, restart reconciliation, generation-fenced wake transitions и authenticated IPC command 262/event 107. Shell получает redacted projection, но отдельного Background Execution UI нет. OperationsPanel уже показывает часть child jobs и Pulse. План закрывает UX/операционные пробелы поверх действующих owners.
+Plan 132 уже реализовал Core-owned background-execution/v1, schema v103, bounded queues/waits/wakeups/attempt history, restart reconciliation, generation-fenced wake transitions и authenticated IPC command 262/event 107. Shell получает redacted projection; `BackgroundExecutionPanel.tsx` существует как технический компонент с тестом, но не подключён к production-навигации. OperationsPanel показывает часть child jobs и Pulse; нужен понятный существующий пользовательский контекст, а не техническая вкладка. План закрывает UX/операционные пробелы поверх действующих owners.
 
 ## Граница
 Core остаётся владельцем lifecycle, status, scheduling, retry, cancellation, leases, persistence и recovery. Electron получает только bounded redacted projection и отправляет typed user intent через authenticated IPC. Используются existing automation/workflow/agent/goal/human-work/remote-task owners и план 132. Новый scheduler, job table, retry loop или side-effect executor запрещён.

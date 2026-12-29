@@ -1,6 +1,6 @@
 # План 210.0 — Eva Device Hub: управление внешними устройствами с Android
 
-Статус: новый implementation contract; реализация не начата. Цель: Ева из чата, голоса и в перспективе Улья управляет доверенными устройствами по LAN, USB OTG и Bluetooth без обязательного облака.
+Статус: Частично: локальный реестр устройств, миграция v191 и Android UI опубликованы. Реализовать pairing одного доверенного устройства и безопасный read-only status. Цель — управление доверенными устройствами по LAN, USB OTG и Bluetooth без обязательного облака.
 
 ## Основание
 В android/native/src/mobile_tools.rs действует ограниченный allowlist и PortableToolHost; AndroidManifest.xml разрешает INTERNET, запрещает cleartext traffic, использует foreground dataSync. В crates/evohime-computer-use/src/mobile_device_automation_runtime.rs контракт v1 metadata-only, external_effect=false; не выдавать его за исполнитель. План 187 отвечает за Windows Computer Use; его backend переиспользовать, не дублировать. Перед реализацией сверить актуальный код, current-state, architecture, security и manifest.
