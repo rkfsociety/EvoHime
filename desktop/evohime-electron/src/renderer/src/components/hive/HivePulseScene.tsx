@@ -1075,8 +1075,26 @@ const PLANET_LABEL_FONT_PX = 12
 const PLANET_LABEL_PADDING_PX = 22
 const planetLabelWidthCache = new Map<string, number>()
 
+const MAX_PLANET_WORD_LENGTH = 13
+
+function fullSectorLabelText(label: string): string {
+  const clean = label.trim()
+  return SECTOR_DISPLAY_NAMES[clean.toLowerCase()] ?? clean
+}
+
+/** Название для самой планеты: всегда ровно 1 короткое слово (≤ 13 символов),
+ * чтобы планета не раздувалась до колоссальных размеров на любом проекте.
+ */
 function sectorLabelText(label: string): string {
-  return SECTOR_DISPLAY_NAMES[label.trim().toLowerCase()] ?? label
+  const mapped = fullSectorLabelText(label)
+  const firstToken = mapped
+    .split(/[\s,:;/|\\()]+/u)
+    .map((part) => part.trim())
+    .find((part) => part.length > 0) ?? mapped
+  const cleaned = firstToken.replace(/^[-–—]+|[-–—]+$/gu, '') || mapped
+  const chars = Array.from(cleaned)
+  if (chars.length <= MAX_PLANET_WORD_LENGTH) return cleaned
+  return `${chars.slice(0, MAX_PLANET_WORD_LENGTH - 1).join('')}…`
 }
 
 function measurePlanetLabelWidth(ctx: CanvasRenderingContext2D, text: string): number {
@@ -3140,7 +3158,7 @@ export function HivePulseScene({
     if (selected.kind === 'cluster' || selected.kind === 'module') {
       for (const cityLayout of [layout.primary, ...layout.secondary]) {
         for (const cluster of cityLayout.clusters) {
-          const sectorName = sectorLabelText(cluster.label)
+          const sectorName = fullSectorLabelText(cluster.label)
           const accent = districtTint(cluster.accentHue, 1)
           if (selected.kind === 'cluster' && cluster.id === selected.id) {
             const activeCount = cluster.accessAgentIds.length
