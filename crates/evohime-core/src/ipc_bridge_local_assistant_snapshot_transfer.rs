@@ -6,14 +6,11 @@
 //! A durable operation tombstone must prevent a new transfer on replay or
 //! after restart; this RAM-only type deliberately does not mint authorization.
 
-pub(super) const MAX_SNAPSHOT_BYTES: usize = 512 * 1024;
 pub(super) const MAX_APPEARANCE_SNAPSHOT_BYTES: usize = 160 * 1024;
 pub(super) const MAX_OWNER_CHUNK_BYTES: usize = 4096;
-const MAX_WIDTH: u32 = 1280;
-const MAX_HEIGHT: u32 = 800;
 const MAX_APPEARANCE_WIDTH: u32 = 960;
 const MAX_APPEARANCE_HEIGHT: u32 = 720;
-const MAX_TRANSFER_TTL_MS: i64 = 15_000;
+const MAX_TRANSFER_TTL_MS: i64 = 5_000;
 
 /// The server-created exact authorization identity; no paths or prompts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +56,6 @@ impl SnapshotTransfer {
         height: u32,
     ) -> Result<Self, &'static str> {
         let (max_bytes, max_width, max_height) = match binding.region.as_str() {
-            "app_window" => (MAX_SNAPSHOT_BYTES, MAX_WIDTH, MAX_HEIGHT),
             "appearance_theme_cards" => (
                 MAX_APPEARANCE_SNAPSHOT_BYTES,
                 MAX_APPEARANCE_WIDTH,
@@ -207,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn region_bounds_allow_window_png_while_keeping_appearance_limits_tight() {
+    fn window_region_is_unavailable_and_appearance_limits_remain_tight() {
         let data = fixture();
         let digest = crate::sha256_hex(&data);
         let appearance = binding();
@@ -235,8 +231,8 @@ mod tests {
             1280,
             800,
         )
-        .is_ok());
-        assert!(SnapshotTransfer::new(window, 1, data.len(), &digest, 1281, 800).is_err());
+        .is_err());
+        assert!(SnapshotTransfer::new(window, 1, data.len(), &digest, 1, 1).is_err());
     }
 
     fn fixture() -> Vec<u8> {

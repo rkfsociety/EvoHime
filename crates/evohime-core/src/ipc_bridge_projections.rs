@@ -935,7 +935,6 @@ pub(crate) fn core_info() -> generated::CoreInfo {
             "local_assistant_chat_lifecycle".into(),
             "local_assistant_ui_view".into(),
             "local_assistant_ui_snapshot".into(),
-            "local_assistant_ui_window_snapshot".into(),
             "task_checkpoint".into(),
             "skills".into(),
             "goals".into(),

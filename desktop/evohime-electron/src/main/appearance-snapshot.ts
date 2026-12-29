@@ -1,8 +1,8 @@
 /**
- * Narrow visual capture primitives for the separately approved local-assistant
+ * Narrow visual capture primitive for the separately approved local-assistant
  * snapshot protocol. This module has no IPC entry point, timer, file output,
- * or authority to mint/extend a grant. Only the authenticated, redeemed
- * one-shot owner lease worker calls these functions.
+ * or authority to mint/extend a grant. Do not expose it until a signed,
+ * single-use owner lease and trusted renderer attestation are wired.
  */
 import type { BrowserWindow, Rectangle, WebFrameMain } from 'electron'
 
@@ -11,15 +11,6 @@ const MAX_SOURCE_HEIGHT = 1200
 const MAX_WIDTH = 960
 const MAX_HEIGHT = 720
 const MAX_PNG_BYTES = 160 * 1024
-
-const MAX_WINDOW_WIDTH = 1280
-const MAX_WINDOW_HEIGHT = 800
-const MAX_WINDOW_PNG_BYTES = 512 * 1024
-const WINDOW_SCALE_TARGETS: ReadonlyArray<readonly [number, number]> = [
-  [MAX_WINDOW_WIDTH, MAX_WINDOW_HEIGHT],
-  [960, 600],
-  [720, 450]
-]
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 
 export type AppearanceSnapshotRegion = {
@@ -29,14 +20,6 @@ export type AppearanceSnapshotRegion = {
   /** Changes on navigation, overlay/draft, frame geometry or focus transition. */
   readonly presentationEpoch: string
   readonly rect: Readonly<Rectangle>
-}
-
-export type WindowSnapshotRegion = {
-  readonly kind: 'app_window'
-  readonly navigationOperationId: null
-  readonly viewGeneration: null
-  readonly presentationEpoch: string
-  readonly rect: null
 }
 
 type Failure = 'blocked' | 'stale' | 'image_too_large' | 'capture_failed'
@@ -54,45 +37,21 @@ type Input = {
   readonly leaseStillValid: () => boolean
   /** Must be supplied by the trusted renderer worker, not by an API caller.
    * It returns null unless the exact allowlisted opaque theme card area is
-   * fully visible and no protected overlay or draft is present. */
+   * fully visible, foreground, and no protected overlay or draft is present. */
   readonly attest: () => Promise<AppearanceSnapshotRegion | null>
 }
 
-type WindowInput = {
-  readonly window: BrowserWindow
-  readonly frame: WebFrameMain
-  readonly getOwnerWindow: () => BrowserWindow | null
-  /** Supplied only by the authenticated, redeemed one-shot owner request. */
-  readonly leaseStillValid: () => boolean
-  /** Activates and verifies the renderer's transient secret-redaction shield.
-   * Returns null if redaction could not be guaranteed or the view is hidden. */
-  readonly attest: () => Promise<WindowSnapshotRegion | null>
-}
-
-function baseReady(window: BrowserWindow, frame: WebFrameMain, getOwnerWindow: () => BrowserWindow | null, leaseStillValid: () => boolean): boolean {
+function ready(input: Input): boolean {
+  const window = input.window
   try {
-    return leaseStillValid() && window === getOwnerWindow()
+    return input.leaseStillValid() && window === input.getOwnerWindow()
       && !window.isDestroyed() && !window.isMinimized() && window.isVisible()
-      && window.isEnabled()
+      && window.isFocused() && window.isEnabled()
       && !window.webContents.isDestroyed() && !window.webContents.isCrashed()
       && !window.webContents.isLoadingMainFrame() && !window.webContents.isDevToolsOpened()
-      && window.webContents.mainFrame === frame
+      && window.webContents.mainFrame === input.frame && window.webContents.getZoomFactor() === 1
+      && !window.getChildWindows().some(child => !child.isDestroyed() && child.isVisible() && child.isModal())
   } catch { return false }
-}
-
-function ready(input: Input): boolean {
-  try {
-    // Do not require window focus: webContents.capturePage reads Chromium's
-    // own renderer framebuffer, never the desktop or overlapping windows, and
-    // an external assistant caller is normally the focused process.
-    return baseReady(input.window, input.frame, input.getOwnerWindow, input.leaseStillValid)
-      && input.window.webContents.getZoomFactor() === 1
-      && !input.window.getChildWindows().some(child => !child.isDestroyed() && child.isVisible() && child.isModal())
-  } catch { return false }
-}
-
-function windowReady(input: WindowInput): boolean {
-  return baseReady(input.window, input.frame, input.getOwnerWindow, input.leaseStillValid)
 }
 
 function validRegion(input: Input, region: AppearanceSnapshotRegion): boolean {
@@ -110,34 +69,11 @@ function validRegion(input: Input, region: AppearanceSnapshotRegion): boolean {
     && rect.x + rect.width <= width && rect.y + rect.height <= height
 }
 
-function validWindowRegion(region: WindowSnapshotRegion): boolean {
-  return region.kind === 'app_window'
-    && region.navigationOperationId === null
-    && region.viewGeneration === null
-    && region.rect === null
-    && typeof region.presentationEpoch === 'string' && region.presentationEpoch.length > 0
-    && region.presentationEpoch.length <= 128
-}
-
 function matches(a: AppearanceSnapshotRegion, b: AppearanceSnapshotRegion): boolean {
   return a.kind === b.kind && a.navigationOperationId === b.navigationOperationId
     && a.viewGeneration === b.viewGeneration && a.presentationEpoch === b.presentationEpoch
     && a.rect.x === b.rect.x && a.rect.y === b.rect.y
     && a.rect.width === b.rect.width && a.rect.height === b.rect.height
-}
-
-function matchesWindow(a: WindowSnapshotRegion, b: WindowSnapshotRegion): boolean {
-  return a.kind === b.kind && a.presentationEpoch === b.presentationEpoch
-}
-
-function validPng(bytes: Buffer, maxBytes: number, maxWidth: number, maxHeight: number): { width: number; height: number } | 'too_large' | 'invalid' {
-  if (bytes.length > maxBytes) return 'too_large'
-  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)
-    || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR') return 'invalid'
-  const width = bytes.readUInt32BE(16)
-  const height = bytes.readUInt32BE(20)
-  if (width <= 0 || width > maxWidth || height <= 0 || height > maxHeight) return 'invalid'
-  return { width, height }
 }
 
 /**
@@ -166,72 +102,19 @@ export async function captureAppearanceSnapshot(input: Input): Promise<Appearanc
       quality: 'best'
     })
     const bytes = image.toPNG()
-    const check = validPng(bytes, MAX_PNG_BYTES, MAX_WIDTH, MAX_HEIGHT)
-    if (check === 'too_large') return { state: 'image_too_large' }
-    if (check === 'invalid') return { state: 'capture_failed' }
-    // Encoding can take time: repeat the signed scope/owner and
+    if (bytes.length > MAX_PNG_BYTES) return { state: 'image_too_large' }
+    if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)
+      || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR') return { state: 'capture_failed' }
+    const width = bytes.readUInt32BE(16)
+    const height = bytes.readUInt32BE(20)
+    if (width <= 0 || width > MAX_WIDTH || height <= 0 || height > MAX_HEIGHT) return { state: 'capture_failed' }
+    // Encoding can take time: repeat the signed scope/owner/foreground and
     // renderer stability check immediately before bytes leave this primitive.
     const final = await input.attest()
     if (!final || !ready(input) || !validRegion(input, final) || !matches(before, final)) return { state: 'stale' }
-    return { state: 'captured', mimeType: 'image/png', width: check.width, height: check.height, bytes }
+    return { state: 'captured', mimeType: 'image/png', width, height, bytes }
   } catch {
     // No raw exceptions or image bytes leave the failure branch.
-    return { state: 'capture_failed' }
-  }
-}
-
-/**
- * Captures Eva's own full BrowserWindow WebContents — including open tabs,
- * settings, and in-DOM modal dialogs — while the renderer's transient secret
- * redaction shield is active. Never captures the OS desktop or other apps.
- */
-export async function captureWindowSnapshot(input: WindowInput): Promise<AppearanceSnapshotResult> {
-  if (!windowReady(input)) return { state: 'blocked' }
-  try {
-    const before = await input.attest()
-    if (!before || !windowReady(input) || !validWindowRegion(before)) return { state: 'blocked' }
-    const image = await input.window.webContents.capturePage()
-    const after = await input.attest()
-    if (!after || !windowReady(input) || !validWindowRegion(after) || !matchesWindow(before, after)) return { state: 'stale' }
-    if (image.isEmpty()) return { state: 'capture_failed' }
-    const original = image.getSize()
-    if (!Number.isSafeInteger(original.width) || !Number.isSafeInteger(original.height)
-      || original.width <= 0 || original.height <= 0
-      || original.width > 16_384 || original.height > 16_384) return { state: 'capture_failed' }
-    let encoded: { width: number; height: number; bytes: Buffer } | null = null
-    let sawTooLarge = false
-    for (const [targetWidth, targetHeight] of WINDOW_SCALE_TARGETS) {
-      const scale = Math.min(1, targetWidth / original.width, targetHeight / original.height)
-      const candidate = scale < 1
-        ? image.resize({
-          width: Math.max(1, Math.floor(original.width * scale)),
-          height: Math.max(1, Math.floor(original.height * scale)),
-          quality: 'best'
-        })
-        : image
-      const bytes = candidate.toPNG()
-      const check = validPng(bytes, MAX_WINDOW_PNG_BYTES, MAX_WINDOW_WIDTH, MAX_WINDOW_HEIGHT)
-      if (check === 'too_large') {
-        sawTooLarge = true
-        bytes.fill(0)
-        continue
-      }
-      if (check === 'invalid') {
-        bytes.fill(0)
-        return { state: 'capture_failed' }
-      }
-      encoded = { width: check.width, height: check.height, bytes }
-      break
-    }
-    if (!encoded) return { state: sawTooLarge ? 'image_too_large' : 'capture_failed' }
-    // Verify grant, window state, and active secret shield before releasing bytes.
-    const final = await input.attest()
-    if (!final || !windowReady(input) || !validWindowRegion(final) || !matchesWindow(before, final)) {
-      encoded.bytes.fill(0)
-      return { state: 'stale' }
-    }
-    return { state: 'captured', mimeType: 'image/png', width: encoded.width, height: encoded.height, bytes: encoded.bytes }
-  } catch {
     return { state: 'capture_failed' }
   }
 }

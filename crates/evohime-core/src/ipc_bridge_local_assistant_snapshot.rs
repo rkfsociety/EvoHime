@@ -10,9 +10,8 @@ use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
 
 const APPEARANCE_TTL: i64 = 30_000;
-const WINDOW_TTL: i64 = 45_000;
-const LEASE: i64 = 20_000;
-const AUTHORIZED: i64 = 15_000;
+const LEASE: i64 = 15_000;
+const AUTHORIZED: i64 = 5_000;
 const MAX_REQUESTS: i64 = 4096;
 const MAX_PER_CONNECTION: i64 = 128;
 const MAX_CHUNK_BASE64: usize = 5464;
@@ -305,8 +304,11 @@ fn row_authorized(db: &Connection, row: &Row, current: i64) -> bool {
         {
             return false;
         }
+        // The existing owner scope was explicitly limited to appearance cards.
+        // Full-window capture is unavailable until a distinct scope and safe
+        // immutable redaction/presentation proof are implemented.
         if row.is_window() {
-            return true;
+            return false;
         }
         match (row.navigation.as_deref(), row.generation.as_deref()) {
             (Some(navigation), Some(generation)) => {
@@ -335,10 +337,9 @@ fn expire(db: &Connection, current: i64) -> Result<(), &'static str> {
         [current],
     ).map_err(|_| "storage_failed")?;
     db.execute(
-        "UPDATE local_assistant_ui_window_snapshots SET state=CASE WHEN state IN ('authorized','captured') THEN 'unknown' ELSE 'expired' END,
-         lease=NULL,owner_session=NULL,lease_expires=NULL WHERE state IN ('pending','leased','authorized','captured')
-         AND (expires_at<=?1 OR (state IN ('leased','authorized','captured') AND lease_expires<=?1))",
-        [current],
+        "UPDATE local_assistant_ui_window_snapshots SET state=CASE WHEN state IN ('authorized','captured') THEN 'unknown' ELSE 'stale' END,
+         lease=NULL,owner_session=NULL,lease_expires=NULL WHERE state IN ('pending','leased','authorized','captured')",
+        [],
     ).map_err(|_| "storage_failed")?;
     // Check RAM transfer even if no signed caller consumes it; every poll
     // sweeps expiry or regrant. A restarted Core never reconstructs pixels.
@@ -436,11 +437,18 @@ pub(super) fn submit_or_receipt(
     if !valid_proposal_id(operation) || !authorized(grant, current) {
         return Err("permission_denied");
     }
+    if matches!(target, Some(Target::AppWindow)) {
+        return Err("snapshot_not_available");
+    }
     let db = database.connection();
     schema(db)?;
     expire(db, current)?;
     let previous = load(db, &grant.connection_id, operation)?;
     if let Some(row) = previous {
+        if row.is_window() {
+            discard(&row);
+            return Err("snapshot_not_available");
+        }
         if row.revision != grant.revision
             || public_fingerprint(&grant.external_identity)? != row.fingerprint
         {
@@ -495,19 +503,10 @@ pub(super) fn submit_or_receipt(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| "storage_failed")?;
-    let (total_window, own_window): (i64, i64) = db
-        .query_row(
-            "SELECT count(*),count(CASE WHEN connection_id=?1 THEN 1 END) FROM local_assistant_ui_window_snapshots",
-            [&grant.connection_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| "storage_failed")?;
-    if total_appearance.saturating_add(total_window) >= MAX_REQUESTS
-        || own_appearance.saturating_add(own_window) >= MAX_PER_CONNECTION
-    {
+    if total_appearance >= MAX_REQUESTS || own_appearance >= MAX_PER_CONNECTION {
         return Err("snapshot_capacity");
     }
-    // Single outstanding capture across both snapshot types, no background queue or replay.
+    // Single outstanding appearance capture, no background queue or replay.
     let active_appearance: i64 = db
         .query_row(
             "SELECT count(*) FROM local_assistant_ui_snapshots WHERE state IN ('pending','leased','authorized','captured')",
@@ -515,14 +514,7 @@ pub(super) fn submit_or_receipt(
             |r| r.get(0),
         )
         .map_err(|_| "storage_failed")?;
-    let active_window: i64 = db
-        .query_row(
-            "SELECT count(*) FROM local_assistant_ui_window_snapshots WHERE state IN ('pending','leased','authorized','captured')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| "storage_failed")?;
-    if active_appearance != 0 || active_window != 0 {
+    if active_appearance != 0 {
         return Err("snapshot_busy");
     }
     let fingerprint = public_fingerprint(&grant.external_identity)?;
@@ -559,20 +551,7 @@ pub(super) fn submit_or_receipt(
             )
             .map_err(|_| "storage_failed")?;
         }
-        Target::AppWindow => {
-            db.execute(
-                "INSERT INTO local_assistant_ui_window_snapshots(connection_id,operation_id,grant_revision,fingerprint,state,expires_at)
-                 VALUES(?1,?2,?3,?4,'pending',?5)",
-                params![
-                    grant.connection_id,
-                    operation,
-                    grant.revision,
-                    fingerprint,
-                    current.saturating_add(WINDOW_TTL).min(grant.expires_at_ms)
-                ],
-            )
-            .map_err(|_| "storage_failed")?;
-        }
+        Target::AppWindow => return Err("snapshot_not_available"),
     }
     Ok(project(
         &load(db, &grant.connection_id, operation)?.ok_or("storage_failed")?,
@@ -951,7 +930,7 @@ pub(super) fn owner_finish(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{all_projects_scope, approve_pairing, request_pairing, revoke_grant};
+    use super::super::{all_projects_scope, approve_pairing, request_pairing};
     use super::*;
     use evohime_service_contract::remote_conversation_channels::{ConnectionState, Provider};
 
@@ -1088,7 +1067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn app_window_snapshot_requires_scope_capability_and_consumes_once() {
+    async fn app_window_unavailable_even_with_appearance_scope_or_legacy_rows() {
         let dir = tempfile::tempdir().unwrap();
         let journal = crate::EventJournal::open(dir.path().join("events.db")).unwrap();
         let db = journal.database().lock().await;
@@ -1099,114 +1078,89 @@ mod tests {
             submit_or_receipt(&db, &denied, &op, Some(&Target::AppWindow), now()),
             Err("permission_denied")
         );
-        let pending =
-            submit_or_receipt(&db, &allowed, &op, Some(&Target::AppWindow), now()).unwrap();
-        assert_eq!(pending["region"], "app_window");
-        assert_eq!(pending["state"], "pending");
-        assert!(pending["navigation_operation_id"].is_null());
-        assert!(pending["view_generation"].is_null());
-
-        // Legacy Shell without window capability never receives an app_window lease.
+        assert_eq!(
+            submit_or_receipt(&db, &allowed, &op, Some(&Target::AppWindow), now()),
+            Err("snapshot_not_available")
+        );
         assert_eq!(
             owner_request(&db, "legacy-shell", false).unwrap()["request"],
             Value::Null
         );
-        let lease = owner_request(&db, "window-shell", true).unwrap()["request"].clone();
-        assert_eq!(lease["region"], "app_window");
-        assert_eq!(lease["operation_id"], op);
-        let token = lease["lease"].as_str().unwrap().to_owned();
-        let auth = owner_authorize(
-            &db,
-            "window-shell",
-            true,
-            &allowed.connection_id,
-            allowed.revision,
-            OwnerLease {
-                operation_id: op.clone(),
-                lease: token.clone(),
-                view_generation: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(auth["state"], "authorized");
-        assert_eq!(auth["region"], "app_window");
-
-        let png = png_fixture(1280, 800);
-        owner_begin(
-            &db,
-            "window-shell",
-            true,
-            &allowed.connection_id,
-            allowed.revision,
-            OwnerBegin {
-                operation_id: op.clone(),
-                lease: token.clone(),
-                view_generation: None,
-                width: 1280,
-                height: 800,
-                total_bytes: png.len(),
-                sha256: crate::sha256_hex(&png),
-            },
-        )
-        .unwrap();
-        let chunk = owner_chunk(
-            &db,
-            "window-shell",
-            true,
-            &allowed.connection_id,
-            allowed.revision,
-            OwnerChunk {
-                operation_id: op.clone(),
-                lease: token,
-                view_generation: None,
-                index: 0,
-                chunk_base64: STANDARD.encode(&png),
-                final_chunk: true,
-            },
-        )
-        .unwrap();
-        assert_eq!(chunk["state"], "captured");
-        // Replaying request returns metadata only, never image bytes.
-        let replay =
-            submit_or_receipt(&db, &allowed, &op, Some(&Target::AppWindow), now()).unwrap();
-        assert_eq!(replay["state"], "authorized");
-        assert!(replay.get("image_base64").is_none());
-        // First receipt consumes once and returns exact image bytes.
-        let receipt = submit_or_receipt(&db, &allowed, &op, None, now()).unwrap();
-        assert_eq!(receipt["state"], "captured");
-        assert_eq!(receipt["region"], "app_window");
-        assert_eq!(receipt["width"], 1280);
-        assert_eq!(receipt["height"], 800);
-        assert_eq!(receipt["image_base64"], STANDARD.encode(&png));
-        // Second receipt returns metadata-only consumed tombstone.
-        let second = submit_or_receipt(&db, &allowed, &op, None, now()).unwrap();
-        assert_eq!(second["state"], "consumed");
-        assert!(second.get("image_base64").is_none());
-
-        // Cross-region conflict on the same operation ID is denied.
-        let conflict_target = Target::Appearance {
-            navigation_operation_id: uuid::Uuid::new_v4().to_string(),
-            view_generation: uuid::Uuid::new_v4().to_string(),
-        };
-        assert_eq!(
-            submit_or_receipt(&db, &allowed, &op, Some(&conflict_target), now()),
-            Err("snapshot_conflict")
-        );
-
-        // Revocation invalidates a pending window snapshot immediately.
-        let op2 = uuid::Uuid::new_v4().to_string();
-        submit_or_receipt(&db, &allowed, &op2, Some(&Target::AppWindow), now()).unwrap();
-        revoke_grant(
-            db.connection(),
-            &allowed.connection_id,
-            allowed.revision,
-            &uuid::Uuid::new_v4().to_string(),
-            now(),
-        )
-        .unwrap();
         assert_eq!(
             owner_request(&db, "window-shell", true).unwrap()["request"],
             Value::Null
         );
+
+        // A previously stored full-window operation cannot be re-leased,
+        // authorized, uploaded or consumed with the older appearance grant.
+        let fingerprint = public_fingerprint(&allowed.external_identity).unwrap();
+        let token = uuid::Uuid::new_v4().to_string();
+        let deadline = now() + 30_000;
+        for state in ["pending", "leased", "authorized", "captured"] {
+            let legacy = uuid::Uuid::new_v4().to_string();
+            db.connection()
+                .execute(
+                    "INSERT INTO local_assistant_ui_window_snapshots
+                    (connection_id,operation_id,grant_revision,fingerprint,state,expires_at,lease,owner_session,lease_expires)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,'window-shell',?6)",
+                    params![allowed.connection_id, legacy, allowed.revision, fingerprint, state, deadline, token],
+                )
+                .unwrap();
+            assert_eq!(
+                owner_request(&db, "window-shell", true).unwrap()["request"],
+                Value::Null
+            );
+            assert_eq!(
+                submit_or_receipt(&db, &allowed, &legacy, None, now()),
+                Err("snapshot_not_available")
+            );
+            assert!(owner_authorize(
+                &db,
+                "window-shell",
+                true,
+                &allowed.connection_id,
+                allowed.revision,
+                OwnerLease {
+                    operation_id: legacy.clone(),
+                    lease: token.clone(),
+                    view_generation: None,
+                },
+            )
+            .is_err());
+            let png = png_fixture(1280, 800);
+            assert!(owner_begin(
+                &db,
+                "window-shell",
+                true,
+                &allowed.connection_id,
+                allowed.revision,
+                OwnerBegin {
+                    operation_id: legacy.clone(),
+                    lease: token.clone(),
+                    view_generation: None,
+                    width: 1280,
+                    height: 800,
+                    total_bytes: png.len(),
+                    sha256: crate::sha256_hex(&png),
+                },
+            )
+            .is_err());
+            assert!(owner_chunk(
+                &db,
+                "window-shell",
+                true,
+                &allowed.connection_id,
+                allowed.revision,
+                OwnerChunk {
+                    operation_id: legacy,
+                    lease: token.clone(),
+                    view_generation: None,
+                    index: 0,
+                    chunk_base64: STANDARD.encode(&png),
+                    final_chunk: true,
+                },
+            )
+            .is_err());
+        }
     }
 }

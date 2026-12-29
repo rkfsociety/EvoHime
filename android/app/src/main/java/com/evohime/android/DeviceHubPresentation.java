@@ -90,7 +90,7 @@ final class DeviceHubPresentation {
     static Snapshot parseSnapshot(String rawJson) throws JSONException {
         JSONObject root = new JSONObject(rawJson);
         boolean emergencyStop = root.optBoolean("emergency_stop", false);
-        boolean executionEnabled = root.optBoolean("execution_enabled", true);
+        boolean executionEnabled = root.optBoolean("execution_enabled", false);
         JSONArray array = root.optJSONArray("devices");
         ArrayList<DeviceItem> items = new ArrayList<>();
         if (array != null) {
@@ -106,7 +106,7 @@ final class DeviceHubPresentation {
                         row.getString("connection_state"),
                         row.optLong("generation", 1L),
                         row.optInt("active_grant_count", 0),
-                        row.optBoolean("commands_allowed", false),
+                        executionEnabled && !emergencyStop && row.optBoolean("commands_allowed", false),
                         preview
                 ));
             }
@@ -136,6 +136,9 @@ final class DeviceHubPresentation {
             char ch = trimmed.charAt(i);
             if (Character.isISOControl(ch) || Character.isWhitespace(ch)) {
                 return "Адрес не должен содержать пробелы или служебные символы";
+            }
+            if (ch == '@' || ch == '?' || ch == '#' || ch == '=') {
+                return "Укажите адрес без логина, пароля, токена или параметров";
             }
         }
         return "";
@@ -170,7 +173,7 @@ final class DeviceHubPresentation {
         switch (trustState) {
             case "unpaired": return "Не сопряжено · команды заблокированы";
             case "pairing_pending": return "Ожидает подтверждения сопряжения";
-            case "trusted": return "Доверенное устройство";
+            case "trusted": return "Доверие требует проверки";
             case "revoked": return "Доступ отозван";
             default: return "Доверие не подтверждено";
         }
@@ -193,6 +196,7 @@ final class DeviceHubPresentation {
         if ("revoked".equals(item.trustState)) return "Доступ отозван · команды заблокированы";
         if (!"trusted".equals(item.trustState)) return "Без сопряжения команды не отправляются";
         if (item.activeGrantCount <= 0) return "Сопряжено · разрешений на команды нет";
+        if (!item.commandsAllowed) return "Команды недоступны · требуется проверенное подключение";
         return "Активных разрешений: " + item.activeGrantCount;
     }
 
@@ -200,7 +204,8 @@ final class DeviceHubPresentation {
         if (snapshot == null) return "Локальный реестр устройств";
         if (snapshot.emergencyStop) return "Аварийная остановка · устройств: " + snapshot.devices.size();
         int total = snapshot.devices.size();
-        if (total == 0) return "Нет добавленных устройств";
+        if (total == 0) return "Нет добавленных устройств · управление недоступно";
+        if (!snapshot.executionEnabled) return deviceCount(total) + " · управление недоступно";
         int trusted = 0;
         for (DeviceItem item : snapshot.devices) {
             if ("trusted".equals(item.trustState)) trusted++;

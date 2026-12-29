@@ -556,7 +556,7 @@ pub fn install_schema(connection: &Connection) -> rusqlite::Result<()> {
             singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
             emergency_stop INTEGER NOT NULL DEFAULT 0 CHECK (emergency_stop IN (0, 1)),
             emergency_stop_reason TEXT,
-            execution_enabled INTEGER NOT NULL DEFAULT 1 CHECK (execution_enabled IN (0, 1)),
+            execution_enabled INTEGER NOT NULL DEFAULT 0 CHECK (execution_enabled IN (0, 1)),
             updated_at_ms INTEGER NOT NULL
         );",
     )
@@ -619,11 +619,12 @@ pub fn normalize_display_name(value: &str) -> Result<String, DeviceHubStoreError
     Ok(trimmed.to_owned())
 }
 
-/// Validates and normalizes a device endpoint string.
+/// Validates a connection address, not credentials or a URL query/fragment.
 pub fn normalize_endpoint(value: &str) -> Result<String, DeviceHubStoreError> {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_ENDPOINT_BYTES
+        || trimmed.contains(['@', '?', '#', '='])
         || trimmed
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())
@@ -1024,8 +1025,10 @@ pub fn update_connection_state(
     now_ms: i64,
 ) -> Result<RegisteredDeviceRecord, DeviceHubStoreError> {
     validate_timestamp(now_ms)?;
-    if let Some(seen) = last_seen_ms {
-        validate_timestamp(seen)?;
+    if state != ConnectionState::Disconnected || last_seen_ms.is_some() {
+        return Err(DeviceHubStoreError::Conflict(
+            "authenticated_adapter_unavailable".to_owned(),
+        ));
     }
     if !is_valid_uuid(device_id) {
         return Err(DeviceHubStoreError::InvalidInput(
@@ -1113,7 +1116,8 @@ pub fn begin_pairing(
         .ok_or_else(|| DeviceHubStoreError::NotFound("device_not_found".to_owned()))
 }
 
-/// Confirms pairing after fingerprint/QR verification and target-side consent.
+/// Refuses promotion until an authenticated target-side pairing verifier exists.
+/// A caller-provided fingerprint and confirmation flag are not proof of trust.
 pub fn confirm_pairing(
     connection: &Connection,
     device_id: &str,
@@ -1146,10 +1150,9 @@ pub fn confirm_pairing(
             ));
         }
     }
-    let actor = validate_identifier(actor, MAX_REASON_BYTES, "invalid_actor")?;
+    validate_identifier(actor, MAX_REASON_BYTES, "invalid_actor")?;
 
-    let tx = connection.unchecked_transaction()?;
-    let row = tx
+    let row = connection
         .query_row(
             "SELECT generation, trust_state, identity_fingerprint
              FROM device_hub_devices WHERE device_id = ?1",
@@ -1163,7 +1166,7 @@ pub fn confirm_pairing(
             },
         )
         .optional()?;
-    let Some((generation, trust_raw, stored_fp)) = row else {
+    let Some((_generation, trust_raw, stored_fp)) = row else {
         return Err(DeviceHubStoreError::NotFound("device_not_found".to_owned()));
     };
     if trust_raw != TrustState::PairingPending.as_str() {
@@ -1176,36 +1179,9 @@ pub fn confirm_pairing(
             "identity_fingerprint_mismatch".to_owned(),
         ));
     }
-    let next_generation = generation
-        .checked_add(1)
-        .ok_or_else(|| DeviceHubStoreError::Conflict("generation_overflow".to_owned()))?;
-    tx.execute(
-        "UPDATE device_hub_devices
-         SET trust_state = 'trusted',
-             secret_ref = ?2,
-             generation = ?3,
-             last_seen_ms = ?4,
-             updated_at_ms = ?4
-         WHERE device_id = ?1",
-        params![device_id, secret_ref, next_generation, now_ms],
-    )?;
-    revoke_device_grants_tx(&tx, device_id, "generation_advanced_on_pairing", now_ms)?;
-    append_journal_entry_tx(
-        &tx,
-        device_id,
-        "device.paired",
-        "pairing_confirmed",
-        &actor,
-        &serde_json::json!({
-            "generation": next_generation,
-            "has_secret_ref": secret_ref.is_some(),
-            "fingerprint_prefix": &verified_fingerprint[..12]
-        }),
-        now_ms,
-    )?;
-    tx.commit()?;
-    get_device(connection, device_id)?
-        .ok_or_else(|| DeviceHubStoreError::NotFound("device_not_found".to_owned()))
+    Err(DeviceHubStoreError::Conflict(
+        "authenticated_pairing_unavailable".to_owned(),
+    ))
 }
 
 /// Rotates a device's identity fingerprint, invalidating all prior grants and
@@ -1873,8 +1849,9 @@ fn revoke_device_grants_tx(
     Ok(affected)
 }
 
-/// Atomically consumes one call from a verified grant and records the
-/// idempotency key so the same dispatch cannot be replayed.
+/// Internal bookkeeping primitive: atomically consumes a call from a grant
+/// and its ancestors, recording a non-evicting idempotency key. This is not
+/// an authenticated transport admission or permission to send a command.
 #[allow(clippy::too_many_arguments)]
 pub fn consume_grant_and_record_idempotency(
     connection: &Connection,
@@ -1919,30 +1896,86 @@ pub fn consume_grant_and_record_idempotency(
     if replay_exists {
         return Err(DeviceHubStoreError::Conflict("replay_detected".to_owned()));
     }
-    let updated = tx.execute(
-        "UPDATE device_hub_grants
-         SET used_calls = used_calls + 1
-         WHERE grant_id = ?1
-           AND device_id = ?2
-           AND device_generation = ?3
-           AND identity_fingerprint = ?4
-           AND revoked = 0
-           AND expires_at_ms > ?5
-           AND used_calls < max_calls",
-        params![
-            grant_id,
-            device_id,
-            expected_generation as i64,
-            expected_fingerprint,
-            now_ms,
-        ],
-    )?;
-    if updated != 1 {
+    let settings = get_settings(&tx)?;
+    if settings.emergency_stop || !settings.execution_enabled {
         return Err(DeviceHubStoreError::Conflict(
-            "grant_unavailable_for_consumption".to_owned(),
+            "execution_blocked".to_owned(),
         ));
     }
-    tx.execute(
+    let device = get_device(&tx, device_id)?
+        .ok_or_else(|| DeviceHubStoreError::NotFound("device_not_found".to_owned()))?;
+    if device.trust_state != TrustState::Trusted
+        || device.generation != expected_generation
+        || device.identity_fingerprint.as_deref() != Some(expected_fingerprint)
+    {
+        return Err(DeviceHubStoreError::Conflict(
+            "device_identity_changed".to_owned(),
+        ));
+    }
+    let count: i64 = tx.query_row("SELECT COUNT(*) FROM device_hub_idempotency", [], |row| {
+        row.get(0)
+    })?;
+    if count >= MAX_IDEMPOTENCY_ENTRIES as i64 {
+        // Do not evict a still-replayable admission. A future adapter must
+        // supply a proven expiry window before garbage collection is safe.
+        return Err(DeviceHubStoreError::CapacityExceeded(
+            "idempotency_limit_reached".to_owned(),
+        ));
+    }
+
+    // Consume every ancestor atomically: multiple delegated child grants
+    // must share the parent's total call budget rather than multiply it.
+    let mut cursor = Some(grant_id.to_owned());
+    let mut lineage = std::collections::BTreeSet::new();
+    let mut child: Option<DeviceGrantRecord> = None;
+    while let Some(current_id) = cursor.take() {
+        if lineage.len() >= MAX_GRANTS_PER_DEVICE || !lineage.insert(current_id.clone()) {
+            return Err(DeviceHubStoreError::Conflict(
+                "invalid_grant_lineage".to_owned(),
+            ));
+        }
+        let current = get_grant(&tx, &current_id)?
+            .ok_or_else(|| DeviceHubStoreError::NotFound("grant_lineage_missing".to_owned()))?;
+        if current.device_id != device_id
+            || current.device_generation != expected_generation
+            || current.identity_fingerprint != expected_fingerprint
+            || current.revoked
+            || current.expires_at_ms <= now_ms
+            || current.used_calls >= current.max_calls
+            || child.as_ref().is_some_and(|child| {
+                child.operation != current.operation
+                    || !scope_is_narrower_or_equal(&current.scope, &child.scope)
+                    || child.expires_at_ms > current.expires_at_ms
+            })
+        {
+            return Err(DeviceHubStoreError::Conflict(
+                "grant_unavailable_for_consumption".to_owned(),
+            ));
+        }
+        cursor = current.parent_grant_id.clone();
+        child = Some(current);
+    }
+    for id in lineage {
+        let updated = tx.execute(
+            "UPDATE device_hub_grants SET used_calls=used_calls+1
+             WHERE grant_id=?1 AND device_id=?2 AND device_generation=?3
+               AND identity_fingerprint=?4 AND revoked=0 AND expires_at_ms>?5
+               AND used_calls<max_calls",
+            params![
+                id,
+                device_id,
+                expected_generation as i64,
+                expected_fingerprint,
+                now_ms
+            ],
+        )?;
+        if updated != 1 {
+            return Err(DeviceHubStoreError::Conflict(
+                "grant_unavailable_for_consumption".to_owned(),
+            ));
+        }
+    }
+    let inserted = tx.execute(
         "INSERT INTO device_hub_idempotency
          (device_id, idempotency_key, action_hash, effect_status, recorded_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1954,15 +1987,11 @@ pub fn consume_grant_and_record_idempotency(
             now_ms
         ],
     )?;
-    tx.execute(
-        "DELETE FROM device_hub_idempotency
-         WHERE rowid NOT IN (
-             SELECT rowid FROM device_hub_idempotency
-             ORDER BY recorded_at_ms DESC, rowid DESC
-             LIMIT ?1
-         )",
-        params![MAX_IDEMPOTENCY_ENTRIES as i64],
-    )?;
+    if inserted != 1 {
+        return Err(DeviceHubStoreError::Conflict(
+            "idempotency_not_recorded".to_owned(),
+        ));
+    }
     append_journal_entry_tx(
         &tx,
         device_id,
@@ -2018,7 +2047,7 @@ pub fn get_idempotency_record(
         .map_err(DeviceHubStoreError::from)
 }
 
-/// Reads the persisted Device Hub safety settings (defaults to safe enabled, no emergency stop).
+/// Reads the persisted Device Hub safety settings (execution is disabled by default).
 pub fn get_settings(
     connection: &Connection,
 ) -> Result<DeviceHubSettingsRecord, DeviceHubStoreError> {
@@ -2040,7 +2069,7 @@ pub fn get_settings(
     Ok(row.unwrap_or(DeviceHubSettingsRecord {
         emergency_stop: false,
         emergency_stop_reason: None,
-        execution_enabled: true,
+        execution_enabled: false,
         updated_at_ms: 0,
     }))
 }
@@ -2065,7 +2094,7 @@ pub fn set_emergency_stop(
             |row| row.get::<_, i64>(0),
         )
         .optional()?
-        .unwrap_or(1);
+        .unwrap_or(0);
     let stored_reason = enabled.then_some(reason_code.as_str());
     tx.execute(
         "INSERT INTO device_hub_settings
@@ -2109,6 +2138,11 @@ pub fn set_execution_enabled(
     now_ms: i64,
 ) -> Result<DeviceHubSettingsRecord, DeviceHubStoreError> {
     validate_timestamp(now_ms)?;
+    if enabled {
+        return Err(DeviceHubStoreError::Conflict(
+            "authenticated_adapter_unavailable".to_owned(),
+        ));
+    }
     let reason_code = validate_identifier(reason_code, MAX_REASON_BYTES, "invalid_reason_code")?;
     let actor = validate_identifier(actor, MAX_REASON_BYTES, "invalid_actor")?;
 

@@ -326,31 +326,12 @@ pub async fn run(command: Command) -> ExitCode {
             target,
         } => match read_bridge_stdin(1024) {
             Ok(key) => {
-                let result = match target {
-                    Some(crate::command::BridgeUiSnapshotTarget::AppWindow) => {
-                        client
-                            .local_bridge_ui_window_snapshot(&connection_id, &key, &operation_id)
-                            .await
-                    }
-                    Some(crate::command::BridgeUiSnapshotTarget::Appearance {
-                        navigation_operation_id,
-                        view_generation,
-                    }) => {
-                        client
-                            .local_bridge_ui_snapshot(
-                                &connection_id,
-                                &key,
-                                &operation_id,
-                                Some((navigation_operation_id.as_str(), view_generation.as_str())),
-                            )
-                            .await
-                    }
-                    None => {
-                        client
-                            .local_bridge_ui_snapshot(&connection_id, &key, &operation_id, None)
-                            .await
-                    }
-                };
+                let target = target
+                    .as_ref()
+                    .map(|(navigation, generation)| (navigation.as_str(), generation.as_str()));
+                let result = client
+                    .local_bridge_ui_snapshot(&connection_id, &key, &operation_id, target)
+                    .await;
                 key.into_bytes().fill(0);
                 bridge_result(result)
             }

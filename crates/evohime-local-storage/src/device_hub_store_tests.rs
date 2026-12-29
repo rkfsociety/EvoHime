@@ -13,6 +13,41 @@ fn fp(ch: char) -> String {
     ch.to_string().repeat(64)
 }
 
+// Seed synthetic state for bookkeeping tests only. No production trust
+// promotion is permitted without a live authenticated target verifier.
+fn seed_trust_fixture(
+    connection: &Connection,
+    device_id: &str,
+    fingerprint: &str,
+    secret_ref: Option<&str>,
+    now_ms: i64,
+) -> RegisteredDeviceRecord {
+    let before = get_device(connection, device_id).unwrap().unwrap();
+    assert_eq!(before.trust_state, TrustState::PairingPending);
+    assert!(matches!(
+        confirm_pairing(connection, device_id, fingerprint, secret_ref, true, "user", now_ms),
+        Err(DeviceHubStoreError::Conflict(ref code)) if code == "authenticated_pairing_unavailable"
+    ));
+    assert_eq!(get_device(connection, device_id).unwrap().unwrap(), before);
+    assert_eq!(
+        connection
+            .execute(
+                "UPDATE device_hub_devices SET trust_state='trusted', secret_ref=?2,
+         generation=generation+1, last_seen_ms=?3, updated_at_ms=?3
+         WHERE device_id=?1 AND trust_state='pairing_pending' AND identity_fingerprint=?4",
+                params![device_id, secret_ref, now_ms, fingerprint],
+            )
+            .unwrap(),
+        1
+    );
+    connection.execute(
+        "INSERT INTO device_hub_settings(singleton_id,emergency_stop,execution_enabled,updated_at_ms)
+         VALUES(1,0,1,?1) ON CONFLICT(singleton_id) DO UPDATE SET execution_enabled=1",
+        [now_ms],
+    ).unwrap();
+    get_device(connection, device_id).unwrap().unwrap()
+}
+
 #[test]
 fn add_list_rename_revoke_and_remove_preserve_invariants_and_evidence() {
     let conn = open_in_memory();
@@ -70,16 +105,13 @@ fn add_list_rename_revoke_and_remove_preserve_invariants_and_evidence() {
     )
     .is_err());
 
-    let trusted = confirm_pairing(
+    let trusted = seed_trust_fixture(
         &conn,
         &added.device_id,
         &fp('a'),
         Some("keystore:evohime.device.1"),
-        true,
-        "user",
         1_400,
-    )
-    .expect("paired");
+    );
     assert_eq!(trusted.trust_state, TrustState::Trusted);
     assert_eq!(trusted.generation, 3);
     assert_eq!(
@@ -242,16 +274,13 @@ fn rejects_raw_secrets_malformed_inputs_and_widening_delegation() {
         );
     }
 
-    confirm_pairing(
+    seed_trust_fixture(
         &conn,
         &device.device_id,
         &fp('c'),
         Some("keystore:evohime.device.sensor"),
-        true,
-        "user",
         40,
-    )
-    .expect("confirm");
+    );
 
     let parent = issue_grant(
         &conn,
@@ -399,8 +428,7 @@ fn discovery_candidates_are_separated_and_idempotency_blocks_replay() {
     )
     .expect("device");
     begin_pairing(&conn, &device.device_id, &fp('e'), "user", 110).expect("begin");
-    let paired =
-        confirm_pairing(&conn, &device.device_id, &fp('e'), None, true, "user", 120).expect("pair");
+    let paired = seed_trust_fixture(&conn, &device.device_id, &fp('e'), None, 120);
     let grant = issue_grant(
         &conn,
         &NewGrantInput {
@@ -455,4 +483,144 @@ fn discovery_candidates_are_separated_and_idempotency_blocks_replay() {
             .used_calls,
         1
     );
+}
+
+#[test]
+fn registry_only_refuses_unverified_activation_and_credential_endpoints() {
+    let conn = open_in_memory();
+    assert!(!get_settings(&conn).unwrap().execution_enabled);
+    assert!(matches!(
+        set_execution_enabled(&conn, true, "user_enable", "user", 10),
+        Err(DeviceHubStoreError::Conflict(ref code)) if code == "authenticated_adapter_unavailable"
+    ));
+    for endpoint in [
+        "https://user:password@host",
+        "https://host?token=secret",
+        "https://host#secret",
+    ] {
+        assert!(normalize_endpoint(endpoint).is_err());
+    }
+    let device = add_device(
+        &conn,
+        &NewDeviceInput {
+            device_id: None,
+            display_name: "Registry only".into(),
+            transport: DeviceTransport::Lan,
+            endpoint: "10.0.0.1:443".into(),
+            capabilities: vec!["status.read".into()],
+        },
+        "user",
+        20,
+    )
+    .unwrap();
+    assert!(matches!(
+        update_connection_state(&conn, &device.device_id, ConnectionState::Connected, Some(21), 21),
+        Err(DeviceHubStoreError::Conflict(ref code)) if code == "authenticated_adapter_unavailable"
+    ));
+    let pending = begin_pairing(&conn, &device.device_id, &fp('a'), "user", 30).unwrap();
+    assert!(matches!(
+        confirm_pairing(&conn, &device.device_id, &fp('a'), None, true, "user", 40),
+        Err(DeviceHubStoreError::Conflict(ref code)) if code == "authenticated_pairing_unavailable"
+    ));
+    assert_eq!(
+        get_device(&conn, &device.device_id).unwrap().unwrap(),
+        pending
+    );
+    assert!(!get_settings(&conn).unwrap().execution_enabled);
+}
+
+#[test]
+fn shared_ancestor_budget_and_stop_are_atomic_and_replay_keys_are_not_evicted() {
+    let conn = open_in_memory();
+    let added = add_device(
+        &conn,
+        &NewDeviceInput {
+            device_id: None,
+            display_name: "Synthetic policy fixture".into(),
+            transport: DeviceTransport::Lan,
+            endpoint: "10.0.0.1:443".into(),
+            capabilities: vec!["status.read".into()],
+        },
+        "user",
+        20,
+    )
+    .unwrap();
+    begin_pairing(&conn, &added.device_id, &fp('b'), "user", 30).unwrap();
+    let device = seed_trust_fixture(&conn, &added.device_id, &fp('b'), None, 40);
+    let make_grant = |principal: &str, parent: Option<String>| {
+        issue_grant(
+            &conn,
+            &NewGrantInput {
+                grant_id: None,
+                device_id: device.device_id.clone(),
+                operation: DeviceOperation::Read,
+                scope: "status".into(),
+                principal_kind: GrantPrincipalKind::HiveAgent,
+                principal_id: principal.into(),
+                parent_grant_id: parent,
+                max_calls: 2,
+                expires_at_ms: 10_000,
+            },
+            "user",
+            50,
+        )
+        .unwrap()
+    };
+    let parent = make_grant("root", None);
+    let one = make_grant("child-one", Some(parent.grant_id.clone()));
+    let two = make_grant("child-two", Some(parent.grant_id.clone()));
+    let consume = |grant_id: &str, key: &str| {
+        consume_grant_and_record_idempotency(
+            &conn,
+            grant_id,
+            &device.device_id,
+            device.generation,
+            &fp('b'),
+            key,
+            &fp('c'),
+            "unavailable",
+            "user",
+            60,
+        )
+    };
+    let used = |grant_id: &str| get_grant(&conn, grant_id).unwrap().unwrap().used_calls;
+
+    set_emergency_stop(&conn, true, "user_stop", "user", 55).unwrap();
+    assert!(matches!(consume(&one.grant_id, "stopped"),
+        Err(DeviceHubStoreError::Conflict(ref code)) if code == "execution_blocked"));
+    assert_eq!(used(&parent.grant_id), 0);
+    assert!(get_idempotency_record(&conn, &device.device_id, "stopped")
+        .unwrap()
+        .is_none());
+    set_emergency_stop(&conn, false, "user_resume", "user", 56).unwrap();
+    consume(&one.grant_id, "one").unwrap();
+    consume(&two.grant_id, "two").unwrap();
+    assert_eq!(used(&parent.grant_id), 2);
+    assert_eq!(used(&one.grant_id), 1);
+    assert_eq!(used(&two.grant_id), 1);
+    assert!(consume(&one.grant_id, "over-budget").is_err());
+    assert_eq!(used(&one.grant_id), 1);
+    assert!(
+        get_idempotency_record(&conn, &device.device_id, "over-budget")
+            .unwrap()
+            .is_none()
+    );
+
+    // Fill the bounded replay ledger with synthetic rows; preserve existing
+    // old keys instead of silently evicting them to admit another operation.
+    let independent = make_grant("independent", None);
+    conn.execute(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?1)
+         INSERT INTO device_hub_idempotency(device_id,idempotency_key,action_hash,effect_status,recorded_at_ms)
+         SELECT ?2,'fixture-'||n,?3,'unavailable',61 FROM seq",
+        params![(MAX_IDEMPOTENCY_ENTRIES-2) as i64,device.device_id,fp('c')],
+    ).unwrap();
+    assert!(matches!(consume(&independent.grant_id, "new-key"),
+        Err(DeviceHubStoreError::CapacityExceeded(ref code)) if code == "idempotency_limit_reached"));
+    assert!(matches!(consume(&independent.grant_id, "one"),
+        Err(DeviceHubStoreError::Conflict(ref code)) if code == "replay_detected"));
+    assert_eq!(used(&independent.grant_id), 0);
+    assert!(get_idempotency_record(&conn, &device.device_id, "one")
+        .unwrap()
+        .is_some());
 }

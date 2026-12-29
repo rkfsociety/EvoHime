@@ -5759,7 +5759,7 @@ public final class MainActivity extends Activity {
 
     private void buildDeviceHubPanel(LinearLayout parent){
         LinearLayout card=section(parent,"Устройства",3);
-        card.addView(label("Безопасный локальный реестр устройств Евы. Адрес или название не дают полномочий: до подтверждённого сопряжения команды не отправляются.",12,MUTED));
+        card.addView(label("Локальный реестр устройств Евы. На этом этапе сопряжение и управление устройствами недоступны; адрес и название не дают полномочий.",12,MUTED));
         LinearLayout controls=new LinearLayout(this);
         deviceAdd=action("Добавить устройство");
         deviceRefresh=iconAction("↻","Обновить список устройств");
@@ -5883,7 +5883,7 @@ public final class MainActivity extends Activity {
     private void showAddDeviceDialog(){
         if(deviceBusy)return;
         LinearLayout form=vertical();
-        form.addView(label("Новое устройство добавляется без доверия и разрешений. До подтверждённого сопряжения команды не отправляются.",12,MUTED));
+        form.addView(label("Устройство добавляется только в реестр без доверия и разрешений. Не вводите логины, пароли или токены.",12,MUTED));
         EditText nameInput=new EditText(this);
         nameInput.setHint("Название (например, Домашний ПК)");
         nameInput.setSaveEnabled(false);
@@ -5955,7 +5955,7 @@ public final class MainActivity extends Activity {
         new EvaDialogBuilder()
                 .setTitle("Отозвать доступ?")
                 .setDangerousPositive()
-                .setMessage("Все разрешения для «"+item.displayName+"» будут немедленно отозваны, подключение разорвано, а команды заблокированы до нового сопряжения.")
+                .setMessage("Запись «"+item.displayName+"» будет помечена как отозванная. Управление устройствами на этом этапе недоступно.")
                 .setNegativeButton("Отмена",null)
                 .setPositiveButton("Отозвать",(dialog,which)->runDeviceHubRequest("revokeDevice",item.deviceId,""))
                 .show();

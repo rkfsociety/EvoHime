@@ -4,18 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EvoHimeApiV1, ShellEvent } from '../src/shared/api'
 import { parseSnapshotAttestation, useUiSnapshotAttestation } from '../src/renderer/src/ui-snapshot-attestation'
 
-const mock = vi.hoisted(() => ({
-  create: vi.fn(), attest: vi.fn(), dispose: vi.fn(),
-  createWindow: vi.fn(), attestWindow: vi.fn(), disposeWindow: vi.fn()
-}))
+const mock = vi.hoisted(() => ({ create: vi.fn(), attest: vi.fn(), dispose: vi.fn() }))
 vi.mock('../src/renderer/src/appearance-snapshot-attestor', () => ({createAppearanceSnapshotAttestor: mock.create}))
-vi.mock('../src/renderer/src/window-snapshot-attestor', () => ({createWindowSnapshotAttestor: mock.createWindow}))
 const operationId='12345678-1234-4234-8234-123456789abc'
 const navigationOperationId='12345678-1234-4234-8234-123456789abd'
 const viewGeneration='12345678-1234-4234-8234-123456789abe'
 const state={navigationOperationId,viewGeneration,settingsOpen:true,settingsTab:'appearance',protectedState:false,composerSafe:true}
 const region={kind:'appearance_theme_cards',navigationOperationId,viewGeneration,presentationEpoch:'lifetime:0',rect:{x:10,y:20,width:200,height:100}}
-const windowRegion={kind:'app_window',navigationOperationId:null,viewGeneration:null,presentationEpoch:'window:0',rect:null}
 let leaseDeadline=0
 const request=(suffix:string)=>({operationId,navigationOperationId,viewGeneration,
   attestationId:'12345678-1234-4234-8234-123456789ab'+suffix,expiresAtMs:leaseDeadline})
@@ -32,36 +27,14 @@ beforeEach(()=>{
   mock.create.mockReset();mock.attest.mockReset();mock.dispose.mockReset()
   mock.attest.mockResolvedValue(region)
   mock.create.mockReturnValue({attest:mock.attest,dispose:mock.dispose})
-  mock.createWindow.mockReset();mock.attestWindow.mockReset();mock.disposeWindow.mockReset()
-  mock.attestWindow.mockResolvedValue(windowRegion)
-  mock.createWindow.mockReturnValue({attest:mock.attestWindow,dispose:mock.disposeWindow})
 })
 afterEach(()=>{cleanup();vi.restoreAllMocks()})
 
 describe('private snapshot attestation lifetime',()=>{
   it('accepts only exact UUID selectors with no caller region or raw data',()=>{
     expect(parseSnapshotAttestation(request('1'))).not.toBeNull()
-    expect(parseSnapshotAttestation({region:'app_window',operationId,navigationOperationId:null,viewGeneration:null,
-      attestationId:'12345678-1234-4234-8234-123456789ab1',expiresAtMs:leaseDeadline})).not.toBeNull()
-    expect(parseSnapshotAttestation({region:'desktop',operationId,navigationOperationId:null,viewGeneration:null,
-      attestationId:'12345678-1234-4234-8234-123456789ab1',expiresAtMs:leaseDeadline})).toBeNull()
     expect(parseSnapshotAttestation({...request('1'),cssSelector:'body'})).toBeNull()
     expect(parseSnapshotAttestation({...request('1'),viewGeneration:'any'})).toBeNull()
-  })
-
-  it('allows full-window redaction attestation even while modals/settings are open and unfocused',async()=>{
-    vi.spyOn(document,'hasFocus').mockReturnValue(false)
-    const {api,invoke,emit}=setup()
-    const protectedState={navigationOperationId:null,viewGeneration:null,settingsOpen:true,settingsTab:'provider',protectedState:true,composerSafe:false}
-    renderHook(()=>useUiSnapshotAttestation(api,()=>protectedState))
-    const req={region:'app_window' as const,operationId,navigationOperationId:null,viewGeneration:null,
-      attestationId:'12345678-1234-4234-8234-123456789ab1',expiresAtMs:leaseDeadline}
-    act(()=>emit({kind:'ui-snapshot-attest',request:req}))
-    await waitFor(()=>expect(invoke).toHaveBeenLastCalledWith('uiSnapshot.attest',{
-      operationId,navigationOperationId:null,viewGeneration:null,attestationId:req.attestationId,region:windowRegion
-    }))
-    act(()=>emit({kind:'ui-snapshot-dispose',operationId,viewGeneration:null}))
-    expect(mock.disposeWindow).toHaveBeenCalledOnce()
   })
 
   it('uses the same one-shot representative for all three attestations and rejects a fourth',async()=>{

@@ -1,5 +1,6 @@
 //! Eva Device Hub Stage 1 (plan 210.1): safe local device registry, typed
-//! contracts, scoped grants, and fail-closed dispatch authorization gate.
+//! contracts and durable permission bookkeeping. This stage is registry-only:
+//! authenticated target pairing and transport dispatch are unavailable.
 //!
 //! Core owns all policy, registry state, grant evaluation, and redacted
 //! evidence using the existing [`EventJournal`] and [`PermissionEngine`].
@@ -8,8 +9,10 @@
 //! explicit scoped authorization.
 
 use crate::EventJournal;
+#[cfg(test)]
+use evohime_local_storage::device_hub_store::scope_is_narrower_or_equal;
 use evohime_local_storage::device_hub_store::{
-    is_valid_fingerprint, is_valid_uuid, normalize_scope, scope_is_narrower_or_equal, sha256_hex,
+    is_valid_fingerprint, is_valid_uuid, normalize_endpoint, normalize_scope, sha256_hex,
 };
 pub use evohime_local_storage::device_hub_store::{
     ConnectionState, DeviceGrantRecord, DeviceHubSettingsRecord, DeviceHubStoreError,
@@ -17,11 +20,13 @@ pub use evohime_local_storage::device_hub_store::{
     GrantPrincipalKind, NewDeviceInput, NewGrantInput, RegisteredDeviceRecord, TrustState,
     DEVICE_HUB_SCHEMA_VERSION,
 };
+use evohime_permissions::{fingerprint_input, Permission, PermissionEngine};
+#[cfg(test)]
 use evohime_permissions::{
-    fingerprint_input, ApprovalState, CallIdentity, Permission, PermissionCheck,
-    PermissionDecision, PermissionEngine, PermissionMode,
+    ApprovalState, CallIdentity, PermissionCheck, PermissionDecision, PermissionMode,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -154,6 +159,8 @@ pub enum DeviceRefusalReason {
     EmergencyStopActive,
     /// Execution is disabled by rollback switch.
     ExecutionDisabled,
+    /// No authenticated pairing/transport adapter and effect fence exist.
+    AuthenticatedAdapterUnavailable,
     /// Input failed validation or exceeded size bounds.
     MalformedInput,
     /// Action deadline already elapsed.
@@ -198,6 +205,7 @@ impl DeviceRefusalReason {
         match self {
             Self::EmergencyStopActive => "emergency_stop_active",
             Self::ExecutionDisabled => "execution_disabled",
+            Self::AuthenticatedAdapterUnavailable => "authenticated_adapter_unavailable",
             Self::MalformedInput => "malformed_input",
             Self::DeadlineExpired => "deadline_expired",
             Self::DeviceNotFound => "device_not_found",
@@ -286,7 +294,8 @@ impl DeviceEffect {
     }
 }
 
-/// Proof produced by [`DeviceHubService::authorize_dispatch`] before any adapter runs.
+/// Reserved metadata for a future authenticated admission. The registry-only
+/// stage never issues this ticket from its production entry point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedDispatchTicket {
     /// Target paired device UUID.
@@ -334,7 +343,7 @@ pub struct DeviceView {
     pub has_secret_ref: bool,
     /// Number of currently active grants for this generation.
     pub active_grant_count: usize,
-    /// True only when paired, trusted, active grants exist, and hub is not stopped.
+    /// Always false in the registry-only stage; a stored grant is not transport authority.
     pub commands_allowed: bool,
     /// Creation timestamp in Unix milliseconds.
     pub created_at_ms: i64,
@@ -351,7 +360,7 @@ pub struct DeviceHubSnapshot {
     pub emergency_stop: bool,
     /// Redacted reason code for active emergency stop, if any.
     pub emergency_stop_reason: Option<String>,
-    /// Whether execution is enabled (rollback switch).
+    /// Whether actual execution is available; false in the registry-only stage.
     pub execution_enabled: bool,
     /// Registered devices in display order.
     pub devices: Vec<DeviceView>,
@@ -438,10 +447,19 @@ impl DeviceHubService {
         &self.permissions
     }
 
-    /// Re-synchronizes active durable grants for currently `Trusted` devices
-    /// into [`PermissionEngine`] after a restart. Unpaired, pending, revoked,
-    /// stale-generation, expired, or exhausted grants are skipped.
+    /// No durable grant is installed as executable permission in this stage.
     pub async fn sync_active_grants_to_permissions(
+        &self,
+        _now_ms: i64,
+    ) -> Result<usize, DeviceHubStoreError> {
+        Err(DeviceHubStoreError::Conflict(
+            "authenticated_adapter_unavailable".to_owned(),
+        ))
+    }
+
+    // Isolated fixture-only permission bookkeeping, never production authority.
+    #[cfg(test)]
+    async fn fixture_sync_active_grants_to_permissions(
         &self,
         now_ms: i64,
     ) -> Result<usize, DeviceHubStoreError> {
@@ -500,41 +518,38 @@ impl DeviceHubService {
     }
 
     /// Builds a redacted UI-safe snapshot of all devices and safety switches.
-    pub async fn snapshot(&self, now_ms: i64) -> Result<DeviceHubSnapshot, DeviceHubStoreError> {
+    pub async fn snapshot(&self, _now_ms: i64) -> Result<DeviceHubSnapshot, DeviceHubStoreError> {
         let settings = self.journal.device_hub_settings().await?;
         let devices = self.journal.device_hub_list_devices().await?;
         let mut views = Vec::with_capacity(devices.len());
         for device in devices {
-            let active_grant_count = if device.trust_state == TrustState::Trusted {
-                self.journal
-                    .device_hub_count_active_grants(&device.device_id, device.generation, now_ms)
-                    .await?
+            // No authenticated target verifier is present. Older/synthetic
+            // trusted rows cannot be projected as currently verified or usable.
+            let trust_state = if device.trust_state == TrustState::Trusted {
+                TrustState::PairingPending
             } else {
-                0
+                device.trust_state
             };
-            let commands_allowed = device.trust_state == TrustState::Trusted
-                && active_grant_count > 0
-                && !settings.emergency_stop
-                && settings.execution_enabled;
             let fingerprint_preview = device
                 .identity_fingerprint
                 .as_deref()
-                .filter(|fp| fp.len() >= 12)
+                .filter(|fp| is_valid_fingerprint(fp))
                 .map(|fp| fp[..12].to_owned());
             views.push(DeviceView {
                 device_id: device.device_id,
                 display_name: device.display_name,
                 transport: device.transport,
-                endpoint: device.endpoint,
-                trust_state: device.trust_state,
-                connection_state: device.connection_state,
+                endpoint: normalize_endpoint(&device.endpoint)
+                    .unwrap_or_else(|_| "hidden".to_owned()),
+                trust_state,
+                connection_state: ConnectionState::Disconnected,
                 generation: device.generation,
                 capabilities: device.capabilities,
-                last_seen_ms: device.last_seen_ms,
+                last_seen_ms: None,
                 fingerprint_preview,
-                has_secret_ref: device.secret_ref.is_some(),
-                active_grant_count,
-                commands_allowed,
+                has_secret_ref: false,
+                active_grant_count: 0,
+                commands_allowed: false,
                 created_at_ms: device.created_at_ms,
                 updated_at_ms: device.updated_at_ms,
             });
@@ -543,7 +558,7 @@ impl DeviceHubService {
             schema_version: DEVICE_HUB_SCHEMA_VERSION,
             emergency_stop: settings.emergency_stop,
             emergency_stop_reason: settings.emergency_stop_reason,
-            execution_enabled: settings.execution_enabled,
+            execution_enabled: false,
             devices: views,
         })
     }
@@ -595,7 +610,7 @@ impl DeviceHubService {
         Ok(record)
     }
 
-    /// Confirms pairing after fingerprint match and explicit target confirmation.
+    /// Refuses unverified pairing promotion; a caller boolean is not target proof.
     pub async fn confirm_pairing(
         &self,
         device_id: &str,
@@ -701,9 +716,21 @@ impl DeviceHubService {
             .await
     }
 
-    /// Issues a scoped grant for a trusted device and installs the corresponding
-    /// canonical path grant in [`PermissionEngine`].
+    /// Grant activation is unavailable until authenticated pairing and dispatch exist.
     pub async fn issue_grant(
+        &self,
+        _input: &NewGrantInput,
+        _actor: &str,
+        _now_ms: i64,
+    ) -> Result<DeviceGrantRecord, DeviceHubStoreError> {
+        Err(DeviceHubStoreError::Conflict(
+            "authenticated_adapter_unavailable".to_owned(),
+        ))
+    }
+
+    // Fixture-only durable grant bookkeeping.
+    #[cfg(test)]
+    async fn fixture_issue_grant(
         &self,
         input: &NewGrantInput,
         actor: &str,
@@ -717,11 +744,27 @@ impl DeviceHubService {
         Ok(grant)
     }
 
-    /// Delegates a narrower grant to a Hive agent or child principal.
-    ///
-    /// Delegation may only narrow or preserve scope, expiry, and remaining budget.
+    /// Delegated grant activation is unavailable in the registry-only stage.
     #[allow(clippy::too_many_arguments)]
     pub async fn delegate_grant(
+        &self,
+        _parent_grant_id: &str,
+        _principal: DevicePrincipal,
+        _scope: impl Into<String>,
+        _max_calls: u32,
+        _expires_at_ms: i64,
+        _actor: &str,
+        _now_ms: i64,
+    ) -> Result<DeviceGrantRecord, DeviceHubStoreError> {
+        Err(DeviceHubStoreError::Conflict(
+            "authenticated_adapter_unavailable".to_owned(),
+        ))
+    }
+
+    // Fixture-only delegated grant bookkeeping.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    async fn fixture_delegate_grant(
         &self,
         parent_grant_id: &str,
         principal: DevicePrincipal,
@@ -747,7 +790,7 @@ impl DeviceHubService {
             max_calls,
             expires_at_ms,
         };
-        self.issue_grant(&input, actor, now_ms).await
+        self.fixture_issue_grant(&input, actor, now_ms).await
     }
 
     /// Revokes one grant and all of its delegated descendants, clearing
@@ -798,9 +841,11 @@ impl DeviceHubService {
             .await
     }
 
-    /// Reads durable Device Hub safety settings.
+    /// Reads safety settings with actual execution unavailable in this stage.
     pub async fn settings(&self) -> Result<DeviceHubSettingsRecord, DeviceHubStoreError> {
-        self.journal.device_hub_settings().await
+        let mut settings = self.journal.device_hub_settings().await?;
+        settings.execution_enabled = false;
+        Ok(settings)
     }
 
     /// Toggles the durable emergency stop switch.
@@ -838,14 +883,31 @@ impl DeviceHubService {
         self.journal.device_hub_list_journal(device_id, limit).await
     }
 
-    /// Mandatory fail-closed authorization gate checked before any transport adapter runs.
-    ///
-    /// Checks emergency stop, rollback toggle, input bounds, deadline, paired
-    /// trust state, cryptographic identity, generation match, declared
-    /// capability, replay protection, [`PermissionEngine`] policy/approval, and
-    /// an active scoped grant matching principal, operation, scope, expiry, and
-    /// remaining budget.
+    /// Registry-only production gate. It cannot issue an executable ticket
+    /// until authenticated target identity, trusted runtime principal and
+    /// atomic effect-time admission are implemented.
     pub async fn authorize_dispatch(
+        &self,
+        action: &DeviceAction,
+        _operation: DeviceOperation,
+        _required_scope: &str,
+        now_ms: i64,
+    ) -> Result<AuthorizedDispatchTicket, DeviceRefusalReason> {
+        let reason = match self.journal.device_hub_settings().await {
+            Ok(settings) if settings.emergency_stop => DeviceRefusalReason::EmergencyStopActive,
+            Ok(settings) if !settings.execution_enabled => DeviceRefusalReason::ExecutionDisabled,
+            Ok(_) => DeviceRefusalReason::AuthenticatedAdapterUnavailable,
+            Err(_) => DeviceRefusalReason::MalformedInput,
+        };
+        self.record_refusal(&action.device_id, reason, &action.principal.id, now_ms)
+            .await;
+        Err(reason)
+    }
+
+    // Exercise durable policy bookkeeping in isolated synthetic tests only.
+    // These checks do not prove a live peer or safely fence a physical effect.
+    #[cfg(test)]
+    async fn fixture_authorize_policy(
         &self,
         action: &DeviceAction,
         operation: DeviceOperation,
@@ -1166,16 +1228,14 @@ impl DeviceHubService {
         })
     }
 
-    /// Executes an adapter callback strictly behind [`Self::authorize_dispatch`].
-    ///
-    /// If authorization fails for any reason, the adapter closure is never called.
+    /// Registry-only dispatch boundary: the adapter callback is never invoked.
     pub async fn dispatch_with_adapter<F>(
         &self,
         action: &DeviceAction,
         operation: DeviceOperation,
         required_scope: &str,
         now_ms: i64,
-        adapter: F,
+        _adapter: F,
     ) -> DeviceEffect
     where
         F: FnOnce(AuthorizedDispatchTicket) -> DeviceEffect,
@@ -1184,11 +1244,14 @@ impl DeviceHubService {
             .authorize_dispatch(action, operation, required_scope, now_ms)
             .await
         {
-            Ok(ticket) => adapter(ticket),
+            Ok(_) => DeviceEffect::Unavailable {
+                reason_code: "authenticated_adapter_unavailable".to_owned(),
+            },
             Err(reason_code) => DeviceEffect::Refused { reason_code },
         }
     }
 
+    #[cfg(test)]
     async fn install_permission_path_grant(
         &self,
         grant: &DeviceGrantRecord,
@@ -1272,6 +1335,7 @@ impl DeviceHubService {
     }
 }
 
+#[cfg(test)]
 fn validate_action_input(
     action: &DeviceAction,
     required_scope: &str,
@@ -1309,6 +1373,7 @@ fn validate_action_input(
     Ok(())
 }
 
+#[cfg(test)]
 fn select_matching_grant(
     grants: &[DeviceGrantRecord],
     device: &RegisteredDeviceRecord,

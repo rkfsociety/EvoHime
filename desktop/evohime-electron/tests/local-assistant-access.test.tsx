@@ -298,7 +298,7 @@ describe('local assistant owner consent',()=>{
     const {rerender}=render(surface([]))
     rerender(surface([response({grants:[{...grant,allow_ui_snapshot:false}],projects})]))
     const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
-    const snapshots='Snapshots of the Eva window only (open tabs, settings and modals; password fields and keys are masked).'
+    const snapshots='Visual snapshots of appearance theme cards only.'
     expect(within(modal).queryByText(snapshots)).toBeNull()
     fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
     expect(within(modal).getByText(snapshots)).toBeTruthy()
@@ -323,7 +323,7 @@ describe('local assistant owner consent',()=>{
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true}
     rerender(surface([response(active)]))
     rerender(surface([response({proposals:[]})]))
-    expect(screen.getByText('Eva window snapshots allowed')).toBeTruthy()
+    expect(screen.getByText('Appearance theme-card snapshots allowed')).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const edit=screen.getByRole('dialog',{name:'Change local assistant permissions'})
     expect(within(edit).getByText(snapshots)).toBeTruthy()
@@ -438,7 +438,7 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({grants:[{...grant,allow_ui_snapshot:false,allow_chat_management:false,allow_chat_deletion:false}],projects})],false,true,'connected',false))
     const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
     fireEvent.click(within(modal).getByRole('radio',{name:'Полный доступ'}))
-    expect(within(modal).getByText('Снимки окна Евы (открытые вкладки, настройки и модальные окна; поля паролей и ключи скрываются).')).toBeTruthy()
+    expect(within(modal).getByText('Снимки только карточек тем оформления.')).toBeTruthy()
     expect(within(modal).getByText(/Архивирование и восстановление новых завершённых тестовых API-чатов/)).toBeTruthy()
     expect(within(modal).getByText(/Удаление из списка только явно выбранных завершённых тестовых API-чатов/)).toBeTruthy()
     expect(within(modal).getByText(/технические журналы сохраняются. Обычные чаты не разрешены/)).toBeTruthy()
@@ -461,14 +461,14 @@ describe('local assistant owner consent',()=>{
     const {rerender}=render(surface([]))
     rerender(surface([response({grants:[active],projects})]))
     rerender(surface([response({proposals:[]})]))
-    expect(screen.getByText('Eva window snapshots not granted')).toBeTruthy()
+    expect(screen.getByText('Appearance snapshots not granted')).toBeTruthy()
     expect(screen.getByText('API chat archive not granted')).toBeTruthy()
     expect(screen.getByText('Chat deletion not granted')).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
     expect((within(modal).getByRole('radio',{name:'Full access'}) as HTMLInputElement).checked).toBe(true)
     expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
-    expect(within(modal).getByText('Snapshots of the Eva window only (open tabs, settings and modals; password fields and keys are masked).')).toBeTruthy()
+    expect(within(modal).getByText('Visual snapshots of appearance theme cards only.')).toBeTruthy()
     expect(within(modal).getByText(/Remove only explicitly selected completed API test chats from the list/)).toBeTruthy()
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(save.disabled).toBe(true)

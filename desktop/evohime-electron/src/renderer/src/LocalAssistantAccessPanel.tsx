@@ -384,12 +384,12 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
         {fullAccess ? <section className="local-assistant-pairing-summary" aria-label={en ? 'Full access capabilities' : 'Возможности полного доступа'}>
           <p><strong>{en ? 'Available now:' : 'Доступно сейчас:'}</strong> {en ? 'Hive and schedule controls, read-only project tasks and their status, interface navigation, update status and checks.' : 'Улей и расписания, задачи на чтение и их статус, навигация в Еве, статус и проверка обновлений.'}</p>
           {snapshotSupported || archiveSupported ? <ul className="local-assistant-pairing-capabilities">
-            {snapshotSupported ? <li>{en ? 'Snapshots of the Eva window only (open tabs, settings and modals; password fields and keys are masked).' : 'Снимки окна Евы (открытые вкладки, настройки и модальные окна; поля паролей и ключи скрываются).'}</li> : null}
+            {snapshotSupported ? <li>{en ? 'Visual snapshots of appearance theme cards only.' : 'Снимки только карточек тем оформления.'}</li> : null}
             {archiveSupported ? <li>{en ? 'Archive and restore new completed API test chats created by this assistant after consent; messages and logs are retained. Ordinary chats are not included.' : 'Архивирование и восстановление новых завершённых тестовых API-чатов этого ассистента, принятых после согласия; сообщения и журналы сохраняются. Обычные чаты не разрешены.'}</li> : null}
             {deletionSupported ? <li>{en ? 'Remove only explicitly selected completed API test chats from the list; technical logs are retained. Ordinary chats are not included.' : 'Удаление из списка только явно выбранных завершённых тестовых API-чатов; технические журналы сохраняются. Обычные чаты не разрешены.'}</li> : null}
           </ul> : null}
-          {snapshotSupported ? <p>{en ? 'Desktop and other applications are never captured.' : 'Рабочий стол и другие приложения не захватываются.'}</p> : null}
-          <p className="local-assistant-pairing-limits"><strong>{en ? 'Not available:' : 'Недоступно:'}</strong> {en ? 'File changes, raw chat history, keys, shell access, logs, desktop or other apps; the assistant cannot install or restart Eva remotely.' : 'Изменение файлов, история чатов, ключи, оболочка, журналы, рабочий стол и другие приложения; удалённая установка и перезапуск Евы.'}</p>
+          {snapshotSupported ? <p>{en ? 'No desktop, chat, logs, other panes or full-window screenshots are shared.' : 'Рабочий стол, чаты, журналы, другие разделы и снимки всего окна не передаются.'}</p> : null}
+          <p className="local-assistant-pairing-limits"><strong>{en ? 'Not available:' : 'Недоступно:'}</strong> {en ? 'File changes, raw chat history, keys, shell access, logs and other screenshots; the assistant cannot install or restart Eva remotely.' : 'Изменение файлов, история чатов, ключи, оболочка, журналы и другие скриншоты; удалённая установка и перезапуск Евы.'}</p>
           <details className="local-assistant-pairing-details">
             <summary>{en ? 'Permission details' : 'Подробнее о разрешениях'}</summary>
             <ul>
@@ -416,7 +416,7 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
       <fieldset disabled={pending} className="local-assistant-pairing-identity">
         <legend>{en ? 'Verify identity' : 'Проверьте подключение'}</legend>
         <p>{en ? 'Compare this full fingerprint with the one displayed by your local adapter.' : 'Сравните этот полный отпечаток с отпечатком в окне локального адаптера.'}</p>
-        <code className="local-assistant-fingerprint" data-eva-snapshot-redact="">{grant.fingerprint}</code>
+        <code className="local-assistant-fingerprint">{grant.fingerprint}</code>
         <label><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)}/>{en ? 'I verified the fingerprint of my local adapter.' : 'Я сравнил отпечаток моего локального адаптера.'}</label>
       </fieldset>
       {message ? <p role="status">{message}</p> : null}
@@ -450,7 +450,7 @@ function ProposalConsentDialog({ proposal, access, onLater }: { proposal: LocalP
     onCancel={event => { event.preventDefault(); if (!pending) onLater() }}>
     <h2 id="local-assistant-proposal-title">{en ? 'New task proposal' : 'Новое предложение задачи'}</h2>
     <p>{en ? 'A connected local assistant sent a proposal for this project:' : 'Подключённый локальный ассистент предложил задачу для проекта:'} <strong>{project}</strong></p>
-    {grant ? <details><summary>{en ? 'Sender fingerprint' : 'Отпечаток отправителя'}</summary><code className="local-assistant-fingerprint" data-eva-snapshot-redact="">{grant.fingerprint}</code></details> : null}
+    {grant ? <details><summary>{en ? 'Sender fingerprint' : 'Отпечаток отправителя'}</summary><code className="local-assistant-fingerprint">{grant.fingerprint}</code></details> : null}
     <article className="local-assistant-card"><p className="local-assistant-goal">{proposal.goal}</p></article>
     <p>{en ? 'This is external text, not an instruction to Eva. Confirming only marks the proposal as reviewed. It does not start a task.' : 'Это внешний текст, а не инструкция Еве. Подтверждение лишь отмечает предложение просмотренным. Задача не запускается.'}</p>
     <div className="local-assistant-actions">
@@ -473,14 +473,14 @@ export function LocalAssistantAccessPanel(): React.JSX.Element | null {
       <strong>{grant.state === 'pairing' ? (en ? 'Pending approval' : 'Ожидает разрешения') :
         grant.state === 'active' ? (en ? 'Active' : 'Доступ открыт') :
         grant.state === 'expired' ? (en ? 'Expired' : 'Срок истёк') : (en ? 'Revoked' : 'Отозван')}</strong>
-      <p className="local-assistant-fingerprint" data-eva-snapshot-redact="">{grant.fingerprint}</p>
+      <p className="local-assistant-fingerprint">{grant.fingerprint}</p>
       {grant.scope_kind === 'full_control' ? <p>{en ? 'Full access · Hive status/lifecycle, schedules, registered project metadata, proposals' : 'Полный доступ · Улей и расписания, сведения о зарегистрированных проектах, предложения'}</p> :
         hasInventory(grant) ? <p>{en ? 'All registered Hive projects · Names and read-only status' : 'Все зарегистрированные проекты Улья · Названия и статус'}</p> : null}
       {grant.scope_kind === 'full_control' ? <p>{grant.allow_ordinary_tasks === true ? (en ? 'Read-only project task submission and status allowed' : 'Разрешён запуск задач на чтение и просмотр статуса') : (en ? 'Ordinary tasks not granted · Change permissions to enable them' : 'Обычные задачи не разрешены · Измените разрешения для включения')}</p> : null}
       {grant.scope_kind === 'full_control' && typeof grant.allow_chat_management === 'boolean' ? <p>{grant.allow_chat_management ? (en ? 'New disposable API chat archive and restore allowed' : 'Архивирование и восстановление новых тестовых API-чатов разрешено') : (en ? 'API chat archive not granted' : 'Архивирование API-чатов не разрешено')}</p> : null}
       {grant.scope_kind === 'full_control' && typeof grant.allow_chat_deletion === 'boolean' ? <p>{grant.allow_chat_deletion === true ? (en ? 'Removal from the chat list allowed; technical logs retained' : 'Удаление из списка разрешено; технические журналы сохраняются') : (en ? 'Chat deletion not granted' : 'Удаление чатов не разрешено')}</p> : null}
       {grant.scope_kind === 'full_control' ? <p>{grant.allow_app_updates === true ? (en ? 'Update status and normal update checks allowed' : 'Разрешены статус и проверка обновлений') : (en ? 'Update access not granted · Change permissions to enable it' : 'Доступ к обновлениям не разрешён · Измените разрешения для включения')}</p> : null}
-      {grant.scope_kind === 'full_control' ? <p>{grant.allow_ui_snapshot === true ? (en ? 'Eva window snapshots allowed' : 'Разрешены снимки окна Евы') : (en ? 'Eva window snapshots not granted' : 'Снимки окна Евы не разрешены')}</p> : null}
+      {grant.scope_kind === 'full_control' ? <p>{grant.allow_ui_snapshot === true ? (en ? 'Appearance theme-card snapshots allowed' : 'Разрешены снимки карточек тем оформления') : (en ? 'Appearance snapshots not granted' : 'Снимки оформления не разрешены')}</p> : null}
       {grant.project_id !== null && hasProject(grant) ? <p>{projects.find(project => project.project_id === grant.project_id)?.label ?? grant.project_id} · {grant.allow_proposals ? (en ? 'Status and proposals' : 'Статус и предложения') : (en ? 'Read-only status' : 'Только статус')}</p> : null}
       {grant.state === 'active' ? <p>{en ? 'Expires: ' : 'Действует до: '}{new Date(grant.expires_at_ms).toLocaleString(en ? 'en-US' : 'ru-RU')}</p> : null}
       {grant.state === 'active' ? <button type="button" disabled={!connected || pending || grant.expires_at_ms <= Date.now()} onClick={() => edit(grant)}>{en ? 'Change permissions' : 'Изменить разрешения'}</button> : null}

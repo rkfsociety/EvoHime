@@ -28,8 +28,8 @@ function visible(element: HTMLElement): boolean {
 
 function ready(state: SnapshotState): state is SnapshotState & { navigationOperationId: string; viewGeneration: string } {
   return typeof state.navigationOperationId === 'string' && typeof state.viewGeneration === 'string'
-    && state.settingsOpen && state.settingsTab === 'appearance' && !state.protectedState
-    && document.visibilityState === 'visible'
+    && state.settingsOpen && state.settingsTab === 'appearance' && !state.protectedState && state.composerSafe
+    && document.visibilityState === 'visible' && document.hasFocus()
 }
 
 const EXTERNAL_OVERLAYS = [
@@ -107,9 +107,8 @@ export function createAppearanceSnapshotAttestor(getState: () => SnapshotState):
   let disposed = false
   const changed = (): void => { epoch++ }
   const observer = new MutationObserver(changed)
-  const initialDialog = document.querySelector<HTMLElement>('.settings-modal__window[role="dialog"]')
-  observer.observe(initialDialog ?? document.body, { subtree: true, childList: true, attributes: true, characterData: true })
-  const eventNames = ['scroll', 'resize', 'pointerdown', 'keydown'] as const
+  observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true })
+  const eventNames = ['scroll', 'resize', 'blur', 'focus', 'pointerdown', 'keydown'] as const
   for (const event of eventNames) window.addEventListener(event, changed, true)
   document.addEventListener('visibilitychange', changed)
 
@@ -127,8 +126,9 @@ export function createAppearanceSnapshotAttestor(getState: () => SnapshotState):
       || !element.closest('.settings-page--appearance')
       || document.querySelectorAll('[role="dialog"][aria-modal="true"]').length !== 1) return null
     const style = getComputedStyle(element)
-    // Require an opaque solid background without custom wallpaper/filters.
-    if (style.backgroundColor === 'rgba(0, 0, 0, 0)' || style.backgroundColor === 'transparent'
+    // Only the explicit opaque CSS colors of the fixed Theme cards container.
+    // Unknown themes/transparent backgrounds fail closed; no private wallpaper.
+    if (!['rgb(247, 248, 251)', 'rgb(21, 27, 38)'].includes(style.backgroundColor)
       || style.backgroundImage !== 'none' || style.filter !== 'none' || style.mixBlendMode !== 'normal') return null
     const rect = regionRect(element)
     if (!rect || hasIntersectingAppearanceOverlay(element, dialog, rect)) return null

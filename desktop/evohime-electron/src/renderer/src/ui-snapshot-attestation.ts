@@ -2,32 +2,19 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { EvoHimeApiV1 } from '@shared/api'
 
 import { createAppearanceSnapshotAttestor } from './appearance-snapshot-attestor'
-import { createWindowSnapshotAttestor } from './window-snapshot-attestor'
 
 type ShellApi = Pick<EvoHimeApiV1, 'invoke' | 'subscribe'>
-type AppearanceAttestor = ReturnType<typeof createAppearanceSnapshotAttestor>
-type WindowAttestor = ReturnType<typeof createWindowSnapshotAttestor>
-type Attestor = AppearanceAttestor | WindowAttestor
+type Attestor = ReturnType<typeof createAppearanceSnapshotAttestor>
 type SnapshotState = ReturnType<Parameters<typeof createAppearanceSnapshotAttestor>[0]>
-type Region = Awaited<ReturnType<AppearanceAttestor['attest']>> | Awaited<ReturnType<WindowAttestor['attest']>>
-type Request =
-  | {
-    readonly region: 'appearance_theme_cards'
-    readonly operationId: string
-    readonly navigationOperationId: string
-    readonly viewGeneration: string
-    readonly attestationId: string
-    readonly expiresAtMs: number
-  }
-  | {
-    readonly region: 'app_window'
-    readonly operationId: string
-    readonly navigationOperationId: null
-    readonly viewGeneration: null
-    readonly attestationId: string
-    readonly expiresAtMs: number
-  }
-type DisposeRequest = { readonly operationId: string; readonly viewGeneration: string | null }
+type Region = Awaited<ReturnType<Attestor['attest']>>
+type Request = {
+  readonly operationId: string
+  readonly navigationOperationId: string
+  readonly viewGeneration: string
+  readonly attestationId: string
+  readonly expiresAtMs: number
+}
+type DisposeRequest = { readonly operationId: string; readonly viewGeneration: string }
 type Lifetime = {
   readonly request: Request
   readonly attestor: Attestor
@@ -39,56 +26,35 @@ type Lifetime = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const MAX_ATTESTATIONS = 3
-const MAX_TTL_MS = 20_000
 function id(value: unknown): value is string { return typeof value === 'string' && UUID.test(value) }
 export function parseSnapshotAttestation(raw: unknown): Request | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const value = raw as Record<string, unknown>
-  const keys = Object.keys(value)
-  if (!id(value.operationId) || !id(value.attestationId)
+  if (Object.keys(value).length !== 5
+    || !Object.keys(value).every(key => ['operationId','navigationOperationId','viewGeneration','attestationId','expiresAtMs'].includes(key))
+    || !id(value.operationId) || !id(value.navigationOperationId) || !id(value.viewGeneration) || !id(value.attestationId)
     || typeof value.expiresAtMs !== 'number' || !Number.isSafeInteger(value.expiresAtMs) || value.expiresAtMs <= 0) return null
-  if (keys.length === 6 && keys.every(key => ['region', 'operationId', 'navigationOperationId', 'viewGeneration', 'attestationId', 'expiresAtMs'].includes(key))) {
-    if (value.region === 'app_window' && value.navigationOperationId === null && value.viewGeneration === null) {
-      return { region: 'app_window', operationId: value.operationId, navigationOperationId: null,
-        viewGeneration: null, attestationId: value.attestationId, expiresAtMs: value.expiresAtMs }
-    }
-    if (value.region === 'appearance_theme_cards' && id(value.navigationOperationId) && id(value.viewGeneration)) {
-      return { region: 'appearance_theme_cards', operationId: value.operationId,
-        navigationOperationId: value.navigationOperationId, viewGeneration: value.viewGeneration,
-        attestationId: value.attestationId, expiresAtMs: value.expiresAtMs }
-    }
-    return null
-  }
-  if (keys.length === 5 && keys.every(key => ['operationId', 'navigationOperationId', 'viewGeneration', 'attestationId', 'expiresAtMs'].includes(key))
-    && id(value.navigationOperationId) && id(value.viewGeneration)) {
-    return { region: 'appearance_theme_cards', operationId: value.operationId,
-      navigationOperationId: value.navigationOperationId, viewGeneration: value.viewGeneration,
-      attestationId: value.attestationId, expiresAtMs: value.expiresAtMs }
-  }
-  return null
+  return { operationId: value.operationId, navigationOperationId: value.navigationOperationId,
+    viewGeneration: value.viewGeneration, attestationId: value.attestationId, expiresAtMs: value.expiresAtMs }
 }
 function parseDispose(raw: unknown): DisposeRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const value = raw as Record<string, unknown>
   if (Object.keys(value).length !== 3 || value.kind !== 'ui-snapshot-dispose'
-    || !id(value.operationId) || !(value.viewGeneration === null || id(value.viewGeneration))) return null
+    || !id(value.operationId) || !id(value.viewGeneration)) return null
   return { operationId: value.operationId, viewGeneration: value.viewGeneration }
 }
 function sameNavigation(a: Request, b: Request): boolean {
-  return a.region === b.region && a.operationId === b.operationId
-    && a.navigationOperationId === b.navigationOperationId && a.viewGeneration === b.viewGeneration
+  return a.operationId === b.operationId && a.navigationOperationId === b.navigationOperationId && a.viewGeneration === b.viewGeneration
 }
-function requestReady(state: SnapshotState, req: Request): boolean {
-  if (document.visibilityState !== 'visible') return false
-  if (req.region === 'app_window') return true
+function navigationReady(state: SnapshotState, req: Request): boolean {
   return state.navigationOperationId === req.navigationOperationId && state.viewGeneration === req.viewGeneration
-    && state.settingsOpen && state.settingsTab === 'appearance' && !state.protectedState
+    && state.settingsOpen && state.settingsTab === 'appearance' && !state.protectedState && state.composerSafe
+    && document.visibilityState === 'visible' && document.hasFocus()
 }
 
-/** Private handshake for Eva's own snapshot worker. For full-window snapshots
- * the renderer activates a transient secret-redaction shield without blocking
- * open tabs, settings, or modals. The renderer never captures or transmits
- * pixels directly. */
+/** Private geometry-only handshake. The renderer never captures or transmits
+ * an image, reads a raw DOM snapshot, or accepts a caller-provided selector. */
 export function useUiSnapshotAttestation(api: ShellApi | null, getState: () => SnapshotState): void {
   const stateRef = useRef(getState)
   useLayoutEffect(() => { stateRef.current = getState }, [getState])
@@ -126,7 +92,7 @@ export function useUiSnapshotAttestation(api: ShellApi | null, getState: () => S
       const request = parseSnapshotAttestation(event.request)
       if (!request) return
       const remaining = request.expiresAtMs - Date.now()
-      if (remaining <= 0 || remaining > MAX_TTL_MS || !requestReady(stateRef.current(), request)) {
+      if (remaining <= 0 || remaining > 5_000 || !navigationReady(stateRef.current(), request)) {
         remember(request.operationId)
         if (lifetime && sameNavigation(lifetime.request, request)) dispose(lifetime)
         send(request, null)
@@ -136,10 +102,7 @@ export function useUiSnapshotAttestation(api: ShellApi | null, getState: () => S
         if (seen.has(request.operationId)) { send(request, null); return }
         remember(request.operationId)
         try {
-          const attestor: Attestor = request.region === 'app_window'
-            ? createWindowSnapshotAttestor()
-            : createAppearanceSnapshotAttestor(() => stateRef.current())
-          const record: Lifetime = { request, attestor,
+          const record: Lifetime = { request, attestor: createAppearanceSnapshotAttestor(() => stateRef.current()),
             attestations: new Set(), busy: false, deadlineMs: request.expiresAtMs, timer: null }
           lifetime = record
         } catch { send(request, null); return }
@@ -162,9 +125,7 @@ export function useUiSnapshotAttestation(api: ShellApi | null, getState: () => S
         try {
           const attested = await record.attestor.attest()
           if (lifetime === record && Date.now() < request.expiresAtMs
-            && requestReady(stateRef.current(), request) && attested
-            && attested.kind === request.region
-            && attested.navigationOperationId === request.navigationOperationId
+            && navigationReady(stateRef.current(), request) && attested?.navigationOperationId === request.navigationOperationId
             && attested.viewGeneration === request.viewGeneration) region = attested
         } catch { /* a failed attestation never becomes a region */ }
         finally { record.busy = false }

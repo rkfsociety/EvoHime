@@ -6,6 +6,47 @@ fn fp(ch: char) -> String {
     ch.to_string().repeat(64)
 }
 
+// Synthetic trusted-row fixture for testing storage/policy mechanics only.
+// Production caller confirmation must fail even with a matching fingerprint.
+async fn seed_trust_fixture(
+    service: &DeviceHubService,
+    device_id: &str,
+    fingerprint: &str,
+    secret_ref: Option<&str>,
+    now_ms: i64,
+) -> RegisteredDeviceRecord {
+    let before = service.get_device(device_id).await.unwrap().unwrap();
+    assert_eq!(before.trust_state, TrustState::PairingPending);
+    assert!(matches!(
+        service.confirm_pairing(device_id, fingerprint, secret_ref, true, "user", now_ms).await,
+        Err(DeviceHubStoreError::Conflict(ref code)) if code == "authenticated_pairing_unavailable"
+    ));
+    assert_eq!(
+        service.get_device(device_id).await.unwrap().unwrap(),
+        before
+    );
+    {
+        let database = service.journal.database().lock().await;
+        let conn = database.connection();
+        assert_eq!(
+            conn.execute(
+                "UPDATE device_hub_devices SET trust_state='trusted', secret_ref=?2,
+             generation=generation+1, last_seen_ms=?3, updated_at_ms=?3
+             WHERE device_id=?1 AND trust_state='pairing_pending' AND identity_fingerprint=?4",
+                rusqlite::params![device_id, secret_ref, now_ms, fingerprint],
+            )
+            .unwrap(),
+            1
+        );
+        conn.execute(
+            "INSERT INTO device_hub_settings(singleton_id,emergency_stop,execution_enabled,updated_at_ms)
+             VALUES(1,0,1,?1) ON CONFLICT(singleton_id) DO UPDATE SET execution_enabled=1",
+            [now_ms],
+        ).unwrap();
+    }
+    service.get_device(device_id).await.unwrap().unwrap()
+}
+
 fn sample_action(device_id: &str, generation: u64, principal: DevicePrincipal) -> DeviceAction {
     DeviceAction {
         device_id: device_id.to_owned(),
@@ -72,29 +113,26 @@ async fn unpaired_device_ip_and_name_never_grant_authority_and_persist_across_re
         assert_eq!(
             effect,
             DeviceEffect::Refused {
-                reason_code: DeviceRefusalReason::DeviceNotPaired
+                reason_code: DeviceRefusalReason::ExecutionDisabled
             }
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-        // Pair and authorize the first device.
+        // Seed an explicitly synthetic trusted row for policy bookkeeping.
         service
             .begin_pairing(&trusted_id, &fp('a'), "user", 1_100)
             .await
             .expect("begin pairing");
-        let paired = service
-            .confirm_pairing(
-                &trusted_id,
-                &fp('a'),
-                Some("keystore:evohime.device.office"),
-                true,
-                "user",
-                1_200,
-            )
-            .await
-            .expect("paired");
+        let paired = seed_trust_fixture(
+            &service,
+            &trusted_id,
+            &fp('a'),
+            Some("keystore:evohime.device.office"),
+            1_200,
+        )
+        .await;
         service
-            .issue_grant(
+            .fixture_issue_grant(
                 &NewGrantInput {
                     grant_id: None,
                     device_id: paired.device_id.clone(),
@@ -147,12 +185,23 @@ async fn unpaired_device_ip_and_name_never_grant_authority_and_persist_across_re
         assert_eq!(
             spoof_effect,
             DeviceEffect::Refused {
-                reason_code: DeviceRefusalReason::DeviceNotPaired
+                reason_code: DeviceRefusalReason::AuthenticatedAdapterUnavailable
             }
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            service
+                .fixture_authorize_policy(
+                    &sample_action(&unpaired_id, 1, owner.clone()),
+                    DeviceOperation::Read,
+                    "status",
+                    1_500
+                )
+                .await,
+            Err(DeviceRefusalReason::DeviceNotPaired)
+        );
 
-        // Renaming the paired device keeps its trust & grants intact.
+        // Renaming the synthetic trusted row keeps its trust & grants intact.
         let renamed = service
             .rename_device(&trusted_id, "Studio PC", "user", 1_600)
             .await
@@ -174,10 +223,24 @@ async fn unpaired_device_ip_and_name_never_grant_authority_and_persist_across_re
             .find(|d| d.device_id == trusted_id)
             .expect("trusted persisted");
         assert_eq!(trusted_view.display_name, "Studio PC");
-        assert_eq!(trusted_view.trust_state, TrustState::Trusted);
-        assert_eq!(trusted_view.active_grant_count, 1);
-        assert!(trusted_view.commands_allowed);
-        assert!(trusted_view.has_secret_ref);
+        // Unverified historical metadata persists, but UI must not claim
+        // real trust, connectivity, a usable secret, or executable grants.
+        assert_eq!(trusted_view.trust_state, TrustState::PairingPending);
+        assert_eq!(trusted_view.active_grant_count, 0);
+        assert!(!trusted_view.commands_allowed);
+        assert!(!trusted_view.has_secret_ref);
+        assert!(!snapshot.execution_enabled);
+        let raw = service.get_device(&trusted_id).await.unwrap().unwrap();
+        assert_eq!(raw.trust_state, TrustState::Trusted);
+        assert!(raw.secret_ref.is_some());
+        assert_eq!(
+            service
+                .list_grants_for_device(&trusted_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
 
         let unpaired_view = snapshot
             .devices
@@ -194,7 +257,7 @@ async fn unpaired_device_ip_and_name_never_grant_authority_and_persist_across_re
             id: "owner".into(),
         };
         let denied_before_sync = service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&trusted_id, trusted_view.generation, owner.clone()),
                 DeviceOperation::Read,
                 "status",
@@ -206,14 +269,14 @@ async fn unpaired_device_ip_and_name_never_grant_authority_and_persist_across_re
             Err(DeviceRefusalReason::PermissionDenied)
         );
 
-        // After syncing active grants, only the paired device with grant passes the gate.
+        // Only the fixture policy helper may exercise synthetic grants.
         let synced = service
-            .sync_active_grants_to_permissions(2_200)
+            .fixture_sync_active_grants_to_permissions(2_200)
             .await
             .expect("sync");
         assert_eq!(synced, 1);
         let ticket = service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&trusted_id, trusted_view.generation, owner),
                 DeviceOperation::Read,
                 "status",
@@ -223,6 +286,59 @@ async fn unpaired_device_ip_and_name_never_grant_authority_and_persist_across_re
             .expect("authorized after restart sync");
         assert_eq!(ticket.device_id, trusted_id);
         assert_eq!(ticket.device_generation, trusted_view.generation);
+
+        // Even a synthetic trusted record and permission path grant do not
+        // make the public production gate or callback usable.
+        let action = sample_action(
+            &trusted_id,
+            raw.generation,
+            DevicePrincipal {
+                kind: GrantPrincipalKind::User,
+                id: "owner".into(),
+            },
+        );
+        let calls = AtomicUsize::new(0);
+        let before = service.list_grants_for_device(&trusted_id).await.unwrap();
+        assert_eq!(
+            service
+                .authorize_dispatch(&action, DeviceOperation::Read, "status", 2_400)
+                .await,
+            Err(DeviceRefusalReason::AuthenticatedAdapterUnavailable)
+        );
+        let effect = service
+            .dispatch_with_adapter(&action, DeviceOperation::Read, "status", 2_400, |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                DeviceEffect::Confirmed {
+                    verified_hash: fp('a'),
+                    ack_only: false,
+                }
+            })
+            .await;
+        assert_eq!(
+            effect,
+            DeviceEffect::Refused {
+                reason_code: DeviceRefusalReason::AuthenticatedAdapterUnavailable
+            }
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            service.list_grants_for_device(&trusted_id).await.unwrap(),
+            before
+        );
+        assert!(service
+            .journal
+            .device_hub_get_idempotency_record(&trusted_id, &action.idempotency_key)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(service
+            .sync_active_grants_to_permissions(2_400)
+            .await
+            .is_err());
+        assert!(service
+            .set_execution_enabled(true, "user_enable", "user", 2_400)
+            .await
+            .is_err());
     }
 }
 
@@ -265,19 +381,13 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
         .begin_pairing(&dev_a.device_id, &fp('1'), "user", 110)
         .await
         .unwrap();
-    let paired_a = service
-        .confirm_pairing(&dev_a.device_id, &fp('1'), None, true, "user", 120)
-        .await
-        .unwrap();
+    let paired_a = seed_trust_fixture(&service, &dev_a.device_id, &fp('1'), None, 120).await;
 
     service
         .begin_pairing(&dev_b.device_id, &fp('2'), "user", 110)
         .await
         .unwrap();
-    let paired_b = service
-        .confirm_pairing(&dev_b.device_id, &fp('2'), None, true, "user", 120)
-        .await
-        .unwrap();
+    let paired_b = seed_trust_fixture(&service, &dev_b.device_id, &fp('2'), None, 120).await;
 
     let agent_a = DevicePrincipal {
         kind: GrantPrincipalKind::HiveAgent,
@@ -289,7 +399,7 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
     };
 
     let parent = service
-        .issue_grant(
+        .fixture_issue_grant(
             &NewGrantInput {
                 grant_id: None,
                 device_id: paired_a.device_id.clone(),
@@ -309,7 +419,7 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
 
     // Delegate a narrower grant to agent-alpha.
     let delegated = service
-        .delegate_grant(
+        .fixture_delegate_grant(
             &parent.grant_id,
             agent_a.clone(),
             "status/battery",
@@ -327,13 +437,13 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
     write_action.capability_id = "relay.toggle".into();
     assert_eq!(
         service
-            .authorize_dispatch(&write_action, DeviceOperation::Write, "status/battery", 200)
+            .fixture_authorize_policy(&write_action, DeviceOperation::Write, "status/battery", 200)
             .await,
         Err(DeviceRefusalReason::GrantMissingOrInvalid)
     );
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &write_action,
                 DeviceOperation::Physical,
                 "status/battery",
@@ -346,7 +456,7 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
     // 2. Cross-agent isolation: agent-beta cannot use agent-alpha's grant.
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired_a.device_id, paired_a.generation, agent_b),
                 DeviceOperation::Read,
                 "status/battery",
@@ -359,7 +469,7 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
     // 3. Cross-device isolation: grant for Device A does not work on Device B.
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired_b.device_id, paired_b.generation, agent_a.clone()),
                 DeviceOperation::Read,
                 "status/battery",
@@ -372,7 +482,7 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
     // 4. Scope narrowing: agent-alpha cannot widen from status/battery to status.
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired_a.device_id, paired_a.generation, agent_a.clone()),
                 DeviceOperation::Read,
                 "status",
@@ -385,13 +495,13 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
     // 5. Valid dispatch succeeds and blocks exact replay.
     let action = sample_action(&paired_a.device_id, paired_a.generation, agent_a.clone());
     let ticket = service
-        .authorize_dispatch(&action, DeviceOperation::Read, "status/battery", 250)
+        .fixture_authorize_policy(&action, DeviceOperation::Read, "status/battery", 250)
         .await
         .expect("valid delegated dispatch");
     assert_eq!(ticket.grant_id, delegated.grant_id);
     assert_eq!(
         service
-            .authorize_dispatch(&action, DeviceOperation::Read, "status/battery", 260)
+            .fixture_authorize_policy(&action, DeviceOperation::Read, "status/battery", 260)
             .await,
         Err(DeviceRefusalReason::ReplayDetected)
     );
@@ -399,7 +509,7 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
     // 6. Expired grant is rejected.
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired_a.device_id, paired_a.generation, agent_a.clone()),
                 DeviceOperation::Read,
                 "status/battery",
@@ -430,7 +540,7 @@ async fn operation_isolation_cross_device_cross_agent_expiry_replay_and_revocati
     assert!(!observation.is_fresh(&revoked, 350));
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired_a.device_id, revoked.generation, agent_a),
                 DeviceOperation::Read,
                 "status/battery",
@@ -467,16 +577,13 @@ async fn hard_policy_deny_emergency_stop_rollback_and_ack_not_success() {
         .begin_pairing(&device.device_id, &fp('9'), "user", 110)
         .await
         .unwrap();
-    let paired = service
-        .confirm_pairing(&device.device_id, &fp('9'), None, true, "user", 120)
-        .await
-        .unwrap();
+    let paired = seed_trust_fixture(&service, &device.device_id, &fp('9'), None, 120).await;
     let owner = DevicePrincipal {
         kind: GrantPrincipalKind::User,
         id: "owner".into(),
     };
     service
-        .issue_grant(
+        .fixture_issue_grant(
             &NewGrantInput {
                 grant_id: None,
                 device_id: paired.device_id.clone(),
@@ -506,7 +613,7 @@ async fn hard_policy_deny_emergency_stop_rollback_and_ack_not_success() {
         .await;
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired.device_id, paired.generation, owner.clone()),
                 DeviceOperation::Read,
                 "status",
@@ -531,7 +638,7 @@ async fn hard_policy_deny_emergency_stop_rollback_and_ack_not_success() {
     assert!(reopened.settings().await.unwrap().emergency_stop);
     assert_eq!(
         reopened
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired.device_id, paired.generation, owner.clone()),
                 DeviceOperation::Read,
                 "status",
@@ -552,7 +659,7 @@ async fn hard_policy_deny_emergency_stop_rollback_and_ack_not_success() {
         .unwrap();
     assert_eq!(
         reopened
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired.device_id, paired.generation, owner),
                 DeviceOperation::Read,
                 "status",
@@ -602,16 +709,13 @@ async fn approval_ref_is_enforced_when_permission_mode_is_ask() {
         .begin_pairing(&device.device_id, &fp('7'), "user", 110)
         .await
         .unwrap();
-    let paired = service
-        .confirm_pairing(&device.device_id, &fp('7'), None, true, "user", 120)
-        .await
-        .unwrap();
+    let paired = seed_trust_fixture(&service, &device.device_id, &fp('7'), None, 120).await;
     let owner = DevicePrincipal {
         kind: GrantPrincipalKind::User,
         id: "owner".into(),
     };
     service
-        .issue_grant(
+        .fixture_issue_grant(
             &NewGrantInput {
                 grant_id: None,
                 device_id: paired.device_id.clone(),
@@ -648,7 +752,7 @@ async fn approval_ref_is_enforced_when_permission_mode_is_ask() {
 
     assert_eq!(
         service
-            .authorize_dispatch(&action, DeviceOperation::Physical, "gpio:relay1", 200)
+            .fixture_authorize_policy(&action, DeviceOperation::Physical, "gpio:relay1", 200)
             .await,
         Err(DeviceRefusalReason::PermissionNeedsApproval)
     );
@@ -656,7 +760,7 @@ async fn approval_ref_is_enforced_when_permission_mode_is_ask() {
     action.approval_ref = Some(Uuid::new_v4());
     assert_eq!(
         service
-            .authorize_dispatch(&action, DeviceOperation::Physical, "gpio:relay1", 210)
+            .fixture_authorize_policy(&action, DeviceOperation::Physical, "gpio:relay1", 210)
             .await,
         Err(DeviceRefusalReason::ApprovalRefMissingOrMismatch)
     );
@@ -675,7 +779,7 @@ async fn approval_ref_is_enforced_when_permission_mode_is_ask() {
     action.approval_ref = Some(approval.id);
 
     let ticket = service
-        .authorize_dispatch(&action, DeviceOperation::Physical, "gpio:relay1", 220)
+        .fixture_authorize_policy(&action, DeviceOperation::Physical, "gpio:relay1", 220)
         .await
         .expect("approved physical dispatch succeeds");
     assert_eq!(ticket.operation, DeviceOperation::Physical);
@@ -684,7 +788,7 @@ async fn approval_ref_is_enforced_when_permission_mode_is_ask() {
     action.idempotency_key = format!("fresh-{}", Uuid::new_v4());
     assert_eq!(
         service
-            .authorize_dispatch(&action, DeviceOperation::Physical, "gpio:relay1", 230)
+            .fixture_authorize_policy(&action, DeviceOperation::Physical, "gpio:relay1", 230)
             .await,
         Err(DeviceRefusalReason::ApprovalRefMissingOrMismatch)
     );
@@ -726,7 +830,7 @@ async fn identity_rotation_invalidates_grants_and_discovery_candidates_cannot_be
     };
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&candidate_id, 1, owner.clone()),
                 DeviceOperation::Read,
                 "status",
@@ -754,12 +858,9 @@ async fn identity_rotation_invalidates_grants_and_discovery_candidates_cannot_be
         .begin_pairing(&device.device_id, &fp('a'), "user", 310)
         .await
         .unwrap();
-    let paired = service
-        .confirm_pairing(&device.device_id, &fp('a'), None, true, "user", 320)
-        .await
-        .unwrap();
+    let paired = seed_trust_fixture(&service, &device.device_id, &fp('a'), None, 320).await;
     service
-        .issue_grant(
+        .fixture_issue_grant(
             &NewGrantInput {
                 grant_id: None,
                 device_id: paired.device_id.clone(),
@@ -786,7 +887,7 @@ async fn identity_rotation_invalidates_grants_and_discovery_candidates_cannot_be
     assert_eq!(rotated.generation, paired.generation + 1);
     assert_eq!(
         service
-            .authorize_dispatch(
+            .fixture_authorize_policy(
                 &sample_action(&paired.device_id, rotated.generation, owner),
                 DeviceOperation::Read,
                 "status",

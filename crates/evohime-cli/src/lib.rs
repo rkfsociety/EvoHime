@@ -37,7 +37,7 @@ mod redaction_tests;
 /// Parses a headless CLI argument vector into a typed command.
 pub use args::parse_args;
 /// Parsed command variants and bounded argument errors.
-pub use command::{BridgeUiSnapshotTarget, Command, ParseError};
+pub use command::{Command, ParseError};
 /// Event JSON projection and its byte/schema bounds.
 pub use event_model::{CliEvent, CLI_SCHEMA, MAX_EVENT_BYTES};
 /// Event serialization and run-correlation helpers.

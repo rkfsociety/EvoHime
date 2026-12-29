@@ -10,7 +10,7 @@ public class DeviceHubPresentationTest {
         String json = "{"
                 + "\"schema_version\":1,"
                 + "\"emergency_stop\":false,"
-                + "\"execution_enabled\":true,"
+                + "\"execution_enabled\":false,"
                 + "\"devices\":["
                 + "  {"
                 + "    \"device_id\":\"11111111-1111-4111-8111-111111111111\","
@@ -41,7 +41,7 @@ public class DeviceHubPresentationTest {
 
         DeviceHubPresentation.Snapshot snapshot = DeviceHubPresentation.parseSnapshot(json);
         assertFalse(snapshot.emergencyStop);
-        assertTrue(snapshot.executionEnabled);
+        assertFalse(snapshot.executionEnabled);
         assertEquals(2, snapshot.devices.size());
 
         DeviceHubPresentation.DeviceItem first = snapshot.devices.get(0);
@@ -53,7 +53,7 @@ public class DeviceHubPresentationTest {
         DeviceHubPresentation.DeviceItem second = snapshot.devices.get(1);
         assertEquals("Доступ отозван", DeviceHubPresentation.trustLabel(second.trustState));
         assertTrue(DeviceHubPresentation.accessSummary(second, false).contains("отозван"));
-        assertEquals("2 устройства · доверенных: 0", DeviceHubPresentation.sectionSummary(snapshot));
+        assertEquals("2 устройства · управление недоступно", DeviceHubPresentation.sectionSummary(snapshot));
     }
 
     @Test
@@ -65,6 +65,8 @@ public class DeviceHubPresentationTest {
         assertFalse(DeviceHubPresentation.validateEndpoint("").isEmpty());
         assertFalse(DeviceHubPresentation.validateEndpoint("192.168.1.1 8080").isEmpty());
         assertEquals("", DeviceHubPresentation.validateEndpoint("192.168.1.1:7443"));
+        assertFalse(DeviceHubPresentation.validateEndpoint("https://user:password@host").isEmpty());
+        assertFalse(DeviceHubPresentation.validateEndpoint("https://host?token=secret").isEmpty());
 
         String payload = DeviceHubPresentation.buildAddPayload("  Рабочий ПК  ", 1, " 10.0.0.5:22 ");
         JSONObject parsed = new JSONObject(payload);
@@ -74,11 +76,29 @@ public class DeviceHubPresentationTest {
     }
 
     @Test
+    public void missingExecutionCapabilityCannotEnableCommands() throws Exception {
+        JSONObject snapshotJson = new JSONObject();
+        snapshotJson.put("devices", new org.json.JSONArray().put(new JSONObject()
+                .put("device_id", "33333333-3333-4333-8333-333333333333")
+                .put("display_name", "Controller")
+                .put("transport", "lan")
+                .put("endpoint", "10.0.0.1:443")
+                .put("trust_state", "trusted")
+                .put("connection_state", "disconnected")
+                .put("active_grant_count", 1)
+                .put("commands_allowed", true)));
+        DeviceHubPresentation.Snapshot snapshot = DeviceHubPresentation.parseSnapshot(snapshotJson.toString());
+        assertFalse(snapshot.executionEnabled);
+        assertFalse(snapshot.devices.get(0).commandsAllowed);
+        assertTrue(DeviceHubPresentation.accessSummary(snapshot.devices.get(0), false).contains("недоступны"));
+    }
+
+    @Test
     public void emergencyStopOverridesAccessSummary() throws Exception {
         String json = "{"
                 + "\"schema_version\":1,"
                 + "\"emergency_stop\":true,"
-                + "\"execution_enabled\":true,"
+                + "\"execution_enabled\":false,"
                 + "\"devices\":[{"
                 + "  \"device_id\":\"33333333-3333-4333-8333-333333333333\","
                 + "  \"display_name\":\"Контроллер\","

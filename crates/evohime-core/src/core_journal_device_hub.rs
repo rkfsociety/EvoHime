@@ -1,10 +1,12 @@
 //! Core `EventJournal` persistence wrappers for Eva Device Hub (plan 210.1).
 
 use crate::EventJournal;
+#[cfg(test)]
+use evohime_local_storage::device_hub_store::NewGrantInput;
 use evohime_local_storage::device_hub_store::{
     self as store, ConnectionState, DeviceGrantRecord, DeviceHubSettingsRecord,
     DeviceHubStoreError, DeviceJournalEntryRecord, DiscoveryCandidateRecord, IdempotencyRecord,
-    NewDeviceInput, NewGrantInput, RegisteredDeviceRecord,
+    NewDeviceInput, RegisteredDeviceRecord,
 };
 
 impl EventJournal {
@@ -90,7 +92,7 @@ impl EventJournal {
         )
     }
 
-    /// Confirms pairing after fingerprint match and target confirmation.
+    /// Refuses pairing promotion without authenticated target verification.
     pub async fn device_hub_confirm_pairing(
         &self,
         device_id: &str,
@@ -174,7 +176,8 @@ impl EventJournal {
     }
 
     /// Issues a scoped grant bound to a trusted device generation and fingerprint.
-    pub async fn device_hub_issue_grant(
+    #[cfg(test)]
+    pub(crate) async fn device_hub_issue_grant(
         &self,
         input: &NewGrantInput,
         actor: &str,
@@ -227,7 +230,8 @@ impl EventJournal {
 
     /// Atomically consumes one grant call and records replay-protection state.
     #[allow(clippy::too_many_arguments)]
-    pub async fn device_hub_consume_grant_and_record_idempotency(
+    #[cfg(test)]
+    pub(crate) async fn device_hub_consume_grant_and_record_idempotency(
         &self,
         grant_id: &str,
         device_id: &str,
