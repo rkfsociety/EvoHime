@@ -60,7 +60,7 @@ describe('project specialists owner panel',()=>{
     expect(screen.getByText(/Запуск с наследуемыми настройками недоступен/)).toBeTruthy()
     const save=screen.getByRole('button',{name:'Сохранить специалиста'}) as HTMLButtonElement
     expect(save.disabled).toBe(true) // Непустая инструкция обязательна.
-    fireEvent.change(screen.getByLabelText('Инструкция специалиста'),{target:{value:'Synthetic objective'}})
+    fireEvent.change(screen.getByRole('textbox',{name:/^Инструкция специалиста/}),{target:{value:'Synthetic objective'}})
     expect(save.disabled).toBe(false)
   })
   it('permits only unchanged inactive transitions for a removed pinned route',async()=>{

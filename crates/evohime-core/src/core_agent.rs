@@ -1995,10 +1995,11 @@ mod hive_specialist_pin_tests {
         assert_eq!(primary.options.max_output_bytes, Some(40));
         assert_eq!(primary.options.max_output_tokens, Some(10));
         primary.complete(20).unwrap();
-        let review = budget.reserve(None, None).unwrap();
-        assert_eq!(review.options.max_output_bytes, Some(50));
-        // Unknown/failed response consumes its reservation, not a refund.
-        drop(review);
+        {
+            let review = budget.reserve(None, None).unwrap();
+            assert_eq!(review.options.max_output_bytes, Some(50));
+            // Unknown/failed response consumes its reservation, not a refund.
+        }
         let last = budget.reserve(None, None).unwrap();
         assert_eq!(last.options.max_output_bytes, Some(50));
         assert!(last.complete(51).is_err());

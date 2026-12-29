@@ -144,6 +144,7 @@ try {
     # These files end with a test module. Changes confined to that module
     # do not change the published production code.
     if ($file -in @(
+      'crates/evohime-core/src/core_agent.rs',
       'crates/evohime-core/src/hive_delegation/manual_specialists.rs',
       'crates/evohime-hive/src/settings.rs',
       'crates/evohime-model-router/src/local_inference_scheduler.rs'
@@ -152,7 +153,7 @@ try {
       $beforeOk = $LASTEXITCODE -eq 0
       $after = @(git show "HEAD:${file}" 2>$null) -join "`n"
       $afterOk = $LASTEXITCODE -eq 0
-      $testModule = [regex]::new('(?m)^#\[cfg\(test\)\]\r?\nmod tests \{')
+      $testModule = [regex]::new($(if ($file -ceq 'crates/evohime-core/src/core_agent.rs') { '(?m)^#\[cfg\(test\)\]\r?\nmod hive_specialist_pin_tests \{' } else { '(?m)^#\[cfg\(test\)\]\r?\nmod tests \{' }))
       $oldMarker = $testModule.Match($before)
       $newMarker = $testModule.Match($after)
       if ($beforeOk -and $afterOk -and $oldMarker.Success -and $newMarker.Success -and
