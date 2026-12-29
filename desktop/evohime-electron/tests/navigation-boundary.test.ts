@@ -35,6 +35,27 @@ describe('navigation boundary', () => {
     expect(app).not.toContain("view === 'incremental-change'")
   })
 
+  it('opens the verified admitted ordinary chat through a live owner-Shell event, not Core replay', () => {
+    const main = readFileSync(resolve(__dirname, '../src/main/index.ts'), 'utf8')
+    const owner = readFileSync(resolve(__dirname, '../src/main/local-assistant-ordinary-tasks.ts'), 'utf8')
+    const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
+    expect(owner).toContain("if (result === 'admitted') this.onAdmitted(lease.chat_id)")
+    expect(main).toContain("broadcast({ kind: 'ordinary-chat-admitted', chatId })")
+    expect(app).toContain("if (event.kind === 'ordinary-chat-admitted')")
+    expect(app).toContain('void ordinaryChatNavigator.open(event.chatId)')
+    expect(app).not.toContain('local_assistant.chat_admitted')
+  })
+
+  it('scopes context and ordinary activity to the chat surface and opens Hive through its own drawer', () => {
+    const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
+    expect(app).toContain("const traceOpen = view === 'chat' && chatId !== null && auxPanel === 'context'")
+    expect(app).toContain("enabled: view === 'chat' && chatId !== null")
+    expect(app).toContain("{view === 'chat' && chatId !== null ? <ContextIndicator")
+    expect(app).toMatch(/\{view !== 'hive' \? <>\s*<ActivityIndicator/)
+    expect(app).toContain('openChatRequested={hiveChatRequested}')
+    expect(app).toContain('onChatRequestHandled={() => setHiveChatRequested(false)}')
+  })
+
   it('returns to the chat surface when starting a new chat', () => {
     const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
 

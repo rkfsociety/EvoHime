@@ -197,6 +197,42 @@ export class WorkspaceService {
     } finally { this.editing = false }
   }
 
+  /**
+   * Upgrade explicitly named/saved projects from older Shell versions without
+   * reopening their settings or touching project files. This is native
+   * metadata registration, not a permission grant. Only current remembered
+   * directories without a prior binding are eligible. A locally unverified
+   * existing binding (e.g. after a rename) still needs an explicit Save.
+   */
+  async registerRememberedProjects(register: RegisterProject, connected: () => boolean): Promise<number> {
+    let count = 0
+    const remembered = this.store.read().recent.filter(entry => entry.name && !entry.coreProject)
+    for (const candidate of remembered) {
+      if (!connected() || this.editing || this.membershipReserved || this.draft) break
+      const entry = this.store.read().recent.find(item => item.path === candidate.path)
+      if (!entry || entry.name !== candidate.name || entry.coreProject || !entry.name?.trim()
+        || entry.name !== entry.name.trim() || !this.isDirectory(entry.path)) continue
+      this.membershipReserved = true
+      try {
+        const canonical = realpathSync(entry.path)
+        // Do not silently adopt a legacy junction/symlink whose original
+        // target was never recorded by the old Shell.
+        if (normalizeWorkspacePath(canonical)?.toLowerCase() !== entry.path.toLowerCase()) continue
+        const binding = await register({ projectId: shellProjectId(entry.path), expectedVersion: 0,
+          title: entry.name, workspacePath: entry.path })
+        if (!connected() || realpathSync(entry.path) !== canonical) continue
+        const current = this.store.read().recent.find(item => item.path === entry.path)
+        if (!current || current.name !== entry.name || current.coreProject) continue
+        this.store.saveCoreProjectBinding(entry.path, binding)
+        count += 1
+      } catch {
+        // An unknown or rejected receipt stays unregistered; no grant is
+        // manufactured and no retry is attempted on the same connection.
+      } finally { this.membershipReserved = false }
+    }
+    return count
+  }
+
   /** The contextual delegation picker may use verified registered projects only.
    * Core must revalidate the identity digest at prepare/confirm/launch. */
   registeredProject(path: string): CoreProjectBinding | undefined {

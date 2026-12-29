@@ -26,7 +26,7 @@ import { ProviderStore } from './provider-store'
 import { RepairService } from './repair-service'
 import { ReloadLimiter } from './recovery'
 import { hardenProcess, hardenSession, isProduction, type HardeningOptions } from './security'
-import { broadcast, registerShellBridge } from './shell-bridge'
+import { broadcast, registerShellBridge, startSavedProjectRegistration } from './shell-bridge'
 import { supervisorEnvironment } from './supervisor-env'
 import { createTray, type TrayController } from './tray'
 import { BuildLog } from './update/build-log'
@@ -405,6 +405,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       store: new WorkspaceStore(WorkspaceStore.defaultPath(dataDirectory())),
       chooseDirectory: windowChooser(mainWindow)
     })
+    if (app.isPackaged) startSavedProjectRegistration(client, workspaces)
     registerShellBridge({
       client,
       deviceId,
@@ -462,7 +463,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
 
     if (app.isPackaged && shellChats) {
       ordinaryTasks = new LocalAssistantOrdinaryTasks(client, workspaces, shellChats, chatId => {
-        broadcast({ kind: 'core-event', event: { sequenceId: 0, taskId: '', eventType: 'local_assistant.chat_admitted', executionEvent: null, payload: JSON.stringify({ chat_id: chatId }) } })
+        broadcast({ kind: 'ordinary-chat-admitted', chatId })
       })
       ordinaryTasks.start()
     }

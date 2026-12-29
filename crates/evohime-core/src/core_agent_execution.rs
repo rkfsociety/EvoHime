@@ -2744,6 +2744,41 @@ fn append_delivery_review_notice(message: &mut String, missing: &[String], unava
     }
 }
 
+// Project only a known diagnostic code: provider messages and schema details
+// may contain request data or credentials and must never reach model traces.
+fn delivery_review_response_failure(error: &evohime_model_gateway::ResponseError) -> &'static str {
+    use evohime_model_gateway::ResponseError;
+
+    match error {
+        ResponseError::UnsupportedVersion(_) => "review_schema_version",
+        ResponseError::Schema(_) => "review_schema_invalid",
+        ResponseError::Parse => "review_output_parse",
+        ResponseError::Validation(_) => "review_output_validation",
+        ResponseError::Multiple => "review_multiple_outputs",
+        ResponseError::Unsupported => "review_strategy_unsupported",
+        ResponseError::RepairLimit => "review_repair_limit",
+        ResponseError::Provider(code) => match code.as_str() {
+            "provider_configuration" => "review_provider_configuration",
+            "provider_http" => "review_provider_http",
+            "provider_api" => "review_provider_api",
+            "provider_stream" => "review_provider_stream",
+            "provider_timeout" => "review_provider_timeout",
+            "provider_unreachable" => "review_provider_unreachable",
+            "provider_quota_exhausted" => "review_provider_quota_exhausted",
+            "provider_rate_limited" => "review_provider_rate_limited",
+            "provider_model_not_found" => "review_provider_model_not_found",
+            "provider_auth_rejected" => "review_provider_auth_rejected",
+            "provider_unavailable" => "review_provider_unavailable",
+            "provider_request_rejected" => "review_provider_request_rejected",
+            "provider_transport" => "review_provider_transport",
+            "image_preflight_rejected" => "review_image_preflight_rejected",
+            "image_capability_stale" => "review_image_capability_stale",
+            "all_models_exhausted" => "review_all_models_exhausted",
+            _ => "review_provider_other",
+        },
+    }
+}
+
 fn delivery_review_contract(
 ) -> Result<crate::structured_response_contract::ResponseContract, String> {
     crate::structured_response_contract::ResponseContract::new(
@@ -7957,20 +7992,21 @@ impl ToolAgent {
                         let journal = self
                             .journal
                             .as_ref()
-                            .ok_or_else(|| "task evidence journal unavailable".to_owned())?;
+                            .ok_or("review_journal_unavailable")?;
                         let evidence = journal
                             .recent_confirmed_tool_findings(&task_id, DELIVERY_REVIEW_LOAD_LIMIT)
                             .await
-                            .map_err(|_| "task evidence could not be loaded".to_owned())?;
+                            .map_err(|_| "review_evidence_load")?;
                         let goal = if let Some(goal_id) = goal_id {
                             crate::goal::GoalRuntime::new(journal.clone())
                                 .get(goal_id)
                                 .await
-                                .map_err(|_| "goal criteria could not be loaded".to_owned())?
+                                .map_err(|_| "review_goal_load")?
                         } else {
                             None
                         };
-                        let contract = delivery_review_contract()?;
+                        let contract =
+                            delivery_review_contract().map_err(|_| "review_contract_invalid")?;
                         let mut review_messages = delivery_review_messages(
                             &user_prompt,
                             &final_message,
@@ -8028,29 +8064,51 @@ impl ToolAgent {
                             review_assignment.assignment_id = format!("{}:delivery-review-{}", task_id, delivery_review_attempts);
                             review_assignment.role = "delivery-review".into();
                             review_assignment.scope_hash = crate::sha256_hex(format!("{}:delivery-review:tools=[]", assignment.scope_hash).as_bytes());
-                            let mut reviewer = crate::hive_codex_session::HiveCodexSession::create(journal.clone(), review_assignment, &[], 0)
-                                .await.map_err(|error| error.to_string())?;
-                            reviewer.begin_structured(&review_messages, codex_selection.as_ref().and_then(|pin|pin.effort.as_deref()), Some(&contract.schema))
-                                .await.map_err(|error|error.to_string())?;
+                            let mut reviewer =
+                                crate::hive_codex_session::HiveCodexSession::create(
+                                    journal.clone(),
+                                    review_assignment,
+                                    &[],
+                                    0,
+                                )
+                                .await
+                                .map_err(|_| "review_codex_session_create")?;
+                            reviewer
+                                .begin_structured(
+                                    &review_messages,
+                                    codex_selection.as_ref().and_then(|pin| pin.effort.as_deref()),
+                                    Some(&contract.schema),
+                                )
+                                .await
+                                .map_err(|_| "review_codex_session_begin")?;
                             task_metrics.review_attempt(None);
-                            let result = reviewer.next(&cancellation, &[]).await.map_err(|error|error.to_string())?;
-                            if result.has_tool_calls() { return Err("hive_codex_review_tool_refused".into()); }
-                            let value: serde_json::Value = serde_json::from_str(&result.content).map_err(|_|"invalid isolated review response".to_owned())?;
-                            contract.validate_value(&value).map_err(|_|"invalid isolated review response".to_owned())?;
-                            parse_delivery_review(&value)
+                            let result = reviewer
+                                .next(&cancellation, &[])
+                                .await
+                                .map_err(|_| "review_codex_session_next")?;
+                            if result.has_tool_calls() {
+                                return Err("review_codex_tool_refused");
+                            }
+                            let value: serde_json::Value = serde_json::from_str(&result.content)
+                                .map_err(|_| "review_codex_output_parse")?;
+                            contract
+                                .validate_value(&value)
+                                .map_err(|_| "review_codex_output_validation")?;
+                            parse_delivery_review(&value).map_err(|_| "review_result_invalid")
                         } else {
-                        let response = self
-                            .gateway
-                            .structured_response_observed(
-                                &selected_route,
-                                Some(&effective_model),
-                                &review_messages,
-                                &contract,
-                                |usage| task_metrics.review_attempt(usage),
-                            )
-                            .await
-                            .map_err(|_| "structured review request failed".to_owned())?;
-                        parse_delivery_review(&response.value)
+                            let response = self
+                                .gateway
+                                .structured_response_observed(
+                                    &selected_route,
+                                    Some(&effective_model),
+                                    &review_messages,
+                                    &contract,
+                                    |usage| task_metrics.review_attempt(usage),
+                                )
+                                .await
+                                .map_err(|error| delivery_review_response_failure(&error))?;
+                            parse_delivery_review(&response.value)
+                                .map_err(|_| "review_result_invalid")
                         }
                     }
                     .await;
@@ -8111,7 +8169,7 @@ impl ToolAgent {
                                 continue;
                             }
                         }
-                        Err(_) => {
+                        Err(failure_code) => {
                             delivery_review_unavailable = true;
                             write_model_trace(
                                 "task.delivery_review",
@@ -8120,6 +8178,7 @@ impl ToolAgent {
                                     "attempt": delivery_review_attempts,
                                     "complete": false,
                                     "review_unavailable": true,
+                                    "failure_code": failure_code,
                                 }),
                             );
                             if has_next_step
@@ -15554,6 +15613,45 @@ mod tests {
         assert!(
             matches!(failure, Err(evohime_tool_runtime::ToolError::Execution(message)) if message == "review failed")
         );
+    }
+
+    #[test]
+    fn delivery_review_failure_codes_distinguish_failure_stages_without_payloads() {
+        use evohime_model_gateway::ResponseError;
+
+        let cases = [
+            (
+                ResponseError::UnsupportedVersion(42),
+                "review_schema_version",
+            ),
+            (
+                ResponseError::Schema("private schema".into()),
+                "review_schema_invalid",
+            ),
+            (ResponseError::Parse, "review_output_parse"),
+            (
+                ResponseError::Validation("private output".into()),
+                "review_output_validation",
+            ),
+            (ResponseError::Multiple, "review_multiple_outputs"),
+            (ResponseError::Unsupported, "review_strategy_unsupported"),
+            (ResponseError::RepairLimit, "review_repair_limit"),
+            (
+                ResponseError::Provider("provider_rate_limited".into()),
+                "review_provider_rate_limited",
+            ),
+            (
+                ResponseError::Provider("provider_request_rejected".into()),
+                "review_provider_request_rejected",
+            ),
+            (
+                ResponseError::Provider("https://provider.test/?token=private".into()),
+                "review_provider_other",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(super::delivery_review_response_failure(&error), expected);
+        }
     }
 
     #[test]

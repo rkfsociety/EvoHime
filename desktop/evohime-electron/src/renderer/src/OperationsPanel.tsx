@@ -62,6 +62,8 @@ interface HiveDashboardProps extends Pick<Props, 'connection' | 'events' | 'reso
   }
   readonly onChatOpened?: (chatId: string) => void
   readonly onChatTouched?: () => void
+  readonly openChatRequested?: boolean
+  readonly onChatRequestHandled?: () => void
   /** Read-only presentation context for the shell header, distinct from chat workspace. */
   readonly onProjectSelected?: (project: { readonly name: string; readonly path: string } | null) => void
 }
@@ -2495,10 +2497,8 @@ function extractHiveChatMessages(
     })
   }
 
-  // `events` приходят newest-first; обходим с конца, чтобы собрать ответы хронологически.
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (!event) continue
+  // Durable conversation projection is ascending; sort explicitly for backfills.
+  for (const event of [...events].sort((a, b) => a.sequenceId - b.sequenceId)) {
     const payload = parseEventPayloadObject(event.payload)
     const taskKey = event.taskId || `seq-${event.sequenceId}`
 
@@ -2618,56 +2618,94 @@ function hiveAcceptErrorMessage(errorCode: string): string {
   }
 }
 
-function isQueenThinking(
+const QUEEN_TASK_TERMINAL_TYPES = new Set(['task.completed', 'task.failed', 'task.stopped'])
+const QUEEN_TASK_HEARTBEAT_KINDS = new Set([
+  'task_started', 'assistant_message_started', 'assistant_message_delta',
+  'tool_started', 'tool_output', 'task_progress', 'usage_snapshot'
+])
+
+/** The conversation cursor is independent of the Core journal sequence. Never
+ * compare their sequence numbers or infer a chat run from global agent counts. */
+function queenRunStates(
+  conversation: readonly ConversationEventProjection[]
+): ReadonlyMap<string, { runId: string; terminal: boolean; lastHeartbeatMs: number }> {
+  const states = new Map<string, { runId: string; terminal: boolean; lastHeartbeatMs: number }>()
+  const seenRuns = new Set<string>()
+  for (const event of [...conversation].sort((a, b) => a.sequence - b.sequence)) {
+    if (event.conversationId !== HIVE_SYSTEM_CHAT_ID || !event.taskId) continue
+    const terminal = ['task_completed', 'task_failed', 'task_stopped'].includes(event.kind)
+    const heartbeat = QUEEN_TASK_HEARTBEAT_KINDS.has(event.kind)
+    if (!terminal && !heartbeat) continue
+    const current = states.get(event.taskId)
+    const runId = event.runId || current?.runId || event.taskId
+    const newRun = current !== undefined && current.runId !== runId
+    // A delayed delta from an earlier run must not supersede the latest run.
+    const runKey = JSON.stringify([event.taskId, runId])
+    if (newRun && (seenRuns.has(runKey) || (event.kind !== 'task_started' && event.kind !== 'assistant_message_started'))) continue
+    // Terminal state is sticky within a run, including delayed delta events.
+    if (!newRun && current?.terminal) continue
+    seenRuns.add(runKey)
+    states.set(event.taskId, {
+      runId,
+      terminal,
+      lastHeartbeatMs: heartbeat ? event.timestampMs : (current?.lastHeartbeatMs ?? 0)
+    })
+  }
+  return states
+}
+
+/** A terminal journal event may arrive before its durable conversation mirror. */
+function queenJournalState(
   events: readonly CoreEvent[],
+  taskId: string,
+  runId: string,
+  sessionStartSequence: number
+): 'terminal' | 'active' | null {
+  let latestEvent: CoreEvent | undefined
+  for (const event of events) {
+    if (event.taskId !== taskId || event.sequenceId <= sessionStartSequence) continue
+    const journalRunId = event.executionEvent?.runId
+    if (journalRunId && journalRunId !== runId) continue
+    if (!QUEEN_TASK_TERMINAL_TYPES.has(event.eventType) && event.eventType !== 'task.started') continue
+    if (!latestEvent || event.sequenceId > latestEvent.sequenceId) latestEvent = event
+  }
+  if (!latestEvent) return null
+  return QUEEN_TASK_TERMINAL_TYPES.has(latestEvent.eventType) ? 'terminal' : 'active'
+}
+
+function activeQueenTaskIds(
+  runs: ReturnType<typeof queenRunStates>,
+  journal: readonly CoreEvent[],
   pendingTaskIds: ReadonlySet<string>,
-  sendingMessage: boolean,
   activeApprovalTaskIds: ReadonlySet<string>,
   watchdogExpiredTaskIds: ReadonlySet<string>,
-  recoveryBlockedTaskIds: ReadonlySet<string> = new Set()
-): boolean {
-  if (sendingMessage) return true
-  const terminalTypes = new Set(['task.completed', 'task.failed', 'task.stopped'])
-  const failedOrStoppedTaskIds = new Set<string>(recoveryBlockedTaskIds)
-  const activeTaskSeq = new Map<string, number>()
-  const terminalTaskSeq = new Map<string, number>()
-  const approvalTaskSeq = new Map<string, number>()
-
-  for (const event of events) {
-    if (!event.taskId) continue
-    if (terminalTypes.has(event.eventType)) {
-      if (event.eventType === 'task.failed' || event.eventType === 'task.stopped') {
-        failedOrStoppedTaskIds.add(event.taskId)
-      }
-      const current = terminalTaskSeq.get(event.taskId) ?? -1
-      if (event.sequenceId > current) terminalTaskSeq.set(event.taskId, event.sequenceId)
-    } else if (event.eventType === 'approval.required') {
-      const current = approvalTaskSeq.get(event.taskId) ?? -1
-      if (event.sequenceId > current) approvalTaskSeq.set(event.taskId, event.sequenceId)
-    } else if (event.eventType === 'task.started' || event.eventType === 'agent.message.delta') {
-      const current = activeTaskSeq.get(event.taskId) ?? -1
-      if (event.sequenceId > current) activeTaskSeq.set(event.taskId, event.sequenceId)
+  recoveryBlockedTaskIds: ReadonlySet<string>,
+  sessionStartSequence: number,
+  activeAgents: HiveStateView['activeAgents']
+): ReadonlySet<string> {
+  const active = new Set<string>()
+  for (const taskId of new Set([...runs.keys(), ...pendingTaskIds])) {
+    const run = runs.get(taskId)
+    if (run?.terminal || activeApprovalTaskIds.has(taskId) || recoveryBlockedTaskIds.has(taskId)) continue
+    const journalState = queenJournalState(journal, taskId, run?.runId ?? taskId, sessionStartSequence)
+    if (journalState === 'terminal') continue
+    const pending = pendingTaskIds.has(taskId)
+    const hasCurrentAgent = activeAgents.some((agent) =>
+      !FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase())
+      && (agent.id === taskId || agent.id.startsWith(`${taskId}:role-`)))
+    // Current, exact journal/agent evidence may sustain a long-running chat
+    // even when autonomous dispatch is off and the Queen has no child agents.
+    if (hasCurrentAgent || (sessionStartSequence > 0 && journalState === 'active')) {
+      active.add(taskId)
+      continue
+    }
+    if (!pending && !taskSurvivesRestart(journal, taskId, sessionStartSequence)) continue
+    if (!watchdogExpiredTaskIds.has(taskId) && (pending ||
+      (run !== undefined && Date.now() - run.lastHeartbeatMs < QUEEN_TYPING_WATCHDOG_MS))) {
+      active.add(taskId)
     }
   }
-
-  for (const taskId of pendingTaskIds) {
-    if (activeApprovalTaskIds.has(taskId) || failedOrStoppedTaskIds.has(taskId) || watchdogExpiredTaskIds.has(taskId)) continue
-    const approvalSeq = approvalTaskSeq.get(taskId) ?? -1
-    const activeSeq = activeTaskSeq.get(taskId) ?? -1
-    if (approvalSeq >= 0 && approvalSeq >= activeSeq) continue
-    const finished = events.some((event) => event.taskId === taskId && terminalTypes.has(event.eventType))
-    if (!finished) return true
-  }
-
-  for (const [taskId, startedSeq] of activeTaskSeq.entries()) {
-    if (activeApprovalTaskIds.has(taskId) || failedOrStoppedTaskIds.has(taskId) || watchdogExpiredTaskIds.has(taskId)) continue
-    const approvalSeq = approvalTaskSeq.get(taskId) ?? -1
-    if (approvalSeq >= startedSeq) continue
-    const terminalSeq = terminalTaskSeq.get(taskId) ?? -1
-    if (startedSeq > terminalSeq) return true
-  }
-
-  return false
+  return active
 }
 
 /** Per-project override: only Core's subsequent snapshot confirms persistence. */
@@ -2767,6 +2805,8 @@ export function HiveDashboard({
   events,
   onChatOpened,
   onChatTouched,
+  openChatRequested = false,
+  onChatRequestHandled,
   onProjectSelected,
   resolvedApprovalIds = [],
   onApprovalResolved
@@ -2872,6 +2912,11 @@ export function HiveDashboard({
     requestAnimationFrame(() => hiveSettingsTriggerRef.current?.focus())
   }, [])
   const [hiveChatOpen, setHiveChatOpen] = useState(false)
+  useEffect(() => {
+    if (!openChatRequested) return
+    setHiveChatOpen(true)
+    onChatRequestHandled?.()
+  }, [openChatRequested, onChatRequestHandled])
   const [observedAt, setObservedAt] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [observedAtMs, setObservedAtMs] = useState<ReadonlyMap<string, number>>(() => new Map())
   const logListRef = useRef<HTMLOListElement | null>(null)
@@ -4871,57 +4916,49 @@ export function HiveDashboard({
     () => new Set(effectiveActiveApprovals.map((approval) => approval.taskId).filter(Boolean)),
     [effectiveActiveApprovals]
   )
-  const queenWatchdogEvents = useMemo(
-    () => hiveChatEvents.filter((event) =>
-      event.eventType === 'task.started'
-      || event.eventType === 'agent.message.delta'
-      || event.eventType === 'task.completed'
-      || event.eventType === 'task.failed'
-    ),
-    [hiveChatEvents]
-  )
+  const queenRuns = useMemo(() => queenRunStates(hiveConversationLogEvents), [hiveConversationLogEvents])
   useEffect(() => {
-    const heartbeatTypes = new Set(['task.started', 'agent.message.delta'])
-    const terminalTypes = new Set(['task.completed', 'task.failed'])
-    const activeTasks = new Set<string>()
     const timers: ReturnType<typeof setTimeout>[] = []
-
-    for (const event of queenWatchdogEvents) {
-      if (!event.taskId) continue
-      if (heartbeatTypes.has(event.eventType)) activeTasks.add(event.taskId)
-      if (terminalTypes.has(event.eventType)) activeTasks.delete(event.taskId)
+    const unfinished = new Set([...queenRuns.entries()].filter(([, run]) => !run.terminal).map(([taskId]) => taskId))
+    for (const taskId of pendingTaskIds) {
+      if (!queenRuns.get(taskId)?.terminal) unfinished.add(taskId)
     }
-
     setTypingWatchdogExpiredTaskIds((current) => {
-      const next = new Set([...current].filter((taskId) => activeTasks.has(taskId)))
+      const next = new Set([...current].filter((taskId) => unfinished.has(taskId)))
       return next.size === current.size ? current : next
     })
-
-    for (const taskId of activeTasks) {
+    for (const taskId of unfinished) {
+      const run = queenRuns.get(taskId)
+      const remaining = run === undefined ? QUEEN_TYPING_WATCHDOG_MS
+        : Math.max(0, QUEEN_TYPING_WATCHDOG_MS - Math.max(0, Date.now() - run.lastHeartbeatMs))
+      if (remaining > 0) setTypingWatchdogExpiredTaskIds((current) => {
+        if (!current.has(taskId) || run === undefined) return current
+        const next = new Set(current)
+        next.delete(taskId)
+        return next
+      })
       timers.push(setTimeout(() => {
-        setTypingWatchdogExpiredTaskIds((current) => {
-          if (current.has(taskId)) return current
-          return new Set(current).add(taskId)
-        })
-      }, QUEEN_TYPING_WATCHDOG_MS))
+        setTypingWatchdogExpiredTaskIds((current) => current.has(taskId) ? current : new Set(current).add(taskId))
+      }, remaining))
     }
-
-    return () => {
-      for (const timer of timers) clearTimeout(timer)
-    }
-  }, [queenWatchdogEvents])
-  const queenTyping = useMemo(
-    () => isQueenThinking(hiveChatEvents, pendingTaskIds, sendingMessage, activeApprovalTaskIds, typingWatchdogExpiredTaskIds, recoveryBlockedTaskIds),
-    [activeApprovalTaskIds, hiveChatEvents, pendingTaskIds, recoveryBlockedTaskIds, sendingMessage, typingWatchdogExpiredTaskIds]
+    return () => { for (const timer of timers) clearTimeout(timer) }
+  }, [queenRuns, pendingTaskIds])
+  const queenActiveTaskIds = useMemo(
+    () => activeQueenTaskIds(queenRuns, events, pendingTaskIds, activeApprovalTaskIds,
+      typingWatchdogExpiredTaskIds, recoveryBlockedTaskIds, sessionStartSequence, hive?.activeAgents ?? []),
+    [queenRuns, events, pendingTaskIds, activeApprovalTaskIds, typingWatchdogExpiredTaskIds,
+      recoveryBlockedTaskIds, sessionStartSequence, hive?.activeAgents]
   )
+  const queenTyping = connected && (sendingMessage || queenActiveTaskIds.size > 0)
   const hasActiveHiveAgents = (hive?.activeAgents.length ?? 0) > 0
   const queenWorking = (queenTyping || hasActiveHiveAgents) && !paused && !waitingApproval
   const workingAgentCount = hive?.activeAgents.filter(
     (agent) => !FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase())
   ).length ?? 0
   const queenActivity = useMemo(
-    () => (queenTyping ? queenCurrentActivity(hiveChatEvents, hive?.activeAgents) : ''),
-    [hive?.activeAgents, hiveChatEvents, queenTyping]
+    () => (queenTyping ? queenCurrentActivity(projectHiveChatEvents(hiveConversationLogEvents.filter((event) =>
+      queenActiveTaskIds.has(event.taskId) && (!event.runId || event.runId === queenRuns.get(event.taskId)?.runId))), hive?.activeAgents) : ''),
+    [hive?.activeAgents, hiveConversationLogEvents, queenActiveTaskIds, queenRuns, queenTyping]
   )
   useEffect(() => {
     if (!hiveChatOpen || hiveSettingsOpen || typeof window === 'undefined') return undefined
@@ -5229,7 +5266,7 @@ export function HiveDashboard({
           </div>
         </header>
 
-        {effectiveActiveApprovals.length > 0 || commandError || hasLocalProposals ? (
+        {effectiveActiveApprovals.length > 0 || commandError || hasLocalProposals || proactiveEvolutionError ? (
           <div className="hive-hud-alerts">
             <LocalAssistantHiveProposals />
             {effectiveActiveApprovals.map((approval) => (
@@ -5241,20 +5278,17 @@ export function HiveDashboard({
               />
             ))}
             {commandError ? <p role="alert" className="hive-console__error">{translate(commandError)}</p> : null}
+            {proactiveEvolutionError ? <p role="alert" className="hive-console__error">{translate(proactiveEvolutionError)}</p> : null}
           </div>
         ) : null}
-        {paused || proactiveEvolutionError ? (
-          <div className="hive-work-notices">
-            {paused ? (
-              <p className="hive-budget-card__notice">
-                {`${translate(QUEEN_REASON_LABELS[hive?.queen.reason ?? ''] ?? hive?.queen.reason ?? 'лимит провайдера')} · ${formatWakeAt(wakeAtMs, Date.now())}`}
-              </p>
-            ) : null}
-            {proactiveEvolutionError ? (
-              <p role="alert" className="hive-console__error">{translate(proactiveEvolutionError)}</p>
-            ) : null}
-          </div>
-        ) : null}
+        {/* Reserve a stable live status slot: provider cooldown must never resize the map. */}
+        <div className="hive-work-notices" role="status" aria-live="polite">
+          {paused ? (
+            <p className="hive-budget-card__notice">
+              {`${translate(QUEEN_REASON_LABELS[hive?.queen.reason ?? ''] ?? hive?.queen.reason ?? 'лимит провайдера')} · ${formatWakeAt(wakeAtMs, Date.now())}`}
+            </p>
+          ) : null}
+        </div>
 
         <section className="hive-hud-agents" aria-label={translate('Активные агенты')}>
           <div className="hive-panel__head hive-hud-agents__head">
@@ -5335,8 +5369,7 @@ export function HiveDashboard({
         </section>
         <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
           <HiveCurrentGoal data={taskRuns} run={currentRun} selectedId={null} title={goalForRun(currentRun)}
-            connected={connected} waiting={waitingForRun(currentRun)} onOpenTask={openCurrentTaskPanel}
-            summaryMirrorsTask={hivePanel === 'task' && (currentRun ? selectedRun?.id === currentRun.id : selectedRunId === null && selectedRun === null)} />
+            connected={connected} waiting={waitingForRun(currentRun)} onOpenTask={openCurrentTaskPanel} />
           <header className="hive-map-heading">
             <h3><UiIcon name="workflow" size={16} />{translate('Карта проекта')}</h3>
             <ul className="hive-map-legend" aria-label={translate('Цвета пульсов')}>
@@ -5379,7 +5412,7 @@ export function HiveDashboard({
         <aside className="hive-work-panel" id="hive-work-panel" ref={hiveWorkPanelRef}>
           <div className="hive-work-panel__tabs" role="group" aria-label={translate('Панель Улья')}>
             {([['task', 'Задача'], ['activity', 'Активность'], ['summary', 'Сводка'], ['settings', 'Настройки']] as const).map(([id, label]) => (
-              <button key={id} type="button" data-hive-panel-tab={id} aria-pressed={hivePanel === id} onClick={() => {
+              <button key={id} type="button" data-hive-panel-tab={id} title={translate(label)} aria-pressed={hivePanel === id} onClick={() => {
                 taskTabChosen.current = true
                 setHivePanel(id)
               }}>

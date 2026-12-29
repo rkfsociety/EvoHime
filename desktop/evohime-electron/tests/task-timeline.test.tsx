@@ -142,7 +142,7 @@ describe('task timeline', () => {
     }
   })
 
-  it('groups public fragments by task in collapsed progress, preserving final and user actions', async () => {
+  it('shows only completed task narration in collapsed progress, preserving final and user actions', async () => {
     const chat = {
       id: 'chat-1', workspacePath: 'C:\\work\\repo', title: 'Чат', createdMs: 1, updatedMs: 2,
       taskIds: ['task-1', 'task-2'],
@@ -165,19 +165,19 @@ describe('task timeline', () => {
     const first = await screen.findByText('Первый этап.')
     const second = await screen.findByText('Второй этап.')
     const final = await screen.findByText('Готовый результат.')
-    const next = await screen.findByText('Следующий ответ.')
+    expect(screen.queryByText('Следующий ответ.')).toBeNull()
+    expect(document.querySelectorAll('.chat-work-progress')).toHaveLength(1)
     const work = first.closest('details') as HTMLDetailsElement
     expect(work.open).toBe(false)
     expect(second.closest('details')).toBe(work)
     expect(final.closest('details')).toBeNull()
-    expect(next.closest('details')).not.toBe(work)
     await userEvent.click(work.querySelector('summary')!)
     expect(work.open).toBe(true)
     expect(first.closest('li')?.querySelector('.message__copy')).toBeTruthy()
     expect(screen.getByText('Первый вопрос').closest('li')?.classList.contains('message--compact-fragment')).toBe(false)
   })
 
-  it('re-renders only the streamed message Markdown when another answer arrives', async () => {
+  it('does not render live narration and re-renders only the new final answer Markdown', async () => {
     const chat = {
       id: 'chat-1',
       workspacePath: 'C:\\work\\repo',
@@ -230,9 +230,33 @@ describe('task timeline', () => {
       />
     )
 
-    await waitFor(() => expect(screen.getByText('Текущий ответ. продолжение.')).toBeTruthy())
+    expect(screen.queryByText('Текущий ответ. продолжение.')).toBeNull()
+    expect(document.querySelector('.chat-work-progress')).toBeNull()
+    expect(parse).not.toHaveBeenCalled()
+    expect(sanitize).not.toHaveBeenCalled()
+
+    view.rerender(
+      <TaskTimeline
+        connection="connected"
+        events={[
+          { ...event('task.completed', { final_message: 'Текущий ответ. продолжение.' }, 'task-2'), sequenceId: 4 },
+          { ...event('agent.message.delta', { content: ' продолжение.' }, 'task-2'), sequenceId: 3 },
+          ...initialEvents
+        ]}
+        workspace="C:\\work\\repo"
+        chatId="chat-1"
+        onChatTouched={() => {}}
+        onChatOpened={() => {}}
+        identityName={null}
+        chatRevision={0}
+      />
+    )
+    expect(await screen.findByText('Текущий ответ. продолжение.')).toBeTruthy()
+    expect(screen.getAllByText('Текущий ответ. продолжение.')).toHaveLength(1)
     expect(parse).toHaveBeenCalledTimes(1)
     expect(sanitize).toHaveBeenCalledTimes(1)
+    parse.mockRestore()
+    sanitize.mockRestore()
   })
 
   it('projects the complete streamed answer before limiting rendered items', async () => {
@@ -249,15 +273,19 @@ describe('task timeline', () => {
       ]
     }
     respond = (command) => command === 'chat.open' ? ok(chat) : ok([])
-    const firstAnswer = Array.from({ length: 100 }, (_, index) => event(
-      'agent.message.delta',
-      { content: String(index).padStart(2, '0') + 'аб' },
-      'task-1'
-    ))
+    const fullAnswer = Array.from({ length: 100 }, (_, index) => String(index).padStart(2, '0') + 'аб').join('')
+    const firstAnswer = Array.from({ length: 100 }, (_, index) => ({
+      ...event('agent.message.delta', { content: String(index).padStart(2, '0') + 'аб' }, 'task-1'),
+      sequenceId: index + 1
+    }))
     render(
       <TaskTimeline
         connection="connected"
-        events={firstAnswer.slice().reverse().concat(event('agent.message.delta', { content: 'Второй ответ' }, 'task-2'))}
+        events={[
+          { ...event('task.completed', { final_message: 'Второй ответ' }, 'task-2'), sequenceId: 102 },
+          { ...event('task.completed', { final_message: fullAnswer }, 'task-1'), sequenceId: 101 },
+          ...firstAnswer.slice().reverse()
+        ]}
         workspace="C:\\work\\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
@@ -267,7 +295,6 @@ describe('task timeline', () => {
       />
     )
 
-    const fullAnswer = Array.from({ length: 100 }, (_, index) => String(index).padStart(2, '0') + 'аб').join('')
     await waitFor(() => expect(screen.getByText(fullAnswer)).toBeTruthy())
     expect(screen.getByText('Второй ответ')).toBeTruthy()
   })
@@ -564,7 +591,7 @@ describe('task timeline', () => {
       messages: [{ taskId: 'task-1', prompt: 'Старый вопрос', atMs: 1 }]
     }
     const initial = conversationPage('history', conversationProjection(1, 'event-1', 'task_progress'))
-    const live = conversationPage('live', conversationProjection(2, 'event-2', 'assistant_message_delta', 'task-1', { content: 'Новый ответ' }))
+    const live = conversationPage('live', conversationProjection(2, 'event-2', 'assistant_message_finalized', 'task-1', { content: 'Новый ответ' }))
     respond = (command) => command === 'chat.open' ? ok(chat) : ok([])
     const view = render(
       <TaskTimeline
@@ -775,6 +802,12 @@ describe('task timeline', () => {
     render(<TaskTimeline connection="connected" workspace={null} chatId={PERSONAL_CHAT_ID} onChatTouched={()=>{}} onChatOpened={()=>{}} identityName={null} chatRevision={0} events={[completed,finalized,accepted]} />)
     await screen.findByRole('button',{name:'Передать в проект'})
     expect(screen.queryByRole('button',{name:'Передать ответ в проект'})).toBeNull()
+    if (terminalStatus === 'partial' || terminalStatus === 'budget_exhausted') {
+      const result = await screen.findByText('Работа не завершена')
+      expect(result.closest('.message--error')).toBeNull()
+      const note = screen.getByText(terminalStatus === 'partial' ? 'Частичный результат' : 'Бюджет исчерпан')
+      expect(note.classList.contains('message__note--pending')).toBe(true)
+    }
   })
 
   it('distinguishes an empty personal chat from an ordinary standalone chat', async () => {
@@ -937,8 +970,8 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[
-          event('agent.message.delta', { content: 'Ответ на первый вопрос' }, 'task-1'),
-          event('agent.message.delta', { content: 'Ответ на второй вопрос' }, 'task-2')
+          { ...event('task.completed', { final_message: 'Ответ на второй вопрос' }, 'task-2'), sequenceId: 2 },
+          event('task.completed', { final_message: 'Ответ на первый вопрос' }, 'task-1')
         ]}
         workspace="C:\\work\\repo"
         chatId="chat-1"
@@ -1211,7 +1244,7 @@ describe('task timeline', () => {
     await waitFor(() => expect(calls.at(-1)?.command).toBe('core.stopTask'))
   })
 
-  it('shows the Eva journal while retaining collapsed public progress in the chat', async () => {
+  it('shows only the Eva journal during work, and one collapsed narration block before the final answer', async () => {
     const view = render(
       <TaskTimeline
         connection="connected"
@@ -1245,14 +1278,85 @@ describe('task timeline', () => {
 
     expect(screen.queryByRole('status', { name: 'Агент формирует ответ' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Ход выполнения' }).closest('.composer__eva-stage')).toBeTruthy()
-    const workSummary = screen.getByText('Ход работы')
+    expect(screen.queryByText('Ход работы')).toBeNull()
+    expect(screen.queryByText('Проверяю результаты…')).toBeNull()
+
+    view.rerender(
+      <TaskTimeline
+        connection="connected"
+        events={[
+          { ...event('task.completed', { final_message: 'Проверка завершена.' }, taskId), sequenceId: 4 },
+          { ...event('agent.message.delta', { content: 'Проверка завершена.' }, taskId), sequenceId: 3 },
+          { ...event('tool.output', { tool_name: 'read', output: 'ok' }, taskId), sequenceId: 2 },
+          event('agent.message.delta', { content: 'Проверяю результаты…' }, taskId)
+        ]}
+        workspace="C:\\work\\repo"
+        chatId="chat-1"
+        onChatTouched={() => {}}
+        onChatOpened={() => {}}
+        identityName={null}
+        chatRevision={0}
+      />
+    )
+    const workSummary = await screen.findByText('Ход работы')
     const work = workSummary.closest('details') as HTMLDetailsElement
     expect(work.open).toBe(false)
-    await userEvent.click(workSummary)
-    expect(work.open).toBe(true)
+    expect(document.querySelectorAll('.chat-work-progress')).toHaveLength(1)
     const skip = screen.queryByRole('button', { name: 'Показать полностью' })
     if (skip) await userEvent.click(skip)
-    expect((await screen.findByText('Проверяю результаты…')).closest('.chat__stream')).toBeTruthy()
+    const final = await screen.findByText('Проверка завершена.')
+    expect(screen.getAllByText('Проверка завершена.')).toHaveLength(1)
+    expect(final.closest('details')).toBeNull()
+    expect(work.closest('li')?.nextElementSibling).toBe(final.closest('li'))
+    await userEvent.click(workSummary)
+    expect(work.open).toBe(true)
+    expect((await screen.findByText('Проверяю результаты…')).closest('details')).toBe(work)
+  })
+
+  it('keeps narration hidden while waiting for CI and restores it on the final result', async () => {
+    const chat = {
+      id: 'chat-1', workspacePath: 'C:\\work\\repo', title: 'Чат', createdMs: 1, updatedMs: 1,
+      taskIds: ['task-1'], messages: [{ taskId: 'task-1', prompt: 'Проверь CI', atMs: 1 }]
+    }
+    respond = (command) => command === 'chat.open' ? ok(chat) : ok([])
+    const props = { connection: 'connected' as const, workspace: chat.workspacePath, chatId: chat.id,
+      onChatTouched: () => {}, onChatOpened: () => {}, identityName: null, chatRevision: 0 }
+    const waiting = [
+      { ...event('task.completed', { final_message: 'Ожидаем завершения проверок.', terminal_status: 'waiting_for_ci' }), sequenceId: 3 },
+      { ...event('tool.output', { tool_name: 'read', output: 'ok' }), sequenceId: 2 },
+      event('agent.message.delta', { content: 'Проверяю CI.' })
+    ]
+    const view = render(<TaskTimeline {...props} events={waiting} />)
+    expect(await screen.findByText('Ожидание CI')).toBeTruthy()
+    expect(screen.queryByText('Ход работы')).toBeNull()
+    expect(screen.queryByText('Проверяю CI.')).toBeNull()
+
+    view.rerender(<TaskTimeline {...props} events={[
+      { ...event('task.completed', { final_message: 'Все проверки прошли.', terminal_status: 'success' }), sequenceId: 4 },
+      ...waiting
+    ]} />)
+    const final = await screen.findByText('Все проверки прошли.')
+    const work = (await screen.findByText('Проверяю CI.')).closest('details') as HTMLDetailsElement
+    expect(work.open).toBe(false)
+    expect(document.querySelectorAll('.chat-work-progress')).toHaveLength(1)
+    expect(work.closest('li')?.nextElementSibling).toBe(final.closest('li'))
+    expect(screen.queryByText('Ожидание CI')).toBeNull()
+  })
+
+  it('retains a single collapsed narration for a completed legacy task without final text', async () => {
+    const chat = {
+      id: 'chat-1', workspacePath: 'C:\\work\\repo', title: 'Чат', createdMs: 1, updatedMs: 1,
+      taskIds: ['task-1'], messages: [{ taskId: 'task-1', prompt: 'Проверь', atMs: 1 }]
+    }
+    respond = (command) => command === 'chat.open' ? ok(chat) : ok([])
+    render(<TaskTimeline connection="connected" workspace={chat.workspacePath} chatId={chat.id}
+      events={[
+        { ...event('task.completed', { terminal_status: 'success' }), sequenceId: 2 },
+        event('agent.message.delta', { content: 'Сохранённое сообщение.' })
+      ]} onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
+    const work = (await screen.findByText('Сохранённое сообщение.')).closest('details') as HTMLDetailsElement
+    expect(work.open).toBe(false)
+    expect(document.querySelectorAll('.chat-work-progress')).toHaveLength(1)
   })
 
   it('renders streamed output and terminal recovery state', async () => {

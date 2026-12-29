@@ -212,11 +212,28 @@ describe('responsive shell layout contract', () => {
     const midWidth = compact.slice(0, compact.indexOf('@container hive-dashboard (max-width: 760px)'))
     expect(midWidth).not.toContain('grid-template-areas: "toolbar" "alerts"')
     expect(overview).toContain('"toolbar" "alerts" "notices" "agents" "map" "work" "provider"')
-    expect(overview).toContain('grid-template-rows: auto minmax(0, 1fr);')
+    expect(overview).toContain('grid-template-rows: auto auto minmax(0, 1fr);')
     const mapTheme = workspaceTheme.match(/\.hive-stage--dashboard \.hive-stage__departments \{([^}]*)\}/)?.[1]
     expect(mapTheme).toContain('background: var(--hive-map-background);')
     expect(mapTheme).toContain('--fg: var(--hive-map-text);')
     expect(mapTheme).not.toContain('color-scheme: dark;')
+  })
+
+  it('keeps Hive map dimensions independent of selected work pane and temporary provider notices', () => {
+    const overview = stylesheet.slice(stylesheet.indexOf('/* Hive overview: map-first workspace'),
+      stylesheet.indexOf('/* Project summary gives task outcomes'))
+    const goalStyle = readFileSync(resolve(testDirectory, '../src/renderer/src/hive-task-panel.css'), 'utf8')
+    const operations = readFileSync(resolve(testDirectory, '../src/renderer/src/OperationsPanel.tsx'), 'utf8')
+    expect(overview).toContain('grid-template-columns: minmax(0, 1fr) clamp(248px, 30%, 376px);')
+    expect(overview).toMatch(/\.hive-work-panel \{[^}]*contain: size;/)
+    expect(overview).toMatch(/\.hive-work-panel__tabs button \{[^}]*block-size: 32px;[^}]*white-space: nowrap;/)
+    expect(overview).toMatch(/\.hive-work-notices \{[^}]*block-size: 24px;/)
+    expect(overview).toMatch(/\.hive-city-scene__footer \{[^}]*block-size: 36px;/)
+    expect(stylesheet).toMatch(/\.hive-work-panel__body--settings \{[^}]*justify-content: flex-start;/)
+    expect(goalStyle).toContain('block-size: 84px;')
+    expect(goalStyle).not.toContain('hive-current-goal--link-only')
+    expect(operations).not.toContain('summaryMirrorsTask')
+    expect(operations).toContain('<div className="hive-work-notices" role="status" aria-live="polite">')
   })
 
   it('keeps the active-agent strip geometry independent of transient dispatch text and team count', () => {

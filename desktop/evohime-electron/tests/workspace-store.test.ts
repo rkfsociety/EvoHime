@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -413,6 +413,60 @@ describe('project reference folders', () => {
 
 
 describe('native Core project registration', () => {
+  it('reconciles explicitly saved legacy projects without reopening settings or changing their permissions', async () => {
+    const {store}=newStore()
+    const first = realpathSync(mkdtempSync(join(tmpdir(), 'eva-legacy-project-')))
+    const second = realpathSync(mkdtempSync(join(tmpdir(), 'eva-legacy-project-')))
+    const unnamed = realpathSync(mkdtempSync(join(tmpdir(), 'eva-unnamed-project-')))
+    directories.push(first, second, unnamed)
+    store.saveProjectEntry(first,'First',true)
+    store.saveProjectEntry(second,'Second',false)
+    store.select(unnamed)
+    store.select(first)
+    store.setPermissionMode(first,'full')
+    const service = new WorkspaceService({store})
+    const register = vi.fn(async (request: RegisterProjectRequest) => ({
+      projectId:request.projectId,title:request.title,version:1,identityDigest:'a'.repeat(64)
+    }))
+    expect(await service.registerRememberedProjects(register, () => false)).toBe(0)
+    expect(register).not.toHaveBeenCalled()
+    expect(await service.registerRememberedProjects(register, () => true)).toBe(2)
+    expect(register).toHaveBeenCalledWith({projectId:shellProjectId(first),expectedVersion:0,title:'First',workspacePath:first})
+    expect(register).toHaveBeenCalledWith({projectId:shellProjectId(second),expectedVersion:0,title:'Second',workspacePath:second})
+    expect(service.list().selected).toBe(first)
+    expect(service.permissionMode(first)).toBe('full')
+    expect(service.registeredProject(first)?.version).toBe(1)
+    expect(service.registeredProject(second)?.version).toBe(1)
+    expect(service.registeredProject(unnamed)).toBeUndefined()
+    expect(await service.registerRememberedProjects(register, () => true)).toBe(0)
+    expect(register).toHaveBeenCalledTimes(2)
+  })
+
+  it('never promotes an uncertain registration or a detached project', async () => {
+    const {store}=newStore()
+    const primary = realpathSync(mkdtempSync(join(tmpdir(), 'eva-legacy-detached-')))
+    directories.push(primary)
+    store.saveProjectEntry(primary,'Legacy',true)
+    const service = new WorkspaceService({store})
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let connected = true
+    const register = vi.fn(async (request: RegisterProjectRequest) => {
+      await blocked
+      return {projectId:request.projectId,title:request.title,version:1,identityDigest:'a'.repeat(64)}
+    })
+    const pending = service.registerRememberedProjects(register, () => connected)
+    expect(() => service.forget(primary)).toThrow('project-settings-busy')
+    connected = false
+    release()
+    expect(await pending).toBe(0)
+    expect(service.registeredProject(primary)).toBeUndefined()
+    service.forget(primary)
+    connected = true
+    expect(await service.registerRememberedProjects(register, () => connected)).toBe(0)
+    expect(register).toHaveBeenCalledTimes(1)
+  })
+
   it('registers only on explicit draft Save and persists the correlated identity independently of permissions', async () => {
     const { store, file } = newStore()
     const primary = mkdtempSync(join(tmpdir(), 'eva-registration-'))

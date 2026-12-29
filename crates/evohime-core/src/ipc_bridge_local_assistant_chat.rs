@@ -14,6 +14,19 @@ use serde_json::{json, Value};
 
 const MAX_PROJECTS: usize = 64;
 
+// The only public ordinary-task contract today. This is a fixed ceiling, not
+// a user-selectable global preference. Future variable settings must be
+// included in the signed intent, persisted and rechecked at dispatch.
+pub(super) fn effective_task_settings() -> Value {
+    json!({
+        "permission_mode": "read_only",
+        "isolation_mode": "shared_workspace",
+        "provider_selection": "core_default",
+        "model_selection": "core_default",
+        "reasoning_selection": "core_default"
+    })
+}
+
 fn shell_project_id(value: &str) -> bool {
     value.strip_prefix("shell-project-").is_some_and(|digest| {
         digest.len() == 64
@@ -193,7 +206,7 @@ fn view(db: &Connection, request: &Request) -> Result<Value, &'static str> {
         "leased" => "pending",
         value => value,
     };
-    let mut result = json!({"schema_version":1,"project_id":request.project,"operation_id":request.operation,"state":state});
+    let mut result = json!({"schema_version":1,"project_id":request.project,"operation_id":request.operation,"state":state,"effective_settings":effective_task_settings()});
     if let Some(error) = &request.error {
         result["error_code"] = json!(error);
     }
@@ -591,6 +604,7 @@ mod tests {
         let value = view(&db, &receipt).unwrap();
         assert_eq!(value["error_code"], "owner_shell_unavailable");
         assert!(value.get("task_id").is_none());
+        assert_eq!(value["effective_settings"], effective_task_settings());
     }
 
     #[tokio::test]

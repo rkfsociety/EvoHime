@@ -1670,7 +1670,8 @@ impl IpcBridge {
                     )?
                 };
                 let now = crate::task_memory::now_millis() as i64;
-                if !active_scope(&record, now)?.scope_kind.has_all_projects() {
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() {
                     return Err("permission_denied");
                 }
                 if request.expected_version != record.revision {
@@ -1690,7 +1691,14 @@ impl IpcBridge {
                     now,
                 )?;
                 status_admitted(id)?;
-                chat_control::project_inventory(self, |db| authorize_full_grant(db, &record)).await
+                let mut result =
+                    chat_control::project_inventory(self, |db| authorize_full_grant(db, &record))
+                        .await?;
+                // This reports the fixed supported route and the current grant's
+                // task scope, not shell membership or an admission promise.
+                result["ordinary_task_settings"] = chat_control::effective_task_settings();
+                result["ordinary_task_scope_allowed"] = json!(scope.allow_ordinary_tasks);
+                Ok(result)
             }
             ("cli", "local_bridge.control_task_submit") => {
                 let input: OrdinaryTaskRequest =

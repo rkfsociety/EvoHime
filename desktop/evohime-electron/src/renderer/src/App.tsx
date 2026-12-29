@@ -33,6 +33,7 @@ import { applyAppearance, loadAppearance, saveAppearance, type AppearanceSetting
 import { setAppLocale, translate, useT } from './i18n'
 import { REASON_TEXTS, STATE_TITLES } from './listening-labels'
 import { prependCoreEvents } from './core-event-buffer'
+import { createOrdinaryChatNavigator } from './ordinary-chat-navigation'
 import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds, collectSessionStartSequence } from './approval-state'
 
 const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ default: module.SettingsModal })))
@@ -113,6 +114,7 @@ function AppContent(): React.JSX.Element {
   const [view, setView] = useState<ViewId>('chat')
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [hiveHeaderProject, setHiveHeaderProject] = useState<{ readonly name: string; readonly path: string } | null>(null)
+  const [hiveChatRequested, setHiveChatRequested] = useState(false)
   const [chatId, setChatId] = useState<string | null>(null)
   const [contextSelection, setContextSelection] = useState<{chatId:string|null;workspace:string|null;model:string|null} | null>(null)
   const contextModel = contextSelection !== null && contextSelection.chatId === chatId && contextSelection.workspace === workspace ? contextSelection.model : null
@@ -135,10 +137,14 @@ function AppContent(): React.JSX.Element {
   useEffect(() => {
     if (auxPanel !== 'context' || reportRequest?.chatId !== chatId) setReportRequest(null)
   }, [auxPanel, chatId, reportRequest])
-  const summaryVisible = auxPanel === 'summary'
-  const workbenchVisible = auxPanel === 'workbench'
-  const browserVisible = auxPanel === 'browser'
-  const traceOpen = auxPanel === 'context'
+  const summaryVisible = view === 'chat' && auxPanel === 'summary'
+  const workbenchVisible = view === 'chat' && auxPanel === 'workbench'
+  const browserVisible = view === 'chat' && auxPanel === 'browser'
+  const traceOpen = view === 'chat' && chatId !== null && auxPanel === 'context'
+  useEffect(() => {
+    if (view !== 'chat') setAuxPanel(null)
+    if (view === 'chat' && chatId === null && auxPanel === 'context') setAuxPanel(null)
+  }, [view, chatId, auxPanel])
   const summaryToggleRef = useRef<HTMLButtonElement>(null)
   const focusSummaryOverlay = useCallback((node: HTMLDivElement | null) => {
     node?.focus({ preventScroll: true })
@@ -220,7 +226,22 @@ function AppContent(): React.JSX.Element {
       setEvents((current) => prependCoreEvents(current, newestFirst, MAX_VISIBLE_EVENTS))
     }
 
+    const ordinaryChatNavigator = createOrdinaryChatNavigator(api, (target) => {
+      changeWorkspace(target.workspacePath)
+      setChatId(target.chatId)
+      setView('chat')
+      setSidebarCollapsed(false)
+      setAuxPanel(null)
+      setSettingsOpen(false)
+    })
+
     const unsubscribe = api.subscribe((event) => {
+      if (event.kind === 'ordinary-chat-admitted') {
+        // This is a private owner-Shell notification, not a Core journal event.
+        setChatRevision(value => value + 1)
+        void ordinaryChatNavigator.open(event.chatId)
+        return
+      }
       if (event.kind === 'state') {
         setState(event.state)
         return
@@ -263,9 +284,10 @@ function AppContent(): React.JSX.Element {
     return () => {
       if (flushTimer !== null) window.clearTimeout(flushTimer)
       flushCoreEvents()
+      ordinaryChatNavigator.dispose()
       unsubscribe()
     }
-  }, [api])
+  }, [api, changeWorkspace])
 
   useEffect(() => {
     if (!api) {
@@ -282,7 +304,7 @@ function AppContent(): React.JSX.Element {
 
   const pendingApprovals = useMemo(() => countPendingApprovals(events, resolvedApprovalIds), [events, resolvedApprovalIds])
 
-  const contextTelemetry = useContextTelemetry({ chatId: view === 'chat' ? chatId : null, chatRevision, selectedModel: view === 'chat' ? contextModel : null, events, loadOlder: traceOpen || summaryVisible || workbenchVisible })
+  const contextTelemetry = useContextTelemetry({ chatId: view === 'chat' ? chatId : null, chatRevision, selectedModel: view === 'chat' ? contextModel : null, events, enabled: view === 'chat' && chatId !== null, loadOlder: traceOpen || summaryVisible || workbenchVisible })
 
   if (apiMissing) {
     return (
@@ -381,6 +403,10 @@ function AppContent(): React.JSX.Element {
               // Starting or picking a chat means going back to the conversation.
               setView('chat')
             }}
+            onOpenHiveChat={() => {
+              setHiveChatRequested(true)
+              setView('hive')
+            }}
             onChatsChanged={() => setChatRevision((value) => value + 1)}
             revision={chatRevision}
           />
@@ -406,6 +432,7 @@ function AppContent(): React.JSX.Element {
             <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
           )}
           <span className="topbar__spacer" />
+          {view !== 'hive' ? <>
           <ActivityIndicator events={events} connected={connection === 'connected'} open={() => setView('scheduled')} />
           <details className="topbar-activity">
             <summary className="topbar__panel-toggle">
@@ -418,6 +445,7 @@ function AppContent(): React.JSX.Element {
                 activeTaskIds !== null && !appBusy ? <p>{t('Активных задач нет.')}</p> : null}
             </div>
           </details>
+          </> : null}
           <UpdateIndicator status={update} busy={appBusy} busyTaskIds={activeTaskIds} busyReason={activityReason} />
           {view === 'chat' ? (
             <button
@@ -439,21 +467,23 @@ function AppContent(): React.JSX.Element {
               <UiIcon name="list-checks" size={14} />{t('Сводка')}
             </button>
           ) : null}
+          {view === 'chat' ? <>
           <button type="button" className={`topbar__panel-toggle${workbenchVisible ? ' topbar__panel-toggle--active' : ''}`} aria-expanded={workbenchVisible} onClick={() => setAuxPanel(current => current === 'workbench' ? null : 'workbench')} title={t('Рабочая панель')}>
             <UiIcon name="panel-right" size={14} />{t('Рабочая панель')}
           </button>
           <button type="button" className={`topbar__panel-toggle${browserVisible ? ' topbar__panel-toggle--active' : ''}`} aria-expanded={browserVisible} onClick={() => setAuxPanel(current => current === 'browser' ? null : 'browser')} title={t('Открыть браузер')}>
             <UiIcon name="globe" size={14} />{t('Открыть браузер')}
           </button>
-          <ContextIndicator
-            chatId={view === 'chat' ? chatId : null}
-            selectedModel={view === 'chat' ? contextModel : null}
+          </> : null}
+          {view === 'chat' && chatId !== null ? <ContextIndicator
+            chatId={chatId}
+            selectedModel={contextModel}
             chatRevision={chatRevision}
             events={events}
             telemetry={contextTelemetry}
             open={traceOpen}
             onToggle={() => setAuxPanel(current => current === 'context' ? null : 'context')}
-          />
+          /> : null}
           <span className="topbar__divider" aria-hidden="true" />
           <ListeningIndicator events={events} />
           <span className={`status-pill status-pill--${displayConnection}`}>{t(STATE_LABELS[displayConnection])}</span>
@@ -569,10 +599,9 @@ function AppContent(): React.JSX.Element {
                     connection={connection}
                     events={events}
                     onProjectSelected={setHiveHeaderProject}
-                    onChatOpened={(id) => {
-                      setChatId(id)
-                      setChatRevision((value) => value + 1)
-                    }}
+                    openChatRequested={hiveChatRequested}
+                    onChatRequestHandled={() => setHiveChatRequested(false)}
+                    onChatOpened={() => setChatRevision((value) => value + 1)}
                     onChatTouched={() => setChatRevision((value) => value + 1)}
                     resolvedApprovalIds={resolvedApprovalIds}
                     onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
@@ -588,8 +617,9 @@ function AppContent(): React.JSX.Element {
           <Suspense fallback={null}>
             {translate(traceOpen ? (
               <TracePanel
-                chatId={view === 'chat' ? chatId : null}
-                selectedModel={view === 'chat' ? contextModel : null}
+                key={chatId}
+                chatId={chatId}
+                selectedModel={contextModel}
                 chatRevision={chatRevision}
                 telemetry={contextTelemetry}
                 events={events}

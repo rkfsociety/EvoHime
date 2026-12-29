@@ -95,7 +95,7 @@ function cityIsland(id: string, name: string, buildingPath: string): CityIsland 
 
 function hiveConversationPage(
   operation: 'history' | 'live',
-  entries: readonly { kind: string; taskId: string; payload: Record<string, unknown>; timestampMs?: number }[],
+  entries: readonly { kind: string; taskId: string; payload: Record<string, unknown>; timestampMs?: number; runId?: string }[],
   firstSequence = 1
 ): CoreEvent {
   const events: ConversationEventProjection[] = entries.map((entry, index) => ({
@@ -103,14 +103,14 @@ function hiveConversationPage(
     conversationId: 'hive-system-chat',
     eventId: `hive-${operation}-${nextSequence}-${index}`,
     sequence: firstSequence + index,
-    timestampMs: entry.timestampMs ?? Date.UTC(2026, 0, 1) + (firstSequence + index) * 1_000,
+    timestampMs: entry.timestampMs ?? Date.now(),
     kind: entry.kind,
     category: 'message',
     payload: entry.payload,
     correlationId: '',
     causationId: '',
     taskId: entry.taskId,
-    runId: entry.taskId,
+    runId: entry.runId ?? entry.taskId,
     turnId: entry.taskId,
     clientMessageId: '',
     persistenceClass: 'durable',
@@ -305,6 +305,15 @@ afterEach(() => {
 })
 
 describe('hive dashboard', () => {
+  it('opens the Queen drawer from a navigation request without sending a task or enabling autonomy', async () => {
+    const onChatRequestHandled = vi.fn()
+    render(<HiveDashboard connection="connected" events={[]} openChatRequested onChatRequestHandled={onChatRequestHandled} />)
+    const drawer = await screen.findByRole('complementary', { name: 'Диалог с Королевой Евой' })
+    expect(drawer).toBeTruthy()
+    expect(onChatRequestHandled).toHaveBeenCalled()
+    expect(calls.some(({ command }) => command === 'core.startTask' || command === 'core.setHiveSetting')).toBe(false)
+  })
+
   it('shows only the selected project city on the Hive map', async () => {
     const onProjectSelected = vi.fn()
     const generatedWorld = buildHoneycombStudioWorld({
@@ -1793,6 +1802,94 @@ describe('hive dashboard', () => {
       expect(screen.queryByTestId('queen-typing-indicator')).toBeNull()
     })
     expect(within(screen.getByRole('log')).getByText('Улей работает штатно.')).toBeTruthy()
+  })
+
+  it('keeps stale interrupted Hive history visible without a typing indicator or unrelated activity', async () => {
+    const history = hiveConversationPage('history', [
+      { kind: 'task_started', taskId: 'old-hive-task', timestampMs: Date.now() - 3_600_000,
+        payload: { prompt: 'Старая задача' } },
+      { kind: 'assistant_message_delta', taskId: 'old-hive-task', timestampMs: Date.now() - 3_590_000,
+        payload: { content: 'Королева поручает задачу агенту' } }
+    ])
+    render(<HiveDashboard connection="connected" events={[
+      event('hive_state.snapshot', snapshot({
+        queen: { status: 'idle' }, metrics: { active_tasks: 0, total_agents_online: 0 },
+        active_agents: [], observation_status: 'waiting_for_tasks', autonomous_admission_paused: true
+      })),
+      event('task.started', {}, 'regular-api-task'),
+      history
+    ]} />)
+    await openQueenChatDrawer()
+    const drawer = screen.getByRole('complementary', { name: 'Диалог с Королевой Евой' })
+    expect(within(drawer).getByText('Королева поручает задачу агенту')).toBeTruthy()
+    expect(within(drawer).queryByTestId('queen-typing-indicator')).toBeNull()
+    expect(within(drawer).getByText('на связи')).toBeTruthy()
+  })
+
+  it('uses the exact Hive task terminal journal before its conversation mirror arrives', async () => {
+    const history = hiveConversationPage('history', [
+      { kind: 'task_started', taskId: 'hive-stopped-exact', payload: { prompt: 'Проверка' } },
+      { kind: 'assistant_message_delta', taskId: 'hive-stopped-exact', payload: { content: 'Проверяю' } }
+    ])
+    const idle = event('hive_state.snapshot', snapshot({
+      queen: { status: 'idle' }, metrics: { active_tasks: 0, total_agents_online: 0 },
+      active_agents: [], observation_status: 'waiting_for_tasks', autonomous_admission_paused: true
+    }))
+    const { rerender } = render(<HiveDashboard connection="connected" events={[idle, history]} />)
+    await openQueenChatDrawer()
+    expect(await screen.findByTestId('queen-typing-indicator')).toBeTruthy()
+    rerender(<HiveDashboard connection="connected" events={[
+      event('task.stopped', {}, 'regular-api-task'), idle, history
+    ]} />)
+    expect(screen.getByTestId('queen-typing-indicator')).toBeTruthy()
+    rerender(<HiveDashboard connection="connected" events={[
+      event('task.stopped', {}, 'hive-stopped-exact'), idle, history
+    ]} />)
+    await waitFor(() => expect(screen.queryByTestId('queen-typing-indicator')).toBeNull())
+    expect(within(screen.getByRole('log')).getByText('Проверяю')).toBeTruthy()
+    rerender(<HiveDashboard connection="connected" events={[
+      hiveConversationPage('live', [
+        { kind: 'task_stopped', taskId: 'hive-stopped-exact', payload: {} },
+        { kind: 'assistant_message_delta', taskId: 'hive-stopped-exact', payload: { content: 'Поздний фрагмент' } }
+      ], 3),
+      idle, history
+    ]} />)
+    await waitFor(() => expect(screen.queryByTestId('queen-typing-indicator')).toBeNull())
+  })
+
+  it('ignores a historical unfinished Hive task from before the latest Core start', async () => {
+    render(<HiveDashboard connection="connected" events={[
+      event('ledger.recovery_decision', { body: { decision: 'core_start' } }),
+      event('hive_state.snapshot', snapshot()),
+      hiveConversationPage('history', [
+        { kind: 'task_started', taskId: 'previous-session-hive', payload: { prompt: 'Старая сессия' } }
+      ])
+    ]} />)
+    await openQueenChatDrawer()
+    expect(screen.queryByTestId('queen-typing-indicator')).toBeNull()
+    expect(within(screen.getByRole('log')).getByText('Старая сессия')).toBeTruthy()
+  })
+
+  it('keeps a newer run active while ignoring delayed events from an older stopped run', async () => {
+    const history = hiveConversationPage('history', [
+      { kind: 'task_started', taskId: 'hive-retry', runId: 'run-old', payload: { prompt: 'Старый запрос' } },
+      { kind: 'task_stopped', taskId: 'hive-retry', runId: 'run-old', payload: {} },
+      { kind: 'task_started', taskId: 'hive-retry', runId: 'run-new', payload: { prompt: 'Новый запрос' } },
+      { kind: 'assistant_message_delta', taskId: 'hive-retry', runId: 'run-old', payload: { content: 'Старый фрагмент' } }
+    ])
+    const idle = event('hive_state.snapshot', snapshot({
+      queen: { status: 'idle' }, metrics: { active_tasks: 0, total_agents_online: 0 }, active_agents: []
+    }))
+    const { rerender } = render(<HiveDashboard connection="connected" events={[idle, history]} />)
+    await openQueenChatDrawer()
+    expect(await screen.findByTestId('queen-typing-indicator')).toBeTruthy()
+    rerender(<HiveDashboard connection="connected" events={[
+      hiveConversationPage('live', [
+        { kind: 'task_stopped', taskId: 'hive-retry', runId: 'run-new', payload: {} }
+      ], 5),
+      idle, history
+    ]} />)
+    await waitFor(() => expect(screen.queryByTestId('queen-typing-indicator')).toBeNull())
   })
 
   it('hive_chat_ignores_tasks_from_regular_conversations', async () => {
@@ -3591,23 +3688,26 @@ describe('Hive diagnostic export', () => {
     expect(calls.some(({ command }) => command === 'core.startTask')).toBe(false)
   })
 
-  it('keeps one honest missing-goal message while the same task panel is visible', () => {
+  it('keeps the same honest current-goal summary while right-hand task details are shown or hidden', () => {
     const onOpenTask = vi.fn()
     const base = { data: null, run: null, selectedId: null, title: null,
       connected: false, waiting: false }
     const renderViews = (props: {
       data: HiveTaskRuns | null; run: HiveTaskRun | null; selectedId: string | null;
       title: string | null; connected: boolean; waiting: boolean
-    }, mirrors: boolean) => <>
-      <HiveCurrentGoal {...props} summaryMirrorsTask={mirrors} onOpenTask={onOpenTask} />
-      <HiveTaskPanel {...props} onSelect={() => {}} onJournal={() => {}} nameForChild={() => null} />
+    }, showTask: boolean) => <>
+      <HiveCurrentGoal {...props} onOpenTask={onOpenTask} />
+      <div hidden={!showTask}>
+        <HiveTaskPanel {...props} onSelect={() => {}} onJournal={() => {}} nameForChild={() => null} />
+      </div>
     </>
     const view = render(renderViews(base, true))
     const summary = () => view.container.querySelector('.hive-current-goal')!
-    expect(summary().className).toContain('hive-current-goal--link-only')
-    expect(summary().textContent).not.toContain('Данные задачи недоступны')
-    expect(screen.getAllByText('Данные задачи недоступны')).toHaveLength(1)
-    // Keep the keyboard-accessible compact navigation used by narrow layouts.
+    expect(summary().className).toBe('hive-current-goal')
+    expect(summary().textContent).toContain('Данные задачи недоступны')
+    const missingBefore = summary().textContent
+    view.rerender(renderViews(base, false))
+    expect(summary().textContent).toBe(missingBefore)
     const action = summary().querySelector('button')!
     expect(action.textContent).toBe('Открыть задачу')
     expect(action.getAttribute('aria-controls')).toBe('hive-work-panel')
@@ -3622,12 +3722,12 @@ describe('Hive diagnostic export', () => {
     const data: HiveTaskRuns = { projectId: 'p', observedAtMs: now, liveAvailable: true, truncated: false, runs: [run] }
     const active = { ...base, data, run, connected: true }
     view.rerender(renderViews(active, true))
-    expect(summary().className).toContain('hive-current-goal--status-only')
-    expect(screen.getAllByText('Цель недоступна')).toHaveLength(1)
+    expect(summary().textContent).toContain('Цель недоступна')
     expect(summary().textContent).toContain('В работе')
     expect(summary().textContent).toContain('Принято отчётов')
+    const activeBefore = summary().textContent
     view.rerender(renderViews(active, false))
-    expect(summary().textContent).toContain('Цель недоступна')
+    expect(summary().textContent).toBe(activeBefore)
     view.rerender(renderViews({ ...active, title: 'Проверенная цель' }, true))
     expect(summary().textContent).toContain('Проверенная цель')
   })

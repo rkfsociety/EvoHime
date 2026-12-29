@@ -168,6 +168,37 @@ function registerCoreProject(client: CorePipeClient, request: RegisterProjectReq
   })
 }
 
+/** Native Shell bootstrap only; no renderer command can add a path here. */
+export function startSavedProjectRegistration(client: CorePipeClient, workspaces: WorkspaceService): void {
+  let connected = false
+  let generation = 0
+  let running = false
+  const live = (): boolean => client.state.connection === 'connected'
+    && client.state.capabilities.includes('local_assistant_ordinary_tasks')
+  const reconcile = (): void => {
+    const current = live()
+    if (connected === current) return
+    connected = current
+    generation += 1
+    if (!current || running) return
+    const epoch = generation
+    running = true
+    void workspaces.registerRememberedProjects(request => registerCoreProject(client, request),
+      () => connected && generation === epoch && live())
+      .catch(() => undefined).finally(() => {
+        running = false
+        // A reconnect that arrived during the bounded previous pass gets its
+        // own pass; do not loop on rejected registrations in one connection.
+        if (connected && generation !== epoch) {
+          connected = false
+          reconcile()
+        }
+      })
+  }
+  client.on('state', reconcile)
+  reconcile()
+}
+
 function projectConfigFailure(error: unknown): CommandFailure {
   const message = error instanceof Error ? error.message : ''
   if (message === 'overlapping-project-folders') return failure('invalid-payload', 'Дополнительная папка не может совпадать с другой папкой проекта или находиться внутри неё.')

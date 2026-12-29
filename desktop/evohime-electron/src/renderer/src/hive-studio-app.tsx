@@ -36,6 +36,7 @@ export function StudioApp(): React.JSX.Element {
   const [panelOpen, setPanelOpen] = useState(false)
   const [stage, setStage] = useState<StudioGrowthStage>('pipeline')
   const [paused, setPaused] = useState(false)
+  const [rateLimited, setRateLimited] = useState(false)
   const [primaryProjectConfigured, setEvaSourceConfigured] = useState(true)
   const [projectCount, setProjectCount] = useState(2)
   const [agentCount, setAgentCount] = useState(5)
@@ -53,28 +54,29 @@ export function StudioApp(): React.JSX.Element {
     setStep(0)
     setHold(false)
     setPaused(false)
+    setRateLimited(false)
     setBetweenEvents(next === 'solo')
     setStage('pipeline')
     setAgentCount(next === 'max-projection' ? STUDIO_ACTIVE_AGENT_PROJECTION_LIMIT : next === 'files' || next === 'team' ? 16 : next === 'standard' || next === 'large' ? 5 : 1)
   }
   useEffect(() => {
-    if (!timeline || paused || hold || betweenEvents || stage === 'zero') return
+    if (!timeline || paused || rateLimited || hold || betweenEvents || stage === 'zero') return
     const timer = window.setTimeout(() => setStep((value) => (value + 1) % timeline.length),
       Math.max(400, 3400 / timeScale))
     return () => window.clearTimeout(timer)
-  }, [timeline, step, paused, hold, timeScale, betweenEvents, stage])
+  }, [timeline, step, paused, rateLimited, hold, timeScale, betweenEvents, stage])
   const world = useMemo(
     () =>
       buildHoneycombStudioWorld({
         scenario, step, betweenEvents,
         stage,
-        paused,
+        paused: paused || rateLimited,
         primaryProjectConfigured,
         projectCount,
         agentCount,
         remodelSeed
       }),
-    [scenario, step, betweenEvents, stage, paused, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
+    [scenario, step, betweenEvents, stage, paused, rateLimited, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
   )
 
   // Только синтетическая страница и раздельные опции: диагностический
@@ -119,7 +121,7 @@ export function StudioApp(): React.JSX.Element {
         commit: false, push: false, git_push_policy: 'manual',
         allow_self_tools: index === 0, allow_autonomous_pulse: index === 0
       },
-      queen: { status: index > 0 || paused ? 'paused' : 'active' },
+      queen: { status: index > 0 || paused ? 'paused' : rateLimited ? 'budget_exhausted' : 'active' },
       active_agents_count: project.id === city.id ? (scenario === 'max-projection' ? aggregateActiveCount : agents.length) : 0,
       ...(scenario === 'max-projection' && index === 0 ? { max_parallel_subagents: STUDIO_PROJECT_PARALLEL_CEILING } : {})
     }))
@@ -183,9 +185,13 @@ export function StudioApp(): React.JSX.Element {
         schema_version: 9,
         metrics: { total_agents_online: scenario === 'max-projection' ? aggregateActiveCount : agents.length, active_tasks: aggregateActiveCount },
         limits: { max_subagents_per_worker: 16, ...(scenario === 'max-projection' ? { max_parallel_subagents: STUDIO_PROJECT_PARALLEL_CEILING, parallel_subagents_scope: 'project' } : {}) },
-        queen: { status: paused ? 'paused' : 'active', name: 'EvoHime' },
+        queen: rateLimited
+          ? { status: 'budget_exhausted', name: 'EvoHime', reason: 'provider_minute_cap_reached', wake_at_ms: taskFixtureAt + 60_000 }
+          : { status: paused ? 'paused' : 'active', name: 'EvoHime' },
+        ...(rateLimited ? { budget: { history_available: true, requests_last_minute: 9,
+          minute_exhausted: true, limits: { rpm: 9, rph: 300, rp4h: 1_200, rpd: 2_500 } } } : {}),
         proactive_evolution_enabled: !paused,
-        pulse_status: paused ? 'paused' : 'active',
+        pulse_status: rateLimited ? 'waiting_for_limits' : paused ? 'paused' : 'active',
         projects: demoProjects,
         watched_repositories: demoProjects.map((project) => ({ path: project.path, status: project.paused ? 'idle' : 'working' })),
         project_permissions: Object.fromEntries(demoProjects.map((project) => [project.path, project.permissions])),
@@ -223,7 +229,7 @@ export function StudioApp(): React.JSX.Element {
       timestampMs: taskFixtureAt - 24 * 60_000,
       payload: JSON.stringify({ prompt: 'Построить актуальную карту проекта (пример Studio)' })
     }] : [])]
-  }, [world, paused, phase, scenario, timeline, step, betweenEvents])
+  }, [world, paused, rateLimited, phase, scenario, timeline, step, betweenEvents])
 
   return (
     <div className="shell shell--sidebar-collapsed shell--hive hive-studio">
@@ -333,6 +339,10 @@ export function StudioApp(): React.JSX.Element {
                 onChange={(e) => setPaused(e.target.checked)}
               />
               <span>Пауза Улья (пульсы остановлены)</span>
+            </label>
+            <label className="hive-studio__checkbox">
+              <input type="checkbox" checked={rateLimited} onChange={(e) => setRateLimited(e.target.checked)} />
+              <span>Лимит RPM (симуляция)</span>
             </label>
             <label className="hive-studio__checkbox">
               <input type="checkbox" checked={betweenEvents} onChange={(e) => setBetweenEvents(e.target.checked)} />

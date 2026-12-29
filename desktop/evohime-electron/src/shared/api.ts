@@ -634,6 +634,8 @@ export interface ConversationWorkbenchProjection {
 export type ShellEvent =
   | { readonly kind: 'state'; readonly state: ShellState }
   | { readonly kind: 'core-event'; readonly event: CoreEvent }
+  /** Live owner-Shell admission notification, never part of Core event replay. */
+  | { readonly kind: 'ordinary-chat-admitted'; readonly chatId: string }
   | { readonly kind: 'diagnostic'; readonly diagnostic: ShellDiagnostic }
   | { readonly kind: 'update'; readonly status: UpdateStatus }
   | { readonly kind: 'listener-runtime'; readonly status: ListenerRuntimeStatus }

@@ -1,9 +1,11 @@
 /* Goal/receipt UI is in the dashboard's normal layout, not a scene overlay. */
-.hive-stage--dashboard .hive-stage__departments:has(.hive-current-goal) {
-  grid-template-rows: auto auto minmax(0, 1fr);
-}
 .hive-current-goal {
+  box-sizing: border-box;
   min-width: 0;
+  block-size: 84px;
+  min-block-size: 0;
+  overflow-y: auto;
+  align-content: center;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -48,21 +50,12 @@
   align-items: center;
   flex-wrap: wrap;
 }
-.hive-current-goal--status-only {
-  background: var(--hive-hud-bg);
-  justify-content: flex-start;
-  gap: 6px 12px;
-}
-.hive-current-goal--status-only .hive-current-goal__main { flex: 0 1 auto; }
-.hive-current-goal--link-only { display: none; }
 .hive-current-goal__open-task { display: none; }
+@container hive-dashboard (max-width: 980px) {
+  .hive-current-goal { block-size: 104px; }
+}
 @container hive-dashboard (max-width: 760px) {
-  .hive-current-goal--link-only {
-    display: flex;
-    justify-content: flex-end;
-    padding: 2px 8px;
-    background: var(--hive-hud-bg);
-  }
+  .hive-current-goal { block-size: 122px; }
   .hive-current-goal__open-task { display: inline-flex; flex: none; align-items: center; min-height: 30px; }
 }
 .hive-task-badge {
@@ -81,9 +74,6 @@
 .hive-task-badge[data-status="successful"] { color: #61cba4; border-color: #3a8069; }
 .hive-task-badge[data-status="waiting_for_ci"], .hive-task-badge[data-status="partial"], .hive-task-badge[data-status="budget_exhausted"], .hive-task-badge[data-status="blocked"] { color: #dfb86e; border-color: #846c42; }
 .hive-task-badge[data-status="failed"] { color: #f1959b; border-color: #a45b62; }
-.hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs button { overflow-wrap: anywhere; font-size: clamp(10px, .75vw, 12px); }
-.hive-work-panel__body--task { flex: 1 1 auto; }
 .hive-task-panel { display: grid; gap: 8px; min-width: 0; color: var(--fg); }
 .hive-task-panel__heading { display: grid; gap: 3px; }
 .hive-task-panel__heading h3 { margin: 0; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }

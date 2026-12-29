@@ -41,7 +41,7 @@ export type TranscriptEntry =
       readonly text: string
       readonly failed: boolean
       readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted' | 'waiting_for_ci'
-      /** A legacy streamed answer was already visible before terminal delivery. */
+      /** A legacy delta stream exactly repeats the terminal answer. */
       readonly alreadyStreamed?: boolean
     }
   | { readonly kind: 'stopped'; readonly id: string }
@@ -230,7 +230,7 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
         const alreadyStreamed = streamedAnswerMatches(entries, text)
         // The terminal event is the delivery boundary, even for legacy
         // providers which streamed the exact final answer beforehand. Keep
-        // it outside the public work narration and do not animate it twice.
+        // it outside the public work narration so the UI renders it only once.
         if (alreadyStreamed) {
           while (entries.at(-1)?.kind === 'agent') entries.pop()
         }
@@ -284,9 +284,9 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
 }
 
 /**
- * True when the answer shown just before completion is exactly the text Core
- * repeats in `task.completed`. The streamed deltas are the message the user
- * already sees, so the completion must not append a second copy.
+ * True when the delta fragments immediately preceding completion are exactly
+ * the text Core repeats in `task.completed`. Keep the terminal result alone
+ * instead of also presenting those fragments as public work narration.
  */
 function streamedAnswerMatches(entries: readonly TranscriptEntry[], text: string): boolean {
   let gathered = ''

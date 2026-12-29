@@ -41,6 +41,16 @@ describe('permission mode picker', () => {
     expect(narrow.width).toBe(214)
     expect(narrow.top).toBe(79)
   })
+  it('shows task-bound read-only mode without loading or changing workspace permissions', async () => {
+    render(<PermissionModePicker connection="connected" workspace="C:\\work\\repo" lockedMode="read_only" open />)
+    const trigger = screen.getByRole('button', { name: 'Режим доступа' })
+    expect(trigger.textContent).toContain('Только чтение')
+    expect(trigger.hasAttribute('disabled')).toBe(true)
+    await userEvent.click(trigger)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(calls).toEqual([])
+  })
+
   it('shows the current mode and applies a selected mode through Core', async () => {
     render(<PermissionModePicker connection="connected" />)
 

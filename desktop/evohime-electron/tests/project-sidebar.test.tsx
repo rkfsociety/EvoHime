@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ChatSummary, CommandOutcome, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
+import { HIVE_SYSTEM_CHAT_ID, HIVE_SYSTEM_WORKSPACE_ID, type ChatSummary, type CommandOutcome, type CoreEvent, type EvoHimeApiV1, type RendererCommand } from '../src/shared/api'
 import { ProjectSidebar } from '../src/renderer/src/ProjectSidebar'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
@@ -92,6 +92,19 @@ function activityPage(chatId: string, rows: readonly { taskId: string; kind: str
 }
 
 describe('project sidebar', () => {
+  it('opens the dedicated Hive chat without selecting a virtual filesystem workspace', async () => {
+    chats.push({ id: HIVE_SYSTEM_CHAT_ID, workspacePath: HIVE_SYSTEM_WORKSPACE_ID, title: 'Чат Улья', updatedMs: 1, messageCount: 1 })
+    const onOpenHiveChat = vi.fn()
+    const { props } = renderSidebar({ onOpenHiveChat, chatId: 'chat-1' })
+    await userEvent.click(await screen.findByRole('button', { name: 'Чат Улья' }))
+    expect(onOpenHiveChat).toHaveBeenCalledTimes(1)
+    expect(props.onChatChange).not.toHaveBeenCalled()
+    expect(calls.some(({ command }) =>
+      ['workspace.select', 'chat.create', 'core.startTask'].includes(command))).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Действия с проектом hive' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Создать чат в проекте hive' })).toBeNull()
+  })
+
   it('opens the personal conversation through its permanent entry without creating a project chat', async () => {
     const user = userEvent.setup()
     chats.push({ id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE, updatedMs: 1, messageCount: 0 })

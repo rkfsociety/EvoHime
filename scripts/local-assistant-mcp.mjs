@@ -93,8 +93,15 @@ const lifecycleArgsSchema = {type:'object',properties:{project_id:projectIdSchem
   action:{type:'string',enum:['pause','resume'],description:'Pause or resume the existing Hive project only.'}},required:['project_id','operation_id','action'],additionalProperties:false}
 const ordinaryProjectSchema={type:'string',pattern:'^shell-project-[0-9a-f]{64}$',description:'Exact opaque ordinary-project ID returned by project_inventory.'}
 const ordinaryStatusSchema={type:'object',properties:{project_id:ordinaryProjectSchema,operation_id:proposalIdSchema},required:['project_id','operation_id'],additionalProperties:false}
+const ordinaryFixedSettings=Object.freeze({
+  permission_mode:'read_only',isolation_mode:'shared_workspace',
+  provider_selection:'core_default',model_selection:'core_default',reasoning_selection:'core_default'
+})
+const ordinarySettingsSchema={type:'object',properties:Object.fromEntries(Object.entries(ordinaryFixedSettings).map(([key,value])=>[key,{type:'string',enum:[value]}])),
+  required:Object.keys(ordinaryFixedSettings),additionalProperties:false}
 const ordinarySubmitSchema={type:'object',properties:{project_id:ordinaryProjectSchema,operation_id:proposalIdSchema,
-  goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain read-only project task, at most 2000 UTF-8 bytes. No permission override.'}},
+  goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain read-only project task, at most 2000 UTF-8 bytes. No permission override.'},
+  settings:ordinarySettingsSchema},
   required:['project_id','operation_id','goal'],additionalProperties:false}
 const scheduleInventorySchema={type:'object',properties:{project_id:projectIdSchema},required:['project_id'],additionalProperties:false}
 const scheduleSetSchema={type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,schedule_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},expected_revision:{type:'string',pattern:'^[0-9a-f]{64}$'},enabled:{type:'boolean'}},required:['project_id','operation_id','schedule_id','expected_revision','enabled'],additionalProperties:false}
@@ -107,9 +114,9 @@ const toolList = [
   {name:'submit_proposal',description:'Submit owner-reviewable text only if the owner explicitly enabled proposals for this grant. No task execution or permission changes. Specify project_id for full control; omit for fixed-project access. Keep the same ID and exact text if an uncertain result is retried.',inputSchema:submitArgsSchema},
   {name:'get_proposal_status',description:'Read the bounded status of one own proposal, only with the owner-approved proposal scope. Never returns the proposal text or logs. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
   {name:'hive_lifecycle',description:'Pause or resume the explicitly selected registered Hive project under the owner-approved full control scope. No new task creation, raw commands or settings outside that project. Reuse an operation_id only for the exact same project and action after an uncertain result.',inputSchema:lifecycleArgsSchema},
-  {name:'control_task_submit',description:'Queue a bounded read-only ordinary task request on an exact registered Shell project, only with the explicit owner full-control grant. Pending is NOT execution; the local owner Shell must reserve and admit the request. Reuse the same operation_id and exact goal after uncertainty; query control_task_status first. No command, writable mode, raw history or approval override.',inputSchema:ordinarySubmitSchema},
+  {name:'control_task_submit',description:'Queue a bounded read-only ordinary task request on an exact registered Shell project, only with the explicit owner full-control grant. Pending is NOT execution; the local owner Shell must reserve and admit the request. Reuse the same operation_id and exact goal after uncertainty; query control_task_status first. Use project_inventory to check the fixed settings and grant scope; optional settings must exactly match that preflight. Custom provider/model/reasoning and writable mode are not supported. No command, raw history or approval override.',inputSchema:ordinarySubmitSchema},
   {name:'control_task_status',description:'Read only the safe receipt and execution status for this grant, exact ordinary project and operation UUID. No prompt, output, private history or paths. Admitted is queue admission; unknown is not success and must not trigger a new operation automatically.',inputSchema:ordinaryStatusSchema},
-  {name:'project_inventory',description:'List Core-registered ordinary project metadata without paths under full control. This is not the live chat sidebar or permission to launch chat tasks.',inputSchema:noArgsSchema},
+  {name:'project_inventory',description:'List Core-registered ordinary project metadata and fixed ordinary-task settings under full control. The task scope flag is not an admission promise; Shell membership and permission are rechecked on submission.',inputSchema:noArgsSchema},
   {name:'schedule_inventory',description:'Read the exact registered Hive project’s existing schedules and bounded run metadata under full control.',inputSchema:scheduleInventorySchema},
   {name:'schedule_set_enabled',description:'Enable or disable future firings of one existing bound schedule under full control using its exact expected_revision. Does not launch/cancel any running task.',inputSchema:scheduleSetSchema},
   {name:'update_request',description:'Request a trusted local Eva updater status snapshot or normal check with explicit app-update access. May stage according to the existing owner preferences; no remote apply/restart. The receipt can be queued; poll update_receipt for the same operation_id.',inputSchema:updateRequestSchema},
@@ -225,12 +232,20 @@ function lifecycleProjection(result,args) {
     paused:result.paused,settings_revision:result.settings_revision,observed_at_ms:result.observed_at_ms}
 }
 const validShellProject=value=>typeof value==='string' && /^shell-project-[0-9a-f]{64}$/.test(value) && value.length===78
+function ordinarySettingsValid(value) {
+  return exactKeys(value,Object.keys(ordinaryFixedSettings))
+    && Object.entries(ordinaryFixedSettings).every(([key,expected])=>value[key]===expected)
+}
 function ordinaryTaskProjection(result,args) {
   const state=result.state
   if(result.schema_version!==1||result.project_id!==args.project_id||result.operation_id!==args.operation_id||
      !validShellProject(result.project_id)||!['pending','admitted','rejected','expired','dispatch_unknown'].includes(state))
     throw new Error('local_bridge_invalid_response')
   const projected={schema_version:1,project_id:result.project_id,operation_id:result.operation_id,state}
+  if(Object.hasOwn(result,'effective_settings')) {
+    if(!ordinarySettingsValid(result.effective_settings))throw new Error('local_bridge_invalid_response')
+    projected.effective_settings={...ordinaryFixedSettings}
+  } else if(Object.hasOwn(args,'settings'))throw new Error('local_bridge_invalid_response')
   if(state==='admitted'||state==='dispatch_unknown') {
     const task=typeof result.task_id==='string'&&result.task_id.startsWith('local-assistant-task-')?result.task_id.slice('local-assistant-task-'.length):null
     const chat=typeof result.chat_id==='string'&&result.chat_id.startsWith('local-assistant-chat-')?result.chat_id.slice('local-assistant-chat-'.length):null
@@ -260,7 +275,13 @@ function ordinaryInventoryProjection(result) {
        typeof row.label!=='string'||[...row.label].length>80||/[\p{Cc}\p{Cs}]/u.test(row.label))throw new Error('local_bridge_invalid_response')
     ids.add(row.project_id);return {project_id:row.project_id,label:row.label,identity_digest:row.identity_digest}
   })
-  return {schema_version:1,projects,truncated:result.truncated}
+  const projected={schema_version:1,projects,truncated:result.truncated}
+  if(Object.hasOwn(result,'ordinary_task_settings')||Object.hasOwn(result,'ordinary_task_scope_allowed')) {
+    if(!ordinarySettingsValid(result.ordinary_task_settings)||typeof result.ordinary_task_scope_allowed!=='boolean')throw new Error('local_bridge_invalid_response')
+    projected.ordinary_task_settings={...ordinaryFixedSettings}
+    projected.ordinary_task_scope_allowed=result.ordinary_task_scope_allowed
+  }
+  return projected
 }
 function scheduleRow(row) {
   if(!objectValue(row)||!validScheduleId(row.schedule_id)||!validScheduleId(row.definition_id)||!validDigest(row.expected_revision)||
@@ -349,12 +370,15 @@ async function handle(request) {
     scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:[]
   const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
   if (targeted) expected.push('project_id')
+  const explicitTaskSettings=ordinarySubmit&&objectValue(args)&&Object.hasOwn(args,'settings')
+  if(explicitTaskSettings)expected.push('settings')
   if (!exactKeys(args,expected) || (targeted && !safeProjectId(args.project_id)) ||
       ((scheduleControl||lifecycle||ordinaryTask) && !targeted) ||
       ((scheduleSet||lifecycle||ordinaryTask||updateControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
       (lifecycle&&!['pause','resume'].includes(args.action)) ||
       (ordinaryTask&&!validShellProject(args.project_id)) ||
       (ordinarySubmit&&!validGoal(args.goal)) ||
+      (explicitTaskSettings&&!ordinarySettingsValid(args.settings)) ||
       (updateRequest&&!['status','check'].includes(args.action)) ||
       (scheduleSet&&(!validScheduleId(args.schedule_id)||!validDigest(args.expected_revision)||typeof args.enabled!=='boolean')) ||
       (isProposal && (typeof args.proposal_id!=='string' || args.proposal_id.length!==36 || !proposalIdPattern.test(args.proposal_id))) ||
@@ -384,6 +408,20 @@ async function handle(request) {
       return
     }
     if(ordinaryTask) {
+      // Only a single canonical settings tuple is supported and enforced by
+      // Core. Thus omitted/explicit settings are semantically identical; no
+      // unsigned configurable field can change a goal's operation identity.
+      // An explicit selection requires a signed preflight proving the current
+      // Core advertises the tuple and the owner grant covers ordinary tasks.
+      if(explicitTaskSettings) {
+        let inventory
+        try { inventory=ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId])) }
+        catch { reply(id,resultText({error:'task_preflight_unavailable'},true)); return }
+        if(inventory.ordinary_task_scope_allowed!==true||!ordinarySettingsValid(inventory.ordinary_task_settings)||
+           !inventory.projects.some(project=>project.project_id===args.project_id)) {
+          reply(id,resultText({error:'task_settings_not_available'},true)); return
+        }
+      }
       const command=ordinarySubmit?'task-submit':'task-status'
       const result=await usingKey(['bridge',command,grantId,args.operation_id,'--project',args.project_id],ordinarySubmit?args.goal:undefined)
       reply(id,resultText(ordinaryTaskProjection(result,args)))

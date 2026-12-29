@@ -52,8 +52,8 @@
         "en": "Eva connection to external assistants"
       },
       "summary": {
-        "ru": "Защищённое локальное подключение и получение состояния проверены в установленной Еве. Управление Ульем и расписаниями ограничено явно выданными правами. Полноценная запись в проекты и самостоятельная установка обновлений ещё не подтверждены.",
-        "en": "Protected local pairing and status retrieval have been tested in installed Eva. Hive and schedule management require explicitly granted permissions. Full project writes and independently applying updates are not yet verified."
+        "ru": "Защищённое подключение в комплекте 1369 проверено: через API получено состояние Улья и расписаний, создан обычный проектный чат и запущена задача в режиме чтения. Управление экраном, выбор настроек, запись в проекты и самостоятельное обновление развиваются.",
+        "en": "Protected pairing in bundle 1369 is live-verified: the API retrieved Hive and schedule state, created a normal project chat and launched a read-only task. View control, task settings, project writes and independently applying updates are in development."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture/local-assistant-bridge.md"
     },

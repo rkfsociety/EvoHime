@@ -105,6 +105,76 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
   console.info('Hive overview layout: ' + JSON.stringify(layout))
 }
 
+// Assert real geometry (not jsdom): every tab and a synthetic RPM cooldown
+// must preserve the canvas's size, origin and current fit/zoom.
+async function verifyStableHiveLayout(page, width, height, exerciseRateLimit = false) {
+  stage = 'stable Hive work pane ' + width + 'x' + height
+  await page.setViewportSize({ width, height })
+  const tabs = page.locator('.hive-work-panel__tabs')
+  await tabs.locator('[data-hive-panel-tab="activity"]').click()
+  await page.getByRole('button', { name: 'Вписать карту' }).click()
+  await page.waitForTimeout(180)
+
+  const read = () => page.locator('.hive-stage--dashboard').evaluate(element => {
+    const rect = selector => {
+      const r = element.querySelector(selector).getBoundingClientRect()
+      return [r.x, r.y, r.width, r.height]
+    }
+    const buttons = Array.from(element.querySelectorAll('.hive-work-panel__tabs button'))
+    const settings = element.querySelector('.hive-work-panel__body--settings')
+    const firstSetting = settings?.firstElementChild
+    return {
+      canvas: rect('[data-testid="hive-city-canvas"]'),
+      goal: rect('.hive-current-goal'),
+      agents: rect('.hive-hud-agents'),
+      notices: rect('.hive-work-notices'),
+      footer: rect('.hive-city-scene__footer'),
+      work: rect('.hive-work-panel'),
+      tabs: rect('.hive-work-panel__tabs'),
+      zoom: element.querySelector('[data-testid="hive-camera-zoom"]')?.textContent,
+      heights: buttons.map(button => button.getBoundingClientRect().height),
+      nowrap: buttons.every(button => getComputedStyle(button).whiteSpace === 'nowrap'),
+      settingsAtTop: settings?.hidden || !firstSetting ||
+        firstSetting.getBoundingClientRect().top <= settings.getBoundingClientRect().top + 9
+    }
+  })
+  const baseline = await read()
+  const check = (current, label) => {
+    const same = name => current[name].every((value, i) => Math.abs(value - baseline[name][i]) <= 1)
+    if (!['canvas', 'goal', 'agents', 'notices', 'footer', 'work', 'tabs'].every(same) ||
+        current.zoom !== baseline.zoom || !current.nowrap || !current.settingsAtTop ||
+        current.heights.length !== 4 || !current.heights.every(height => Math.abs(height - 32) <= 1) ||
+        (width >= 1920 && (current.work[2] < 360 || current.work[2] > 380))) {
+      throw new Error('Hive layout changed during ' + label + ': ' + JSON.stringify({ baseline, current }))
+    }
+  }
+  check(baseline, 'baseline')
+  for (const id of ['task', 'activity', 'summary', 'settings']) {
+    await tabs.locator('[data-hive-panel-tab="' + id + '"]').click()
+    await page.waitForTimeout(140)
+    check(await read(), id)
+  }
+
+  if (exerciseRateLimit) {
+    await page.getByRole('button', { name: 'Открыть пульт' }).click()
+    await page.getByRole('checkbox', { name: 'Лимит RPM (симуляция)' }).check()
+    await page.getByRole('button', { name: 'Скрыть пульт' }).click()
+    await page.locator('.hive-work-notices').getByText(/лимит запросов за минуту достигнут/).waitFor({ state: 'visible' })
+    await page.getByTestId('hive-pulse-paused').waitFor({ state: 'visible' })
+    await page.waitForTimeout(180)
+    check(await read(), 'RPM cooldown')
+    await snapshot(page, 'hive-stable-rpm-wide', width, height)
+    await page.getByRole('button', { name: 'Открыть пульт' }).click()
+    await page.getByRole('checkbox', { name: 'Лимит RPM (симуляция)' }).uncheck()
+    await page.getByRole('button', { name: 'Скрыть пульт' }).click()
+    await page.locator('.hive-work-notices p').waitFor({ state: 'hidden' })
+    await page.waitForTimeout(180)
+    check(await read(), 'RPM reset')
+  }
+  await tabs.locator('[data-hive-panel-tab="activity"]').click()
+  console.info('Hive stable work pane: ' + JSON.stringify({ width, height, baseline, exerciseRateLimit }))
+}
+
 async function verifyNarrowHiveTaskAccess(page) {
   stage = 'narrow Hive task access'
   await page.setViewportSize({ width: 640, height: 720 })
@@ -644,12 +714,16 @@ try {
   await changeScenario(page, 'files', 16)
   await captureHive(page, 'hive-16-agents-wide', 1440, 900)
   await verifyHiveOverviewLayout(page, 1440, 900)
+  await verifyStableHiveLayout(page, 1920, 1032, true)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.waitForTimeout(180)
   await captureSceneEvidence(page, 'hive-16-agents-wide', true)
   await zoomHive(page, 'hive-16-agents-zoom', 1440, 900)
   await captureSceneEvidence(page, 'hive-16-agents-zoom', true)
   await page.getByRole('button', { name: 'Вписать карту' }).click()
   await captureHive(page, 'hive-16-agents-compact', 900, 720)
   await verifyHiveOverviewLayout(page, 900, 720)
+  await verifyStableHiveLayout(page, 900, 720)
   await verifyNarrowHiveTaskAccess(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await changeScenario(page, 'large', 5)

@@ -2,6 +2,55 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "hive189-core1006-survey-live-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001006",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "durationSeconds": 153.572,
+        "modelRequests": 18,
+        "toolCalls": 30
+      },
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "note": {
+        "ru": "Автономный Survey: 18 запросов и 18 ответов в пределах родительской роли и дочерних агентов, 30 успешных инструментов, три отчёта. Core завершил с verification_done=true и terminal_status completed; UI неверно показал результат без подтверждения. Суммарные токены всех агентов не измерены.",
+        "en": "Autonomous Survey: 18 requests and 18 responses across parent and child agents, 30 successful tool calls and three reports. Core completed with verification_done=true and delivery terminal_status completed; UI incorrectly displayed an unverified result. Aggregate tokens across agents were not measured."
+      }
+    },
+    {
+      "id": "ordinary-api-readonly-live-core1006-2026-12-29",
+      "date": "2026-12-29",
+      "platform": "Windows",
+      "version": "0.0.001006",
+      "model": "qwen/qwen4-35b",
+      "provider": "Rout",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "durationSeconds": 565.918,
+        "modelRequests": 39,
+        "toolCalls": 49,
+        "inputTokens": 916762,
+        "outputTokens": 13988,
+        "totalTokens": 930750,
+        "cachedTokens": 522496,
+        "errors": 1
+      },
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "note": {
+        "ru": "Живой запуск обычного чата через подтверждённый локальный API: точное принятие и отдельный чат, режим только чтения, 48 наблюдений, итог partial из-за недоступности финальной сверки. Из 39 запросов 37 содержали учёт использования; 2 запроса сверки без учёта. Ревизии не менялись; отдельная запись о конфликте legacy Core не воспроизведена на этом устройстве.",
+        "en": "Live ordinary-chat launch through an owner-approved local API: exact admission and a separate read-only chat, 48 observations, partial result due to unavailable final review. Usage was reported for 37 of 39 requests; two review requests had no usage report. No revisions changed; the separately identified legacy Core conflict was not reproduced on this device."
+      }
+    },
+    {
       "id": "hive189-untracked-ff-live-2026-12-28",
       "date": "2026-12-28",
       "platform": "Windows",
@@ -4456,6 +4505,46 @@
     }
   ],
   "issues": [
+    {
+      "id": "ordinary-api-readonly-review-unavailable-2026-12-29",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Финальная сверка обычной API-задачи недоступна",
+        "en": "Ordinary API task final review unavailable"
+      },
+      "note": {
+        "ru": "Два запроса сверки без учёта использования; точная причина пока неизвестна. Не помечать успех без результата проверки.",
+        "en": "Two review requests lacked reported usage; the exact cause is still unknown. Do not mark success without verification."
+      },
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "hive-survey-result-classification-2026-12-29",
+      "area": "hive",
+      "status": "open",
+      "title": {
+        "ru": "Успешный Survey отображается как неподтверждённый",
+        "en": "Successful Survey appears unverified"
+      },
+      "note": {
+        "ru": "Событие task.completed содержит terminal_status=null, но связанный результат доставки completed и проверка подтверждена. UI не должен подменять доказанные исходы.",
+        "en": "The task.completed event has terminal_status=null, but the bound delivery result is completed and verification is confirmed. UI must preserve proven outcomes."
+      },
+      "source": "docs/architecture/local-assistant-bridge.md",
+      "history": [
+        {
+          "date": "2026-12-29",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "core993-live-delivery-2026-12-28",
       "area": "core",

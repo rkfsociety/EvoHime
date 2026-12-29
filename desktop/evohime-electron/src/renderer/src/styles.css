@@ -11699,7 +11699,7 @@ body {
 .hive-stage--dashboard {
   --hive-panel-radius: 12px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(248px, min(31%, 320px));
+  grid-template-columns: minmax(0, 1fr) clamp(248px, 30%, 376px);
   grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
   grid-template-areas:
     "toolbar toolbar"
@@ -11752,12 +11752,20 @@ body {
 .hive-toolbar__status {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+  block-size: 32px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  white-space: nowrap;
   gap: 8px 14px;
   font-size: 12px;
 }
 
 .hive-toolbar__indicator {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -11781,6 +11789,7 @@ body {
 }
 
 .hive-toolbar__workers {
+  flex: none;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -11812,17 +11821,27 @@ body {
 
 .hive-work-notices {
   grid-area: notices;
-  margin-bottom: 10px;
+  box-sizing: border-box;
+  block-size: 24px;
+  min-width: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 3px 4px;
+  margin-bottom: 6px;
 }
 
 .hive-work-notices p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .hive-stage--dashboard .hive-hud-agents {
   --hive-agent-card-height: 54px;
   --hive-agent-scroll-space: 7px;
   display: grid;
+  box-sizing: border-box;
+  block-size: calc(var(--hive-agent-card-height) + var(--hive-agent-scroll-space) + 8px);
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(80px, 100px) minmax(0, 1fr);
   align-items: center;
   grid-area: agents;
@@ -11839,6 +11858,13 @@ body {
   border-radius: 0;
   box-shadow: none;
   backdrop-filter: none;
+}
+
+.hive-stage--dashboard .hive-hud-agents__head {
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .hive-stage--dashboard .hive-hud-agents h3 {
@@ -12013,7 +12039,7 @@ body {
 .hive-stage--dashboard .hive-stage__departments {
   grid-area: map;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   position: relative;
   inset: auto;
   min-width: 0;
@@ -12092,13 +12118,14 @@ body {
 .hive-city-scene__footer { display: contents; }
 
 .hive-stage--dashboard .hive-city-scene__footer {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
   align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 5px 16px;
+  box-sizing: border-box;
+  block-size: 36px;
+  gap: 4px 8px;
   min-width: 0;
-  padding: 4px 8px;
+  padding: 3px 8px;
   border-top: 1px solid var(--hive-hud-border);
   background: var(--hive-map-label);
 }
@@ -12112,21 +12139,30 @@ body {
   padding: 2px 4px;
   backdrop-filter: none;
   border: 0;
-  flex-wrap: wrap;
+  grid-column: 2;
+  flex-wrap: nowrap;
   justify-content: center;
   white-space: nowrap;
 }
 
 .hive-stage--dashboard .hive-city-scene__status-badges {
   position: static;
+  grid-column: 3;
   transform: none;
   width: auto;
+  min-width: 0;
   max-width: 100%;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 
 .hive-stage--dashboard .hive-city-scene__status-badge {
+  flex: none;
   padding: 3px 9px;
-  white-space: normal;
+  white-space: nowrap;
 }
 
 .hive-stage--dashboard .hive-city-scene__details {
@@ -12137,6 +12173,8 @@ body {
 
 .hive-work-panel {
   grid-area: work;
+  /* The selected pane owns its scroll area, not the map's grid track sizes. */
+  contain: size;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -12150,7 +12188,9 @@ body {
 
 .hive-work-panel__tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: none;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 32px;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--border);
@@ -12159,8 +12199,13 @@ body {
 }
 
 .hive-work-panel__tabs button {
+  box-sizing: border-box;
   min-width: 0;
-  padding: 7px 2px;
+  block-size: 32px;
+  padding: 0 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -12177,6 +12222,7 @@ body {
 }
 
 .hive-work-panel__body {
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -12195,7 +12241,7 @@ body {
 }
 
 .hive-work-panel .hive-dock__card--logs {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   max-height: none;
   padding: 0;
@@ -12405,6 +12451,9 @@ body {
    to the workspace rather than the individual card width. */
 .main__scroll:has(.hive-stage--dashboard) { container-name: hive-dashboard; }
 
+@container hive-dashboard (max-width: 1120px) {
+  .hive-work-panel__tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @container hive-dashboard (max-width: 980px) {
   /* Keep the work rail alongside the map at 900px; no hidden activity details. */
   .hive-stage--dashboard .hive-hud-agents {
@@ -12439,9 +12488,11 @@ body {
     text-overflow: ellipsis;
   }
   .hive-stage--dashboard .hive-agent-button__label small { font-size: 10px; line-height: 13px; }
-  .hive-stage--dashboard .hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hive-toolbar { gap: 5px 8px; padding: 6px 8px; }
-  .hive-toolbar__status { gap: 5px 7px; font-size: 11px; }
+  .hive-toolbar__status { flex: 1 1 100%; order: 3; gap: 5px 7px; font-size: 11px; }
+  .hive-stage--dashboard .hive-city-scene__footer { grid-template-columns: max-content minmax(0, 1fr); }
+  .hive-stage--dashboard .hive-city-scene__camera-hud { grid-column: 1; }
+  .hive-stage--dashboard .hive-city-scene__status-badges { grid-column: 2; }
   .hive-toolbar .hive-toolbar__autonomy { padding: 3px 6px; gap: 6px; font-size: 11px; }
   .hive-toolbar .hive-console__controls {
     margin-left: auto;
@@ -12451,15 +12502,25 @@ body {
 @container hive-dashboard (max-width: 760px) {
   .hive-stage--dashboard {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: max-content max-content max-content max-content minmax(clamp(390px, 64vh, 560px), 1fr) minmax(350px, max-content) max-content;
+    grid-template-rows: max-content max-content max-content max-content minmax(clamp(390px, 64vh, 560px), 1fr) clamp(350px, 60vh, 460px) max-content;
     grid-template-areas: "toolbar" "alerts" "notices" "agents" "map" "work" "provider";
     overflow-y: auto;
   }
   .hive-work-panel {
     margin-top: 8px;
-    max-height: min(460px, 75vh);
   }
-  .hive-stage--dashboard .hive-work-panel:has(.hive-task-panel) .hive-work-panel__tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .hive-work-panel__tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .hive-work-notices { block-size: 38px; }
+}
+@container hive-dashboard (max-width: 420px) {
+  .hive-work-panel__tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hive-stage--dashboard .hive-city-scene__footer {
+    block-size: 60px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 28px minmax(0, 1fr);
+  }
+  .hive-stage--dashboard .hive-city-scene__camera-hud { grid-column: 1; grid-row: 1; }
+  .hive-stage--dashboard .hive-city-scene__status-badges { grid-column: 1; grid-row: 2; }
 }
 
 @media (max-height: 600px) {
@@ -12692,11 +12753,6 @@ body {
   padding: 4px 0;
 }
 
-.hive-work-panel__body--summary,
-.hive-work-panel__body--settings {
-  flex: 1 1 auto;
-}
-
 .hive-work-panel__body--summary {
   display: flex;
   flex-direction: column;
@@ -12746,7 +12802,7 @@ body {
 .hive-work-panel__body--settings {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 10px;
   padding: 8px 2px;
 }

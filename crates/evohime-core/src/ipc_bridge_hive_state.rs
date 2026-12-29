@@ -2185,6 +2185,9 @@ impl IpcBridge {
             "tool.started",
             "tool.telemetry",
             "hive.codex.turn_acknowledged",
+            "hive.survey.workspace_basis",
+            "task.delivery_result",
+            "task.efficiency.final",
         ];
         const DAY_MS: i64 = 24 * 60 * 60 * 1000;
         let generated_at_ms = crate::task_memory::now_millis() as i64;
@@ -2580,7 +2583,7 @@ fn hive_task_runs_projection(
         );
     }
     let mut runs = Vec::new();
-    for (root_id, _) in roots {
+    for (root_id, scope_sequence) in roots {
         let live = active.contains(root_id.as_str());
         let mut start = None;
         let mut terminal = None::<(&str, Option<i64>)>;
@@ -2605,6 +2608,15 @@ fn hive_task_runs_projection(
                             Some("budget_exhausted") => "budget_exhausted",
                             Some("waiting_for_ci") => "waiting_for_ci",
                             Some("cancelled" | "canceled") => "stopped",
+                            _ if confirmed_implicit_survey_completion(
+                                events,
+                                project_id,
+                                scope_sequence,
+                                event,
+                            ) =>
+                            {
+                                "successful"
+                            }
                             _ => "completed_unverified",
                         };
                         terminal = Some((status, at(event)));
@@ -2652,6 +2664,181 @@ fn hive_task_runs_projection(
         "truncated": truncated || omitted_runs,
         "runs": runs,
     })
+}
+
+/// A normal Core TaskCompleted serializes its optional terminal status as
+/// null. Do not blanket-promote missing/unknown statuses in the task panel:
+/// only recognize this implicit Survey outcome with matching persisted
+/// dispatch basis, exact Core terminal identity and verified read-only delivery.
+/// No model-written final answer or claimed map text participates.
+fn confirmed_implicit_survey_completion(
+    events: &[evohime_local_storage::EventRecord],
+    project_id: &str,
+    scope_sequence: i64,
+    terminal: &evohime_local_storage::EventRecord,
+) -> bool {
+    let task_id = terminal.task_id.as_str();
+    if scope_sequence <= 0
+        || !task_id.starts_with("eva-pulse-")
+        || terminal.sequence_id <= scope_sequence
+        || terminal.event_type != "task.completed"
+    {
+        return false;
+    }
+    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&terminal.payload) else {
+        return false;
+    };
+    let Some(body) = payload
+        .get("TaskCompleted")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    if body.get("task_id").and_then(serde_json::Value::as_str) != Some(task_id)
+        || body.get("terminal_status") != Some(&serde_json::Value::Null)
+        || body
+            .get("final_message")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+        || payload
+            .get("task_id")
+            .is_some_and(|id| id.as_str() != Some(task_id))
+    {
+        return false;
+    }
+
+    // Survey's authenticated daemon records the isolated workspace basis
+    // before Core records the project scope. Missing or ambiguous evidence
+    // stays unverified, including when a bounded journal window omitted it.
+    let mut bases = events.iter().filter(|event| {
+        event.task_id == task_id
+            && event.event_type == "hive.survey.workspace_basis"
+            && event.sequence_id < terminal.sequence_id
+    });
+    let Some(basis) = bases.next() else {
+        return false;
+    };
+    if bases.next().is_some() || basis.sequence_id >= scope_sequence {
+        return false;
+    }
+    let Ok(basis) = serde_json::from_slice::<serde_json::Value>(&basis.payload) else {
+        return false;
+    };
+    let valid_commit = basis
+        .get("base_commit")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|sha| {
+            matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+    if basis.get("project_id").and_then(serde_json::Value::as_str) != Some(project_id)
+        || !valid_commit
+        || !basis
+            .get("worktree_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        || !basis
+            .get("root")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|path| !path.is_empty())
+    {
+        return false;
+    }
+
+    // Select the latest delivery receipt after the most recent start and
+    // before this exact terminal. Do not reuse a receipt across continuations
+    // or a newer run. The matching efficiency-final may precede the terminal
+    // (coordinator-driven completion) or follow it (direct completion).
+    let Some(start) = events
+        .iter()
+        .filter(|event| {
+            event.task_id == task_id
+                && event.event_type == "task.started"
+                && event.sequence_id > scope_sequence
+                && event.sequence_id < terminal.sequence_id
+        })
+        .map(|event| event.sequence_id)
+        .max()
+    else {
+        return false;
+    };
+    let Some(delivery) = events
+        .iter()
+        .filter(|event| {
+            event.task_id == task_id
+                && event.event_type == "task.delivery_result"
+                && event.sequence_id > start
+                && event.sequence_id < terminal.sequence_id
+        })
+        .max_by_key(|event| event.sequence_id)
+    else {
+        return false;
+    };
+    let Ok(result) = serde_json::from_slice::<serde_json::Value>(&delivery.payload) else {
+        return false;
+    };
+    if result
+        .get("terminal_status")
+        .and_then(serde_json::Value::as_str)
+        != Some("completed")
+        || result
+            .get("verification_done")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+        || !result
+            .get("research_observations")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|count| count > 0)
+        || [
+            "mutation_done",
+            "commit_created",
+            "ci_required",
+            "ci_failed",
+            "release_required",
+            "publication_receipt_verified",
+        ]
+        .iter()
+        .any(|key| result.get(*key).and_then(serde_json::Value::as_bool) != Some(false))
+    {
+        return false;
+    }
+    let next_attempt = events
+        .iter()
+        .filter(|event| {
+            event.task_id == task_id
+                && event.sequence_id > terminal.sequence_id
+                && matches!(
+                    event.event_type.as_str(),
+                    "task.started"
+                        | "task.delivery_result"
+                        | "task.completed"
+                        | "task.failed"
+                        | "task.stopped"
+                )
+        })
+        .map(|event| event.sequence_id)
+        .min()
+        .unwrap_or(i64::MAX);
+    let mut finals = events.iter().filter(|event| {
+        event.task_id == task_id
+            && event.event_type == "task.efficiency.final"
+            && event.sequence_id > delivery.sequence_id
+            && event.sequence_id < next_attempt
+    });
+    let Some(final_receipt) = finals.next() else {
+        return false;
+    };
+    if finals.next().is_some() {
+        return false;
+    }
+    let Ok(final_result) = serde_json::from_slice::<serde_json::Value>(&final_receipt.payload)
+    else {
+        return false;
+    };
+    final_result
+        .get("outcome")
+        .and_then(serde_json::Value::as_str)
+        == Some("success")
+        && final_result.get("terminal_status") == Some(&serde_json::Value::Null)
 }
 
 // None is the protocol's regular completion (including older journal events).
@@ -3191,6 +3378,136 @@ mod hive_task_projection_tests {
             created_at: "2026-12-26T10:02:00Z".into(),
         });
         assert_eq!(project(&records)["runs"][0]["status"], "successful");
+    }
+
+    #[test]
+    fn current_task_projection_requires_matching_survey_receipts_for_implicit_completion() {
+        use evohime_local_storage::EventRecord;
+        let survey = "eva-pulse-survey-1";
+        let record =
+            |sequence_id: i64, task: &str, kind: &str, body: serde_json::Value| EventRecord {
+                sequence_id,
+                task_id: task.to_owned(),
+                event_type: kind.to_owned(),
+                payload: serde_json::to_vec(&body).unwrap(),
+                created_at: "2026-12-29T09:58:14Z".into(),
+            };
+        let delivery = serde_json::json!({
+            "terminal_status": "completed", "verification_done": true,
+            "research_observations": 27, "mutation_done": false, "commit_created": false,
+            "ci_required": false, "ci_failed": false, "release_required": false,
+            "publication_receipt_verified": false
+        });
+        let terminal = serde_json::json!({
+            "TaskCompleted": {
+                "task_id": survey, "terminal_status": null, "final_message": "private answer"
+            }
+        });
+        let efficiency = serde_json::json!({"outcome": "success", "terminal_status": null});
+        let records = vec![
+            record(
+                1,
+                survey,
+                "hive.survey.workspace_basis",
+                serde_json::json!({
+                    "project_id": "p", "root": "private root", "base_commit": "a".repeat(40),
+                    "worktree_id": "survey-worktree"
+                }),
+            ),
+            record(
+                2,
+                survey,
+                "hive.task.scope",
+                serde_json::json!({"project_id": "p"}),
+            ),
+            record(
+                3,
+                survey,
+                "task.started",
+                serde_json::json!({"prompt": "private goal"}),
+            ),
+            record(4, survey, "task.delivery_result", delivery.clone()),
+            record(5, survey, "task.completed", terminal.clone()),
+            record(6, survey, "task.efficiency.final", efficiency.clone()),
+        ];
+        let project = |records: &[EventRecord]| {
+            super::hive_task_runs_projection(records, "p", None, false, 1_800_000_000_000)
+        };
+        let assert_status = |records: &[EventRecord], expected: &str| {
+            assert_eq!(project(records)["runs"][0]["status"], expected);
+        };
+        let snapshot = project(&records);
+        assert_eq!(snapshot["runs"][0]["status"], "successful");
+        assert_eq!(snapshot["runs"][0]["plan_complete"], false);
+        assert!(!snapshot.to_string().contains("private"));
+        // Completion can be emitted after the efficiency receipt by the coordinator.
+        let mut reordered = records.clone();
+        reordered[4].sequence_id = 6;
+        reordered[5].sequence_id = 5;
+        reordered.sort_by_key(|event| event.sequence_id);
+        assert_status(&reordered, "successful");
+
+        for index in [0, 2, 3, 5] {
+            let mut missing = records.clone();
+            missing.remove(index);
+            assert_status(&missing, "completed_unverified");
+        }
+        let mut mismatched_basis = records.clone();
+        mismatched_basis[0].payload = serde_json::to_vec(&serde_json::json!({
+            "project_id": "other", "root": "private root", "base_commit": "a".repeat(40), "worktree_id": "survey"
+        })).unwrap();
+        assert_status(&mismatched_basis, "completed_unverified");
+        let mut foreign_receipt = records.clone();
+        foreign_receipt[3].task_id = "ordinary-api-task".into();
+        assert_status(&foreign_receipt, "completed_unverified");
+        let mut unverified_delivery = records.clone();
+        let mut invalid_delivery = delivery.clone();
+        invalid_delivery["verification_done"] = serde_json::json!(false);
+        unverified_delivery[3].payload = serde_json::to_vec(&invalid_delivery).unwrap();
+        assert_status(&unverified_delivery, "completed_unverified");
+        let mut needs_ci = records.clone();
+        let mut invalid_delivery = delivery.clone();
+        invalid_delivery["ci_required"] = serde_json::json!(true);
+        needs_ci[3].payload = serde_json::to_vec(&invalid_delivery).unwrap();
+        assert_status(&needs_ci, "completed_unverified");
+        let mut bad_efficiency = records.clone();
+        bad_efficiency[5].payload = serde_json::to_vec(&serde_json::json!({
+            "outcome": "failure", "terminal_status": null
+        }))
+        .unwrap();
+        assert_status(&bad_efficiency, "completed_unverified");
+        let mut forged = records.clone();
+        forged[4].payload = serde_json::to_vec(&serde_json::json!({
+            "TaskCompleted": { "task_id": "ordinary-api-task", "terminal_status": null,
+                "final_message": "survey_blueprint_valid=true, attestation=complete"}
+        }))
+        .unwrap();
+        assert_status(&forged, "completed_unverified");
+        let mut absent_status = records.clone();
+        absent_status[4].payload = serde_json::to_vec(&serde_json::json!({
+            "TaskCompleted": { "task_id": survey, "final_message": "survey_blueprint_valid=true"}
+        }))
+        .unwrap();
+        assert_status(&absent_status, "completed_unverified");
+        let mut partial = records.clone();
+        partial[4].payload = serde_json::to_vec(&serde_json::json!({
+            "TaskCompleted": { "task_id": survey, "terminal_status": "partial", "final_message": "checked"}
+        })).unwrap();
+        assert_status(&partial, "partial");
+        let mut ordinary = records.clone();
+        for entry in &mut ordinary {
+            entry.task_id = "ordinary-api-task".into();
+        }
+        ordinary[4].payload = serde_json::to_vec(&serde_json::json!({
+            "TaskCompleted": { "task_id": "ordinary-api-task", "terminal_status": null,
+                "final_message": "completed"}
+        }))
+        .unwrap();
+        assert_status(&ordinary, "completed_unverified");
+        let mut new_attempt = records.clone();
+        new_attempt.push(record(7, survey, "task.started", serde_json::json!({})));
+        new_attempt.push(record(8, survey, "task.completed", terminal));
+        assert_status(&new_attempt, "completed_unverified");
     }
 
     #[test]

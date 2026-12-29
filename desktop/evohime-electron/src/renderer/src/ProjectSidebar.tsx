@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import type { ChatSummary, ConnectionState, CoreEvent, ConversationEventProjection, WorkspaceOption } from '@shared/api'
+import { HIVE_SYSTEM_CHAT_ID, HIVE_SYSTEM_WORKSPACE_ID, type ChatSummary, type ConnectionState, type CoreEvent, type ConversationEventProjection, type WorkspaceOption } from '@shared/api'
 
 import { projectChatActivity } from './chat-activity'
 import { useShellApi } from './shell-api'
@@ -37,6 +37,8 @@ export interface ProjectSidebarProps {
   readonly chatId: string | null
   readonly onWorkspaceChange: (workspace: string | null) => void
   readonly onChatChange: (chatId: string | null) => void
+  /** The Hive system chat is a dedicated view, not a local project path. */
+  readonly onOpenHiveChat?: () => void
   /** Notifies the shell that the chat list changed (e.g. a chat was removed). */
   readonly onChatsChanged?: () => void
   /** Bumped by the chat surface when a prompt renames or reorders a chat. */
@@ -52,6 +54,7 @@ export function ProjectSidebar({
   chatId,
   onWorkspaceChange,
   onChatChange,
+  onOpenHiveChat,
   onChatsChanged,
   revision
 }: ProjectSidebarProps): React.JSX.Element {
@@ -214,12 +217,6 @@ export function ProjectSidebar({
   // has been materialized in ChatStore. Never derive a chat from model output.
   const materializedDelegatedChat = useMemo(() => {
     for (const event of events) {
-      if (event.eventType === 'local_assistant.chat_admitted') {
-        try {
-          const value = JSON.parse(event.payload) as Record<string, unknown>
-          if (typeof value['chat_id'] === 'string') return value['chat_id']
-        } catch { /* malformed metadata */ }
-      }
       if (event.eventType !== 'typed_agent_handoff_contract.result') continue
       try {
         const payload = JSON.parse(event.payload) as Record<string, unknown>
@@ -362,6 +359,7 @@ export function ProjectSidebar({
   const activeProject = projects.find((project) => workspace !== null && samePath(project.path, workspace))
   const query = search.trim().toLowerCase()
   const chatGroups = useMemo(() => buildChatGroups(projects, chats), [projects, chats])
+  const hiveSystemChatAvailable = chats.some(chat => chat.id === HIVE_SYSTEM_CHAT_ID && chat.workspacePath === HIVE_SYSTEM_WORKSPACE_ID && !chat.archived)
   const results = query ? chatGroups.flatMap(group => {
     if (`${group.name ?? ''} ${group.path ?? t('Без проекта')}`.toLowerCase().includes(query)) return [group]
     const matching = group.chats.filter(chat => chat.title.toLowerCase().includes(query))
@@ -393,6 +391,13 @@ export function ProjectSidebar({
           <span className="chat-rail__action-label">{t(PERSONAL_CHAT_TITLE)}</span>
           {hasUnreadResult(PERSONAL_CHAT_ID) && <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')}><UiIcon name="message" size={11} /></span>}
         </button>
+        {hiveSystemChatAvailable && onOpenHiveChat ? (
+          <button type="button" className="chat-rail__action" onClick={onOpenHiveChat}>
+            <span className="chat-rail__action-icon" aria-hidden="true"><UiIcon name="message" size={15} /></span>
+            <span className="chat-rail__action-label">{t('Чат Улья')}</span>
+            {hasUnreadResult(HIVE_SYSTEM_CHAT_ID) && <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')}><UiIcon name="message" size={11} /></span>}
+          </button>
+        ) : null}
       </div>
 
       {error ? <p role="alert" className="shell__reason">{t(error)}</p> : null}
@@ -741,7 +746,9 @@ function buildChatGroups(projects: readonly WorkspaceOption[], chats: readonly C
   const byKey = new Map<string, ChatSummary[]>()
   const standalone: ChatSummary[] = []
   for (const chat of chats) {
-    if (chat.id === PERSONAL_CHAT_ID) continue // Permanent personal entry is rendered above the tree.
+    // Both system chats have dedicated entries; the virtual Hive scope is not
+    // a filesystem path and must never reach project selection or creation.
+    if (chat.id === PERSONAL_CHAT_ID || chat.id === HIVE_SYSTEM_CHAT_ID || chat.workspacePath === HIVE_SYSTEM_WORKSPACE_ID) continue
     if (chat.workspacePath === null) {
       standalone.push(chat)
       continue

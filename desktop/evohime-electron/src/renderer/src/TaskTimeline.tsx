@@ -270,6 +270,21 @@ export function TaskTimeline({
   const [chatThinkingLevel, setChatThinkingLevel] = useState<ChatThinkingLevel>(loadChatThinkingLevel)
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
   const [conversationLog, setConversationLog] = useState<ConversationProjectionState | null>(null)
+  // Core reserves this namespace for the independently enforced read-only task.
+  // Until an exact terminal event is observed, display its binding instead of
+  // loading or mutating workspace-wide defaults (also during chat loading).
+  const assistantTaskId = chatId?.startsWith('local-assistant-chat-')
+    ? chatId.replace('local-assistant-chat-', 'local-assistant-task-')
+    : null
+  const assistantTaskLocked = useMemo(() => {
+    if (assistantTaskId === null) return false
+    const terminal = events.some(event => event.taskId === assistantTaskId
+      && ['task.completed', 'task.failed', 'task.stopped'].includes(event.eventType))
+    const journalTerminal = conversationLog !== null && conversationLog.conversationId === chatId
+      && conversationEvents(conversationLog).some(event => event.taskId === assistantTaskId
+        && ['task_completed', 'task_failed', 'task_stopped'].includes(event.kind))
+    return !terminal && !journalTerminal
+  }, [assistantTaskId, chatId, conversationLog, events])
   const [loadingOlderHistory, setLoadingOlderHistory] = useState(false)
   const promptRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -325,8 +340,8 @@ export function TaskTimeline({
     // The composer owns its model selection. A previous chat record may still
     // be in flight, so never associate its model with another chat.
     const loaded = chatId === null || chat?.id === chatId
-    onContextSelection?.({chatId,workspace,model:loaded && chatModel.length > 0 ? chatModel : null})
-  }, [chatId, chat?.id, chatModel, workspace, onContextSelection])
+    onContextSelection?.({chatId,workspace,model:loaded && !assistantTaskLocked && chatModel.length > 0 ? chatModel : null})
+  }, [chatId, chat?.id, chatModel, workspace, onContextSelection, assistantTaskLocked])
 
   const persistChatSession = useCallback(
     (patch: Partial<ChatSessionSettings>) => {
@@ -809,7 +824,7 @@ export function TaskTimeline({
   }, [api, conversation, workspace])
 
   const retryMessage = useCallback(async (clientMessageId: string) => {
-    if (!api || !conversationLog) return
+    if (!api || !conversationLog || assistantTaskLocked) return
     const message = conversationLog.optimistic.find((item) => item.clientMessageId === clientMessageId)
     if (!message) return
     setConversationProjection((current) => current ? markOptimisticRetry(current, clientMessageId) : current)
@@ -832,7 +847,7 @@ export function TaskTimeline({
       setConversationProjection((current) => current ? markOptimisticFailed(current, clientMessageId) : current)
       setCommandError(outcome.message)
     }
-  }, [api, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace])
+  }, [api, assistantTaskLocked, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace])
 
   const running = activeTaskId !== null && (startingTaskId === activeTaskId || !finished)
   // Journal is a view of the existing scoped transcript, not a second event stream.
@@ -853,19 +868,30 @@ export function TaskTimeline({
   }, [journalScope, selectedJournalTaskId])
 
   const timelineItems = useMemo<TimelineItemDescriptor[]>(() => {
-    const taskItems = (taskEntries: ReturnType<typeof buildTranscript>['entries'], id: string): TimelineItemDescriptor[] => {
-      const progress = taskEntries.filter((entry): entry is AgentEntry => entry.kind === 'agent')
+    const taskItems = (transcript: ReturnType<typeof buildTranscript>, id: string): TimelineItemDescriptor[] => {
+      const taskEntries = transcript.entries
+      // The compact journal beside Eva is the only live work indicator.
+      // Keep public narration in the scoped transcript until that task
+      // actually ends; a provisional CI result is not the final answer.
+      const lastOutcome = taskEntries.reduce<ReturnType<typeof buildTranscript>['entries'][number] | undefined>(
+        (last, entry) => entry.kind === 'result' || entry.kind === 'stopped' ? entry : last,
+        undefined
+      )
+      const showProgress = transcript.finished && !(lastOutcome?.kind === 'result' && lastOutcome.terminalStatus === 'waiting_for_ci')
+      const progress = showProgress ? taskEntries.filter((entry): entry is AgentEntry => entry.kind === 'agent') : []
       const items: TimelineItemDescriptor[] = []
       let progressInserted = false
       for (const entry of taskEntries) {
         if (entry.kind === 'activity' || entry.kind === 'agent') continue
-        if (!progressInserted && progress.length > 0 && (entry.kind === 'result' || entry.kind === 'stopped')) {
+        if (!progressInserted && progress.length > 0 && entry === lastOutcome) {
           items.push({ key: `progress-${id}`, kind: 'progress', entries: progress, taskId: id })
           progressInserted = true
         }
         const keySuffix = id
         items.push({ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript', entry, keySuffix, taskId: id })
       }
+      // Completed legacy tasks can lack a separate final text; never discard
+      // their recorded narration just because no result bubble was emitted.
       if (!progressInserted && progress.length > 0) items.push({ key: `progress-${id}`, kind: 'progress', entries: progress, taskId: id })
       return items
     }
@@ -874,13 +900,13 @@ export function TaskTimeline({
         const messageId = `user-${message.taskId}-${message.atMs}`
         return [
           { key: messageId, kind: 'user', message, delivery, hasJournal: transcript.entries.some(entry => entry.kind === 'activity') || (taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 },
-          ...taskItems(transcript.entries, message.taskId)
+          ...taskItems(transcript, message.taskId)
         ]
       })
     }
-    if (activeTaskId !== null) return taskItems(entries, activeTaskId)
-    return [...taskEventsByTask].reverse().flatMap(([id, scopedEvents]) => taskItems(transcriptForTask(id, scopedEvents).entries, id))
-  }, [conversation, entries, taskEventsByTask, activeTaskId, transcriptForTask])
+    if (activeTaskId !== null) return taskItems({ entries, finished, approval }, activeTaskId)
+    return [...taskEventsByTask].reverse().flatMap(([id, scopedEvents]) => taskItems(transcriptForTask(id, scopedEvents), id))
+  }, [conversation, entries, finished, approval, taskEventsByTask, activeTaskId, transcriptForTask])
 
   // Only newly-received public content may animate. Initial/backfilled history,
   // reconnects and virtualized remounts never replay a completed animation.
@@ -899,7 +925,7 @@ export function TaskTimeline({
     const liveSequences = new Set(conversationLog?.liveEvents.map(event => event.sequence) ?? [])
     for (const event of taskEvents) {
       if (event.sequenceId <= current.max || connection !== 'connected') continue
-      if (event.eventType !== 'agent.message.delta' && event.eventType !== 'task.completed') continue
+      if (event.eventType !== 'task.completed') continue
       if (liveSequences.has(event.sequenceId) || (!projectedConversationEvents.length && event.taskId === taskId)) {
         starts.set(event.sequenceId, now)
       }
@@ -973,7 +999,7 @@ export function TaskTimeline({
             <ul className="chat-work-progress__entries">
               {item.entries.map(entry => renderTranscriptEntry(
                 entry, item.taskId, entryTimes, copiedMessageId, setCopiedMessageId,
-                undefined, true, undefined, typingStarted.get(Number(entry.id)), followTyping
+                undefined, true
               ))}
             </ul>
           </details>
@@ -991,7 +1017,7 @@ export function TaskTimeline({
           item.taskId && delegationAnswerAnchors.get(item.taskId)?.key===item.key && CONNECTED_STATES.includes(connection)
             ? selected => setDelegationSource({taskId:item.taskId!,objective:selected ? delegationDraft(selected) : delegationAnswerAnchors.get(item.taskId!)?.draft ?? ''})
             : undefined,
-          item.entry.kind === 'result' && !item.entry.alreadyStreamed && item.entry.terminalStatus !== 'waiting_for_ci'
+          item.entry.kind === 'result' && item.entry.terminalStatus !== 'waiting_for_ci'
             ? typingStarted.get(Number(item.entry.id)) : undefined,
           followTyping
         )
@@ -1115,7 +1141,7 @@ export function TaskTimeline({
   }, [historyJumpRevision, historyScope, maxTimelineWindowStart, renderedTimelineStart, timelineItemKeys])
 
   const launchTask = useCallback(async (text: string, goalId?: string, chatIdOverride?: string): Promise<boolean> => {
-    if (!api || text.trim().length === 0) return false
+    if (!api || assistantTaskLocked || text.trim().length === 0) return false
     const nextTaskId = makeTaskId()
     const clientMessageId = globalThis.crypto.randomUUID()
     cancelRequestedTaskId.current = null
@@ -1203,10 +1229,10 @@ export function TaskTimeline({
       await api.invoke('core.stopTask', { taskId: nextTaskId })
     }
     return true
-  }, [api, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, onChatOpened, onChatTouched, providerMode, setConversationProjection, workspace])
+  }, [api, assistantTaskLocked, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, onChatOpened, onChatTouched, providerMode, setConversationProjection, workspace])
 
   const start = useCallback(async () => {
-    if (!api || (prompt.trim().length === 0 && (attachments.length === 0 || goalMode))) return
+    if (!api || assistantTaskLocked || (prompt.trim().length === 0 && (attachments.length === 0 || goalMode))) return
     const rawPrompt = prompt.trim()
     const parsedGoal = parseGoalSlashCommand(rawPrompt)
     if (parsedGoal.isGoalCommand) {
@@ -1260,10 +1286,10 @@ export function TaskTimeline({
     setAttachments([])
     setWebSearchEnabled(false)
     if (goalMode) setGoalMode(false)
-  }, [api, attachments, chatId, goalMode, launchTask, onChatOpened, prompt, webSearchEnabled, workspace])
+  }, [api, assistantTaskLocked, attachments, chatId, goalMode, launchTask, onChatOpened, prompt, webSearchEnabled, workspace])
 
   const selectFiles = useCallback((files: readonly File[]) => {
-    if (files.length === 0) return
+    if (assistantTaskLocked || files.length === 0) return
     const root = workspace
     if (!root) {
       setComposerNotice('Сначала выбери проект, чтобы прикрепить файл.')
@@ -1337,7 +1363,7 @@ export function TaskTimeline({
         setStagingAttachments(false)
       }
     })()
-  }, [api, workspace])
+  }, [api, assistantTaskLocked, workspace])
 
   const stop = useCallback(async () => {
     if (!api || !activeTaskId) return
@@ -1374,7 +1400,7 @@ export function TaskTimeline({
 
   const personalChat = chatId === PERSONAL_CHAT_ID
   const connected = CONNECTED_STATES.includes(connection)
-  const canStart = connected && !running && !busy && !stagingAttachments && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)
+  const canStart = connected && !assistantTaskLocked && !running && !busy && !stagingAttachments && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)
   // Запрос разрешения может прийти раньше любой другой записи ленты.
   const empty =
     entries.length === 0 && sentPrompt === null && visibleApproval === null && conversation.length === 0
@@ -1510,7 +1536,7 @@ export function TaskTimeline({
           workspace={workspace}
           chatId={chatId}
           taskRunning={running}
-          disabled={busy || running}
+          disabled={busy || running || assistantTaskLocked}
           onRunGoal={async (goalId, objective) => {
             await launchTask(objective, goalId)
           }}
@@ -1577,7 +1603,7 @@ export function TaskTimeline({
             <button
               type="button"
               className="composer__tool"
-              disabled={!connected || busy || !workspace}
+              disabled={!connected || busy || assistantTaskLocked || !workspace}
               title={!workspace ? translate("Сначала выбери проект") : translate("Прикрепить любые файлы")}
               onClick={() => fileInputRef.current?.click()}
             >
@@ -1587,7 +1613,7 @@ export function TaskTimeline({
             <button
               type="button"
               className={`composer__tool${goalMode ? ' composer__tool--active' : ''}`}
-              disabled={!connected || busy || !workspace}
+              disabled={!connected || busy || assistantTaskLocked || !workspace}
               aria-pressed={goalMode}
               title={!workspace ? translate("Сначала выбери проект") : translate("Поставить цель: закрепить в чате и выполнять до полного завершения")}
               onClick={() => setGoalMode((value) => !value)}
@@ -1598,7 +1624,7 @@ export function TaskTimeline({
             <button
               type="button"
               className={`composer__tool${webSearchEnabled ? ' composer__tool--active' : ''}`}
-              disabled={!connected || busy}
+              disabled={!connected || busy || assistantTaskLocked}
               aria-pressed={webSearchEnabled}
               title={translate("Попросить Core использовать веб-поиск для этого запроса")}
               onClick={() => setWebSearchEnabled((value) => !value)}
@@ -1661,33 +1687,40 @@ export function TaskTimeline({
 
           <div className="composer__footer">
             <div className="composer__footer-start composer__settings-left" aria-label={translate("Маршрут модели")}>
-              <div className="composer__control-group composer__control-group--provider" title={translate("Провайдер")}>
-                <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
-                <ChatProviderPicker
-                  perChat
-                  connection={connection}
-                  value={providerMode}
-                  profileId={chatProfileId}
-                  onChange={handleChatProviderChange}
-                  disabled={busy}
-                />
-              </div>
-              <div className="composer__control-group composer__control-group--model" title={translate("Модель")}>
-                <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
-                <ModelPicker
-                  connection={connection}
-                  events={events}
-                  provider={providerMode}
-                  profileId={chatProfileId}
-                  selectedModel={chatModel}
-                  onSelectChatModel={handleChatModelChange}
-                  use="agent"
-                />
-              </div>
-              <div className="composer__control-group composer__control-group--effort" title={translate("Рассуждения")}>
-                <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
-                <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
-              </div>
+              {assistantTaskLocked ? (
+                <div className="composer__control-group" title={translate("Провайдер, модель и рассуждения определяются ядром для этой задачи.")}>
+                  <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
+                  <span>{translate("Маршрут по настройкам ядра")}</span>
+                </div>
+              ) : <>
+                <div className="composer__control-group composer__control-group--provider" title={translate("Провайдер")}>
+                  <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
+                  <ChatProviderPicker
+                    perChat
+                    connection={connection}
+                    value={providerMode}
+                    profileId={chatProfileId}
+                    onChange={handleChatProviderChange}
+                    disabled={busy}
+                  />
+                </div>
+                <div className="composer__control-group composer__control-group--model" title={translate("Модель")}>
+                  <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
+                  <ModelPicker
+                    connection={connection}
+                    events={events}
+                    provider={providerMode}
+                    profileId={chatProfileId}
+                    selectedModel={chatModel}
+                    onSelectChatModel={handleChatModelChange}
+                    use="agent"
+                  />
+                </div>
+                <div className="composer__control-group composer__control-group--effort" title={translate("Рассуждения")}>
+                  <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
+                  <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
+                </div>
+              </>}
             </div>
             <div className="composer__footer-end" aria-label={translate("Безопасность задачи")}>
               <div className="composer__control-group composer__control-group--security composer__control-group--access" title={translate("Доступ")}>
@@ -1695,6 +1728,7 @@ export function TaskTimeline({
                 <PermissionModePicker
                   connection={connection}
                   workspace={workspace}
+                  {...(assistantTaskLocked ? { lockedMode: 'read_only' as const } : {})}
                   open={toolsMenuOpen}
                   onOpenChange={setToolsMenuOpen}
                 />
@@ -1703,8 +1737,9 @@ export function TaskTimeline({
                 <div className="composer__control-group composer__control-group--security composer__control-group--isolation" title={translate("Изоляция")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="git-branch" /></span>
                   <IsolationModePicker
-                    value={chatIsolationMode}
-                    disabled={busy || !connected}
+                    key={assistantTaskLocked ? 'assistant-task' : 'workspace'}
+                    value={assistantTaskLocked ? 'shared_workspace' : chatIsolationMode}
+                    disabled={assistantTaskLocked || busy || !connected}
                     onChange={handleChatIsolationChange}
                   />
                 </div>
@@ -1712,7 +1747,7 @@ export function TaskTimeline({
             </div>
             {!connected ? <p className="shell__reason">{translate("Core недоступен: запуск и управление задачей приостановлены.")}</p> : null}
             </div>
-            {providerMode === 'literouter' ? <LiteRouterChatQuota connection={connection}
+            {!assistantTaskLocked && providerMode === 'literouter' ? <LiteRouterChatQuota connection={connection}
               events={events} summary={providerSummary} model={chatModel} running={running} /> : null}
           </div>
 
@@ -1908,14 +1943,15 @@ const TranscriptMessage = memo(function TranscriptMessage({
   onTypingFrame
 }: TranscriptMessageProps): React.JSX.Element {
   useAppLocale()
+  const incomplete = terminalStatus === 'partial' || terminalStatus === 'budget_exhausted' || terminalStatus === 'waiting_for_ci'
   return (
     <li
-      className={`message message--agent${compact ? ' message--compact-fragment' : ''}${kind === 'result' && failed ? ' message--error' : ''}`}
+      className={`message message--agent${compact ? ' message--compact-fragment' : ''}${kind === 'result' && failed && !incomplete ? ' message--error' : ''}`}
     >
       <div className="message__bubble">
-        {terminalStatus === 'partial' ? <strong className="message__note">{translate('Частичный результат')}</strong> : null}
+        {terminalStatus === 'partial' ? <strong className="message__note message__note--pending">{translate('Частичный результат')}</strong> : null}
         {terminalStatus === 'waiting_for_ci' ? <strong className="message__note message__note--pending">{translate('Ожидание CI')}</strong> : null}
-        {terminalStatus === 'budget_exhausted' ? <strong className="message__note">{translate('Бюджет исчерпан')}</strong> : null}
+        {terminalStatus === 'budget_exhausted' ? <strong className="message__note message__note--pending">{translate('Бюджет исчерпан')}</strong> : null}
         <TypewriterMarkdown text={text} startedAt={typingStartedAt} onFrame={onTypingFrame} />
         {!failed && terminalStatus !== 'waiting_for_ci' && onDelegateAnswer ? (
           <button type="button" className="message__journal-link" onMouseDown={event=>event.preventDefault()}

@@ -28,9 +28,13 @@ fn hive_audit_source_allowed(
     payload: &[u8],
 ) -> bool {
     match event_type {
-        "hive.task.scope" | "task.started" | "task.completed" | "task.failed" | "task.stopped" => {
-            false
-        }
+        "hive.task.scope"
+        | "task.started"
+        | "task.completed"
+        | "task.failed"
+        | "task.stopped"
+        | "task.delivery_result"
+        | "task.efficiency.final" => false,
         // The daemon reconciles stale child leases on startup. It may only
         // submit an aborted receipt; accepted/running reports originate in
         // typed Core workflow producers, never in the generic audit command.
@@ -1413,6 +1417,8 @@ mod start_task_route_tests {
             "task.completed",
             "task.failed",
             "task.stopped",
+            "task.delivery_result",
+            "task.efficiency.final",
         ] {
             assert!(!super::hive_audit_source_allowed(
                 Some(&daemon),

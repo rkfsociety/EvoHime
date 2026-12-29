@@ -14,6 +14,8 @@ const lostProposal='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const caps=['project_status','submit_proposal','get_proposal_status','cancel_proposal']
 const ordinaryId='shell-project-'+'a'.repeat(64)
 const revision='b'.repeat(64)
+const ordinarySettings={permission_mode:'read_only',isolation_mode:'shared_workspace',
+  provider_selection:'core_default',model_selection:'core_default',reasoning_selection:'core_default'}
 
 // Only the expected argv forms are supported by this fixture. The fake
 // owner-controlled file enables proposals; all state is disposable.
@@ -25,6 +27,8 @@ const pubFile=path.join(__dirname,'public.txt')
 const ownerFlag=path.join(__dirname,'owner-proposals')
 const inventoryFlag=path.join(__dirname,'owner-inventory')
 const fullFlag=path.join(__dirname,'owner-full')
+const denyTaskFlag=path.join(__dirname,'owner-task-deny')
+const ordinarySettings=${JSON.stringify(ordinarySettings)}
 const updaterFlag=path.join(__dirname,'owner-updater')
 const logFile=path.join(__dirname,'calls.jsonl')
 const proposalFile=path.join(__dirname,'proposals.json')
@@ -57,7 +61,7 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
     if(!row){row={schema_version:1,project_id:argv[5],operation_id,state:'pending',goal:data.goal};records[operation_id]=row;fs.writeFileSync(taskFile,JSON.stringify(records))}
     if(operation_id==='${lostProposal}')process.exit(7)
  }else if(!row)process.exit(7)
-  console.log(JSON.stringify({...row,path:'PRIVATE_PATH_FIXTURE',raw_log:'PRIVATE_LOG_FIXTURE'}))
+  console.log(JSON.stringify({...row,effective_settings:ordinarySettings,path:'PRIVATE_PATH_FIXTURE',raw_log:'PRIVATE_LOG_FIXTURE'}))
 }else if(argv[0]==='bridge'&&argv[2]==='${id}'&&((argv.length===5&&argv[1]==='update-request')||(argv.length===4&&argv[1]==='update-receipt'))){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||!fs.existsSync(updaterFlag))process.exit(7)
   const action=argv[1]==='update-request'?argv[4]:'check'
@@ -66,7 +70,7 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   console.log(JSON.stringify({schema_version:1,operation_id:argv[3],action,state,created_at_ms:10,updated_at_ms:21,result:state==='queued'?null:{phase:'available',installed_modules:[{module:'core',version:'0.0.999',path:'PRIVATE_PATH_FIXTURE'}],available_modules:[],restart_required:false,observed_at_ms:20,check_outcome:'observed'},secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
-  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false}))
+  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag)}))
 }else if(argv.length===5&&argv[0]==='bridge'&&argv[1]==='schedule-inventory'&&argv[2]==='${id}'&&argv[3]==='--project'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[4]!=='other-project')process.exit(7)
   const schedule={schedule_id:'schedule-1',definition_id:'definition-1',definition_revision:1,expected_revision:'${revision}',enabled:true,kind:'daily',hour:12,minute:30,timezone_minutes:120,last_slot_present:false,path:'PRIVATE_PATH_FIXTURE'}
@@ -248,13 +252,26 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal(uncertainLifecycle.value.project_id,'wrong-project')
     const ordinary=(await tool('project_inventory')).value
     assert.deepEqual(ordinary.projects,[{project_id:ordinaryId,label:'Ordinary project',identity_digest:revision}])
+    assert.deepEqual(ordinary.ordinary_task_settings,ordinarySettings)
+    assert.equal(ordinary.ordinary_task_scope_allowed,true)
     const beforeTaskCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length
     assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only',mode:'write'})).rpcError,-32602)
+    assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only',
+      settings:{...ordinarySettings,permission_mode:'full'}})).rpcError,-32602)
+    assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only',
+      settings:{...ordinarySettings,model_selection:'some-model'}})).rpcError,-32602)
     assert.equal((await tool('control_task_status',{project_id:'other-project',operation_id:proposal})).rpcError,-32602)
     assert.equal((await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length,beforeTaskCalls)
     const taskArgs={project_id:ordinaryId,operation_id:proposal,goal:'read only'}
-    const task=(await tool('control_task_submit',taskArgs)).value
-    assert.deepEqual(task,{schema_version:1,project_id:ordinaryId,operation_id:proposal,state:'pending'})
+    await writeFile(join(root,'owner-task-deny'),'ordinary tasks disabled')
+    const denied=(await tool('control_task_submit',{...taskArgs,settings:ordinarySettings})).value
+    assert.deepEqual(denied,{error:'task_settings_not_available'})
+    const deniedCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line))
+    assert.equal(deniedCalls.filter(argv=>argv[1]==='task-submit'&&argv[3]===proposal).length,0)
+    await rm(join(root,'owner-task-deny'))
+    const task=(await tool('control_task_submit',{...taskArgs,settings:ordinarySettings})).value
+    assert.deepEqual(task,{schema_version:1,project_id:ordinaryId,operation_id:proposal,state:'pending',effective_settings:ordinarySettings})
+    assert.deepEqual((await tool('control_task_submit',taskArgs)).value,task)
     assert.deepEqual((await tool('control_task_status',{project_id:ordinaryId,operation_id:proposal})).value,task)
     assert.equal((await tool('control_task_submit',{...taskArgs,goal:'different text'})).value.outcome,'unconfirmed')
     const uncertainTask=(await tool('control_task_submit',{...taskArgs,operation_id:lostProposal})).value

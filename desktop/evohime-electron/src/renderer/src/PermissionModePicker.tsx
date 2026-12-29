@@ -62,9 +62,11 @@ export interface PermissionModePickerProps {
   readonly workspace?: string | null
   readonly open?: boolean
   readonly onOpenChange?: (open: boolean) => void
+  /** A task-bound mode is display only; never synchronize it into workspace defaults. */
+  readonly lockedMode?: PermissionMode
 }
 
-export function PermissionModePicker({ connection, workspace = null, open: controlledOpen, onOpenChange }: PermissionModePickerProps): React.JSX.Element | null {
+export function PermissionModePicker({ connection, workspace = null, open: controlledOpen, onOpenChange, lockedMode }: PermissionModePickerProps): React.JSX.Element | null {
   const api = useShellApi()
   const connected = CONNECTED_STATES.includes(connection)
   const [mode, setMode] = useState<PermissionMode>('ask')
@@ -73,15 +75,16 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
   const root = useRef<HTMLDivElement | null>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
   const menu = useRef<HTMLDivElement | null>(null)
-  const current = MODES.find((item) => item.value === mode) ?? MODES[0]!
-  const open = controlledOpen ?? uncontrolledOpen
+  const displayedMode = lockedMode ?? mode
+  const current = MODES.find((item) => item.value === displayedMode) ?? MODES[0]!
+  const open = lockedMode === undefined && (controlledOpen ?? uncontrolledOpen)
   const setOpen = (next: boolean): void => {
     if (controlledOpen === undefined) setUncontrolledOpen(next)
     onOpenChange?.(next)
   }
 
   useEffect(() => {
-    if (!api || !connected) return
+    if (!api || !connected || lockedMode !== undefined) return
     let cancelled = false
     setMode('ask')
     void api.invoke('workspace.list', {}).then((outcome) => {
@@ -96,7 +99,7 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
     return () => {
       cancelled = true
     }
-  }, [api, connected, workspace])
+  }, [api, connected, workspace, lockedMode])
 
   useEffect(() => {
     if (!open) return
@@ -161,7 +164,7 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
   if (!connected) return null
 
   const select = async (next: PermissionMode): Promise<void> => {
-    if (!api) return
+    if (!api || lockedMode !== undefined) return
     const outcome = await api.invoke('core.setPermissionMode', { mode: next })
     if (!outcome.ok) {
       setError(outcome.message)
@@ -178,11 +181,12 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
       <button
         ref={trigger}
         type="button"
-        className={`permission-picker__button permission-picker__button--${mode}`}
+        className={`permission-picker__button permission-picker__button--${displayedMode}`}
         aria-label={translate("Режим доступа")}
         title={current.label}
         aria-expanded={open}
-        aria-haspopup="menu"
+        aria-haspopup={lockedMode === undefined ? "menu" : undefined}
+        disabled={lockedMode !== undefined}
         onClick={() => setOpen(!open)}
       >
         <span aria-hidden="true">◉</span>
