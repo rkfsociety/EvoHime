@@ -1083,6 +1083,7 @@ function drawOrbitLabels(
   const visible = (x: number, y: number, r: number): boolean =>
     x + r >= 0 && x - r <= width && y + r >= 0 && y - r <= height
   const reserved: LabelBox[] = [], labels: SceneLabel[] = []
+  const pinnedLabels: { readonly box: LabelBox; readonly variant: SceneLabelVariant; readonly color: string; readonly active: boolean; readonly opacity: number; readonly emphasized: boolean }[] = []
   const reserve = (x: number, y: number, r: number): void => {
     if (r > 0 && visible(x, y, r)) reserved.push({ x: x - r, y: y - r, width: r * 2, height: r * 2 })
   }
@@ -1147,18 +1148,54 @@ function drawOrbitLabels(
         (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
       const isSelected = owns(selected), isHovered = owns(hovered), active = cluster.accessAgentIds.length > 0
       const sectorDisplay = SECTOR_DISPLAY_NAMES[cluster.label.trim().toLowerCase()] ?? cluster.label
-      // Фиксированное вертикальное направление (над планетой): подпись плавно
-      // едет вместе с планетой и не прыгает вокруг орбиты при её вращении.
-      add(`cluster:${cluster.id}`, { ...position, radius }, { x: 0, y: -1 },
-        sectorDisplay, '', planetLabelPriority(isSelected, isHovered),
-        districtTint(cluster.accentHue, 1), active, selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1)
+      // Подпись планеты жёстко закреплена в одной точке — строго над планетой,
+      // без переключения слотов и без реакции на пролетающих мимо агентов.
+      const variant = makeVariant(sectorDisplay, '', dense && !isSelected && !isHovered)
+      if (!variant) continue
+      const x = Math.max(viewport.x, Math.min(viewport.x + viewport.width - variant.width, position.x - variant.width / 2))
+      const y = Math.max(viewport.y, Math.min(viewport.y + viewport.height - variant.height, position.y - radius - 8 - variant.height))
+      const box: LabelBox = { x, y, width: variant.width, height: variant.height }
+      reserved.push(box)
+      pinnedLabels.push({
+        box, variant,
+        color: districtTint(cluster.accentHue, 1),
+        active,
+        opacity: selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1,
+        emphasized: planetLabelPriority(isSelected, isHovered) >= 6
+      })
     }
+  }
+  const paintLabelPill = (box: LabelBox, variant: SceneLabelVariant, color: string, active: boolean, opacity: number, emphasized: boolean): void => {
+    ctx.globalAlpha = opacity
+    ctx.save()
+    ctx.shadowColor = 'rgba(4, 6, 16, 0.72)'
+    ctx.shadowBlur = 8
+    ctx.shadowOffsetY = 2
+    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 7)
+    ctx.fillStyle = palette.label; ctx.fill()
+    ctx.restore()
+    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 7)
+    ctx.strokeStyle = emphasized ? color : active ? `${color}55` : 'rgba(148, 163, 184, 0.24)'
+    ctx.lineWidth = emphasized ? 1.2 : .8
+    ctx.stroke()
+    ctx.beginPath(); ctx.arc(box.x + 7, box.y + 3 + variant.lineHeight / 2, active ? 2.8 : 2.2, 0, Math.PI * 2)
+    ctx.fillStyle = color; ctx.fill()
+    ctx.font = screenFont(variant.fontSize, 1, 600); ctx.fillStyle = palette.text
+    variant.lines.forEach((line, index) =>
+      ctx.fillText(line, box.x + box.width / 2 + 5, box.y + 3 + variant.lineHeight * (index + .5)))
+    if (variant.detail) {
+      ctx.font = screenFont(10, 1); ctx.fillStyle = palette.muted
+      ctx.fillText(variant.detail, box.x + box.width / 2 + 5, box.y + 3 + variant.lines.length * variant.lineHeight + 6)
+    }
+  }
+  for (const pinned of pinnedLabels) {
+    paintLabelPill(pinned.box, pinned.variant, pinned.color, pinned.active, pinned.opacity, pinned.emphasized)
   }
   const budget = dense ? Math.max(8, Math.min(24, Math.floor(viewport.width * viewport.height / 18_000))) : 32
   const placed = admitOrbitLabels(labels.map(label => label.candidate), viewport, reserved, previous, budget)
   const byId = new Map(labels.map(label => [label.candidate.id, label] as const))
   const next = new Map<string, OrbitLabelSlot>()
-  // Лидеры под карточками, короткие и только по реальному якорю.
+  // Лидеры под карточками агентов/Евы, короткие и только по реальному якорю.
   for (const item of placed) {
     const label = byId.get(item.id)
     if (!label) continue
@@ -1175,31 +1212,8 @@ function drawOrbitLabels(
   for (const item of placed) {
     const label = byId.get(item.id), variant = label?.variants[item.variant]
     if (!label || !variant) continue
-    const { box } = item
     next.set(item.id, { variant: item.variant, slot: item.slot, priority: label.candidate.priority })
-    ctx.globalAlpha = label.opacity
-    ctx.save()
-    ctx.shadowColor = 'rgba(4, 6, 16, 0.72)'
-    ctx.shadowBlur = 8
-    ctx.shadowOffsetY = 2
-    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 7)
-    ctx.fillStyle = palette.label; ctx.fill()
-    ctx.restore()
-    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 7)
-    ctx.strokeStyle = label.candidate.priority >= 6
-      ? label.color
-      : label.active ? `${label.color}55` : 'rgba(148, 163, 184, 0.24)'
-    ctx.lineWidth = label.candidate.priority >= 6 ? 1.2 : .8
-    ctx.stroke()
-    ctx.beginPath(); ctx.arc(box.x + 7, box.y + 3 + variant.lineHeight / 2, label.active ? 2.8 : 2.2, 0, Math.PI * 2)
-    ctx.fillStyle = label.color; ctx.fill()
-    ctx.font = screenFont(variant.fontSize, 1, 600); ctx.fillStyle = palette.text
-    variant.lines.forEach((line, index) =>
-      ctx.fillText(line, box.x + box.width / 2 + 5, box.y + 3 + variant.lineHeight * (index + .5)))
-    if (variant.detail) {
-      ctx.font = screenFont(10, 1); ctx.fillStyle = palette.muted
-      ctx.fillText(variant.detail, box.x + box.width / 2 + 5, box.y + 3 + variant.lines.length * variant.lineHeight + 6)
-    }
+    paintLabelPill(item.box, variant, label.color, label.active, label.opacity, label.candidate.priority >= 6)
   }
   ctx.globalAlpha = 1
   return next
