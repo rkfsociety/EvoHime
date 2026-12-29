@@ -778,7 +778,9 @@ fn window_png_dimensions(encoded: &str) -> Option<(u64, u64)> {
             _ => None,
         }
     };
-    for (input, output) in prefix.chunks_exact(4).zip(bytes.chunks_exact_mut(3)) {
+    let (input_chunks, _) = prefix.as_chunks::<4>();
+    let (output_chunks, _) = bytes.as_chunks_mut::<3>();
+    for (input, output) in input_chunks.iter().zip(output_chunks) {
         let a = digit(input[0])?;
         let b = digit(input[1])?;
         let c = digit(input[2])?;

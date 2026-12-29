@@ -38,6 +38,7 @@ import { REASON_TEXTS, STATE_TITLES } from './listening-labels'
 import { prependCoreEvents } from './core-event-buffer'
 import { createOrdinaryChatNavigator } from './ordinary-chat-navigation'
 import { useUiSnapshotAttestation } from './ui-snapshot-attestation'
+import { appShortcutAction, isOrdinaryComposerTarget } from './app-shortcuts'
 import { isUiChatTarget, matchesUiView, UiViewPresented, useUiViewNavigation, type UiViewSnapshot } from './ui-view-navigation'
 import { useChatLifecycleReadiness } from './chat-lifecycle-readiness'
 import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds, collectSessionStartSequence } from './approval-state'
@@ -147,12 +148,29 @@ function AppContent(): React.JSX.Element {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('provider')
   const [presentedSettingsTab, setPresentedSettingsTab] = useState<SettingsTab | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [nonChatSidebarCollapsed, setNonChatSidebarCollapsed] = useState(true)
+  const desktopSidebarCollapsed = view === 'chat' ? sidebarCollapsed : nonChatSidebarCollapsed
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const shortcutHelpCloseRef = useRef<HTMLButtonElement>(null)
+  const shortcutHelpOriginRef = useRef<HTMLElement | null>(null)
+  const wasShortcutHelpOpen = useRef(false)
+  const desktopBrandToggleRef = useRef<HTMLButtonElement>(null)
+  const focusCollapsedBrandRef = useRef(false)
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(readIsNarrowViewport)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const mobileMenuToggleRef = useRef<HTMLButtonElement>(null)
   const mobileMenuCloseRef = useRef<HTMLButtonElement>(null)
+  const mobileComposerOriginRef = useRef<{ element: HTMLTextAreaElement; chatId: string | null; workspace: string | null } | null>(null)
   const wasMobileNavVisible = useRef(false)
-  const mobileNavVisible = isNarrowViewport && mobileNavOpen && !settingsOpen
+  const mobileNavVisible = isNarrowViewport && mobileNavOpen && !settingsOpen && !shortcutsOpen
+  const toggleSidebar = useCallback(() => {
+    if (isNarrowViewport) { setMobileNavOpen(open => !open); return }
+    if (!desktopSidebarCollapsed && document.activeElement?.closest('.sidebar__projects')) {
+      focusCollapsedBrandRef.current = true
+    }
+    if (view === 'chat') setSidebarCollapsed(collapsed => !collapsed)
+    else setNonChatSidebarCollapsed(collapsed => !collapsed)
+  }, [isNarrowViewport, desktopSidebarCollapsed, view])
   const sidebar = useSidebarWidth()
 
   useEffect(() => {
@@ -179,12 +197,38 @@ function AppContent(): React.JSX.Element {
   useLayoutEffect(() => {
     const wasVisible = wasMobileNavVisible.current
     wasMobileNavVisible.current = mobileNavVisible
-    if (settingsOpen && mobileNavOpen) setMobileNavOpen(false)
+    if ((settingsOpen || shortcutsOpen) && mobileNavOpen) setMobileNavOpen(false)
     if (mobileNavVisible && !wasVisible) mobileMenuCloseRef.current?.focus({ preventScroll: true })
-    else if (!mobileNavVisible && wasVisible && isNarrowViewport && !settingsOpen) {
-      mobileMenuToggleRef.current?.focus({ preventScroll: true })
+    else if (!mobileNavVisible && wasVisible) {
+      const origin = mobileComposerOriginRef.current
+      mobileComposerOriginRef.current = null
+      if (!settingsOpen && !shortcutsOpen) {
+        if (origin && origin.chatId === chatId && origin.workspace === workspace && origin.element.isConnected
+          && isOrdinaryComposerTarget(origin.element)) origin.element.focus({ preventScroll: true })
+        else if (isNarrowViewport) mobileMenuToggleRef.current?.focus({ preventScroll: true })
+      }
     }
-  }, [isNarrowViewport, mobileNavOpen, mobileNavVisible, settingsOpen])
+  }, [isNarrowViewport, mobileNavOpen, mobileNavVisible, settingsOpen, shortcutsOpen, chatId, workspace])
+
+  useLayoutEffect(() => {
+    if (isNarrowViewport) { focusCollapsedBrandRef.current = false; return }
+    if (focusCollapsedBrandRef.current && desktopSidebarCollapsed) {
+      focusCollapsedBrandRef.current = false
+      desktopBrandToggleRef.current?.focus({ preventScroll: true })
+    }
+  }, [isNarrowViewport, desktopSidebarCollapsed])
+
+  useLayoutEffect(() => {
+    const wasOpen = wasShortcutHelpOpen.current
+    wasShortcutHelpOpen.current = shortcutsOpen
+    if (shortcutsOpen && !wasOpen) shortcutHelpCloseRef.current?.focus({ preventScroll: true })
+    else if (!shortcutsOpen && wasOpen && !settingsOpen) {
+      const origin = shortcutHelpOriginRef.current
+      if (origin?.isConnected && !origin.closest('[inert]')) origin.focus({ preventScroll: true })
+      else mobileMenuToggleRef.current?.focus({ preventScroll: true })
+      shortcutHelpOriginRef.current = null
+    }
+  }, [shortcutsOpen, settingsOpen])
 
   useEffect(() => {
     if (!mobileNavVisible) return
@@ -249,7 +293,7 @@ function AppContent(): React.JSX.Element {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (shortcutsOpen || !(event.ctrlKey || event.metaKey) || event.altKey) return
       if (event.key.toLowerCase() === 'k') {
         event.preventDefault()
         void (async () => {
@@ -271,7 +315,7 @@ function AppContent(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [api, changeWorkspace])
+  }, [api, changeWorkspace, shortcutsOpen])
 
   useEffect(() => {
     applyAppearance(appearance)
@@ -310,6 +354,7 @@ function AppContent(): React.JSX.Element {
       setSummaryOpen(false)
       setSettingsOpen(false)
       setMobileNavOpen(false)
+      setShortcutsOpen(false)
     })
 
     const unsubscribe = api.subscribe((event) => {
@@ -390,11 +435,60 @@ function AppContent(): React.JSX.Element {
     view, chatId, workspace, auxPanel, settingsOpen, settingsTab: presentedSettingsTab ?? 'unpresented', composerSafe,
     protectedState: state?.connection !== 'connected' || !everConnected || pendingApprovals > 0
       || sidebarNavigationBlocked !== false || accessNavigationBlocked !== false || updateNavigationBlocked !== false
-      || mobileNavVisible || hiveChatRequested || reportRequest !== null || update?.phase === 'applying'
+      || mobileNavVisible || shortcutsOpen || hiveChatRequested || reportRequest !== null || update?.phase === 'applying'
       || (summaryOpen && (dockPanel === 'workbench' || dockPanel === 'browser'))
   }
   const lifecycle = useChatLifecycleReadiness(api, uiViewSnapshot, () => setChatRevision(value => value + 1))
   useLayoutEffect(() => { chatLifecycleGuardRef.current = lifecycle.allowChatAction }, [lifecycle.allowChatAction])
+  const sidebarShortcutBlocked = settingsOpen || pendingApprovals > 0 || sidebarNavigationBlocked === true
+    || accessNavigationBlocked === true || updateNavigationBlocked === true || lifecycle.reservedChatId !== null
+    || hiveChatRequested || reportRequest !== null || update?.phase === 'applying'
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const action = appShortcutAction(event, shortcutsOpen)
+      if (!action) return
+      if (sidebarShortcutBlocked && !(action === 'help' && shortcutsOpen)) return
+      if (action === 'help') {
+        event.preventDefault()
+        if (shortcutsOpen) setShortcutsOpen(false)
+        else {
+          shortcutHelpOriginRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+          setMobileNavOpen(false)
+          setShortcutsOpen(true)
+        }
+        return
+      }
+      if (shortcutsOpen) return
+      if (action === 'sidebar') {
+        event.preventDefault()
+        if (isNarrowViewport && !mobileNavVisible && isOrdinaryComposerTarget(event.target)) {
+          mobileComposerOriginRef.current = { element: event.target, chatId, workspace }
+        }
+        toggleSidebar()
+        return
+      }
+      if (action === 'new_chat') {
+        event.preventDefault()
+        // A previous chat may be hidden on another view; require its last exact
+        // composer safety receipt rather than assuming an unmounted draft is empty.
+        if (!composerSafe) return
+        setChatId(null); setView('chat'); setDockPanel(null); setSummaryOpen(false); setMobileNavOpen(false)
+        return
+      }
+      if (action === 'browser' && view === 'chat') {
+        event.preventDefault(); setSummaryOpen(false); setDockPanel('browser'); setMobileNavOpen(false)
+        return
+      }
+      if (action === 'browser_address' && view === 'chat' && browserVisible && !mobileNavVisible) {
+        const address = document.querySelector<HTMLInputElement>('.browser-session-panel input[type="url"]:not(:disabled)')
+        if (!address) return
+        event.preventDefault(); address.focus({ preventScroll: true }); address.select()
+        return
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [sidebarShortcutBlocked, shortcutsOpen, toggleSidebar, view, composerSafe, browserVisible, mobileNavVisible, isNarrowViewport, chatId, workspace])
   const uiNavigation = useUiViewNavigation(api, { ...uiViewSnapshot,
     protectedState: uiViewSnapshot.protectedState || lifecycle.reservedChatId !== null }, target => {
     if (target.view === 'settings') {
@@ -483,7 +577,7 @@ function AppContent(): React.JSX.Element {
         </div>
       </div>
     ) : null}
-    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${isNarrowViewport ? ' shell--narrow' : ''}${mobileNavVisible ? ' shell--mobile-nav-open' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
+    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${desktopSidebarCollapsed ? ' shell--sidebar-collapsed' : ''}${isNarrowViewport ? ' shell--narrow' : ''}${mobileNavVisible ? ' shell--mobile-nav-open' : ''}${view === 'hive' && desktopSidebarCollapsed ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
       {mobileNavVisible ? (
         <div
           className="sidebar-backdrop"
@@ -491,20 +585,16 @@ function AppContent(): React.JSX.Element {
           onClick={() => setMobileNavOpen(false)}
         />
       ) : null}
-      <nav id="shell-sidebar" inert={settingsOpen || (isNarrowViewport && !mobileNavVisible)} className="sidebar" aria-label={t('Чаты и навигация')}>
+      <nav id="shell-sidebar" inert={settingsOpen || shortcutsOpen || (isNarrowViewport && !mobileNavVisible)} className="sidebar" aria-label={t('Чаты и навигация')}>
         <div className="sidebar__brand">
           <button
             type="button"
+            ref={desktopBrandToggleRef}
             className="sidebar__brand-toggle"
-            aria-label={isNarrowViewport ? t('Закрыть навигацию') : t('Развернуть боковую панель')}
-            title={isNarrowViewport ? t('Закрыть навигацию') : view !== 'chat' ? 'EvoHime' : sidebarCollapsed ? t('Развернуть боковую панель') : t('Свернуть боковую панель')}
-            onClick={() => {
-              if (isNarrowViewport) {
-                setMobileNavOpen(false)
-              } else if (view === 'chat') {
-                setSidebarCollapsed((value) => !value)
-              }
-            }}
+            aria-keyshortcuts="Control+B Control+Shift+S"
+            aria-label={isNarrowViewport ? t('Закрыть навигацию') : desktopSidebarCollapsed ? t('Развернуть боковую панель') : t('Свернуть боковую панель')}
+            title={isNarrowViewport ? t('Закрыть навигацию') : desktopSidebarCollapsed ? t('Развернуть боковую панель') : t('Свернуть боковую панель')}
+            onClick={toggleSidebar}
           >
             <span className="sidebar__logo"><BrandLotus size={20} /></span>
           </button>
@@ -524,7 +614,7 @@ function AppContent(): React.JSX.Element {
         </div>
 
         <nav className="sidebar__nav" aria-label={t('Основная навигация')}>
-          <button type="button" className="nav-item" title={t('Главная')} aria-label={t('Главная')}
+          <button type="button" className="nav-item" title={t('Главная')} aria-label={t('Главная')} aria-keyshortcuts="Control+N Control+Shift+O"
             aria-current={view === 'chat' && !chatId && !settingsOpen ? 'page' : undefined}
             onClick={() => { setChatId(null); setView('chat'); if (isNarrowViewport) setMobileNavOpen(false) }}>
             <UiIcon name="sparkles" size={19} />
@@ -592,7 +682,7 @@ function AppContent(): React.JSX.Element {
         ) : null}
       </nav>
 
-      <main className="main" inert={settingsOpen || mobileNavVisible}>
+      <main className="main" inert={settingsOpen || shortcutsOpen || mobileNavVisible}>
         <header className="topbar">
           <div className="topbar__identity">
             {isNarrowViewport ? (
@@ -600,11 +690,12 @@ function AppContent(): React.JSX.Element {
                 type="button"
                 ref={mobileMenuToggleRef}
                 className="topbar__menu-btn"
+                aria-keyshortcuts="Control+B Control+Shift+S"
                 aria-label={t('Открыть навигацию')}
                 title={t('Открыть навигацию')}
                 aria-expanded={mobileNavVisible}
                 aria-controls="shell-sidebar"
-                onClick={() => setMobileNavOpen((open) => !open)}
+                onClick={toggleSidebar}
               >
                 <UiIcon name="menu" size={18} />
               </button>
@@ -821,6 +912,41 @@ function AppContent(): React.JSX.Element {
         </div>
       </main>
 
+      {shortcutsOpen ? (
+        <div className="settings-modal" role="presentation" onMouseDown={event => {
+          if (event.target === event.currentTarget) setShortcutsOpen(false)
+        }}>
+          <section className="settings-modal__window" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title"
+            style={{ width:'min(520px, 100%)', height:'auto', maxHeight:'90vh', aspectRatio:'auto' }}
+            onKeyDown={event => {
+              if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setShortcutsOpen(false) }
+              else if (event.key === 'Tab') { event.preventDefault(); shortcutHelpCloseRef.current?.focus({ preventScroll: true }) }
+            }}>
+            <header className="settings-modal__header">
+              <h2 id="shortcuts-title">{t('Сочетания клавиш')}</h2>
+              <button type="button" ref={shortcutHelpCloseRef} className="settings-modal__close"
+                aria-label={t('Закрыть')} onClick={() => setShortcutsOpen(false)}><UiIcon name="x" size={18} /></button>
+            </header>
+            <div style={{ overflowY:'auto', padding:'0 18px 18px' }}>
+              <dl style={{ display:'grid', gap:10, margin:0 }}>
+                {([
+                  ['Ctrl+B / Ctrl+Shift+S', 'Открыть или закрыть левую панель'],
+                  ['Ctrl+N / Ctrl+Shift+O', 'Новый чат'],
+                  ['Ctrl+K', 'Выбрать рабочую папку'],
+                  ['Ctrl+,', 'Настройки'],
+                  ['Ctrl+/', 'Сочетания клавиш'],
+                  ['Ctrl+T', 'Открыть браузер'],
+                  ['Ctrl+L', 'Адрес страницы (в браузере)']
+                ] as const).map(([keys, label]) => (
+                  <div key={keys} style={{ display:'flex', alignItems:'baseline', justifyContent:'space-between', flexWrap:'wrap', gap:8 }}>
+                    <dt>{t(label)}</dt><dd style={{ margin:0 }}><kbd>{keys}</kbd></dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          </section>
+        </div>
+      ) : null}
       <Suspense fallback={null}>
       {translate(settingsOpen ? (
         <SettingsModal

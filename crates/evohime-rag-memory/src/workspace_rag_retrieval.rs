@@ -234,8 +234,9 @@ pub fn search_workspace_with_progress<F: FnMut(RetrievalProgress)>(
             break;
         }
         iterations += 1;
-        let remaining = Duration::from_millis(loop_config.wall_clock_timeout_ms)
-            .saturating_sub(started.elapsed());
+        // One lexical attempt receives the full remaining budget. Retrying
+        // the identical SQL after a half-budget timeout discarded work and
+        // could never finish a query that required more than half the budget.
         evidence = match bounded_lexical_retrieval(BoundedLexicalRetrievalInput {
             connection: &mut *connection,
             workspace_root,
@@ -243,39 +244,10 @@ pub fn search_workspace_with_progress<F: FnMut(RetrievalProgress)>(
             generation,
             plan: &plan,
             limits,
-            timeout: remaining / 2,
+            timeout: remaining_lexical_budget(loop_config.wall_clock_timeout_ms, started.elapsed()),
         }) {
             Ok(evidence) => evidence,
-            Err(RagError::Timeout)
-                if started.elapsed() < Duration::from_millis(loop_config.wall_clock_timeout_ms) =>
-            {
-                let retry_remaining = Duration::from_millis(loop_config.wall_clock_timeout_ms)
-                    .saturating_sub(started.elapsed());
-                match bounded_lexical_retrieval(BoundedLexicalRetrievalInput {
-                    connection: &mut *connection,
-                    workspace_root,
-                    workspace_key: &key,
-                    generation,
-                    plan: &plan,
-                    limits,
-                    timeout: retry_remaining,
-                }) {
-                    Ok(evidence) => evidence,
-                    Err(_) => {
-                        return Ok(retrieval_failure_result(RetrievalFailureInput {
-                            query_id,
-                            plan,
-                            query,
-                            started,
-                            events,
-                            iterations,
-                            reason: "retrieval_error",
-                            progress: &mut progress,
-                        }));
-                    }
-                }
-            }
-            Err(RagError::Sandbox(_)) => {
+            Err(error) => {
                 return Ok(retrieval_failure_result(RetrievalFailureInput {
                     query_id,
                     plan,
@@ -283,19 +255,7 @@ pub fn search_workspace_with_progress<F: FnMut(RetrievalProgress)>(
                     started,
                     events,
                     iterations,
-                    reason: "security_rejected",
-                    progress: &mut progress,
-                }));
-            }
-            Err(_) => {
-                return Ok(retrieval_failure_result(RetrievalFailureInput {
-                    query_id,
-                    plan,
-                    query,
-                    started,
-                    events,
-                    iterations,
-                    reason: "retrieval_error",
+                    error,
                     progress: &mut progress,
                 }));
             }
@@ -491,7 +451,7 @@ struct RetrievalFailureInput<'a, F> {
     started: Instant,
     events: Vec<RetrievalProgress>,
     iterations: usize,
-    reason: &'a str,
+    error: RagError,
     progress: &'a mut F,
 }
 
@@ -505,9 +465,14 @@ fn retrieval_failure_result<F: FnMut(RetrievalProgress)>(
         started,
         mut events,
         iterations,
-        reason,
+        error,
         progress,
     } = input;
+    let reason = match error {
+        RagError::Timeout => "timeout",
+        RagError::Sandbox(_) => "security_rejected",
+        _ => "retrieval_error",
+    };
     push_progress(
         &mut events,
         progress,
@@ -536,7 +501,11 @@ fn retrieval_failure_result<F: FnMut(RetrievalProgress)>(
             duration_ms: started.elapsed().as_millis() as u64,
             query_hash: sha256_hex(query.as_bytes()),
             conflict_flag: false,
-            reached_limits: Vec::new(),
+            reached_limits: if reason == "timeout" {
+                vec!["timeout".into()]
+            } else {
+                Vec::new()
+            },
             events,
         },
         uncertainty: Some("Данные workspace недоступны; утверждение не подтверждено".into()),
@@ -554,6 +523,10 @@ fn unresolved_conflict(evidence: &[RetrievedChunk]) -> bool {
                 && left.content.as_deref() != right.content.as_deref()
         })
     })
+}
+
+fn remaining_lexical_budget(wall_clock_timeout_ms: u64, elapsed: Duration) -> Duration {
+    Duration::from_millis(wall_clock_timeout_ms).saturating_sub(elapsed)
 }
 
 struct BoundedLexicalRetrievalInput<'a> {
@@ -588,7 +561,9 @@ fn bounded_lexical_retrieval(
     );
     let _ = connection.progress_handler(0, None::<fn() -> bool>);
     match result {
-        Err(RagError::Sqlite(error)) if error.to_string().to_lowercase().contains("interrupt") => {
+        Err(RagError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+            if error.code == rusqlite::ErrorCode::OperationInterrupted =>
+        {
             Err(RagError::Timeout)
         }
         other => other,
@@ -1839,6 +1814,65 @@ fn load_vector_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lexical_attempt_receives_full_remaining_wall_clock_budget() {
+        assert_eq!(
+            remaining_lexical_budget(30_000, Duration::ZERO),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            remaining_lexical_budget(30_000, Duration::from_secs(3)),
+            Duration::from_secs(27)
+        );
+        assert_eq!(
+            remaining_lexical_budget(30_000, Duration::from_secs(31)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn retrieval_failure_preserves_deadline_and_security_reason() {
+        for (error, reason, reached_limits) in [
+            (RagError::Timeout, "timeout", vec!["timeout".to_owned()]),
+            (
+                RagError::Sandbox("private_path".into()),
+                "security_rejected",
+                Vec::new(),
+            ),
+            (
+                RagError::InvalidConfig("private_diagnostic".into()),
+                "retrieval_error",
+                Vec::new(),
+            ),
+        ] {
+            let query = "search";
+            let mut observed = Vec::new();
+            let result = retrieval_failure_result(RetrievalFailureInput {
+                query_id: "query".into(),
+                plan: plan_query(
+                    query,
+                    QueryFilters {
+                        path: None,
+                        language: None,
+                    },
+                )
+                .unwrap(),
+                query,
+                started: Instant::now(),
+                events: Vec::new(),
+                iterations: 1,
+                error,
+                progress: &mut |event| observed.push(event),
+            });
+            assert!(result.evidence.is_empty());
+            assert_eq!(result.diagnostics.stop_reason, reason);
+            assert_eq!(result.diagnostics.fallback_reason.as_deref(), Some(reason));
+            assert_eq!(result.diagnostics.reached_limits, reached_limits);
+            assert_eq!(result.diagnostics.events[0].reason_code, reason);
+            assert_eq!(observed[0].reason_code, reason);
+        }
+    }
 
     #[test]
     fn source_line_ranges_count_prefix_without_decoding_utf8_text() {

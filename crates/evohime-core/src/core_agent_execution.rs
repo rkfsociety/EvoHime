@@ -5891,7 +5891,8 @@ impl ToolAgent {
                             "dirty": summary.dirty
                         }),
                     );
-                    match journal
+                    let rag_search_started = Instant::now();
+                    let rag_search = journal
                         .search_workspace_knowledge(
                             &context.workspace_root,
                             &rag_query,
@@ -5901,8 +5902,28 @@ impl ToolAgent {
                             },
                             false,
                         )
-                        .await
-                    {
+                        .await;
+                    let rag_search_elapsed_ms = rag_search_started.elapsed().as_millis() as u64;
+                    if let Ok(search) = &rag_search {
+                        // Only bounded metadata; never log query text, paths or evidence.
+                        write_model_trace(
+                            "workspace_rag.retrieval_finished",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "elapsed_ms": rag_search_elapsed_ms,
+                                "retrieval_ms": search.diagnostics.duration_ms,
+                                "strategy": search.plan.strategy,
+                                "term_count": search.plan.query.split_whitespace().count().min(8),
+                                "query_chars": rag_query_chars,
+                                "query_bounded": rag_query_chars < rag_prompt_chars,
+                                "iterations": search.diagnostics.iterations,
+                                "result_count": search.diagnostics.result_count,
+                                "stop_reason": search.diagnostics.stop_reason,
+                                "timeout_reached": search.diagnostics.reached_limits.iter().any(|limit| limit == "timeout")
+                            }),
+                        );
+                    }
+                    match rag_search {
                         Ok(mut search) if !search.evidence.is_empty() => {
                             if let Some(limit) = retrieval_limit {
                                 search.evidence.truncate(limit);
@@ -5983,6 +6004,7 @@ impl ToolAgent {
                                 "reason_code": "retrieval_error",
                                 "error_class": error.to_string().split(':').next().unwrap_or("rag"),
                                 "reason_detail_code": workspace_rag_error_reason_code(&error),
+                                "elapsed_ms": rag_search_elapsed_ms,
                                 "prompt_chars": rag_prompt_chars,
                                 "query_chars": rag_query_chars,
                                 "query_bounded": rag_query_chars < rag_prompt_chars

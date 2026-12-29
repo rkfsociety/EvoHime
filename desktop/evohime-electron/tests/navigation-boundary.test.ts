@@ -60,6 +60,10 @@ describe('navigation boundary', () => {
   it('returns to the chat surface when starting a new chat', () => {
     const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
 
-    expect(app).toMatch(/onChatChange=\{\(id, selectedWorkspace\) => \{\s*if \(id !== null && !lifecycle\.allowChatAction\(id\)\) return\s*if \(selectedWorkspace !== undefined\) \{\s*workspaceRef\.current = selectedWorkspace\s*setWorkspace\(selectedWorkspace\)\s*\}\s*setChatId\(id\)\s*\/\/ Starting or picking a chat means going back to the conversation\.\s*setView\('chat'\)\s*\}\}/)
+    // Inspect the sidebar callback itself, not unrelated keyboard or owner
+    // navigation handlers. The lifecycle gate must precede all state changes.
+    const handler = app.match(/onChatChange=\{\(id, selectedWorkspace\) => \{([\s\S]*?)^\s*\}\}\s*onOpenHiveChat=/m)?.[1] ?? ''
+    const statements = handler.replace(/^\s*\/\/[^\n]*$/gm, '').trim()
+    expect(statements).toMatch(/^if \(id !== null && !lifecycle\.allowChatAction\(id\)\) return\s*if \(selectedWorkspace !== undefined\) \{\s*workspaceRef\.current = selectedWorkspace\s*setWorkspace\(selectedWorkspace\)\s*\}\s*setChatId\(id\)\s*setView\('chat'\)\s*if \(isNarrowViewport\) setMobileNavOpen\(false\)$/)
   })
 })

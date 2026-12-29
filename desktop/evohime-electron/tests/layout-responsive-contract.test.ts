@@ -512,3 +512,36 @@ describe('narrow window and Windows Snap Layouts contract', () => {
     expect(interfaceFinish).toMatch(/:root\[data-reduce-motion='true'\] \.shell--narrow \.sidebar \{\s*transition: none;/)
   })
 })
+
+describe('local keyboard navigation and shortcut overview', () => {
+  it('toggles mobile drawer independently and preserves chat/non-chat desktop preferences across resize', () => {
+    expect(appSource).toContain("const desktopSidebarCollapsed = view === 'chat' ? sidebarCollapsed : nonChatSidebarCollapsed")
+    expect(appSource).toContain("if (isNarrowViewport) { setMobileNavOpen(open => !open); return }")
+    expect(appSource).toContain("if (view === 'chat') setSidebarCollapsed(collapsed => !collapsed)")
+    expect(appSource).toContain("else setNonChatSidebarCollapsed(collapsed => !collapsed)")
+    expect(appSource).toContain("view === 'hive' && desktopSidebarCollapsed ? ' shell--hive' : ''")
+    expect(appSource).toContain("if (!narrow) setMobileNavOpen(false)")
+    expect(appSource).toContain('aria-keyshortcuts="Control+B Control+Shift+S"')
+  })
+  it('preserves ordinary composer identity when a narrow layout shortcut temporarily moves focus', () => {
+    expect(appSource).toContain('mobileComposerOriginRef.current = { element: event.target, chatId, workspace }')
+    expect(appSource).toContain('origin.chatId === chatId && origin.workspace === workspace && origin.element.isConnected')
+    expect(appSource).toContain('isOrdinaryComposerTarget(origin.element)) origin.element.focus({ preventScroll: true })')
+    expect(appSource).toContain('mobileComposerOriginRef.current = null')
+  })
+  it('requires an exact safe composer before either new-chat shortcut can change chat identity', () => {
+    const branch = appSource.match(/if \(action === 'new_chat'\) \{([\s\S]*?)\n      \}/)?.[1] ?? ''
+    expect(branch).toContain('event.preventDefault()')
+    expect(branch).toContain('if (!composerSafe) return')
+    expect(branch.indexOf('if (!composerSafe) return')).toBeLessThan(branch.indexOf('setChatId(null)'))
+    expect(appSource).not.toContain('Ctrl+Alt+U')
+  })
+  it('keeps the shortcut overview modal isolated and focusable without replacing chat content', () => {
+    expect(appSource).toContain('inert={settingsOpen || shortcutsOpen || mobileNavVisible}')
+    expect(appSource).toContain('|| mobileNavVisible || shortcutsOpen || hiveChatRequested')
+    expect(appSource).toContain('aria-modal="true" aria-labelledby="shortcuts-title"')
+    expect(appSource).toContain('shortcutHelpCloseRef.current?.focus({ preventScroll: true })')
+    expect(appSource).toContain('origin?.isConnected && !origin.closest(\'[inert]\')')
+    expect(appSource.match(/<TaskTimeline\b/g)).toHaveLength(1)
+  })
+})

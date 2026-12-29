@@ -3,6 +3,10 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
+  "Сочетания клавиш": "Keyboard shortcuts",
+  "Открыть или закрыть левую панель": "Toggle left sidebar",
+  "Выбрать рабочую папку": "Choose workspace folder",
+  "Адрес страницы (в браузере)": "Page address (in browser)",
   "Открыть навигацию": "Open navigation",
   "Закрыть навигацию": "Close navigation",
   "Текущая цель": "Current goal",

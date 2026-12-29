@@ -97,9 +97,10 @@ public class ChatAttachmentDraftsTest {
         assertFalse(selection.contains("NativeBridge."));
         assertFalse(selection.contains("submitChat("));
         assertTrue(code.contains("ChatAttachmentDrafts.compose("));
-        // The same submission queue now binds optional images; text documents keep an empty image reference.
+        // The same submission queue binds optional images; text documents keep an empty image reference.
+        // Every queued turn also preserves its provider, including text-only turns, for credential-change guards.
         assertFalse(selection.contains("pendingDrafts.enqueue("));
-        assertTrue(code.contains("pendingDrafts.enqueue(item.chatId,item.turnId,item.prompt,item.imageDigest,image==null?\"\":item.provider.id,image==null?\"\":item.model)"));
+        assertTrue(code.contains("pendingDrafts.enqueue(item.chatId,item.turnId,item.prompt,item.imageDigest,image==null?\"\":item.provider.id,image==null?\"\":item.model,item.provider.id)"));
     }
 
     @Test public void rejectsWriteFailureWithoutChangingVisibleDraft()throws Exception{
