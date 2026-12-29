@@ -133,6 +133,7 @@ try {
     # These files end with a test module. Changes confined to that module
     # do not change the published production code.
     if ($file -in @(
+      'crates/evohime-core/src/hive_delegation/manual_specialists.rs',
       'crates/evohime-hive/src/settings.rs',
       'crates/evohime-model-router/src/local_inference_scheduler.rs'
     )) {
