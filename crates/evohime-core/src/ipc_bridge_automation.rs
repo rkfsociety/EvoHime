@@ -323,9 +323,9 @@ impl IpcBridge {
             let Some(preset) = valid_preset.as_ref() else {
                 return serde_json::json!({"saved":false,"error_code":"invalid_preset_snapshot"});
             };
-            if crate::workflow_templates::template(&preset.workflow_id).map_or(true, |template| {
-                template.schedule_eligibility.as_str() == "unavailable"
-            }) {
+            if crate::workflow_templates::template(&preset.workflow_id)
+                .is_none_or(|template| template.schedule_eligibility.as_str() == "unavailable")
+            {
                 return serde_json::json!({"saved":false,"error_code":"schedule_ineligible"});
             }
         }
