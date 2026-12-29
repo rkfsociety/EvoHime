@@ -420,10 +420,12 @@ describe('provider store', () => {
       model: 'legacy-model',
       baseUrl: '',
       tier: 'free',
-      secret: 'enc:legacy-key',
+      secret: reversibleCipher().encrypt('legacy-key').toString('base64'),
       modelRateLimits: {}
     }), 'utf8')
     const legacy = new ProviderStore(legacyPath, reversibleCipher())
+    expect(legacy.summary().configured).toBe(true)
+    expect(legacy.environment()['LITEROUTER_API_KEY']).toBe('legacy-key')
     expect(legacy.summary().removedModelLimitCards).toBeUndefined()
     expect(legacy.summary().removedModelLimitCards).not.toEqual(['legacy-model'])
   })
@@ -812,7 +814,9 @@ describe('provider store', () => {
     const inactive = updated.keys.find(key => key.name === 'Second')!
     expect(store.selectCredential('openai_responses', undefined, updated.revision, inactive.id)?.provider).toBe('literouter')
     expect(store.environment()['LITEROUTER_API_KEY']).toBe('fixture-lite')
-    expect(JSON.parse(store.environment()['MODEL_ADDITIONAL_ROUTES_JSON'])).toMatchObject({
+    const additionalRoutes = store.environment()['MODEL_ADDITIONAL_ROUTES_JSON']
+    expect(typeof additionalRoutes).toBe('string')
+    expect(JSON.parse(additionalRoutes ?? '{}')).toMatchObject({
       openai_responses: { api_key: 'fixture-inactive' }
     })
   })

@@ -1179,19 +1179,13 @@ button.eva-companion:focus-visible {
    не вызывая глобальный горизонтальный скролл окна. */
 .main,
 .main__workspace,
-.main__body,
-.main__scroll {
+.main__body {
   min-width: 0;
-  overflow-x: hidden;
 }
+/* The shell already clips its bounds; do not make every flex ancestor a
+   second scroll container (overflow-x:hidden also computes overflow-y:auto). */
 .chat__scroll pre,
-.markdown pre {
-  max-width: 100%;
-  overflow-x: auto;
-}
-.chat__scroll table,
-.markdown table {
-  display: block;
+.markdown-message pre {
   max-width: 100%;
   overflow-x: auto;
 }
@@ -1209,11 +1203,18 @@ button.eva-companion:focus-visible {
 
 /* Правая панель в узком чате занимает доступную ширину без обрезки содержимого. */
 @container eva-conversation (max-width: 560px) {
+  /* Keep the native fixed-width table layout on wider conversation surfaces. */
+  .chat__scroll table,
+  .markdown-message table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
   .conversation-dock__content {
     width: calc(100% - var(--chat-dock-rail));
     max-width: calc(100% - var(--chat-dock-rail));
   }
-  .conversation-summary-overlay {
+  .conversation-chat-column > .conversation-summary-overlay {
     width: min(440px, calc(100% - 12px));
     inset: 30px 6px auto 6px;
   }
@@ -1235,6 +1236,16 @@ button.eva-companion:focus-visible {
   }
   .topbar__status-group {
     max-width: 62%;
+  }
+  /* The activity summary can shrink next to the native caption buttons.
+     Anchor its popup to the full header, not to that shrinking control. */
+  .shell--narrow .topbar-activity {
+    position: static;
+  }
+  .shell--narrow .topbar-activity__details {
+    inset-inline-end: 12px;
+    top: calc(100% + 8px);
+    width: min(320px, calc(100% - 24px));
   }
   .settings-modal {
     padding: 8px;
@@ -1268,8 +1279,8 @@ button.eva-companion:focus-visible {
   .overview-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .modal {
-    width: min(100%, calc(100vw - 16px));
+  .listening__modal-window {
+    width: min(420px, calc(100vw - 16px));
     max-width: calc(100vw - 16px);
     max-height: calc(100vh - 24px);
     overflow: auto;

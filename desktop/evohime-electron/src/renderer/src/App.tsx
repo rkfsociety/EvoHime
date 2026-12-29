@@ -150,6 +150,9 @@ function AppContent(): React.JSX.Element {
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(readIsNarrowViewport)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const mobileMenuToggleRef = useRef<HTMLButtonElement>(null)
+  const mobileMenuCloseRef = useRef<HTMLButtonElement>(null)
+  const wasMobileNavVisible = useRef(false)
+  const mobileNavVisible = isNarrowViewport && mobileNavOpen && !settingsOpen
   const sidebar = useSidebarWidth()
 
   useEffect(() => {
@@ -172,17 +175,28 @@ function AppContent(): React.JSX.Element {
     }
   }, [])
 
+  // Move focus only after React commits the inert state, never into an inert main panel.
+  useLayoutEffect(() => {
+    const wasVisible = wasMobileNavVisible.current
+    wasMobileNavVisible.current = mobileNavVisible
+    if (settingsOpen && mobileNavOpen) setMobileNavOpen(false)
+    if (mobileNavVisible && !wasVisible) mobileMenuCloseRef.current?.focus({ preventScroll: true })
+    else if (!mobileNavVisible && wasVisible && isNarrowViewport && !settingsOpen) {
+      mobileMenuToggleRef.current?.focus({ preventScroll: true })
+    }
+  }, [isNarrowViewport, mobileNavOpen, mobileNavVisible, settingsOpen])
+
   useEffect(() => {
-    if (!isNarrowViewport || !mobileNavOpen) return
+    if (!mobileNavVisible) return
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       event.preventDefault()
+      event.stopPropagation()
       setMobileNavOpen(false)
-      mobileMenuToggleRef.current?.focus({ preventScroll: true })
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isNarrowViewport, mobileNavOpen])
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [mobileNavVisible])
   // Сводка перекрывает чат, но не закрывает и не изменяет ширину правой панели.
   const [summaryOpen, setSummaryOpen] = useState(false)
   const [dockPanel, setDockPanel] = useState<ChatDockPanel | null>(null)
@@ -246,6 +260,7 @@ function AppContent(): React.JSX.Element {
           setSettingsOpen(false)
           setView('chat')
           setChatId(null)
+          setMobileNavOpen(false)
           window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus())
         })()
       } else if (event.code === 'Comma') {
@@ -294,6 +309,7 @@ function AppContent(): React.JSX.Element {
       setDockPanel(null)
       setSummaryOpen(false)
       setSettingsOpen(false)
+      setMobileNavOpen(false)
     })
 
     const unsubscribe = api.subscribe((event) => {
@@ -374,7 +390,7 @@ function AppContent(): React.JSX.Element {
     view, chatId, workspace, auxPanel, settingsOpen, settingsTab: presentedSettingsTab ?? 'unpresented', composerSafe,
     protectedState: state?.connection !== 'connected' || !everConnected || pendingApprovals > 0
       || sidebarNavigationBlocked !== false || accessNavigationBlocked !== false || updateNavigationBlocked !== false
-      || hiveChatRequested || reportRequest !== null || update?.phase === 'applying'
+      || mobileNavVisible || hiveChatRequested || reportRequest !== null || update?.phase === 'applying'
       || (summaryOpen && (dockPanel === 'workbench' || dockPanel === 'browser'))
   }
   const lifecycle = useChatLifecycleReadiness(api, uiViewSnapshot, () => setChatRevision(value => value + 1))
@@ -467,18 +483,15 @@ function AppContent(): React.JSX.Element {
         </div>
       </div>
     ) : null}
-    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${isNarrowViewport ? ' shell--narrow' : ''}${isNarrowViewport && mobileNavOpen ? ' shell--mobile-nav-open' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
-      {isNarrowViewport && mobileNavOpen ? (
+    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${isNarrowViewport ? ' shell--narrow' : ''}${mobileNavVisible ? ' shell--mobile-nav-open' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`} style={sidebar.style}>
+      {mobileNavVisible ? (
         <div
           className="sidebar-backdrop"
           aria-hidden="true"
-          onClick={() => {
-            setMobileNavOpen(false)
-            mobileMenuToggleRef.current?.focus({ preventScroll: true })
-          }}
+          onClick={() => setMobileNavOpen(false)}
         />
       ) : null}
-      <nav id="shell-sidebar" inert={settingsOpen || (isNarrowViewport && !mobileNavOpen)} className="sidebar" aria-label={t('Чаты и навигация')}>
+      <nav id="shell-sidebar" inert={settingsOpen || (isNarrowViewport && !mobileNavVisible)} className="sidebar" aria-label={t('Чаты и навигация')}>
         <div className="sidebar__brand">
           <button
             type="button"
@@ -488,7 +501,6 @@ function AppContent(): React.JSX.Element {
             onClick={() => {
               if (isNarrowViewport) {
                 setMobileNavOpen(false)
-                mobileMenuToggleRef.current?.focus({ preventScroll: true })
               } else if (view === 'chat') {
                 setSidebarCollapsed((value) => !value)
               }
@@ -500,13 +512,11 @@ function AppContent(): React.JSX.Element {
           {isNarrowViewport ? (
             <button
               type="button"
+              ref={mobileMenuCloseRef}
               className="sidebar__mobile-close"
               aria-label={t('Закрыть навигацию')}
               title={t('Закрыть навигацию')}
-              onClick={() => {
-                setMobileNavOpen(false)
-                mobileMenuToggleRef.current?.focus({ preventScroll: true })
-              }}
+              onClick={() => setMobileNavOpen(false)}
             >
               <UiIcon name="x" size={18} />
             </button>
@@ -582,7 +592,7 @@ function AppContent(): React.JSX.Element {
         ) : null}
       </nav>
 
-      <main className="main" inert={settingsOpen || (isNarrowViewport && mobileNavOpen)}>
+      <main className="main" inert={settingsOpen || mobileNavVisible}>
         <header className="topbar">
           <div className="topbar__identity">
             {isNarrowViewport ? (
@@ -592,7 +602,7 @@ function AppContent(): React.JSX.Element {
                 className="topbar__menu-btn"
                 aria-label={t('Открыть навигацию')}
                 title={t('Открыть навигацию')}
-                aria-expanded={mobileNavOpen}
+                aria-expanded={mobileNavVisible}
                 aria-controls="shell-sidebar"
                 onClick={() => setMobileNavOpen((open) => !open)}
               >

@@ -393,7 +393,7 @@ describe('responsive shell layout contract', () => {
     expect(sidebarAccount).toContain('<div className="account__identity">')
     expect(sidebarAccount.match(/<button\b/g)).toHaveLength(1)
     expect(appSource).toContain('<SidebarAccount')
-    expect(appSource).toContain("onOpenSettings={() => { setSettingsTab('provider'); setSettingsOpen(true) }}")
+    expect(appSource).toMatch(/onOpenSettings=\{\(\) => \{\s*setSettingsTab\('provider'\)\s*;?\s*setSettingsOpen\(true\)/)
     expect(appSource).not.toContain('nav-item nav-settings')
     expect(appSource).not.toContain('account__menu')
     expect(appSource).not.toContain('accountMenuOpen')
@@ -469,6 +469,7 @@ describe('narrow window and Windows Snap Layouts contract', () => {
     expect(appSource).toContain('if (!narrow) setMobileNavOpen(false)')
     expect(appSource).toContain("shell--narrow")
     expect(appSource).toContain("shell--mobile-nav-open")
+    expect(appSource).toContain('const mobileNavVisible = isNarrowViewport && mobileNavOpen && !settingsOpen')
     expect(appSource).toContain('className="sidebar-backdrop"')
     expect(appSource).toContain('className="topbar__menu-btn"')
     expect(appSource).toContain('className="sidebar__mobile-close"')
@@ -486,8 +487,17 @@ describe('narrow window and Windows Snap Layouts contract', () => {
   })
 
   it('keeps chat tables, code blocks, approvals, settings and cards bounded in narrow windows', () => {
-    expect(interfaceFinish).toMatch(/\.chat__scroll pre,\s*\.markdown pre \{[^}]*max-width: 100%;[^}]*overflow-x: auto;/)
-    expect(interfaceFinish).toMatch(/\.chat__scroll table,\s*\.markdown table \{[^}]*display: block;[^}]*max-width: 100%;[^}]*overflow-x: auto;/)
+    expect(interfaceFinish).toMatch(/\.chat__scroll pre,\s*\.markdown-message pre \{[^}]*max-width: 100%;[^}]*overflow-x: auto;/)
+    // The global main layout must not become a stack of nested scrollports.
+    const mainAncestors = interfaceFinish.match(/\.main,\s*\.main__workspace,\s*\.main__body \{([^}]*)\}/)?.[1] ?? ''
+    expect(mainAncestors).toContain('min-width: 0;')
+    expect(mainAncestors).not.toContain('overflow')
+    // New horizontally scrollable table layout applies only in narrow chat.
+    expect(interfaceFinish).toMatch(/@container eva-conversation \(max-width: 560px\) \{[\s\S]*?\.chat__scroll table,\s*\.markdown-message table \{[^}]*display: block;[^}]*max-width: 100%;[^}]*overflow-x: auto;/)
+    expect(interfaceFinish).toMatch(/\.conversation-chat-column > \.conversation-summary-overlay \{[^}]*width: min\(440px, calc\(100% - 12px\)\);[^}]*inset: 30px 6px auto 6px;/)
+    expect(interfaceFinish).toMatch(/\.shell--narrow \.topbar-activity \{[^}]*position: static;/)
+    expect(interfaceFinish).toMatch(/\.shell--narrow \.topbar-activity__details \{[^}]*width: min\(320px, calc\(100% - 24px\)\);/)
+    expect(interfaceFinish).toMatch(/\.listening__modal-window \{[^}]*max-height: calc\(100vh - 24px\);[^}]*overflow: auto;/)
     expect(interfaceFinish).toMatch(/\.approval \{[^}]*max-width: min\(780px, 100%\);[^}]*overflow-wrap: anywhere;/)
     expect(interfaceFinish).toMatch(/\.approval div \{[^}]*flex-wrap: wrap;/)
     expect(interfaceFinish).toContain('@container eva-conversation (max-width: 560px)')

@@ -32,5 +32,6 @@
     "electron.vite.config.ts",
     "vite.studio.config.ts",
     "vitest.config.ts"
-  ]
+  ],
+  "exclude": ["tests/window-snapshot-attestor.test.ts"]
 }

@@ -155,7 +155,7 @@ function windowReady(input: WindowInput): boolean {
       && w.contentView.children.length <= 1
       && w.contentView.children.every(view => 'webContents' in view && view.webContents === wc)
       && !w.getChildWindows().some(child => !child.isDestroyed() && child.isVisible())
-      && [width,height].every(x => Number.isSafeInteger(x) && x >= 32 && x <= 4096)
+      && [width,height].every(x => typeof x === 'number' && Number.isSafeInteger(x) && x >= 32 && x <= 4096)
   } catch { return false }
 }
 function windowSize(input: WindowInput): string { return input.window.getContentSize().join(':') }

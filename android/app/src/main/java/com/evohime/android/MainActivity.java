@@ -4142,7 +4142,7 @@ public final class MainActivity extends Activity {
                 RouterProvider route=routes.get(pos);
                 if(route==selection.provider())return;
                 String preferred=getPreferences(0).getString(route.modelPref(),"");
-                selection.change(route,preferred);modelCredential[0]=ProviderKeys.capture(this,route);renderModels.accept(preferred);reloadModels.setEnabled(true);refreshModels.run();
+                selection.change(route,preferred);modelCredential[0]=ProviderKeys.capture(MainActivity.this,route);renderModels.accept(preferred);reloadModels.setEnabled(true);refreshModels.run();
             }
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });

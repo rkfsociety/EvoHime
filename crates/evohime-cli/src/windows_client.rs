@@ -327,7 +327,7 @@ pub async fn run(command: Command) -> ExitCode {
         } => match read_bridge_stdin(1024) {
             Ok(key) => {
                 let result = match target {
-                    Some(crate::command::BridgeUiSnapshotTarget::AppWindow) => {
+                    Some(evohime_cli::BridgeUiSnapshotTarget::AppWindow) => {
                         client
                             .local_bridge_ui_window_snapshot(
                                 &connection_id,
@@ -337,7 +337,7 @@ pub async fn run(command: Command) -> ExitCode {
                             )
                             .await
                     }
-                    Some(crate::command::BridgeUiSnapshotTarget::AppWindowReceipt) => {
+                    Some(evohime_cli::BridgeUiSnapshotTarget::AppWindowReceipt) => {
                         client
                             .local_bridge_ui_window_snapshot(
                                 &connection_id,
@@ -347,7 +347,7 @@ pub async fn run(command: Command) -> ExitCode {
                             )
                             .await
                     }
-                    Some(crate::command::BridgeUiSnapshotTarget::Appearance {
+                    Some(evohime_cli::BridgeUiSnapshotTarget::Appearance {
                         navigation_operation_id,
                         view_generation,
                     }) => {
