@@ -12077,6 +12077,42 @@ body {
   overflow: hidden;
 }
 
+.hive-stage--dashboard.hive-stage--cinema {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-areas:
+    "toolbar"
+    "alerts"
+    "notices"
+    "map";
+}
+
+.hive-stage--dashboard.hive-stage--cinema .hive-hud-agents,
+.hive-stage--dashboard.hive-stage--cinema .hive-work-panel,
+.hive-stage--dashboard.hive-stage--cinema .hive-provider-bar {
+  display: none;
+}
+
+.hive-map-cinema-btn {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.hive-map-cinema-btn:hover,
+.hive-map-cinema-btn[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-sunken));
+  color: var(--fg);
+}
+
 .hive-map-heading {
   display: flex;
   align-items: center;

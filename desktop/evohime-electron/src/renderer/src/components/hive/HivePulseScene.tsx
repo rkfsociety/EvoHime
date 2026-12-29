@@ -977,6 +977,16 @@ interface SceneLabel {
   readonly opacity: number
 }
 
+const SECTOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  citadel: 'Цитадель',
+  storage: 'Хранилище',
+  docs: 'Документация',
+  gateway: 'Шлюзы',
+  ui: 'Интерфейс',
+  service: 'Сервисы',
+  worker: 'Воркеры'
+}
+
 /** Все надписи проходят единый collision admission в экранном пространстве. */
 function drawOrbitLabels(
   ctx: CanvasRenderingContext2D, cities: readonly PulseCityLayout[], poses: ReadonlyMap<string, AnimatedPose>,
@@ -1039,8 +1049,9 @@ function drawOrbitLabels(
       const isSelected = selected?.kind === 'agent' && selected.id === agent.id
       const isHovered = hovered?.kind === 'agent' && hovered.id === agent.id
       if (!agentNameVisible(isHovered, isSelected) || !visible(position.x, position.y, radius)) continue
+      const agentDetail = agent.topic && agent.topic.trim() !== agent.name.trim() ? agent.topic.trim() : ''
       add(`agent:${agent.id}`, { ...position, radius: Math.max(9, radius) },
-        { x: agent.x - city.centerX, y: agent.y - city.centerY }, hiveAgentDisplayName(agent.name), '',
+        { x: agent.x - city.centerX, y: agent.y - city.centerY }, hiveAgentDisplayName(agent.name), agentDetail,
         isSelected ? 7 : 6, agentColor(agent.role), agent.busy,
         selected?.kind === 'agent' && selected.id !== agent.id ? .36 : 1)
     }
@@ -1054,10 +1065,11 @@ function drawOrbitLabels(
         (target?.kind === 'cluster' && target.id === cluster.id) ||
         (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
       const isSelected = owns(selected), isHovered = owns(hovered), active = cluster.accessAgentIds.length > 0
+      const sectorDisplay = SECTOR_DISPLAY_NAMES[cluster.label.trim().toLowerCase()] ?? cluster.label
       const detail = camera.zoom > .32 || isSelected || isHovered
         ? `${cluster.modules.length} ${translate('мод.')} · ${cluster.fileCount} ${translate('файлов')}` : ''
       add(`cluster:${cluster.id}`, { ...position, radius }, { x: pose.x - city.centerX, y: pose.y - city.centerY },
-        cluster.label, detail, planetLabelPriority(isSelected, isHovered),
+        sectorDisplay, detail, planetLabelPriority(isSelected, isHovered),
         districtTint(cluster.accentHue, 1), active, selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1)
     }
   }
@@ -2109,14 +2121,23 @@ export function HivePulseScene({
           }
           if (star) ctx.drawImage(star, -extent, -extent, extent * 2, extent * 2)
           else drawQueen(ctx, cityLayout.queenRadius, palette)
-          if (cityLayout.city.queenWorking || currentWorld.queenWorking) {
+          if (paused) {
+            ctx.beginPath()
+            ctx.arc(0, 0, cityLayout.queenRadius * 1.38, 0, Math.PI * 2)
+            ctx.strokeStyle = palette.paused
+            ctx.globalAlpha = dim * 0.45
+            ctx.lineWidth = 1.4
+            ctx.setLineDash([4, 4])
+            ctx.stroke()
+            ctx.setLineDash([])
+          } else if (cityLayout.city.queenWorking || currentWorld.queenWorking) {
             const pulse = animateActivity ? 0.5 + 0.5 * Math.sin(ambientTime * 2.4) : 0.55
             const ringRadius = cityLayout.queenRadius * (1.42 + pulse * 0.16)
             ctx.beginPath()
             ctx.arc(0, 0, ringRadius, 0, Math.PI * 2)
             ctx.strokeStyle = palette.working
-            ctx.globalAlpha = dim * (0.22 + pulse * 0.18)
-            ctx.lineWidth = 1.4
+            ctx.globalAlpha = dim * (0.24 + pulse * 0.2)
+            ctx.lineWidth = 1.5
             ctx.stroke()
           }
           ctx.restore()
@@ -2301,6 +2322,17 @@ export function HivePulseScene({
               ctx.restore()
             }
             const activeFiles = activeFilesByModule.get(module.id) ?? new Set<string>()
+            if (activeFiles.size > 0) {
+              const beaconPulse = animateActivity ? 0.5 + 0.5 * Math.sin(ambientTime * 3.4 + index) : 0.65
+              ctx.save()
+              ctx.beginPath()
+              ctx.arc(mx, my, satelliteRadius + 4 + beaconPulse * 3, 0, Math.PI * 2)
+              ctx.strokeStyle = districtInk(hue, palette)
+              ctx.globalAlpha *= 0.35 + beaconPulse * 0.35
+              ctx.lineWidth = 1.4
+              ctx.stroke()
+              ctx.restore()
+            }
             const inspecting = (selectedRef.current?.kind === 'module' && selectedRef.current.id === module.id) ||
               (hoveredRef.current?.kind === 'module' && hoveredRef.current.id === module.id)
             // Indexed individual files are shown on inspection, rather than inventing thousands of dots.

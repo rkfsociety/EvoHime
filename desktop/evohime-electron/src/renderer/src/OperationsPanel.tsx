@@ -5048,6 +5048,7 @@ export function HiveDashboard({
     [hive?.activeAgents, hive?.projects.length, selectedHiveProject?.projectId]
   )
   const [hoveredTaskChildId, setHoveredTaskChildId] = useState<string | null>(null)
+  const [cinemaMode, setCinemaMode] = useState(false)
   const selectedActivityAgentId = selectedHiveActiveAgents.some((agent) => agent.id === activityAgentId)
     ? activityAgentId : ''
   const selectActivityAgent = (id: string | null): void => {
@@ -5180,7 +5181,7 @@ export function HiveDashboard({
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
-      <div className="hive-stage hive-stage--dashboard">
+      <div className={`hive-stage hive-stage--dashboard${cinemaMode ? ' hive-stage--cinema' : ''}`}>
         <header className="hive-toolbar">
           {hiveProjects.length > 0 ? (
             <label className="hive-toolbar__project" htmlFor="hive-world-project-select" data-testid="hive-project-switcher">
@@ -5400,6 +5401,15 @@ export function HiveDashboard({
                 <li key={label}><i aria-hidden="true" style={{ backgroundColor: color }} />{translate(label)}</li>
               ))}
             </ul>
+            <button
+              type="button"
+              className="hive-map-cinema-btn"
+              aria-pressed={cinemaMode}
+              title={translate(cinemaMode ? 'Вернуть боковые панели' : 'Развернуть космос на весь экран')}
+              onClick={() => setCinemaMode((prev) => !prev)}
+            >
+              {translate(cinemaMode ? 'Вернуть панели' : 'Чистый космос')}
+            </button>
           </header>
           <HivePulseScene
             key={selectedHiveProject?.projectId}
