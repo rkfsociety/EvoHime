@@ -220,6 +220,7 @@ jobs:
         run: >-
           cargo test --locked --no-run --lib
           -p evohime-context-budget
+          -p evohime-desktop-ipc
           -p evohime-local-storage
           -p evohime-model-gateway
           -p evohime-permissions
@@ -229,6 +230,7 @@ jobs:
         run: >-
           cargo test --locked --lib --no-fail-fast
           -p evohime-context-budget
+          -p evohime-desktop-ipc
           -p evohime-local-storage
           -p evohime-model-gateway
           -p evohime-permissions

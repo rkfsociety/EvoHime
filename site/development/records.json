@@ -2,6 +2,20 @@
   "updated": "2026-12-28",
   "items": [
     {
+      "id": "local-assistant-closed-prerequisites-2026-12-28",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Закрытая подготовка записи в проект и безопасного обновления",
+        "en": "Closed project-write and safe-update prerequisites"
+      },
+      "summary": {
+        "ru": "Подготовлены отдельное хранилище отзывных разрешений, снимок политики проекта, проверка одноразового подтверждения владельцем и межпроцессная блокировка допуска обновления. Они не подключены к внешним операциям записи или установки. Требуются проверка сборкой и тестами CI, доверенный диалог владельца, живые проверки и независимый контроль каждой операции.",
+        "en": "An independent revocable grant store, project policy snapshot, one-time owner-consent verification and cross-process update admission lock have been prepared. These are not wired to external write or installation operations. CI builds/tests, the trusted owner dialog, live verification and an independent per-operation gate are still required."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/local-assistant-owner-write-core-lifecycle.md"
+    },
+    {
       "id": "core993-live-delivery-audit-2026-12-28",
       "kind": "analysis",
       "status": "partial",

@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import type { PermissionMode } from '@shared/api'
 
@@ -74,6 +74,52 @@ function parseCoreProjectBinding(value: unknown, path: string): CoreProjectBindi
   return { projectId, title, version, identityDigest }
 }
 
+// The policy stamp is a main-process-only consistency fence, not a grant.
+// A new lineage on a lost/corrupt store prevents reuse of an old epoch.
+interface SourceWritePolicyClock { readonly lineage: string; readonly epoch: number }
+interface SourceWritePolicyStamp { readonly epoch: number; readonly digest: string }
+
+/** Closed owner policy attestation for a future narrowly scoped write capability. */
+export interface SourceWritePolicySnapshot {
+  readonly projectId: string
+  readonly projectVersion: number
+  readonly identityDigest: string
+  readonly ownerPolicyEpoch: number
+  readonly ownerPolicyLineage: string
+  readonly ownerPolicyDigest: string
+  readonly permissionMode: 'full'
+}
+
+function parsePolicyClock(value: unknown): SourceWritePolicyClock | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const {lineage, epoch} = value as Record<string, unknown>
+  if (typeof lineage !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(lineage)
+    || typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 1) return undefined
+  return {lineage, epoch}
+}
+
+function sourceWriteSnapshot(entry: WorkspaceEntry, clock: SourceWritePolicyClock, epoch: number): SourceWritePolicySnapshot | undefined {
+  const binding = entry.coreProject
+  if (entry.permissionMode !== 'full' || !entry.coreProjectVerified || !binding || binding.title !== entry.name
+    || !Number.isSafeInteger(epoch) || epoch < 1 || epoch > clock.epoch) return undefined
+  const digest = createHash('sha256').update([
+    'eva-local-assistant-source-write-policy-v1', clock.lineage, String(epoch),
+    binding.projectId, String(binding.version), binding.identityDigest, 'full', 'primary-root:write,edit'
+  ].join('\0'), 'utf8').digest('hex')
+  return {
+    projectId: binding.projectId, projectVersion: binding.version, identityDigest: binding.identityDigest,
+    ownerPolicyEpoch: epoch, ownerPolicyLineage: clock.lineage, ownerPolicyDigest: digest, permissionMode: 'full'
+  }
+}
+
+function parsePolicyStamp(value: unknown, entry: WorkspaceEntry, clock?: SourceWritePolicyClock): SourceWritePolicyStamp | undefined {
+  if (!clock || !value || typeof value !== 'object') return undefined
+  const {epoch, digest} = value as Record<string, unknown>
+  if (typeof epoch !== 'number' || typeof digest !== 'string'
+    || sourceWriteSnapshot(entry, clock, epoch)?.ownerPolicyDigest !== digest) return undefined
+  return {epoch, digest}
+}
+
 export interface WorkspaceEntry {
   readonly path: string
   readonly lastUsedMs: number
@@ -82,12 +128,14 @@ export interface WorkspaceEntry {
   readonly referenceSet?: ProjectReferenceSet
   readonly coreProject?: CoreProjectBinding
   readonly coreProjectVerified?: boolean
+  readonly sourceWritePolicyStamp?: SourceWritePolicyStamp | undefined
 }
 
 export interface WorkspaceState {
   readonly selected: string | null
   readonly recent: readonly WorkspaceEntry[]
   readonly standalonePermissionMode?: PermissionMode
+  readonly sourceWritePolicyClock?: SourceWritePolicyClock
 }
 
 const EMPTY: WorkspaceState = { selected: null, recent: [] }
@@ -165,7 +213,8 @@ export class WorkspaceStore {
           ...(previous?.coreProject ? { coreProject: previous.coreProject, coreProjectVerified: previous.coreProjectVerified === true } : {}),
           ...(previous?.permissionMode === undefined
             ? {}
-            : { permissionMode: previous.permissionMode })
+            : { permissionMode: previous.permissionMode }),
+          ...(previous?.sourceWritePolicyStamp ? { sourceWritePolicyStamp: previous.sourceWritePolicyStamp } : {})
         },
         ...others
       ].slice(0, MAX_RECENT_WORKSPACES)
@@ -176,7 +225,8 @@ export class WorkspaceStore {
 
   setName(path: string, name: string): WorkspaceState {
     const current = this.read()
-    const recent = current.recent.map(entry => samePath(entry.path, path) ? { ...entry, name: name.trim() } : entry)
+    const recent = current.recent.map(entry => samePath(entry.path, path) && entry.name !== name.trim()
+      ? { ...entry, name: name.trim(), sourceWritePolicyStamp: undefined } : entry)
     const next = { ...current, recent }
     this.write(next)
     return next
@@ -216,7 +266,9 @@ export class WorkspaceStore {
       throw new Error('project-registration-rejected')
     }
     const recent = current.recent.map(entry => samePath(entry.path, path)
-      ? { ...entry, coreProject: parsed, coreProjectVerified: true } : entry)
+      ? { ...entry, coreProject: parsed, coreProjectVerified: true,
+        sourceWritePolicyStamp: entry.coreProjectVerified && entry.coreProject?.version === parsed.version
+          && entry.coreProject?.identityDigest === parsed.identityDigest ? entry.sourceWritePolicyStamp : undefined } : entry)
     this.write({ ...current, recent }, true)
   }
 
@@ -254,11 +306,47 @@ export class WorkspaceStore {
     const current = this.read()
     if (normalized === null || !['ask', 'read_only', 'full'].includes(mode)) return current
     const recent = current.recent.map((entry) =>
-      samePath(entry.path, normalized) ? { ...entry, permissionMode: mode } : entry
+      samePath(entry.path, normalized) && entry.permissionMode !== mode
+        ? { ...entry, permissionMode: mode, sourceWritePolicyStamp: undefined } : entry
     )
     const next: WorkspaceState = { ...current, recent }
     this.write(next)
     return next
+  }
+
+  /** Current exact main-process snapshot. Does not mint an epoch or grant.
+   * Missing, malformed, forgotten, remapped or non-full entries fail closed. */
+  sourceWritePolicy(path: string): SourceWritePolicySnapshot | undefined {
+    const current = this.read()
+    const entry = current.recent.find(item => samePath(item.path, path))
+    const clock = current.sourceWritePolicyClock
+    const stamp = entry?.sourceWritePolicyStamp
+    if (!entry || !clock || !stamp) return undefined
+    const snapshot = sourceWriteSnapshot(entry, clock, stamp.epoch)
+    return snapshot?.ownerPolicyDigest === stamp.digest ? snapshot : undefined
+  }
+
+  /** Called only by trusted owner main after explicit capability consent.
+   * A stamp is not an entitlement. Core still validates consent, current
+   * membership, parent grant and CAS revision before recording a grant.
+   * This helper is not wired to a renderer or external invocation. */
+  prepareSourceWritePolicy(path: string): SourceWritePolicySnapshot | undefined {
+    const current = this.read()
+    const entry = current.recent.find(item => samePath(item.path, path))
+    if (!entry || entry.permissionMode !== 'full' || !entry.coreProjectVerified
+      || !entry.coreProject || entry.coreProject.title !== entry.name) return undefined
+    const old = this.sourceWritePolicy(path)
+    if (old) return old
+    const epoch = (current.sourceWritePolicyClock?.epoch ?? 0) + 1
+    if (!Number.isSafeInteger(epoch) || epoch < 1) return undefined
+    const clock = {lineage: current.sourceWritePolicyClock?.lineage ?? randomUUID(), epoch}
+    const snapshot = sourceWriteSnapshot(entry, clock, epoch)
+    if (!snapshot) return undefined
+    const recent = current.recent.map(item => samePath(item.path, path)
+      ? {...item, sourceWritePolicyStamp: {epoch, digest: snapshot.ownerPolicyDigest}} : item)
+    this.write({...current, sourceWritePolicyClock: clock, recent}, true)
+    const persisted = this.sourceWritePolicy(path)
+    return persisted?.ownerPolicyDigest === snapshot.ownerPolicyDigest ? persisted : undefined
   }
 
   /** Drops one workspace from the list, clearing the selection if it was it. */
@@ -289,6 +377,10 @@ export class WorkspaceStore {
       return EMPTY
     }
     const record = document as Record<string, unknown>
+    // Legacy workspace preferences remain readable, but a capability stamp
+    // must use exactly the schema that defines its policy semantics.
+    const clock = record['version'] === STORE_VERSION
+      ? parsePolicyClock(record['sourceWritePolicyClock']) : undefined
     const recent: WorkspaceEntry[] = []
     for (const item of Array.isArray(record['recent']) ? record['recent'] : []) {
       if (typeof item !== 'object' || item === null) {
@@ -303,7 +395,7 @@ export class WorkspaceStore {
       const permissionMode = entry['permissionMode']
       const referenceSet = parseReferenceSet(entry['referenceSet'])
       const coreProject = parseCoreProjectBinding(entry['coreProject'], path)
-      recent.push({
+      const parsedEntry: WorkspaceEntry = {
         path,
         lastUsedMs: Number.isFinite(lastUsedMs) ? lastUsedMs : 0,
         ...(typeof entry['name'] === 'string' && entry['name'].length <= 120 ? { name: entry['name'] } : {}),
@@ -312,7 +404,9 @@ export class WorkspaceStore {
         ...(permissionMode === 'ask' || permissionMode === 'read_only' || permissionMode === 'full'
           ? { permissionMode }
           : {})
-      })
+      }
+      const stamp = parsePolicyStamp(entry['sourceWritePolicyStamp'], parsedEntry, clock)
+      recent.push(stamp ? {...parsedEntry, sourceWritePolicyStamp: stamp} : parsedEntry)
       if (recent.length >= MAX_RECENT_WORKSPACES) {
         break
       }
@@ -322,6 +416,7 @@ export class WorkspaceStore {
     return {
       ...(standalone === 'ask' || standalone === 'read_only' || standalone === 'full' ? { standalonePermissionMode: standalone } : {}),
       selected: selected && recent.some((entry) => samePath(entry.path, selected)) ? selected : null,
+      ...(clock ? {sourceWritePolicyClock: clock} : {}),
       recent
     }
   }
@@ -337,7 +432,9 @@ export class WorkspaceStore {
       renameSync(temporary, this.filePath)
     } catch (error) {
       rmSync(temporary, { force: true })
-      if (strict) throw error
+      // A policy-bearing preference must never report a successful change
+      // while an old epoch remains persisted. Ordinary legacy behavior stays.
+      if (strict || state.sourceWritePolicyClock !== undefined) throw error
     }
   }
 }

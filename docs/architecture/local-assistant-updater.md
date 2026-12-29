@@ -132,3 +132,26 @@ Strict stage повторно выполняет свежую проверку �
 который блокирует новые задачи до завершения handoff, не отменяя уже
 активные задачи и не обходя обычные разрешения. Также необходима durable
 receipt после перезапуска и сверка фактического здоровья/версий.
+
+### Admission prerequisite (internal, no production route)
+
+Windows shared IPC library `update_admission` contains an independent OS
+shared/exclusive lock primitive for a dedicated owner-protected data directory.
+A permit must precede durable effect admission and survive until all effects
+and children settle; an exclusive reservation refuses existing shared holders.
+The state record is generation/operation/plan-bound and durably closed before
+returning the reservation. Dropping it leaves the record closed; only the
+matching live pre-handoff guard can abort. Missing or corrupt state refuses
+admission, never automatically initializes an existing directory. Existing
+ACL/reparse/single-link checks protect the dedicated state. The caller must
+establish the canonical trusted installation data root; it is not supplied by
+the remote assistant. New cross-process tests use independent test processes
+rather than assuming an in-memory lock proves the OS behavior.
+
+There is **no production integration, native handoff, automatic recovery or
+remote apply** yet. Before enablement, every Core/IPC/standalone Hive/provider
+effect path, queued work, scheduler and startup recovery must participate;
+the app's older/nonparticipating runtime must fail capability negotiation.
+Native apply cannot begin before verified graceful exit and a transaction that
+includes the exact installed manifest and mandatory generation-bound health
+receipt. The ordinary updater and startup Hive autonomy settings are unchanged.

@@ -242,6 +242,8 @@ pub(crate) mod reconciliation_verifier;
 mod records;
 /// Persistence for refinement workflow state.
 pub mod refinement_store;
+/// Closed storage prerequisite for owner-attested project write capabilities.
+pub mod local_assistant_project_write_store;
 /// Persistence for remote conversation channel state.
 pub mod remote_conversation_channels_store;
 /// Persistence for research records.

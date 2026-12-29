@@ -17,6 +17,8 @@ mod lifecycle;
 mod schedule_control;
 #[path = "ipc_bridge_local_assistant_update.rs"]
 mod update_control;
+#[path = "ipc_bridge_local_assistant_write_grant.rs"]
+mod write_grant;
 
 const PENDING_SCOPE: &str = "local-assistant-pending";
 const MAX_NONCES: usize = 128;

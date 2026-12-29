@@ -756,6 +756,31 @@ describe('renderer command surface', () => {
     expect(sent).toHaveLength(0)
   })
 
+  it('does not forward a mode change when the project membership is reserved', () => {
+    registerShellBridge(shellBridgeOptions({
+      workspaces: {
+        ...workspaces,
+        setPermissionMode: () => { throw new Error('project-settings-busy') }
+      }
+    }) as unknown as ShellBridgeOptions)
+    expect(invoke('core.setPermissionMode', {mode:'read_only'})).toMatchObject({
+      ok:false,code:'protocol-error',message:expect.stringContaining('Не удалось сохранить режим доступа')
+    })
+    expect(sent).toHaveLength(0)
+  })
+
+  it('keeps staged owner write and native update admission out of renderer RPC', () => {
+    const connectionId='local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const idempotencyKey='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    for (const operation of ['local_bridge.owner_write_prepare','local_bridge.owner_write_commit',
+      'local_bridge.owner_write_revoke','local_bridge.owner_write_inspect','local_bridge.control_task_submit_write',
+      'local_bridge.owner_update_reserve','local_bridge.update_apply']) {
+      expect(invoke('core.remoteConversationChannels',{operation,connectionId,idempotencyKey,
+        expectedVersion:1,payload:'{}'})).toMatchObject({ok:false,code:'invalid-payload'})
+    }
+    expect(sent).toHaveLength(0)
+  })
+
   it('forwards policy, diagnostics and backup commands using the canonical proto fields', () => {
     expect(invoke('core.setPermissionMode', { mode: 'read_only' })).toEqual({ ok: true, value: { accepted: true } })
     expect(invoke('core.runDoctor', { detailLevel: 1 })).toEqual({ ok: true, value: { accepted: true } })

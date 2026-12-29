@@ -153,6 +153,13 @@ if ((Get-CoreStep 'Core integration tests') -notmatch '-- --show-output' -or $co
     throw 'Core storage measurements must be reported in the integration run without a second invocation.'
 }
 Assert-CoreTestPair 'Support crate test build' 'Support crate tests' '--lib' '--lib'
+# Windows-only cross-process admission tests are not covered by the Linux
+# desktop-ipc job; keep the library in both Windows support invocations.
+foreach ($step in @('Support crate test build', 'Support crate tests')) {
+    if ((Get-CoreStep $step) -notmatch '(?m)^\s+-p evohime-desktop-ipc\s*$') {
+        throw "Core Windows support step '$step' must include desktop-ipc."
+    }
+}
 $windowsWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\windows.yml') -Raw
 if ($windowsWorkflow -notmatch 'function Invoke-BoundedCargoTest\(\[string\]\$package, \[int\]\$timeoutMinutes\)') { throw 'windows.yml hides the bounded test timeout behind an implicit default.' }
 if ($windowsWorkflow -notmatch "Invoke-BoundedCargoTest 'evohime-core' 20") { throw 'windows.yml does not bound the core test run.' }

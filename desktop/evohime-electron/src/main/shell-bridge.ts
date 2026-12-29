@@ -1723,7 +1723,11 @@ function dispatch(
     case 'core.setPermissionMode': {
       const mode = asPermissionMode(asRecord(payload)['mode'])
       if (mode === null) return failure('invalid-payload', 'Некорректный режим разрешений.')
-      workspaces.setPermissionMode(mode)
+      try {
+        workspaces.setPermissionMode(mode)
+      } catch {
+        return failure('protocol-error', 'Не удалось сохранить режим доступа. Повторите после завершения операции с проектом.')
+      }
       return accepted(client.send({ permissionMode: { mode } }))
     }
 

@@ -6,7 +6,7 @@ import { dialog, type BrowserWindow } from 'electron'
 
 import type { PermissionMode, ProjectSettingsDraft, WorkspaceOption, WorkspaceSelection } from '@shared/api'
 
-import { normalizeWorkspacePath, shellProjectId, type CoreProjectBinding, type ProjectReferenceSet, type ReferenceFolder, WorkspaceStore } from './workspace-store'
+import { normalizeWorkspacePath, shellProjectId, type CoreProjectBinding, type ProjectReferenceSet, type ReferenceFolder, type SourceWritePolicySnapshot, WorkspaceStore } from './workspace-store'
 import { isAbsolute, relative, sep } from 'node:path'
 
 export interface ConfigureProjectRequest {
@@ -228,6 +228,23 @@ export class WorkspaceService {
     finally { this.membershipReserved = false }
   }
 
+  /** Main-process-only policy attestation under the same membership lock.
+   * The caller may prepare only after explicit fingerprint + project consent.
+   * No renderer or external operation currently invokes this prerequisite.
+   * Core must revalidate exact project identity and CAS in the eventual owner
+   * handler; this local receipt is never an execution grant. */
+  async withSourceWritePolicy<T>(
+    projectId: string, version: number, identityDigest: string, prepare: boolean,
+    attest: (policy: SourceWritePolicySnapshot) => Promise<T>
+  ): Promise<T | null> {
+    return await this.withRegisteredMembership(projectId, version, identityDigest, async path => {
+      const policy = prepare ? this.store.prepareSourceWritePolicy(path) : this.store.sourceWritePolicy(path)
+      if (!policy || policy.projectId !== projectId || policy.projectVersion !== version
+        || policy.identityDigest !== identityDigest) return null
+      return await attest(policy)
+    })
+  }
+
   /** A task receives only a saved, Core-confirmed selection, never renderer paths. */
   taskReferenceSelection(path: string): {setId: string; version: number; contentHash: string; referenceRootIds: string[]} | undefined {
     const set = this.store.referenceSet(path)
@@ -266,6 +283,7 @@ export class WorkspaceService {
   }
 
   setPermissionMode(mode: PermissionMode): WorkspaceSelection {
+    if (this.membershipReserved) throw new Error('project-settings-busy')
     const selected = this.store.read().selected
     if (selected !== null) this.store.setPermissionMode(selected, mode)
     else this.store.setStandalonePermissionMode(mode)

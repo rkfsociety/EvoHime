@@ -30,6 +30,9 @@ pub mod transport;
 /// Private runtime paths used by the Linux Core and headless CLI endpoints.
 #[cfg(target_os = "linux")]
 pub mod unix_runtime;
+/// Internal Windows admission fence prerequisite for pinned updates.
+#[cfg(windows)]
+pub mod update_admission;
 /// Windows-specific IPC security and named-pipe helpers.
 #[cfg(windows)]
 pub mod windows_security;

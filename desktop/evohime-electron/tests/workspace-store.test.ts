@@ -61,11 +61,149 @@ describe('workspace store', () => {
       return true
     })
     expect(()=>service.forget(path)).toThrow()
+    expect(()=>service.setPermissionMode('read_only')).toThrow('project-settings-busy')
     expect(service.select(null)).toBe('unknown-workspace')
     release()
     expect(await lease).toBe(true)
     service.forget(path)
     expect(await service.withRegisteredMembership(binding.projectId,1,binding.identityDigest,async()=>true)).toBeNull()
+  })
+
+  function registered(store: WorkspaceStore, path: string, version = 1) {
+    store.saveProjectEntry(path,'Project',true)
+    const binding = {projectId:shellProjectId(path), title:'Project', version, identityDigest:'a'.repeat(64)}
+    store.saveCoreProjectBinding(path,binding)
+    return binding
+  }
+
+  it('does not prepare a source-write snapshot for old, Ask or read-only preferences', () => {
+    const {store}=newStore()
+    const path='C:\\work\\project'
+    store.select(path)
+    store.setPermissionMode(path,'full')
+    expect(store.prepareSourceWritePolicy(path)).toBeUndefined()
+    registered(store,path)
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+    store.setPermissionMode(path,'ask')
+    expect(store.prepareSourceWritePolicy(path)).toBeUndefined()
+    store.setPermissionMode(path,'read_only')
+    expect(store.prepareSourceWritePolicy(path)).toBeUndefined()
+    store.setPermissionMode(path,'full')
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+    expect(store.prepareSourceWritePolicy(path)?.permissionMode).toBe('full')
+  })
+
+  it('persists exact snapshots and fences mode ABA, forgotten and re-registered projects', () => {
+    const {store,file}=newStore()
+    const path='C:\\work\\project'
+    registered(store,path)
+    store.setPermissionMode(path,'full')
+    const first=store.prepareSourceWritePolicy(path)!
+    expect(new WorkspaceStore(file).sourceWritePolicy(path)).toEqual(first)
+    store.select(null)
+    store.select(path)
+    expect(store.sourceWritePolicy(path)).toEqual(first)
+    store.setPermissionMode(path,'read_only')
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+    store.setPermissionMode(path,'full')
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+    const second=store.prepareSourceWritePolicy(path)!
+    expect(second.ownerPolicyEpoch).toBeGreaterThan(first.ownerPolicyEpoch)
+    expect(second.ownerPolicyDigest).not.toBe(first.ownerPolicyDigest)
+    store.forget(path)
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+    registered(store,path,2)
+    store.setPermissionMode(path,'full')
+    const third=store.prepareSourceWritePolicy(path)!
+    expect(third.ownerPolicyEpoch).toBeGreaterThan(second.ownerPolicyEpoch)
+    expect(third.projectVersion).toBe(2)
+    expect(third.ownerPolicyDigest).not.toBe(second.ownerPolicyDigest)
+  })
+
+  it('leaves other project epochs intact and invalidates a saved project edit', () => {
+    const {store}=newStore()
+    const a='C:\\work\\a', b='C:\\work\\b'
+    registered(store,a)
+    store.setPermissionMode(a,'full')
+    const first=store.prepareSourceWritePolicy(a)!
+    registered(store,b)
+    store.setPermissionMode(b,'full')
+    const second=store.prepareSourceWritePolicy(b)!
+    store.setPermissionMode(b,'ask')
+    expect(store.sourceWritePolicy(a)).toEqual(first)
+    expect(store.sourceWritePolicy(b)).toBeUndefined()
+    store.saveProjectEntry(a,'Project',true)
+    expect(store.sourceWritePolicy(a)).toBeUndefined()
+    expect(store.prepareSourceWritePolicy(a)).toBeUndefined()
+    store.saveCoreProjectBinding(a,{projectId:shellProjectId(a),title:'Project',version:2,identityDigest:'a'.repeat(64)})
+    expect(store.prepareSourceWritePolicy(a)!.ownerPolicyEpoch).toBeGreaterThan(second.ownerPolicyEpoch)
+  })
+
+  it('rejects malformed or lost policy clock and creates a new lineage only on explicit preparation', () => {
+    const {store,file}=newStore()
+    const path='C:\\work\\project'
+    registered(store,path)
+    store.setPermissionMode(path,'full')
+    const first=store.prepareSourceWritePolicy(path)!
+    const corrupted=JSON.parse(readFileSync(file,'utf8'))
+    corrupted.sourceWritePolicyClock.lineage='bad'
+    writeFileSync(file,JSON.stringify(corrupted),'utf8')
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+    const fresh=store.prepareSourceWritePolicy(path)!
+    expect(fresh.ownerPolicyLineage).not.toBe(first.ownerPolicyLineage)
+    expect(fresh.ownerPolicyDigest).not.toBe(first.ownerPolicyDigest)
+    const badStamp=JSON.parse(readFileSync(file,'utf8'))
+    badStamp.recent[0].sourceWritePolicyStamp.digest='0'.repeat(64)
+    writeFileSync(file,JSON.stringify(badStamp),'utf8')
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+  })
+
+  it('does not trust write-policy stamps in an absent or unsupported store schema', () => {
+    const {store,file}=newStore()
+    const path='C:\\work\\project'
+    registered(store,path)
+    store.setPermissionMode(path,'full')
+    const first=store.prepareSourceWritePolicy(path)!
+    const unsupported=JSON.parse(readFileSync(file,'utf8'))
+    unsupported.version=99
+    writeFileSync(file,JSON.stringify(unsupported),'utf8')
+    // Old UI preferences remain readable; only the capability stamp is refused.
+    expect(store.getPermissionMode(path)).toBe('full')
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+    const fresh=store.prepareSourceWritePolicy(path)!
+    expect(fresh.ownerPolicyLineage).not.toBe(first.ownerPolicyLineage)
+    expect(fresh.ownerPolicyDigest).not.toBe(first.ownerPolicyDigest)
+    const absent=JSON.parse(readFileSync(file,'utf8'))
+    delete absent.version
+    writeFileSync(file,JSON.stringify(absent),'utf8')
+    expect(store.getPermissionMode(path)).toBe('full')
+    expect(store.sourceWritePolicy(path)).toBeUndefined()
+  })
+
+  it('attests only exact current policy under the membership and mode lock', async () => {
+    const {store}=newStore()
+    const path='C:\\work\\project'
+    const binding=registered(store,path)
+    store.setPermissionMode(path,'full')
+    const service=new WorkspaceService({store,isDirectory:()=>true})
+    const attest=vi.fn(async () => true)
+    expect(await service.withSourceWritePolicy(binding.projectId,1,binding.identityDigest,false,attest)).toBeNull()
+    expect(await service.withSourceWritePolicy(binding.projectId,2,binding.identityDigest,true,attest)).toBeNull()
+    expect(attest).not.toHaveBeenCalled()
+    let release!: () => void
+    const blocked=new Promise<void>(resolve => {release=resolve})
+    const pending=service.withSourceWritePolicy(binding.projectId,1,binding.identityDigest,true,async policy => {
+      expect(policy.permissionMode).toBe('full')
+      expect(policy.projectId).toBe(binding.projectId)
+      await blocked
+      return policy.ownerPolicyDigest
+    })
+    expect(()=>service.setPermissionMode('read_only')).toThrow('project-settings-busy')
+    expect(()=>service.forget(path)).toThrow('project-settings-busy')
+    release()
+    expect(await pending).toMatch(/^[a-f0-9]{64}$/)
+    service.setPermissionMode('read_only')
+    expect(await service.withSourceWritePolicy(binding.projectId,1,binding.identityDigest,false,attest)).toBeNull()
   })
 
   it('starts empty and persists a selection', () => {
