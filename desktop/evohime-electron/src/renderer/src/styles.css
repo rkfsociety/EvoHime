@@ -11622,27 +11622,61 @@ body {
   z-index: 6;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 5px;
+  padding: 5px 6px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
+  border-radius: 10px;
   background: var(--hive-map-label);
   backdrop-filter: blur(10px);
   color: var(--fg);
-  font: 12px var(--mono);
+  font: 500 12px/1 "Segoe UI", system-ui, sans-serif;
 }
 
 .hive-city-scene__camera-hud button {
-  padding: 3px 8px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-active);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-active) 88%, transparent);
   color: var(--fg);
+  font: 500 11.5px/1 "Segoe UI", system-ui, sans-serif;
   cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.hive-city-scene__camera-hud .hive-city-scene__zoom-btn {
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+}
+
+.hive-city-scene__camera-hud .hive-city-scene__fit-btn {
+  padding: 0 11px;
+}
+
+.hive-city-scene__camera-hud .hive-city-scene__zoom-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  min-width: 40px;
+  padding: 0 4px;
+  color: var(--fg-muted);
+  font: 600 11.5px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .hive-city-scene__camera-hud button:hover {
   border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-active));
+}
+
+.hive-city-scene__camera-hud button:active {
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg-active));
 }
 
 .hive-city-scene__inspector {
@@ -12311,9 +12345,10 @@ body {
   right: auto;
   bottom: auto;
   translate: none;
-  padding: 2px 4px;
+  padding: 0;
   backdrop-filter: none;
   border: 0;
+  background: transparent;
   grid-column: 2;
   flex-wrap: nowrap;
   justify-content: center;

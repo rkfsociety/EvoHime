@@ -3262,14 +3262,22 @@ export function HivePulseScene({
       <div className="hive-city-scene__camera-hud">
         {overview ? (
           <>
-            <button type="button" onClick={() => applyZoom(cameraRef.current.zoom / 1.25)} aria-label={translate('Уменьшить масштаб')}>−</button>
-            <button type="button" onClick={() => applyZoom(cameraRef.current.zoom * 1.25)} aria-label={translate('Увеличить масштаб')}>+</button>
+            <button type="button" className="hive-city-scene__zoom-btn" onClick={() => applyZoom(cameraRef.current.zoom / 1.25)} aria-label={translate('Уменьшить масштаб')}>
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M2.25 6h7.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button type="button" className="hive-city-scene__zoom-btn" onClick={() => applyZoom(cameraRef.current.zoom * 1.25)} aria-label={translate('Увеличить масштаб')}>
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M6 2.25v7.5M2.25 6h7.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
           </>
         ) : null}
-        <button type="button" onClick={() => fitCamera(true)} aria-label={translate('Вписать карту')}>
+        <button type="button" className="hive-city-scene__fit-btn" onClick={() => fitCamera(true)} aria-label={translate('Вписать карту')}>
           {translate('Вписать')}
         </button>
-        <span data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
+        <span className="hive-city-scene__zoom-value" data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
       </div>
 
       {mapAvailability !== 'available' || projectMap?.status === 'partial' || projectMap?.status === 'stale' || (world.paused && hasAvailableWorld) || (!overview && visibleActiveAgentCount > 0) || normalizedStatus === 'waiting_for_limits' ? (
