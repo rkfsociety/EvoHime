@@ -130,6 +130,17 @@ try {
   $touchedModules = [System.Collections.Generic.HashSet[string]]::new()
   $touchedShared = [System.Collections.Generic.List[string]]::new()
   foreach ($file in $changedFiles) {
+    # This separate source is included solely by a cfg(test) module. Verify
+    # the declaration remains present on both sides before classifying it.
+    if ($file -ceq 'crates/evohime-local-storage/src/hive_project_specialist_store_tests.rs') {
+      $modulePath = 'crates/evohime-local-storage/src/hive_project_specialist_store.rs'
+      $before = @(git show "${baseRef}:${modulePath}" 2>$null) -join "`n"
+      $beforeOk = $LASTEXITCODE -eq 0
+      $after = @(git show "HEAD:${modulePath}" 2>$null) -join "`n"
+      $afterOk = $LASTEXITCODE -eq 0
+      $testOnly = [regex]::new('(?m)^#\[cfg\(test\)\]\r?\n#\[path = "hive_project_specialist_store_tests\.rs"\]\r?\nmod tests;\s*$')
+      if ($beforeOk -and $afterOk -and $before -ceq $after -and $testOnly.IsMatch($before)) { continue }
+    }
     # These files end with a test module. Changes confined to that module
     # do not change the published production code.
     if ($file -in @(
