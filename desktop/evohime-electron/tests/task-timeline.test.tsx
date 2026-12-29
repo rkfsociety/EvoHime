@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import userEvent from '@testing-library/user-event'
@@ -441,6 +441,10 @@ describe('task timeline', () => {
 
   it('loads older conversation history automatically when scrolled to the top', async () => {
     const history = conversationPage('history', conversationProjection(4, 'event-4', 'task_progress'))
+    const normalResponse = respond
+    let resolveOpen!: (value: unknown) => void
+    const open = new Promise(resolve => { resolveOpen = resolve })
+    respond = command => command === 'chat.open' ? open : normalResponse(command)
     render(
       <TaskTimeline
         connection="connected"
@@ -454,8 +458,17 @@ describe('task timeline', () => {
       />
     )
 
+    const skeleton = document.querySelector('.chat--loading .chat__scroll') as HTMLDivElement
+    expect(skeleton).not.toBeNull()
+    fireEvent.scroll(skeleton)
+    expect(calls).not.toContainEqual({
+      command: 'core.getConversationEvents',
+      payload: { conversationId: 'chat-1', beforeSequence: 4, limit: 200 }
+    })
+    resolveOpen(normalResponse('chat.open'))
+
     const scroll = await waitFor(() => {
-      const element = document.querySelector('.chat__scroll')
+      const element = document.querySelector('.chat:not(.chat--loading) .chat__scroll')
       expect(element).not.toBeNull()
       return element as HTMLDivElement
     })
@@ -467,6 +480,47 @@ describe('task timeline', () => {
       payload: { conversationId: 'chat-1', beforeSequence: 4, limit: 200 }
     }))
     expect(screen.queryByText('Загрузить более старую историю')).toBeNull()
+  })
+
+  it('does not release another chat’s pending older page when an obsolete request finishes', async () => {
+    const record = (id: string) => ({
+      id, title:id, workspacePath:'C:\\work\\repo',createdMs:0,updatedMs:0,taskIds:[id],messages:[]
+    })
+    let selected=record('chat-1')
+    const resolves: Array<(value: unknown) => void> = []
+    respond=command=>{
+      if (command==='chat.open') return ok(selected)
+      if (command==='core.getConversationEvents' && (calls.at(-1)?.payload as {beforeSequence?:number})?.beforeSequence) {
+        return new Promise(resolve=>resolves.push(resolve))
+      }
+      return ok([])
+    }
+    const page=(id:string)=>conversationPage('history',{...conversationProjection(4,'event-'+id,'task_progress',id),conversationId:id})
+    const props={connection:'connected' as const,workspace:selected.workspacePath,onChatTouched:()=>{},onChatOpened:()=>{},identityName:null,chatRevision:0}
+    const view=render(<TaskTimeline {...props} chatId="chat-1" events={[page('chat-1')]}/>)
+    const liveScroll=async()=>await waitFor(()=>{
+      const node=view.container.querySelector('.chat:not(.chat--loading) .chat__scroll') as HTMLDivElement
+      expect(node).not.toBeNull()
+      return node
+    })
+    const olderCalls=(id:string)=>calls.filter(call=>call.command==='core.getConversationEvents' &&
+      (call.payload as {conversationId?:string;beforeSequence?:number})?.conversationId===id &&
+      (call.payload as {beforeSequence?:number})?.beforeSequence===4)
+    fireEvent.scroll(await liveScroll())
+    await waitFor(()=>expect(olderCalls('chat-1')).toHaveLength(1))
+    selected=record('chat-2')
+    view.rerender(<TaskTimeline {...props} chatId="chat-2" events={[page('chat-2')]}/>)
+    const nextScroll=await liveScroll()
+    fireEvent.scroll(nextScroll)
+    await waitFor(()=>expect(olderCalls('chat-2')).toHaveLength(1))
+    // Let the obsolete request's finally callback run before another scroll.
+    await act(async()=>{resolves[0]!(ok([]))})
+    fireEvent.scroll(nextScroll)
+    expect(olderCalls('chat-2')).toHaveLength(1)
+    await act(async()=>{resolves[1]!(ok([]))})
+    fireEvent.scroll(nextScroll)
+    await waitFor(()=>expect(olderCalls('chat-2')).toHaveLength(2))
+    await act(async()=>{resolves[2]!(ok([]))})
   })
 
   it('moves the rendered timeline window when the user reads older messages', async () => {
@@ -609,7 +663,7 @@ describe('task timeline', () => {
     )
 
     const scroll = await waitFor(() => {
-      const element = document.querySelector('.chat__scroll')
+      const element = document.querySelector('.chat:not(.chat--loading) .chat__scroll')
       expect(element).not.toBeNull()
       return element as HTMLDivElement
     })
@@ -1073,7 +1127,7 @@ describe('task timeline', () => {
     selectedFilePath = 'C:\\work\\repo\\docs\\brief.md'
     const view = render(<TaskTimeline connection="connected" events={[]} workspace="C:\work\repo" chatId="chat-1" onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
 
-    await userEvent.click(screen.getByRole('button', { name: 'Режим доступа' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Режим доступа' }))
     expect(screen.getByRole('menu', { name: 'Режим доступа агента' })).toBeTruthy()
     await userEvent.click(screen.getByRole('menuitemradio', { name: /Только чтение/ }))
     await waitFor(() => expect(calls.some((call) => call.command === 'core.setPermissionMode')).toBe(true))
@@ -1368,6 +1422,11 @@ describe('task timeline', () => {
       <TaskTimeline
         workspace="C:\work\repo"
         connection="connected"
+        chatId="chat-1"
+        onChatTouched={() => {}}
+        onChatOpened={() => {}}
+        identityName={null}
+        chatRevision={0}
         events={[
           event('task.started', { prompt: 'Проверь' }),
           event('agent.message.delta', { content: 'Проверка выполнена' }),
@@ -1395,6 +1454,11 @@ describe('task timeline', () => {
       <TaskTimeline
         workspace="C:\work\repo"
         connection="connected"
+        chatId="chat-1"
+        onChatTouched={() => {}}
+        onChatOpened={() => {}}
+        identityName={null}
+        chatRevision={0}
         events={[event('approval.required', {
           approval_id: 'approval-1',
           tool_name: 'write',

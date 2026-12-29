@@ -312,7 +312,7 @@ export function TaskTimeline({
   const promptRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const loadingOlderHistoryRef = useRef(false)
+  const loadingOlderHistoryRef = useRef<symbol | null>(null)
   const pendingHistoryJumpRef = useRef<{ key: string; scope: string } | null>(null)
   const historyJumpScrollTopRef = useRef<number | null>(null)
   const [historyJumpRevision, setHistoryJumpRevision] = useState(0)
@@ -512,7 +512,7 @@ export function TaskTimeline({
     setStagingAttachments(false)
     setBusy(false)
     setLoadingOlderHistory(false)
-    loadingOlderHistoryRef.current = false
+    loadingOlderHistoryRef.current = null
     setToolsMenuOpen(false)
     setComposerNotice(null)
     setTaskId(null)
@@ -688,20 +688,22 @@ export function TaskTimeline({
   }, [api, chatId, conversationLog])
 
   const loadOlderHistory = useCallback(() => {
-    if (!api || chatId === null || !conversationLog || loadingOlderHistory || loadingOlderHistoryRef.current) return
+    if (!api || chatId === null || conversationLog?.conversationId !== chatId || activeChatScope.current !== chatScope || loadingOlderHistory || loadingOlderHistoryRef.current !== null) return
     const beforeSequence = conversationEvents(conversationLog)[0]?.sequence
     if (beforeSequence === undefined || beforeSequence <= 1) return
-    loadingOlderHistoryRef.current = true
+    const request = Symbol('older-history-page')
+    loadingOlderHistoryRef.current = request
     setLoadingOlderHistory(true)
     void api.invoke('core.getConversationEvents', {
       conversationId: chatId,
       beforeSequence,
       limit: 200
     }).finally(() => {
-      loadingOlderHistoryRef.current = false
+      if (loadingOlderHistoryRef.current !== request) return
+      loadingOlderHistoryRef.current = null
       setLoadingOlderHistory(false)
     })
-  }, [api, chatId, conversationLog, loadingOlderHistory])
+  }, [api, chatId, chatScope, conversationLog, loadingOlderHistory])
 
   useLayoutEffect(() => {
     const textarea = promptRef.current

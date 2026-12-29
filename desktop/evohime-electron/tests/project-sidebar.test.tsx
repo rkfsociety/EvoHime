@@ -215,7 +215,7 @@ describe('project sidebar', () => {
     const { props } = renderSidebar({ workspace: null })
     await userEvent.click(await screen.findByRole('button', { name: /Новый чат/ }))
     expect(calls.some(({ command }) => command === 'chat.create')).toBe(false)
-    expect(props.onChatChange).toHaveBeenCalledWith(null)
+    expect(props.onChatChange).toHaveBeenCalledWith(null, null)
   })
 
   it('keeps one new-chat action and owns workspace selection in the context rail', async () => {
