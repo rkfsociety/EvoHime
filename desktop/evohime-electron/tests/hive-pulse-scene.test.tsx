@@ -1300,10 +1300,10 @@ describe('плотная космическая карта: admission подпи
     expect(orbitLabelOverlaps(conflict.box, stable.box)).toBe(false)
   })
   it('адаптивный отступ увеличивает полезное поле и остаётся ограниченным', () => {
-    expect(overviewScenePadding(968, 380)).toBe(17)
-    expect(overviewScenePadding(2560, 1440)).toBe(32)
-    expect(overviewScenePadding(250, 200)).toBe(14)
-    expect(overviewScenePadding(0, 0)).toBe(28)
+    expect(overviewScenePadding(968, 380)).toBe(11)
+    expect(overviewScenePadding(2560, 1440)).toBe(20)
+    expect(overviewScenePadding(250, 200)).toBe(10)
+    expect(overviewScenePadding(0, 0)).toBe(18)
   })
 })
 

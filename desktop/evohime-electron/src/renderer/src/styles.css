@@ -12423,7 +12423,8 @@ body {
   --hive-provider-inline-inset: 10px;
   position: relative;
   grid-area: provider;
-  padding: 6px var(--hive-provider-inline-inset);
+  padding-block: 6px;
+  padding-inline: var(--hive-provider-inline-inset);
   margin-top: 6px;
   gap: 6px 10px;
   font-size: 11.5px;

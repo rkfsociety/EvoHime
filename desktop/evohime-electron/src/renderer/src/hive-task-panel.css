@@ -2,9 +2,8 @@
 .hive-current-goal {
   box-sizing: border-box;
   min-width: 0;
-  block-size: auto;
-  min-block-size: 52px;
-  max-block-size: 66px;
+  block-size: 66px;
+  min-block-size: 0;
   overflow-y: auto;
   align-content: center;
   display: flex;
@@ -53,10 +52,10 @@
 }
 .hive-current-goal__open-task { display: none; }
 @container hive-dashboard (max-width: 980px) {
-  .hive-current-goal { max-block-size: 82px; }
+  .hive-current-goal { block-size: 82px; }
 }
 @container hive-dashboard (max-width: 760px) {
-  .hive-current-goal { max-block-size: 98px; }
+  .hive-current-goal { block-size: 98px; }
   .hive-current-goal__open-task { display: inline-flex; flex: none; align-items: center; min-height: 30px; }
 }
 .hive-task-badge {
