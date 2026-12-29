@@ -1321,10 +1321,10 @@ describe('task timeline', () => {
     const stop = await screen.findByRole('button', { name: 'Остановить задачу' })
     expect(stop.hasAttribute('disabled')).toBe(false)
     await userEvent.click(stop)
-    await waitFor(() => expect(calls.at(-1)).toEqual({
+    await waitFor(() => expect(calls.filter(call => call.command === 'core.stopTask')).toEqual([{
       command: 'core.stopTask',
       payload: { taskId: 'task-1' }
-    }))
+    }]))
   })
 
   it('renders only one startup disclosure when optimistic and legacy persisted prompts overlap', async () => {
@@ -1432,7 +1432,10 @@ describe('task timeline', () => {
 
     expect(screen.queryByText('Остановить', { selector: 'button' })).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Остановить задачу' }))
-    await waitFor(() => expect(calls.at(-1)?.command).toBe('core.stopTask'))
+    await waitFor(() => expect(calls.filter(call => call.command === 'core.stopTask')).toEqual([{
+      command: 'core.stopTask',
+      payload: { taskId }
+    }]))
   })
 
   it('shows only the Eva journal during work, and one collapsed narration block before the final answer', async () => {
@@ -1607,7 +1610,7 @@ describe('task timeline', () => {
     expect(await screen.findByText('Нужно разрешение: write')).toBeTruthy()
     expect(screen.getByText('Записать файл (42 байт)')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Разрешить' }))
-    await waitFor(() => expect(calls.at(-1)).toEqual({
+    await waitFor(() => expect(calls.filter(call => call.command === 'core.resolveApproval')).toEqual([{
       command: 'core.resolveApproval',
       payload: {
         approvalId: 'approval-1',
@@ -1615,7 +1618,7 @@ describe('task timeline', () => {
         idempotencyKey: 'approval:approval-1:grant',
         cancel: false
       }
-    }))
+    }]))
     await waitFor(() => expect(resolvedApprovalId).toBe('approval-1'))
   })
 

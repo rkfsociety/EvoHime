@@ -2434,7 +2434,9 @@ mod tests {
             .insert("rout".into(), defaults);
         settings.apply_active_model_settings(false);
         settings.sync_active_to_provider_config(false);
-        assert!(settings.hive_provider_configs["rout"].model_settings.is_empty());
+        assert!(settings.hive_provider_configs["rout"]
+            .model_settings
+            .is_empty());
 
         settings.save_active_model_limits(false);
         let route = &settings.hive_provider_configs["rout"];
@@ -2558,8 +2560,7 @@ mod tests {
         assert_eq!(explicit_zero.hive_daily_token_quota, 0);
         assert!(explicit_zero.hive_token_quota_configured);
         assert_eq!(
-            explicit_zero.hive_provider_configs["rout"].model_settings["model-a"]
-                .daily_token_quota,
+            explicit_zero.hive_provider_configs["rout"].model_settings["model-a"].daily_token_quota,
             0
         );
         assert_eq!(explicit_zero.hive_fallback_daily_token_quota, 600);
