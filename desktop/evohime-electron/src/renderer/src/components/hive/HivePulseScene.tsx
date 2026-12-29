@@ -925,18 +925,19 @@ function drawPulseDot(
   color: string,
   radius: number
 ): void {
-  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius * 4)
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius * 5.2)
   glow.addColorStop(0, color)
-  glow.addColorStop(0.35, `${color}66`)
+  glow.addColorStop(0.28, `${color}88`)
+  glow.addColorStop(0.62, `${color}22`)
   glow.addColorStop(1, 'transparent')
   ctx.fillStyle = glow
   ctx.beginPath()
-  ctx.arc(x, y, radius * 4, 0, Math.PI * 2)
+  ctx.arc(x, y, radius * 5.2, 0, Math.PI * 2)
   ctx.fill()
 
   ctx.fillStyle = '#ffffff'
   ctx.beginPath()
-  ctx.arc(x, y, radius * 0.55, 0, Math.PI * 2)
+  ctx.arc(x, y, Math.max(1.1, radius * 0.62), 0, Math.PI * 2)
   ctx.fill()
 }
 
@@ -1839,19 +1840,52 @@ export function HivePulseScene({
         }
         // Use the stable, non-animated layout as the authoritative radius source.
         const initial = [baseLayout.primary, ...baseLayout.secondary].find(city => city.city.id === cityLayout.city.id) ?? cityLayout
-        const strokeOrbit = (radial: number, color: string): void => {
+        const strokeOrbit = (radial: number, color: string, dashed = false): void => {
           ctx.beginPath()
           ctx.ellipse(0, 0, radial * sx, radial * sy, 0, 0, Math.PI * 2)
           ctx.strokeStyle = color
           ctx.lineWidth = 1.1
           ctx.stroke()
+          if (dashed) {
+            ctx.save()
+            ctx.setLineDash([3, 16])
+            ctx.lineDashOffset = animateActivity ? -ambientTime * 8 : 0
+            ctx.strokeStyle = color
+            ctx.globalAlpha *= 0.55
+            ctx.lineWidth = 1.8
+            ctx.stroke()
+            ctx.restore()
+          }
+        }
+        const clusterOrbits = orbitRadii(initial.clusters)
+        const maxOrbit = clusterOrbits[clusterOrbits.length - 1] ?? 0
+        if (maxOrbit > 0) {
+          ctx.save()
+          for (let axis = 0; axis < 4; axis += 1) {
+            const angle = (axis * Math.PI) / 4
+            const rx = Math.cos(angle) * maxOrbit * sx * 1.06
+            const ry = Math.sin(angle) * maxOrbit * sy * 1.06
+            const axisGrad = ctx.createLinearGradient(-rx, -ry, rx, ry)
+            axisGrad.addColorStop(0, 'transparent')
+            axisGrad.addColorStop(0.25, palette.accent + '18')
+            axisGrad.addColorStop(0.5, palette.accent + '28')
+            axisGrad.addColorStop(0.75, palette.accent + '18')
+            axisGrad.addColorStop(1, 'transparent')
+            ctx.beginPath()
+            ctx.moveTo(-rx, -ry)
+            ctx.lineTo(rx, ry)
+            ctx.strokeStyle = axisGrad
+            ctx.lineWidth = 0.85
+            ctx.stroke()
+          }
+          ctx.restore()
         }
         if (initial.agentOrbits) {
           for (const orbit of initial.agentOrbits) strokeOrbit(orbit.radius, agentColor(orbit.role) + '66')
         } else {
           for (const radial of orbitRadii(initial.agents)) strokeOrbit(radial, palette.accent + '4a')
         }
-        for (const radial of orbitRadii(initial.clusters)) strokeOrbit(radial, palette.accent + '55')
+        for (const radial of clusterOrbits) strokeOrbit(radial, palette.accent + '58', true)
         ctx.restore()
       }
       for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses, hoveredRef.current, selectedRef.current, palette)
@@ -2121,6 +2155,27 @@ export function HivePulseScene({
           }
           if (star) ctx.drawImage(star, -extent, -extent, extent * 2, extent * 2)
           else drawQueen(ctx, cityLayout.queenRadius, palette)
+          // Медленно вращающийся астрономический компас вокруг Евы.
+          const compassRot = animateActivity ? ambientTime * 0.14 : 0
+          ctx.save()
+          ctx.rotate(compassRot)
+          const compassRadius = cityLayout.queenRadius * 1.65
+          ctx.beginPath()
+          ctx.arc(0, 0, compassRadius, 0, Math.PI * 2)
+          ctx.setLineDash([12, 10, 3, 10])
+          ctx.strokeStyle = palette.working
+          ctx.globalAlpha = dim * 0.24
+          ctx.lineWidth = 1
+          ctx.stroke()
+          ctx.setLineDash([])
+          for (let tick = 0; tick < 4; tick += 1) {
+            const a = (tick * Math.PI) / 2
+            ctx.beginPath()
+            ctx.moveTo(Math.cos(a) * (compassRadius - 4), Math.sin(a) * (compassRadius - 4))
+            ctx.lineTo(Math.cos(a) * (compassRadius + 5), Math.sin(a) * (compassRadius + 5))
+            ctx.stroke()
+          }
+          ctx.restore()
           if (paused) {
             ctx.beginPath()
             ctx.arc(0, 0, cityLayout.queenRadius * 1.38, 0, Math.PI * 2)
@@ -2136,9 +2191,18 @@ export function HivePulseScene({
             ctx.beginPath()
             ctx.arc(0, 0, ringRadius, 0, Math.PI * 2)
             ctx.strokeStyle = palette.working
-            ctx.globalAlpha = dim * (0.24 + pulse * 0.2)
-            ctx.lineWidth = 1.5
+            ctx.globalAlpha = dim * (0.28 + pulse * 0.22)
+            ctx.lineWidth = 1.6
             ctx.stroke()
+            if (animateActivity) {
+              const waveT = (ambientTime * 0.45) % 1
+              ctx.beginPath()
+              ctx.arc(0, 0, cityLayout.queenRadius * (1.35 + waveT * 1.6), 0, Math.PI * 2)
+              ctx.strokeStyle = palette.working
+              ctx.globalAlpha = dim * (1 - waveT) * (1 - waveT) * 0.34
+              ctx.lineWidth = 1.4
+              ctx.stroke()
+            }
           }
           ctx.restore()
         } else {
@@ -2325,11 +2389,19 @@ export function HivePulseScene({
             if (activeFiles.size > 0) {
               const beaconPulse = animateActivity ? 0.5 + 0.5 * Math.sin(ambientTime * 3.4 + index) : 0.65
               ctx.save()
+              // Энергетический луч от ядра планеты к активной луне-модулю.
               ctx.beginPath()
-              ctx.arc(mx, my, satelliteRadius + 4 + beaconPulse * 3, 0, Math.PI * 2)
+              ctx.moveTo(0, 0)
+              ctx.lineTo(mx, my)
               ctx.strokeStyle = districtInk(hue, palette)
-              ctx.globalAlpha *= 0.35 + beaconPulse * 0.35
-              ctx.lineWidth = 1.4
+              ctx.globalAlpha *= 0.26 + beaconPulse * 0.24
+              ctx.lineWidth = 2.2
+              ctx.stroke()
+              ctx.beginPath()
+              ctx.arc(mx, my, satelliteRadius + 4 + beaconPulse * 3.5, 0, Math.PI * 2)
+              ctx.strokeStyle = districtInk(hue, palette)
+              ctx.globalAlpha *= 0.45 + beaconPulse * 0.35
+              ctx.lineWidth = 1.6
               ctx.stroke()
               ctx.restore()
             }
@@ -2417,6 +2489,10 @@ export function HivePulseScene({
         for (let i = 1; i < points.length; i += 1) {
           const a = points[i - 1]!
           const b = points[i]!
+          const haloTrail = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
+          haloTrail.addColorStop(0, color + Math.round(a.opacity * 72).toString(16).padStart(2, '0'))
+          haloTrail.addColorStop(1, color + Math.round(b.opacity * 72).toString(16).padStart(2, '0'))
+          drawLine(ctx, a.x, a.y, b.x, b.y, haloTrail, 6.8)
           const trail = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
           trail.addColorStop(0, color + Math.round(a.opacity * 255).toString(16).padStart(2, '0'))
           trail.addColorStop(1, color + Math.round(b.opacity * 255).toString(16).padStart(2, '0'))
