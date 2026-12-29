@@ -1109,25 +1109,38 @@ function measurePlanetLabelWidth(ctx: CanvasRenderingContext2D, text: string): n
   return width
 }
 
-/** Максимальный безопасный мировой радиус планеты для данного города:
- * гарантирует видимый зазор между соседними планетами и центральной звездой
- * на любом масштабе (включая сильное отдаление).
+/** Максимальный безопасный мировой радиус планеты для данного города.
+ * Считается в нерастянутых круговых координатах орбиты и масштабируется на min(sx, sy),
+ * поэтому абсолютно НЕ зависит от фазы вращения (планеты не меняют размер туда-сюда)
+ * и гарантирует зазор между соседями и звездой в любой точке эллипса.
  */
 function computeCitySafePlanetRadius(
-  city: { readonly centerX: number; readonly centerY: number; readonly clusters: readonly { readonly id: string; readonly x: number; readonly y: number }[] }
+  city: {
+    readonly centerX: number
+    readonly centerY: number
+    readonly orbitStretch?: { readonly x: number; readonly y: number } | undefined
+    readonly clusters: readonly { readonly id: string; readonly x: number; readonly y: number }[]
+  }
 ): number {
   const pts = city.clusters
   if (pts.length === 0) return Number.POSITIVE_INFINITY
+  const sx = city.orbitStretch?.x ?? 1
+  const sy = city.orbitStretch?.y ?? 1
+  const minScale = Math.min(sx, sy)
+  const unstretched = pts.map(p => ({
+    x: (p.x - city.centerX) / sx,
+    y: (p.y - city.centerY) / sy
+  }))
   let minPair = Number.POSITIVE_INFINITY
-  for (let i = 0; i < pts.length; i += 1) {
-    for (let j = i + 1; j < pts.length; j += 1) {
-      const d = Math.hypot(pts[i]!.x - pts[j]!.x, pts[i]!.y - pts[j]!.y)
+  for (let i = 0; i < unstretched.length; i += 1) {
+    for (let j = i + 1; j < unstretched.length; j += 1) {
+      const d = Math.hypot(unstretched[i]!.x - unstretched[j]!.x, unstretched[i]!.y - unstretched[j]!.y) * minScale
       if (d < minPair) minPair = d
     }
   }
   let minSun = Number.POSITIVE_INFINITY
-  for (const p of pts) {
-    const d = Math.hypot(p.x - city.centerX, p.y - city.centerY)
+  for (const p of unstretched) {
+    const d = Math.hypot(p.x, p.y) * minScale
     if (d < minSun) minSun = d
   }
   const byPair = Number.isFinite(minPair) ? minPair * 0.41 : Number.POSITIVE_INFINITY
@@ -2536,8 +2549,14 @@ export function HivePulseScene({
             (max, cluster) => Math.max(max, sectorPlanetDrawRadius(ctx, cluster, cam.zoom, citySafePlanetLimit)),
             0
           )
+          const sx = cityLayout.orbitStretch?.x ?? 1
+          const sy = cityLayout.orbitStretch?.y ?? 1
+          const minScale = Math.min(sx, sy)
           const minSunClearance = cityLayout.clusters.reduce(
-            (min, cluster) => Math.min(min, Math.hypot(cluster.x - q.x, cluster.y - q.y) - sectorPlanetDrawRadius(ctx, cluster, cam.zoom, citySafePlanetLimit)),
+            (min, cluster) => {
+              const orbitDist = Math.hypot((cluster.x - q.x) / sx, (cluster.y - q.y) / sy) * minScale
+              return Math.min(min, orbitDist - sectorPlanetDrawRadius(ctx, cluster, cam.zoom, citySafePlanetLimit))
+            },
             Number.POSITIVE_INFINITY
           )
           const starClearCap = Number.isFinite(minSunClearance) ? Math.max(cityLayout.queenRadius, minSunClearance * 0.80) : 280
