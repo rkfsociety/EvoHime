@@ -3045,7 +3045,7 @@ export function HivePulseScene({
     onAgentSelectionChange?.(target.kind === 'agent' ? liveIds.get(target.id) ?? null : null)
   }
 
-  const selectedDetails = useMemo(() => {
+  const selectedDetails = useMemo((): SceneDetailsData | null => {
     if (!selected) return null
     if (selected.kind === 'queen') {
       const targetLayout =
@@ -3053,13 +3053,15 @@ export function HivePulseScene({
         layout.primary
       const cityQueenWorking = targetLayout.city.queenWorking ?? world.queenWorking
       return {
+        badge: 'Цитадель',
+        accent: '#f5b557',
         title: `Королева · ${targetLayout.city.projectName}`,
-        subtitle: 'Песочница проекта',
-        lines: [
-          cityQueenWorking ? 'Работает: делегирует задачи агентам' : 'Ожидание',
-          `Агентов: ${targetLayout.agents.length}`,
-          `Кластеров: ${targetLayout.clusters.length}`
-        ]
+        subtitle: cityQueenWorking ? 'Работает: делегирует задачи агентам' : 'Ожидание',
+        metrics: [
+          { label: 'Агенты', value: formatCompactNumber(targetLayout.agents.length) },
+          { label: 'Секторы', value: formatCompactNumber(targetLayout.clusters.length) }
+        ],
+        lines: []
       }
     }
     if (selected.kind === 'agent') {
@@ -3072,15 +3074,14 @@ export function HivePulseScene({
           const action = approvalIds?.has(taskId) ? 'waiting for approval' : visuals.actions.get(taskId) ?? ''
           const state = activityFor(action, busy, dispatch)
           return {
+            badge: 'Агент',
+            accent: agentColor(agent.role),
             title: hiveAgentDisplayName(agent.name),
-            subtitle: agent.sectorLabel,
+            subtitle: translate(ACTIVITY_LABELS[state]),
+            metrics: [],
             lines: [
-              translate(ACTIVITY_LABELS[state]),
-              `Тема: ${agent.topic}`,
-              ...(dispatch?.filePath ? [`Файл: ${dispatch.filePath}`] : []),
-              ...(dispatch ? [dispatch.pulseKind === 'file_access'
-                ? 'Пульс: агент ⇄ модуль'
-                : dispatch.pulseKind === 'task' ? 'Пульс: королева → агент' : 'Пульс: агент → королева'] : [])
+              ...(agent.topic && agent.topic.trim() !== agent.name.trim() ? [{ label: 'Задача', value: agent.topic.trim() }] : []),
+              ...(dispatch?.filePath ? [{ label: 'Файл', value: dispatch.filePath }] : [])
             ]
           }
         }
@@ -3089,22 +3090,25 @@ export function HivePulseScene({
     if (selected.kind === 'cluster' || selected.kind === 'module') {
       for (const cityLayout of [layout.primary, ...layout.secondary]) {
         for (const cluster of cityLayout.clusters) {
+          const sectorName = sectorLabelText(cluster.label)
+          const accent = districtTint(cluster.accentHue, 1)
           if (selected.kind === 'cluster' && cluster.id === selected.id) {
+            const activeCount = cluster.accessAgentIds.length
             return {
-              title: cluster.label,
-              subtitle: `Район проекта · ${cluster.modules.length} модулей`,
-              lines: [
-                `Файлов: ${cluster.fileCount}`,
-                `Цвет сектора: ${cluster.accentHue}°`,
-                cluster.accessAgentIds.length > 0
-                  ? 'Соединён с агентом пульсом'
-                  : 'Нет активных запросов'
-              ]
+              badge: 'Сектор',
+              accent,
+              title: sectorName,
+              subtitle: activeCount > 0 ? `Активных агентов: ${activeCount}` : 'Без активных задач',
+              metrics: [
+                { label: 'Модули', value: formatCompactNumber(cluster.modules.length) },
+                { label: 'Файлы', value: formatCompactNumber(cluster.fileCount) }
+              ],
+              lines: []
             }
           }
           if (selected.kind === 'module') {
             const module = cluster.modules.find((m) => m.id === selected.id)
-            if (module) return moduleDetails(module)
+            if (module) return moduleDetails(module, sectorName, accent)
           }
         }
       }
@@ -3242,45 +3246,105 @@ export function HivePulseScene({
       </div>
 
       {selectedDetails ? (
-        <aside className="hive-city-scene__details" data-testid="hive-scene-details">
+        <aside
+          className="hive-city-scene__details"
+          data-testid="hive-scene-details"
+          style={{ '--details-accent': selectedDetails.accent } as React.CSSProperties}
+        >
           <header>
-            <h3 aria-live="polite">{selectedDetails.title}</h3>
-            <button type="button" aria-label="Закрыть" onClick={() => {
+            <div className="hive-city-scene__details-heading">
+              <span className="hive-city-scene__details-badge">{selectedDetails.badge}</span>
+              <h3 aria-live="polite">{selectedDetails.title}</h3>
+            </div>
+            <button type="button" className="hive-city-scene__details-close" aria-label="Закрыть" onClick={() => {
               setMapSelection(null)
               if (selected?.kind === 'agent') onAgentSelectionChange?.(null)
             }}>
-              <UiIcon name="x" size={16} />
+              <UiIcon name="x" size={14} />
             </button>
           </header>
-          <p className="hive-city-scene__details-subtitle">{selectedDetails.subtitle}</p>
-          <ul>
-            {selectedDetails.lines.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
+          {selectedDetails.subtitle ? (
+            <p className="hive-city-scene__details-subtitle">{selectedDetails.subtitle}</p>
+          ) : null}
+          {selectedDetails.metrics.length > 0 ? (
+            <div className="hive-city-scene__details-metrics">
+              {selectedDetails.metrics.map((metric) => (
+                <div key={metric.label} className="hive-city-scene__details-metric">
+                  <span>{metric.label}</span>
+                  <strong>{metric.value}</strong>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {selectedDetails.lines.length > 0 ? (
+            <ul className="hive-city-scene__details-list">
+              {selectedDetails.lines.map((line) => (
+                <li key={`${line.label}:${line.value}`}>
+                  <span>{line.label}</span>
+                  <strong>{line.value}</strong>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </aside>
       ) : null}
     </div>
   )
 }
 
-function moduleDetails(module: HoneycombModuleNode): {
-  title: string
-  subtitle: string
-  lines: string[]
-} {
+interface SceneDetailsData {
+  readonly badge: string
+  readonly accent: string
+  readonly title: string
+  readonly subtitle: string
+  readonly metrics: readonly { readonly label: string; readonly value: string }[]
+  readonly lines: readonly { readonly label: string; readonly value: string }[]
+}
+
+const LANGUAGE_LABELS: Readonly<Record<string, string>> = {
+  rust: 'Rust',
+  ts: 'TypeScript',
+  typescript: 'TypeScript',
+  tsx: 'TSX',
+  js: 'JavaScript',
+  javascript: 'JavaScript',
+  css: 'CSS',
+  html: 'HTML',
+  json: 'JSON',
+  md: 'Markdown',
+  markdown: 'Markdown',
+  python: 'Python',
+  cs: 'C#',
+  csharp: 'C#',
+  kotlin: 'Kotlin',
+  java: 'Java',
+  yaml: 'YAML',
+  toml: 'TOML',
+  powershell: 'PowerShell',
+  shell: 'Shell'
+}
+
+function formatCompactNumber(value: number): string {
+  return value.toLocaleString('ru-RU')
+}
+
+function formatLanguageLabel(language: string): string {
+  const clean = language.trim()
+  if (!clean) return '—'
+  return LANGUAGE_LABELS[clean.toLowerCase()] ?? clean
+}
+
+function moduleDetails(module: HoneycombModuleNode, sectorName: string, accent: string): SceneDetailsData {
   return {
+    badge: sectorName,
+    accent,
     title: module.name,
     subtitle: module.relativePath,
-    lines: [
-      `Файлов: ${module.fileCount}`,
-      `Строк: ${module.lineCount}`,
-      `Язык: ${module.language}`,
-      `Тип: ${module.kind}`,
-      `Район: ${module.sectorLabel}`,
-      `Кольцо: ${module.ring}`,
-      ...(module.fileHouses?.slice(0, 24) ?? []),
-      ...(module.fileHouses && module.fileHouses.length > 24 ? [`Ещё файлов: ${module.fileHouses.length - 24}`] : [])
-    ]
+    metrics: [
+      { label: 'Файлы', value: formatCompactNumber(module.fileCount) },
+      { label: 'Строки', value: formatCompactNumber(module.lineCount) },
+      { label: 'Язык', value: formatLanguageLabel(module.language) }
+    ],
+    lines: []
   }
 }
