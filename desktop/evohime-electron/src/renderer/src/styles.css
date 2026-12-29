@@ -12488,8 +12488,17 @@ body {
     text-overflow: ellipsis;
   }
   .hive-stage--dashboard .hive-agent-button__label small { font-size: 10px; line-height: 13px; }
-  .hive-toolbar { gap: 5px 8px; padding: 6px 8px; }
-  .hive-toolbar__status { flex: 1 1 100%; order: 3; gap: 5px 7px; font-size: 11px; }
+  /* The wrapped status is a scrollable text row, not a row of controls.
+     Preserve the control hit targets and reclaim vertical space for the map. */
+  .hive-toolbar { gap: 3px 8px; padding: 4px 8px; }
+  .hive-toolbar__status {
+    flex: 1 1 100%;
+    order: 3;
+    block-size: 24px;
+    gap: 5px 7px;
+    font-size: 11px;
+    line-height: 14px;
+  }
   .hive-stage--dashboard .hive-city-scene__footer { grid-template-columns: max-content minmax(0, 1fr); }
   .hive-stage--dashboard .hive-city-scene__camera-hud { grid-column: 1; }
   .hive-stage--dashboard .hive-city-scene__status-badges { grid-column: 2; }
