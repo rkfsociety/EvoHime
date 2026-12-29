@@ -932,12 +932,12 @@ function drawModuleGlyph(ctx: CanvasRenderingContext2D, x: number, y: number, ki
 function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: PulsePalette): void {
   const color = palette.working
   const starRadius = stellarBodyRadius(radius)
-  const strength = .82
-  const corona = ctx.createRadialGradient(0, 0, starRadius * .78, 0, 0, radius * 2.75)
-  corona.addColorStop(0, '#fff1beec')
-  corona.addColorStop(.15, '#ffc15d98')
-  corona.addColorStop(.45, '#e78a423d')
-  corona.addColorStop(.76, '#a76b2c10')
+  const strength = .92
+  const corona = ctx.createRadialGradient(0, 0, starRadius * .72, 0, 0, radius * 2.75)
+  corona.addColorStop(0, '#fff7d4f2')
+  corona.addColorStop(.14, '#ffc55cb8')
+  corona.addColorStop(.38, '#f08a3a52')
+  corona.addColorStop(.68, '#a84f2418')
   corona.addColorStop(1, 'transparent')
   ctx.save()
   ctx.globalAlpha *= strength
@@ -948,11 +948,11 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: Pulse
   // Неподвижные тонкие нити и дуги короны. В отличие от пульсов,
   // не означают, что Ева работает или отправляет данные.
   paintStellarCorona(ctx, starRadius)
-  const photosphere = ctx.createRadialGradient(-radius * 0.23, -radius * 0.29, 0, 0, 0, starRadius)
-  photosphere.addColorStop(0, '#fff1b1')
-  photosphere.addColorStop(.38, '#f8bf5e')
-  photosphere.addColorStop(.77, color)
-  photosphere.addColorStop(1, '#a64c1d')
+  const photosphere = ctx.createRadialGradient(-radius * 0.20, -radius * 0.24, 0, 0, 0, starRadius)
+  photosphere.addColorStop(0, '#fff8cf')
+  photosphere.addColorStop(.34, '#ffc964')
+  photosphere.addColorStop(.72, color)
+  photosphere.addColorStop(1, '#9c3e14')
   ctx.beginPath()
   ctx.arc(0, 0, starRadius, 0, Math.PI * 2)
   ctx.fillStyle = photosphere
@@ -960,26 +960,32 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, palette: Pulse
   paintStellarSurface(ctx, starRadius)
   ctx.beginPath()
   ctx.arc(0, 0, starRadius, 0, Math.PI * 2)
-  ctx.strokeStyle = '#ffc17a85'
-  ctx.lineWidth = Math.max(.5, radius * .018)
+  ctx.strokeStyle = 'rgba(255, 214, 138, 0.52)'
+  ctx.lineWidth = Math.max(.6, radius * .018)
   ctx.stroke()
 
-  // The lotus is an emblem, not a sensor or synthetic activity indicator.
+  // Сияющая эмблема лотоса в центре звезды — без грубой тёмной обводки.
   ctx.save()
-  ctx.translate(0, radius * 0.39)
-  const petal = radius * 0.96
-  for (const angle of [-0.88, 0.88, 0]) {
+  ctx.translate(0, radius * 0.36)
+  const petal = radius * 0.88
+  ctx.shadowColor = 'rgba(255, 240, 196, 0.85)'
+  ctx.shadowBlur = Math.max(8, radius * 0.22)
+  for (const angle of [-0.84, 0.84, 0]) {
     ctx.save()
     ctx.rotate(angle)
     ctx.beginPath()
     ctx.moveTo(0, 0)
-    ctx.quadraticCurveTo(-petal * 0.40, -petal * 0.45, 0, -petal)
-    ctx.quadraticCurveTo(petal * 0.40, -petal * 0.45, 0, 0)
+    ctx.quadraticCurveTo(-petal * 0.38, -petal * 0.44, 0, -petal)
+    ctx.quadraticCurveTo(petal * 0.38, -petal * 0.44, 0, 0)
     ctx.closePath()
-    ctx.fillStyle = angle === 0 ? '#fff7df' : '#f5e1b4'
-    ctx.strokeStyle = '#8c542d'
-    ctx.lineWidth = 1.1
+    const petalGrad = ctx.createLinearGradient(0, 0, 0, -petal)
+    petalGrad.addColorStop(0, angle === 0 ? 'rgba(255, 232, 178, 0.90)' : 'rgba(248, 214, 152, 0.78)')
+    petalGrad.addColorStop(0.55, angle === 0 ? 'rgba(255, 248, 224, 0.96)' : 'rgba(255, 238, 198, 0.86)')
+    petalGrad.addColorStop(1, '#fffdf5')
+    ctx.fillStyle = petalGrad
     ctx.fill()
+    ctx.strokeStyle = 'rgba(255, 224, 162, 0.55)'
+    ctx.lineWidth = Math.max(0.8, radius * 0.012)
     ctx.stroke()
     ctx.restore()
   }
@@ -2132,7 +2138,7 @@ export function HivePulseScene({
           if (dashed) {
             ctx.save()
             ctx.setLineDash([3, 16])
-            ctx.lineDashOffset = animateActivity ? -ambientTime * 8 : 0
+            ctx.lineDashOffset = animateActivity ? -(ambientTime / 1000) * 14 : 0
             ctx.strokeStyle = color
             ctx.globalAlpha *= 0.55
             ctx.lineWidth = 1.8
@@ -2463,6 +2469,7 @@ export function HivePulseScene({
         // Королева (Солнце) в центре своей песочницы — всегда больше самой крупной планеты.
         if (cityLayout.city.hasQueenCitadel) {
           const q = { x: cityLayout.centerX, y: cityLayout.centerY }
+          const starSec = ambientTime / 1000
           const maxPlanetRadius = cityLayout.clusters.reduce(
             (max, cluster) => Math.max(max, sectorPlanetDrawRadius(ctx, cluster, cam.zoom)),
             0
@@ -2471,6 +2478,29 @@ export function HivePulseScene({
           const queenDrawRadius = Math.min(280, Math.ceil(rawStarRadius / 8) * 8)
           ctx.save()
           ctx.translate(q.x, q.y)
+
+          // Мягкое объёмное дыхание солнечного гало (pre-baked sprites, плавные секунды).
+          const outerGlow = getGlowSprite('#ff9c38')
+          const innerGlow = getGlowSprite('#ffe6a6')
+          if (outerGlow) {
+            const breathe = animateActivity ? 0.5 + 0.5 * Math.sin(starSec * 0.55) : 0.5
+            const r = queenDrawRadius * (2.65 + breathe * 0.18)
+            ctx.save()
+            ctx.globalCompositeOperation = 'lighter'
+            ctx.globalAlpha = dim * (paused ? 0.18 : 0.28 + breathe * 0.10)
+            ctx.drawImage(outerGlow, -r, -r, r * 2, r * 2)
+            ctx.restore()
+          }
+          if (innerGlow) {
+            const shimmer = animateActivity ? 0.5 + 0.5 * Math.sin(starSec * 0.85 + 1.2) : 0.5
+            const r = queenDrawRadius * (1.72 + shimmer * 0.08)
+            ctx.save()
+            ctx.globalCompositeOperation = 'lighter'
+            ctx.globalAlpha = dim * (paused ? 0.12 : 0.22 + shimmer * 0.08)
+            ctx.drawImage(innerGlow, -r, -r, r * 2, r * 2)
+            ctx.restore()
+          }
+
           const starKey = `${queenDrawRadius}:${palette.working}:${dpr}`
           let star = getCosmicSprite(stellarSprites, starKey)
           const extent = queenDrawRadius * 2.85
@@ -2489,67 +2519,38 @@ export function HivePulseScene({
           }
           if (star) ctx.drawImage(star, -extent, -extent, extent * 2, extent * 2)
           else drawQueen(ctx, queenDrawRadius, palette)
-          // Кинематографический анаморфный линзовый блик звезды Ева (pre-baked + additive).
+
+          // Благородный анаморфный блик звезды — фиксированный размер, мягкое дыхание яркости.
           const flare = cosmicDark ? getStarFlareSprite() : null
           if (flare) {
-            const flareBreath = animateActivity ? 0.94 + 0.08 * Math.sin(ambientTime * 1.9) : 1
-            const fw = queenDrawRadius * 4.4 * flareBreath
-            const fh = queenDrawRadius * 1.38 * flareBreath
+            const flareAlpha = animateActivity ? 0.62 + 0.14 * Math.sin(starSec * 0.72) : 0.66
+            const fw = queenDrawRadius * 4.2
+            const fh = queenDrawRadius * 1.28
             ctx.save()
             ctx.globalCompositeOperation = 'lighter'
-            ctx.globalAlpha = dim * (paused ? 0.35 : 0.85)
+            ctx.globalAlpha = dim * (paused ? 0.25 : flareAlpha)
             ctx.drawImage(flare, -fw / 2, -fh / 2, fw, fh)
             ctx.restore()
           }
-          // Медленно вращающийся астрономический компас вокруг Евы.
-          const compassRot = animateActivity ? ambientTime * 0.14 : 0
-          ctx.save()
-          ctx.rotate(compassRot)
-          const compassRadius = queenDrawRadius * 1.32
-          ctx.beginPath()
-          ctx.arc(0, 0, compassRadius, 0, Math.PI * 2)
-          ctx.setLineDash([12, 10, 3, 10])
-          ctx.strokeStyle = palette.working
-          ctx.globalAlpha = dim * 0.28
-          ctx.lineWidth = 1.05
-          ctx.stroke()
-          ctx.setLineDash([])
-          for (let tick = 0; tick < 8; tick += 1) {
-            const a = (tick * Math.PI) / 4
-            const len = tick % 2 === 0 ? 6 : 3
-            ctx.beginPath()
-            ctx.moveTo(Math.cos(a) * (compassRadius - len), Math.sin(a) * (compassRadius - len))
-            ctx.lineTo(Math.cos(a) * (compassRadius + len), Math.sin(a) * (compassRadius + len))
-            ctx.stroke()
-          }
-          ctx.restore()
+
           if (paused) {
             ctx.beginPath()
             ctx.arc(0, 0, queenDrawRadius * 1.18, 0, Math.PI * 2)
             ctx.strokeStyle = palette.paused
             ctx.globalAlpha = dim * 0.45
             ctx.lineWidth = 1.4
-            ctx.setLineDash([4, 4])
+            ctx.setLineDash([6, 6])
             ctx.stroke()
             ctx.setLineDash([])
-          } else if (cityLayout.city.queenWorking || currentWorld.queenWorking) {
-            const pulse = animateActivity ? 0.5 + 0.5 * Math.sin(ambientTime * 2.4) : 0.55
-            const ringRadius = queenDrawRadius * (1.20 + pulse * 0.10)
+          } else if (animateActivity && (cityLayout.city.queenWorking || currentWorld.queenWorking)) {
+            // Едва заметная, очень плавная тепловая волна раз в 5 секунд.
+            const waveT = (starSec * 0.2) % 1
             ctx.beginPath()
-            ctx.arc(0, 0, ringRadius, 0, Math.PI * 2)
-            ctx.strokeStyle = palette.working
-            ctx.globalAlpha = dim * (0.28 + pulse * 0.22)
-            ctx.lineWidth = 1.6
+            ctx.arc(0, 0, queenDrawRadius * (1.16 + waveT * 0.85), 0, Math.PI * 2)
+            ctx.strokeStyle = '#ffd080'
+            ctx.globalAlpha = dim * Math.sin(waveT * Math.PI) * 0.20
+            ctx.lineWidth = 1.3
             ctx.stroke()
-            if (animateActivity) {
-              const waveT = (ambientTime * 0.45) % 1
-              ctx.beginPath()
-              ctx.arc(0, 0, queenDrawRadius * (1.18 + waveT * 1.1), 0, Math.PI * 2)
-              ctx.strokeStyle = palette.working
-              ctx.globalAlpha = dim * (1 - waveT) * (1 - waveT) * 0.34
-              ctx.lineWidth = 1.4
-              ctx.stroke()
-            }
           }
           ctx.restore()
         } else {
@@ -2745,7 +2746,7 @@ export function HivePulseScene({
             }
             const activeFiles = activeFilesByModule.get(module.id) ?? new Set<string>()
             if (activeFiles.size > 0) {
-              const beaconPulse = animateActivity ? 0.5 + 0.5 * Math.sin(ambientTime * 3.4 + index) : 0.65
+              const beaconPulse = animateActivity ? 0.5 + 0.5 * Math.sin((ambientTime / 1000) * 3.4 + index) : 0.65
               ctx.save()
               ctx.globalCompositeOperation = 'lighter'
               // Энергетический луч от ядра планеты к активной луне-модулю.
